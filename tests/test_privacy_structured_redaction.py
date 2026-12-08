@@ -13,13 +13,13 @@ import threading
 
 import pytest
 
-from exomem import privacy_log
-from exomem.log_events import JsonLinesFormatter, log_event
+from evermatter import privacy_log
+from evermatter.log_events import JsonLinesFormatter, log_event
 
 
 @pytest.fixture()
 def hosted_logger(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture):
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "true")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "true")
     privacy_log.install_hosted_log_redaction()
     caplog.set_level(logging.DEBUG)
     return logging.getLogger("exomem.test_privacy_structured_redaction")
@@ -83,7 +83,7 @@ def test_hosted_call_trace_line_passes_through_but_strips_exc_info(hosted_logger
 def test_non_hosted_structured_record_is_untouched(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.delenv("EXOMEM_HOSTED_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
     privacy_log.install_hosted_log_redaction()
     caplog.set_level(logging.DEBUG)
     logger = logging.getLogger("exomem.test_privacy_structured_redaction.nonhosted")
@@ -205,7 +205,7 @@ def test_hosted_access_record_never_carries_the_request_host(hosted_logger, capl
     cell a tenant's hostname must not survive into the rendered line."""
     import asyncio
 
-    from exomem import access_log
+    from evermatter import access_log
 
     async def app(scope, receive, send) -> None:  # noqa: ANN001
         await send({"type": "http.response.start", "status": 200, "headers": []})

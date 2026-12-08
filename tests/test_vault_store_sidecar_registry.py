@@ -12,9 +12,9 @@ from contextlib import closing
 import numpy as np
 import pytest
 
-from exomem import context_catalogue, embeddings, passage_terms, vecstore, working_set_index
-from exomem.embedding_index import CHUNK_PATH_LOG, EmbeddingIndex, _ensure_store_stamps
-from exomem.vault_store import sidecar_registry, store_guard
+from evermatter import context_catalogue, embeddings, passage_terms, vecstore, working_set_index
+from evermatter.embedding_index import CHUNK_PATH_LOG, EmbeddingIndex, _ensure_store_stamps
+from evermatter.vault_store import sidecar_registry, store_guard
 
 WICK = "---\ntitle: Wick\ntype: note\n---\n\nTrim the lantern wick before dusk.\n"
 
@@ -41,7 +41,7 @@ def embedding_sidecar(root, monkeypatch):
 
 def test_every_table_of_an_embedding_sidecar_has_a_registry_entry_and_a_new_one_fails_the_walk(tmp_path, monkeypatch):
     """Defect: a table that joins the embedding sidecar with no decision whether its readers take the page cut."""
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     with closing(embedding_sidecar(tmp_path, monkeypatch)) as conn:
         assert store_guard.unclassified(conn, sidecar_registry.EMBEDDINGS) == []
         conn.execute("CREATE TABLE a_table_with_no_entry(file_path TEXT)")
@@ -53,8 +53,8 @@ def test_the_vec0_mirror_of_an_embedding_sidecar_has_registry_entries(tmp_path, 
     sidecar unclassified."""
     pytest.importorskip("sqlite_vec")
     vecstore.reset_load_memo()
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "sqlite-vec")
-    monkeypatch.setenv("EXOMEM_VEC_QUANT", "binary")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "sqlite-vec")
+    monkeypatch.setenv("EVERMATTER_VEC_QUANT", "binary")
     with closing(embedding_sidecar(tmp_path, monkeypatch)) as conn:
         assert vecstore.SqliteVecStore("chunks", "vector", embeddings.VECTOR_DIM, "vec_chunks").try_load(conn)
         assert {"vec_chunks", "vec_chunks_bin"} <= {name for (name,) in conn.execute("SELECT name FROM sqlite_master")}

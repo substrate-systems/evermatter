@@ -7,7 +7,7 @@ import logging
 
 import pytest
 
-from exomem import logging_config
+from evermatter import logging_config
 
 
 @pytest.fixture

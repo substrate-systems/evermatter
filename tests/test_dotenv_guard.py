@@ -1,6 +1,6 @@
 """The shared vault guard every working-directory `.env` reader/writer uses.
 
-`exomem.dotenv_guard` is the single place that decides whether a `.env`
+`evermatter.dotenv_guard` is the single place that decides whether a `.env`
 candidate may be read or written: vault content is writable by remote
 principals through the file tools and arrives through sync, so a `.env`
 found there must never become configuration. These tests exercise the
@@ -16,10 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import dotenv_guard
+from evermatter import dotenv_guard
 
 
-def _plant(directory: Path, content: str = "EXOMEM_TEST_KEY=from-dotenv\n") -> Path:
+def _plant(directory: Path, content: str = "EVERMATTER_TEST_KEY=from-dotenv\n") -> Path:
     path = directory / ".env"
     path.write_text(content, encoding="utf-8")
     return path
@@ -90,7 +90,7 @@ def test_refuses_when_the_dotenv_file_itself_is_a_symlink_into_the_vault(
 def test_refuses_when_the_dotenv_declares_the_enclosing_vault(vault: Path) -> None:
     """With no vault configured in the process environment, a `.env` sitting
     inside the vault it names is still refused."""
-    candidate = _plant(vault, f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_TEST_KEY=from-dotenv\n")
+    candidate = _plant(vault, f"EVERMATTER_VAULT_PATH={vault}\nEVERMATTER_TEST_KEY=from-dotenv\n")
 
     assert dotenv_guard.dotenv_load_guard(candidate) is None
 
@@ -114,7 +114,7 @@ def test_refuses_a_directory_that_is_a_vault_even_when_a_different_vault_is_conf
     structurally a vault is still reachable by remote writers."""
     other = tmp_path / "configured-elsewhere"
     other.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(other))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(other))
     candidate = _plant(vault)
 
     assert dotenv_guard.dotenv_load_guard(candidate) is None

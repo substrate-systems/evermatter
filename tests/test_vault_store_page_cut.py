@@ -17,8 +17,8 @@ from test_vault_store_read_write import stored  # noqa: F401
 from test_vault_store_readers import restrict_external
 from test_vault_store_visibility_parity import delete_pages, external_answer
 
-from exomem.collection_store import connection
-from exomem.vault_store import rederive
+from evermatter.collection_store import connection
+from evermatter.vault_store import rederive
 
 FIND = READ_INVOCATIONS["find"]
 FIND_ARGUMENTS = {"query": "orchard pruning", "limit": 10, "rerank": False}

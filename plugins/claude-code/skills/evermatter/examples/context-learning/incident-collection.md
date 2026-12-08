@@ -12,7 +12,7 @@ The example identifier and field names describe example data, not an existing va
 ```yaml
 ---
 type: collection
-exomem_id: 386b1eed-8a5f-4b8d-a5a0-6fd6557c5705
+evermatter_id: 386b1eed-8a5f-4b8d-a5a0-6fd6557c5705
 title: Context incidents
 semantic_profile: records
 collection_version: 1

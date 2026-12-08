@@ -432,7 +432,7 @@ def test_terminal_manifest_and_report_revalidate_valid_lifecycle_artifacts(
     from protocol.manifest import ManifestError, load_manifest
     from protocol.trace import CaseTraceReader
 
-    with mock.patch.dict(os.environ, {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EXOMEM_DISABLE_EMBEDDINGS": "1"}):
+    with mock.patch.dict(os.environ, {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EVERMATTER_DISABLE_EMBEDDINGS": "1"}):
         result = execute_run(
             _mini_config(tmp_path, 2, f"valid-{mutation}", provider="hybrid-rag-control"),
             reader=StubReader(),
@@ -568,7 +568,7 @@ def test_feedback1_diagnostics_use_a_separate_lifecycle_session_before_scoring(
             return super().setup(profile, context)
 
     monkeypatch.setattr(registry, "provider_spec", lambda _name: _runner_spec(Recording))
-    with mock.patch.dict(os.environ, {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EXOMEM_DISABLE_EMBEDDINGS": "1"}):
+    with mock.patch.dict(os.environ, {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EVERMATTER_DISABLE_EMBEDDINGS": "1"}):
         execute_run(_mini_config(tmp_path, 2, "feedback1-diagnostic", provider="fixture"), reader=StubReader())
     run_dir = tmp_path / "feedback1-diagnostic"
     assert contexts == [
@@ -595,7 +595,7 @@ def test_feedback1_variant_drift_after_retrieval_refuses_terminal_validity(
             return getattr(self, "variant", "observed")
 
     monkeypatch.setattr(registry, "provider_spec", lambda _name: _runner_spec(Drifting))
-    with mock.patch.dict(os.environ, {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EXOMEM_DISABLE_EMBEDDINGS": "1"}):
+    with mock.patch.dict(os.environ, {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EVERMATTER_DISABLE_EMBEDDINGS": "1"}):
         with pytest.raises(LmeRunInvalid, match="drift"):
             execute_run(_mini_config(tmp_path, 2, "feedback1-drift", provider="fixture"), reader=StubReader())
 
@@ -752,7 +752,7 @@ def test_feedback1_terminal_loader_requires_complete_direct_environment(tmp_path
     from protocol.manifest import ManifestError, load_manifest
     from protocol.trace import CaseTraceReader
 
-    with mock.patch.dict(os.environ, {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EXOMEM_DISABLE_EMBEDDINGS": "1"}):
+    with mock.patch.dict(os.environ, {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EVERMATTER_DISABLE_EMBEDDINGS": "1"}):
         run = execute_run(_mini_config(tmp_path, 2, f"feedback1-env-{mutation}", provider="hybrid-rag-control"), reader=StubReader()).run_dir
     environment = run / "environment.json"
     if mutation == "missing":
@@ -854,7 +854,7 @@ def test_feedback1_variant_identity_and_drift_matrix(tmp_path: Path, monkeypatch
         def variant_id(self): return "drift" if getattr(self, "_drift", False) else super().variant_id()
 
     monkeypatch.setattr(registry, "provider_spec", lambda _name: _runner_spec(Drifting))
-    with mock.patch.dict(os.environ, {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EXOMEM_DISABLE_EMBEDDINGS": "1"}):
+    with mock.patch.dict(os.environ, {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EVERMATTER_DISABLE_EMBEDDINGS": "1"}):
         with pytest.raises(LmeRunInvalid, match="drift"):
             execute_run(_mini_config(tmp_path, 2, f"feedback1-drift-{phase}", provider="fixture"), reader=StubReader())
 
@@ -935,7 +935,7 @@ def test_one_case_isolation_records_typed_na_without_a_foreign_query(tmp_path: P
             return []
 
     monkeypatch.setattr(registry, "provider_spec", lambda _name: _runner_spec(Recording))
-    with mock.patch.dict(os.environ, {"EXOMEM_DISABLE_EMBEDDINGS": "1"}):
+    with mock.patch.dict(os.environ, {"EVERMATTER_DISABLE_EMBEDDINGS": "1"}):
         with pytest.raises(LmeRunInvalid, match="unverifiable") as rejected:
             execute_run(
             _mini_config(tmp_path, 1, "one-case", provider="fixture"),
@@ -980,7 +980,7 @@ def test_two_cases_probe_the_actual_prior_token_and_shared_state_invalidates(tmp
             # Deliberately does not clear class-owned shared state.
 
     monkeypatch.setattr(registry, "provider_spec", lambda _name: _runner_spec(Leaky))
-    with mock.patch.dict(os.environ, {"EXOMEM_DISABLE_EMBEDDINGS": "1"}):
+    with mock.patch.dict(os.environ, {"EVERMATTER_DISABLE_EMBEDDINGS": "1"}):
         with pytest.raises(LmeRunInvalid, match="contamination") as rejected:
             execute_run(
             _mini_config(tmp_path, 2, "two-case", provider="fixture"),
@@ -1054,7 +1054,7 @@ def test_runner_delegates_representative_failures_to_one_lifecycle_owner(
                 return super().append(entry)
 
         monkeypatch.setattr(runner, "CaseTraceWriter", FailingWriter)
-    with mock.patch.dict(os.environ, {"EXOMEM_DISABLE_EMBEDDINGS": "1"}):
+    with mock.patch.dict(os.environ, {"EVERMATTER_DISABLE_EMBEDDINGS": "1"}):
         expected_code = (
             "provider_setup_failed" if stage == "setup" else "provider_operation_failed"
         )
@@ -1166,12 +1166,12 @@ def _feedback2_offline_profile():
     return Profile(
         name="feedback2-offline",
         settings={
-            "EXOMEM_DISABLE_EMBEDDINGS": "1",
-            "EXOMEM_DISABLE_WARMUP": "1",
-            "EXOMEM_DISABLE_FILE_WATCHER": "1",
-            "EXOMEM_DISABLE_MODE_WATCH": "1",
-            "EXOMEM_DISABLE_CORPUS_CACHE": "1",
-            "EXOMEM_DISABLE_CLIP": "1",
+            "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+            "EVERMATTER_DISABLE_WARMUP": "1",
+            "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+            "EVERMATTER_DISABLE_MODE_WATCH": "1",
+            "EVERMATTER_DISABLE_CORPUS_CACHE": "1",
+            "EVERMATTER_DISABLE_CLIP": "1",
             "HF_HUB_OFFLINE": "1",
             "TRANSFORMERS_OFFLINE": "1",
         },
@@ -1418,7 +1418,7 @@ def test_feedback2_non_json_cleanup_observation_is_still_an_orphan(
 
     with mock.patch.dict(
         os.environ,
-        {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EXOMEM_DISABLE_EMBEDDINGS": "1"},
+        {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EVERMATTER_DISABLE_EMBEDDINGS": "1"},
     ):
         run = execute_run(
             _mini_config(tmp_path, 2, "feedback2-non-json-orphan", provider="hybrid-rag-control"),
@@ -2134,18 +2134,18 @@ def _feedback6_custodied_context(tmp_path: Path, label: str):
 def test_exomem_retired_cases_do_not_reuse_cached_writer_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import doctor, writer_lease
+    from evermatter import doctor, writer_lease
     from lme.providers.exomem_direct import ExomemDirectProvider
     from lme.providers.lifecycle import run_provider_lifecycle
     from lme.providers.registry import provider_spec
     from membench.adapters.base import Profile
     from dataclasses import replace
 
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "unrelated"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "unrelated"))
     unrelated = writer_lease.get_manager()
     profile = Profile(name="runtime-only", settings={
-        "EXOMEM_DISABLE_EMBEDDINGS": "1", "EXOMEM_DISABLE_CLIP": "1",
-        "EXOMEM_DISABLE_WARMUP": "1", "EXOMEM_DISABLE_FILE_WATCHER": "1",
+        "EVERMATTER_DISABLE_EMBEDDINGS": "1", "EVERMATTER_DISABLE_CLIP": "1",
+        "EVERMATTER_DISABLE_WARMUP": "1", "EVERMATTER_DISABLE_FILE_WATCHER": "1",
     })
     statuses = []
     managers = []
@@ -2195,7 +2195,7 @@ def test_exomem_retired_cases_do_not_reuse_cached_writer_runtime(
 def test_exomem_writer_runtime_is_closed_even_after_partial_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setup_fails: bool,
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
     from lme.providers.exomem_direct import ExomemDirectProvider
     from membench.adapters.base import AdapterEnvironmentError
 
@@ -2204,7 +2204,7 @@ def test_exomem_writer_runtime_is_closed_even_after_partial_setup(
     managers = []
 
     def setup(workdir, _profile):
-        provider._adapter._set_env({"EXOMEM_WRITER_LEASE_STATE_DIR": str(workdir / "leases")})
+        provider._adapter._set_env({"EVERMATTER_WRITER_LEASE_STATE_DIR": str(workdir / "leases")})
         managers.append(writer_lease.get_manager())
         if setup_fails:
             provider._adapter._restore_env()
@@ -2814,7 +2814,7 @@ def test_feedback7_real_adapter_setup_and_ingest_catches_are_closed_and_unrender
 ) -> None:
     from membench.adapters.base import AdapterEnvironmentError, Profile
     from membench.adapters.exomem_local import ExomemLocalAdapter
-    from exomem import commands
+    from evermatter import commands
     from lme.adapter import LmeExomemAdapter
     from lme.dataset import load_dataset
     from lme.normalize import neutralize
@@ -2843,7 +2843,7 @@ def test_feedback7_real_adapter_setup_and_ingest_catches_are_closed_and_unrender
         ExomemLocalAdapter, "setup", lambda *_args: (_ for _ in ()).throw(hostile),
     )
     with pytest.raises(AdapterEnvironmentError, match="^direct provider setup failed$"):
-        adapter.setup(tmp_path / "work", Profile(name="fixture", settings={"EXOMEM_DISABLE_EMBEDDINGS": "1"}))
+        adapter.setup(tmp_path / "work", Profile(name="fixture", settings={"EVERMATTER_DISABLE_EMBEDDINGS": "1"}))
 
     adapter._vault = object()
     adapter._schema = object()

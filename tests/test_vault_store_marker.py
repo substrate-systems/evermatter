@@ -27,7 +27,7 @@ from test_vault_store_migration import (  # noqa: F401
     vault,
 )
 
-from exomem import (
+from evermatter import (
     doctor,
     epistemic_graph,
     lexstore,
@@ -35,8 +35,8 @@ from exomem import (
     server_runtime,
     writer_lease,
 )
-from exomem.collection_store import admission, connection, replica, schema
-from exomem.vault_store import availability, marker, mode
+from evermatter.collection_store import admission, connection, replica, schema
+from evermatter.vault_store import availability, marker, mode
 
 
 @pytest.fixture
@@ -46,14 +46,14 @@ def other_state_root(tmp_path):
 
 
 def on_state_root(monkeypatch, root):
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(root))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(root))
 
 
 def as_root(monkeypatch, tmp_path, name, *, state):
     """Act as one root over the vault: its own state root, lease state and lease holder name."""
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / state))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", name)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / f"lease-{name}"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / state))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", name)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / f"lease-{name}"))
 
 
 def admit_once(vault_root):
@@ -75,7 +75,7 @@ def rollback_that_publishes_nothing(vault_root, export, monkeypatch):
     with monkeypatch.context() as broken:
         broken.setattr(replica, "publish_replica", fail)
         # The failed hand-back leaves this owner's lease to expire.
-        broken.setenv("EXOMEM_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
+        broken.setenv("EVERMATTER_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
         rollback_apply(vault_root, export)
 
 
@@ -90,7 +90,7 @@ def rollback_that_dies_after_publishing(vault_root, export, monkeypatch):
     with monkeypatch.context() as broken:
         broken.setattr(replica, "publish_replica", publish_then_fail)
         # The failed hand-back leaves this owner's lease to expire.
-        broken.setenv("EXOMEM_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
+        broken.setenv("EVERMATTER_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
         rollback_apply(vault_root, export)
 
 
@@ -556,7 +556,7 @@ def test_a_migration_whose_claim_cannot_be_published_stays_in_file_mode_and_leav
     with monkeypatch.context() as broken:
         broken.setattr(replica, "publish_replica", fail_once_the_store_says_store)
         # The failed hand-back leaves this owner's lease to expire.
-        broken.setenv("EXOMEM_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
+        broken.setenv("EVERMATTER_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
         assert migrate_apply(vault) == 1
     assert not mode.store_mode_active(vault)
     assert marker.read_replica(vault).state == marker.CLEAR

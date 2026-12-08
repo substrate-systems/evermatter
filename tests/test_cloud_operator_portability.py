@@ -34,10 +34,10 @@ from test_collection_store_s1_gate import (
 from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, manifest_path
 
-from exomem import cloud_import_job, held_fs, state_migration, state_paths, vault_portability
-from exomem import cloud_operator_portability as operator
-from exomem.cloud_import import ArchiveRefused
-from exomem.collection_store import (
+from evermatter import cloud_import_job, held_fs, state_migration, state_paths, vault_portability
+from evermatter import cloud_operator_portability as operator
+from evermatter.cloud_import import ArchiveRefused
+from evermatter.collection_store import (
     admission,
     authority,
     chain,
@@ -104,11 +104,11 @@ def test_offline_cli_tar_and_cloud_restore_keep_a_wal_only_row(abc, tmp_path, mo
     script = """
 import os, sys
 from pathlib import Path
-import exomem
-assert Path(exomem.__file__).resolve().parent == Path(sys.argv[3]).resolve()
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope
+import evermatter
+assert Path(evermatter.__file__).resolve().parent == Path(sys.argv[3]).resolve()
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope
 handle = connection.open_writer(Path(sys.argv[1]), lease_check=lambda: True)
 with library_scope():
     writer = CollectionWriter(Path(sys.argv[2]), handle)
@@ -116,7 +116,7 @@ with library_scope():
     assert result["outcome"] == "committed"
 os._exit(0)
 """
-    package = Path(__file__).resolve().parents[1] / "src/exomem"
+    package = Path(__file__).resolve().parents[1] / "src/evermatter"
     subprocess.run([sys.executable, "-c", script, str(state / connection.STORE_FILENAME), str(vault),
                     str(package), CID, LATER], env=env, check=True, capture_output=True)
     assert (state / (connection.STORE_FILENAME + "-wal")).stat().st_size > 0
@@ -133,7 +133,7 @@ os._exit(0)
     authority.marker_path(vault).unlink()
     args = ["--vault", str(vault), "--host-root", str(host), "--original-vault", str(abc.root),
             "--source-state-directory", str(state), "--timeout-seconds", "20"]
-    completed = subprocess.run([sys.executable, "-m", "exomem.cloud_operator_portability", *args],
+    completed = subprocess.run([sys.executable, "-m", "evermatter.cloud_operator_portability", *args],
                                env=env, check=True, capture_output=True, text=True)
     receipt = json.loads(completed.stdout)
     assert receipt["ok"] and receipt["store"] == "prepared"
@@ -176,8 +176,8 @@ os._exit(0)
 
     monkeypatch.setattr(cloud_import_job, "_prove_restore_collections", prove_before_rename)
     if shutil.which("age") and shutil.which("age-keygen"):
-        monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-        monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "abcdefghijklmnop")
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "abcdefghijklmnop")
         request = _request()
         recipient = cloud_import_job.prepare(destination.parent, request.import_id, request.cell_id)
         ciphertext = subprocess.run(["age", "-r", recipient], input=tar.getvalue(), capture_output=True, check=True).stdout
@@ -189,7 +189,7 @@ os._exit(0)
         assert result == {"ok": True, "files": len(files), "bytes": request.declared_bytes}
         assert cloud_import_job.run_import(request, destination, lambda: pytest.fail("exact replay fetched ciphertext")) == result
     else:
-        from exomem.cloud_import import unpack_stream
+        from evermatter.cloud_import import unpack_stream
 
         staging = tmp_path / "unpacked"
         unpack_stream(io.BytesIO(tar.getvalue()), staging, max_bytes=1024 * 1024 * 20)
@@ -199,7 +199,7 @@ os._exit(0)
         assert dict(reader.execute("SELECT key,value FROM store_meta")) == expected_meta
         assert reader.execute("SELECT * FROM txns ORDER BY commit_seq").fetchall() == expected_history
         assert reader.execute("SELECT values_json FROM items WHERE item_key=?", (LATER,)).fetchone()
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "admitted-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "admitted-state"))
     with coordinator(tmp_path / "admitted-coordinator.sqlite"), serving_host(destination, tmp_path, "restored") as fresh:
         assert fresh.open()["status"] == "admitted"
         assert fresh.read_c() == ["Canonical", "WAL acknowledged"]
@@ -281,7 +281,7 @@ def test_cloud_collection_refusal_preserves_destination(abc, tmp_path, damage):
 
 def test_unwrapped_cloud_restore_keeps_an_ordinary_vault_directory(abc, tmp_path):
     """An authored vault/ child must not turn a valid unwrapped vault into an archive wrapper."""
-    from exomem.cloud_import import unpack_stream
+    from evermatter.cloud_import import unpack_stream
 
     source = shutil.copytree(abc.root, tmp_path / "incoming")
     _sentinel(source)
@@ -405,9 +405,9 @@ def test_large_old_replica_publishes_within_the_archive_pods_memory_limit(abc, t
 import resource, sys, json
 resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
 from pathlib import Path
-import exomem
-assert Path(exomem.__file__).resolve().parent == Path(sys.argv[1]).resolve()
-from exomem.cloud_operator_portability import prepare_export
+import evermatter
+assert Path(evermatter.__file__).resolve().parent == Path(sys.argv[1]).resolve()
+from evermatter.cloud_operator_portability import prepare_export
 result = prepare_export(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]),
                         source_state_directory=Path(sys.argv[5]), timeout_seconds=120)
 print(json.dumps(result))
@@ -550,7 +550,7 @@ def test_restored_generation_two_keeps_fresh_coordinator_refusal(abc, tmp_path, 
     marker["collection_store_fence"]["generation"] = 2
     authority.marker_path(target).write_text(json.dumps(marker))
     before = authority.read_marker(target)
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "generation-two-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "generation-two-state"))
     with coordinator(tmp_path / "fresh-coordinator.sqlite"), serving_host(target, tmp_path, "restored") as fresh:
         with pytest.raises(connection.CollectionStoreError, match="COLLECTION_STORE_MARKER_CONFLICT"):
             fresh.open()

@@ -18,10 +18,10 @@ from test_vault_store_page_cut import SECRET_TAG, note, store_vault
 from test_vault_store_readers import EXTERNAL
 from test_vault_store_visibility_parity import delete_pages
 
-from exomem import corpus_aware, working_set, working_set_index, working_set_resolve
-from exomem.governance import egress
-from exomem.governance.principal import request_scope
-from exomem.vault_store import read
+from evermatter import corpus_aware, working_set, working_set_index, working_set_resolve
+from evermatter.governance import egress
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import read
 
 
 def source(title, body, front=""):

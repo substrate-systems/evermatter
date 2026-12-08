@@ -9,9 +9,9 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-from exomem.cloud_import_windows import McpCell
-from exomem.commands import PRODUCT_COMMANDS
-from exomem.public_surface import help_for
+from evermatter.cloud_import_windows import McpCell
+from evermatter.commands import PRODUCT_COMMANDS
+from evermatter.public_surface import help_for
 
 # The cell's own help for the `file` operation, as `read_instructions` returns it, and the same help from a cell before its resident filer.
 CURRENT_HELP = help_for("imports.file", PRODUCT_COMMANDS)

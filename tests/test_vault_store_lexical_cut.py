@@ -23,10 +23,10 @@ from test_working_set_carry import (  # noqa: F401
     budget_free,
 )
 
-from exomem import bm25, commands, find, lexstore, working_set, working_set_runtime
-from exomem.governance import egress
-from exomem.governance.principal import request_scope
-from exomem.vault_store import read
+from evermatter import bm25, commands, find, lexstore, working_set, working_set_runtime
+from evermatter.governance import egress
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import read
 
 SECRET_TAG = "tags: [secret]\n"
 
@@ -168,7 +168,7 @@ def test_a_withheld_homonym_spends_no_witness_page_of_a_restricted_lookup(vault,
 def carry_terms(root, decided, monkeypatch):
     """The external caller's distinctive turn words and admitted page count, recording each stored
     note page that the read decided on its own."""
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     clear_reader_caches(root)
     publish = lexstore.LexicalStore._publish_verdicts
@@ -324,7 +324,7 @@ def test_a_dispatched_restricted_activation_carry_decides_no_stored_page_on_its_
     decision that another caller handed in, each stored page cost a release decision, withheld
     pages included, although the direct compile asked for none. The map lane reads the context
     catalogue, which this change leaves unguarded, so only the carry's admission is watched."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     _seed_carry_pages(vault)
     withheld = {
@@ -378,7 +378,7 @@ def test_a_dispatched_restricted_activation_decides_no_withheld_stored_page_on_i
     """The whole dispatched `activate_context` request, its map lane included, takes the caller's
     cut for the pages that the store holds. The map decided each catalogue entry on its own,
     withheld pages included, before it chose a single row."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     _seed_carry_pages(vault)
     write_pages(vault, {"Knowledge Base/Entities/People/Ada Quillon.md": entity_page("Ada Quillon")})
@@ -430,7 +430,7 @@ def test_a_restricted_task_discovery_decides_no_stored_page_on_its_own(vault, mo
     caller's cut decides the pages that the store holds."""
     from types import SimpleNamespace
 
-    from exomem import context_catalogue, context_views
+    from evermatter import context_catalogue, context_views
 
     released = {
         f"Knowledge Base/Notes/Grove/Grove {n:02d}.md": unit_page(f"Grove {n:02d}", f"Orchard note {n}. ^g")
@@ -464,8 +464,8 @@ def test_a_plan_anchor_whose_row_the_store_withholds_stays_withheld_behind_the_p
 
     from test_vault_store_page_cut import SECRET_TAG, note, store_vault
 
-    from exomem import context_catalogue, context_views, plan_row_release
-    from exomem.working_set_resolve import AnchorFacts, anchor_visible
+    from evermatter import context_catalogue, context_views, plan_row_release
+    from evermatter.working_set_resolve import AnchorFacts, anchor_visible
 
     board = "Knowledge Base/Planning/Board.md"
     store_vault(

@@ -22,11 +22,11 @@ from test_vault_store_browse_drill import HUB_LINKS, commit_drill_pages, run_pro
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 
-from exomem import commands, lexstore, readiness, structured_filters
-from exomem import find as find_module
-from exomem.cli_ops import OpError
-from exomem.governance import egress
-from exomem.governance.principal import request_scope
+from evermatter import commands, lexstore, readiness, structured_filters
+from evermatter import find as find_module
+from evermatter.cli_ops import OpError
+from evermatter.governance import egress
+from evermatter.governance.principal import request_scope
 
 NOTES = "Knowledge Base/Notes/Browse"
 OPEN = "Knowledge Base/Notes/Open"

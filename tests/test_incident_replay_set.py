@@ -58,7 +58,7 @@ def test_the_instructionless_launcher_serves_on_http(monkeypatch, tmp_path: Path
     argv = captured["argv"]
     assert argv[1:3] == ["-c", skills_client.INSTRUCTIONLESS_SERVER]
     assert "SERVER_INSTRUCTIONS = None" in argv[2]
-    assert captured["env"]["EXOMEM_SURFACE"] == "claude-ai"
+    assert captured["env"]["EVERMATTER_SURFACE"] == "claude-ai"
 
 
 def test_the_instructionless_launcher_serves_on_stdio(tmp_path: Path) -> None:
@@ -67,21 +67,21 @@ def test_the_instructionless_launcher_serves_on_stdio(tmp_path: Path) -> None:
     )
     assert entry["args"][:2] == ["-c", skills_client.INSTRUCTIONLESS_SERVER]
     assert "SERVER_INSTRUCTIONS = None" in entry["args"][1]
-    assert entry["env"]["EXOMEM_SURFACE"] == "claude-ai"
+    assert entry["env"]["EVERMATTER_SURFACE"] == "claude-ai"
 
 
 def test_an_ord_transport_serves_instructions_and_no_surface(monkeypatch, tmp_path: Path) -> None:
     entry = mcp_server(tmp_path / "two", Path(".").resolve())
-    assert entry["args"][:2] == ["-m", "exomem"]
-    assert "EXOMEM_SURFACE" not in entry["env"]
+    assert entry["args"][:2] == ["-m", "evermatter"]
+    assert "EVERMATTER_SURFACE" not in entry["env"]
     captured = _captured_popen(monkeypatch)
     root = tmp_path / "unit"
     root.mkdir()
     with server_module.loopback_mcp(root, tmp_path, lambda session: "minted"):
         pass
     argv = captured["argv"]
-    assert argv[1:3] == ["-m", "exomem"]
-    assert "EXOMEM_SURFACE" not in captured["env"]
+    assert argv[1:3] == ["-m", "evermatter"]
+    assert "EVERMATTER_SURFACE" not in captured["env"]
 
 
 def test_recall_context_classes_as_a_read(tmp_path: Path) -> None:
@@ -354,7 +354,7 @@ def test_a_fix_run_on_a_different_model_is_refused_before_sessions(
         ],
     )
     arm = tmp_path / "arm"
-    (arm / "src" / "exomem").mkdir(parents=True)
+    (arm / "src" / "evermatter").mkdir(parents=True)
     (arm / "plugins" / "claude-code").mkdir(parents=True)
     with pytest.raises(SystemExit, match=r"claude-opus-5-5.*claude-sonnet-5-5"):
         incidents.main(
@@ -379,13 +379,13 @@ def test_a_fix_run_on_a_different_model_is_refused_before_sessions(
 
 @pytest.mark.parametrize(
     "extra",
-    [["--surface", "mcp"], ["--max-turns", "99"], ["--arm-env", "main=EXOMEM_DISABLE_GRAPH_INDEX=1"], ["--repeats", "2"]],
+    [["--surface", "mcp"], ["--max-turns", "99"], ["--arm-env", "main=EVERMATTER_DISABLE_GRAPH_INDEX=1"], ["--repeats", "2"]],
 )
 def test_an_admission_run_refuses_conditions_its_line_cannot_record(tmp_path: Path, extra: list[str]) -> None:
     # The line records only client and model, so a changed surface, setting or turn cap would
     # admit evidence under conditions the record hides. Each refusal comes before any session.
     arm = tmp_path / "arm"
-    (arm / "src" / "exomem").mkdir(parents=True)
+    (arm / "src" / "evermatter").mkdir(parents=True)
     (arm / "plugins" / "claude-code").mkdir(parents=True)
     case = incidents.load_cases(None)[0]["id"]
     argv = ["--admit", "state", "--arm", f"main={arm}", "--case", case, "--run-root", str(tmp_path / "run"), *extra]
@@ -396,7 +396,7 @@ def test_an_admission_run_refuses_conditions_its_line_cannot_record(tmp_path: Pa
 
 def test_a_fix_run_preflights_its_two_arms(tmp_path: Path) -> None:
     arm = tmp_path / "arm"
-    (arm / "src" / "exomem").mkdir(parents=True)
+    (arm / "src" / "evermatter").mkdir(parents=True)
     (arm / "plugins" / "claude-code").mkdir(parents=True)
     case = incidents.load_cases(None)[0]["id"]
 
@@ -424,7 +424,7 @@ def test_a_fix_run_on_another_client_is_refused_before_any_session(tmp_path: Pat
     # A fix run on a client other than the admission line's would spend every real-model session
     # and only then fail to admit: the runner refuses it first.
     arm = tmp_path / "arm"
-    (arm / "src" / "exomem").mkdir(parents=True)
+    (arm / "src" / "evermatter").mkdir(parents=True)
     (arm / "plugins" / "claude-code").mkdir(parents=True)
     cases = incidents.load_cases(None)
     lines = admission.load_admissions(case_ids={case["id"] for case in cases})
@@ -458,7 +458,7 @@ def test_a_state_admission_runs_on_the_one_current_product_arm(tmp_path: Path) -
     # `--admit state` is the current product, not a before/after pair: two arms are refused
     # before any session.
     arm = tmp_path / "arm"
-    (arm / "src" / "exomem").mkdir(parents=True)
+    (arm / "src" / "evermatter").mkdir(parents=True)
     (arm / "plugins" / "claude-code").mkdir(parents=True)
     case = incidents.load_cases(None)[0]["id"]
     with pytest.raises(SystemExit, match="one arm"):

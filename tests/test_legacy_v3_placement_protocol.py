@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import held_fs, sidecar_store
-from exomem.governance import legacy_v3_placement, store
+from evermatter import held_fs, sidecar_store
+from evermatter.governance import legacy_v3_placement, store
 
 EVENT_ID = "a" * 64
 
@@ -26,7 +26,7 @@ def test_rollback_stage_leaf_refuses_nonopaque_event_ids(event_id: str) -> None:
 
 
 def _v3_snapshot(vault: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[bytes, str]:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(vault.parent / "machine-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(vault.parent / "machine-state"))
     path = store.sidecar_path(vault)
     path.parent.mkdir(parents=True)
     connection = sqlite3.connect(path)

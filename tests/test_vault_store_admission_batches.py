@@ -25,7 +25,7 @@ from test_vault_store_migration import (  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 
-from exomem import (
+from evermatter import (
     document_containers,
     find,
     find_corpus,
@@ -37,12 +37,12 @@ from exomem import (
     state_paths,
     warmup,
 )
-from exomem.collection_store import connection, preview
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import connector_boundary, egress, lifecycle, page_admission, policy
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.structured_collections import CollectionError
-from exomem.vault_store import ownership, read, write
+from evermatter.collection_store import connection, preview
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import connector_boundary, egress, lifecycle, page_admission, policy
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.structured_collections import CollectionError
+from evermatter.vault_store import ownership, read, write
 
 
 def test_single_page_content_check_does_not_read_unrelated_metadata(stored, writer, monkeypatch):  # noqa: F811
@@ -445,8 +445,8 @@ def test_a_scope_set_is_never_borrowed_from_another_page_with_the_same_subject_t
 def test_a_warm_scope_memo_follows_a_rearmed_registry_binding(vault, configured_boundary, monkeypatch):  # noqa: F811
     """Defect: a scope set that outlives the connector's registry binding leaves a page that the new binding
     assigns to a private scope released to the client that is denied that scope."""
-    from exomem import state_migration
-    from exomem.vocabulary import registry_specs
+    from evermatter import state_migration
+    from evermatter.vocabulary import registry_specs
 
     config, authenticate = configured_boundary
     first, second = "Knowledge Base/Notes/Ledger-a.md", "Knowledge Base/Notes/Ledger-b.md"
@@ -517,7 +517,7 @@ def test_store_absence_proof_rechecks_claims_supplied_bytes_and_next_commit(stor
     # A row can outlive its ownership; its former projection is then the canonical file again.
     (stored / plain).write_bytes(forged)
     with monkeypatch.context() as patch:
-        patch.setenv("EXOMEM_KB_DIRNAME", "Notebook")
+        patch.setenv("EVERMATTER_KB_DIRNAME", "Notebook")
         with read.request_snapshot(stored):
             assert read.owned_page(stored, plain) is None
             with pytest.raises(ValueError):
@@ -590,7 +590,7 @@ def test_equal_ranking_metadata_decodes_once_without_sharing_mutable_frontmatter
         for path, body in bodies.items()
     }
     decoded = []
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     load = vault_module.yaml_safe_load
 

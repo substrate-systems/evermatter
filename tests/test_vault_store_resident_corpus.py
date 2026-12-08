@@ -29,7 +29,7 @@ from test_vault_store_migration import vault  # noqa: F401  (the fixture that `s
 from test_vault_store_served import worker_writes
 from test_vault_store_write_cost import create, edit, grow
 
-from exomem import (
+from evermatter import (
     commands,
     find,
     foreground_priority,
@@ -41,11 +41,11 @@ from exomem import (
     semantic_language_registry,
     writer_lease,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault_store import (
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import (
     derivation,
     held,
     importer,
@@ -78,7 +78,7 @@ def audit_point(root):
 def full_build(root, monkeypatch):
     """The corpus built from nothing, as an installation with the cache off builds it."""
     with monkeypatch.context() as scoped:
-        scoped.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+        scoped.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
         return semantic_contract.build_corpus_context(root)
 
 
@@ -297,7 +297,7 @@ def test_the_corpus_a_commit_advances_equals_a_build_from_nothing(
     # `as_dict` leaves out the titles that the writer's resolver adds for paths with no page state here, and the
     # context that a reader gets carries none: the resident structural context holds them.
     with monkeypatch.context() as scoped:
-        scoped.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+        scoped.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
         cold = semantic_contract._build_corpus_context_with_census(warm)[0]
     assert dict(structural.unparsed_titles) == dict(cold.unparsed_titles)
 

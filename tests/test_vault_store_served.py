@@ -42,7 +42,7 @@ from test_vault_store_media import PICTURE, PICTURE_BYTES
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, vault  # noqa: F401
 from test_vault_store_write_path import bm25_paths, store_rows
 
-from exomem import (
+from evermatter import (
     commands,
     deferred_index,
     epistemic_graph,
@@ -68,15 +68,15 @@ from exomem import (
     warmup,
     writer_lease,
 )
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, runtime
-from exomem.governance import lifecycle
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.records import _due_state_carrier as record_due_state_carrier
-from exomem.vault_store import derivation, derive, importer, projector, read, rederive, write
-from exomem.vault_store import media as store_media
-from exomem.vault_store import mode as store_mode
-from exomem.writer_lease import get_manager
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, runtime
+from evermatter.governance import lifecycle
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.records import _due_state_carrier as record_due_state_carrier
+from evermatter.vault_store import derivation, derive, importer, projector, read, rederive, write
+from evermatter.vault_store import media as store_media
+from evermatter.vault_store import mode as store_mode
+from evermatter.writer_lease import get_manager
 
 pytestmark = pytest.mark.timeout(300)
 
@@ -96,7 +96,7 @@ def worker_writes(monkeypatch, enabled=True):
 
 def records_due_state(monkeypatch):
     """Give Records writes their due-state carrier, which the ``vault`` fixture turns off."""
-    from exomem import records
+    from evermatter import records
 
     monkeypatch.setattr(records, "_due_state_carrier", record_due_state_carrier)
 
@@ -188,7 +188,7 @@ def test_a_collection_snapshot_and_its_page_reads_share_the_same_commit(stored, 
 def test_store_occupancy_times_served_work_from_the_take(stored, service, caplog):  # noqa: F811
     import logging
 
-    from exomem import command_surface, metrics
+    from evermatter import command_surface, metrics
 
     server = runtime._SERVERS[stored.resolve()]
     occupied, finish = threading.Event(), threading.Event()
@@ -562,10 +562,10 @@ QUOKKA = {
 def test_a_cold_keyed_and_unkeyed_save_leave_the_corpus_build_to_startup(stored, monkeypatch):
     from test_collection_store_s1_gate import _until
 
-    from exomem import semantic_contract
+    from evermatter import semantic_contract
 
     worker_writes(monkeypatch)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.evict_corpus_context(stored)
     build = semantic_contract.collect_store_corpus
     entered, finish = threading.Event(), threading.Event()
@@ -604,12 +604,12 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
 ):
     from test_collection_store_s1_gate import _until
 
-    from exomem import request_budget, semantic_contract
-    from exomem.collection_store.preview import bound_writer
-    from exomem.governance import egress
+    from evermatter import request_budget, semantic_contract
+    from evermatter.collection_store.preview import bound_writer
+    from evermatter.governance import egress
 
     worker_writes(monkeypatch)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     real_invoke = writer_lease.LeaseManager.invoke
     postfilter = egress.postfilter
     invocations = []
@@ -680,9 +680,9 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
 def test_a_restricted_keyed_save_replays_through_the_worker_filter(stored, tmp_path, monkeypatch):
     from granted_writer import grant_writer
 
-    from exomem.collection_store.preview import bound_writer
-    from exomem.governance import egress
-    from exomem.governance.principal import effective_principal
+    from evermatter.collection_store.preview import bound_writer
+    from evermatter.governance import egress
+    from evermatter.governance.principal import effective_principal
 
     worker_writes(monkeypatch, False)
     govern(stored, ALPHA)
@@ -732,12 +732,12 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
 ):
     from test_collection_store_s1_gate import _until
 
-    from exomem import semantic_contract
-    from exomem.governance import egress
+    from evermatter import semantic_contract
+    from evermatter.governance import egress
 
     worker_writes(monkeypatch)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
-    monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
     hold_entered, release_hold = threading.Event(), threading.Event()
     filter_entered, release_filter = threading.Event(), threading.Event()
     attempted_advice = {}
@@ -825,15 +825,15 @@ def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
     from test_collection_store_s1_gate import _until
     from test_collection_store_service import held_handoff
 
-    from exomem import call_spans, semantic_contract
-    from exomem.collection_store.preview import bound_writer
-    from exomem.governance import egress
+    from evermatter import call_spans, semantic_contract
+    from evermatter.collection_store.preview import bound_writer
+    from evermatter.governance import egress
 
     worker_writes(monkeypatch)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     if cause in {"store_bootstrap", "store_idle_release"}:
         # A preferred replica can reclaim the grant in its renewal thread as soon as it releases it.
-        monkeypatch.setenv("EXOMEM_WRITER_LEASE_PREFERRED", "0")
+        monkeypatch.setenv("EVERMATTER_WRITER_LEASE_PREFERRED", "0")
     postfilter = egress.postfilter
     calls = []
     spans = []
@@ -920,13 +920,13 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
 ):
     from test_collection_store_s1_gate import _until
 
-    from exomem import semantic_contract
-    from exomem.collection_store import capability
-    from exomem.governance import egress
+    from evermatter import semantic_contract
+    from evermatter.collection_store import capability
+    from evermatter.governance import egress
 
     worker_writes(monkeypatch)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
-    monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
     filters = []
     postfilter = egress.postfilter
     slug = "terminal-cut-proof"
@@ -999,8 +999,8 @@ def claimed_work(root):
     import yaml
     from test_collection_store_writer import manifest_path
 
-    from exomem import due_state, semantic_contract
-    from exomem import vault as vault_module
+    from evermatter import due_state, semantic_contract
+    from evermatter import vault as vault_module
 
     path = manifest_path()
     server = runtime._SERVERS[root.resolve()]
@@ -1035,14 +1035,14 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
     from granted_writer import grant_writer
     from test_collection_store_s1_gate import _until
 
-    from exomem import due_state, memory_refs, semantic_contract, write_advice
-    from exomem import vault as vault_module
-    from exomem.collection_store.preview import bound_writer
-    from exomem.governance.principal import effective_principal
-    from exomem.vocabulary import instances
+    from evermatter import due_state, memory_refs, semantic_contract, write_advice
+    from evermatter import vault as vault_module
+    from evermatter.collection_store.preview import bound_writer
+    from evermatter.governance.principal import effective_principal
+    from evermatter.vocabulary import instances
 
     worker_writes(monkeypatch)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     # The Work collection is withheld from the external audience.
     govern(stored, "Knowledge Base/Records/Work/**")
     owner = principal = owner_principal(surface="mcp")
@@ -1156,7 +1156,7 @@ def test_store_thread_advice_and_replay_follow_the_callers_records_scope(
 ):
     from granted_writer import grant_writer
 
-    from exomem.vocabulary import instances
+    from evermatter.vocabulary import instances
 
     worker_writes(monkeypatch, False)
     govern(stored, "Knowledge Base/Records/Work/**")
@@ -1191,8 +1191,8 @@ def test_store_thread_advice_and_replay_follow_the_callers_records_scope(
 def test_write_reply_and_replay_withhold_records_advice_after_revocation(stored, tmp_path, monkeypatch):
     from granted_writer import grant_writer
 
-    from exomem.governance import policy
-    from exomem.vocabulary import instances
+    from evermatter.governance import policy
+    from evermatter.vocabulary import instances
 
     worker_writes(monkeypatch)
     govern(stored, "Knowledge Base/Records/Work/**")
@@ -1239,7 +1239,7 @@ def test_write_reply_and_replay_withhold_records_advice_after_revocation(stored,
 def test_a_routing_fault_costs_a_save_only_its_routing_advice(stored, monkeypatch):
     """Defect: a routing fault discarded every advice block of the save, such as the names it
     links that no page declares, and marked the whole advice failed."""
-    from exomem import structured_collections
+    from evermatter import structured_collections
 
     worker_writes(monkeypatch)
     command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
@@ -1289,7 +1289,7 @@ INLINE_SAVES = {
 def test_an_inline_save_keeps_its_quiet_routing_fault_with_the_switch_off(stored, monkeypatch, save):
     """Defect: the rollback arm (the worker switch off) answers a routing fault in a way that the
     save did not before the change. Before it, the fault cost the route without a mark."""
-    from exomem import structured_collections
+    from evermatter import structured_collections
 
     worker_writes(monkeypatch, False)
     tool, build = INLINE_SAVES[save]
@@ -1324,11 +1324,11 @@ def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
     """
     from test_collection_store_s1_gate import _until
 
-    from exomem import due_state, semantic_contract, semantic_writes, write_advice
-    from exomem.collection_store.preview import bound_writer
+    from evermatter import due_state, semantic_contract, semantic_writes, write_advice
+    from evermatter.collection_store.preview import bound_writer
 
     worker_writes(monkeypatch)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     runs, deltas = [], []
     inside, delta = write_advice.Run.inside, due_state.apply_observation_write_delta
 
@@ -1380,10 +1380,10 @@ def test_a_worker_edit_warms_the_resolver_off_the_store_thread(stored, monkeypat
     """
     from test_collection_store_s1_gate import _until
 
-    from exomem import find, freshness, semantic_contract, semantic_writes
+    from evermatter import find, freshness, semantic_contract, semantic_writes
 
     worker_writes(monkeypatch)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     live = (2, 1, "steady")
     monkeypatch.setattr(semantic_writes, "freshness", SimpleNamespace(
         **{**vars(freshness), "triple": lambda _root, scope: live if scope == "vault" else None}
@@ -1414,10 +1414,10 @@ def test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_stat
     review-state writes that need no snapshot are skipped with it, or run on the store thread."""
     from test_collection_store_s1_gate import _until
 
-    from exomem import capture_sweep, promotions, semantic_contract
+    from evermatter import capture_sweep, promotions, semantic_contract
 
     worker_writes(monkeypatch)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     writes = {}
 
     def on_thread(name, real):
@@ -1453,12 +1453,12 @@ def test_an_unreflected_observation_stays_pending_in_a_large_collection_after_re
     """Defect: a second full rebuild leaves a recent observation as an unrouted signal. Once a
     Record write makes the rebuild's reflection proof stale, a reader settles that signal with a
     census capped near 42 rows, so a larger collection drops the row and reads incomplete."""
-    from exomem import due_state, memory_refs
-    from exomem import vault as vault_module
-    from exomem.collection_store.preview import bound_writer
+    from evermatter import due_state, memory_refs
+    from evermatter import vault as vault_module
+    from evermatter.collection_store.preview import bound_writer
 
     worker_writes(monkeypatch)
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     with store_thread(stored), request_scope(owner_principal(surface="mcp")):
         server = runtime._SERVERS[stored.resolve()]
         work = claimed_work(stored)
@@ -1508,13 +1508,13 @@ def test_a_missing_projection_publishes_while_pages_keep_landing(stored, monkeyp
     from test_collection_store_s1_gate import _until
     from test_collection_store_writer import manifest_path
 
-    from exomem import due_state
-    from exomem.collection_store.preview import bound_writer
+    from evermatter import due_state
+    from evermatter.collection_store.preview import bound_writer
 
     worker_writes(monkeypatch, enabled)
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     # The rebuild runs in the background, as in a service.
-    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
     rebuilding = Queue()
     rebuild = due_state.recompute
 
@@ -1573,8 +1573,8 @@ def test_a_missing_projection_publishes_while_pages_keep_landing(stored, monkeyp
 
 def owner_coverage(root, collection):
     """What the owner's inspection reports as a collection's observation coverage."""
-    from exomem import due_state
-    from exomem.collection_store.preview import bound_writer
+    from evermatter import due_state
+    from evermatter.collection_store.preview import bound_writer
 
     def read_coverage():
         writer = bound_writer(root)
@@ -1591,8 +1591,8 @@ def owner_coverage(root, collection):
 
 def page_ref(root, path):
     """The memory ref that a saved page's observation is tracked by."""
-    from exomem import memory_refs
-    from exomem import vault as vault_module
+    from evermatter import memory_refs
+    from evermatter import vault as vault_module
 
     frontmatter, _, _ = vault_module.parse_frontmatter(
         read.owned_bytes(root, path).decode(), strict=True
@@ -1605,7 +1605,7 @@ def test_a_record_committed_after_a_saves_observation_logs_it(stored, monkeypatc
     payload without the observation, so coverage still owes an observation that a Record logs."""
     worker_writes(monkeypatch)
     records_due_state(monkeypatch)
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     with store_thread(stored):
         work = claimed_work(stored)
         saved = call(stored, "remember", **{**QUOKKA, "status": "active"})
@@ -1631,12 +1631,12 @@ def test_a_records_write_carries_recurrence_only_from_a_projection_that_holds_it
     from test_collection_store_s1_gate import _until
     from test_recurring_outcomes import INCIDENTS_PATH, incident_manifest
 
-    from exomem import due_state, due_state_queue
-    from exomem.collection_store import capability
+    from evermatter import due_state, due_state_queue
+    from evermatter.collection_store import capability
 
     worker_writes(monkeypatch)
     records_due_state(monkeypatch)
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     monkeypatch.setattr(
         capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1}
     )
@@ -1677,7 +1677,7 @@ def test_a_records_write_carries_recurrence_only_from_a_projection_that_holds_it
                 _until(lambda: INCIDENTS_PATH in (due_state.load(stored) or {}).get("recurrence", {}))
             if projection == "behind":
                 # A reply waits for its items only up to its allowance, as in a service.
-                monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+                monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
             if projection in {"behind", "failed"}:
                 monkeypatch.setattr(due_state, "_claim_values", drainer_apply)
 
@@ -1713,11 +1713,11 @@ def test_a_restart_holds_every_update_that_the_last_process_applied(stored, monk
     the whole projection although its file holds every update."""
     from test_collection_store_s1_gate import _until
 
-    from exomem import due_state, due_state_queue
+    from evermatter import due_state, due_state_queue
 
     worker_writes(monkeypatch)
     records_due_state(monkeypatch)
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     replace_json, recompute, values = due_state._replace_json, due_state.recompute, due_state._claim_values
     rebuilds = []
 
@@ -1743,7 +1743,7 @@ def test_a_restart_holds_every_update_that_the_last_process_applied(stored, monk
         if stop == "save_lost":
             # No save lands after this point, as when the process ends before its saver runs.
             monkeypatch.setattr(due_state, "_replace_json", process_stopped)
-            monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+            monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
         saved = call(stored, "remember", **{**QUOKKA, "status": "active"})
         if stop == "rebuild_lost":
             monkeypatch.setattr(due_state, "_claim_values", fails_on_the_drainer)
@@ -1754,7 +1754,7 @@ def test_a_restart_holds_every_update_that_the_last_process_applied(stored, monk
             assert receipt["outcome"] == "committed"
     monkeypatch.setattr(due_state, "_replace_json", replace_json)
     monkeypatch.setattr(due_state, "_claim_values", values)
-    monkeypatch.setenv("EXOMEM_SYNC_DUE_STATE_WARM", "1")
+    monkeypatch.setenv("EVERMATTER_SYNC_DUE_STATE_WARM", "1")
     monkeypatch.setattr(due_state, "recompute", counted)
     owed = [] if stop == "rebuild_lost" else [page_ref(stored, saved["path"])]
     expected = {"complete": True, "unreflected": [], "pending": owed}
@@ -1770,11 +1770,11 @@ def test_a_restored_vault_rebuilds_its_projection_once(stored, monkeypatch):
     is left out of the projection, and starts another rebuild of the whole projection."""
     from test_collection_store_s1_gate import _until
 
-    from exomem import due_state, due_state_queue
+    from evermatter import due_state, due_state_queue
 
     worker_writes(monkeypatch)
     records_due_state(monkeypatch)
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     recompute = due_state.recompute
     rebuilds = []
 
@@ -1809,11 +1809,11 @@ def test_a_save_keeps_the_projection_update_that_another_process_saved(stored, m
     then move past that commit, so the next start does not find the loss either."""
     from test_collection_store_s1_gate import _until
 
-    from exomem import due_state_queue
+    from evermatter import due_state_queue
 
     worker_writes(monkeypatch)
     records_due_state(monkeypatch)
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     offer = due_state_queue.offer
     recount = {
         **QUOKKA, "title": "Quokka census recount", "status": "active", "slug": "quokka-census-recount",
@@ -1845,11 +1845,11 @@ def test_a_records_save_leaves_the_unchanged_candidates_file_alone(stored, monke
     most of a large vault's projection, although a Records save does not change it."""
     from test_collection_store_s1_gate import _until
 
-    from exomem import due_state
+    from evermatter import due_state
 
     worker_writes(monkeypatch)
     records_due_state(monkeypatch)
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     main, candidates = due_state.state_path(stored), due_state.side_path(stored)
 
     def identity(path):
@@ -1882,14 +1882,14 @@ def test_a_rebuild_publishes_every_write_that_lands_while_it_builds(stored, monk
     holds those writes, and the replay applies them a second time."""
     from test_collection_store_s1_gate import _until
 
-    from exomem import due_state, due_state_queue
-    from exomem.collection_store.preview import bound_writer
-    from exomem.foreground_activity import background_scope
-    from exomem.governance.principal import library_scope
+    from evermatter import due_state, due_state_queue
+    from evermatter.collection_store.preview import bound_writer
+    from evermatter.foreground_activity import background_scope
+    from evermatter.governance.principal import library_scope
 
     worker_writes(monkeypatch)
     records_due_state(monkeypatch)
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     recompute, values = due_state.recompute, due_state._claim_values
     building, release, attempts = threading.Event(), threading.Event(), []
 
@@ -1943,7 +1943,7 @@ def test_a_rebuild_publishes_every_write_that_lands_while_it_builds(stored, monk
     if start == "cold":
         due_state.state_path(stored).unlink()
     # The rebuild runs in the background, as in a service.
-    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
     monkeypatch.setattr(due_state, "recompute", held_build)
     with store_thread(stored):
         if start == "cold":
@@ -1994,11 +1994,11 @@ def test_a_delta_that_always_fails_costs_one_rebuild_for_several_saves(stored, m
     each save, so a vault of any size spent its work on rebuilds while saves kept landing."""
     from test_collection_store_s1_gate import _until
 
-    from exomem import due_state, due_state_queue
+    from evermatter import due_state, due_state_queue
 
     worker_writes(monkeypatch)
     records_due_state(monkeypatch)
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     # Long enough that no second rebuild starts while the saves land, however slow the machine.
     monkeypatch.setattr(due_state_queue, "FAILED_APPLY_REBUILD_SECONDS", 3600.0)
     recompute, observe = due_state.recompute, due_state.apply_observation_write_delta
@@ -2055,7 +2055,7 @@ def test_a_worker_save_reserves_its_carrier_notice_while_the_store_thread_is_bus
     is reserved there, or is left out of the stored outcome that a replay reads."""
     from test_collection_store_s1_gate import _until
 
-    from exomem import (
+    from evermatter import (
         semantic_contract,
         topic_carrier_considerations,
         vocabulary_notifications,
@@ -2064,7 +2064,7 @@ def test_a_worker_save_reserves_its_carrier_notice_while_the_store_thread_is_bus
     )
 
     worker_writes(monkeypatch)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     work, notice = object(), {"kind": "carrier", "path": "a page the carrier names"}
     taken, outcomes, blockers = [], [], []
     merged, before = write_advice.Run.merged, write_advice.Run.before
@@ -2141,7 +2141,7 @@ def test_a_cut_save_replays_the_withheld_reason_when_advice_never_attached(
     from test_collection_store_s1_gate import _until
 
     worker_writes(monkeypatch)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     keyed = {**QUOKKA, "slug": "cut-before-advice", "idempotency_key": "cut-before-advice"}
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
@@ -2178,10 +2178,10 @@ def test_a_save_whose_advice_found_its_collector_closed_replays_the_not_attached
     stored outcome carried no mark, so a keyed replay presented the omission as the whole advice."""
     from test_collection_store_s1_gate import _until
 
-    from exomem import write_advice
+    from evermatter import write_advice
 
     worker_writes(monkeypatch)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     real_defer = write_advice.Collector.defer
 
     def defer_beside_a_close(collector, advice):
@@ -2210,10 +2210,10 @@ def test_a_served_save_marks_where_its_leaf_returned(stored, monkeypatch, enable
     every committed save on the S1 arm as missing its worker-side time (task 1.6)."""
     from test_collection_store_s1_gate import _until
 
-    from exomem import call_spans, command_surface
+    from evermatter import call_spans, command_surface
 
     worker_writes(monkeypatch, enabled)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     with store_thread(stored):
         if enabled:
             _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
@@ -2235,7 +2235,7 @@ def test_a_save_on_the_s1_arm_with_the_corpus_cache_off_builds_as_before(stored,
     """Defect that this guards: with the corpus cache off no builder runs and no corpus is ever
     resident, so the store thread's refusal answered every save `MUTATION_WARMING`."""
     worker_writes(monkeypatch)
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     with store_thread(stored):
         first = call(stored, "remember", **QUOKKA, slug="cache-off-first")
         second = call(stored, "remember", **QUOKKA, slug="cache-off-second")
@@ -2248,7 +2248,7 @@ def test_a_refusal_that_the_store_cannot_release_answers_a_retryable_busy(stored
     release, answered a code with no retry status and no remediation, so a client could not tell
     that the same save is safe to send again."""
     worker_writes(monkeypatch)
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     real_invoke = writer_lease.LeaseManager.invoke
 
     def refuse(manager, command, injected, *args, **kwargs):
@@ -2277,9 +2277,9 @@ def test_a_refusal_that_the_store_cannot_release_answers_a_retryable_busy(stored
 def test_a_refusal_whose_filter_fails_answers_as_the_store_thread_path_does(stored, monkeypatch):
     """Defect that this guards: a filter fault, which fails every retry the same way, answered a
     retryable busy on the S1 arm, so a client kept retrying a save that no retry could answer."""
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     real_invoke = writer_lease.LeaseManager.invoke
 
     def refuse(manager, command, injected, *args, **kwargs):
@@ -2308,9 +2308,9 @@ def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_fil
     from test_collection_store_s1_gate import LATER
     from test_collection_store_writer import CID
 
-    from exomem import capabilities
-    from exomem.collection_store.preview import bound_writer
-    from exomem.governance import egress
+    from evermatter import capabilities
+    from evermatter.collection_store.preview import bound_writer
+    from evermatter.governance import egress
 
     worker_writes(monkeypatch, False)
     descriptor = capabilities.ActiveSurfaceDescriptor(
@@ -2354,10 +2354,10 @@ def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_f
     from test_collection_store_writer import CID
     from test_governance_egress import SCOPE_ID, write_rule, write_scope
 
-    from exomem import capabilities
-    from exomem.collection_store.preview import bound_writer
-    from exomem.governance import egress
-    from exomem.governance.principal import effective_principal
+    from evermatter import capabilities
+    from evermatter.collection_store.preview import bound_writer
+    from evermatter.governance import egress
+    from evermatter.governance.principal import effective_principal
 
     worker_writes(monkeypatch, False)
     write_scope(stored, paths=f"Records/Work/Items/{LATER}.md", name="Dispatch")
@@ -3297,7 +3297,7 @@ def test_a_busy_boundary_leaves_bookkeeping_for_the_next_pass_and_logs_no_error(
     assert passed.busy and passed.settled == 0 and passed.deferred == {}
     assert created in queued(stored), "the intent stays queued"
     assert imported.unjudged == {ALPHA: importer.BOUNDARY_BUSY} and imported.imported == []
-    assert [r for r in caplog.records if r.name.startswith("exomem.vault_store")] == []
+    assert [r for r in caplog.records if r.name.startswith("evermatter.vault_store")] == []
 
     assert projector.Projector(stored).run_pass().projected >= 1
     assert importer.Importer(stored).import_paths([ALPHA]).imported == [ALPHA]
@@ -3410,7 +3410,7 @@ def test_a_served_start_gives_a_media_file_dropped_on_disk_its_companion_page(
     none, and its content stays out of search and recall."""
     dropped = f"{NOTES}/dropped.png"
     (stored / dropped).write_bytes(PICTURE_BYTES)
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
     caplog.set_level("WARNING")
 
     assert server_runtime._start_media_worker(stored) is None
@@ -3426,7 +3426,7 @@ def test_a_served_start_runs_no_whole_vault_graph_rebuild_over_file_modes_graph_
     """A served start whose graph drain pays file mode's graph debt with whole-vault rebuilds of
     the sidecar. No store-mode reader opens the sidecar (D9). When such a rebuild could not
     publish, it left its marker and retried for the life of the process."""
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
     caplog.set_level(logging.INFO)
     # File mode's debt: graph repair queued in the deferred index, as a file-mode write leaves it
     # when migration has not drained it, and the barrier that a stopped rebuild leaves on the sidecar.
@@ -3451,7 +3451,7 @@ def test_a_served_start_runs_no_whole_vault_graph_rebuild_over_file_modes_graph_
 
 def test_store_mode_restart_admits_retrieval_without_a_file_catalogue(stored, monkeypatch):
     """The canonical store can serve even if its former Markdown catalogue never warms."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
 
     def file_catalogue_is_stale(*_args, **_kwargs):
         pytest.fail("store-mode startup tried to rebuild the file catalogue")
@@ -3523,7 +3523,7 @@ def test_store_mode_standby_waits_when_the_graph_table_is_missing(stored):
 
 def test_store_mode_startup_retries_a_temporary_read_failure(stored, monkeypatch):
     """A quiet worker can recover without a health probe or the file event indexes."""
-    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EVENT_INDEXES", "1")
     monkeypatch.setattr(server_runtime, "CATALOGUE_RECOVERY_FIRST_BACKOFF_SECONDS", 0.01)
     snapshot = read.snapshot
     failed = False
@@ -3560,8 +3560,8 @@ def test_a_save_after_a_restart_is_not_held_behind_a_graph_snapshot_proof(
     """A restart whose graph snapshot proof takes minutes, as it took 100 s over 17,000 pages.
     Store mode keeps its graph rows in the store, yet every save was refused as warming until the
     proof of file mode's sidecar ended."""
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     release = threading.Event()
     real = epistemic_graph.EpistemicGraphIndex.adopt_published_snapshot
 
@@ -3748,15 +3748,15 @@ def http_replica(root, tmp_path, name, *, activation_after=None):
     listener.close()
     env = {
         **os.environ,
-        "EXOMEM_REST_API_KEY": REST_KEY,
-        "EXOMEM_WRITER_LEASE_REPLICA_ID": name,
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / f"lease-{name}"),
-        "EXOMEM_WRITER_LEASE_PREFERRED": "0",
-        "EXOMEM_LOG_DIR": str(tmp_path / f"logs-{name}"),
-        "EXOMEM_DISABLE_EMBEDDINGS": "1",
-        "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-        "EXOMEM_DISABLE_FILE_WATCHER": "1",
-        "EXOMEM_DISABLE_WARMUP": "1",
+        "EVERMATTER_REST_API_KEY": REST_KEY,
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID": name,
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / f"lease-{name}"),
+        "EVERMATTER_WRITER_LEASE_PREFERRED": "0",
+        "EVERMATTER_LOG_DIR": str(tmp_path / f"logs-{name}"),
+        "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+        "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+        "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+        "EVERMATTER_DISABLE_WARMUP": "1",
     }
     log_path = tmp_path / f"{name}.log"
     script = Path(__file__).resolve().parents[1] / "scripts" / "e2e_http_server.py"
@@ -3767,7 +3767,7 @@ def http_replica(root, tmp_path, name, *, activation_after=None):
             sys.executable, "-c", """
 import runpy
 import sys
-from exomem.server_runtime import LocalRuntimeActivation
+from evermatter.server_runtime import LocalRuntimeActivation
 
 delay = float(sys.argv.pop(1))
 script = sys.argv.pop(1)
@@ -3824,12 +3824,26 @@ def sigterm_delivered():
         pytest.skip("Windows has no SIGTERM delivery")
 
 
-def remember(replica, title):
+def remember(replica, title, slug=None):
     return replica.post(
         "remember",
         {"content": f"# {title}\n\n## Claim\n\nWriter-lease serialization.\n", "title": title,
-         "note_type": "insight", "status": "draft"},
+         "note_type": "insight", "status": "draft", **({"slug": slug} if slug else {})},
     )
+
+
+def committed_page(root, written, slug):
+    """The stored path of the page that a successful save named by ``slug``.
+
+    A loaded host can answer a save "Not confirmed yet", with a receipt and no path, and commit it
+    a moment later. So the page is found in the store, after its commit.
+    """
+    deadline = time.monotonic() + 60
+    while not (rows := store_rows(root, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")):
+        assert time.monotonic() < deadline, written
+        time.sleep(0.25)
+    [(path,)] = rows
+    return path
 
 
 @pytest.mark.timeout(600)
@@ -3840,13 +3854,13 @@ def test_a_service_stopped_before_it_activated_still_projects_the_write_it_accep
     stops: a stop that drains only a started projector leaves the write's projections queued, so
     the person's page has no file until a service starts again."""
     with http_replica(stored, tmp_path, "unactivated", activation_after=600) as service:
-        written = remember(service, "Accepted before activation")
+        written = remember(service, "Accepted before activation", slug="accepted-before-activation")
         assert written["success"] is True, written
+        page = committed_page(stored, written, "accepted-before-activation")
         service.process.terminate()
         service.process.wait(60)
     left = store_rows(stored, "SELECT path, revision, queued_at FROM store_projection_queue")
     assert left == [], (left, service.log.read_text(encoding="utf-8")[-6000:])
-    page = written["data"]["path"]
     assert (stored / page).read_bytes() == read.owned_bytes(stored, page)
     assert service.process.returncode == -signal.SIGTERM
 
@@ -3898,10 +3912,10 @@ def test_a_follower_writes_no_projection_until_it_takes_the_lease(stored, tmp_pa
                 time.sleep(0.1)
             leader.close()
             deadline = time.monotonic() + 60
-            while not (own := remember(follower, "Follower note")).get("success"):
+            while not (own := remember(follower, "Follower note", slug="follower-note")).get("success"):
                 assert time.monotonic() < deadline, own
                 time.sleep(0.25)
-            projected = (page, own["data"]["path"])
+            projected = (page, committed_page(stored, own, "follower-note"))
             deadline = time.monotonic() + 60
             # Each file comes to hold what the store holds, once the follower leads.
             while any(
@@ -3952,12 +3966,12 @@ def test_an_idle_service_writes_after_a_cli_command_of_its_replica_hands_back_th
         for attempt in range(5):
             idle(tmp_path / "lease-shared")
             command = subprocess.run(
-                [sys.executable, "-m", "exomem", "remember", "--title", f"From command {attempt}",
+                [sys.executable, "-m", "evermatter", "remember", "--title", f"From command {attempt}",
                  "--content", "# From the command\n\n## Claim\n\nA one-shot write.\n",
                  "--field", "note_type=insight", "--field", "status=draft", "--json"],
-                env={**os.environ, "EXOMEM_WRITER_LEASE_REPLICA_ID": "shared",
-                     "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-shared"),
-                     "EXOMEM_WRITER_LEASE_PREFERRED": "0", "EXOMEM_DISABLE_EMBEDDINGS": "1"},
+                env={**os.environ, "EVERMATTER_WRITER_LEASE_REPLICA_ID": "shared",
+                     "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-shared"),
+                     "EVERMATTER_WRITER_LEASE_PREFERRED": "0", "EVERMATTER_DISABLE_EMBEDDINGS": "1"},
                 capture_output=True, text=True, timeout=300,
             )
             assert command.returncode == 0, command.stdout[-2000:] + command.stderr[-2000:]
@@ -3980,7 +3994,7 @@ STARTS_AND_WAITS = """
 import asyncio, sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from exomem.server import ExomemFastMCP
+from evermatter.server import ExomemFastMCP
 
 started = Path(sys.argv[1])
 
@@ -4036,7 +4050,7 @@ starting, raised = marks.with_suffix(".starting"), marks.with_suffix(".raised")
 blocked = startup in ("masked", "all blocked")
 if blocked:  # the main thread blocks SIGTERM, as an embedding caller can, and so every later thread
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-from exomem.server import ExomemFastMCP
+from evermatter.server import ExomemFastMCP
 
 def mark(word):
     with marks.open("a", encoding="utf-8") as out:
@@ -4184,7 +4198,7 @@ ENDS_WITHOUT_UVICORNS_SHUTDOWN = """
 import asyncio, sys
 from contextlib import asynccontextmanager
 import uvicorn
-from exomem.server import ExomemFastMCP
+from evermatter.server import ExomemFastMCP
 
 ending, teardown, marks = sys.argv[1], sys.argv[2], []
 tearing = asyncio.Event()
@@ -4311,7 +4325,7 @@ def test_a_writer_that_renames_a_trashed_binary_while_the_projector_is_about_to_
 
     monkeypatch.setattr(projector, "observe", looking_early)
     monkeypatch.setattr(reserved_paths, "move_generic_path", renaming_first)
-    caplog.set_level("WARNING", logger="exomem.vault_store")
+    caplog.set_level("WARNING", logger="evermatter.vault_store")
     loop = idle_service_projector(stored, poll_seconds=0.02)
     try:
         result = call(
@@ -4342,9 +4356,9 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
 ):
     """A drain that holds the vault boundary for its whole queue, so a foreground write waits for
     all of it and fails at the mutation timeout, or a drain that logs or fails on a busy boundary.
-    Sized by ``EXOMEM_SERVED_DRILL_INTENTS``; ``EXOMEM_SERVED_DRILL_REPORT`` names a file for the
+    Sized by ``EVERMATTER_SERVED_DRILL_INTENTS``; ``EVERMATTER_SERVED_DRILL_REPORT`` names a file for the
     measurements."""
-    intents = int(os.environ.get("EXOMEM_SERVED_DRILL_INTENTS", "40"))
+    intents = int(os.environ.get("EVERMATTER_SERVED_DRILL_INTENTS", "40"))
     holds: dict[str, list[float]] = {}
     real = projector._holding_boundary
 
@@ -4395,7 +4409,7 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
         time.sleep(0.2)
     baseline = [foreground(f"before {n}") for n in range(2)]
     holds.clear()
-    caplog.set_level("WARNING", logger="exomem.vault_store")
+    caplog.set_level("WARNING", logger="evermatter.vault_store")
     # The service's own projector loop, which a busy pass sends to its next poll.
     loop = projector.Projector(stored)
     began = time.monotonic()
@@ -4450,9 +4464,9 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
         "load_average": [round(x, 1) for x in os.getloadavg()] if hasattr(os, "getloadavg") else None,
     }
     print(json.dumps(figures))
-    if report := os.environ.get("EXOMEM_SERVED_DRILL_REPORT"):
+    if report := os.environ.get("EVERMATTER_SERVED_DRILL_REPORT"):
         Path(report).write_text(json.dumps(figures, indent=1), encoding="utf-8")
-    assert [r.getMessage() for r in caplog.records if r.name.startswith("exomem.vault_store")] == []
+    assert [r.getMessage() for r in caplog.records if r.name.startswith("evermatter.vault_store")] == []
     assert sorted(imported.imported) == sorted(batch)
     # A hold is one record or one batch: far inside the timeout that a foreground writer waits.
     timeout = get_manager()._mutation_timeout_seconds
@@ -4470,11 +4484,11 @@ def test_an_http_upload_commits_on_the_store_thread(stored, upload_env, monkeypa
     import httpx
     from fastmcp import FastMCP
 
-    from exomem import server_transfer
-    from exomem.governance import principal
+    from evermatter import server_transfer
+    from evermatter.governance import principal
 
     root, who, app = upload_env
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "sekret")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sekret")
     plain = FastMCP("plain-upload")
     server_transfer.register_transfer_routes(plain, vault_root=root, media_worker=None)
 
@@ -4503,6 +4517,349 @@ def test_an_http_upload_commits_on_the_store_thread(stored, upload_env, monkeypa
     assert posted.json()["hash"] == hashlib.sha256(LABEL + b" receipt").hexdigest()
 
 
+def test_an_arrival_save_whose_reply_is_withheld_after_its_commit_reports_it_stored(stored, upload_env, monkeypatch):  # noqa: F811
+    """Defect: a destination ticket's save committed on the store thread, but releasing its reply
+    could not take a terminal read, so the worker answered `{request_id, withheld, committed: true}`.
+    The arrival save indexed `result["files"]` on it, the KeyError escaped as HTTP 500 and the
+    ticket's status record read `unknown` — while the file and its page were filed. The save must
+    read the outcome at its destination instead of indexing the reply."""
+    from evermatter import upload_handoff
+    from evermatter.governance import principal
+
+    root, who, app = upload_env
+    worker_writes(monkeypatch)
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            ticket = commands.op_transfer_artifact(
+                root, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
+            )
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            arrived = _send(app, ticket["token"])
+        with principal.request_scope(who):
+            status = upload_handoff.read_status(root, ticket["status"])
+
+    assert arrived.status_code == 201, arrived.text
+    receipt = arrived.json()
+    assert receipt["state"] == "stored", receipt
+    assert receipt["stored_path"].endswith("Evidence/northwind-hp7/warranty/label.png")
+    assert receipt["hash"] == hashlib.sha256(LABEL).hexdigest()
+    assert receipt["derived_sync"] == "pending"
+    assert status["state"] == "saved", status
+    assert hashlib.sha256((root / receipt["stored_path"]).read_bytes()).hexdigest() == receipt["hash"]
+
+
+def test_a_plain_upload_whose_reply_is_withheld_after_its_commit_reports_it_stored(stored, upload_env, monkeypatch):  # noqa: F811
+    """The `/upload` door takes the same receipt recovery as the arrival save: its save committed on
+    the store thread, the reply was withheld, and indexing `result["path"]` on it answered 500 while
+    the file was filed. The door must answer the outcome it recovers at the destination."""
+    import httpx
+    from fastmcp import FastMCP
+
+    from evermatter import server_transfer
+
+    root, _who, _app = upload_env
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sekret")
+    plain = FastMCP("plain-upload-withheld")
+    server_transfer.register_transfer_routes(plain, vault_root=root, media_worker=None)
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    async def post_plain():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=plain.http_app()), base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={"Authorization": "Bearer sekret"},
+                files={"file": ("receipt.png", LABEL, "image/png")},
+                data={"scope": "northwind-hp7", "category": "receipts"},
+            )
+
+    with store_thread(stored):
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            posted = asyncio.run(post_plain())
+
+    assert posted.status_code == 201, posted.text
+    receipt = posted.json()
+    assert receipt["state"] == "stored", receipt
+    assert receipt["stored_path"].endswith("Evidence/northwind-hp7/receipts/receipt.png")
+    assert receipt["hash"] == hashlib.sha256(LABEL).hexdigest()
+    assert hashlib.sha256((root / receipt["stored_path"]).read_bytes()).hexdigest() == receipt["hash"]
+
+
+def test_an_upload_session_commit_whose_reply_is_withheld_reports_it_stored(stored, monkeypatch):
+    """A resumable evidence session's commit takes the same receipt: its save committed on the
+    store thread and its reply was withheld, so the commit reports the stored outcome it
+    recovers at the destination."""
+    from evermatter import server_transfer, upload_sessions
+
+    worker_writes(monkeypatch)
+    digest = hashlib.sha256(LABEL).hexdigest()
+    target = {"lane": "evidence", "filename": "label.png", "scope": "northwind-hp7",
+              "category": "warranty", "description": None, "raw_protection": False,
+              "archive": None, "diarize": None}
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        session, _secret = upload_sessions.create(
+            stored, binding="withheld-commit", length=len(LABEL), sha256=digest, target=target,
+            max_bytes=upload_sessions.DEFAULT_MAX_BYTES,
+        )
+        patch = upload_sessions.Patch(session, 0, len(LABEL))
+        patch.write(LABEL)
+        patch.close()
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            receipt = server_transfer.commit_session(stored, session.part, session.record)
+
+    assert receipt["state"] == "stored", receipt
+    assert receipt["hash"] == digest
+    assert (stored / receipt["stored_path"]).read_bytes() == LABEL
+
+
+def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_receipt(stored, monkeypatch):
+    """A resumable evidence session whose committed reply nothing recovers must not record the
+    honest-unknown receipt as final: the commit ends retryable, and a retry without the fault
+    finishes the session with the true receipt."""
+    from evermatter import server_transfer, upload_sessions
+
+    worker_writes(monkeypatch)
+    digest = hashlib.sha256(LABEL).hexdigest()
+    target = {"lane": "evidence", "filename": "label.png", "scope": "northwind-hp7",
+              "category": "warranty", "description": None, "raw_protection": False,
+              "archive": None, "diarize": None}
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        session, _secret = upload_sessions.create(
+            stored, binding="withheld-commit-miss", length=len(LABEL), sha256=digest, target=target,
+            max_bytes=upload_sessions.DEFAULT_MAX_BYTES,
+        )
+        patch = upload_sessions.Patch(session, 0, len(LABEL))
+        patch.write(LABEL)
+        patch.close()
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            cut.setattr(server_transfer, "_recovered_evidence_receipt", lambda *a, **k: None)
+            with pytest.raises(upload_sessions.CommitFailed) as outcome:
+                server_transfer.commit_session(stored, session.part, session.record)
+        assert outcome.value.retryable
+        receipt = server_transfer.commit_session(stored, session.part, session.record)
+
+    assert receipt["state"] in ("stored", "already_stored"), receipt
+    assert receipt["hash"] == digest
+    assert (stored / (receipt.get("stored_path") or receipt["path"])).read_bytes() == LABEL
+
+
+def test_a_source_upload_whose_reply_is_withheld_after_its_commit_reports_unknown(stored, upload_env, monkeypatch):  # noqa: F811
+    """A committed Source capture whose reply is withheld answers the honest unknown receipt:
+    `unknown` with `REPLY_WITHHELD` and the worker's reason in diagnostics, no redeem step. A
+    digest lookup cannot stand in for it: every Source upload writes its own page even for
+    bytes already stored, so a digest hit names another capture's page, not this outcome."""
+    import httpx
+    from fastmcp import FastMCP
+
+    from evermatter import server_transfer, upload_tokens
+
+    root, _who, _app = upload_env
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sekret")
+    plain = FastMCP("plain-upload-source-withheld")
+    server_transfer.register_transfer_routes(plain, vault_root=root, media_worker=None)
+    handoff = upload_tokens.mint_for_endpoint("sekret", "https://capture.example", lane="source")
+    data = b"Raw material kept for a later note."
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    async def post_source(title):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=plain.http_app()), base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={"Authorization": "Bearer " + handoff["token"]},
+                files={"file": ("material.bin", data, "application/octet-stream")},
+                data={"source_kind": "session", "title": title},
+            )
+
+    with store_thread(stored):
+        first = asyncio.run(post_source("First capture"))
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            second = asyncio.run(post_source("Second capture"))
+
+    assert first.status_code == 201, first.text
+    assert "first-capture" in first.json()["path"], first.json()
+    assert second.status_code == 201, second.text
+    receipt = second.json()
+    assert receipt["state"] == "unknown", receipt
+    assert receipt["code"] == "REPLY_WITHHELD", receipt
+    assert receipt["diagnostics"]["withheld"]["reason"] == "terminal_read_not_taken"
+    assert "first-capture" not in second.text
+    assert "path" not in receipt and "next" not in receipt
+    # The withheld reply's capture committed its own page beside the first capture's.
+    assert store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", "%second-capture%"), second.text
+
+
+def test_a_committed_arrival_save_the_name_lookup_misses_reports_already_stored(stored, upload_env, monkeypatch):  # noqa: F811
+    """A save whose commit only added its family to an earlier page left no artifact at its own
+    name, so the name lookup alone read the committed outcome as unknown and the reply named a
+    spent hold for a redeem that cannot work. The digest lookup finds the outcome."""
+    from evermatter import upload_handoff
+    from evermatter.governance import principal
+
+    root, who, app = upload_env
+    worker_writes(monkeypatch)
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            first = commands.op_transfer_artifact(
+                root, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
+            )
+            second = commands.op_transfer_artifact(
+                root, operation="upload", lane="evidence", scope="northwind-hp7", category="manuals",
+            )
+        stored_reply = _send(app, first["token"])
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            arrived = _send(app, second["token"])
+        with principal.request_scope(who):
+            status = upload_handoff.read_status(root, second["status"])
+
+    assert stored_reply.status_code == 201, stored_reply.text
+    assert stored_reply.json()["state"] == "stored", stored_reply.json()
+    assert arrived.status_code == 201, arrived.text
+    receipt = arrived.json()
+    assert receipt["state"] == "already_stored", receipt
+    assert receipt["family_added"] is True, receipt
+    assert receipt["families"] == [
+        {"scope": "northwind-hp7", "category": "warranty"},
+        {"scope": "northwind-hp7", "category": "manuals"},
+    ]
+    assert receipt["hash"] == hashlib.sha256(LABEL).hexdigest()
+    assert "next" not in receipt and "file" not in receipt
+    assert status["state"] == "saved", status
+
+
+def test_a_committed_arrival_save_that_nothing_finds_reports_unknown(stored, upload_env, monkeypatch):  # noqa: F811
+    """When no destination read finds a committed save, the reply's top-level state is `unknown`
+    with `REPLY_WITHHELD`, the worker's internal reason stays in diagnostics, and the reply
+    carries no spent hold or redeem step."""
+    from evermatter import server_transfer, upload_handoff
+    from evermatter.governance import principal
+
+    root, who, app = upload_env
+    worker_writes(monkeypatch)
+    monkeypatch.setattr(server_transfer, "_recovered_evidence_receipt", lambda *a, **k: None)
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            ticket = commands.op_transfer_artifact(
+                root, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
+            )
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            arrived = _send(app, ticket["token"])
+        with principal.request_scope(who):
+            status = upload_handoff.read_status(root, ticket["status"])
+
+    assert arrived.status_code == 201, arrived.text
+    receipt = arrived.json()
+    assert receipt["state"] == "unknown", receipt
+    assert receipt["save"] == {
+        "state": "unknown",
+        "code": "REPLY_WITHHELD",
+        "reason": "the save committed but where it was filed is not known yet",
+        "diagnostics": {"withheld": {"state": "unavailable", "reason": "terminal_read_not_taken"}},
+    }
+    assert "next" not in receipt and "file" not in receipt
+    assert status["state"] == "unknown", status
+    assert status["code"] == "REPLY_WITHHELD"
+    assert status["diagnostics"]["withheld"]["reason"] == "terminal_read_not_taken"
+
+
+def test_a_stored_artifact_is_read_from_the_store_right_after_its_commit(stored, monkeypatch):
+    """`stored_artifact` must find a save's page before the projector writes it.
+
+    In store mode the committed sidecar is a stored page with no file yet, so the disk alone
+    reads it as missing and a committed save recovers as `unknown` instead of `stored`."""
+    from evermatter import preserve as preserve_module
+
+    worker_writes(monkeypatch)
+    content = "Invented label NW7-2611-0042.\n"
+    sha256 = hashlib.sha256(content.encode()).hexdigest()
+    with store_thread(stored):
+        saved = call(
+            stored, "preserve_evidence", scope="northwind-hp7", category="warranty",
+            filename="label.txt", content=content,
+        )
+        saved_path = saved.get("path") or saved.get("stored_path")
+        sidecar_rel = f"{saved_path}.md"
+        sidecar = stored / sidecar_rel
+        found = preserve_module.stored_artifact(
+            stored, scope="northwind-hp7", category="warranty", filename="label.txt", sha256=sha256,
+        )
+
+    assert saved_path, saved
+    assert not sidecar.exists(), "the committed page was projected to a file; the test proves nothing"
+    assert found is not None
+    assert found.hash == sha256
+    assert found.path == saved_path
+    assert found.sidecar_path == sidecar_rel
+    assert isinstance(found.ref, str) and found.ref
+
+
+def test_a_stored_artifact_absent_from_the_store_is_not_found_on_disk(stored, monkeypatch):
+    """When the store serves the page's path but holds no page for it, the artifact is absent:
+    a divergent file on disk must not stand in for a page the store never committed."""
+    from evermatter import preserve as preserve_module
+
+    worker_writes(monkeypatch)
+    content = b"Invented label NW7-2611-0042 bytes.\n"
+    sha256 = hashlib.sha256(content).hexdigest()
+    with store_thread(stored):
+        artifact, protected = preserve_module.evidence_artifact(
+            stored, scope="northwind-hp7", category="warranty", filename="diverged.bin",
+        )
+        sidecar = preserve_module._sidecar_path(artifact, protected=protected)
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_bytes(content)
+        sidecar.write_text(
+            "---\nevermatter_id: 11111111-2222-3333-4444-555555555555\n"
+            "title: Diverged\n---\n# Diverged\n",
+            encoding="utf-8",
+        )
+        found = preserve_module.stored_artifact(
+            stored, scope="northwind-hp7", category="warranty", filename="diverged.bin", sha256=sha256,
+        )
+
+    assert found is None
+
+
 def test_a_restricted_save_succeeds_beside_a_summary_collection_it_cannot_see(
     stored, tmp_path, monkeypatch
 ):
@@ -4514,10 +4871,10 @@ def test_a_restricted_save_succeeds_beside_a_summary_collection_it_cannot_see(
     from granted_writer import grant_writer
     from test_collection_store_writer import CID, manifest_path, manifest_text
 
-    from exomem import structured_collections as collections
-    from exomem.collection_store import capability
-    from exomem.collection_store.connection import CollectionStoreError
-    from exomem.vocabulary import instances
+    from evermatter import structured_collections as collections
+    from evermatter.collection_store import capability
+    from evermatter.collection_store.connection import CollectionStoreError
+    from evermatter.vocabulary import instances
 
     hidden = "55555555-5555-4555-8555-555555555555"
     # The `vault` fixture releases only the migration; this release serves summary collections too.
@@ -4569,8 +4926,8 @@ def restricted_summary(stored, tmp_path, monkeypatch):
     from granted_writer import grant_writer
     from test_collection_store_writer import CID, manifest_path, manifest_text
 
-    from exomem.collection_store import capability
-    from exomem.vocabulary import instances
+    from evermatter.collection_store import capability
+    from evermatter.vocabulary import instances
 
     hidden = "55555555-5555-4555-8555-555555555555"
     manifest = manifest_path().replace("Work", "Fauna")
@@ -4608,8 +4965,8 @@ def test_restricted_history_drops_events_that_name_a_withheld_summary(
 ):
     from test_collection_store_writer import manifest_path
 
-    from exomem.collection_store import history, preview
-    from exomem.governance import connector_boundary
+    from evermatter.collection_store import history, preview
+    from evermatter.governance import connector_boundary
 
     principal, _overview, hidden = restricted_summary
     server = runtime._SERVERS[stored.resolve()]
@@ -4656,8 +5013,8 @@ def test_restricted_history_drops_events_that_name_a_withheld_summary(
 
 
 def test_restricted_summary_egress_withholds_the_owner_snapshot(stored, restricted_summary):
-    from exomem import get_page
-    from exomem.governance import egress
+    from evermatter import get_page
+    from evermatter.governance import egress
 
     principal, overview, _hidden = restricted_summary
     server = runtime._SERVERS[stored.resolve()]
@@ -4679,7 +5036,7 @@ def test_restricted_summary_egress_withholds_the_owner_snapshot(stored, restrict
 
 
 def test_restricted_current_state_skips_a_withheld_profile(stored, restricted_summary):
-    from exomem import working_set_state
+    from evermatter import working_set_state
 
     principal, overview, _hidden = restricted_summary
     server = runtime._SERVERS[stored.resolve()]
@@ -4714,7 +5071,7 @@ def test_restricted_record_delta_keeps_a_withheld_projection_join(
     drainer applies it as the owner (``due_state_queue``)."""
     from test_collection_store_writer import CID
 
-    from exomem import due_state
+    from evermatter import due_state
 
     principal, overview, _hidden = restricted_summary
     # A stale saved join still names the projection. A separate join has a readable ordinary page.

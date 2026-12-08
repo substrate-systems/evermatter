@@ -12,10 +12,10 @@ import pytest
 from record_fixtures import copy_x3_fixture
 from test_planning_profile import _manifest as planning_manifest_text
 
-from exomem import record_formats, records
-from exomem import structured_collections as collections
-from exomem.collection_store import connection, legacy, legacy_import
-from exomem.collection_store.connection import CollectionStoreError
+from evermatter import record_formats, records
+from evermatter import structured_collections as collections
+from evermatter.collection_store import connection, legacy, legacy_import
+from evermatter.collection_store.connection import CollectionStoreError
 
 
 def _hash(value):

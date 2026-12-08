@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     commands,
     memory_refs,
@@ -24,7 +24,7 @@ from exomem import (
     semantic_writes,
     writer_lease,
 )
-from exomem.vault import parse_frontmatter
+from evermatter.vault import parse_frontmatter
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
 MAINTAIN = next(c for c in commands.PRODUCT_COMMANDS if c.name == "maintain_memory")

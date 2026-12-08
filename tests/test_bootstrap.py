@@ -9,9 +9,9 @@ import pytest
 import yaml
 from starlette.testclient import TestClient
 
-from exomem import commands, entity_types, semantic_authoring, server, workflow_skills
-from exomem.__main__ import main
-from exomem.capabilities import ActiveSurfaceDescriptor, active_surface
+from evermatter import commands, entity_types, memory_refs, semantic_authoring, server, workflow_skills
+from evermatter.__main__ import main
+from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
 
 
 def _tool_names(mcp) -> set[str]:
@@ -20,7 +20,7 @@ def _tool_names(mcp) -> set[str]:
 
 def _client(vault: Path, monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    for leaky in ("EXOMEM_REST_API_KEY", "EXOMEM_UPLOAD_TOKEN"):
+    for leaky in ("EVERMATTER_REST_API_KEY", "EVERMATTER_UPLOAD_TOKEN"):
         monkeypatch.delenv(leaky, raising=False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -542,7 +542,8 @@ def test_bootstrap_teaches_human_readable_memory_citations(vault: Path) -> None:
         "plain title-first citation",
     ):
         assert required in guidance
-    assert "exomem://memory/<uuid>" in guidance
+    # The guidance names the scheme that every memory reference is emitted in.
+    assert f"{memory_refs.REF_PREFIX}<uuid>" in guidance
 
 
 def test_bootstrap_profiles_and_validation(vault: Path) -> None:
@@ -618,7 +619,7 @@ def test_session_bootstrap_projects_filtered_compact_live_state(vault: Path) -> 
 def test_session_bootstrap_carries_due_state_once(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import due_state
+    from evermatter import due_state
 
     block = {"total": 1, "categories": {"prediction": 1}, "items": []}
     emitted: list[dict] = []
@@ -645,7 +646,7 @@ def test_session_bootstrap_unattested_contract_returns_compact_once(
     skill_contract: str | None,
     reason: str,
 ) -> None:
-    from exomem import due_state
+    from evermatter import due_state
 
     block = {
         "total": 1,
@@ -823,13 +824,13 @@ def test_bootstrap_is_registry_generated_on_public_surfaces(
     assert "bootstrap" not in commands.HAND_REGISTERED_EXCEPTIONS
 
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     mcp = server.build_server(require_auth=False)
     names = _tool_names(mcp)
     assert {"read_instructions", "inspect_memory", "manage_memory"} <= names
     assert not {"bootstrap", "read_import", "import_memory", "adopt"} & names
 
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/bootstrap",
         json={"profile": "diagnostics"},

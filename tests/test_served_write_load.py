@@ -38,7 +38,7 @@ from test_vault_store_rederive import project
 from test_vault_store_served import call, commit, derived, store_thread
 from test_vault_store_write_path import store_rows
 
-from exomem import (
+from evermatter import (
     call_spans,
     command_surface,
     metrics,
@@ -48,18 +48,18 @@ from exomem import (
     state_paths,
     vocabulary_delivery,
 )
-from exomem.cli_ops import OpError, public_refusal
-from exomem.collection_store import connection, runtime
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import egress
-from exomem.latency_watch import nearest_rank
-from exomem.mutation_terminal import reply_leaf
-from exomem.request_latency_contract import load_contract
-from exomem.vault_store import derivation, projector, read, rederive, write
-from exomem.write_intake import ACCEPTED_REFUSALS, UNCERTAIN_REFUSALS
-from exomem.writer_lease import TRANSIENT_WRITER_CODES, LeaseConfig, LeaseCoordinatorClient
+from evermatter.cli_ops import OpError, public_refusal
+from evermatter.collection_store import connection, runtime
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import egress
+from evermatter.latency_watch import nearest_rank
+from evermatter.mutation_terminal import reply_leaf
+from evermatter.request_latency_contract import load_contract
+from evermatter.vault_store import derivation, projector, read, rederive, write
+from evermatter.write_intake import ACCEPTED_REFUSALS, UNCERTAIN_REFUSALS
+from evermatter.writer_lease import TRANSIENT_WRITER_CODES, LeaseConfig, LeaseCoordinatorClient
 
-REPORT = os.environ.get("EXOMEM_SERVED_WRITE_DRILL_REPORT")
+REPORT = os.environ.get("EVERMATTER_SERVED_WRITE_DRILL_REPORT")
 WHY = "Measure the served write path on generated data."
 DISK_EDIT = "Knowledge Base/Notes/.Drill File"
 DISK_REFRESH = "Reference/Drill File"
@@ -972,12 +972,12 @@ def measure_half(root, state, arm_dir, vault_id, cell, half, saves, pages, timeo
         process = subprocess.run(
             [sys.executable, str(Path(__file__).resolve()), str(root), str(output), cell, half, str(saves), str(pages)],
             env=drill_subprocess_env() | {
-                "EXOMEM_STORE_WRITE_WORKER": "1" if half[0] == "B" else "0",
-                "EXOMEM_WRITER_LEASE_VAULT_ID": vault_id,
-                "EXOMEM_WRITER_LEASE_STATE_DIR": str(arm_dir / "lease"),
+                "EVERMATTER_STORE_WRITE_WORKER": "1" if half[0] == "B" else "0",
+                "EVERMATTER_WRITER_LEASE_VAULT_ID": vault_id,
+                "EVERMATTER_WRITER_LEASE_STATE_DIR": str(arm_dir / "lease"),
                 # The product's lease floor and default (`doctor`, `writer_lease`): the fixture's
                 # shorter lease lets a starved renewal fence a live save, which no service runs.
-                "EXOMEM_WRITER_LEASE_TTL": "30",
+                "EVERMATTER_WRITER_LEASE_TTL": "30",
             },
             timeout=timeout, check=False,
         )
@@ -1013,21 +1013,21 @@ def check_paired_cases(cell, halves, saves):
 
 
 @pytest.mark.skipif(not REPORT, reason="Explicit load drill")
-@pytest.mark.timeout(int(os.environ.get("EXOMEM_SERVED_WRITE_DRILL_TIMEOUT_SECONDS", "5400")))
+@pytest.mark.timeout(int(os.environ.get("EVERMATTER_SERVED_WRITE_DRILL_TIMEOUT_SECONDS", "5400")))
 def test_served_write_load(stored, tmp_path, monkeypatch, coordinator_url):  # noqa: F811
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_METRICS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_METRICS", raising=False)
     contract = load_contract()
     reference = contract.references["served-write-load"]
     target = contract.references[reference["load_target"]]
-    pages = int(os.environ.get("EXOMEM_READERS_DRILL_PAGES", target["pages_min"]))
-    links = min(pages, int(os.environ.get("EXOMEM_ADMISSION_DRILL_LINKS", target["hub_links_min"])))
-    saves = int(os.environ.get("EXOMEM_SERVED_WRITE_DRILL_SAVES", reference["saves_per_arm_min"]))
+    pages = int(os.environ.get("EVERMATTER_READERS_DRILL_PAGES", target["pages_min"]))
+    links = min(pages, int(os.environ.get("EVERMATTER_ADMISSION_DRILL_LINKS", target["hub_links_min"])))
+    saves = int(os.environ.get("EVERMATTER_SERVED_WRITE_DRILL_SAVES", reference["saves_per_arm_min"]))
     assert pages > 0 and links > 0 and saves >= 5 and saves % 5 == 0
     vault_at_target = pages >= target["pages_min"] and links >= target["hub_links_min"]
     report = {
         "schema_version": 3, "pages": pages, "hub_links": links, "host": host_identity(),
-        "units_per_page": int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")),
+        "units_per_page": int(os.environ.get("EVERMATTER_ADMISSION_DRILL_UNITS", "0")),
         "target_reached": vault_at_target and saves >= reference["saves_per_arm_min"],
         "half_order": HALVES,
         "state": "partial", "cells": {},
@@ -1087,7 +1087,7 @@ def test_served_write_load(stored, tmp_path, monkeypatch, coordinator_url):  # n
         (seed / "state").rename(state)
     report["state"] = "measured"
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    if os.environ.get("EXOMEM_SERVED_WRITE_DRILL_REQUIRE_TARGET"):
+    if os.environ.get("EVERMATTER_SERVED_WRITE_DRILL_REQUIRE_TARGET"):
         assert report["target_reached"], "the generated vault or the sample count missed the drill target"
 
 

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, mutation_terminal, vault
+from evermatter import commands, mutation_terminal, vault
 
 PAGE = "Knowledge Base/Notes/Insights/closure.md"
 PAGE_ID = "00000000-0000-4000-8000-000000000081"

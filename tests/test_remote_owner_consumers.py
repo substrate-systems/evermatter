@@ -24,10 +24,10 @@ from test_governance_egress import (
     write_scope,
 )
 
-from exomem import capture_sweep, command_surface, commands, due_state
-from exomem.governance import authorization_session_lifecycle, egress
-from exomem.governance.inspection import InspectionError, inspect_operation
-from exomem.governance.principal import (
+from evermatter import capture_sweep, command_surface, commands, due_state
+from evermatter.governance import authorization_session_lifecycle, egress
+from evermatter.governance.inspection import InspectionError, inspect_operation
+from evermatter.governance.principal import (
     OWNER_AUDIENCE,
     RequestPrincipal,
     effective_principal,
@@ -37,8 +37,8 @@ from exomem.governance.principal import (
     request_scope,
     resolve_mcp_principal,
 )
-from exomem.governance.tool import GovernanceError, _require_owner
-from exomem.session_oauth import ExomemSessionAccessToken
+from evermatter.governance.tool import GovernanceError, _require_owner
+from evermatter.session_oauth import ExomemSessionAccessToken
 
 BASE_URL = "https://memory.example.test"
 BOUND_ID = 4242
@@ -63,12 +63,12 @@ def _session_token(user_id: int) -> ExomemSessionAccessToken:
 
 
 def _resolve(monkeypatch: pytest.MonkeyPatch, user_id: int, *, bound: bool) -> RequestPrincipal:
-    monkeypatch.setenv("EXOMEM_BASE_URL", BASE_URL)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", str(BOUND_ID))
+    monkeypatch.setenv("EVERMATTER_BASE_URL", BASE_URL)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", str(BOUND_ID))
     if bound:
-        monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
+        monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
     else:
-        monkeypatch.delenv("EXOMEM_OWNER_OAUTH_SUBJECT", raising=False)
+        monkeypatch.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT", raising=False)
     token = _session_token(user_id)
     monkeypatch.setattr(fastmcp_dependencies, "get_access_token", lambda: token)
     return resolve_mcp_principal()
@@ -262,7 +262,7 @@ def test_owner_doors_share_a_preference_and_unbinding_restores_the_former_one(
 ) -> None:
     """No migration: the former remote audience's state stays intact while
     the binding is on, and comes back when it is removed."""
-    from exomem import prominence_preferences as preferences
+    from evermatter import prominence_preferences as preferences
 
     def _as(who: RequestPrincipal, fn, *args):
         with request_scope(who):

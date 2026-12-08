@@ -13,7 +13,7 @@ from contextlib import closing, contextmanager
 
 import pytest
 import test_vault_store_write_cost as write_cost
-from test_collection_store_writer import CID
+from test_collection_store_writer import CID, OTHER
 from test_connector_boundary import PRIVATE, PUBLIC, RESIDUAL, configured_boundary  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_admission_batches import apply_case, exception_corpus
@@ -22,15 +22,15 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import semantic_contract, writer_lease
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, export, preview, runtime
-from exomem.collection_store import governance as store_governance
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import egress, lifecycle
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.vault_store import write
+from evermatter import context_refs, semantic_contract, writer_lease
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, export, preview, runtime
+from evermatter.collection_store import governance as store_governance
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import egress, lifecycle
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.vault_store import write
 
 OPEN = "Knowledge Base/Notes/Open.md"
 VIDEO = "Knowledge Base/Evidence/Video/clip.mp4.md"
@@ -56,7 +56,7 @@ def bound(root):
 
 def decided_paths(monkeypatch):
     """The paths that each kept admission had to decide, one set per admission."""
-    from exomem.governance import admission_memo
+    from evermatter.governance import admission_memo
 
     calls = []
     decide = admission_memo.decide
@@ -332,6 +332,48 @@ def test_a_save_after_a_save_decides_no_collection_view_again(served, writer, mo
     assert edit_2n - edit_n <= 2, report
 
 
+def settle_views(store):
+    """Run the views tick as the serving store thread does: one path per transaction until none is pending."""
+    after = ""
+    while after is not None:
+        after = store.reconcile_views(limit=1, after=after, pending_only=True)["next_path"]
+
+
+@pytest.mark.timeout(300)
+def test_a_record_write_to_one_collection_decides_no_view_of_another_again(served, writer, monkeypatch):  # noqa: F811
+    """Defect: a record write to one collection dropped every kept view decision of the store, and so did the
+    views tick that installs the written row's view, so the next save decided the views of collections that
+    nothing touched, and each history page of them again.
+
+    Each caller's admission is warm. A row goes to the Planning collection, and the views tick installs its
+    view, one path per transaction as the serving store thread does. The next admission decides Planning's
+    views and no view of another collection, and each caller's admission is the one that an empty release
+    cache gives, the withheld views among them.
+    """
+    grow_rows(writer, 100, 2)
+    settle_views(writer)
+    restrict_external(served, "tags: [secret]")
+    callers = {
+        "owner": owner_principal(surface="mcp"),
+        "restricted": RequestPrincipal(audience_id=EXTERNAL.audience_id, surface="mcp"),
+        "restricted audit": RequestPrincipal(audience_id=EXTERNAL.audience_id, surface="mcp", purpose="audit"),
+    }
+    paths = collection_views(served)
+    for who in callers.values():
+        admit(served, who, paths, kept=True)
+    made = projection_decisions(monkeypatch)
+    writer.append_record(OTHER, item={"title": "Plan one"}, item_key=row_key(1), why="growth")
+    settle_views(writer)
+    paths = collection_views(served)
+    planning = {path for path in paths if path.startswith("Knowledge Base/Planning/")}
+    assert len(planning) > 1 and len(paths) - len(planning) > 8, "Planning gained a view; others hold theirs"
+    kept = {name: admit(served, who, paths, kept=True) for name, who in callers.items()}
+    assert made and set(made) <= planning, sorted(set(made) - planning)
+    writer.handle.release_cache.clear()
+    assert kept == {name: admit(served, who, paths, kept=True) for name, who in callers.items()}
+    assert kept["restricted"] < kept["owner"], "the restricted caller is still withheld views of other collections"
+
+
 @pytest.mark.timeout(300)
 def test_a_kept_view_decision_is_the_fresh_decision_after_each_change(served, writer, monkeypatch):  # noqa: F811
     """Defect: a view's release decision, kept from one save to the next, outlives a change that moves it, so
@@ -343,6 +385,7 @@ def test_a_kept_view_decision_is_the_fresh_decision_after_each_change(served, wr
     decision reads outside the store decides the views again.
     """
     grow_rows(writer, 100, 3)
+    settle_views(writer)
     restrict_external(served, "tags: [secret]")
     scope = served / "Knowledge Base/_Governance/scopes/secret.yaml"
     policy_text = scope.read_text()
@@ -360,6 +403,12 @@ def test_a_kept_view_decision_is_the_fresh_decision_after_each_change(served, wr
     real_tombstones = lifecycle.tombstoned_paths
     monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: real_tombstones(root) | frozenset(tombstones))
     made = projection_decisions(monkeypatch)
+    # What an event may decide again: only the other collection's views after a write that names it, and every
+    # view after a write that names no collection.
+    planning = {path for path in paths if path.startswith("Knowledge Base/Planning/")}
+    only = {"append a row to the other collection while a view is edited by hand": planning,
+            "append a row to the other collection": planning}
+    every = {"write a row without naming its collection"}
 
     def fresh(who):
         writer.handle.release_cache.clear()
@@ -368,6 +417,21 @@ def test_a_kept_view_decision_is_the_fresh_decision_after_each_change(served, wr
     def set_row_body(body):
         # A store write outside the writer's own statements, as a repair or a migration makes one.
         writer.connection.execute("UPDATE item_rows SET body = ? WHERE item_key = ?", (body, changed))
+
+    def append_to_the_other_collection(number):
+        # The views tick installs the written row's views, one path per transaction, after each write.
+        writer.append_record(OTHER, item={"title": f"Plan {number}"}, item_key=row_key(number), why="growth")
+        settle_views(writer)
+
+    def invalidate_the_history_pages():
+        writer.invalidate_history_pages()
+        settle_views(writer)
+
+    def write_without_naming_a_collection():
+        # A writer statement that the cache accounts for but that names no collection (`reconcile_views` makes
+        # one): `finish` cannot tell what it changed, so it keeps no decision of any collection.
+        with writer.handle.transaction():
+            writer._execute("UPDATE item_rows SET body = body WHERE item_key = ?", (changed,))
 
     def register_a_planning_value():
         # A manifest parse reads the vault's Planning values; the overlay is a vault page, so a vault commit.
@@ -382,13 +446,22 @@ def test_a_kept_view_decision_is_the_fresh_decision_after_each_change(served, wr
             ("save a note", lambda: write.commit(writer, put("Knowledge Base/Notes/Tide.md", page("title: Tide\n"))),
              False, False),
             ("edit a view", lambda: (served / edited).write_bytes(view_bytes + b"\nAn edit by hand.\n"), True, None),
+            # The Work view stays edited, so each caller's kept withhold of it must survive a write elsewhere.
+            ("append a row to the other collection while a view is edited by hand",
+             lambda: append_to_the_other_collection(1), False, True),
             ("restore the view", lambda: (served / edited).write_bytes(view_bytes), True, None),
+            ("append a row to the other collection", lambda: append_to_the_other_collection(2), False, True),
+            ("write a row without naming its collection", write_without_naming_a_collection, False, True),
+            # Every history view reads its own page state, which this marks pending and the tick publishes.
+            ("invalidate the history pages", invalidate_the_history_pages, False, None),
             ("change a row outside the writer", lambda: set_row_body("Changed in the store."), True, None),
             ("restore the row", lambda: set_row_body(row_body), True, None),
             ("withhold the collection from the restricted audience",
              lambda: scope.write_text(policy_text.replace("tags: [secret]", 'paths: ["Records/Work/**"]')), True, None),
             ("restore the policy", lambda: scope.write_text(policy_text), True, None),
-            ("tombstone a row", lambda: tombstones.add(collections.record_ref(CID, changed)), True, None),
+            # `tombstoned_paths` returns each tombstone in the stored spelling, so the stand-in does too.
+            ("tombstone a row", lambda: tombstones.add(context_refs.stored(collections.record_ref(CID, changed))),
+             True, None),
             ("lift the tombstone", tombstones.clear, True, None),
             # No verdict reads the Planning values today: a manifest parse validates saved views with them.
             ("register a vault Planning value", register_a_planning_value, False, True),
@@ -408,6 +481,8 @@ def test_a_kept_view_decision_is_the_fresh_decision_after_each_change(served, wr
             assert kept == now, event
             assert (now != before) == moves, (event, "the event must move a verdict, or a stale decision would pass")
             assert again is None or bool(decided_again) == again, (event, "decided again", decided_again)
+            assert event not in only or set(decided_again) <= only[event], (event, "decided again", decided_again)
+            assert event not in every or set(decided_again) >= set(paths), (event, "decided again", decided_again)
             before = now
             for who in callers.values():
                 admit(served, who, paths, kept=True)

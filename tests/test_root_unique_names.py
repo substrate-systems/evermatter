@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands
-from exomem.governance.principal import library_scope
+from evermatter import commands
+from evermatter.governance.principal import library_scope
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"
@@ -51,7 +51,7 @@ def test_titles_that_differ_only_in_case_take_numbers_across_areas(root_vault: P
 
 def test_a_link_to_each_numbered_page_resolves_to_its_one_file(root_vault: Path) -> None:
     """The point of a vault-wide name: `[[Name]]` reaches a single file, whichever area holds it."""
-    from exomem.vault import WikilinkResolver
+    from evermatter.vault import WikilinkResolver
 
     pages = [_write(root_vault, "Retry budget"), _write(root_vault, "retry budget", note_type="insight")]
     resolver = WikilinkResolver(root_vault)
@@ -150,8 +150,8 @@ def test_a_restore_to_a_path_the_caller_chose_keeps_its_refusal(root_vault: Path
 
 def test_an_import_plan_gives_same_titled_notes_of_different_areas_numbers_the_leaf_keeps(root_vault: Path) -> None:
     """The plan freezes each note's name and the note leaf must land there, or the import fails as stale."""
-    from exomem import adoption_plan
-    from exomem import note as note_module
+    from evermatter import adoption_plan
+    from evermatter import note as note_module
 
     destinations = adoption_plan.Destinations(root_vault)
     day = "2026-07-14"

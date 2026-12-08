@@ -10,9 +10,9 @@ import pytest
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_vault_portability import _context
 
-from exomem import state_migration
-from exomem import vault_portability as portability
-from exomem.governance import connector_boundary, principal
+from evermatter import state_migration
+from evermatter import vault_portability as portability
+from evermatter.governance import connector_boundary, principal
 
 
 def test_armed_export_carries_protection_and_actual_v1_reader_refuses(configured_boundary, vault, tmp_path):
@@ -29,7 +29,7 @@ def test_armed_export_carries_protection_and_actual_v1_reader_refuses(configured
     with zipfile.ZipFile(exported.archive_path) as archive:
         assert json.loads(archive.read(connector_boundary.requirement_relative_path())) == exported.manifest["connector_boundary"]
         assert not any("_Governance/" in name for name in archive.namelist())
-    older = os.environ.get("EXOMEM_TEST_OLDER_READER_PYTHON")
+    older = os.environ.get("EVERMATTER_TEST_OLDER_READER_PYTHON")
     assert older, "the real pre-capability runtime must be supplied"
     environment = dict(os.environ)
     environment.pop("PYTHONPATH", None)
@@ -42,13 +42,13 @@ def test_armed_export_carries_protection_and_actual_v1_reader_refuses(configured
 def test_restore_installs_protection_without_source_clients_and_waits_for_destination_config(configured_boundary, vault, tmp_path, monkeypatch):
     from test_connector_boundary import PRIVATE, PUBLIC, RESIDUAL, SCOPE
 
-    from exomem import commands, find_corpus, writer_lease
-    from exomem.governance import egress, membership, policy
+    from evermatter import commands, find_corpus, writer_lease
+    from evermatter.governance import egress, membership, policy
 
     config, _ = configured_boundary
     public_bytes = (vault / PUBLIC).read_bytes()
     authority = state_migration.assert_offline_migration_authority(source="isolated restore stop window")
-    from exomem import state_paths
+    from evermatter import state_paths
 
     review = state_paths.vault_state_dir(vault) / ".review-state.json"
     review.write_text('{"reviewed": []}\n')
@@ -104,7 +104,7 @@ def test_restore_installs_protection_without_source_clients_and_waits_for_destin
 
 
 def test_protective_scope_restore_refuses_existing_selector_conflict(configured_boundary, vault):
-    from exomem.governance import tool
+    from evermatter.governance import tool
 
     authority = state_migration.assert_offline_migration_authority(source="isolated restore stop window")
     state_migration.arm_connector_boundary_offline(vault, authority=authority)
@@ -119,14 +119,17 @@ def test_protective_scope_restore_refuses_existing_selector_conflict(configured_
 
 
 def test_actual_older_runtime_accepts_unarmed_root_and_refuses_after_enrollment(configured_boundary, vault, tmp_path):
-    older = os.environ.get("EXOMEM_TEST_OLDER_READER_PYTHON")
+    older = os.environ.get("EVERMATTER_TEST_OLDER_READER_PYTHON")
     assert older, "the real pre-capability runtime must be supplied"
     environment = dict(os.environ)
     environment.pop("PYTHONPATH", None)
     environment.pop(connector_boundary.CONFIG_ENV, None)
+    # Release boundary: release 0.106.0 reads only EXOMEM_ settings; the D5 removal review flips it.
+    environment["EXOMEM_STATE_ROOT"] = environment["EVERMATTER_STATE_ROOT"]
     # Let the old reader publish its own initial state; newer families must not preempt this boundary.
     unarmed = tmp_path / "older-vault"
     shutil.copytree(vault, unarmed)
+    # Release boundary: the published release it runs has no evermatter package; the D5 removal review flips it.
     command = [older, "-c", "from exomem.state_migration import require_vault_state_ready; from pathlib import Path; import sys; require_vault_state_ready(Path(sys.argv[1]))", str(unarmed)]
     before = subprocess.run(command, env=environment, capture_output=True, text=True)
     assert before.returncode == 0, before.stderr
@@ -172,7 +175,7 @@ def test_interrupted_protection_restore_resumes_original_proposal(configured_bou
     """An interrupted publication retains its inode and original destination evidence."""
     from test_connector_boundary import PRIVATE, SCOPE
 
-    from exomem.governance import policy, receipts, store, tool
+    from evermatter.governance import policy, receipts, store, tool
 
     authority = state_migration.assert_offline_migration_authority(source="isolated restore crash proof")
     state_migration.arm_connector_boundary_offline(vault, authority=authority)
@@ -250,7 +253,7 @@ def test_restore_preserves_published_tree_for_exact_crash_recovery(configured_bo
 
         script = '''import json, os, sys
 from pathlib import Path
-from exomem import vault_portability as p
+from evermatter import vault_portability as p
 assert Path(p.__file__).resolve().is_relative_to(Path(sys.argv[5]).resolve())
 a = p.verify_export_archive(sys.argv[1])
 r = p.PreparedRestore(Path(sys.argv[2]), a.archive_path, a.archive_sha256, a.manifest, p.PortabilityContext(**json.loads(sys.argv[4])))
@@ -286,8 +289,8 @@ def test_restore_retry_refuses_unbound_residue_without_discarding_it(configured_
 
     from test_connector_boundary import SCOPE
 
-    from exomem import init as init_module
-    from exomem.governance import policy, receipts, store
+    from evermatter import init as init_module
+    from evermatter.governance import policy, receipts, store
 
     with principal.request_scope(principal.owner_principal(surface="cli")):
         init_module.init_vault(vault, force=True)
@@ -339,7 +342,7 @@ def test_restore_retry_refuses_unbound_residue_without_discarding_it(configured_
     elif damage == "destination":
         destination = tmp_path / "different-destination"
     elif damage == "placement":
-        monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "different-state"))
+        monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "different-state"))
     elif damage == "operation":
         prepared = replace(prepared, context=replace(prepared.context, operation_id="different-operation"))
     else:
@@ -354,8 +357,8 @@ def test_restore_retry_refuses_unbound_residue_without_discarding_it(configured_
 def test_armed_rebuild_failure_retains_changed_bytes_protection_and_portable_state(configured_boundary, vault, tmp_path):
     from test_connector_boundary import PUBLIC
 
-    from exomem import state_paths
-    from exomem.governance import policy
+    from evermatter import state_paths
+    from evermatter.governance import policy
 
     authority = state_migration.assert_offline_migration_authority(source="isolated rebuild integrity proof")
     review = state_paths.vault_state_dir(vault) / ".review-state.json"
@@ -381,7 +384,7 @@ def test_armed_rebuild_failure_retains_changed_bytes_protection_and_portable_sta
 
 @pytest.mark.parametrize("tamper", [False, True])
 def test_protected_restore_resumes_existing_physical_migration(configured_boundary, vault, tmp_path, monkeypatch, tamper):
-    from exomem import state_paths
+    from evermatter import state_paths
 
     authority = state_migration.assert_offline_migration_authority(source="isolated physical migration retry")
     review = state_paths.vault_state_dir(vault) / ".review-state.json"

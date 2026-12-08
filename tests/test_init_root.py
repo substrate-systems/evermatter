@@ -16,11 +16,11 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import cell_init, commands, init, layout, note_types
-from exomem.__main__ import _COMMANDS, _init_main
-from exomem.governance.principal import library_scope
-from exomem.layout import Layout, LayoutError
-from exomem.vault import WikilinkResolver
+from evermatter import cell_init, commands, init, layout, note_types
+from evermatter.__main__ import _COMMANDS, _init_main
+from evermatter.governance.principal import library_scope
+from evermatter.layout import Layout, LayoutError
+from evermatter.vault import WikilinkResolver
 
 KB = "Knowledge Base"
 UNIT = "## Observations\n\n- [finding] The runbook lists the restart order.\n"
@@ -32,11 +32,11 @@ def _record(vault: Path) -> dict:
 
 def _exomem(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-m", "exomem", *args],
+        [sys.executable, "-m", "evermatter", *args],
         capture_output=True,
         text=True,
         timeout=150,
-        env={**os.environ, "EXOMEM_DISABLE_EMBEDDINGS": "1"},
+        env={**os.environ, "EVERMATTER_DISABLE_EMBEDDINGS": "1"},
         check=False,
     )
 
@@ -56,7 +56,7 @@ def test_the_cli_gives_a_root_vault_by_default_and_its_notes_share_one_namespace
     assert status.returncode == 0, status.stderr
     assert json.loads(status.stdout)["layout"]["layout"] == "root"
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     layout.bind(vault)
     with library_scope():
         pages = [
@@ -205,7 +205,7 @@ def test_a_write_into_an_entry_init_found_is_refused_in_words_and_a_later_folder
     vault = tmp_path / "existing"
     (vault / "Daily").mkdir(parents=True)
     init.init_vault(vault, vault_layout="root")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     layout.bind(vault)
 
     with library_scope(), pytest.raises(ValueError) as refused:
@@ -238,6 +238,23 @@ def test_a_forced_overlay_of_a_root_vault_keeps_root_and_creates_a_vault_defined
 
     assert report["layout"] == "root" and (vault / "Playbooks").is_dir()
     assert not (vault / KB).exists()
+
+
+def test_a_forced_overlay_of_a_root_vault_with_a_linked_registry_names_the_file_to_fix(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The registry read refuses a linked file, and `init --force` ended in a traceback that named no file."""
+    vault = tmp_path / "linked"
+    init.init_vault(vault, initialize_state=False, vault_layout="root")
+    elsewhere = tmp_path / "homes-elsewhere.yaml"
+    elsewhere.write_text("schema_version: 1\nentries: {}\n", encoding="utf-8")
+    (vault / "_Schema" / "homes.yaml").unlink(missing_ok=True)
+    (vault / "_Schema" / "homes.yaml").symlink_to(elsewhere)
+
+    assert _init_main(["--vault", str(vault), "--force"]) == 1
+
+    refusal = capsys.readouterr().err
+    assert "`_Schema/homes.yaml`" in refusal and "note-types" not in refusal
 
 
 def test_a_new_cell_starts_nested_until_cloud_adopts_root_and_a_root_vault_is_recognised(

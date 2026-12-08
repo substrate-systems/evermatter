@@ -31,10 +31,10 @@ from _vault_backend import backend_writer, initialize_backend, page_bytes, prepa
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 
-from exomem import commands, epistemic_graph, graph_sync, writer_lease
-from exomem import find as find_module
-from exomem.governance import connector_boundary, egress
-from exomem.governance.principal import (
+from evermatter import commands, epistemic_graph, graph_sync, writer_lease
+from evermatter import find as find_module
+from evermatter.governance import connector_boundary, egress
+from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     RequestPrincipal,
@@ -42,7 +42,7 @@ from exomem.governance.principal import (
     owner_principal,
     request_scope,
 )
-from exomem.vault_store import read as store_read
+from evermatter.vault_store import read as store_read
 
 KB = "Knowledge Base"
 NOTES = f"{KB}/Notes"
@@ -103,7 +103,7 @@ def _govern(vault: Path, audience: str, scope: str = "Notes/Withheld/**") -> Non
 
 
 def _reset() -> None:
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     policy._LAST_GOOD.clear()
@@ -188,8 +188,8 @@ def _writer(audience: str) -> RequestPrincipal:
 def _arm(vault: Path) -> None:
     from conftest import initialize_vault_state_offline
 
-    from exomem import state_migration
-    from exomem.activation_manifest import ensure_manifest
+    from evermatter import state_migration
+    from evermatter.activation_manifest import ensure_manifest
 
     configured = os.environ.pop(connector_boundary.CONFIG_ENV)  # state is initialised before the boundary is armed
     try:
@@ -562,7 +562,7 @@ def test_relation_recurrence_reads_as_if_the_withheld_page_were_absent(
 def test_a_guessed_relation_ref_to_a_withheld_page_reads_as_absent(
     tmp_path: Path, audience: str
 ) -> None:
-    from exomem import relation_queue, review_state
+    from evermatter import relation_queue, review_state
 
     base, withheld = _shared_source()
     vaults = {
@@ -684,7 +684,7 @@ def _writer_fixture() -> tuple[dict[str, str], dict[str, str]]:
 
 
 def _written(vault: Path, principal: RequestPrincipal | None) -> dict[str, Any]:
-    from exomem import capture_sweep
+    from evermatter import capture_sweep
 
     capture_sweep.reset_state()
     answer = _call(vault, principal, "remember", content=_GUESSES, title="Probe Page", note_type="insight")
@@ -858,7 +858,7 @@ def test_a_restricted_writers_entity_candidate_is_decided_over_its_view(
     must neither create a block the twin would not emit (leaking that exactly
     one unseen page names the identity) nor suppress one the twin would.
     """
-    from exomem import capture_sweep
+    from evermatter import capture_sweep
 
     anchor = {
         _ANCHOR: _page(
@@ -1002,7 +1002,7 @@ def test_a_restricted_previews_answer_alike_with_and_without_a_withheld_page(
     """
     import datetime as dt
 
-    from exomem import memory_refs, temporal
+    from evermatter import memory_refs, temporal
 
     # Fix generated identity and authoring time so full drafts, including their tokens, compare across twins.
     monkeypatch.setattr(memory_refs, "new_id", lambda: "9c0b955e-b682-4b87-9809-d82541664080")
@@ -1036,7 +1036,7 @@ def test_a_restricted_moves_review_carry_reads_over_its_view(
     """Whether a linking page's relation review carries across a move is
     decided over the mover's view: a relation a withheld page authors toward
     it does not count."""
-    from exomem import semantic_contract, semantic_writes
+    from evermatter import semantic_contract, semantic_writes
 
     linking = f"{INSIGHTS}/linking.md"
     base = {
@@ -1082,7 +1082,7 @@ def test_a_restricted_write_builds_the_owners_corpus(tmp_path: Path, audience: s
     """The corpus a write builds also feeds the graph it publishes, so the
     written page's facts resolve over every page whoever writes it; only the
     judgement of the draft is made over the writer's view."""
-    from exomem import semantic_contract
+    from evermatter import semantic_contract
 
     base, withheld = _writer_fixture()
     vault = _materialize(tmp_path / "vault", {**base, **withheld}, audience)
@@ -1132,7 +1132,7 @@ def test_restricted_link_suggestions_read_as_if_the_withheld_page_were_absent(
 ) -> None:
     """Suggested links rank over the pages the caller may see, with no graph
     lane and no whole-corpus rank numbers, for every caller of the ranking."""
-    from exomem import corpus_aware
+    from evermatter import corpus_aware
 
     base, withheld = _suggestion_fixture()
     vaults = _twins(tmp_path, base, withheld, audience)
@@ -1166,7 +1166,7 @@ def test_restricted_link_suggestions_fetch_once_whatever_is_withheld(
 ) -> None:
     """One recall of a fixed size, however many withheld pages match: the
     work does not measure how much is withheld."""
-    from exomem import corpus_aware
+    from evermatter import corpus_aware
 
     base = {
         f"{NOTES}/v-{index}.md": _page(
@@ -1471,7 +1471,7 @@ def test_a_withheld_raw_file_reads_as_absent_to_the_pointer_audit_and_repair(
 ) -> None:
     """A visible card's pointer must not reveal a withheld file: not as a repair target, a size
     mismatch or an audit candidate, and never by writing its path into the visible card."""
-    from exomem import audit as audit_module
+    from evermatter import audit as audit_module
 
     stale = f"{KB}/Sources/Other/secret.json"
     base = {_OPEN_CARD: _page("Open Card", "Raw text.", type="source", data_file=stale)}
@@ -1769,7 +1769,7 @@ def test_a_restricted_move_answers_as_if_no_withheld_page_linked_it(
     """The answer carries nothing about a withheld linking page, which the
     confined mover cannot rewrite and leaves as it was: no graph or index
     outcome, no contract result for it, and the same shape on every later move."""
-    from exomem import lexstore, path_mentions
+    from evermatter import lexstore, path_mentions
 
     scope = "Notes/Withheld/**, Notes/Insights/Withheld/**"
     base = {
@@ -1970,7 +1970,7 @@ def test_a_restricted_move_skips_a_withheld_linker_it_cannot_rewrite_cleanly(
     or not a withheld page links that name. A confined mover cannot write a
     withheld linker, so every one is left as it is and its link dangles, which
     the owner's audit reports."""
-    from exomem import audit as audit_module
+    from evermatter import audit as audit_module
 
     scope = "Notes/Insights/Withheld/**, Sources/Withheld/**"
     base = {
@@ -2029,7 +2029,7 @@ def test_a_restricted_file_delete_counts_the_links_it_may_see(
     and the activity log count only the links the writer may see. The
     withheld link is orphaned as `force_orphan` would, and the owner's audit
     reports it."""
-    from exomem import audit as audit_module
+    from evermatter import audit as audit_module
 
     scope = "Notes/Insights/Withheld/**"
     base = {
@@ -2669,7 +2669,7 @@ def test_a_guest_activates_as_if_the_marked_page_were_absent(
     anchors exactly the pages it would were that page absent, not one short."""
     import shutil
 
-    from exomem import lexstore, working_set_index, working_set_runtime
+    from evermatter import lexstore, working_set_index, working_set_runtime
 
     def insight(title: str, body: str) -> str:
         return (
@@ -2700,7 +2700,7 @@ def test_a_guest_activates_as_if_the_marked_page_were_absent(
         vaults[variant] = vault
 
     def activate(variant: str, principal: RequestPrincipal | None) -> Any:
-        monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vaults[variant]))
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vaults[variant]))
         packet = _call(
             vaults[variant],
             principal,
@@ -2922,7 +2922,7 @@ _HOSTED_SCOPE = "A" * 43
 @pytest.mark.parametrize("query", ["orchard", "", "privateorchard"])
 def test_raw_recall_admits_before_selection_and_keeps_owner_cache_separate(tmp_path: Path, query: str) -> None:
     """Protected matches cannot occupy a guest's slots, including after an owner search."""
-    from exomem import freshness, lexstore
+    from evermatter import freshness, lexstore
 
     guest = RequestPrincipal("principal:" + "ab" * 32, surface="mcp", issuer_family="mcp-oauth:synthetic")
     roots = [tmp_path / "absent", tmp_path / "present"]
@@ -2962,9 +2962,9 @@ def test_owner_session_closure_rechecks_raw_admission_before_ranking(tmp_path: P
 
     from test_authorization_session_lifecycle import NOW, _custody, _file_connection
 
-    from exomem import freshness, lexstore, relation_census, viewer_map
-    from exomem.governance import authorization_session_lifecycle as lifecycle
-    from exomem.governance import raw_protection
+    from evermatter import freshness, lexstore, relation_census, viewer_map
+    from evermatter.governance import authorization_session_lifecycle as lifecycle
+    from evermatter.governance import raw_protection
 
     root = tmp_path / "vault"
     folder = root / NOTES
@@ -3034,9 +3034,9 @@ def test_owner_session_closure_rechecks_raw_admission_before_ranking(tmp_path: P
     ("fts5", "page", True), ("fts5", "unit", True),
 ])
 def test_raw_hidden_term_frequencies_do_not_reorder_guest_hybrid_hits(tmp_path, monkeypatch, backend, result_level, scenes):
-    from exomem import bm25, freshness, lexstore
+    from evermatter import bm25, freshness, lexstore
 
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", backend)
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", backend)
     guest = RequestPrincipal("principal:" + "ab" * 32, surface="mcp", issuer_family="mcp-oauth:synthetic")
     answers = []
     for present in (False, True):
@@ -3076,7 +3076,7 @@ def test_raw_hidden_term_frequencies_do_not_reorder_guest_hybrid_hits(tmp_path, 
 
 @pytest.mark.parametrize("mode", ["keyword", "hybrid"])
 def test_recall_does_not_emit_a_scene_child_of_a_protected_parent(tmp_path: Path, mode: str) -> None:
-    from exomem import freshness, lexstore
+    from evermatter import freshness, lexstore
 
     root = tmp_path / "vault"
     folder = root / NOTES
@@ -3106,7 +3106,7 @@ def test_recall_does_not_emit_a_scene_child_of_a_protected_parent(tmp_path: Path
 def test_recall_authorizes_a_declared_missing_parent_without_hiding_public_orphans(
     tmp_path: Path, mode: str, query: str, protected_parent: bool,
 ) -> None:
-    from exomem import freshness, lexstore
+    from evermatter import freshness, lexstore
 
     folder = tmp_path / NOTES
     folder.mkdir(parents=True)
@@ -3140,7 +3140,7 @@ def test_a_caller_raw_withholds_from_gets_no_lane_ranks_or_scores(
     a hit carrying every lane's signal."""
     import shutil
 
-    from exomem.find_types import Hit
+    from evermatter.find_types import Hit
 
     vault = _materialize(tmp_path / "vault", _filler(), "external")
     shutil.rmtree(vault / KB / "_Governance")
@@ -3205,7 +3205,7 @@ def test_relation_review_is_the_owners_under_a_governed_policy(
 ) -> None:
     """The relation queue, relation proposals and their triage and accept are
     owner work: another audience is refused before anything is read."""
-    from exomem import relation_queue
+    from evermatter import relation_queue
 
     base, withheld = _relation_review_fixture()
     vaults = _twins(tmp_path, base, withheld, audience)
@@ -3340,7 +3340,7 @@ _TURNS = (
 
 
 def _activated(vault: Path, principal: RequestPrincipal | None) -> dict[str, Any]:
-    from exomem import lexstore, working_set_index, working_set_runtime
+    from evermatter import lexstore, working_set_index, working_set_runtime
 
     lexstore.ensure_fresh(vault)
     working_set_runtime.reset_caches_for_tests()
@@ -3397,7 +3397,7 @@ def test_a_restricted_packet_and_its_token_carry_no_index_generation(
     tmp_path: Path, audience: str
 ) -> None:
     """The index generation advances on every write, withheld pages included."""
-    from exomem import lexstore, working_set_index, working_set_runtime
+    from evermatter import lexstore, working_set_index, working_set_runtime
 
     hub, withheld = _ACTIVATION_SCENARIOS["same-title"]
     vault = _materialize(tmp_path / "vault", {**_activation_base(hub), **withheld}, audience)
@@ -3440,7 +3440,7 @@ def test_a_restricted_abstention_and_its_token_carry_no_index_generation(
     """An abstention built after the caller's thread was read carries a token
     too, minted from the compiled packet's generation rather than a guarded
     one, so it named the index generation the served packet withholds."""
-    from exomem import lexstore, working_set, working_set_index, working_set_runtime
+    from evermatter import lexstore, working_set, working_set_index, working_set_runtime
 
     hub, withheld = _ACTIVATION_SCENARIOS["same-title"]
     vault = _materialize(tmp_path / "vault", {**_activation_base(hub), **withheld}, audience)
@@ -3495,7 +3495,7 @@ def test_a_restricted_reclassification_and_revert_answer_as_if_no_withheld_page_
     either, since a withheld page can move whether the graph join finishes in time.
     Each call starts on a current catalogue, so the path-mention check runs in every
     twin and the comparison never turns on how fast one twin's catalogue caught up."""
-    from exomem import lexstore, path_mentions
+    from evermatter import lexstore, path_mentions
 
     source = f"{KB}/Sources/Other/2026-01-02-tide-table.md"
     base = {
@@ -3547,7 +3547,7 @@ def test_a_restricted_revert_leaves_a_withheld_repointed_page_resolving_and_answ
     """The owner's correction repoints a captured page withheld from a later reverter. A revert
     that strands that page's link on the path the source leaves, or whose answer or page bytes
     differ when such a page exists, so the reverter learns of it."""
-    from exomem.vault import normalize_wikilink
+    from evermatter.vault import normalize_wikilink
 
     source = f"{KB}/Sources/Other/2026-01-02-tide-table.md"
     destination = f"{KB}/Sources/Datasets/Travel/2026-01-02-tide-table.md"
@@ -3607,7 +3607,7 @@ def test_a_restricted_writer_cannot_forge_a_lineage_that_takes_a_withheld_pages_
 ) -> None:
     """A writer that names the owner's withheld page in its own note's `moved_from`, by a create
     or a frontmatter patch, so the owner's links to that page resolve to the writer's note."""
-    from exomem.vault import normalize_wikilink
+    from evermatter.vault import normalize_wikilink
 
     withheld = f"{WITHHELD_DIR}/harbour-plan.md"
     own = f"{INSIGHTS}/claim.md"
@@ -3652,7 +3652,7 @@ def test_a_lineage_key_spelled_with_a_yaml_escape_is_refused_like_the_plain_key(
     """A writer that spells `moved_from` with a double-quoted escape, which a byte test for the
     key misses but the parse that derives claims reads, so once any relayout row is active the
     owner's links to a withheld page without an id resolve to the writer's note."""
-    from exomem.vault import normalize_wikilink
+    from evermatter.vault import normalize_wikilink
 
     withheld = f"{WITHHELD_DIR}/harbour-plan.md"
     own = f"{INSIGHTS}/claim.md"
@@ -3698,7 +3698,7 @@ def test_the_owner_audit_names_an_identified_page_at_a_prior_path_on_each_backen
     """An audit that reads restriction from the release filter, which a bound store gives the
     owner too, so the store's owner never learns that a page with its own identity took a moved
     page's old links."""
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     old = f"{NOTES}/harbour-ledger.md"
     moved = f"{NOTES}/Archive/harbour-ledger.md"

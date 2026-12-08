@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit_fix as audit_fix_module
-from exomem.vault import PathGuardError, PlannedWrite
+from evermatter import audit_fix as audit_fix_module
+from evermatter.vault import PathGuardError, PlannedWrite
 
 TODAY = dt.date(2026, 5, 28)
 

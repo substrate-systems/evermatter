@@ -6,15 +6,15 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import add as add_module
-from exomem import audit as audit_module
-from exomem import cli_ops, source_closure
-from exomem import create_file as create_file_module
-from exomem import edit as edit_module
-from exomem import note as note_module
-from exomem import schema as schema_module
-from exomem import set_frontmatter_field as set_frontmatter_module
-from exomem import vault as vault_module
+from evermatter import add as add_module
+from evermatter import audit as audit_module
+from evermatter import cli_ops, source_closure
+from evermatter import create_file as create_file_module
+from evermatter import edit as edit_module
+from evermatter import note as note_module
+from evermatter import schema as schema_module
+from evermatter import set_frontmatter_field as set_frontmatter_module
+from evermatter import vault as vault_module
 
 
 def _compiled(*sources: str, include_field: bool = True) -> str:
@@ -182,6 +182,51 @@ def test_cite_before_capture_refuses_without_partial_state(vault: Path) -> None:
         "unresolved_sources_truncated": False,
     }
     assert not (vault / "Knowledge Base/Notes/Insights/Cite before capture.md").exists()
+
+
+def _save_reply_before_the_resolver_catches_up(vault: Path, source_schema, monkeypatch, **save) -> dict:
+    """A save's compact reply, with the resolver a following write uses still at the vault before the save."""
+    from evermatter import commands, find, mutation_terminal
+
+    stale = find.writer_resolver_snapshot(vault)
+    saved = commands.op_capture_source(vault, source_schema, **save)
+    monkeypatch.setattr(find, "writer_resolver_snapshot", lambda *args, **kwargs: stale.fork())
+    return mutation_terminal.project_terminal(
+        mutation_terminal.committed_terminal(saved, request_id="r", receipt_id=None, idempotency_key=None),
+        "compact", outcome_verb="saved",
+    )
+
+
+def test_a_source_saved_a_moment_ago_is_cited_by_the_path_its_save_reply_names(
+    vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect (2026-12-05): create_note right after save_source refused the new Source as unresolved, because
+    the derived rows did not hold it yet and the reply gave the agent no value that skips them."""
+    reply = _save_reply_before_the_resolver_catches_up(
+        vault, source_schema, monkeypatch,
+        title="Zebra export", source_kind="session", content="The export's final text.",
+    )
+
+    result = _remember(vault, title="Zebra conclusion", sources=reply["cite_as"])
+
+    assert (vault / result.path).is_file()
+    assert f"[[{result.path.removesuffix('.md')}]]" in (vault / reply["cite_as"][0]).read_text(encoding="utf-8")
+
+
+def test_a_title_citation_of_a_source_saved_a_moment_ago_names_the_value_to_cite_instead(
+    vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The title can still miss a Source that no derived row holds yet. The refusal then says what to cite."""
+    _save_reply_before_the_resolver_catches_up(
+        vault, source_schema, monkeypatch,
+        title="Zebra export", source_kind="session", content="The export's final text.",
+    )
+
+    with pytest.raises(note_module.NoteError) as caught:
+        _remember(vault, title="Zebra conclusion", sources=["Zebra export"])
+
+    assert caught.value.code == "UNRESOLVED_SOURCE_CITATION"
+    assert "`cite_as`" in cli_ops.error_dict(caught.value)["remediation"]
 
 
 def test_mixed_create_refuses_without_touching_resolved_source(vault: Path) -> None:

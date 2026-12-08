@@ -7,8 +7,8 @@ import unicodedata
 
 import pytest
 
-from exomem import obsidian_links as links
-from exomem.obsidian_links import Resolution
+from evermatter import obsidian_links as links
+from evermatter.obsidian_links import Resolution
 
 SCANS = [
     "Evidence/alpha/receipts/Scan.md",

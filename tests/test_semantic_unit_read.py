@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, context_refs, page_ids, semantic_index, semantic_unit_read
-from exomem import vault as vault_module
-from exomem.get_page import GetResult
+from evermatter import commands, context_refs, page_ids, semantic_index, semantic_unit_read
+from evermatter import vault as vault_module
+from evermatter.get_page import GetResult
 
 _PARENT_ID = "12345678-1234-5678-1234-567812345678"
 _REL = "Knowledge Base/Notes/Insights/exact-unit-read.md"
@@ -72,7 +72,7 @@ def test_read_memory_resolves_exact_unit_with_parent_citation_and_bounded_contex
     assert out["unit"]["source_hash"]
     assert out["parent"] == {
         "path": _REL,
-        "ref": f"exomem://memory/{_PARENT_ID}",
+        "ref": f"evermatter://memory/{_PARENT_ID}",
         "title": "Exact unit read",
         "type": "insight",
         "status": "active",

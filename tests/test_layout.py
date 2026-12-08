@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import layout, note_types
-from exomem import vault as vault_module
-from exomem.layout import FixedBecause, Layout, NameClass, Placement
-from exomem.vault_store import read
+from evermatter import layout, note_types
+from evermatter import vault as vault_module
+from evermatter.layout import FixedBecause, Layout, NameClass, Placement
+from evermatter.vault_store import read
 
 KB = "Knowledge Base"
 NOTE_TYPE_OVERLAY = (

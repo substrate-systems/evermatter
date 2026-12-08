@@ -312,6 +312,8 @@ class ClusterObservation:
     namespace_exists: bool = False
     namespace_cell_label: str | None = None
     namespace_import_registration: bool = False
+    # D4: whether enrolment labelled the namespace for protected exports. The platform owns the label.
+    namespace_protected_exports: bool = False
     # D12: whether the namespace carries the label the media edge's network wall admits.
     namespace_media_edge_access: bool = False
     # D4: the operator's `exomem.io/volume-lost` mark on the namespace, naming
@@ -424,6 +426,9 @@ class ClusterObservation:
     backup_job_failed: bool = False
     # The restore point from a successful backup or from a backup that completed before its prune failed.
     backup_job_snapshot_id: str | None = None
+    # The `--retention` token of this hold's backup Job command, or None while no such Job exists. A running Job's
+    # template is immutable, so a later pass must render the same retention.
+    backup_job_retention: str | None = None
     # D10: the backed-up filesystem's used and total bytes, as the finished
     # backup Job reported them. None when it reported none.
     backup_job_used_bytes: int | None = None

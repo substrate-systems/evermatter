@@ -8,8 +8,8 @@ import hashlib
 
 import pytest
 
-from exomem import cloud_cell, commands, preserve
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import cloud_cell, commands, preserve
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 def _stored(vault):
@@ -32,11 +32,11 @@ def _download(vault, pages):
     ],
 )
 def test_the_outcome_names_who_opens_the_file_and_its_proof(vault, monkeypatch, delivery, says):
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "private-authority")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "private-authority")
     if delivery == "https":
-        monkeypatch.setenv("EXOMEM_BASE_URL", "https://archive.example")
+        monkeypatch.setenv("EVERMATTER_BASE_URL", "https://archive.example")
     else:
-        monkeypatch.delenv("EXOMEM_BASE_URL", raising=False)
+        monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
     if delivery == "cloud":
         monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
     path, content = _stored(vault)
@@ -53,8 +53,8 @@ def test_the_outcome_names_who_opens_the_file_and_its_proof(vault, monkeypatch, 
 
 
 def test_a_refused_page_is_counted_and_named(vault, monkeypatch):
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "private-authority")
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://archive.example")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "private-authority")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://archive.example")
     path, _ = _stored(vault)
 
     reply = _download(vault, [path, "No Such Page"])
