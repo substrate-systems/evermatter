@@ -72,7 +72,7 @@ def test_child_answer_bounds_refuse_malformed_and_oversized_frames(vault, cloud_
     """Failure caught: a garbage or oversized child frame reaching the model."""
     limit = image_view.DEFAULT_INLINE_BYTES
 
-    for bad in (b"", b"xx", struct.pack("!I", image_view._FRAME_META_MAX + 1) + b"0" * 5000):
+    for bad in (b"", b"xx", struct.pack("!I", image_view.FRAME_META_MAX + 1) + b"0" * 5000):
         with pytest.raises(image_view.ImageViewError, match="IMAGE_UNDECODABLE"):
             image_view._read_frame(io.BytesIO(bad), "p.jpg", limit)
 
@@ -135,9 +135,9 @@ def test_decode_child_environment_holds_no_credential(vault, cloud_images, monke
         assert not leaked, f"credentials leaked to the decode child: {leaked}"
 
 
-def test_deadline_kill_answers_image_timeout_and_keeps_shown(vault, cloud_images, monkeypatch):
-    """Failure caught: a child that outruns the request answering with a foreign code,
-    or dropping images already shown."""
+def test_a_decode_timeout_keeps_the_images_already_shown(vault, cloud_images, monkeypatch):
+    """Failure caught: a timed-out decode dropping the images the call already showed.
+    The timeout itself is stubbed; the real-child kill has its own test below."""
     first = _store_photo(vault, "a.jpg")
     second = _store_photo(vault, "b.jpg")
     real = image_view._decode_in_child
@@ -158,6 +158,35 @@ def test_deadline_kill_answers_image_timeout_and_keeps_shown(vault, cloud_images
     assert "ran out of request time" in meta["outcome"]
 
 
+def test_a_real_child_killed_at_the_deadline_answers_image_timeout(vault, cloud_images, monkeypatch):
+    """Failure caught: a child the deadline kills — whatever its signal or exit — reading as
+    a decode failure rather than the timeout it is. No stub of the decode: a real child dies."""
+    from evermatter import request_budget
+
+    path = _store_photo(vault)
+    # The deadline arrives before the child's interpreter can even load a codec.
+    budget = request_budget.RequestBudget(seconds=0.05)
+    token = request_budget._BUDGET.set(budget)
+    try:
+        with pytest.raises(ValueError, match="IMAGE_TIMEOUT"):
+            _read(vault, path=path, max_side=256)
+    finally:
+        request_budget._BUDGET.reset(token)
+
+
+def test_a_finished_or_killed_decode_leaves_no_spool_file(vault, cloud_images):
+    """Failure caught: a named spool file surviving the read in the private store."""
+    from evermatter import private_state
+
+    path = _store_photo(vault)
+    result = _read(vault, path=path, max_side=256)
+
+    assert result.structured_content["images"], "the read itself failed"
+    store = private_state.store(vault, image_view._SPOOL_STORE)
+    left = [entry for entry in store.iterdir() if entry.is_file()]
+    assert not left, f"spool files left behind: {left}"
+
+
 def test_cloud_surface_exposes_image_action_only_when_selected(vault, cloud_images, monkeypatch):
     """Failure caught: the surface offering `image` on a cell that refuses to serve it —
     or still withholding it once the cell can."""
@@ -173,6 +202,10 @@ def test_cloud_surface_exposes_image_action_only_when_selected(vault, cloud_imag
         exclusion.command == "read_media" for exclusion in commands.cloud_surface_exclusions()
     )
 
+    # An images-only cell offers only what it serves: neither the video action nor the preview.
+    assert "video" not in selected
+    assert "preview" not in selected
+
     monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "")
     withheld = {
         variant.action
@@ -185,6 +218,27 @@ def test_cloud_surface_exposes_image_action_only_when_selected(vault, cloud_imag
     assert any(
         exclusion.command == "read_media" for exclusion in commands.cloud_surface_exclusions()
     )
+
+
+def test_each_media_action_follows_only_its_own_engine(cloud_images, monkeypatch):
+    """Failure caught: one engine's selection exposing another engine's action."""
+    def actions():
+        return {
+            variant.action
+            for command in commands.product_commands_for("mcp", cloud=True)
+            if command.name == "read_media"
+            for rendering in command.renderings
+            for variant in rendering.variants
+        }
+
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "frames")
+    assert actions() == {"video"}
+
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
+    assert actions() == {"preview"}
+
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "images,frames")
+    assert actions() == {"image", "video"}
 
 
 def test_a_cloud_cells_media_view_move_follows_the_image_selection(cloud_images, monkeypatch):
@@ -211,6 +265,22 @@ def test_a_cloud_cells_media_view_move_follows_the_image_selection(cloud_images,
     # A frames-only cell keeps withholding the move, exactly as it refuses the action.
     monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "frames")
     assert move_on_cell() is None
+
+
+def test_an_images_only_cell_offers_no_video_media_view_move(cloud_images):
+    """Failure caught: the search media_view move spelling a video read the cell refuses."""
+    from evermatter import capabilities, read_next_action
+    from evermatter.public_surface import public_surface
+
+    video = {"path": "Videos/a.mp4.md", "media_type": "video", "media_file": "Videos/a.mp4"}
+    served = commands.product_commands_for("mcp", cloud=True)
+    cell = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product-cloud", tier2_enabled=True, tool_shape="public",
+        product_commands=public_surface().listed_names(served), contributing_commands=served,
+    )
+    with capabilities.active_surface(cell):
+        # The image fixture selects `images` only: no video hit may spell a move.
+        assert read_next_action.move({"hits": [video]}, search=True) is None
 
 
 def test_image_view_engine_status_reports_a_codec_check(cloud_images, monkeypatch):

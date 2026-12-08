@@ -27,6 +27,12 @@ _POLL_SECONDS = 0.05
 _CANCEL: ContextVar[threading.Event | None] = ContextVar("video_frames_cancel", default=None)
 
 
+def request_cancelled() -> bool:
+    """Whether the serving request's cancel event — armed through `async_owner` — is set."""
+    event = _CANCEL.get()
+    return event is not None and event.is_set()
+
+
 class _Message(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 

@@ -75,11 +75,12 @@ def only(engines: Iterable[str]) -> Iterator[None]:
 
 def enabled_engines(env: Mapping[str, str] | None = None) -> frozenset[str]:
     narrowed = _ONLY.get()
-    enabled = _deployed_engines(env)
+    enabled = deployed_engines(env)
     return enabled if narrowed is None else enabled & narrowed
 
 
-def _deployed_engines(env: Mapping[str, str] | None) -> frozenset[str]:
+def deployed_engines(env: Mapping[str, str] | None = None) -> frozenset[str]:
+    """The engines this deployment runs, before any `only` narrowing of one block of work."""
     values = os.environ if env is None else env
     raw = values.get(ENGINES_ENV)
     if raw is None:
@@ -115,11 +116,6 @@ def preview_worker_available(env: Mapping[str, str] | None = None) -> bool:
 
 def preview_generation_enabled() -> bool:
     return PREVIEWS in enabled_engines() and preview_worker_available()
-
-
-def image_view_selected(env: Mapping[str, str] | None = None) -> bool:
-    """Whether this deployment runs the bounded child an image read decodes in on Cloud."""
-    return IMAGES in enabled_engines(env)
 
 
 def image_view_worker_available(env: Mapping[str, str] | None = None) -> bool:

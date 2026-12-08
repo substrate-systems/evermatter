@@ -13,8 +13,6 @@ from typing import BinaryIO
 MAX_SIDE = 512
 # DCI 4K fits. Limit codec pixels before any decoded frame reaches Pillow.
 _MAX_VIDEO_PIXELS = 16_000_000
-# The "view" answer's JSON metadata is a handful of small fields; a longer frame is not ours.
-_VIEW_META_MAX = 4096
 
 
 def _video_poster(source: BinaryIO, inline_bytes: int) -> bytes:
@@ -75,17 +73,19 @@ def _answer(meta: dict, payload: bytes = b"") -> int:
 
 
 def _view() -> int:
-    """Decode one spooled image for `read_media`, answering with a bounded frame.
+    """Decode one image read as seekable stdin for `read_media`, answering with a bounded frame.
 
-    argv: ``view <spool> <suffix> <max_side|0> <x,y,w,h|-> <inline_bytes> <inline_side>
-    <memory_limit> <deadline>``. Error codes travel in the frame: the parent composes
-    the refusal text, which needs the serving surface's call spelling it cannot see here.
+    argv: ``view <suffix> <max_side|0> <x,y,w,h|-> <inline_bytes> <inline_side>
+    <memory_limit> <deadline>``. The original arrives on stdin exactly as the preview
+    codecs take it: the parent's unlinked file, so no path exists to leak or clean up.
+    Error codes travel in the frame: the parent composes the refusal text, which needs
+    the serving surface's call spelling it cannot see here.
     """
     try:
         from PIL import Image
     except ImportError as error:
         return _answer({"error": "IMAGE_DEPS_MISSING", "reason": str(error)})
-    spool, suffix, max_side, region, inline_bytes, inline_side, memory_limit, deadline = sys.argv[2:]
+    suffix, max_side, region, inline_bytes, inline_side, memory_limit, deadline = sys.argv[2:]
     remaining = float(deadline) - time.monotonic()
     if remaining <= 0:
         return 1
@@ -94,17 +94,21 @@ def _view() -> int:
     inline_limit = int(inline_bytes)
     import resource
 
+    from . import image_view
+
     _limit(resource.RLIMIT_DATA, int(memory_limit))
     _limit(resource.RLIMIT_AS, int(memory_limit))
-    _limit(resource.RLIMIT_FSIZE, _VIEW_META_MAX + inline_limit)
-    from . import image_view
+    _limit(resource.RLIMIT_FSIZE, image_view.FRAME_META_MAX + inline_limit)
+    source = sys.stdin.buffer
+    if not source.seekable():
+        return 1
+    source.seek(0)
 
     try:
         crop = None if region == "-" else image_view.Region(*(float(v) for v in region.split(",")))
-        with open(spool, "rb") as source:
-            original, size, taken_at, jpeg, shrunk = image_view.render_view(
-                source, suffix, int(max_side) or None, crop, inline_limit, int(inline_side)
-            )
+        original, size, taken_at, jpeg, shrunk = image_view.render_view(
+            source, suffix, int(max_side) or None, crop, inline_limit, int(inline_side)
+        )
     except image_view._TooLarge as error:
         return _answer({"error": "IMAGE_TOO_LARGE", "smaller_helps": error.smaller_helps})
     except ImportError as error:

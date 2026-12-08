@@ -72,12 +72,19 @@ _DECODE = threading.Lock()
 #: memory-backed emptyDir: a memory-backed spool charges the cell cgroup outside the child's
 #: VmData limit, and the child reads and decodes that file.
 _SPOOL_STORE = "image-view"
-# The decode child's answer is a length-prefixed JSON metadata frame, then the JPEG bytes
-# it describes. The metadata is a handful of small fields; a longer head is not ours.
-_FRAME_META_MAX = 4096
-#: The environment names the decode child may inherit. The cell's credential variables
-#: (`EVERMATTER_*` tokens and DSNs) are never among them: a codec process holds no
-#: credentials, so a hostile image it decodes cannot exfiltrate them through its output.
+#: The decode child's answer is a length-prefixed JSON metadata frame, then the JPEG bytes
+#: it describes. The metadata is a handful of small fields; a longer head is not ours.
+#: Parent and child share this one bound: the parent refuses a longer frame, the child
+#: cannot write one past it.
+FRAME_META_MAX = 4096
+#: Seconds the child's own alarm trails the parent's deadline. The parent owns the
+#: deadline and the timeout answer; the child's alarm is only the backstop that reaps
+#: the decode when the parent itself dies.
+CHILD_ALARM_GRACE_SECONDS = 2.0
+#: The environment names the decode child may inherit. This is hygiene, not a
+#: credential boundary: the child runs as the same user and can read the parent's
+#: environment through /proc regardless. Keeping the list small keeps codec
+#: behavior predictable; no secret may ever depend on it.
 _CHILD_ENV_KEYS = ("PATH", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
 # EXIF tags fixed by the EXIF specification, not by any vault vocabulary.
 _EXIF_IFD = 0x8769
@@ -361,31 +368,38 @@ def _read_original(vault_root: Path, path: str, who) -> tuple[str, str, str, byt
         return original_path, file_name, suffix, reserved_paths.read_held(copied, 0, copied.size)
 
 
-def _spool_original(vault_root: Path, path: str, who) -> tuple[str, str, str, Path]:
-    """Stage the original and copy its verified bytes to a private spool file for the decode child.
+def _spool_original(vault_root: Path, path: str, who):
+    """Stage the original and copy its verified bytes into an unlinked private file for the decode child.
 
     The recovery slot is released when the stage exits — before the child decodes — exactly
-    as the personal path releases it before its in-process decode.
+    as the personal path releases it before its in-process decode. The file is unlinked
+    from the start, so a killed process leaves nothing behind in the store; it is still
+    created under the disk-backed state root, because a memory-backed copy would charge
+    the cell cgroup outside the child's VmData limit.
     """
     from . import private_state
 
     with artifact_recovery.stage(vault_root, path, who) as (copied, descriptor):
         original_path, file_name, suffix = _check_image_kind(copied, descriptor, path)
         store = private_state.store(vault_root, _SPOOL_STORE)
-        descriptor_fd, spool = tempfile.mkstemp(dir=store, prefix="view-", suffix=".bin")
+        spool = tempfile.TemporaryFile(dir=store)
         try:
             source = copied.held
             if source is None:
                 raise reserved_paths.ReservedPathLeafError("IO_REFUSED")
             source.stream.seek(0)
-            with os.fdopen(descriptor_fd, "wb") as sink:
-                shutil.copyfileobj(source.stream, sink, 1024 * 1024)
+            try:
+                shutil.copyfileobj(source.stream, spool, 1024 * 1024)
+            except OSError as error:
+                # A full spool filesystem is the same refusal the personal path's read makes.
+                raise reserved_paths.ReservedPathLeafError("IO_REFUSED") from error
             if source.current_version() != copied.source_version:
                 raise reserved_paths.ReservedPathLeafError("IDENTITY_CHANGED")
         except BaseException:
-            private_state.remove(Path(spool))
+            spool.close()
             raise
-        return original_path, file_name, suffix, Path(spool)
+        spool.seek(0)
+        return original_path, file_name, suffix, spool, store
 
 
 def _child_environment(spool_dir: Path) -> dict[str, str]:
@@ -401,8 +415,7 @@ def _request_cancelled() -> bool:
     """The serving request's cancel event — the one `server` arms through `async_owner`."""
     from . import video_frames_worker
 
-    event = video_frames_worker._CANCEL.get()
-    return event is not None and event.is_set()
+    return video_frames_worker.request_cancelled()
 
 
 def _stop_child(child: subprocess.Popen) -> None:
@@ -430,7 +443,7 @@ def _read_frame(output, path: str, inline_bytes: int) -> tuple[tuple[int, int], 
     if len(raw) != 4:
         raise _undecodable(path)
     (meta_len,) = struct.unpack("!I", raw)
-    if meta_len > _FRAME_META_MAX:
+    if meta_len > FRAME_META_MAX:
         raise _undecodable(path)
     try:
         meta = json.loads(output.read(meta_len))
@@ -465,10 +478,14 @@ def _read_frame(output, path: str, inline_bytes: int) -> tuple[tuple[int, int], 
 
 
 def _decode_in_child(
-    spool: Path, suffix: str, side: int | None, crop: Region | None,
+    spool, store: Path, suffix: str, side: int | None, crop: Region | None,
     inline_bytes: int, inline_side: int, path: str,
 ) -> tuple[tuple[int, int], tuple[int, int], str | None, bytes, bool]:
-    """Decode one spooled image in the bounded child, within the request's remaining budget."""
+    """Decode one spooled image in the bounded child, within the request's remaining budget.
+
+    The parent owns the deadline: a child that dies at or past it answers IMAGE_TIMEOUT
+    whatever its own signal, and the child's own alarm is only the later backstop.
+    """
     from . import media_brakes, media_engines
 
     config = media_brakes.settings()
@@ -481,45 +498,69 @@ def _decode_in_child(
     # The request's own deadline bounds how long a second caller may wait for the decode slot.
     if not _DECODE.acquire(timeout=max(0.0, deadline - time.monotonic())):
         raise ImageViewError(
-            "IMAGE_TIMEOUT", f"{path} waited past the request deadline for the cell's image decoder"
+            "IMAGE_TIMEOUT",
+            f"another image was still decoding when the request ran out of time; retry {path} on its own",
         )
     child = None
     try:
         region = "-" if crop is None else f"{crop.x},{crop.y},{crop.width},{crop.height}"
-        output = tempfile.TemporaryFile(dir=spool.parent)
-        child = subprocess.Popen(
-            [
-                sys.executable, "-m", "evermatter.media_preview_child", "view",
-                str(spool), suffix, str(side or 0), region,
-                str(inline_bytes), str(inline_side), str(memory_limit), str(deadline),
-            ],
-            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
-            env=_child_environment(spool.parent), start_new_session=True,
-        )
-        while True:
-            if _request_cancelled():
-                _stop_child(child)
-                raise ImageViewError("IMAGE_CANCELLED", f"the request showing {path} was cancelled")
+        spool.seek(0)
+        try:
+            output = tempfile.TemporaryFile(dir=store)
+        except OSError as error:
+            # A full spool filesystem is the same refusal the personal path's read makes.
+            raise reserved_paths.ReservedPathLeafError("IO_REFUSED") from error
+        with output:
+            try:
+                # The child reads the original as its seekable stdin: there is no path to leak,
+                # and the unlinked file dies with the last open descriptor.
+                child = subprocess.Popen(
+                    [
+                        sys.executable, "-m", "evermatter.media_preview_child", "view",
+                        suffix, str(side or 0), region,
+                        str(inline_bytes), str(inline_side), str(memory_limit),
+                        str(deadline + CHILD_ALARM_GRACE_SECONDS),
+                    ],
+                    stdin=spool, stdout=output, stderr=subprocess.DEVNULL,
+                    env=_child_environment(store), start_new_session=True,
+                )
+            except OSError as error:
+                # A failed fork is the same refusal the personal path's read makes.
+                raise reserved_paths.ReservedPathLeafError("IO_REFUSED") from error
+            while True:
+                if _request_cancelled():
+                    _stop_child(child)
+                    raise ImageViewError("IMAGE_CANCELLED", f"the request showing {path} was cancelled")
+                if time.monotonic() >= deadline:
+                    _stop_child(child)
+                    raise ImageViewError(
+                        "IMAGE_TIMEOUT",
+                        f"{path} could not be decoded before the request deadline; "
+                        f"download the original with {_download_call(path)}",
+                    )
+                try:
+                    child.wait(timeout=min(0.05, max(0.0, deadline - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
             if time.monotonic() >= deadline:
-                _stop_child(child)
+                # The parent's deadline owns the answer: a child that ends at or past it —
+                # by its own alarm, a signal, or a late finish — is the timeout, not a decode failure.
                 raise ImageViewError(
                     "IMAGE_TIMEOUT",
                     f"{path} could not be decoded before the request deadline; "
                     f"download the original with {_download_call(path)}",
                 )
-            try:
-                child.wait(timeout=min(0.05, max(0.0, deadline - time.monotonic())))
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        if child.returncode != 0:
-            raise _undecodable(path)
-        output.seek(0)
-        return _read_frame(output, path, inline_bytes)
+            if child.returncode != 0:
+                raise _undecodable(path)
+            output.seek(0)
+            return _read_frame(output, path, inline_bytes)
     finally:
-        _DECODE.release()
+        # A still-running child is killed before the decode slot releases, or the next
+        # decode could run beside it and double the memory the slot exists to bound.
         if child is not None and child.poll() is None:
             _stop_child(child)
+        _DECODE.release()
 
 
 def _show_one_cloud(
@@ -527,15 +568,13 @@ def _show_one_cloud(
     inline_bytes: int, inline_side: int,
 ) -> ShownImage:
     """The Cloud path: stage and spool in the parent, decode in the bounded child."""
-    from . import private_state
-
-    original_path, file_name, suffix, spool = _spool_original(vault_root, path, who)
+    original_path, file_name, suffix, spool, store = _spool_original(vault_root, path, who)
     try:
         original, size, taken_at, jpeg, shrunk = _decode_in_child(
-            spool, suffix, side, crop, inline_bytes, inline_side, path
+            spool, store, suffix, side, crop, inline_bytes, inline_side, path
         )
     finally:
-        private_state.remove(spool)
+        spool.close()
     return ShownImage(original_path, file_name, original, size, taken_at, jpeg, shrunk)
 
 

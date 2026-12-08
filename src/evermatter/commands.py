@@ -11749,8 +11749,9 @@ def op_read_media(
 
         if cloud_cell.cloud_mode_enabled() and not _cloud_images_selected():
             raise ValueError(
-                "IMAGE_VIEW_UNAVAILABLE: this cell has not selected the image-view engine; "
-                "download the original with `evermatter cloud download`"
+                "IMAGE_VIEW_UNAVAILABLE: this cell is not running the image-view engine, so it cannot "
+                "show images. Download the original with `evermatter cloud download`, or ask the "
+                "operator to check the cell's media engine selection"
             )
         return _show_images(vault_root, path=path, paths=paths, max_side=max_side, region=region)
     if path is None or paths is not None:
@@ -18309,28 +18310,49 @@ def commands_for(surface: str, *, expose_tier2: bool = True) -> tuple[Command, .
     return tuple(c for c in COMMANDS if surface in c.surfaces and (expose_tier2 or c.tier == 1))
 
 
+def _cloud_engine_selected(engine: str) -> bool:
+    """Whether this Cloud cell's deployment selects `engine` (unset on Cloud means none)."""
+    from . import media_engines
+
+    return engine in media_engines.deployed_engines(
+        {**os.environ, cloud_cell_module.CLOUD_MODE_ENV: "1"}
+    )
+
+
 def _cloud_frames_selected() -> bool:
     from . import media_engines
 
-    return media_engines.FRAMES in media_engines.enabled_engines(
-        {**os.environ, cloud_cell_module.CLOUD_MODE_ENV: "1"}
-    )
+    return _cloud_engine_selected(media_engines.FRAMES)
 
 
 def _cloud_images_selected() -> bool:
     from . import media_engines
 
-    return media_engines.IMAGES in media_engines.enabled_engines(
-        {**os.environ, cloud_cell_module.CLOUD_MODE_ENV: "1"}
-    )
+    return _cloud_engine_selected(media_engines.IMAGES)
+
+
+def _cloud_previews_selected() -> bool:
+    from . import media_engines
+
+    return _cloud_engine_selected(media_engines.PREVIEWS)
 
 
 #: One operation of a served command withheld from a Cloud cell, keyed (command, action), with why.
-#: The image action lifts when the cell selects the `images` engine, which decodes views in
-#: the bounded child a cell runs under the media brakes.
+#: Each entry lifts when the cell selects the engine that serves the action; until then the
+#: surface cannot even spell it, so a search's media_view move is never offered for it.
 CLOUD_WITHHELD_ACTIONS = MappingProxyType({
-    ("read_media", "image"): "The cell has not selected the image-view engine that decodes them in a bounded child.",
+    ("read_media", "image"): "the cell is not running the image-view engine",
+    ("read_media", "video"): "the cell is not running the video-frames engine",
+    ("read_media", "preview"): "the cell is not running the previews engine",
 })
+
+
+def _withheld_action_lifted(key: tuple[str, str]) -> bool:
+    return {
+        ("read_media", "image"): _cloud_images_selected,
+        ("read_media", "video"): _cloud_frames_selected,
+        ("read_media", "preview"): _cloud_previews_selected,
+    }[key]()
 
 
 def cloud_surface_exclusions(*, upload_bridge: bool = False) -> tuple[SurfaceExclusion, ...]:
@@ -18339,7 +18361,8 @@ def cloud_surface_exclusions(*, upload_bridge: bool = False) -> tuple[SurfaceExc
         exclusion
         for exclusion in CLOUD_SURFACE_EXCLUSIONS.values()
         if not (upload_bridge and exclusion.lifted_by_upload_bridge)
-        and not (exclusion.command == "read_media" and (_cloud_frames_selected() or _cloud_images_selected()))
+        and not (exclusion.command == "read_media"
+                 and (_cloud_frames_selected() or _cloud_images_selected() or _cloud_previews_selected()))
     )
 
 
@@ -18383,7 +18406,7 @@ def product_commands_for(
 def _without_cloud_withheld_actions(command: Command) -> Command:
     withheld = {
         key: reason for key, reason in CLOUD_WITHHELD_ACTIONS.items()
-        if not (key == ("read_media", "image") and _cloud_images_selected())
+        if not _withheld_action_lifted(key)
     }
     if not any(name == command.name for name, _action in withheld):
         return command

@@ -187,6 +187,12 @@ def _budgets(raw: str, cell_max: int | None) -> dict[str, Budget]:
         if engine not in (DEFAULT_BUDGET_KEY, CLIP_BUDGET_KEY, *media_engines.ENGINES):
             _warn_once(f"{BUDGETS_ENV} names unknown engine {engine!r}; ignored")
             continue
+        if engine == media_engines.IMAGES:
+            _warn_once(
+                f"{BUDGETS_ENV} cannot override {engine!r}: the cell's scheduler-visible pod raise "
+                "is pinned to the image budget, and an override would silently unmoor it"
+            )
+            continue
         try:
             anon = int(entry["anon_mib"]) * _MIB
             vmdata = int(entry["vmdata_mib"]) * _MIB
@@ -208,7 +214,7 @@ def _image_view_budget() -> Budget:
     return Budget(IMAGES_VMDATA_MIB * _MIB, IMAGES_VMDATA_MIB * _MIB)
 
 
-def image_reserve_bytes(config: Settings) -> int:
+def image_reserve_bytes(config: Settings, env: Mapping[str, str] | None = None) -> int:
     """Anonymous memory `admits` must leave free for one image-view decode on this cell.
 
     The `images` engine's budget is the scheduler's reservation: no media job may
@@ -216,7 +222,7 @@ def image_reserve_bytes(config: Settings) -> int:
     """
     # The deployed set, not `enabled_engines`: a job narrowing its engines with `only()`
     # must still leave the image headroom free for a read that arrives beside it.
-    if media_engines.IMAGES not in media_engines._deployed_engines(None):
+    if media_engines.IMAGES not in media_engines.deployed_engines(env):
         return 0
     return config.budget_for(media_engines.IMAGES).anon_bytes
 
@@ -381,18 +387,20 @@ def context(cell: CellMemory, budget: Budget, config: Settings) -> str:
     When the cell's limit or the engine's budget changes, the verdict no longer holds
     and the job returns to pending.
     """
-    return json.dumps(
-        {
-            "max": cell.max,
-            "high": cell.high,
-            "fraction": config.admission_fraction,
-            "anon_budget": budget.anon_bytes,
-            "vmdata_budget": budget.vmdata_bytes,
-            "margin": config.margin_bytes,
-            "image_reserve": image_reserve_bytes(config),
-        },
-        sort_keys=True,
-    )
+    values = {
+        "max": cell.max,
+        "high": cell.high,
+        "fraction": config.admission_fraction,
+        "anon_budget": budget.anon_bytes,
+        "vmdata_budget": budget.vmdata_bytes,
+        "margin": config.margin_bytes,
+    }
+    reserve = image_reserve_bytes(config)
+    # The key exists only where the reserve does: a cell that never selects images keeps
+    # the context shape it had before the engine existed, and no recorded verdict lifts.
+    if reserve:
+        values["image_reserve"] = reserve
+    return json.dumps(values, sort_keys=True)
 
 
 def timeout_context(config: Settings) -> str:
