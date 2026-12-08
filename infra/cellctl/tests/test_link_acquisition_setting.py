@@ -98,6 +98,12 @@ def test_a_malformed_setting_fails_when_the_settings_load(setting) -> None:
         dataclasses.replace(_cluster_config(), link_acquisition_fleet_default=setting)
 
 
+def test_a_cloud_cell_cannot_take_the_personal_column() -> None:
+    """Keeping a reserved page is a personal install's choice; the hosted service never stores one."""
+    with pytest.raises(ValueError, match="cannot take the personal column"):
+        dataclasses.replace(_cluster_config(), link_acquisition_fleet_default={"column": "personal"})
+
+
 @pytest.mark.parametrize("setting", [
     {"column": "platinum"},
     {"routes": {"take-it-all": "off"}},

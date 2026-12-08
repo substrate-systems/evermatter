@@ -57,6 +57,9 @@ DEFAULT_USED_GRANTS = 16_384
 #: A cell's own lanes already bound its in-flight fetches to two; this cap is only the backstop, so
 #: one vault can never hold the fleet's slots.
 DEFAULT_PER_CELL = 2
+#: The column this deployment serves: the broker runs in the hosted cloud, so its own column decides what a
+#: text-and-data-mining reservation does, whatever column a cell's setting names.
+BROKER_COLUMN = "hosted"
 #: Requests that may wait for a slot of one pool; the rest end as busy at once.
 DEFAULT_BACKLOG = 64
 #: The broker fetches from the public web's HTTPS port only, as file fetches do; a test points it at a local origin.
@@ -484,10 +487,13 @@ class _Fetch:
         return staged
 
     def _check_reservation(self, reservation: policy.Reservation | None) -> None:
-        """What the column the cell sent says of a reservation: `link-only` ends the fetch; `record` relays it."""
+        """What the broker's own hosted column says of a reservation: `link-only` ends the fetch. The cell's setting
+
+        never steers this: a reservation's cost lands on the deployment that runs the broker, so its column decides.
+        """
         if reservation is None:
             return
-        if link_providers.reservation_action(self.admission.setting.column) != "record":
+        if link_providers.reservation_action(BROKER_COLUMN) != "record":
             raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", policy.REASON_TDM, cause="tdm_reserved")
         self.reservation = self.reservation or reservation
 

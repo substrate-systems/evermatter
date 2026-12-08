@@ -258,6 +258,11 @@ def _check_link_acquisition_setting(setting: object) -> None:
     column = setting.get("column")
     if column is not None and column not in LINK_ACQUISITION_COLUMNS:
         raise ValueError(f"a link acquisition column is one of {', '.join(sorted(LINK_ACQUISITION_COLUMNS))}")
+    if column == "personal":
+        raise ValueError(
+            "a cloud cell cannot take the personal column: keeping a reserved page is a personal install's choice, "
+            "and the hosted service never stores one; use hosted or business"
+        )
     unknown = set(setting.get("routes", {})) - LINK_ACQUISITION_ROUTES
     if unknown:
         raise ValueError(

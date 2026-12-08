@@ -386,9 +386,9 @@ def test_a_hosted_cell_under_a_tdmrep_rule_keeps_only_the_link(cell, origin, upl
     assert not _pages(upload_env[0])  # the citation record alone is filed; no HTML original
 
 
-def test_a_personal_cell_saves_under_a_reservation_the_way_its_column_says(
+def test_a_cloud_cell_cannot_select_the_personal_column_for_a_reservation(
         cell, origin, upload_env, monkeypatch):
-    """The pack's column data rules on Cloud as on a personal server: `personal` fetches and records."""
+    """The broker decides a reservation for the hosted column it serves: the cell's setting never steers it."""
     _set_setting(monkeypatch, {"column": "personal"})
     origin.serve(
         "/.well-known/tdmrep.json", b'[{"location": "/", "tdm-reservation": 1}]', content_type="application/json")
@@ -397,9 +397,8 @@ def test_a_personal_cell_saves_under_a_reservation_the_way_its_column_says(
 
     reply = _save(upload_env, {"title": "Notes on tides", "url": origin.url("/article")})
 
-    assert reply["outcome"] == "saved"
-    (page,) = _pages(upload_env[0])
-    assert "reserves text and data mining" in page.read_text(encoding="utf-8")
+    assert (reply["outcome"], reply["reason"]) == ("saved_link_only", "this site reserves its pages")
+    assert not _pages(upload_env[0])  # the citation record alone is filed; no HTML original
 
 
 @pytest.mark.parametrize("extra", [
