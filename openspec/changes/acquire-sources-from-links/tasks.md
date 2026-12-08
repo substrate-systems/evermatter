@@ -1,9 +1,5 @@
 # Tasks
 
-## 0. Dependency
-
-- [ ] 0.1 Rebase on pull request #3795 after it merges, for the `keeps_original` flag of `sources.by_url`.
-
 ## 1. Contract and routes
 
 - [ ] 1.1 Let `save_source` treat `url` with blank or absent `content`, absent or empty `files` and absent or empty `options` as a fetch request (`null` counts as absent); refuse a `url` over 2048 characters with its fix; make `source_kind` optional for it; refuse `http://` with "use the https address" and a non-URL with the search hint; raise the tool text budget deliberately.
@@ -12,7 +8,7 @@
 - [ ] 1.4 Add the deployment setting: the column plus route and host-suffix overrides of `off` or `link-only`.
 - [ ] 1.5 Add the `audio` source kind.
 - [ ] 1.6 Add the pack-only boolean attribute `holds_work_text` to the `document-forms` registry in `document_forms.py` and to `document-forms.yaml`: true for `full-text`, false for every other form.
-- [ ] 1.7 Add `holds_content` to `sources.by_url` beside `keeps_original`, true for an original file or a form with `holds_work_text`.
+- [ ] 1.7 Add `holds_content` to `sources.by_url`, true for an original file or a form with `holds_work_text`.
 - [ ] 1.8 Set the `document_form` `citation-record` on the link-only path of `link_save.py`.
 
 ## 2. Fetching

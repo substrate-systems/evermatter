@@ -33,6 +33,5 @@ Agents run in hosted chat apps that have no shell and no file system, so the fet
 
 - Code: `public_tools.py`, `schema.py`, `commands.py`, a new acquisition module and job store, `client_artifacts.py` (status and headers on `SafeFetchError`, a `User-Agent`, the audio redirect allowance), `link_providers.py`, `link_save.py`, `sources_by_url.py`, `artifact_broker.py`, `cloud_artifact_transport.py`, `server_runtime.py`, and page text extraction with trafilatura (Apache-2.0).
 - Packs: `link-providers.yaml`, `source-kinds.yaml`, `document-forms.yaml` (the closed `holds_work_text` attribute, declared in `document_forms.py`).
-- Dependency: the `keeps_original` flag of `sources.by_url` from pull request #3795, which has not merged yet.
 - Cloud: cellctl renders the deployment setting. The Substrate gateway signs `acquire` grants in its own pull request. The rollout order is the gateway, then the broker, then the cells.
 - Tool text: the `save_source` description budget rises by about 130 bytes.

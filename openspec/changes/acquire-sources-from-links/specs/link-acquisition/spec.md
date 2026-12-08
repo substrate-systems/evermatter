@@ -104,7 +104,7 @@ The service SHALL check the canonical URL with `sources.by_url` before it fetche
 
 ### Requirement: The URL lookup reports whether a Source holds the content
 
-`sources.by_url` SHALL report `holds_content` beside `keeps_original` for each Source. `holds_content` SHALL be true when the Source keeps an original file, or when its `document_form` has `holds_work_text` set to true. A Source with no form SHALL NOT hold the content.
+`sources.by_url` SHALL report `holds_content` for each Source. `holds_content` SHALL be true when the Source keeps an original file, or when its `document_form` has `holds_work_text` set to true. A Source with no form SHALL NOT hold the content.
 
 #### Scenario: A text Source that holds the content
 - **WHEN** a URL has a text Source whose `document_form` is `full-text`

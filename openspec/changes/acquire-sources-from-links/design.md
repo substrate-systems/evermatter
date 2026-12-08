@@ -75,14 +75,14 @@ An agent can therefore never report a link-only save as the content, nor a store
 
 ### D3. The duplicate check counts only Sources that hold the content
 
-The check uses `sources.by_url` and its `keeps_original` flag. That flag comes from pull request #3795, which has not merged yet, so this change rebases on it first.
+The check uses `sources.by_url`, which gains a `holds_content` flag for this.
 
 A Source holds the content when one of these is true:
 
 - it keeps an original file;
 - its `document_form` has the attribute `holds_work_text` set to true.
 
-A Source with no form does not hold the content. `sources.by_url` gains a `holds_content` boolean beside `keeps_original`.
+A Source with no form does not hold the content.
 
 The `document-forms` pack gains the closed boolean attribute `holds_work_text`. It is true for `full-text` and false for every other shipped form; the pack has no `rendered-extract` form. The attribute is pack-only, as `reserved_path` is in `source-kinds`. A form that a vault adds therefore holds no work text, and auto-registration of new forms still needs no review. `src/exomem/document_forms.py` declares the registry's fields and its entry check, so it gains the attribute and its type check. An abstract saved with a URL therefore does not stop a fetch of the PDF at that URL.
 
