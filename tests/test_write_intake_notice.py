@@ -296,6 +296,58 @@ def test_a_short_store_lock_during_a_refresh_still_yields_the_counts(
     assert (counts.failed, counts.unconfirmed, counts.unknown) == (1, 0, False)
 
 
+def test_a_lock_held_past_the_refresh_deadline_ends_it_by_that_deadline(
+    vault: Path, monkeypatch,
+) -> None:
+    """A per-statement busy timeout must not restart the whole refresh deadline inside one refresh."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    monkeypatch.setattr(write_intake_notice, "_REFRESH_SECONDS", 0.4)
+    lock_acquired, read_started = threading.Event(), threading.Event()
+    errors: list[BaseException] = []
+    limit_sqlite_work = write_intake._limit_sqlite_work  # noqa: SLF001
+
+    def slow_read_start(conn, deadline):
+        read_started.set()
+        time.sleep(0.2)
+        return limit_sqlite_work(conn, deadline)
+
+    monkeypatch.setattr(write_intake, "_limit_sqlite_work", slow_read_start)
+
+    def hold_lock() -> None:
+        conn = sqlite3.connect(write_intake.store_path(vault), isolation_level=None)
+        try:
+            conn.execute("PRAGMA journal_mode=DELETE")
+            conn.execute("BEGIN EXCLUSIVE")
+            conn.execute("UPDATE intake SET told_at = told_at WHERE 0")
+            lock_acquired.set()
+            if read_started.wait(timeout=1):
+                time.sleep(0.8)
+            conn.commit()
+        except BaseException as error:  # noqa: BLE001 - the assertion reports whichever lock step failed
+            errors.append(error)
+            conn.rollback()
+        finally:
+            conn.close()
+
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    assert lock_acquired.wait(timeout=5), errors
+    counter = write_intake_notice._counter(vault)  # noqa: SLF001
+    ask = write_intake_notice._Ask()  # noqa: SLF001
+    scopes = write_intake._unsettled_scopes(sender)  # noqa: SLF001
+
+    started = time.monotonic()
+    counter._refresh(scopes, ask)  # noqa: SLF001
+    elapsed = time.monotonic() - started
+
+    holder.join(timeout=5)
+    assert not holder.is_alive()
+    assert errors == []
+    assert elapsed < 0.55
+    assert not ask.fresh
+
+
 @pytest.mark.parametrize("upgrade_step", ["receipt projection", "kept counts"])
 def test_an_incomplete_receipt_upgrade_cannot_publish_counts(
     vault, managers, drainer, monkeypatch, upgrade_step,
