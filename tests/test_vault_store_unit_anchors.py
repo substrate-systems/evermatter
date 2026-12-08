@@ -26,6 +26,7 @@ from evermatter import (
     lexstore,
     reconcile,
     relation_review,
+    semantic_contract,
     semantic_index,
     semantic_writes,
     served_context,
@@ -1895,6 +1896,9 @@ def test_a_write_replaces_the_stale_record_that_the_anchor_writer_left(served, w
 
     assert b"Log the tide table." in stored_body(served, LIFECYCLE_PAGE)
     assert projector.Projector(served, run=lambda work: work(writer)).run_pass().held == 0
-    settled = reconcile.reconcile(served).as_dict()
-    assert settled["lifecycle_prepared_summary"]["stale"] == 0
-    assert settled["lifecycle_prepared_cleaned"] == []
+    stored_text = stored_body(served, LIFECYCLE_PAGE).decode()
+    slot = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    assert slot is not None
+    assert slot.after_path == LIFECYCLE_PAGE
+    assert slot.after_source_hash == vault_files.content_hash(stored_text)
+    assert slot.after_fingerprint == semantic_contract.review_content_fingerprint(LIFECYCLE_PAGE_ID, stored_text)
