@@ -124,8 +124,8 @@ entries:
       source_kind: article
       deployments: {personal: "on", hosted: "on", business: link-only}
   terms-forbid-storing:
-    label: Platform whose terms forbid storing its content
-    description: Hosts whose terms do not allow a service to keep their pages. A personal server fetches them for one person; a hosted cell keeps only the link.
+    label: Subscription publishing platform
+    description: Publication hosts a hosted cell keeps as links. A personal server fetches them for one person.
     attributes:
       hosts: [substack.com]
       route: page-capture

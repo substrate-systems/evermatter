@@ -188,20 +188,20 @@ and the origin's status and signal headers back to the cell. Until the gateway
 signs `acquire` grants, a cell answers a link with "this service cannot fetch
 links yet; save the text with content and keep url".
 
-1. Deploy the broker with `artifactBroker.enabled`, `image` and `endpoint` as in the rollout above.
+1. Deploy the gateway image that signs `acquire` grants. The substrate change is already merged
+   (substrate-systems/substrate#408); check the image carries it the way the rollout above checks
+   the transport change (`git merge-base --is-ancestor <merge commit> <image source commit>` in the
+   Substrate repository). Expect the check to pass; until the cells take the release every link
+   call still answers "this service cannot fetch links yet; save the text with content and keep url".
+2. Deploy the broker with `artifactBroker.enabled`, `image` and `endpoint` as in the rollout above.
    The `acquire` grant is served on the same 8767 edge and needs no route of its own. Expect the
    `exomem-artifact-broker` Deployment Ready and `/health/ready` answering.
-2. Set the pools with `artifactBroker.acquire.smallSlots` and `largeSlots`, the used-grant table with
+3. Set the pools with `artifactBroker.acquire.smallSlots` and `largeSlots`, the used-grant table with
    `usedGrants`, and the scratch with `scratchMiB`. At saturation the pools and the attachment fetches
    (4 of 100 MiB) hold about 1400 MiB, so keep `scratchMiB` above that; the default leaves about
    400 MiB of headroom. Expect the pod's `tmp` emptyDir to render `scratchMiB`Mi.
-3. Deploy the gateway image that signs `acquire` grants, checking the substrate change the way the
-   rollout above checks the transport change (`git merge-base --is-ancestor <merge commit> <image
-   source commit>` in the Substrate repository). Until that image serves, every link call answers
-   "this service cannot fetch links yet; save the text with content and keep url", so it is the
-   switch that arms the feature.
 4. With no link-acquisition setting a cell runs its own column — hosted on Cloud — and fetches. To
-   hold fetching off while the signing image lands, set `cellctl.linkAcquisitionFleetDefault` to
+   hold fetching off while the cells take the release, set `cellctl.linkAcquisitionFleetDefault` to
    `{"routes": {"page-capture": "off", "direct-http": "off", "feed-list": "off", "link-only": "off"}}`.
    Expect every cell to restart once with `EVERMATTER_LINK_ACQUISITION` rendered, and a link call on
    one to answer `refused` with "the operator of this service turned this kind of link off" before

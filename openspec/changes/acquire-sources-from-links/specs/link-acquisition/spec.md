@@ -102,6 +102,14 @@ An acquisition ref SHALL be readable only by the principal that made the call, t
 - **WHEN** a principal other than the caller calls `read_page` on an acquisition ref
 - **THEN** the service answers as for a ref that does not exist
 
+#### Scenario: An expired record
+- **WHEN** an acquisition ref's record has expired
+- **THEN** `read_page` answers as for a ref that does not exist, and the read runs the record sweep
+
+#### Scenario: The owning process is gone
+- **WHEN** an open job's owning process exited
+- **THEN** `read_page` answers `failed` and tells the caller to save the link again
+
 #### Scenario: A caller whose job cannot be replayed
 - **WHEN** a caller whose sign-in has no replayable scope calls `save_source(title, url)`
 - **THEN** the service refuses with "this sign-in cannot start a fetch that runs after the call ends"
@@ -146,6 +154,10 @@ The service SHALL check the canonical URL with `sources.by_url` before it fetche
 - **WHEN** a URL has only a text Source whose `document_form` is `abstract`, and an agent saves the PDF at that URL
 - **THEN** `sources.by_url` reports `holds_content: false`, and the service fetches the PDF
 
+#### Scenario: A text Source without a form does not stop a fetch
+- **WHEN** a URL has only a text Source saved with `content` and `url` and no `document_form`
+- **THEN** `sources.by_url` reports `holds_content: false`, and the service fetches the link
+
 ### Requirement: A document form declares whether it holds the work's text
 
 The `document-forms` pack SHALL declare the closed boolean attribute `holds_work_text`. It SHALL be true for `full-text` and false for every other shipped form. The attribute SHALL be pack-only, so a form that a vault adds SHALL hold no work text. Code SHALL read the attribute and SHALL NOT branch on a form key.
@@ -166,9 +178,17 @@ Every link-only save that this capability files SHALL carry the `document_form` 
 
 The `link-providers` pack SHALL hold rows matched by host suffix or by content type. Each row SHALL carry a `route` from the closed set `direct-http`, `page-capture`, `feed-list` and `link-only`, a `max_bytes` and a default `source_kind`. Each row SHALL carry a state of `on`, `off` or `link-only` for each of the `personal`, `hosted` and `business` columns. A host row SHALL match its domain and every subdomain.
 
-#### Scenario: A host whose terms forbid storing content
+#### Scenario: A host kept to the link on a hosted cell
 - **WHEN** a hosted cell receives a link to `writer.substack.com` and the `substack.com` row is `link-only` for `hosted`
 - **THEN** the service saves the link and the note and reports `saved_link_only` with the row's reason
+
+### Requirement: The host rows govern only fetches the service starts
+
+A host row's or override's verdict SHALL apply only to a fetch this service starts. A download the service serves another way, such as a `files` handle on Cloud, SHALL NOT be checked against the rows.
+
+#### Scenario: A files handle ignores the host rows
+- **WHEN** a Cloud cell downloads a `files` handle on an `off` or `link-only` host
+- **THEN** the host row's verdict does not apply
 
 ### Requirement: The service selects rows in a fixed order
 
@@ -230,9 +250,9 @@ Each redirect hop's host and the final host SHALL take its row's or override's v
 - **WHEN** a link's redirect targets a plain `http://` address
 - **THEN** the service refuses with the named reason and next step
 
-### Requirement: A text and data mining reservation keeps a hosted fetch to the link
+### Requirement: A text and data mining reservation follows the column
 
-In the `hosted` and `business` columns, an item whose site reserves text and data mining with TDMRep SHALL be saved as a link only, on every route. The service SHALL apply a `tdmrep.json` rule only to URLs that its `location` pattern matches. A reservation in the response header or the page SHALL discard the fetched bytes. In the `personal` column, the Source's provenance SHALL record the reservation.
+The pack SHALL name each column's answer to a reservation: `record` saves the item and notes it in the Source's provenance; `link-only` saves only the link. Cell and broker SHALL read that one value and SHALL NOT branch on a column key. The service SHALL apply a `tdmrep.json` rule only to URLs that its `location` pattern matches. A reservation under `link-only` in the response header or the page SHALL discard the fetched bytes.
 
 #### Scenario: A hosted fetch meets a TDM reservation in the header
 - **WHEN** a hosted fetch receives a page with `tdm-reservation: 1` in its response header
@@ -257,6 +277,14 @@ The service SHALL map a failed fetch to an outcome from the HTTP status and the 
 #### Scenario: A bot check
 - **WHEN** a site answers 403 with `cf-mitigated: challenge`
 - **THEN** the service reports `failed` with the bot-check reason and its next step, and writes nothing
+
+#### Scenario: The site refuses automated access
+- **WHEN** a site answers 403 without `cf-mitigated`
+- **THEN** the service reports `failed` with the refusal reason and its next step, and writes nothing
+
+#### Scenario: The site has an error
+- **WHEN** a site answers 503 without `Retry-After`
+- **THEN** the service reports `failed` with the site-error reason and its next step, and does not retry
 
 #### Scenario: Throttling
 - **WHEN** a site answers 429 with `Retry-After: 120`
@@ -304,11 +332,11 @@ A `page-capture` route SHALL keep the raw HTML as the original and file its main
 
 ### Requirement: Page-text extraction is bounded
 
-The serving process SHALL extract a page's main text only when the HTML is under a fixed byte budget sized for ordinary articles, and the extractor SHALL read the page's encoding from the raw response bytes. A page over the budget SHALL file its original with `text: none`, and the diagnostics SHALL name the reason.
+The serving process SHALL extract a page's main text only when the HTML is under a fixed byte budget sized for ordinary articles, and the extractor SHALL read the page's encoding from the raw response bytes. The meta and paywall markers SHALL be read only from a bounded head prefix. A page over the budget SHALL file its original with the text state its engines give, and the diagnostics SHALL name the reason.
 
 #### Scenario: A page over the extraction budget
 - **WHEN** a fetched page's HTML exceeds the extraction budget
-- **THEN** the service files the original, reports `saved` with `text: none`, and the diagnostics name the reason
+- **THEN** the service files the original, reports `saved` with the text state the install's engines give, and the diagnostics name the reason
 
 #### Scenario: A page in a legacy encoding
 - **WHEN** a fetched page is encoded in cp1252 or Shift_JIS
@@ -442,11 +470,15 @@ The broker SHALL accept `acquire` as its own operation, apart from `GRANT_OPERAT
 
 ### Requirement: The broker runs acquisitions apart from attachment fetches
 
-The broker SHALL run small and large acquisitions in two pools, apart from attachment fetches, with configured sizes. The starting sizes SHALL be 8 small and 4 large slots, fleet-wide. It SHALL export a saturation metric for each pool, with an alert. When no slot frees before the grant's 15-minute window ends, the job SHALL end `failed` with "the service is busy; call again" and a retry hint.
+The broker SHALL run small and large acquisitions in two pools, apart from attachment fetches, with configured sizes. The starting sizes SHALL be 8 small and 4 large slots, fleet-wide. A fetch that moves to the large pool SHALL release its small slot before it waits for a large one. It SHALL export a saturation metric for each pool, with an alert. When no slot frees before the grant's 15-minute window ends, the job SHALL end `failed` with "the service is busy; call again" and a retry hint.
 
 #### Scenario: An attachment save while a podcast downloads
 - **WHEN** one cell's acquisition streams a large episode through the broker
 - **THEN** attachment fetches from that cell and other cells still get a slot
+
+#### Scenario: A large wait frees the small slot
+- **WHEN** every large slot is held and a fetch moves to the large pool
+- **THEN** its small slot frees while it waits, and a page fetch still gets one
 
 #### Scenario: The large pool stays full
 - **WHEN** no large slot frees before a job's grant window ends

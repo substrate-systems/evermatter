@@ -35,7 +35,7 @@ A call fetches the link when all of these hold:
 3. `files` is absent or an empty list.
 4. `options` is absent or empty.
 
-A JSON `null` counts as absent for each field. The gateway and the cell apply these readings identically. A `url` over 2048 characters is refused with "shorten the address (remove tracking parameters) or save the text with content".
+A JSON `null` counts as absent for each field. The gateway and the cell apply these readings identically. The gateway signs a `url` up to 8192 characters; the cell's bound is deliberately lower, and a `url` over 2048 characters is refused with "shorten the address (remove tracking parameters) or save the text with content" before any grant matters.
 
 The call may also carry the top-level `title`, `source_kind`, `domain`, `projects`, `tags`, `why` and `sensitivity`. `source_kind` is optional; the route's default kind applies (D7). A call with `url`, no `content` and non-empty `options` keeps today's behaviour.
 
@@ -49,7 +49,7 @@ The service refuses an `http://` URL with "use the https address". It refuses a 
 2. It runs the duplicate check (D3).
 3. It enqueues one job for each canonical URL in each vault. A repeat call joins the open job.
 4. It waits up to 10 seconds, inside the request budget.
-5. It returns the capture result, or `exomem://acquisition/<id>` with the state `still_working`.
+5. It returns the capture result, or `evermatter://acquisition/<id>` with the state `still_working`.
 
 The 10-second wait fits the call. Attachment fetches already run inside the call against the 50-second request budget. Ten seconds leaves room for the rest of the call and covers most pages.
 
@@ -64,6 +64,8 @@ The 10-second wait fits the call. Attachment fetches already run inside the call
 | `refused` | The policy or the input stops the fetch. The reply names the fix. |
 | `failed` | The fetch failed. The reply names the fix. |
 | `unclassified` | The fetch failed for a reason the service cannot name. The reply carries diagnostics. |
+
+The `refused` outcome covers a policy or fetch refusal. Bad input is refused earlier, as the call's own tool error before any job starts — `URL_TOO_LONG`, `INVALID_URL`, `INVALID_DOCUMENT_FORM` and `EPISODE_KIND_RESERVED` each name what to change.
 
 Every `saved` reply reports `text`:
 
@@ -108,7 +110,7 @@ Selection order: a host row, then the content type of the response, then the fal
 
 `personal` is a personal server. `hosted` is a consumer Cloud cell. `business` is reserved for a business tier, which does not exist yet; every Cloud cell uses `hosted` today.
 
-The deployment setting holds the column and optional overrides. An override names a route or a host suffix and sets it to `off` or `link-only`; a host-suffix override resolves by the longest matching suffix. On a personal server, the setting is a service setting, and a malformed one fails each fetch `failed` with the setting error and what to change in the reply's diagnostics, rather than `unclassified` with the reason only in the log. On Cloud, cellctl renders it for each cell or for the fleet, as it does for `mediaEngineFleetDefault`, and refuses an unknown column or route name at render time. A vault's `_Schema/` overlay never applies to this pack.
+The deployment setting holds the column and optional overrides. An override names a route or a host suffix and sets it to `off` or `link-only`; a host-suffix override resolves by the longest matching suffix. On a personal server, the setting is a service setting, and a malformed one fails each fetch `failed` with the setting error and what to change in the reply's diagnostics, rather than `unclassified` with the reason only in the log. On Cloud, cellctl renders it for each cell or for the fleet, as it does for `mediaEngineFleetDefault`, and refuses an unknown column or route name at render time. A vault's `_Schema/` overlay never applies to this pack. The rows govern only a fetch the service starts; a `files` handle that a Cloud cell downloads on the attachment path is not checked against them.
 
 An undo sets an override and needs no release. On Cloud it has a cost: a change to a cellctl-rendered value restarts the pods of each cell whose rendered value changes, as a `mediaEngineFleetDefault` change does.
 
@@ -121,7 +123,7 @@ An undo sets an override and needs no release. On Cloud it has a cost: a change 
 | Office or e-book document | on | on | link-only |
 | Audio | on | on | link-only |
 | RSS or Atom feed | on | on | link-only |
-| Hosts whose terms forbid storing their content (first row: `substack.com`) | on | link-only | link-only |
+| Subscription publishing platform (first row: `substack.com`) | on | link-only | link-only |
 | Video platforms (`youtube.com`, `youtu.be`, `instagram.com`, `facebook.com`, `fb.watch`, `x.com`, `twitter.com`, `tiktok.com`) | link-only | link-only | link-only |
 | Unlicensed copy sites (`libgen.is`, `libgen.rs`, `libgen.li`, `libgen.st`, `library.lol`, `sci-hub.se`, `sci-hub.st`, `sci-hub.ru`, `z-lib.org`, `z-library.sk`, `annas-archive.org`, `annas-archive.li`, `annas-archive.se`) | link-only | link-only | link-only |
 
@@ -134,6 +136,7 @@ Residual risk: a platform such as Substack also serves custom domains. A host ro
 - `robots.txt` `Disallow` for the Evermatter agent token is honoured, matched as RFC 9309 defines (`*` wildcards, `$` end anchors, the most specific rule winning) through `protego`, a base dependency on both the personal and broker paths — `urllib.robotparser` on Python 3.11 and 3.12 ignores wildcards and anchors and applies the first matching rule. A `robots.txt` over the size bound is cut and parsed, as crawlers do, not a failure.
 - The service never solves a bot check and never bypasses a paywall.
 - A page whose schema.org JSON-LD sets `isAccessibleForFree` to false is filed as `saved_link_only` with the reason "behind a paywall". False is the JSON boolean or the string "false" in any letter case. The service reads the property from top-level JSON-LD objects, `@graph` arrays and `hasPart` entries. It parses the JSON-LD with `json`. This reads documented structured markup, not page words.
+- The page's markup is parsed only on a bounded head prefix — the paywall and TDM meta markers live in the head — so in-process cost does not scale with the page.
 
 TDMRep applies to every route: pages, documents and audio. The service applies each `tdmrep.json` rule only to the URLs that its `location` pattern matches. A reservation is `tdm-reservation: 1` in a matching `tdmrep.json` rule, in the response header or in the page's meta tag.
 
@@ -149,7 +152,7 @@ TDMRep applies to every route: pages, documents and audio. The service applies e
 
 An agent that passes a reserved kind, such as `episode`, gets the existing reserved-kind refusal.
 
-The audio row allows up to 6 redirects, because podcast enclosures often pass through several measurement redirects. Every other row keeps `MAX_REDIRECTS` (3). The fetcher re-validates each redirect, as today. Each hop's host takes its row's or override's verdict — a row that is `off` or `link-only` ends the fetch with that row's outcome before the body — and the gate picks the row from the response's own URL, not the request's, so a short link that redirects onto a link-only or off host is never saved in full. A redirect's fragment is dropped before the fetch; an https-to-http hop is refused with a named reason and next step, and an https URL's row still drives the redirect budget until the final response proves audio.
+Every fetch follows up to three redirects; a fetch whose final response proves audio follows up to six, because podcast enclosures often pass through several measurement redirects — the final media type sets the budget. The fetcher re-validates each redirect, as today. Each hop's host takes its row's or override's verdict — a row that is `off` or `link-only` ends the fetch with that row's outcome before the body — and the gate picks the row from the response's own URL, not the request's, so a short link that redirects onto a link-only or off host is never saved in full. A redirect's fragment is dropped before the fetch, and an https-to-http hop is refused with a named reason and next step.
 
 ### D8. Failures come from protocol signals and fetcher errors
 
@@ -224,7 +227,7 @@ Rollout order:
 Broker changes:
 
 - `acquire` is an operation of its own, apart from `GRANT_OPERATIONS`, so a file grant is never valid for a link fetch. Only an `acquire` grant may carry `max_bytes` of 200 MiB, the adoption ceiling. Other operations keep their cap and their 60-second expiry.
-- Small and large acquisition pools, apart from attachment fetches. Their sizes are configured. The starting sizes are 8 small slots and 4 large slots, fleet-wide. The broker stages each fetch on disk, so the scratch disk starts at 4 × 200 MiB + 8 × 25 MiB, which is 1 GiB. These are starting values for the 10,000-cell target, where acquisitions are interactive and occasional. The saturation metric and its alert drive any resizing.
+- Small and large acquisition pools, apart from attachment fetches. Their sizes are configured. The starting sizes are 8 small slots and 4 large slots, fleet-wide. The broker stages each fetch on disk; the scratch is the chart's `scratchMiB` (default 1792 MiB), the disk the attachment fetches share, sized so both fit with headroom. These are starting values for the 10,000-cell target, where acquisitions are interactive and occasional. The saturation metric and its alert drive any resizing.
 - A saturation metric for each pool, with an alert. When no slot frees before the grant's 15-minute window ends, the job ends `failed` "the service is busy; call again", with a retry hint.
 - The origin status and allow-listed headers return to the cell on success and on failure: `Retry-After`, `cf-mitigated`, `WWW-Authenticate`, `tdm-reservation`, `tdm-policy`, `Content-Type` and `Content-Length`.
 - The deadline scales with size at the 256 KiB/s floor.

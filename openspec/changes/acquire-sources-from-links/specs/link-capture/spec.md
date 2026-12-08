@@ -39,7 +39,7 @@ The shipped pack `link-providers` SHALL hold one row for each provider, with the
 
 ### Requirement: A link that keeps only the link saves a note
 
-A row that keeps `link`, or a link with no row, SHALL save a text Source. The Source holds the given URL and the person's note. It needs no download and no network resolve. The Source SHALL carry the `document_form` `citation-record`. Such a Source SHALL NOT stop a later `evermatter save` for the same address: the command's duplicate stop applies only to a Source that `holds_content`.
+A row that keeps `link`, or a link with no row, SHALL save a text Source. The Source holds the given URL and the person's note. It needs no download and no network resolve. The Source SHALL carry the `document_form` `citation-record`. Such a Source SHALL NOT stop a later `evermatter save` for the same address: the command's duplicate stop applies only to a Source that `holds_content` — an original file or a `full-text` form — so a `content` save with `url` and no form does not stop it either.
 
 #### Scenario: A link with no row uses the fallback
 - **WHEN** the resolver's URL match names an extractor with no row
