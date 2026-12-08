@@ -3681,6 +3681,23 @@ async def test_a_probe_transport_error_defers_the_candidate_instead_of_raising(e
     assert cluster.probed == [namespace_name(cell_id)]
 
 
+async def test_a_refused_probe_logs_its_cell_status_and_reason(caplog) -> None:
+    cell_id = "aaaaaaaaaaaaaaaa"
+    cluster = _ProbeErrorsGateway({
+        namespace_name(cell_id): ApiException(status=403, reason="refused by the test"),
+    })
+
+    with caplog.at_level(logging.ERROR, logger="cellctl"):
+        probed = await reconcile._probe_upgrade_candidates(cluster, [_clean_row(cell_id)], {cell_id}, IMAGE_B)
+
+    assert probed == {cell_id}
+    assert [record.getMessage() for record in caplog.records] == [
+        "cellctl: the image admission probe of cell aaaaaaaaaaaaaaaa was refused: "
+        "status=403 reason=refused by the test"
+    ]
+    assert [record.levelno for record in caplog.records] == [logging.ERROR]
+
+
 class _ImageProbeOutageGateway(FakeClusterGateway):
     """The StatefulSet image admission webhook cannot answer until `admission_answers` is set."""
 

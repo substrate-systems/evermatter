@@ -1273,6 +1273,10 @@ async def _probe_upgrade_candidates(
             await asyncio.to_thread(cluster.probe_image_admission, namespace_name(candidate), target)
         except ApiException as error:
             if _is_refusal(error):
+                logger.error(
+                    "cellctl: the image admission probe of cell %s was refused: status=%s reason=%s",
+                    candidate, error.status, error.reason,
+                )
                 # The real first target apply records the refusal through the existing TARGET_REJECTED path.
                 probed.add(candidate)
                 continue
