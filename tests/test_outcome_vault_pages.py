@@ -181,6 +181,8 @@ def test_the_size_cap_resolves_path_and_stem_links_and_marks_unlinked_pages_over
     _write(built / "Pages" / "by-stem.md", "12345 [[beta|Beta page]]")
     _write(built / "Pages" / "unlinked.md", "")
     _write(built / "Pages" / "broken.md", "[[nowhere]]")
+    _write(built / "Pages" / "other.md", "123")
+    _write(built / "Pages" / "to-new-page.md", "[[other]]")
 
     checked = pages.check_pages(frozen, built)
     rows = {row["path"]: row for row in checked["pages"]}
@@ -192,6 +194,8 @@ def test_the_size_cap_resolves_path_and_stem_links_and_marks_unlinked_pages_over
     assert rows["Pages/unlinked.md"]["cap"] == 0
     assert rows["Pages/unlinked.md"]["over_cap"] is True
     assert rows["Pages/broken.md"]["broken_links"] == ["nowhere"]
+    assert rows["Pages/to-new-page.md"]["broken_links"] == []
+    assert rows["Pages/to-new-page.md"]["cap"] == 0
 
 
 def test_the_builder_never_sees_a_case_and_has_no_built_in_tool(tmp_path: Path, monkeypatch):
@@ -319,6 +323,8 @@ def test_a_finished_build_is_reused_a_changed_setting_refused_and_a_killed_build
     assert len(_BuilderSession.instances) == sessions_made * 2
     assert not (build_dir / "work" / "vault" / "half-built.md").exists()
     assert (build_dir / "build.json").exists()
+    assert (build_dir / "sessions" / "pass-1-attempt-1" / "session.json").exists()
+    assert (build_dir / "sessions" / "pass-1" / "session.json").exists()
 
 
 def test_building_arm_w_leaves_the_frozen_vault_byte_identical(tmp_path: Path, monkeypatch):
@@ -537,3 +543,42 @@ def test_the_mde_says_when_it_uses_the_selected_cases_before_any_pair_is_scored(
     assert built["mde"]["W-S"]["cases"] == "selected"
     assert built["mde"]["W-S"]["paired_cases"] == 2
     assert "the number selected; no case is scored on both arms yet" in text
+
+
+def test_builder_tools_admit_only_read_tools_and_explicitly_additive_writes(monkeypatch):
+    """Fails when a destructive or unannotated write reaches the builder, or an additive write is refused."""
+    import fastmcp
+
+    def tool(name, read_only=None, destructive=None):
+        return SimpleNamespace(
+            name=name,
+            annotations=SimpleNamespace(read_only_hint=read_only, destructive_hint=destructive),
+        )
+
+    class FakeClient:
+        def __init__(self, config):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def list_tools(self):
+            return [
+                tool("read_page", read_only=True),
+                tool("create_note", read_only=False, destructive=False),
+                tool("delete_note", read_only=False, destructive=True),
+                tool("unspecified_write", read_only=False, destructive=None),
+            ]
+
+    monkeypatch.setattr(fastmcp, "Client", FakeClient)
+
+    import asyncio
+
+    assert asyncio.run(pages.builder_tools({})) == {
+        "read": ["read_page"],
+        "additive": ["create_note"],
+        "disallowed": ["delete_note", "unspecified_write"],
+    }

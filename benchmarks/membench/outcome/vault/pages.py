@@ -111,6 +111,7 @@ def check_pages(frozen_vault: Path, built_vault: Path) -> dict:
         if path.is_file()
     }
     by_path, by_stem = _link_indexes(frozen_vault)
+    built_by_path, built_by_stem = _link_indexes(built_vault)
     pages = []
     for relative, page in sorted(built_files.items()):
         if relative in frozen_files:
@@ -120,7 +121,11 @@ def check_pages(frozen_vault: Path, built_vault: Path) -> dict:
         for target in wikilinks(text):
             key = _target_key(target)
             found = by_path.get(key) or by_stem.get(key)
-            (linked if found else broken).append(found or target)
+            exists_beyond_frozen = key in built_by_path or key in built_by_stem
+            if found:
+                linked.append(found)
+            elif not exists_beyond_frozen:
+                broken.append(target)
         linked = sorted(set(linked))
         cap = sum(frozen_files[name].stat().st_size for name in linked)
         size = page.stat().st_size
@@ -248,7 +253,9 @@ def _pass_record(
     if not budget.admits(settings.budget_usd_per_pass):
         raise BuildError(f"the run's total budget refuses subject pages pass {number}")
     session_dir = build_dir / "sessions" / f"pass-{number}"
-    shutil.rmtree(session_dir, ignore_errors=True)
+    if session_dir.exists():
+        earlier = sum(1 for _ in session_dir.parent.glob(f"pass-{number}-attempt-*")) + 1
+        session_dir.rename(session_dir.parent / f"pass-{number}-attempt-{earlier}")
     session_dir.mkdir(parents=True)
     cwd = build_dir / f"cwd-{number}"
     shutil.rmtree(cwd, ignore_errors=True)
@@ -304,6 +311,7 @@ def _pass_record(
         ) from error
     finally:
         mcp_config.unlink(missing_ok=True)
+    log.turns = 1
     traced = trace.extract(transcript)
     (session_dir / "trace.json").write_text(json.dumps(traced, indent=2, ensure_ascii=False))
     record = {

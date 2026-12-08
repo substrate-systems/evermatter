@@ -726,12 +726,14 @@ def run_arm(
                 effort=play_args["effort"],
             )
         except pages.BuildError as error:
-            refusal = {"fault": f"{type(error).__name__}: {error}"}
             build_refusal = run_dir / "builds" / arm["build"] / "build-refused.json"
             if build_refusal.exists():
-                refusal["build_refusal"] = json.loads(build_refusal.read_text())
-            _write(arm_dir / "build-refused.json", refusal)
-            print(f"arm {arm['code']}: no cases play, the build was refused", flush=True)
+                refusal = {
+                    "fault": f"{type(error).__name__}: {error}",
+                    "build_refusal": json.loads(build_refusal.read_text()),
+                }
+                _write(arm_dir / "build-refused.json", refusal)
+            print(f"arm {arm['code']}: no cases play, the build did not finish", flush=True)
             return records
     if not prepared.exists():
         # ``prepare.json`` is written only once preparation finished, so a copy without it is what a killed
