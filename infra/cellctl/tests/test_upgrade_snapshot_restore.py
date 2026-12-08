@@ -647,3 +647,24 @@ def test_a_local_target_rebuilding_its_catalogue_keeps_waiting_until_the_cap() -
     capped = _step(replace(waiting, statefulset_rebuild_seen_at=applied + timedelta(minutes=240)), row,
                    now=applied + timedelta(minutes=241))
     assert (capped.hold_kind, capped.rollout_updates["error_code"]) == ("restore", "UPGRADE_READINESS_TIMEOUT")
+
+
+def test_a_target_past_a_one_way_barrier_keeps_waiting_while_it_rebuilds() -> None:
+    # automate-cloud-releases D10 at a one-way barrier: progress keeps the attempt; without it the miss holds the
+    # cell forward-only rather than restoring.
+    applied = STARTED + timedelta(minutes=1)
+    waiting = _upgrade(statefulset_replicas=1, statefulset_image=IMAGE_B, pod_ready=False,
+                       statefulset_target_applied_at=applied, statefulset_pre_upgrade_snapshot=RESTIC,
+                       statefulset_pre_upgrade_volume_snapshot=VOL_NAME, ready_pod_image=None,
+                       target_pod_restarts=0, target_rebuild_evidence=REBUILD_PROGRESS)
+    row = _row(hold_kind="upgrade", hold_started_at=STARTED)
+    late = applied + timedelta(minutes=45)
+
+    def step(observation):
+        return decide(row, RolloutRow(), observation, now=late, cell_image=IMAGE_B, start_upgrade=False,
+                      storage=MIGRATING, crossing=True)
+
+    kept = step(waiting)
+    assert (kept.hold_kind, kept.replicas, kept.upgrade_phase) == ("upgrade", 1, None)
+    held = step(replace(waiting, target_rebuild_evidence=None, statefulset_rebuild_seen_at=None))
+    assert held.rollout_updates["error_code"] == UPGRADE_FORWARD_ONLY

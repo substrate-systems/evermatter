@@ -111,11 +111,13 @@ def rebuild_evidence(body: bytes) -> str | None:
     repair = retrieval.get("repair") if isinstance(retrieval, dict) else None
     if not isinstance(repair, dict):
         return None
-    phase, result = repair.get("phase"), repair.get("last_result")
+    # The answer is untrusted: a list or an object where a string belongs would make a set lookup raise.
+    phase, result, state = (value if isinstance(value, str) else None
+                            for value in (repair.get("phase"), repair.get("last_result"), retrieval.get("state")))
     if phase in REPAIR_ACTIVE_PHASES:
         # Progress only while the catalogue itself holds readiness: a targeted repair after the catalogue
         # published, in a target that fails readiness for another reason, must not keep its wait alive.
-        rebuilding = payload.get("status") != "ready" and retrieval.get("state") in RETRIEVAL_REBUILDING_STATES
+        rebuilding = payload.get("status") != "ready" and state in RETRIEVAL_REBUILDING_STATES
         return REBUILD_PROGRESS if rebuilding else None
     if phase == REPAIR_IDLE and result in REPAIR_FAILED_RESULTS:
         return REBUILD_FAILED

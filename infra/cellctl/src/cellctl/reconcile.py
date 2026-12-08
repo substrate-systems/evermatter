@@ -3365,8 +3365,13 @@ async def _read_waiting_targets(cluster: ClusterGateway, observations: dict[str,
         return
     for cell_id in addresses:
         body = bodies.get(cell_id)
-        observations[cell_id] = dataclass_replace(
-            observations[cell_id], target_rebuild_evidence=None if body is None else cell_readiness.rebuild_evidence(body))
+        try:
+            evidence = None if body is None else cell_readiness.rebuild_evidence(body)
+        except Exception as error:  # noqa: BLE001 - one cell's untrusted answer must not stop the fleet's pass
+            logger.warning("cellctl: cell %s's readiness answer could not be judged, so it extends no deadline: %s",
+                           cell_id, type(error).__name__)
+            evidence = None
+        observations[cell_id] = dataclass_replace(observations[cell_id], target_rebuild_evidence=evidence)
 
 
 # The holds whose steps _log_upgrade_step records: a release upgrade and the restore that a missed attempt starts.
@@ -3412,7 +3417,8 @@ def _log_upgrade_step(cell_id: str, observation: ClusterObservation, decision: D
     if decision.hold_kind is None:
         logger.info("cellctl: cell %s upgrade step: hold ends, replicas=%d image=%s pod_ready=%s error=%s",
                     cell_id, decision.replicas, _short_image(decision.image), observation.pod_ready, error)
-        memory.upgrade_steps.pop(cell_id, None)
+        # Kept, not dropped: while the exit apply is refused the next pass decides the same exit and logs nothing.
+        # The first pass with no upgrade or restore hold on either side drops it.
         return
     logger.info(
         "cellctl: cell %s upgrade step: hold=%s phase=%s replicas=%d image=%s target=%s previous=%s "

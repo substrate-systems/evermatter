@@ -950,6 +950,9 @@ def test_cellctl_reads_a_rebuilding_target_from_its_not_ready_answer() -> None:
     # Repair activity in an answer whose catalogue is ready, such as a targeted repair after publication in a target
     # that fails readiness for another reason, is not a rebuild.
     assert cell_readiness.rebuild_evidence(answer("targeted", state="ready")) is None
+    # A malformed answer, a list or an object where a string belongs, reads as nothing instead of raising.
+    malformed = {"status": "not_ready", "retrieval": {"state": ["warming"], "repair": {"phase": {"x": 1}, "last_result": []}}}
+    assert cell_readiness.rebuild_evidence(json.dumps(malformed).encode()) is None
     # A published or ready answer, a retried failure and warming before any repair show nothing either way.
     assert cell_readiness.rebuild_evidence(answer("idle", "published")) is None
     assert cell_readiness.rebuild_evidence(answer("idle", "published", state="ready")) is None
