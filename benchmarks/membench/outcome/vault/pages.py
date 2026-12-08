@@ -68,13 +68,18 @@ def builder_session_env() -> dict[str, str]:
     return {key: value for key, value in env.items() if not key.startswith(OUTCOME_ENV_PREFIXES)}
 
 
-async def builder_tools(config: dict) -> dict[str, list[str]]:
+async def builder_tools(config: dict) -> dict[str, object]:
     """The server's tools for the builder: read-only tools plus ``create_note``; every other tool is refused."""
     from fastmcp import Client
 
     async with Client({"mcpServers": {SERVER: config}}) as client:
         tools = await client.list_tools()
-    out: dict[str, list[str]] = {"read": [], "additive": [], "disallowed": []}
+    out: dict[str, object] = {
+        "read": [],
+        "additive": [],
+        "disallowed": [],
+        "create_note_rewrites": False,
+    }
     for tool in tools:
         annotations = tool.annotations
         read_only = bool(
@@ -89,23 +94,17 @@ async def builder_tools(config: dict) -> dict[str, list[str]]:
             out["read"].append(tool.name)
         elif tool.name == "create_note":
             out["additive"].append(tool.name)
+            schema = getattr(tool, "inputSchema", None) or getattr(tool, "input_schema", None) or {}
+            properties = schema.get("properties") if isinstance(schema, dict) else None
+            out["create_note_rewrites"] = bool(
+                {"path", "overwrite", "replace"} & set(properties or {})
+            )
         else:
             out["disallowed"].append(tool.name)
-    return {kind: sorted(names) for kind, names in out.items()}
-
-
-def create_note_rewrites(vault: Path) -> bool:
-    """Whether this checkout's public ``create_note`` can replace one existing page at its path.
-
-    The public schema is the contract the builder can call. The current schema names a title and content only:
-    the server chooses a fresh destination, so it cannot write a new version over an existing page.
-    """
-    try:
-        from evermatter.public_tools import CreateNote
-    except ImportError:
-        return False
-    fields = set(getattr(CreateNote, "model_fields", {}) or {})
-    return bool({"path", "overwrite", "replace"} & fields)
+    return {
+        **{kind: sorted(names) for kind, names in out.items() if isinstance(names, list)},
+        "create_note_rewrites": bool(out["create_note_rewrites"]),
+    }
 
 
 _LINK = re.compile(r"\[\[([^\[\]|]+)(?:\|[^\[\]]*)?\]\]")
@@ -472,7 +471,7 @@ def build_pages(
                     raise BuildError(
                         "the server offers no create_note tool; the build cannot write pages"
                     )
-                can_rewrite = create_note_rewrites(vault)
+                can_rewrite = bool(tools.get("create_note_rewrites"))
                 signals = state.side(work, "subject-signals", str(vault), arm_env=measured)
                 number = 1
                 choose = _pass_record(
@@ -546,14 +545,19 @@ def build_pages(
                     final_status = "ran"
                 else:
                     final_status = "skipped"
-        final_converge = run.converge_served_copy(vault, unit, arm_env)
-        after = check_pages(build_dir / "prepared-vault", vault)
-        removals = _remove_over_cap(work, after, measured)
-        if removals:
-            removal_converge = run.converge_served_copy(vault, unit, arm_env)
+            final_converge = run.converge_served_copy(vault, unit, arm_env)
             after = check_pages(build_dir / "prepared-vault", vault)
-        else:
-            removal_converge = None
+            owner_env = unit.environment(arm_env)
+            if getattr(unit, "operator", None):
+                from ..incidents.store import OPERATOR_ENV
+
+                owner_env[OPERATOR_ENV] = unit.operator
+            removals = _remove_over_cap(work, after, owner_env)
+            if removals:
+                removal_converge = run.converge_served_copy(vault, unit, arm_env)
+                after = check_pages(build_dir / "prepared-vault", vault)
+            else:
+                removal_converge = None
         removed_share = (
             len(removals) / len(after["pages"] + removals) if after["pages"] or removals else 0
         )

@@ -351,13 +351,6 @@ def remove_page(vault: Path, path: str) -> dict:
     }
 
 
-def create_note_rewrite_capability(vault: Path) -> dict:
-    """Whether this copy's public create_note schema can replace an existing page path."""
-    from membench.outcome.vault.pages import create_note_rewrites
-
-    return {"rewrites": create_note_rewrites(vault)}
-
-
 def main(argv: list[str]) -> dict:
     command, vault, *rest = argv
     vault_path = Path(vault)
@@ -378,8 +371,6 @@ def main(argv: list[str]) -> dict:
         return check_pages(vault_path, Path(rest[0]))
     if command == "remove-page":
         return remove_page(vault_path, rest[0])
-    if command == "create-note-rewrite-capability":
-        return create_note_rewrite_capability(vault_path)
     raise SystemExit(f"unknown command {command!r}")
 
 

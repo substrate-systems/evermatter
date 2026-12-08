@@ -27,6 +27,9 @@ def _report(run_id: str) -> tuple[Path, dict, dict]:
     if not report_file.is_file():
         raise SystemExit(f"run {run_id} has no report.json; run report first")
     outcome = json.loads((run_dir / "outcome.json").read_text())
+    arms = outcome.get("arms") or []
+    if len(arms) != 1:
+        raise SystemExit(f"run {run_id} holds {len(arms)} arms; only single-arm runs can be paired")
     return run_dir, outcome, json.loads(report_file.read_text())
 
 

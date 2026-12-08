@@ -157,34 +157,27 @@ def pages_build_record(outcome: dict, arm: dict) -> dict | None:
 
 def _ref_forms(ref: str) -> set[str]:
     """The exact path and stem forms under which a vault reference can be named."""
-    stem = ref.removesuffix(".md")
-    return {ref, stem, Path(stem).name}
+    return {ref, ref.removesuffix(".md")}
 
 
 def _links_decisive(page: dict, decisive_refs: list[str]) -> bool:
     forms = {form for ref in decisive_refs for form in _ref_forms(ref)}
     return any(
-        link in forms
-        or link.removesuffix(".md") in forms
-        or Path(link.removesuffix(".md")).name in forms
+        link in forms or link.removesuffix(".md") in forms
         for link in page.get("linked_notes") or []
     )
 
 
-def _opened_subject_page(run_dir: Path, session: dict, page_paths: set[str]) -> bool:
-    """Whether the case transcript used ``read_page`` on one of the arm's subject pages."""
+def _opened_subject_page(run_dir: Path, session: dict, page_paths: set[str], digest: str) -> bool:
+    """Whether the case opened a subject page, by vault path or by the page's memory id."""
     transcript = (
         run_dir / "arms" / session["arm"] / "sessions" / session["case"] / "transcript.jsonl"
     )
     full = trace.extract(transcript, result_chars=None)
-    forms = {form for path in page_paths for form in _ref_forms(path)}
-    for step in full["steps"]:
-        if step.get("kind") != "tool" or not str(step.get("tool") or "").endswith("read_page"):
-            continue
-        arguments = json.dumps(step.get("input"), ensure_ascii=False)
-        if any(form in arguments for form in forms):
-            return True
-    return False
+    pseudo_case = {"decisive_refs": sorted(page_paths)}
+    vault = workspace.RUN_ROOT / "pages" / digest / "golden" / "vault"
+    marks = trace.marks(full["steps"], pseudo_case, vault=vault)
+    return any(mark["opened"] is not None for mark in marks.values())
 
 
 def build_rows(run_dir: Path, outcome: dict) -> list[dict]:
@@ -245,7 +238,9 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
             row["pages_link_decisive"] = any(
                 _links_decisive(page, case["decisive_refs"]) for page in page_rows
             )
-            row["opened_subject_page"] = _opened_subject_page(run_dir, session, page_paths)
+            row["opened_subject_page"] = _opened_subject_page(
+                run_dir, session, page_paths, record.get("digest", "")
+            )
         rows.append({**row, "group": group_of(case, served)})
     arm_codes = [arm["code"] for arm in outcome["arms"]]
     ablations = {arm["code"] for arm in outcome["arms"] if arm.get("ablation")}

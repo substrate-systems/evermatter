@@ -110,11 +110,23 @@ def _fake_build_harness(monkeypatch, *, real_env: bool = False):
             "baseline": state.snapshot(root / "golden"),
         }
 
-    unit = SimpleNamespace(environment=lambda arm_env: dict(arm_env or {}))
+    class FakeUnit:
+        def __init__(self):
+            self.active = False
+            self.operator = "operator-token"
+
+        def environment(self, arm_env):
+            return dict(arm_env or {})
+
+    unit = FakeUnit()
 
     @contextlib.contextmanager
     def fake_store_unit(*args, **kwargs):
-        yield unit
+        unit.active = True
+        try:
+            yield unit
+        finally:
+            unit.active = False
 
     @contextlib.contextmanager
     def fake_loopback(*args, **kwargs):
@@ -123,6 +135,8 @@ def _fake_build_harness(monkeypatch, *, real_env: bool = False):
     converges = []
 
     def fake_converge(vault, running_unit, arm_env):
+        if running_unit is unit:
+            assert unit.active
         converges.append(str(vault))
         return {"converge": len(converges), "changed": False}
 
@@ -132,6 +146,8 @@ def _fake_build_harness(monkeypatch, *, real_env: bool = False):
         if command == "page-type":
             return {"key": args[1], "registered": args[1] == "insight", "role": "compiled"}
         if command == "remove-page":
+            assert unit.active
+            assert arm_env["EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"] == "operator-token"
             page = Path(args[0]) / args[1]
             page.unlink()
             rows_file = root / "exomem-state" / "store-rows.json"
@@ -146,6 +162,7 @@ def _fake_build_harness(monkeypatch, *, real_env: bool = False):
             "read": ["read_page", "search_memory"],
             "additive": ["create_note"],
             "disallowed": ["delete_note", "update_note"],
+            "create_note_rewrites": False,
         }
 
     monkeypatch.setattr(state, "prepare", fake_prepare)
@@ -159,7 +176,6 @@ def _fake_build_harness(monkeypatch, *, real_env: bool = False):
     if not real_env:
         monkeypatch.setattr(run, "claude_env", lambda: ({"SAFE_SESSION_ENV": "1"}, ()))
     monkeypatch.setattr(pages, "builder_tools", fake_builder_tools)
-    monkeypatch.setattr(pages, "create_note_rewrites", lambda vault: False)
     return converges
 
 
@@ -282,10 +298,16 @@ def test_builder_tools_admit_only_read_tools_and_create_note(monkeypatch):
 
     import fastmcp
 
-    def tool(name, read_only=None):
-        return SimpleNamespace(name=name, annotations=SimpleNamespace(read_only_hint=read_only))
+    def tool(name, read_only=None, schema=None):
+        return SimpleNamespace(
+            name=name,
+            annotations=SimpleNamespace(read_only_hint=read_only),
+            inputSchema=schema or {},
+        )
 
     class FakeClient:
+        schema = {}
+
         def __init__(self, config):
             pass
 
@@ -298,7 +320,7 @@ def test_builder_tools_admit_only_read_tools_and_create_note(monkeypatch):
         async def list_tools(self):
             return [
                 tool("read_page", True),
-                tool("create_note", False),
+                tool("create_note", False, self.schema),
                 tool("delete_note", False),
                 tool("unspecified"),
             ]
@@ -308,14 +330,22 @@ def test_builder_tools_admit_only_read_tools_and_create_note(monkeypatch):
         "read": ["read_page"],
         "additive": ["create_note"],
         "disallowed": ["delete_note", "unspecified"],
+        "create_note_rewrites": False,
     }
+    FakeClient.schema = {"properties": {"path": {"type": "string"}}}
+    assert asyncio.run(pages.builder_tools({}))["create_note_rewrites"] is True
 
 
 def test_no_create_note_or_an_existing_note_change_refuses_the_build(tmp_path: Path, monkeypatch):
     converges = _fake_build_harness(monkeypatch)
 
     async def no_create(config):
-        return {"read": ["read_page"], "additive": [], "disallowed": ["delete_note"]}
+        return {
+            "read": ["read_page"],
+            "additive": [],
+            "disallowed": ["delete_note"],
+            "create_note_rewrites": False,
+        }
 
     monkeypatch.setattr(pages, "builder_tools", no_create)
     with pytest.raises(pages.BuildError, match="no create_note"):
@@ -418,6 +448,7 @@ def _pair_run(
         "product_revision": revision,
         "worthwhile_effect": effect,
         "input_digests": {"snapshot": {"records": "r", "snapshot_sha256": snap}},
+        "arms": [{"code": "S"}],
         "selection": {
             "selected": [f"c{n}" for n in range(len(scores))],
             "served": [],
@@ -475,6 +506,19 @@ def test_compare_pairs_draws_formats_and_refuses_mismatched_run_identity(
         compare.compare(["a1"], ["otherrev"])
 
 
+def test_compare_refuses_a_run_with_more_than_one_arm(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(run, "RUN_ROOT", tmp_path / "root")
+    _pair_run(tmp_path / "root", "single", [0.2, 0.4])
+    _pair_run(tmp_path / "root", "multi", [0.3, 0.5])
+    outcome_file = tmp_path / "root" / "runs" / "vault" / "multi" / "outcome.json"
+    outcome = json.loads(outcome_file.read_text())
+    outcome["arms"] = [{"code": "S"}, {"code": "W"}]
+    outcome_file.write_text(json.dumps(outcome), encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="only single-arm runs"):
+        compare.compare(["single"], ["multi"])
+
+
 def test_report_carries_subject_page_coverage_per_case(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(workspace, "RUN_ROOT", tmp_path / "root")
     build_dir = tmp_path / "root" / "pages" / "d"
@@ -484,6 +528,10 @@ def test_report_carries_subject_page_coverage_per_case(tmp_path: Path, monkeypat
         "sessions": [],
     }
     _write(build_dir / "build.json", json.dumps(record))
+    _write(
+        build_dir / "golden" / "vault" / "Pages" / "subject.md",
+        "---\nexomem_id: 123e4567-e89b-42d3-a456-426614174000\n---\nSubject body\n",
+    )
     run_dir = tmp_path / "root" / "runs" / "vault" / "run"
     outcome = {
         "product_revision": "0" * 40,
@@ -523,7 +571,7 @@ def test_report_carries_subject_page_coverage_per_case(tmp_path: Path, monkeypat
                             "type": "tool_use",
                             "id": "t",
                             "name": "read_page",
-                            "input": {"page": "Pages/subject.md"},
+                            "input": {"page": "123e4567-e89b-42d3-a456-426614174000"},
                         }
                     ]
                 },
@@ -543,6 +591,9 @@ def test_report_carries_subject_page_coverage_per_case(tmp_path: Path, monkeypat
     row = built["cases"][0]
     assert row["pages_link_decisive"] is True
     assert row["opened_subject_page"] is True
+    from membench.outcome.vault.report import _links_decisive
+
+    assert _links_decisive({"linked_notes": ["Notes/alpha.md"]}, ["Other/alpha.md"]) is False
     text = report_markdown(built)
     assert "Subject-page coverage: 1/1" in text
     assert "| c1 | W |" in text
