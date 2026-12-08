@@ -208,19 +208,18 @@
     "recipe": {
       "version": 4,
       "script": "scripts/build-media-artifacts.py",
-      "pipeline": "external data with 1024-byte threshold; upstream int8 encoder weights unchanged; the decoder is built from the upstream fp32 graph: constants folded at ONNX Runtime basic level into file-backed initializers, then its MatMul weights quantised weight-only to 8 bits (MatMulNBits, symmetric, block 32, fp32 compute), so a KV-cache step computes in float as a full recompute does; fp32 Silero VAD",
+      "pipeline": "external data with 1024-byte threshold; upstream int8 encoder weights unchanged; the decoder is the upstream fp32 graph under the int8 file name onnx-asr loads, with its constants folded at ONNX Runtime basic level into file-backed initializers, so every decoder step computes in float and a KV-cache step gives the logits a full recompute gives; fp32 Silero VAD",
       "graph_sources": {"onnx/decoder_model_merged_int8.onnx": "onnx/decoder_model_merged.onnx"},
-      "offline_optimized": ["onnx/decoder_model_merged_int8.onnx"],
-      "weight_only": {"graphs": ["onnx/decoder_model_merged_int8.onnx"], "bits": 8, "block_size": 32, "accuracy_level": 1}
+      "offline_optimized": ["onnx/decoder_model_merged_int8.onnx"]
     },
-    "asset_upload_pending": "whisper-large-v3-turbo-int8-f8c524e1.onnx.tar is not uploaded to the served-models release yet; upload it, then delete this key",
+    "asset_upload_pending": "whisper-large-v3-turbo-int8-482d6971.onnx.tar is not uploaded to the served-models release yet; upload it, then delete this key",
     "artifact": {
       "revision": "360ebcde2559d60bb474678be3c1de9ef347d01a",
       "source": [],
       "quantization": "int8",
       "file_format": "onnx-external-data",
-      "digest": "f8c524e1b29c4fefa3969b15d16c0c6f010ec15e7c2274b291e6076075d2c4ab",
-      "asset_digest": "5c9f5035d519b961b1b47e9b0d96069103bfd177a56eca7b06ae2de43aa11f20",
+      "digest": "482d697136032624160fabbd2c1b6d2438bc46e79cb52a6d7e4d0c86d154b5c0",
+      "asset_digest": "98e5c00486728adafe3377d17ed93c026cd9c50bf391a8ae0355bf98b9a8363d",
       "files": [
         "onnx/encoder_model_int8.onnx",
         "onnx/encoder_model_int8.data",
