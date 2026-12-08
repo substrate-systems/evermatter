@@ -429,6 +429,8 @@ def _hold(
             start = stream.tell()
             length = stream.seek(0, os.SEEK_END) - start
             stream.seek(start)
+        if length > max_bytes:
+            raise HeldUploadError("TOO_LARGE", "upload exceeds the configured limit")
         cap = _quota_cap(max_bytes, part_sent or held_part_sent)
         if (refusal := _quota_refusal(
                 held_count, held_bytes, held_part_sent, length, max_bytes, part_sent=part_sent)) is not None:
