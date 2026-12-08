@@ -5791,8 +5791,9 @@ async def test_a_lookup_that_could_not_verify_in_its_first_round_returns_the_rec
         ) == "current payload"
     finally:
         await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
-    # Every round is as long as the cutoff, so the second starts when the first ends.
-    assert len(rounds) == 2 and rounds[1] - rounds[0] >= 0.1
+    # Every round is as long as the cutoff, so the second starts when the first ends. Each stamp is taken when
+    # the round's task first runs, which a loaded loop delays by a few milliseconds, so the gap allows that.
+    assert len(rounds) == 2 and rounds[1] - rounds[0] >= 0.08
 
 
 @pytest.mark.anyio

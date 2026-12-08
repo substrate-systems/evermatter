@@ -285,7 +285,14 @@ def _keep_as(vault: Path, who, title: str | None, *, unknown: bool = False) -> s
 
 
 def _notice_for(vault: Path, who) -> str | None:
-    return write_intake_notice.save_notice(vault, who)
+    """The notice once a count read succeeds. A read that a loaded runner's store lock fails answers the unknown
+    line by design and backs off; these tests check what a successful read names, so they read again past it."""
+    deadline = time.monotonic() + 15
+    while (notice := write_intake_notice.save_notice(vault, who)) == write_intake_notice.UNKNOWN_LINE:
+        if time.monotonic() > deadline:
+            return notice
+        time.sleep(0.2)
+    return notice
 
 
 def test_a_failed_save_is_named_with_its_reason_on_every_reply_until_it_is_dismissed(
