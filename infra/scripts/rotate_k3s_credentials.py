@@ -32,6 +32,7 @@ MATRIX = Path("infra/contracts/secret-destinations-v1.json")
 INVENTORY = Path("infra/ansible/inventory.yml")
 PLAN_LINE = "Plan: 1 to add, 0 to change, 1 to destroy."
 VERSION = re.compile(r"v[1-9][0-9]*\Z")
+AGE_RECIPIENT = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}\Z")
 STEPS = [
     "06-pre-snapshot",
     "07-escrow-server-token",
@@ -100,6 +101,7 @@ class Options:
     escrow_source: str
     restore_key_version: str
     group_vars: Path
+    age_recipients: tuple[str, ...]
 
 
 @dataclass
@@ -181,6 +183,7 @@ def _options_fingerprint(options: Options) -> str:
         "escrow_source": options.escrow_source,
         "restore_key_version": options.restore_key_version,
         "group_vars": str(options.group_vars),
+        "age_recipients": list(options.age_recipients),
     }
     return hashlib.sha256(json.dumps(comparable, sort_keys=True).encode()).hexdigest()
 
@@ -378,7 +381,8 @@ def _handoff(
     ]
     for destination in destinations:
         command.extend(["--destination", destination])
-    result = _run_quiet(command, input_text=input_text, timeout=300)
+    env = {**os.environ, "SOPS_AGE_RECIPIENTS": ",".join(options.age_recipients)}
+    result = _run_quiet(command, input_text=input_text, env=env, timeout=300)
     if result.returncode != 0:
         raise RotationError("failed", f"exit {result.returncode}", 1)
 
@@ -1068,6 +1072,7 @@ def _load_or_create_state(options: Options) -> State:
 
 
 def _run_steps(options: Options, requested: str | None) -> int:
+    print("recipients: " + ", ".join(options.age_recipients))
     failed_step: str | None = None
     exit_code = 0
     state: State | None = None
@@ -1127,6 +1132,7 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--node-command", default="")
     parser.add_argument("--escrow-source", default="sops")
+    parser.add_argument("--age-recipient", action="append", default=[])
     parser.add_argument("--restore-key-version", default="v1")
     parser.add_argument(
         "--group-vars", type=Path, default=Path("infra/ansible/group_vars/hosted_nodes.yml")
@@ -1150,6 +1156,9 @@ def _options(args: argparse.Namespace) -> Options:
     for version in (args.version, args.previous_version, args.restore_key_version):
         if not VERSION.fullmatch(version):
             raise RotationError("refused", "versions must look like v1", 2)
+    recipients = tuple(str(value) for value in args.age_recipient)
+    if not recipients or any(not AGE_RECIPIENT.fullmatch(value) for value in recipients):
+        raise RotationError("refused", "age recipients are missing or invalid", 2)
     if args.node_command:
         try:
             raw_command = json.loads(args.node_command)
@@ -1177,6 +1186,7 @@ def _options(args: argparse.Namespace) -> Options:
         escrow_source=args.escrow_source,
         restore_key_version=args.restore_key_version,
         group_vars=args.group_vars,
+        age_recipients=recipients,
     )
 
 

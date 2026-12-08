@@ -24,4 +24,5 @@
 ## 5. Rollout
 
 - [ ] 5.1 The operator converges the server with the hardened role.
-- [ ] 5.2 The operator performs the next credential rotation through the rotation script.
+- [ ] 5.2 The operator performs the next credential rotation through the rotation script, after root SSH has left agent enrolment and the SOPS age identity has moved to operator-only custody.
+- [ ] 5.3 Archive this change only after the credential-custody programme lands and tasks 4.2, 5.1 and 5.2 are complete.

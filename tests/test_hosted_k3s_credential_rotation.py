@@ -17,6 +17,9 @@ SCRIPT = ROOT / "infra/scripts/rotate_k3s_credentials.py"
 OLD_TOKEN = "rotation-old-server-token-sentinel_0123456789"
 NEW_TOKEN = "rotation-new-server-token-sentinel_0123456789"
 SENTINELS = (OLD_TOKEN, NEW_TOKEN)
+AGE_RECIPIENT = "age1" + "q" * 58
+AGE_RECIPIENT_OTHER = "age1" + "p" * 58
+AGE_RECIPIENT_CALLER = "age1" + "z" * 58
 
 
 def _write_executable(path: Path, body: str) -> None:
@@ -103,6 +106,8 @@ parser.add_argument("--sops-bin", default="sops")
 args = parser.parse_args()
 if os.environ.get("TEST_FAIL_HANDOFF"):
     raise SystemExit(7)
+with (args.repository_root / "handoff-env.jsonl").open("a") as handle:
+    handle.write(json.dumps({"secret": args.secret, "recipients": os.environ.get("SOPS_AGE_RECIPIENTS", "")}) + "\n")
 secret = sys.stdin.buffer.read() if args.source == "stdin" else b"terraform-sentinel"
 matrix = json.loads(args.matrix.read_text())
 route = matrix["secrets"][args.secret]
@@ -291,6 +296,8 @@ def _base_args(repo: Path, workdir: Path, node: Path, escrow: Path | None = None
         "--node-command",
         node_command,
         *(["--escrow-source", f"plain-dir:{escrow}"] if escrow else []),
+        "--age-recipient",
+        AGE_RECIPIENT,
     ]
 
 
@@ -322,10 +329,64 @@ def test_non_tmpfs_work_dir_is_refused(tmp_path: Path) -> None:
             str(tmp_path),
             "--repo-root",
             str(tmp_path),
+            "--age-recipient",
+            AGE_RECIPIENT,
         ]
     )
     assert result.returncode == 2
     assert "tmpfs or ramfs" in result.stdout
+
+
+def _without_age_recipient(arguments: list[str]) -> list[str]:
+    result: list[str] = []
+    skip = False
+    for item in arguments:
+        if skip:
+            skip = False
+            continue
+        if item == "--age-recipient":
+            skip = True
+            continue
+        result.append(item)
+    return result
+
+
+def test_missing_age_recipient_is_refused(tmp_path: Path, shm_workdir: Path) -> None:
+    repo = _make_repo(tmp_path)
+    node, _fixture = _make_node(tmp_path)
+    args = _without_age_recipient(_base_args(repo, shm_workdir, node))
+    result = _invoke(["run", *args], _tool_stubs(tmp_path))
+    assert result.returncode == 2
+    assert "age recipients are missing or invalid" in result.stdout
+
+
+def test_invalid_age_recipient_is_refused(tmp_path: Path, shm_workdir: Path) -> None:
+    repo = _make_repo(tmp_path)
+    node, _fixture = _make_node(tmp_path)
+    args = [
+        item if item != AGE_RECIPIENT else "age1invalid"
+        for item in _base_args(repo, shm_workdir, node)
+    ]
+    result = _invoke(["run", *args], _tool_stubs(tmp_path))
+    assert result.returncode == 2
+    assert "age recipients are missing or invalid" in result.stdout
+
+
+def test_step07_prints_and_hands_off_exactly_the_age_recipients(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
+    repo = _make_repo(tmp_path)
+    node, _fixture = _make_node(tmp_path)
+    env = _tool_stubs(tmp_path)
+    env["SOPS_AGE_RECIPIENTS"] = AGE_RECIPIENT_CALLER
+    result = _invoke(["step", "07-escrow-server-token", *_base_args(repo, shm_workdir, node)], env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"recipients: {AGE_RECIPIENT}" in result.stdout
+    records = [
+        json.loads(line)
+        for line in (repo / "handoff-env.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert records == [{"secret": "k3s_server_token", "recipients": AGE_RECIPIENT}]
 
 
 def test_dirty_tree_is_refused_on_a_fresh_run(tmp_path: Path, shm_workdir: Path) -> None:
@@ -391,6 +452,19 @@ def test_resume_skips_completed_steps_and_refuses_changed_options(
     assert "step 07-escrow-server-token: failed (exit 7)" in resumed.stdout
 
     changed = [item if item != "192.0.2.10" else "192.0.2.11" for item in args]
+    refused = _invoke(["run", *changed], _tool_stubs(tmp_path))
+    assert refused.returncode == 2
+    assert "options differ from the recorded rotation" in refused.stdout
+
+
+def test_resume_refuses_changed_age_recipients(tmp_path: Path, shm_workdir: Path) -> None:
+    repo = _make_repo(tmp_path)
+    node, _fixture = _make_node(tmp_path)
+    args = _base_args(repo, shm_workdir, node)
+    first = _invoke(["step", "06-pre-snapshot", *args], _tool_stubs(tmp_path))
+    assert first.returncode == 0, first.stdout + first.stderr
+
+    changed = [item if item != AGE_RECIPIENT else AGE_RECIPIENT_OTHER for item in args]
     refused = _invoke(["run", *changed], _tool_stubs(tmp_path))
     assert refused.returncode == 2
     assert "options differ from the recorded rotation" in refused.stdout

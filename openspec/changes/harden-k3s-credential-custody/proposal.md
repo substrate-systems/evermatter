@@ -1,6 +1,8 @@
 ## Why
 
-The K3s server token, agent token and etcd snapshot keys are host root secrets, but the rendered K3s configuration makes them readable wherever configuration rendering or ordinary production access reaches. A wrong token selection can also stop the server at its next start. The next credential rotation needs a guarded, operator-only procedure before those values change again.
+`config.yaml` was already root `0600`, and K3s writes the full server token to `server/token` on every start. The etcd keys in the environment file are likewise root-readable, as is the K3s process environment. The new `0600` files therefore do not change who can read the tokens or keys; root can. What they remove is the leak when someone reads `config.yaml` for its other settings. A wrong token selection can still stop the server at its next start. The next credential rotation needs a guarded, operator-only procedure before those values change again.
+
+The acceptance bar, that an agent with ordinary production access cannot read the K3s tokens or etcd snapshot keys, holds only once root SSH leaves agent enrolment and the SOPS age identity moves to operator-only custody. Another programme owns that work; this change does not deliver it.
 
 ## What Changes
 
