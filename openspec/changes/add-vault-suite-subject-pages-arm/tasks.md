@@ -4,12 +4,14 @@
 
 ## 2. Harness
 
-- [ ] 2.1 Add the subject-page build: the choosing pass, the build passes and the final check pass, on a prepared copy of the frozen vault, through the suite's session machinery and governed non-destructive write tools.
-- [ ] 2.2 Enforce the size cap and record pages, trims, refusals, sessions, cost and the chosen subjects in the build record.
-- [ ] 2.3 Add arm `W` to the arms table, prepared from the build, and reuse the build on resume.
-- [ ] 2.4 Report the minimum detectable effect, the case-by-case `W`-`S` comparison and "not shown" for a null result.
-- [ ] 2.5 Test on a generated vault with a fake builder: arm `S`'s copy unchanged, the builder blind to cases, an oversized page refused, a resumed run reusing its build and refusing other settings.
+- [x] 2.1 Add the digest-addressed subject-page build: the choosing pass, batched build passes and a conditional final repair pass on a prepared copy, through the suite's session machinery.
+- [x] 2.2 Restrict the builder to read-only tools plus `create_note`, strip outcome-suite variables from its environment, and refuse when `create_note` is absent or an existing note changed.
+- [x] 2.3 Enforce the size cap after the final convergence with store-consistent removals, recording removals and refusing when strictly more than a quarter of pages are removed.
+- [x] 2.4 Publish a finished build as `pages/<digest>`, check the configured digest when arm `W` prepares, copy the golden copy once and reuse it for every run id.
+- [x] 2.5 Add post-hoc `compare` and planning `mde` commands; keep measurement runs single-arm and record the smallest worthwhile effect.
+- [x] 2.6 Report per-case subject-page coverage: decisive-reference links and opened subject pages.
+- [x] 2.7 Test on a generated vault with fake builder sessions: frozen input publication and tamper refusal, tool filtering, existing-note refusal, cap removal and refusal, final-pass behaviour, comparison and MDE output, report coverage, byte-identical frozen input and real-environment blindness.
 
 ## 3. Evidence
 
-- [ ] 3.1 Run arm `W` beside arm `S` on the frozen copy once the suite's family is released, outside this repository, and record the result.
+- [ ] 3.1 Once the step-2 product fixes are in and the suite's family is released, run arm `W` and a fresh arm `S` on the same commit outside this repository, pair their finished reports with `compare`, and record the result.

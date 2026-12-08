@@ -4,13 +4,13 @@ An agent can fail a multi-note question because it never reaches a decisive note
 
 ## What Changes
 
-- Add arm `W`: arm `S`'s surface and environment, served from a second frozen copy to which a builder agent has added subject pages before any case runs. Arm `S`'s copy is not touched.
-- The builder is a Claude session on the suite's own session machinery, so the run's billing declaration and credential stripping apply unchanged. It writes only through the server's governed, non-destructive write tools, with no built-in tools, and never sees a case, a question, a key or the case files.
-- Subjects come from the vault's own signals: the entity-recurrence findings, the entity registry and the builder's judgement over listing and search. The page type is one the vault's note-type registry declares with the compiled role.
-- The build runs in passes: one that chooses the subjects, build passes over batches of subjects, and a final pass that checks links and size. The subject count, the batch size and the cap per pass are run settings with defaults, recorded in the run record.
-- A page may be at most as large as the notes it links to. The final pass trims an oversized page; a page still over the cap refuses the build, and the build record names it.
-- The build runs once per run and is reused on resume; a resumed run with other build settings refuses.
-- The report states the minimum detectable effect for the run's paired cases and draws before any result, compares `W` with `S` case by case, and reads a null result as "not shown".
+- Add arm `W`: arm `S`'s surface and environment, served from a copy of the frozen vault plus subject pages. Arm `S`'s copy and the frozen vault are not touched.
+- Build the pages once as a reusable frozen input, not inside a measurement run. The build lives under a digest of its golden copy; the configuration names that digest, and arm `W` refuses to prepare from anything else.
+- The builder is blind to the cases and writes only through the server's read-only tools plus `create_note`, with no built-in tools. Its environment strips every outcome-suite variable.
+- Subjects come from the vault's own signals: entity recurrence, the entity registry and the builder's judgement over listing and search. The page type is one the vault's note-type registry declares with the compiled role.
+- Checks compare the finished copy with the prepared copy as it was before the builder started. A changed existing note refuses the build. A page may be at most as large as the existing notes it links; links to other subject pages neither count nor count as broken. The harness removes pages still over cap after the final converge, and removes the build's usefulness when more than a quarter of pages need removal.
+- Runs stay single-arm. Afterwards, `compare` pairs finished runs as draws, and `mde` states the detectable effect for a planned number of cases and draws beside the pre-stated smallest worthwhile effect.
+- The report states subject-page coverage per case: whether a page links a decisive reference and whether the case opened a subject page.
 
 ## Capabilities
 
@@ -20,4 +20,4 @@ None.
 
 ### Modified Capabilities
 
-- `epistemic-utility-regression`: names arm `W` and adds the subject-page build, its blindness, its size cap and its reuse, and the minimum detectable effect in the report.
+- `epistemic-utility-regression`: names arm `W`, the reusable frozen subject-page input, its build checks and blindness, post-hoc paired comparison, detectable-effect calculation and report coverage.
