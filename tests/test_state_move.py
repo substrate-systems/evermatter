@@ -1184,6 +1184,79 @@ def test_a_continued_execstart_line_still_identifies_the_product(
     assert _readers() == machine.old()
 
 
+def test_environment_values_expand_specifiers_before_the_pin_is_compared(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`%h` in a unit's `Environment=` expands before the state-root pin is compared with the move."""
+    _install_old_layout(machine)
+    unit = tmp_path / "xdg-config" / "systemd" / "user" / "exomem.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/venv/bin/exomem serve\n", encoding="utf-8")
+    pin = machine.old()["state"]
+    cat_output = (
+        "# /user-units/exomem.service\n"
+        "[Service]\n"
+        "Environment=EVERMATTER_STATE_ROOT=%h/.local/state/exomem/state\n"
+        "ExecStart=/venv/bin/exomem serve\n"
+    )
+    _systemctl_cat_only(tmp_path, {"exomem": cat_output})
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped"]) == 2
+    refusal = capsys.readouterr().err
+    assert "environment pins the state root" in refusal
+    assert str(pin) in refusal
+    assert "%h" not in refusal
+    assert _readers() == machine.old()
+
+
+def test_execstart_values_expand_specifiers_before_moving_paths_are_compared(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`%h` in an `ExecStart=` argument expands before the moving-path scan reads it."""
+    _install_old_layout(machine)
+    unit = tmp_path / "xdg-config" / "systemd" / "user" / "helper.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/usr/bin/other\n", encoding="utf-8")
+    cat_output = (
+        "# /user-units/helper.service\n"
+        "[Service]\n"
+        "ExecStart=/opt/tool --state-dir=%h/.local/state/exomem/state\n"
+    )
+    _systemctl_cat_only(tmp_path, {"helper": cat_output})
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped"]) == 2
+    refusal = capsys.readouterr().err
+    assert "helper" in refusal
+    assert f"--state-dir={machine.old()['state']}" in refusal
+    assert _readers() == machine.old()
+
+
+def test_an_unsupported_execstart_specifier_refuses_with_the_unit(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A specifier this command cannot resolve in `ExecStart=` refuses loudly and names the unit."""
+    _install_old_layout(machine)
+    unit = tmp_path / "xdg-config" / "systemd" / "user" / "helper.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/usr/bin/other\n", encoding="utf-8")
+    cat_output = (
+        "# /user-units/helper.service\n"
+        "[Service]\n"
+        "ExecStart=/opt/tool --state-dir=%z/state\n"
+    )
+    _systemctl_cat_only(tmp_path, {"helper": cat_output})
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped"]) == 2
+    refusal = capsys.readouterr().err
+    assert "unsupported systemd specifier %z" in refusal
+    assert "ExecStart" in refusal
+    assert "unit helper" in refusal
+    assert _readers() == machine.old()
+
+
 def test_a_drop_in_decides_what_the_unit_runs(
     machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

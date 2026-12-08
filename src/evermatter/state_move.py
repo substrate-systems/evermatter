@@ -410,7 +410,7 @@ def _unit_logical_lines(text: str) -> list[str]:
 _EXEC_KEYS = ("ExecStart", "ExecStartPre", "ExecStartPost")
 
 
-def _exec_vectors(text: str) -> list[list[str]]:
+def _exec_vectors(text: str, unit: str = "") -> list[list[str]]:
     """The argument vectors a unit file and its drop-ins set, merged the way systemd applies them:
     each `ExecStart*` directive keeps one list, an empty `ExecStart=` line clears it, and a drop-in's
     values come after the unit file's."""
@@ -419,7 +419,7 @@ def _exec_vectors(text: str) -> list[list[str]]:
         key, sep, value = line.strip().partition("=")
         if not sep or key.strip() not in merged:
             continue
-        words = _words(value)
+        words = _expand_unit_words(_words(value), key.strip(), unit)
         if words:
             merged[key.strip()].append(words)
         else:
@@ -427,14 +427,14 @@ def _exec_vectors(text: str) -> list[list[str]]:
     return [vector for key in _EXEC_KEYS for vector in merged[key]]
 
 
-def _environment_words(text: str) -> list[str]:
+def _environment_words(text: str, unit: str = "") -> list[str]:
     """The `Environment=` assignments of merged unit text: each directive appends, and an empty one resets."""
     merged: list[str] = []
     for line in _unit_logical_lines(text):
         key, sep, value = line.strip().partition("=")
         if not sep or key.strip() != "Environment":
             continue
-        words = _words(value)
+        words = _expand_unit_words(_words(value), "Environment", unit)
         if words:
             merged.extend(words)
         else:
@@ -546,7 +546,7 @@ def _env_moving_args(lines: list[str], moves: list[Move]) -> list[str]:
     return found
 
 
-def _unit_moving_args(text: str, moves: list[Move], skip_keys: tuple[str, ...] = ()) -> list[str]:
+def _unit_moving_args(text: str, moves: list[Move], skip_keys: tuple[str, ...] = (), unit: str = "") -> list[str]:
     """The words of merged systemd unit text that name a moving path outside its EnvironmentFile.
 
     `EnvironmentFile=` is skipped: its path resolves through the link the move leaves, and the pin
@@ -564,7 +564,7 @@ def _unit_moving_args(text: str, moves: list[Move], skip_keys: tuple[str, ...] =
         key = key.strip()
         if key == "EnvironmentFile" or key in skip_keys:
             continue
-        words = _words(value)
+        words = _expand_unit_words(_words(value), key, unit)
         if key == "Environment" or key in _EXEC_KEYS:
             if words:
                 merged.setdefault(key, []).extend(words)
@@ -781,36 +781,49 @@ def _service_state(service_id: str, platform: str) -> tuple[bool | None, int]:
 _SPECIFIER = re.compile(r"%[A-Za-z%]")
 
 
-def _expand_unit_specifiers(value: str) -> str:
+def _unit_value_description(context: str, value: str, unit: str) -> str:
+    description = f"{context} {value!r}"
+    return f"{description} of unit {unit}" if unit else description
+
+
+def _expand_unit_specifiers(value: str, *, context: str = "the unit value", unit: str = "") -> str:
     """The specifiers this command can resolve in unit-file text. Any other specifier refuses: passing it
-    through unchanged would silently read a different file from the one systemd uses."""
+    through unchanged would silently read a different file or argument from the one systemd uses."""
     parts, tail = [], 0
     for match in _SPECIFIER.finditer(value):
+        description = _unit_value_description(context, value, unit)
         if "%" in value[tail:match.start()]:
-            raise service_state_binding.BindingError(f"a bare % in the EnvironmentFile path {value!r} is not valid systemd")
+            raise service_state_binding.BindingError(f"a bare % in {description} is not valid systemd")
         code = match.group(0)[1]
         if code == "%":
             replacement = "%"
         elif code == "h":
             replacement = str(Path.home())
         else:
+            thing = "path" if "path" in context else "value"
             raise service_state_binding.BindingError(
-                f"unsupported systemd specifier %{code} in the EnvironmentFile path {value!r}; write the path without it"
+                f"unsupported systemd specifier %{code} in {description}; write the {thing} without it"
             )
         parts.extend((value[tail:match.start()], replacement))
         tail = match.end()
     if "%" in value[tail:]:
-        raise service_state_binding.BindingError(f"a bare % in the EnvironmentFile path {value!r} is not valid systemd")
+        description = _unit_value_description(context, value, unit)
+        raise service_state_binding.BindingError(f"a bare % in {description} is not valid systemd")
     parts.append(value[tail:])
     return "".join(parts)
 
 
-def _env_file_path(value: str, *, unit_text: bool) -> Path:
+def _expand_unit_words(words: list[str], key: str, unit: str) -> list[str]:
+    """Specifier-expanded words from one unit directive, after unquoting so an expansion with spaces stays in its word."""
+    return [_expand_unit_specifiers(word, context=f"the {key} value", unit=unit) for word in words]
+
+
+def _env_file_path(value: str, *, unit_text: bool, unit: str = "") -> Path:
     """An `EnvironmentFile=` value's path: the optional `-` (ignore-missing) prefix comes off and
     `\\xNN` escapes decode the way the unit file means them. Specifiers expand only for unit-file
     text; `systemctl show` has already resolved them, so a literal percent there stays literal."""
     decoded = re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), value.strip().lstrip("-"))
-    return Path(_expand_unit_specifiers(decoded) if unit_text else decoded)
+    return Path(_expand_unit_specifiers(decoded, context="the EnvironmentFile path", unit=unit) if unit_text else decoded)
 
 
 def _environment_file_matches(path: Path, ignore_errors: bool) -> list[tuple[Path, bool]]:
@@ -821,7 +834,7 @@ def _environment_file_matches(path: Path, ignore_errors: bool) -> list[tuple[Pat
     return [(Path(match), ignore_errors) for match in sorted(glob.glob(str(path)))]
 
 
-def _env_file_entries(props: dict[str, list[str]], text: str) -> list[tuple[Path, bool]]:
+def _env_file_entries(props: dict[str, list[str]], text: str, unit: str = "") -> list[tuple[Path, bool]]:
     """Every `EnvironmentFile=` entry the unit loads, as (path, ignore-errors) pairs in the order
     systemd applies them — the unit file's, then each drop-in's.
 
@@ -842,7 +855,7 @@ def _env_file_entries(props: dict[str, list[str]], text: str) -> list[tuple[Path
         if not sep or key.strip() != "EnvironmentFile":
             continue
         if value.strip():
-            found.extend(_environment_file_matches(_env_file_path(value, unit_text=True), value.strip().startswith("-")))
+            found.extend(_environment_file_matches(_env_file_path(value, unit_text=True, unit=unit), value.strip().startswith("-")))
         else:
             found.clear()  # an empty `EnvironmentFile=` resets the list, as systemd applies it
     return found
@@ -877,6 +890,7 @@ def _foreign_mentions(
     env_words: list[str],
     env_files: list[tuple[Path, bool]],
     pending: list[Move],
+    unit: str = "",
 ) -> tuple[bool, list[str]]:
     """Whether a unit that is not the product provably uses the moved state — and what could not be
     read in finding out. Only readable settings count: a state-root setting it carries, or a setting
@@ -892,7 +906,7 @@ def _foreign_mentions(
         words += [word for word in env_words if word.partition("=")[0].strip() not in service_state_binding.NAMES]
     if _moving_args_in(words, pending):
         mentioned = True
-    if _unit_moving_args(text, pending):
+    if _unit_moving_args(text, pending, unit=unit):
         mentioned = True
     for env_path, ignore_errors in dict.fromkeys(env_files):
         try:
@@ -966,8 +980,12 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                     text += "\n" + drop_in.read_text(encoding="utf-8")
                 except (OSError, UnicodeError):
                     unit_unreadable = True
-            vectors = _exec_vectors(text)
             service_id = unit.name.removesuffix(".service")
+            try:
+                vectors = _exec_vectors(text, service_id)
+            except service_state_binding.BindingError as error:
+                problems.append(str(error))
+                continue
             platform = "Linux"
             show_failed = False
             try:
@@ -990,23 +1008,31 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                         continue
                     # `cat` prints the backing unit and every drop-in in load order; parsing that text is
                     # systemd's merge, never this command's partial reread of one sibling drop-in directory.
-                    vectors = _exec_vectors(text)
+                    try:
+                        vectors = _exec_vectors(text, service_id)
+                    except service_state_binding.BindingError as error:
+                        problems.append(str(error))
+                        continue
                     unit_unreadable = False
                     show_failed = False  # `cat` answered what systemd loads, though `show` could not answer
                     props = {}
             env_words = [word for value in (props or {}).get("Environment", []) for word in _words(value)]
             # `show` reports the merged `Environment=`, drop-ins included; when it cannot be read the
             # merged unit text is the record, in the same order, each later setting winning.
-            pin_words = env_words if "Environment" in (props or {}) else _environment_words(text)
+            try:
+                pin_words = env_words if "Environment" in (props or {}) else _environment_words(text, service_id)
+            except service_state_binding.BindingError as error:
+                problems.append(str(error))
+                continue
             for word in pin_words:
                 key, _, value = word.partition("=")
                 # `EnvironmentFile=` wins over `Environment=`; a drop-in setting shows here all the same.
                 if key.strip() in service_state_binding.NAMES:
                     env_pin = value.strip().strip('"').strip("'")
             try:
-                env_entries = _env_file_entries(props or {}, text)
+                env_entries = _env_file_entries(props or {}, text, service_id)
             except service_state_binding.BindingError as error:
-                problems.append(f"{service_id}: {error}")
+                problems.append(str(error))
                 continue
             has_env_file = bool(env_entries)
             runs = any(_runs_product(vector) for vector in vectors) or _runs_product(_execstart_words(props or {}))
@@ -1015,7 +1041,11 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 # setting, or a moving path its settings name. What cannot be read proves nothing —
                 # a failed `systemctl --user show` or an unreadable env file leaves the unit alone,
                 # and the report says so.
-                mentioned, notes = _foreign_mentions(text, props, env_words, env_entries, pending)
+                try:
+                    mentioned, notes = _foreign_mentions(text, props, env_words, env_entries, pending, service_id)
+                except service_state_binding.BindingError as error:
+                    problems.append(str(error))
+                    continue
                 if not mentioned:
                     if unit_unreadable:
                         notes.append(f"could not read {unit}")
@@ -1047,13 +1077,19 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 problems.append(
                     f"{service_id}: {word} in its effective unit settings names a path that moves; set it yourself"
                 )
-            for word in _unit_moving_args(
-                text,
-                pending,
-                skip_keys=tuple(
-                    key for key in ("Environment", "ExecStart", "WorkingDirectory") if props.get(key)
-                ),
-            ):
+            try:
+                unrewritable = _unit_moving_args(
+                    text,
+                    pending,
+                    skip_keys=tuple(
+                        key for key in ("Environment", "ExecStart", "WorkingDirectory") if props.get(key)
+                    ),
+                    unit=service_id,
+                )
+            except service_state_binding.BindingError as error:
+                problems.append(str(error))
+                continue
+            for word in unrewritable:
                 problems.append(f"{service_id}: {word} names a path that moves; set it yourself")
         try:
             # A setting that cannot be read never counts as no setting: the service could start on an empty store.
