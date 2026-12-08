@@ -493,8 +493,9 @@ def _decode_in_child(
     clock = time.monotonic if clock is None else clock
     start_process = subprocess.Popen if start_process is None else start_process
     config = media_brakes.settings()
-    # The images budget is the child's whole cap — its margin is inside the budget, because the
-    # pod's scheduler-visible raise equals this number and the child may not exceed it.
+    # The images budget is the child's whole cap — its margin is inside the budget. This VmData
+    # limit enforces it; the scheduler sees the pod's request raised by the budget over the
+    # admission fraction, not this number.
     memory_limit = config.budget_for(media_engines.IMAGES).vmdata_bytes
     budget = request_budget.current()
     deadline = (budget.deadline if budget is not None else clock() + request_budget.budget_seconds())
