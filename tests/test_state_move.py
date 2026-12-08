@@ -1669,6 +1669,36 @@ def test_a_dash_prefixed_missing_environment_file_is_reported_as_skipped(
     assert _readers() == machine.new()
 
 
+def test_systemctl_show_environment_file_paths_keep_a_literal_percent(tmp_path: Path) -> None:
+    """systemd has already expanded specifiers in the `show` view: `%h` there is a filename, not a specifier."""
+    literal = tmp_path / "literal%h.env"
+    entries = state_move._env_file_entries({"EnvironmentFiles": [f"{literal} (ignore_errors=no)"]}, "")
+
+    assert entries == [(literal, False)]
+
+
+def test_an_unsupported_environment_file_specifier_refuses(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A specifier this command cannot resolve is never passed through: the unit refuses with the fix to make."""
+    _install_old_layout(machine)
+    unit = tmp_path / "xdg-config" / "systemd" / "user" / "exomem.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/venv/bin/exomem serve\n", encoding="utf-8")
+    cat_output = (
+        "# /user-units/exomem.service\n"
+        "[Service]\nEnvironmentFile=%z/service.env\nExecStart=/venv/bin/exomem serve\n"
+    )
+    _systemctl_cat_only(tmp_path, {"exomem": cat_output})
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped"]) == 2
+    refusal = capsys.readouterr().err
+    assert "unsupported systemd specifier %z" in refusal
+    assert "write the path without it" in refusal
+    assert _readers() == machine.old()
+
+
 def test_an_environment_file_path_expands_the_home_specifier(
     machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

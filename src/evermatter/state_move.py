@@ -757,12 +757,40 @@ def _service_state(service_id: str, platform: str) -> tuple[bool | None, int]:
     return _systemd_state(service_id)
 
 
-def _env_file_path(value: str) -> Path:
-    """An `EnvironmentFile=` value's path: the optional `-` (ignore-missing) prefix comes off,
-    `\\xNN` escapes decode the way the unit file means them, and systemd's `%h` specifier — the home
-    of the user the unit's manager runs for — expands (`%%` is a literal percent)."""
+# systemd's specifier grammar is closed — `%` plus one letter, or `%%` — so this pair scan finds every specifier.
+_SPECIFIER = re.compile(r"%[A-Za-z%]")
+
+
+def _expand_unit_specifiers(value: str) -> str:
+    """The specifiers this command can resolve in unit-file text. Any other specifier refuses: passing it
+    through unchanged would silently read a different file from the one systemd uses."""
+    parts, tail = [], 0
+    for match in _SPECIFIER.finditer(value):
+        if "%" in value[tail:match.start()]:
+            raise service_state_binding.BindingError(f"a bare % in the EnvironmentFile path {value!r} is not valid systemd")
+        code = match.group(0)[1]
+        if code == "%":
+            replacement = "%"
+        elif code == "h":
+            replacement = str(Path.home())
+        else:
+            raise service_state_binding.BindingError(
+                f"unsupported systemd specifier %{code} in the EnvironmentFile path {value!r}; write the path without it"
+            )
+        parts.extend((value[tail:match.start()], replacement))
+        tail = match.end()
+    if "%" in value[tail:]:
+        raise service_state_binding.BindingError(f"a bare % in the EnvironmentFile path {value!r} is not valid systemd")
+    parts.append(value[tail:])
+    return "".join(parts)
+
+
+def _env_file_path(value: str, *, unit_text: bool) -> Path:
+    """An `EnvironmentFile=` value's path: the optional `-` (ignore-missing) prefix comes off and
+    `\\xNN` escapes decode the way the unit file means them. Specifiers expand only for unit-file
+    text; `systemctl show` has already resolved them, so a literal percent there stays literal."""
     decoded = re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), value.strip().lstrip("-"))
-    return Path(re.sub(r"%(h|%)", lambda m: str(Path.home()) if m.group(1) == "h" else "%", decoded))
+    return Path(_expand_unit_specifiers(decoded) if unit_text else decoded)
 
 
 def _environment_file_matches(path: Path, ignore_errors: bool) -> list[tuple[Path, bool]]:
@@ -787,14 +815,14 @@ def _env_file_entries(props: dict[str, list[str]], text: str) -> list[tuple[Path
         for value in props["EnvironmentFiles"]:
             for raw, flag in re.findall(r"(.*?)\s*\(ignore_errors=(yes|no)\)", value) or [(value, "no")]:
                 if raw.strip():
-                    found.extend(_environment_file_matches(_env_file_path(raw), flag == "yes" or raw.strip().startswith("-")))
+                    found.extend(_environment_file_matches(_env_file_path(raw, unit_text=False), flag == "yes" or raw.strip().startswith("-")))
         return found
     for line in text.splitlines():
         key, sep, value = line.strip().partition("=")
         if not sep or key.strip() != "EnvironmentFile":
             continue
         if value.strip():
-            found.extend(_environment_file_matches(_env_file_path(value), value.strip().startswith("-")))
+            found.extend(_environment_file_matches(_env_file_path(value, unit_text=True), value.strip().startswith("-")))
         else:
             found.clear()  # an empty `EnvironmentFile=` resets the list, as systemd applies it
     return found
@@ -954,7 +982,11 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 # `EnvironmentFile=` wins over `Environment=`; a drop-in setting shows here all the same.
                 if key.strip() in service_state_binding.NAMES:
                     env_pin = value.strip().strip('"').strip("'")
-            env_entries = _env_file_entries(props or {}, text)
+            try:
+                env_entries = _env_file_entries(props or {}, text)
+            except service_state_binding.BindingError as error:
+                problems.append(f"{service_id}: {error}")
+                continue
             has_env_file = bool(env_entries)
             runs = any(_runs_product(vector) for vector in vectors) or _runs_product(_execstart_words(props or {}))
             if not runs and service_id not in MANAGED_SERVICE_NAMES and not unit.name.startswith(UNIT_NAME_PREFIXES):
