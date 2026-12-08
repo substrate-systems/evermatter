@@ -121,6 +121,13 @@ what it finds. Never retype what a link holds, and never fetch it yourself.
 9. A page that needs the person's login is never fetched here. Save it with the person's own browser
    (the next section), or save the text with `content` and keep `url`.
 
+`saved_text_only` is its own outcome: the work's text is kept, not its media file. On a Cloud cell
+that serves it, a YouTube video link ends this way — the Source holds the video's timed captions as
+a text document. Never say the video was saved. Where the cell does not serve it, or a video has no
+captions, the reply is `saved_link_only`. To add the video file, the person saves it in the app that
+plays it and uploads the file; where the cell transcribes speech, the upload adds the audio
+transcript.
+
 ## Save the media behind a link
 
 A post that needs the person's own login is fetched by the person's own machine, never by the service
