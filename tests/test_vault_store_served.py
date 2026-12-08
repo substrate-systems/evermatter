@@ -991,7 +991,6 @@ def test_a_committed_save_queues_its_reply_when_the_coordinator_status_read_outl
     assert rows == [(reply["path"],)]
 
 
-
 @pytest.mark.parametrize(
     "cause", ["store_handoff", "store_publication", "store_bootstrap", "store_idle_release"]
 )
