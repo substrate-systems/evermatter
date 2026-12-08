@@ -15,8 +15,9 @@ from cloud_rehearsal.k3s_link import VXLAN, WIREGUARD, capture_findings, supervi
 
 def supervise(tmp_path: Path, *child: str) -> tuple[subprocess.Popen[str], Path, Path]:
     held, pidfile = tmp_path / "held", tmp_path / "k3s.pid"
-    process = subprocess.Popen(["/bin/sh", "-c", supervisor_script(str(held), str(pidfile)), "k3s-node", *child],
-                               text=True)
+    process = subprocess.Popen(
+        ["/bin/sh", "-c", supervisor_script(str(held), str(pidfile)), "k3s-node", *child], text=True
+    )
     return process, held, pidfile
 
 
@@ -90,17 +91,26 @@ def test_a_wireguard_capture_of_flannel_and_host_traffic_only_passes() -> None:
 
 def test_a_wireguard_capture_without_wireguard_packets_proves_nothing() -> None:
     # A capture on the wrong interface or window holds no VXLAN and no marker either, and would otherwise pass.
-    assert capture_findings(wireguard_capture(**{WIREGUARD: 0}), marker_seen=False, backend=WIREGUARD)
+    assert capture_findings(
+        wireguard_capture(**{WIREGUARD: 0}), marker_seen=False, backend=WIREGUARD
+    )
 
 
-@pytest.mark.parametrize(("changes", "marker_seen"), [
-    ({VXLAN: 3}, False),
-    ({"other": 2}, False),
-    ({}, True),
-], ids=["vxlan packets", "packets outside flannel and the host network", "the response in clear"])
-def test_a_wireguard_capture_that_shows_pod_traffic_outside_wireguard_fails(changes: dict[str, int],
-                                                                          marker_seen: bool) -> None:
-    assert capture_findings(wireguard_capture(**changes), marker_seen=marker_seen, backend=WIREGUARD)
+@pytest.mark.parametrize(
+    ("changes", "marker_seen"),
+    [
+        ({VXLAN: 3}, False),
+        ({"other": 2}, False),
+        ({}, True),
+    ],
+    ids=["vxlan packets", "packets outside flannel and the host network", "the response in clear"],
+)
+def test_a_wireguard_capture_that_shows_pod_traffic_outside_wireguard_fails(
+    changes: dict[str, int], marker_seen: bool
+) -> None:
+    assert capture_findings(
+        wireguard_capture(**changes), marker_seen=marker_seen, backend=WIREGUARD
+    )
 
 
 def test_a_vxlan_capture_must_show_the_response_in_clear() -> None:
@@ -127,10 +137,24 @@ def test_server_and_agent_configs_reference_token_files_without_values(tmp_path:
     link.agent_tokens = {"A": "agent-sentinel-token-for-rehearsal-0000"}
     link.agent_token = "A"
     link.ca_hash = "a" * 64
-    server = Node("server", "192.0.2.10", "server-container", tmp_path / "server-config.yaml", {}, tmp_path / "flannel.json")
+    server = Node(
+        "server",
+        "192.0.2.10",
+        "server-container",
+        tmp_path / "server-config.yaml",
+        {},
+        tmp_path / "flannel.json",
+    )
     server.server_token_file = tmp_path / "server-token"
     server.agent_token_file = tmp_path / "agent-token"
-    agent = Node("agent", "192.0.2.11", "agent-container", tmp_path / "agent-config.yaml", {}, tmp_path / "agent-flannel.json")
+    agent = Node(
+        "agent",
+        "192.0.2.11",
+        "agent-container",
+        tmp_path / "agent-config.yaml",
+        {},
+        tmp_path / "agent-flannel.json",
+    )
     agent.join_token_file = tmp_path / "join-token"
     link.server, link.agent = server, agent
 
@@ -139,12 +163,19 @@ def test_server_and_agent_configs_reference_token_files_without_values(tmp_path:
 
     server_config = yaml.safe_load(server.config.read_text(encoding="utf-8"))
     agent_config = yaml.safe_load(agent.config.read_text(encoding="utf-8"))
-    assert server_config == {"token-file": "/etc/rancher/k3s/server-token",
-                             "agent-token-file": "/etc/rancher/k3s/agent-token"}
-    assert agent_config == {"server": "https://172.29.84.10:6443", "token-file": "/etc/rancher/k3s/join-token"}
+    assert server_config == {
+        "token-file": "/etc/rancher/k3s/server-token",
+        "agent-token-file": "/etc/rancher/k3s/agent-token",
+    }
+    assert agent_config == {
+        "server": "https://172.29.84.10:6443",
+        "token-file": "/etc/rancher/k3s/join-token",
+    }
     assert server.server_token_file.read_text(encoding="utf-8") == link.server_token + "\n"
     assert server.agent_token_file.read_text(encoding="utf-8") == link.agent_tokens["A"] + "\n"
-    assert agent.join_token_file.read_text(encoding="utf-8").endswith("::node:" + link.agent_tokens["A"] + "\n")
+    assert agent.join_token_file.read_text(encoding="utf-8").endswith(
+        "::node:" + link.agent_tokens["A"] + "\n"
+    )
     for path in (server.server_token_file, server.agent_token_file, agent.join_token_file):
         assert path.stat().st_mode & 0o777 == 0o600
     rendered = server.config.read_text(encoding="utf-8") + agent.config.read_text(encoding="utf-8")
@@ -165,7 +196,9 @@ def test_node_mounts_bind_each_token_file_at_the_role_path(tmp_path: Path) -> No
         "join_token_file": "/etc/rancher/k3s/join-token",
     }
     link.stack = SimpleNamespace(workdir=tmp_path, adaptations=[])
-    node = Node("server", "192.0.2.10", "container", tmp_path / "config.yaml", {}, tmp_path / "flannel.json")
+    node = Node(
+        "server", "192.0.2.10", "container", tmp_path / "config.yaml", {}, tmp_path / "flannel.json"
+    )
     node.server_token_file = tmp_path / "server-token"
     node.agent_token_file = tmp_path / "agent-token"
     node.join_token_file = tmp_path / "join-token"

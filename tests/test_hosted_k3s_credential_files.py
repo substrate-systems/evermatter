@@ -35,7 +35,9 @@ def _task(path: Path, name: str) -> dict:
 def _credential_task(task: dict, destinations: dict[str, str]) -> dict:
     rewritten = yaml.safe_load(yaml.safe_dump(task))
     module_name, module = next(
-        (key, value) for key, value in rewritten.items() if key.startswith("ansible.builtin.") and isinstance(value, dict)
+        (key, value)
+        for key, value in rewritten.items()
+        if key.startswith("ansible.builtin.") and isinstance(value, dict)
     )
     if "dest" in module:
         module["dest"] = destinations[module["dest"]]
@@ -51,17 +53,22 @@ def _credential_task(task: dict, destinations: dict[str, str]) -> dict:
     return rewritten
 
 
-@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="set ANSIBLE_PLAYBOOK_BIN for local role execution")
+@pytest.mark.skipif(
+    ANSIBLE_PLAYBOOK is None, reason="set ANSIBLE_PLAYBOOK_BIN for local role execution"
+)
 def test_k3s_credentials_render_to_root_only_files_not_config(tmp_path: Path) -> None:
-    rendered = {name: tmp_path / name for name in (
-        "server-config.yaml",
-        "agent-config.yaml",
-        "k3s.service",
-        "etcd-s3.env",
-        "server-token",
-        "agent-token",
-        "join-token",
-    )}
+    rendered = {
+        name: tmp_path / name
+        for name in (
+            "server-config.yaml",
+            "agent-config.yaml",
+            "k3s.service",
+            "etcd-s3.env",
+            "server-token",
+            "agent-token",
+            "join-token",
+        )
+    }
     destinations = {
         "{{ k3s_server_token_file }}": str(rendered["server-token"]),
         "{{ k3s_agent_token_file }}": str(rendered["agent-token"]),
@@ -77,39 +84,56 @@ def test_k3s_credentials_render_to_root_only_files_not_config(tmp_path: Path) ->
         )
     ]
     agent_task = _task(K3S_ROLE / "tasks/agent.yml", "Install the K3s agent join token file")
-    credential_tasks = [_credential_task(task, destinations) for task in [*server_tasks, agent_task]]
+    credential_tasks = [
+        _credential_task(task, destinations) for task in [*server_tasks, agent_task]
+    ]
 
     play = tmp_path / "render.yml"
-    play.write_text(yaml.safe_dump([{
-        "hosts": "localhost",
-        "gather_facts": False,
-        "tasks": [
-            {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
-            {"ansible.builtin.set_fact": {
-                "k3s_server_token": SERVER_TOKEN,
-                "k3s_agent_token": AGENT_TOKEN,
-                "k3s_agent_join_token": JOIN_TOKEN,
-                "k3s_etcd_s3_access_key": ACCESS_KEY,
-                "k3s_etcd_s3_secret_key": SECRET_KEY,
-                "private_node_ip": "10.0.0.2",
-                "k3s_server_private_ip": "10.0.0.1",
-                "k3s_resolved_private_interface": "eth0",
-            }},
-            *credential_tasks,
-            *(
-                {"ansible.builtin.template": {
-                    "src": str(K3S_ROLE / "templates" / source),
-                    "dest": str(rendered[name]),
-                    "mode": "0600",
-                }}
-                for source, name in (
-                    ("config.yaml.j2", "server-config.yaml"),
-                    ("agent-config.yaml.j2", "agent-config.yaml"),
-                    ("k3s.service.j2", "k3s.service"),
-                )
-            ),
-        ],
-    }]), encoding="utf-8")
+    play.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "gather_facts": False,
+                    "tasks": [
+                        {
+                            "ansible.builtin.include_vars": {
+                                "file": str(K3S_ROLE / "defaults/main.yml")
+                            }
+                        },
+                        {
+                            "ansible.builtin.set_fact": {
+                                "k3s_server_token": SERVER_TOKEN,
+                                "k3s_agent_token": AGENT_TOKEN,
+                                "k3s_agent_join_token": JOIN_TOKEN,
+                                "k3s_etcd_s3_access_key": ACCESS_KEY,
+                                "k3s_etcd_s3_secret_key": SECRET_KEY,
+                                "private_node_ip": "10.0.0.2",
+                                "k3s_server_private_ip": "10.0.0.1",
+                                "k3s_resolved_private_interface": "eth0",
+                            }
+                        },
+                        *credential_tasks,
+                        *(
+                            {
+                                "ansible.builtin.template": {
+                                    "src": str(K3S_ROLE / "templates" / source),
+                                    "dest": str(rendered[name]),
+                                    "mode": "0600",
+                                }
+                            }
+                            for source, name in (
+                                ("config.yaml.j2", "server-config.yaml"),
+                                ("agent-config.yaml.j2", "agent-config.yaml"),
+                                ("k3s.service.j2", "k3s.service"),
+                            )
+                        ),
+                    ],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
     result = subprocess.run(
         [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
         capture_output=True,
@@ -144,6 +168,10 @@ def test_k3s_credentials_render_to_root_only_files_not_config(tmp_path: Path) ->
         assert sentinel not in unit
 
     for task in [*server_tasks, agent_task]:
-        module = next(value for key, value in task.items() if key.startswith("ansible.builtin.") and isinstance(value, dict))
+        module = next(
+            value
+            for key, value in task.items()
+            if key.startswith("ansible.builtin.") and isinstance(value, dict)
+        )
         assert task["no_log"] is True
         assert module["mode"] == "0600"

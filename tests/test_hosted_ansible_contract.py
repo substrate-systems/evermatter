@@ -40,6 +40,7 @@ def test_node_memory_qos_is_opt_in_and_renders_the_measured_kubelet_configuratio
     # Catch accidental shared-node activation and a misrendered runtime bundle;
     # the live isolated gate separately proves effective kernel controls.
     import yaml
+
     defaults = yaml.safe_load(_read("roles/k3s/defaults/main.yml"))
     assert defaults["k3s_memory_qos_enabled"] is False
     config = yaml.safe_load(_read("roles/k3s/files/20-exomem-memoryqos.conf"))
@@ -94,13 +95,19 @@ def test_k3s_role_pins_binary_and_hardens_single_server_configuration() -> None:
     server = yaml.safe_load(_read("roles/k3s/tasks/server.yml"))
     names = [task["name"] for task in server]
     (reset,) = [
-        task for task in server
+        task
+        for task in server
         if task.get("ansible.builtin.file", {}).get("path") == "/etc/rancher/k3s/k3s.yaml"
     ]
     assert reset["ansible.builtin.file"] == {
-        "path": "/etc/rancher/k3s/k3s.yaml", "owner": "root", "group": "root", "mode": "0600",
+        "path": "/etc/rancher/k3s/k3s.yaml",
+        "owner": "root",
+        "group": "root",
+        "mode": "0600",
     }
-    assert names.index(reset["name"]) > names.index("Wait for the local Kubernetes API readiness endpoint")
+    assert names.index(reset["name"]) > names.index(
+        "Wait for the local Kubernetes API readiness endpoint"
+    )
     assert "disable:\n  - traefik\n  - servicelb\n  - local-storage" in config
     assert "service-account-max-token-expiration=24h" in config
     assert "audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log" in config
@@ -185,17 +192,32 @@ def test_inventory_generator_emits_only_non_sensitive_host_coordinates(tmp_path:
     }
 
 
-def test_exomem_entrypoint_never_targets_the_database_in_an_old_combined_inventory(tmp_path: Path) -> None:
+def test_exomem_entrypoint_never_targets_the_database_in_an_old_combined_inventory(
+    tmp_path: Path,
+) -> None:
     # The old inventory can survive retirement; product hardening must still leave the shared DB alone.
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN to run pinned Ansible")
     inventory = tmp_path / "old-inventory.json"
-    inventory.write_text(json.dumps({"all": {"children": {
-        "hosted_nodes": {"hosts": {"fleet": {}}},
-        "control_nodes": {"hosts": {"shared-database": {}}},
-    }}}))
-    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(ANSIBLE / "site.yml"), "--list-hosts"],
-                            cwd=ROOT, capture_output=True, text=True, check=False)
+    inventory.write_text(
+        json.dumps(
+            {
+                "all": {
+                    "children": {
+                        "hosted_nodes": {"hosts": {"fleet": {}}},
+                        "control_nodes": {"hosts": {"shared-database": {}}},
+                    }
+                }
+            }
+        )
+    )
+    result = subprocess.run(
+        [str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(ANSIBLE / "site.yml"), "--list-hosts"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert result.returncode == 0, result.stderr
     assert "fleet" in result.stdout
     assert "shared-database" not in result.stdout
@@ -282,9 +304,9 @@ def test_inventory_generator_addresses_hosts_by_their_administration_address(
         text=True,
     )
     assert result.returncode == 0, result.stderr
-    children = json.loads((tmp_path / "inventory.json").read_text(encoding="utf-8"))[
-        "all"
-    ]["children"]
+    children = json.loads((tmp_path / "inventory.json").read_text(encoding="utf-8"))["all"][
+        "children"
+    ]
     assert children["hosted_nodes"]["hosts"]["exomem-alpha"]["ansible_host"] == "100.64.0.10"
     assert "control_nodes" not in children
 
@@ -315,8 +337,11 @@ def test_a_module_result_cannot_shadow_an_inventory_variable(tmp_path: Path) -> 
     result = subprocess.run(
         [str(ANSIBLE_PLAYBOOK), "-i", "inventory.ini", "play.yml"],
         cwd=tmp_path,
-        env={**os.environ, "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"),
-             "ANSIBLE_LIBRARY": str(library)},
+        env={
+            **os.environ,
+            "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"),
+            "ANSIBLE_LIBRARY": str(library),
+        },
         check=False,
         capture_output=True,
         text=True,
@@ -325,7 +350,9 @@ def test_a_module_result_cannot_shadow_an_inventory_variable(tmp_path: Path) -> 
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def _audit_level(policy: dict, *, verb: str, group: str, resource: str, subresource: str = "") -> str:
+def _audit_level(
+    policy: dict, *, verb: str, group: str, resource: str, subresource: str = ""
+) -> str:
     """The level the API server records for a request from an ordinary operator: the first rule that
     matches wins, and no match records nothing (k8s.io/apiserver pkg/audit/policy checker.go). Only the
     matchers this policy uses are modelled; a rule with another one fails here instead of being misread."""
@@ -340,10 +367,13 @@ def _audit_level(policy: dict, *, verb: str, group: str, resource: str, subresou
         if rule.get("verbs") and verb not in rule["verbs"]:
             continue
         if rule.get("resources") and not any(
-            entry["group"] == group and any(
-                name in (combined, "*") or (subresource and name == "*/" + subresource)
+            entry["group"] == group
+            and any(
+                name in (combined, "*")
+                or (subresource and name == "*/" + subresource)
                 or (name.endswith("/*") and name[:-2] == resource)
-                for name in entry["resources"])
+                for name in entry["resources"]
+            )
             for entry in rule["resources"]
         ):
             continue
@@ -351,17 +381,31 @@ def _audit_level(policy: dict, *, verb: str, group: str, resource: str, subresou
     return "None"
 
 
-@pytest.mark.parametrize(("verb", "group", "resource", "subresource"), [
-    ("create", "", "pods", "exec"),
-    ("create", "", "pods", "attach"),
-    ("create", "", "pods", "portforward"),
-    ("get", "", "pods", "proxy"),
-    ("get", "", "secrets", ""),
-    ("create", "rbac.authorization.k8s.io", "clusterrolebindings", ""),
-    ("update", "admissionregistration.k8s.io", "mutatingwebhookconfigurations", ""),
-    ("create", "certificates.k8s.io", "certificatesigningrequests", ""),
-    ("update", "certificates.k8s.io", "certificatesigningrequests", "approval"),
-], ids=["exec", "attach", "portforward", "proxy", "secret", "rbac", "admission", "csr-create", "csr-approval"])
+@pytest.mark.parametrize(
+    ("verb", "group", "resource", "subresource"),
+    [
+        ("create", "", "pods", "exec"),
+        ("create", "", "pods", "attach"),
+        ("create", "", "pods", "portforward"),
+        ("get", "", "pods", "proxy"),
+        ("get", "", "secrets", ""),
+        ("create", "rbac.authorization.k8s.io", "clusterrolebindings", ""),
+        ("update", "admissionregistration.k8s.io", "mutatingwebhookconfigurations", ""),
+        ("create", "certificates.k8s.io", "certificatesigningrequests", ""),
+        ("update", "certificates.k8s.io", "certificatesigningrequests", "approval"),
+    ],
+    ids=[
+        "exec",
+        "attach",
+        "portforward",
+        "proxy",
+        "secret",
+        "rbac",
+        "admission",
+        "csr-create",
+        "csr-approval",
+    ],
+)
 def test_the_audit_policy_records_every_operator_path_to_cell_content_or_trust(
     verb: str, group: str, resource: str, subresource: str
 ) -> None:
@@ -371,31 +415,84 @@ def test_the_audit_policy_records_every_operator_path_to_cell_content_or_trust(
 
     policy = yaml.safe_load(_read("roles/k3s/files/audit-policy.yaml"))
 
-    assert _audit_level(policy, verb=verb, group=group, resource=resource, subresource=subresource) in {
-        "Metadata", "Request", "RequestResponse"}
+    assert _audit_level(
+        policy, verb=verb, group=group, resource=resource, subresource=subresource
+    ) in {"Metadata", "Request", "RequestResponse"}
 
 
 _NO_SWAP = "Filename\tType\tSize\tUsed\tPriority"
 _A_SWAP = _NO_SWAP + "\n/swapfile\tfile\t1048576\t0\t-2"
-_SAFE_CORE = {"k3s_custody_pattern": {"rc": 0, "stdout": "|/bin/false"},
-              "k3s_custody_core_limit": {"rc": 0, "stdout": "0 0"}}
+_SAFE_CORE = {
+    "k3s_custody_pattern": {"rc": 0, "stdout": "|/bin/false"},
+    "k3s_custody_core_limit": {"rc": 0, "stdout": "0 0"},
+}
 
 
-@pytest.mark.parametrize(("role", "evidence", "swap", "core"), [
-    ("agent", {"k3s_custody_swaps": {"rc": 0, "stdout": _NO_SWAP}, **_SAFE_CORE}, "inactive", "controlled"),
-    # A node with an active swap area must be labelled so, not left looking safe.
-    ("agent", {"k3s_custody_swaps": {"rc": 0, "stdout": _A_SWAP}, **_SAFE_CORE}, "active", "controlled"),
-    # A pattern that is not the installed one is not a control, whatever the unit file says.
-    ("agent", {"k3s_custody_swaps": {"rc": 0, "stdout": _NO_SWAP}, **_SAFE_CORE,
-               "k3s_custody_pattern": {"rc": 0, "stdout": "core.%p"}}, "inactive", "absent"),
-    # A hard limit above zero lets the process raise its own soft limit again.
-    ("agent", {"k3s_custody_swaps": {"rc": 0, "stdout": _NO_SWAP}, **_SAFE_CORE,
-               "k3s_custody_core_limit": {"rc": 0, "stdout": "0 unlimited"}}, "inactive", "absent"),
-    # A check that could not be read removes its label: unknown, never a claimed control.
-    ("agent", {"k3s_custody_swaps": {"rc": 1, "stdout": ""}, **_SAFE_CORE,
-               "k3s_custody_core_limit": {"rc": 1, "stdout": ""}}, None, None),
-    ("server", {"k3s_custody_swaps": {"rc": 0, "stdout": _NO_SWAP}, **_SAFE_CORE}, "inactive", "controlled"),
-], ids=["safe", "swap-active", "other-core-pattern", "raisable-core-limit", "unreadable", "server-node-name"])
+@pytest.mark.parametrize(
+    ("role", "evidence", "swap", "core"),
+    [
+        (
+            "agent",
+            {"k3s_custody_swaps": {"rc": 0, "stdout": _NO_SWAP}, **_SAFE_CORE},
+            "inactive",
+            "controlled",
+        ),
+        # A node with an active swap area must be labelled so, not left looking safe.
+        (
+            "agent",
+            {"k3s_custody_swaps": {"rc": 0, "stdout": _A_SWAP}, **_SAFE_CORE},
+            "active",
+            "controlled",
+        ),
+        # A pattern that is not the installed one is not a control, whatever the unit file says.
+        (
+            "agent",
+            {
+                "k3s_custody_swaps": {"rc": 0, "stdout": _NO_SWAP},
+                **_SAFE_CORE,
+                "k3s_custody_pattern": {"rc": 0, "stdout": "core.%p"},
+            },
+            "inactive",
+            "absent",
+        ),
+        # A hard limit above zero lets the process raise its own soft limit again.
+        (
+            "agent",
+            {
+                "k3s_custody_swaps": {"rc": 0, "stdout": _NO_SWAP},
+                **_SAFE_CORE,
+                "k3s_custody_core_limit": {"rc": 0, "stdout": "0 unlimited"},
+            },
+            "inactive",
+            "absent",
+        ),
+        # A check that could not be read removes its label: unknown, never a claimed control.
+        (
+            "agent",
+            {
+                "k3s_custody_swaps": {"rc": 1, "stdout": ""},
+                **_SAFE_CORE,
+                "k3s_custody_core_limit": {"rc": 1, "stdout": ""},
+            },
+            None,
+            None,
+        ),
+        (
+            "server",
+            {"k3s_custody_swaps": {"rc": 0, "stdout": _NO_SWAP}, **_SAFE_CORE},
+            "inactive",
+            "controlled",
+        ),
+    ],
+    ids=[
+        "safe",
+        "swap-active",
+        "other-core-pattern",
+        "raisable-core-limit",
+        "unreadable",
+        "server-node-name",
+    ],
+)
 def test_the_node_role_labels_only_what_its_checks_prove(
     tmp_path: Path, role: str, evidence: dict, swap: str | None, core: str | None
 ) -> None:
@@ -405,21 +502,52 @@ def test_the_node_role_labels_only_what_its_checks_prove(
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN to run pinned Ansible")
     kubectl = tmp_path / "kubectl"
-    kubectl.write_text("#!/usr/bin/python3\nimport json, sys\n"
-                       f"open({str(tmp_path / 'calls.jsonl')!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
-                       "print('node/x labeled')\n", encoding="utf-8")
+    kubectl.write_text(
+        "#!/usr/bin/python3\nimport json, sys\n"
+        f"open({str(tmp_path / 'calls.jsonl')!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "print('node/x labeled')\n",
+        encoding="utf-8",
+    )
     kubectl.chmod(0o755)
-    evidence = {name: {**result, "stdout_lines": result["stdout"].splitlines()} for name, result in evidence.items()}
+    evidence = {
+        name: {**result, "stdout_lines": result["stdout"].splitlines()}
+        for name, result in evidence.items()
+    }
     play = tmp_path / "labels.yml"
-    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {
-        **evidence, "k3s_node_role": role, "k3s_server_host": "localhost", "k3s_custody_kubectl": [str(kubectl)],
-        "ansible_facts": {"nodename": "Server-1"},
-    }, "tasks": [{"ansible.builtin.include_role": {"name": "k3s", "tasks_from": "node_custody_labels.yml"}}]}]))
+    play.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "gather_facts": False,
+                    "vars": {
+                        **evidence,
+                        "k3s_node_role": role,
+                        "k3s_server_host": "localhost",
+                        "k3s_custody_kubectl": [str(kubectl)],
+                        "ansible_facts": {"nodename": "Server-1"},
+                    },
+                    "tasks": [
+                        {
+                            "ansible.builtin.include_role": {
+                                "name": "k3s",
+                                "tasks_from": "node_custody_labels.yml",
+                            }
+                        }
+                    ],
+                }
+            ]
+        )
+    )
 
     result = subprocess.run(
         [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        env={**os.environ, "ANSIBLE_ROLES_PATH": str(ANSIBLE / "roles")}, capture_output=True, text=True,
-        stdin=subprocess.DEVNULL, check=False)
+        env={**os.environ, "ANSIBLE_ROLES_PATH": str(ANSIBLE / "roles")},
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
 
     assert result.returncode == 0, result.stdout + result.stderr
     defaults = yaml.safe_load(_read("roles/k3s/defaults/main.yml"))
@@ -428,10 +556,16 @@ def test_the_node_role_labels_only_what_its_checks_prove(
         """The kubectl argument that sets a label, or removes it when the check proved nothing."""
         return key + ("=" + value if value else "-")
 
-    assert [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()] == [[
-        "label", "node", "server-1" if role == "server" else "localhost",
-        labelled(defaults["k3s_custody_swap_label"], swap), labelled(defaults["k3s_custody_core_label"], core),
-        "--overwrite"]]
+    assert [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()] == [
+        [
+            "label",
+            "node",
+            "server-1" if role == "server" else "localhost",
+            labelled(defaults["k3s_custody_swap_label"], swap),
+            labelled(defaults["k3s_custody_core_label"], core),
+            "--overwrite",
+        ]
+    ]
 
 
 @pytest.mark.parametrize(("architecture", "installed"), [("x86_64", True), ("aarch64", False)])
@@ -449,23 +583,51 @@ def test_the_node_role_labels_a_node_only_after_it_holds_the_profile_the_chart_s
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN to run pinned Ansible")
     root = tmp_path / "seccomp"
     kubectl = tmp_path / "kubectl"
-    kubectl.write_text("#!/usr/bin/python3\nimport glob, json, sys\n"
-                       f"files = glob.glob({str(root / 'exomem' / '*')!r})\n"
-                       f"open({str(tmp_path / 'calls.jsonl')!r}, 'a').write(json.dumps([sys.argv[1:], files]) + '\\n')\n"
-                       "print('node/x labeled')\n", encoding="utf-8")
+    kubectl.write_text(
+        "#!/usr/bin/python3\nimport glob, json, sys\n"
+        f"files = glob.glob({str(root / 'exomem' / '*')!r})\n"
+        f"open({str(tmp_path / 'calls.jsonl')!r}, 'a').write(json.dumps([sys.argv[1:], files]) + '\\n')\n"
+        "print('node/x labeled')\n",
+        encoding="utf-8",
+    )
     kubectl.chmod(0o755)
     play = tmp_path / "seccomp.yml"
-    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {
-        "ansible_facts": {"architecture": architecture, "nodename": "Server-1"}, "k3s_node_role": "server",
-        "k3s_server_host": "localhost", "k3s_custody_kubectl": [str(kubectl)],
-        "k3s_cellctl_seccomp_root": str(root), "k3s_cellctl_seccomp_owner": getpass.getuser(),
-        "k3s_cellctl_seccomp_group": getpass.getuser(),
-    }, "tasks": [{"ansible.builtin.include_role": {"name": "k3s", "tasks_from": "cellctl_seccomp.yml"}}]}]))
+    play.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "gather_facts": False,
+                    "vars": {
+                        "ansible_facts": {"architecture": architecture, "nodename": "Server-1"},
+                        "k3s_node_role": "server",
+                        "k3s_server_host": "localhost",
+                        "k3s_custody_kubectl": [str(kubectl)],
+                        "k3s_cellctl_seccomp_root": str(root),
+                        "k3s_cellctl_seccomp_owner": getpass.getuser(),
+                        "k3s_cellctl_seccomp_group": getpass.getuser(),
+                    },
+                    "tasks": [
+                        {
+                            "ansible.builtin.include_role": {
+                                "name": "k3s",
+                                "tasks_from": "cellctl_seccomp.yml",
+                            }
+                        }
+                    ],
+                }
+            ]
+        )
+    )
 
     result = subprocess.run(
         [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        env={**os.environ, "ANSIBLE_ROLES_PATH": str(ANSIBLE / "roles")}, capture_output=True, text=True,
-        stdin=subprocess.DEVNULL, check=False)
+        env={**os.environ, "ANSIBLE_ROLES_PATH": str(ANSIBLE / "roles")},
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
 
     assert result.returncode == 0, result.stdout + result.stderr
     profile = ROOT / "infra/helm/platform/files/seccomp/cellctl.json"
@@ -475,23 +637,38 @@ def test_the_node_role_labels_a_node_only_after_it_holds_the_profile_the_chart_s
         return
     placed = root / "exomem" / f"cellctl-{digest}.json"
     assert placed.read_bytes() == profile.read_bytes()
-    assert [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()] == [[
-        ["label", "node", "server-1", f"node-restriction.kubernetes.io/exomem-seccomp-cellctl-{digest}=installed",
-         "--overwrite"], [str(placed)]]]
+    assert [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()] == [
+        [
+            [
+                "label",
+                "node",
+                "server-1",
+                f"node-restriction.kubernetes.io/exomem-seccomp-cellctl-{digest}=installed",
+                "--overwrite",
+            ],
+            [str(placed)],
+        ]
+    ]
 
 
 def test_the_cellctl_seccomp_profile_is_generated_from_the_pinned_k3s_release() -> None:
     """Defect: K3S_VERSION moves while the committed profile still comes from the old release's containerd,
     so cellctl's Pod runs under a syscall list that the new node runtime never shipped."""
-    pinned = re.search(r'^K3S_VERSION=(\S+)$', (ROOT / "infra/tool-versions.env").read_text(encoding="utf-8"), re.M)
+    pinned = re.search(
+        r"^K3S_VERSION=(\S+)$", (ROOT / "infra/tool-versions.env").read_text(encoding="utf-8"), re.M
+    )
     # One constant line in a Go file the generator owns: a shape check, not a read of Go code.
-    generator = re.search(r'^const k3sRelease = "([^"]+)"$',
-                          (ROOT / "infra/seccomp/cellctl/main.go").read_text(encoding="utf-8"), re.M)
+    generator = re.search(
+        r'^const k3sRelease = "([^"]+)"$',
+        (ROOT / "infra/seccomp/cellctl/main.go").read_text(encoding="utf-8"),
+        re.M,
+    )
     assert pinned and generator, "K3S_VERSION or the generator's k3sRelease constant is missing"
     assert pinned.group(1) == generator.group(1), (
         f"K3S_VERSION is {pinned.group(1)} but the cellctl seccomp profile comes from {generator.group(1)}. "
         "Regenerate the profile from the new release's containerd version: set that containerd in "
-        "infra/seccomp/cellctl/go.mod, run `GOARCH=amd64 go run .` there, then update k3sRelease in main.go.")
+        "infra/seccomp/cellctl/go.mod, run `GOARCH=amd64 go run .` there, then update k3sRelease in main.go."
+    )
 
 
 def test_ansible_syntax_with_pinned_binary() -> None:

@@ -55,7 +55,10 @@ def _make_repo(root: Path) -> Path:
         "infra/secrets/escrow",
     ):
         (repo / relative).mkdir(parents=True, exist_ok=True)
-    shutil.copy(ROOT / "infra/contracts/secret-destinations-v1.json", repo / "infra/contracts/secret-destinations-v1.json")
+    shutil.copy(
+        ROOT / "infra/contracts/secret-destinations-v1.json",
+        repo / "infra/contracts/secret-destinations-v1.json",
+    )
     selection = {
         "destinations": {
             "ansible.hosted-node.k3s-server-token.active": "v1",
@@ -68,7 +71,9 @@ def _make_repo(root: Path) -> Path:
     (repo / "infra/contracts/active-ansible-selection-v1.json").write_text(
         json.dumps(selection, indent=2) + "\n", encoding="utf-8"
     )
-    shutil.copy(ROOT / "infra/scripts/active_ansible_vars.py", repo / "infra/scripts/active_ansible_vars.py")
+    shutil.copy(
+        ROOT / "infra/scripts/active_ansible_vars.py", repo / "infra/scripts/active_ansible_vars.py"
+    )
     (repo / "infra/ansible/group_vars/hosted_nodes.yml").write_text(
         "k3s_etcd_s3_endpoint: s3.example.test\n"
         "k3s_etcd_s3_region: test-region\n"
@@ -78,7 +83,7 @@ def _make_repo(root: Path) -> Path:
     (repo / "infra/ansible/inventory.yml").write_text("all: {}\n", encoding="utf-8")
 
     (repo / "infra/scripts/secret_handoff.py").write_text(
-        r'''#!/usr/bin/env python3
+        r"""#!/usr/bin/env python3
 import argparse
 import hashlib
 import json
@@ -106,23 +111,23 @@ for destination_id in args.destination:
     path = args.repository_root / target
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"ciphertext": "ENC[test]", "sha256": hashlib.sha256(secret).hexdigest()}) + "\n")
-''',
+""",
         encoding="utf-8",
     )
     for name in ("plan.sh", "apply_saved_plan.sh", "ansible_with_sops.sh"):
         if name == "plan.sh":
-            body = '''#!/usr/bin/env python3
+            body = """#!/usr/bin/env python3
 import pathlib
 import sys
 plan = pathlib.Path(sys.argv[2])
 plan.write_text("saved plan")
 plan.chmod(0o600)
 pathlib.Path(str(plan) + ".review.json").write_text("{}")
-'''
+"""
         else:
-            body = '''#!/usr/bin/env python3
+            body = """#!/usr/bin/env python3
 raise SystemExit(0)
-'''
+"""
         _write_executable(repo / "infra/scripts" / name, body)
 
     subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
@@ -133,8 +138,15 @@ raise SystemExit(0)
     return repo
 
 
-def _make_node(root: Path, *, ready: int = 2, total: int = 2, update_token: bool = True,
-               probe_503: int = 0, accept_old: bool = False) -> tuple[Path, Path]:
+def _make_node(
+    root: Path,
+    *,
+    ready: int = 2,
+    total: int = 2,
+    update_token: bool = True,
+    probe_503: int = 0,
+    accept_old: bool = False,
+) -> tuple[Path, Path]:
     fixture = root / "node-fixture"
     fixture.mkdir()
     behavior = {
@@ -150,7 +162,9 @@ def _make_node(root: Path, *, ready: int = 2, total: int = 2, update_token: bool
     }
     (fixture / "behavior.json").write_text(json.dumps(behavior), encoding="utf-8")
     stub = root / "node_stub.py"
-    _write_executable(stub, r'''#!/usr/bin/env python3
+    _write_executable(
+        stub,
+        r"""#!/usr/bin/env python3
 import hashlib
 import json
 import os
@@ -218,26 +232,38 @@ elif "k3s kubectl get --raw=/readyz" in script:
 else:
     print("unknown fixture script", file=sys.stderr)
     raise SystemExit(9)
-''')
+""",
+    )
     return stub, fixture
 
 
-def _tool_stubs(root: Path, plan_line: str = "Plan: 1 to add, 0 to change, 1 to destroy.") -> dict[str, str]:
+def _tool_stubs(
+    root: Path, plan_line: str = "Plan: 1 to add, 0 to change, 1 to destroy."
+) -> dict[str, str]:
     terraform = root / "terraform"
-    _write_executable(terraform, '''#!/usr/bin/env python3
+    _write_executable(
+        terraform,
+        """#!/usr/bin/env python3
 import os
 import sys
 if "show" in sys.argv:
     print(os.environ.get("TEST_PLAN_LINE", "Plan: 1 to add, 0 to change, 1 to destroy."))
-''')
+""",
+    )
     sops = root / "sops"
-    _write_executable(sops, '''#!/usr/bin/env python3
+    _write_executable(
+        sops,
+        """#!/usr/bin/env python3
 raise SystemExit(2)
-''')
+""",
+    )
     aws = root / "aws"
-    _write_executable(aws, '''#!/usr/bin/env python3
+    _write_executable(
+        aws,
+        """#!/usr/bin/env python3
 print("{}")
-''')
+""",
+    )
     return {
         "TERRAFORM_BIN": str(terraform),
         "SOPS_BIN": str(sops),
@@ -250,18 +276,27 @@ print("{}")
 def _base_args(repo: Path, workdir: Path, node: Path, escrow: Path | None = None) -> list[str]:
     node_command = json.dumps([sys.executable, str(node), str(node.parent / "node-fixture")])
     return [
-        "--version", "v2",
-        "--previous-version", "v1",
-        "--server", "192.0.2.10",
-        "--since", "2026-01-01T00:00:00Z",
-        "--work-dir", str(workdir),
-        "--repo-root", str(repo),
-        "--node-command", node_command,
-        *( ["--escrow-source", f"plain-dir:{escrow}"] if escrow else [] ),
+        "--version",
+        "v2",
+        "--previous-version",
+        "v1",
+        "--server",
+        "192.0.2.10",
+        "--since",
+        "2026-01-01T00:00:00Z",
+        "--work-dir",
+        str(workdir),
+        "--repo-root",
+        str(repo),
+        "--node-command",
+        node_command,
+        *(["--escrow-source", f"plain-dir:{escrow}"] if escrow else []),
     ]
 
 
-def _invoke(arguments: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def _invoke(
+    arguments: list[str], env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(SCRIPT), *arguments],
         capture_output=True,
@@ -272,10 +307,23 @@ def _invoke(arguments: list[str], env: dict[str, str] | None = None) -> subproce
 
 
 def test_non_tmpfs_work_dir_is_refused(tmp_path: Path) -> None:
-    result = _invoke([
-        "run", "--version", "v2", "--previous-version", "v1", "--server", "192.0.2.10",
-        "--since", "2026-01-01T00:00:00Z", "--work-dir", str(tmp_path), "--repo-root", str(tmp_path),
-    ])
+    result = _invoke(
+        [
+            "run",
+            "--version",
+            "v2",
+            "--previous-version",
+            "v1",
+            "--server",
+            "192.0.2.10",
+            "--since",
+            "2026-01-01T00:00:00Z",
+            "--work-dir",
+            str(tmp_path),
+            "--repo-root",
+            str(tmp_path),
+        ]
+    )
     assert result.returncode == 2
     assert "tmpfs or ramfs" in result.stdout
 
@@ -298,7 +346,9 @@ def test_not_ready_nodes_are_refused_with_counts_only(tmp_path: Path, shm_workdi
     assert "refused (1 of 2 nodes NotReady)" in result.stdout
 
 
-def test_unexpected_terraform_plan_is_refused_and_the_plan_is_deleted(tmp_path: Path, shm_workdir: Path) -> None:
+def test_unexpected_terraform_plan_is_refused_and_the_plan_is_deleted(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
     repo = _make_repo(tmp_path)
     node, _fixture = _make_node(tmp_path)
     env = _tool_stubs(tmp_path, plan_line="Plan: 2 to add, 0 to change, 1 to destroy.")
@@ -317,11 +367,16 @@ def test_expected_terraform_plan_is_accepted(tmp_path: Path, shm_workdir: Path) 
     env.update({"TF_CLOUD_ORGANIZATION": "test-org", "TF_TOKEN_app_terraform_io": "test-token"})
     result = _invoke(["step", "10-plan-upload-key", *_base_args(repo, shm_workdir, node)], env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "step 10-plan-upload-key: done (Plan: 1 to add, 0 to change, 1 to destroy.)" in result.stdout
+    assert (
+        "step 10-plan-upload-key: done (Plan: 1 to add, 0 to change, 1 to destroy.)"
+        in result.stdout
+    )
     assert (shm_workdir / "etcd.plan").exists()
 
 
-def test_resume_skips_completed_steps_and_refuses_changed_options(tmp_path: Path, shm_workdir: Path) -> None:
+def test_resume_skips_completed_steps_and_refuses_changed_options(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
     repo = _make_repo(tmp_path)
     node, _fixture = _make_node(tmp_path)
     args = _base_args(repo, shm_workdir, node)
@@ -341,7 +396,9 @@ def test_resume_skips_completed_steps_and_refuses_changed_options(tmp_path: Path
     assert "options differ from the recorded rotation" in refused.stdout
 
 
-def test_step13_pauses_and_commits_only_the_selection_ciphertexts(tmp_path: Path, shm_workdir: Path) -> None:
+def test_step13_pauses_and_commits_only_the_selection_ciphertexts(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
     repo = _make_repo(tmp_path)
     node, _fixture = _make_node(tmp_path)
     args = _base_args(repo, shm_workdir, node)
@@ -352,21 +409,26 @@ def test_step13_pauses_and_commits_only_the_selection_ciphertexts(tmp_path: Path
     state["agent_token"] = True
     state_path.write_text(json.dumps(state), encoding="utf-8")
 
-    names = [
-        "k3s-server-token", "k3s-agent-token", "etcd-s3-access-key", "etcd-s3-secret-key"
-    ]
+    names = ["k3s-server-token", "k3s-agent-token", "etcd-s3-access-key", "etcd-s3-secret-key"]
     for name in names:
-        (repo / "infra/secrets/ansible" / f"{name}.v2.sops.json").write_text('{"ciphertext":"ENC[test]"}\n')
+        (repo / "infra/secrets/ansible" / f"{name}.v2.sops.json").write_text(
+            '{"ciphertext":"ENC[test]"}\n'
+        )
     for name in ("k3s-server-token", "k3s-agent-token"):
-        (repo / "infra/secrets/escrow" / f"{name}.v2.sops.json").write_text('{"ciphertext":"ENC[test]"}\n')
+        (repo / "infra/secrets/escrow" / f"{name}.v2.sops.json").write_text(
+            '{"ciphertext":"ENC[test]"}\n'
+        )
 
     result = _invoke(["step", "13-select-version", *args], _tool_stubs(tmp_path))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "step 13-select-version: done" in result.stdout
     assert "next: push this branch and open the selection pull request" in result.stdout
     committed = subprocess.run(
-        ["git", "show", "--pretty=", "--name-only", "HEAD"], cwd=repo,
-        capture_output=True, text=True, check=True,
+        ["git", "show", "--pretty=", "--name-only", "HEAD"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.splitlines()
     assert committed == [
         "infra/contracts/active-ansible-selection-v1.json",
@@ -377,7 +439,9 @@ def test_step13_pauses_and_commits_only_the_selection_ciphertexts(tmp_path: Path
         "infra/secrets/escrow/k3s-agent-token.v2.sops.json",
         "infra/secrets/escrow/k3s-server-token.v2.sops.json",
     ]
-    clean = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True).stdout
+    clean = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True
+    ).stdout
     assert clean == ""
 
 
@@ -408,7 +472,10 @@ def test_step14_rotates_the_server_token_and_refuses_a_digest_mismatch(
     repo = _make_repo(tmp_path)
     node, fixture = _make_node(tmp_path, update_token=update_token)
     escrow = _plain_escrow(tmp_path)
-    result = _invoke(["step", "14-rotate-server-token", *_base_args(repo, shm_workdir, node, escrow)], _tool_stubs(tmp_path))
+    result = _invoke(
+        ["step", "14-rotate-server-token", *_base_args(repo, shm_workdir, node, escrow)],
+        _tool_stubs(tmp_path),
+    )
     assert result.returncode == expected_code, result.stdout + result.stderr
     if expected_code == 0:
         assert "step 14-rotate-server-token: done (digest matches)" in result.stdout
@@ -416,7 +483,11 @@ def test_step14_rotates_the_server_token_and_refuses_a_digest_mismatch(
         assert "server token digest mismatch" in result.stdout
         assert "docs/runbooks/cloud-dedicated-host.md failure branches" in result.stdout
     output = result.stdout + result.stderr
-    state = (shm_workdir / "rotate-k3s-credentials.state.json").read_text(encoding="utf-8") if (shm_workdir / "rotate-k3s-credentials.state.json").exists() else ""
+    state = (
+        (shm_workdir / "rotate-k3s-credentials.state.json").read_text(encoding="utf-8")
+        if (shm_workdir / "rotate-k3s-credentials.state.json").exists()
+        else ""
+    )
     for sentinel in SENTINELS:
         assert sentinel not in output
         assert sentinel not in state
@@ -427,7 +498,10 @@ def test_step17_requires_old_401_new_200_and_retries_503(tmp_path: Path, shm_wor
     repo = _make_repo(tmp_path)
     node, fixture = _make_node(tmp_path, probe_503=1)
     escrow = _plain_escrow(tmp_path)
-    result = _invoke(["step", "17-probe-tokens", *_base_args(repo, shm_workdir, node, escrow)], _tool_stubs(tmp_path))
+    result = _invoke(
+        ["step", "17-probe-tokens", *_base_args(repo, shm_workdir, node, escrow)],
+        _tool_stubs(tmp_path),
+    )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "step 17-probe-tokens: done (old 401, new 200)" in result.stdout
     behavior = json.loads((fixture / "behavior.json").read_text(encoding="utf-8"))
@@ -455,10 +529,15 @@ def test_step17_sends_only_the_bare_password_from_a_full_k10_token(
     for version, token in full_tokens.items():
         (escrow / f"k3s-server-token.{version}").write_text(token + "\n", encoding="utf-8")
 
-    result = _invoke(["step", "17-probe-tokens", *_base_args(repo, shm_workdir, node, escrow)], _tool_stubs(tmp_path))
+    result = _invoke(
+        ["step", "17-probe-tokens", *_base_args(repo, shm_workdir, node, escrow)],
+        _tool_stubs(tmp_path),
+    )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    probe_stdin = [record["stdin"] for record in _recorded_stdin(fixture) if "curl" in record["script"]]
+    probe_stdin = [
+        record["stdin"] for record in _recorded_stdin(fixture) if "curl" in record["script"]
+    ]
     assert probe_stdin == [OLD_TOKEN + "\n", NEW_TOKEN + "\n"]
     output = result.stdout + result.stderr
     state = (shm_workdir / "rotate-k3s-credentials.state.json").read_text(encoding="utf-8")
@@ -471,7 +550,10 @@ def test_step17_fails_unless_the_old_token_is_refused(tmp_path: Path, shm_workdi
     repo = _make_repo(tmp_path)
     node, fixture = _make_node(tmp_path, accept_old=True)
     escrow = _plain_escrow(tmp_path)
-    result = _invoke(["step", "17-probe-tokens", *_base_args(repo, shm_workdir, node, escrow)], _tool_stubs(tmp_path))
+    result = _invoke(
+        ["step", "17-probe-tokens", *_base_args(repo, shm_workdir, node, escrow)],
+        _tool_stubs(tmp_path),
+    )
     assert result.returncode == 1
     assert "old 200, new 200" in result.stdout
     for sentinel in SENTINELS:

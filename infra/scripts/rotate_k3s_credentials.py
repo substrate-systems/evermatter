@@ -219,15 +219,23 @@ def _write_state(work_dir: Path, state: State) -> None:
 def _require_tmpfs(work_dir: Path) -> None:
     findmnt = shutil.which("findmnt")
     if findmnt is None:
-        raise RotationError("refused", "findmnt is required to prove the work directory is tmpfs or ramfs", 2)
+        raise RotationError(
+            "refused", "findmnt is required to prove the work directory is tmpfs or ramfs", 2
+        )
     result = _run_quiet([findmnt, "--noheadings", "--output", "FSTYPE", "--target", str(work_dir)])
-    filesystem = result.stdout.strip().splitlines()[0] if result.returncode == 0 and result.stdout.strip() else ""
+    filesystem = (
+        result.stdout.strip().splitlines()[0]
+        if result.returncode == 0 and result.stdout.strip()
+        else ""
+    )
     if filesystem not in {"tmpfs", "ramfs"}:
         raise RotationError("refused", "work directory must be tmpfs or ramfs", 2)
 
 
 def _dirty_paths(repo_root: Path) -> list[str]:
-    result = _run_quiet(["git", "-C", str(repo_root), "status", "--porcelain", "--untracked-files=all"])
+    result = _run_quiet(
+        ["git", "-C", str(repo_root), "status", "--porcelain", "--untracked-files=all"]
+    )
     if result.returncode != 0:
         raise RotationError("refused", "the repository state cannot be read", 2)
     paths: list[str] = []
@@ -245,7 +253,11 @@ def _allowed_resume_path(path: str, version: str) -> bool:
     if path == str(SELECTION):
         return True
     for root in ("infra/secrets/ansible/", "infra/secrets/escrow/"):
-        if path.startswith(root) and path.endswith(f".{version}.sops.json") and "/" not in path[len(root):]:
+        if (
+            path.startswith(root)
+            and path.endswith(f".{version}.sops.json")
+            and "/" not in path[len(root) :]
+        ):
             return True
     return False
 
@@ -276,7 +288,9 @@ def _require_matching_options(options: Options, state: State | None) -> None:
         raise RotationError("refused", "options differ from the recorded rotation", 2)
 
 
-def _node(options: Options, script: str, input_text: str | None = None, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+def _node(
+    options: Options, script: str, input_text: str | None = None, timeout: int = 120
+) -> subprocess.CompletedProcess[str]:
     # Exactly one argument is appended to the transport prefix. For ssh it is
     # parsed by the remote shell after sudo; for the rehearsal the prefix itself
     # already ends in `sh -c`. Secret material is only in input_text.
@@ -284,7 +298,9 @@ def _node(options: Options, script: str, input_text: str | None = None, timeout:
     return _run_quiet(command, input_text=input_text, timeout=timeout)
 
 
-def _node_ok(options: Options, script: str, input_text: str | None = None, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+def _node_ok(
+    options: Options, script: str, input_text: str | None = None, timeout: int = 120
+) -> subprocess.CompletedProcess[str]:
     result = _node(options, script, input_text=input_text, timeout=timeout)
     if result.returncode != 0:
         raise RotationError("failed", f"exit {result.returncode}", 1)
@@ -304,7 +320,9 @@ def _node_counts_not_ready(options: Options) -> tuple[int, int] | None:
     not_ready = 0
     for item in items:
         conditions = (item.get("status") or {}).get("conditions") or []
-        ready: dict[str, Any] = next((condition for condition in conditions if condition.get("type") == "Ready"), {})
+        ready: dict[str, Any] = next(
+            (condition for condition in conditions if condition.get("type") == "Ready"), {}
+        )
         if ready.get("status") != "True":
             not_ready += 1
     return not_ready, total
@@ -369,14 +387,20 @@ def _escrow_secret(options: Options, stem: str, version: str, key: str) -> str:
     if options.escrow_source == "sops":
         path = options.repo_root / "infra/secrets/escrow" / f"{stem}.{version}.sops.json"
         result = _run_quiet(
-            [os.environ.get("SOPS_BIN", "sops"), "decrypt", "--extract", json.dumps([key]), str(path)],
+            [
+                os.environ.get("SOPS_BIN", "sops"),
+                "decrypt",
+                "--extract",
+                json.dumps([key]),
+                str(path),
+            ],
             timeout=60,
         )
         if result.returncode != 0:
             raise RotationError("failed", f"exit {result.returncode}", 1)
         value = result.stdout
     elif options.escrow_source.startswith("plain-dir:"):
-        root = Path(options.escrow_source[len("plain-dir:"):])
+        root = Path(options.escrow_source[len("plain-dir:") :])
         try:
             value = (root / f"{stem}.{version}").read_text(encoding="utf-8")
         except OSError:
@@ -387,7 +411,9 @@ def _escrow_secret(options: Options, stem: str, version: str, key: str) -> str:
 
 
 def _snapshot_documents(options: Options) -> list[dict[str, Any]]:
-    result = _node_ok(options, "k3s kubectl get etcdsnapshotfiles.k3s.cattle.io -o json", timeout=90)
+    result = _node_ok(
+        options, "k3s kubectl get etcdsnapshotfiles.k3s.cattle.io -o json", timeout=90
+    )
     try:
         document = json.loads(result.stdout)
     except json.JSONDecodeError:
@@ -435,7 +461,12 @@ def _wait_snapshot_upload(options: Options) -> str:
 
 def _terraform_show_plan(options: Options, plan: Path) -> str:
     result = _run_quiet(
-        [os.environ.get("TERRAFORM_BIN", "terraform"), "-chdir=infra/terraform/durability", "show", str(plan)],
+        [
+            os.environ.get("TERRAFORM_BIN", "terraform"),
+            "-chdir=infra/terraform/durability",
+            "show",
+            str(plan),
+        ],
         cwd=options.repo_root,
         timeout=300,
     )
@@ -570,7 +601,11 @@ def _step09(options: Options, state: State) -> str:
 
 
 def _step10(options: Options, state: State) -> str:
-    missing = [name for name in ("TF_CLOUD_ORGANIZATION", "TF_TOKEN_app_terraform_io") if not os.environ.get(name)]
+    missing = [
+        name
+        for name in ("TF_CLOUD_ORGANIZATION", "TF_TOKEN_app_terraform_io")
+        if not os.environ.get(name)
+    ]
     if missing:
         raise RotationError("refused", "missing " + ", ".join(missing), 2)
     plan = options.work_dir / "etcd.plan"
@@ -617,8 +652,16 @@ def _step11(options: Options, state: State) -> str:
 
 def _step12(options: Options, state: State) -> str:
     for secret, stem, destination in (
-        ("etcd_snapshot_upload_key_id", "etcd-s3-access-key", "ansible.hosted-node.etcd-s3-access-key.active"),
-        ("etcd_snapshot_upload_key", "etcd-s3-secret-key", "ansible.hosted-node.etcd-s3-secret-key.active"),
+        (
+            "etcd_snapshot_upload_key_id",
+            "etcd-s3-access-key",
+            "ansible.hosted-node.etcd-s3-access-key.active",
+        ),
+        (
+            "etcd_snapshot_upload_key",
+            "etcd-s3-secret-key",
+            "ansible.hosted-node.etcd-s3-secret-key.active",
+        ),
     ):
         paths = _target_paths(stem, options.version, escrow=False)
         _require_new_targets(options.repo_root, paths)
@@ -657,7 +700,11 @@ def _step13(options: Options, state: State) -> str:
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
     active = _run_quiet(
-        [os.environ.get("PYTHON_BIN", sys.executable), str(options.repo_root / "infra/scripts/active_ansible_vars.py"), "hosted-node"],
+        [
+            os.environ.get("PYTHON_BIN", sys.executable),
+            str(options.repo_root / "infra/scripts/active_ansible_vars.py"),
+            "hosted-node",
+        ],
         cwd=options.repo_root,
     )
     if active.returncode != 0:
@@ -678,7 +725,14 @@ def _step13(options: Options, state: State) -> str:
     staged = [str(SELECTION), *expected, *escrowed]
     for command in (
         ["git", "-C", str(options.repo_root), "add", "--", *staged],
-        ["git", "-C", str(options.repo_root), "commit", "-m", f"chore(infra): select {options.version} of the k3s tokens and etcd snapshot upload key"],
+        [
+            "git",
+            "-C",
+            str(options.repo_root),
+            "commit",
+            "-m",
+            f"chore(infra): select {options.version} of the k3s tokens and etcd snapshot upload key",
+        ],
     ):
         result = _run_quiet(command, cwd=options.repo_root)
         if result.returncode != 0:
@@ -700,7 +754,11 @@ def _step14(options: Options, state: State) -> str:
 
 def _step15(options: Options, state: State) -> str:
     active = _run_quiet(
-        [os.environ.get("PYTHON_BIN", sys.executable), str(options.repo_root / "infra/scripts/active_ansible_vars.py"), "hosted-node"],
+        [
+            os.environ.get("PYTHON_BIN", sys.executable),
+            str(options.repo_root / "infra/scripts/active_ansible_vars.py"),
+            "hosted-node",
+        ],
         cwd=options.repo_root,
     )
     if active.returncode != 0:
@@ -813,7 +871,9 @@ def _restore_env(options: Options) -> tuple[str, str, str, dict[str, str]]:
     key_id = _escrow_secret(
         options, "etcd-snapshot-restore-key-id", options.restore_key_version, "application_key_id"
     )
-    key = _escrow_secret(options, "etcd-snapshot-restore-key", options.restore_key_version, "application_key")
+    key = _escrow_secret(
+        options, "etcd-snapshot-restore-key", options.restore_key_version, "application_key"
+    )
     return _aws_options(options, key_id, key)
 
 
@@ -841,7 +901,9 @@ def _step19(options: Options, state: State) -> str:
     matches = [
         item
         for item in contents
-        if isinstance(item, dict) and "post-credential-rotation" in str(item.get("Key", "")) and int(item.get("Size", 0)) > 0
+        if isinstance(item, dict)
+        and "post-credential-rotation" in str(item.get("Key", ""))
+        and int(item.get("Size", 0)) > 0
     ]
     if not matches:
         raise RotationError("failed", "exit 1", 1)
@@ -851,7 +913,7 @@ def _step19(options: Options, state: State) -> str:
 def _object_key_for_snapshot(item: dict[str, Any]) -> str:
     location = _snapshot_location(item)
     if location.startswith("s3://"):
-        rest = location[len("s3://"):]
+        rest = location[len("s3://") :]
         if "/" in rest:
             return rest.split("/", 1)[1]
     return "etcd-snapshot/" + _snapshot_name(item)
@@ -878,7 +940,9 @@ def _step20(options: Options, state: State) -> str:
     )
     document = _parse_aws_json(result)
     versions = [item for item in document.get("Versions") or [] if isinstance(item, dict)]
-    delete_markers = [item for item in document.get("DeleteMarkers") or [] if isinstance(item, dict)]
+    delete_markers = [
+        item for item in document.get("DeleteMarkers") or [] if isinstance(item, dict)
+    ]
     by_key: dict[str, int] = {}
     for item in versions:
         key = str(item.get("Key", ""))
@@ -892,7 +956,9 @@ def _step20(options: Options, state: State) -> str:
         if _snapshot_created(item) >= since
     ]
     object_keys = {str(item.get("Key", "")) for item in versions}
-    missing_objects = sum(1 for item in records if _object_key_for_snapshot(item) not in object_keys)
+    missing_objects = sum(
+        1 for item in records if _object_key_for_snapshot(item) not in object_keys
+    )
     record_keys = {_object_key_for_snapshot(item) for item in records}
     unrecorded = 0
     for item in versions:
@@ -1008,7 +1074,11 @@ def _run_steps(options: Options, requested: str | None) -> int:
     try:
         prior_state = _load_state(options.work_dir)
         state = _load_or_create_state(options)
-        step_ids = [requested] if requested else [step for step in STEPS if step not in (state.completed or {})]
+        step_ids = (
+            [requested]
+            if requested
+            else [step for step in STEPS if step not in (state.completed or {})]
+        )
         for step_id in step_ids:
             try:
                 _require_tree(options, prior_state, step_id)
@@ -1058,7 +1128,9 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--node-command", default="")
     parser.add_argument("--escrow-source", default="sops")
     parser.add_argument("--restore-key-version", default="v1")
-    parser.add_argument("--group-vars", type=Path, default=Path("infra/ansible/group_vars/hosted_nodes.yml"))
+    parser.add_argument(
+        "--group-vars", type=Path, default=Path("infra/ansible/group_vars/hosted_nodes.yml")
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1083,7 +1155,11 @@ def _options(args: argparse.Namespace) -> Options:
             raw_command = json.loads(args.node_command)
         except json.JSONDecodeError:
             raise RotationError("refused", "node command must be a JSON argv list", 2) from None
-        if not isinstance(raw_command, list) or not raw_command or not all(isinstance(part, str) for part in raw_command):
+        if (
+            not isinstance(raw_command, list)
+            or not raw_command
+            or not all(isinstance(part, str) for part in raw_command)
+        ):
             raise RotationError("refused", "node command must be a JSON argv list", 2)
         node_command = tuple(str(part) for part in raw_command)
     else:
