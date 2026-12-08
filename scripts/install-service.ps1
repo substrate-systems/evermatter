@@ -71,6 +71,10 @@ if (-not $isAdmin) {
     if ($ServiceRoot) { $relaunchArgs += @("-ServiceRoot", "`"$ServiceRoot`"") }
     if ($PackageVersion) { $relaunchArgs += @("-PackageVersion", "`"$PackageVersion`"") }
     if ($ResumeStoppedTransition) { $relaunchArgs += "-ResumeStoppedTransition" }
+    if ($moveRequested) {
+        $moveSwitch = if ($UndoMoveToNewNames) { "-UndoMoveToNewNames" } else { "-MoveToNewNames" }
+        $relaunchArgs = @("-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-NssmPath", "`"$NssmPath`"", $moveSwitch)
+    }
     Start-Process -FilePath $hostExe -Verb RunAs -ArgumentList $relaunchArgs
     exit
 }
