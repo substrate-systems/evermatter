@@ -4433,7 +4433,9 @@ def _kept_columns(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> dict
     marks = ", ".join("?" for _ in sequences)
     return {kept["seq"]: kept for kept in conn.execute(
         "SELECT seq, attempt_count, superseded_at, redeem_fill, kept_custody, "
-        f"argument_digest IS NOT NULL AS holds FROM intake WHERE seq IN ({marks})", sequences,
+        "argument_digest IS NOT NULL AS holds, arguments IS NOT NULL AS input_kept, "
+        "json_extract(outcome, '$.settled_by_resend') AS own_call "
+        f"FROM intake WHERE seq IN ({marks})", sequences,
     )}
 
 
@@ -4496,9 +4498,9 @@ def _view(
             view["error"] = json.loads(row["error"])
         if kept["holds"]:
             view["redeem"] = write_intake_kept.redeem_call(view["ref"], kept["redeem_fill"])
-        else:
-            # A `not_landed` row without its input that a later save superseded: nothing to redeem.
-            view["input_kept"] = False
+        # A failed row can still store its call without offering a redeem; the superseded
+        # summary reads this, not the redeem's digest.
+        view["input_kept"] = bool(kept["input_kept"])
         if kept["redeem_fill"]:
             view["fill"] = write_intake_kept.fill_sentence(kept["redeem_fill"])
     if row["state"] == APPLIED:
@@ -5120,10 +5122,19 @@ def read(
         }
         summary = summaries[view["state"]]
         if view.get("superseded"):
-            if kept is not None and not kept["kept_custody"]:
-                # A failed row closed because its own call landed; the person has nothing left to do.
-                summary = ("Replaced: a later save wrote the same target, so nothing is left to do for this "
-                           "one. Its input was not kept.")
+            if kept is not None and (not kept["kept_custody"] or kept["own_call"]):
+                # Its own call landed: a failed row is closed only by its own call, and the settle
+                # marks a kept row whose identical resend applied. Nothing is left to do for it.
+                if kept["holds"]:
+                    summary = ("Replaced: a later save to the same target went through, so nothing is "
+                               "left to do for this one. Its input is still kept; the call below "
+                               "redeems it only to put this version back.")
+                elif view["input_kept"]:
+                    summary = ("Replaced: a later save wrote the same target, so nothing is left to "
+                               "do for this one. Its input is still kept.")
+                else:
+                    summary = ("Replaced: a later save wrote the same target, so nothing is left to "
+                               "do for this one. Its input was not kept.")
             else:
                 summary = ("Not saved: a later save to the same target replaced this one. Its input "
                            "is still kept, and the call below redeems it.")

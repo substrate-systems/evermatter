@@ -91,10 +91,12 @@ _COLUMNS = (
     ("prepared_decision", "TEXT"),
     # When the row's grace ends for a link that it names and never staged (`drop_links`).
     ("links_until", "REAL"),
-    # The digest of a queued failure's own call, so that the same call sent again and landed closes the row
-    # (`_failed_by_call`). It is not `argument_digest`, which marks a row that holds its input for a redeem. A store that
-    # predates it adds the column with the first failure that records one (`_add_resend_digest`), so no recount of
-    # the kept rows is needed.
+    # The digest of the row's own call, so that the same call sent again and landed closes the row:
+    # `_failed_by_call` reads it on queued failures, and `keep` writes it on every kept row so the target
+    # supersession can tell a resend of the row's own call from a different save of its target even after a
+    # cap dropped the input (`_settle_resend`). It is not `argument_digest`, which marks a row that holds its
+    # input for a redeem. A store that predates it adds the column with the first failure that records one
+    # (`_add_resend_digest`), so no recount of the kept rows is needed.
     ("resend_digest", "TEXT"),
 )
 #: The index of the claim an open receipt names, on the column that only such a receipt adds.
@@ -606,6 +608,9 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
                 return Keeping(swept["id"], attempts=swept["attempt_count"])
         identity = attempt.identity if attempt.identity is not None else attempt.arguments
         argument_digest = digest(identity) if encoded is not None else None
+        # The own-call digest stays even where a cap drops the input, so a resend that lands still
+        # marks the row as closed by its own call (`_settle_resend`).
+        resend_digest = digest(identity)
         told_at = now if attempt.told else None
         error = write_intake._report_json(dict(attempt.error))  # noqa: SLF001
         existing = None if argument_digest is None else conn.execute(
@@ -648,9 +653,9 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
             "scope, target_collection, target_item, claim_key, told_at, kept_custody, write_attempt, outcome, "
             # A kept row never replays, so it cannot change a declaration before a later save does.
             "redeem_fill, declaration_change, file_states, pinned_bytes, links_until, "
-            "resolved_guard, resolved_target) "
+            "resolved_guard, resolved_target, resend_digest) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, "
-            "?, ?, ?, ?, ?)",
+            "?, ?, ?, ?, ?, ?)",
             (
                 intake_id, attempt.command, encoded, write_intake._json(dict(attempt.principal)),  # noqa: SLF001
                 write_intake._json(dict(attempt.surface)) if attempt.surface else None,  # noqa: SLF001
@@ -665,6 +670,7 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
                 now + GRACE_SECONDS if names_link else None,
                 write_intake._json(dict(attempt.guard)) if attempt.guard else None,  # noqa: SLF001
                 write_intake._json(attempt.resolved_target) if attempt.resolved_target else None,  # noqa: SLF001
+                resend_digest,
             ),
         ).lastrowid
         if attempt.title:
@@ -1359,10 +1365,22 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                 pins = write_intake_pins.drop(conn, found["id"])
         if superseding:
             # A superseded row is `kept`: a `not_landed` row leaves the failed saves with it, and
-            # its redeem and owner review read it as every superseded row.
+            # its redeem and owner review read it as every superseded row. The row the resend's own
+            # call belongs to is marked so `read` can say it was replaced rather than lost; a row
+            # the cap wrote without its input still knows its call by `resend_digest`, and a row
+            # written before that column was filled knows it by `argument_digest`.
             conn.execute(
                 "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
-                f"updated_at = ? WHERE {same_target}", (now, KEPT, now, *target_values),
+                "updated_at = ?, "
+                "outcome = json_set(COALESCE(outcome, '{}'), '$.settled_by_resend', json('true')) "
+                f"WHERE {same_target} AND (resend_digest = ? OR argument_digest = ?)",
+                (now, KEPT, now, *target_values, argument_digest, argument_digest),
+            )
+            conn.execute(
+                "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
+                f"updated_at = ? WHERE {same_target} "
+                "AND resend_digest IS NOT ? AND argument_digest IS NOT ?",
+                (now, KEPT, now, *target_values, argument_digest, argument_digest),
             )
         if failed:
             # The same call has landed, so its failure is closed. A row that another process dismissed or settled

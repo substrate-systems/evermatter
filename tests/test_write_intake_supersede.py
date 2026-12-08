@@ -275,6 +275,35 @@ def test_a_resend_that_lands_closes_a_not_landed_row_without_its_input(vault: Pa
     assert "redeem" not in reviewed["queued_write"]
 
 
+@pytest.mark.parametrize("kept_input", [True, False])
+def test_an_identical_resend_of_a_not_landed_row_reads_as_replaced(vault: Path, kept_input: bool) -> None:
+    """Defect: a `not_landed` row its own call superseded read as lost to another save, which
+    asked the owner to check a version the save itself had already replaced."""
+    sent = _remember_kwargs(vault, 82)
+    ref = _unknown_remember(vault, 82, target=None, arguments=sent)
+    if not kept_input:
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            # As a full cap writes it: the outcome is recorded, the input is not.
+            conn.execute("UPDATE intake SET arguments = NULL, argument_digest = NULL")
+    write_intake_settle.settle(vault, ref, "not_landed")
+
+    _send(_command("remember"), vault, sent)
+
+    reviewed = write_intake.read(vault, ref)  # the owner's review, on the vault's host
+    if kept_input:
+        assert reviewed["user_summary"] == (
+            "Replaced: a later save to the same target went through, so nothing is left to do for "
+            "this one. Its input is still kept; the call below redeems it only to put this version back."
+        )
+        assert reviewed["queued_write"]["redeem"]["arguments"]["arguments"]["ref"] == ref
+    else:
+        assert reviewed["user_summary"] == (
+            "Replaced: a later save wrote the same target, so nothing is left to do for this one. "
+            "Its input was not kept."
+        )
+        assert "redeem" not in reviewed["queued_write"]
+
+
 def test_a_failed_queued_resend_leaves_the_kept_save_and_its_arguments(
     vault: Path, managers, drainer, monkeypatch,
 ) -> None:
@@ -513,8 +542,9 @@ def test_the_same_call_landed_closes_its_failure_while_a_different_save_only_mar
     _send(remember, vault, sent, scope="principal:session-b")
 
     reviewed = write_intake.read(vault, ref)
+    assert reviewed["queued_write"]["arguments"]["title"] == sent["title"]
     assert reviewed["user_summary"] == ("Replaced: a later save wrote the same target, so nothing is left to do "
-                                        "for this one. Its input was not kept.")
+                                        "for this one. Its input is still kept.")
     assert "later_save" not in reviewed["queued_write"]
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         row = conn.execute("SELECT state, superseded_at, later_save_at FROM intake WHERE id = ?",
