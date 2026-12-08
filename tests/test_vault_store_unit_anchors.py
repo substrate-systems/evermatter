@@ -1866,21 +1866,17 @@ def test_a_withheld_note_type_does_not_bypass_anchor_admission(
 
 
 @pytest.mark.parametrize("related", [True, False], ids=["a linked page", "a page with a standing review"])
-def test_reconcile_settles_a_page_that_the_anchor_writer_left_with_a_stale_record(served, writer, monkeypatch, related):  # noqa: F811
-    """The anchor writer once rewrote a page without its lifecycle record. Reconcile is the governed route that
-    settles such a page: it must clear the record, and the page must then take the caller's write."""
+def test_a_write_replaces_the_stale_record_that_the_anchor_writer_left(served, writer, monkeypatch, related):  # noqa: F811
+    """The anchor writer once rewrote a page without its lifecycle record. The page's next write replaces the
+    record that matches neither side, so it takes the caller's write without a reconcile and leaves none behind."""
     _page_with_a_lifecycle_record(served, writer, related=related)
     # The writer as it was before it carried the record (the name is absent on a tree before that change).
     monkeypatch.setattr(semantic_writes, "plan_anchor_lifecycle", lambda *_args, **_kwargs: ((), (), None), raising=False)
     _anchor_every_unit(served, writer, monkeypatch)
-    # The projector writes the anchored page's file, as it does in the service, where reconcile reads it.
+    # The projector writes the anchored page's file, as it does in the service.
     assert projector.Projector(served, run=lambda work: work(writer)).run_pass().projected == 1
-    with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
-        _observe_with_its_review(served, "Log the tide table.", related=related)
 
-    settled = reconcile.reconcile(served).as_dict()
-
-    slot = relation_review.lifecycle_prepared_path(served, LIFECYCLE_PAGE_ID).relative_to(served).as_posix()
-    assert settled["lifecycle_prepared_cleaned"] == [slot]
     _observe_with_its_review(served, "Log the tide table.", related=related)
+
     assert b"Log the tide table." in stored_body(served, LIFECYCLE_PAGE)
+    assert reconcile.reconcile(served).as_dict()["lifecycle_prepared_cleaned"] == []
