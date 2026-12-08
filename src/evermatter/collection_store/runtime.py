@@ -1893,8 +1893,9 @@ def _may_share_collection(written, read):
     return written_id is None or read_id is None or written_id == read_id
 
 
-# The longest one wait of a reply's snapshot open (a lock, an admission or coordinator call) may last
-# before the reply queues for the store thread; it bounds waiting, not the open's own work.
+# The longest one wait of a reply's snapshot open (a lock or an admission) may last before the reply
+# queues for the store thread; it bounds waiting, not the open's own work. A coordinator status read under
+# it that fails is not queued: the reply is cut (debt, see the change's design).
 _TERMINAL_SNAPSHOT_OPEN_SECONDS = 0.1
 
 
