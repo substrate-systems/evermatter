@@ -161,7 +161,7 @@ def test_twenty_concurrent_real_captures_leave_complete_vault_state(
         assert slug in sources_index
         assert slug in top_index
         assert slug in activity_log
-    assert "|Correspondence]] — letters, email, or message threads (20)" in sources_index
+    assert "\n- Correspondence — letters, email, or message threads (20)" in sources_index
     assert "- Sources: 24 " in top_index
     assert len(list((vault / "Knowledge Base/Sources/Correspondence").glob("*.md"))) == 20
 
