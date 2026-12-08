@@ -187,7 +187,7 @@ def site(monkeypatch, tmp_path):
 @pytest.fixture
 def service(upload_env, monkeypatch, tmp_path):  # noqa: F811
     """The real tool surface and upload routes, with the one-shot limit lowered so the file goes in resumable parts."""
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "1024")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "1024")
     monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 4096)
     monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(1_000_000))
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))

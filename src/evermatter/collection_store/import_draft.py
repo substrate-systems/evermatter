@@ -17,7 +17,7 @@ import time
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .. import automatic_collection, lifecycle_statuses, vault
@@ -232,13 +232,13 @@ def derived_format(source: importer.Source, sniff: bytes) -> str | None:
     return None
 
 
-def _head(source: importer.Source, size: int) -> bytes:
-    with importer._open_source(source) as stream:
+def _head(root: Path, source: importer.Source, size: int) -> bytes:
+    with importer._open_source(root, source) as stream:
         return stream.read(min(size, 64))
 
 
-def _whole(source: importer.Source) -> bytes:
-    with importer._open_source(source) as stream:
+def _whole(root: Path, source: importer.Source) -> bytes:
+    with importer._open_source(root, source) as stream:
         return stream.read(TABLE_WALK_BYTES + 1)
 
 
@@ -568,12 +568,16 @@ def _key_choice(table: _Table, natural_key: Any) -> tuple[_Column | None, list[_
 def _original_name(root: Path, source: importer.Source) -> str | None:
     """The name the saved file had when it was handed over, from the page that describes it, or None.
 
-    A save keeps a Source's file under a dated slug and records the name it came with as `original_filename`, on the page
-    beside the file or, for a file that adoption filed, on the page that fences it.
+    A save keeps a Source's file under a dated slug and records the name it came with as `original_filename` on the page
+    beside the file. Adoption files a data file as a page that fences it and records the path it came from as
+    `imported_from`, whose last part is the name.
     """
     try:
-        if source.ref.endswith(".md"):
-            with importer._open_source(source) as stream:
+        if isinstance(source.guard, importer._FencedGuard):
+            # This source reads as the original that the page fences, so the page's own front matter is read here.
+            header = vault.read_guarded_bytes(root, root / source.ref)[0]
+        elif source.ref.endswith(".md"):
+            with importer._open_source(root, source) as stream:
                 header = vault.read_frontmatter_header(stream, 64 * 1024)
         else:
             header = vault.read_guarded_bytes(root, root / f"{source.ref}.md")[0]
@@ -581,6 +585,9 @@ def _original_name(root: Path, source: importer.Source) -> str | None:
     except (OSError, UnicodeDecodeError, ValueError, vault.FrontmatterError):
         return None  # no page, or one that does not read: the draft is titled from the stored name instead
     name = front.get("original_filename")
+    if not (isinstance(name, str) and name.strip()):
+        imported = front.get("imported_from")
+        name = PurePosixPath(imported).name if isinstance(imported, str) else None
     return name.strip() if isinstance(name, str) and name.strip() else None
 
 
@@ -651,7 +658,7 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
         if not raw_protection.has_unrestricted_access(root, writer._operation.who):
             importer._source_not_found()
         source, _sha256, size = importer.resolve_source(root, writer._operation, request.source_ref)
-    fmt = request.format or derived_format(source, _head(source, size))
+    fmt = request.format or derived_format(source, _head(root, source, size))
     if fmt is None:
         _invalid("import_request.format", "the file's format cannot be told from its name", allowed=list(_FORMATS.values()))
     if fmt == "markdown-table":
@@ -670,7 +677,7 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
         from ..table_calls import listing
 
         try:
-            tables = json_tables(json.load(io.BytesIO(_whole(source))))
+            tables = json_tables(json.load(io.BytesIO(_whole(root, source))))
         except (ValueError, RecursionError):
             _invalid("import_request.source_ref", "the file is not a JSON document")
         reply["tables"] = listing(tables, source_ref=source.ref)
@@ -687,7 +694,7 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
 
         if size <= TABLE_WALK_BYTES:
             try:
-                tables = json_tables(json.load(io.BytesIO(_whole(source))))
+                tables = json_tables(json.load(io.BytesIO(_whole(root, source))))
             except (ValueError, RecursionError):
                 tables = ()
     rows = importer._row_path(rows_raw) if fmt == "json-document" else None

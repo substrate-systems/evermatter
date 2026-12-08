@@ -328,7 +328,7 @@ def test_attach_resumes_the_large_source_and_returns_one_verified_receipt(
     from evermatter.governance import lifecycle
     from test_governance_receipts import _write_restricting_policy
 
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 16)
     data = b"A complete recording arrives in many parts."
     descriptor = _prepare(upload_env, data, size_bytes=len(data))
@@ -428,7 +428,7 @@ def test_attach_resumes_the_large_source_and_returns_one_verified_receipt(
 ])
 def test_attach_checks_the_advertised_source_session_contract(upload_env, monkeypatch, tmp_path, field, value):
 
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     data = b"exact Source original"
     descriptor = _prepare(upload_env, data, size_bytes=len(data))
     descriptor["resumable"][field] = value
@@ -445,10 +445,29 @@ def test_attach_checks_the_advertised_source_session_contract(upload_env, monkey
     ) == 2
 
 
+def test_attach_accepts_a_descriptor_naming_the_renamed_secret_header(upload_env, monkeypatch, tmp_path, capsys):
+    """While writers flip, a handoff descriptor may already name `Evermatter-Upload-Secret`."""
+    from evermatter import upload_handoff
+
+    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    data = b"exact Source original"
+    descriptor = _prepare(upload_env, data, size_bytes=len(data))
+    descriptor["resumable"]["resend_header"] = "Evermatter-Upload-Secret"
+    handoff = tmp_path / "contract.json"
+    handoff.write_text(json.dumps(descriptor))
+    (tmp_path / "original.bin").write_bytes(data)
+
+    assert _attach_main(
+        ["--handoff-file", str(handoff), "--root", str(tmp_path), "original.bin"],
+        transport=_ASGISyncTransport(upload_env[-1]),
+    ) == 0
+    assert json.loads(capsys.readouterr().out)["size"] == len(data)
+
+
 def test_attach_reads_the_definitive_failure_of_a_retained_source_session(upload_env, monkeypatch, tmp_path, capsys):
     from evermatter import upload_sessions
 
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     data = b"exact Source original"
     descriptor = _prepare(upload_env, data, size_bytes=len(data))
     handoff = tmp_path / "contract.json"
@@ -481,7 +500,7 @@ def test_attach_reads_the_definitive_failure_of_a_retained_source_session(upload
 def test_a_complete_source_part_recovers_under_its_issuing_login(upload_env, monkeypatch, revoke_at):
     from evermatter import upload_sessions, upload_stage
 
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     data = b"Durable bytes before the state can change."
     digest = hashlib.sha256(data).hexdigest()
     descriptor = _prepare(upload_env, data, size_bytes=len(data))
@@ -1984,7 +2003,7 @@ def test_a_resumed_held_upload_ends_as_a_held_file_that_one_save_source_call_sto
     from evermatter.vault import parse_frontmatter
 
     vault, who, *_ = upload_env
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 16)
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **kw: None)
     monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)

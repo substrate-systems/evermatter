@@ -10102,7 +10102,7 @@ def _busy_write_intake(
         The budget ends in the busy answer, built here while it is still current so the keeper above it keeps the
         input once (`save_answer.busy_answer`). A committed covered save closes a kept row of the same call.
         """
-        from . import save_answer, write_intake, write_intake_kept
+        from . import save_answer
 
         admission = _answer_admission(command, injected, kwargs)
         scope = _answering_scope(command, injected, kwargs, admission) if save_answer.enabled() else None
@@ -10118,6 +10118,16 @@ def _busy_write_intake(
                     if answer is None:
                         raise
                     raise answer from error
+        if admission is None or admission.claim_only:
+            # An admitted save settles in `_admitted`, before its reply's `unsettled_writes` block is read.
+            _settle_committed(command, injected, kwargs, admission, result, proof)
+        return result
+
+    def _settle_committed(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any], admission: Any,
+                          result: Any, proof: _ResendCommit) -> None:
+        """A committed covered save closes, supersedes or marks the intake rows it answers."""
+        from . import write_intake, write_intake_kept
+
         queued = result.get("queued_write") if isinstance(result, Mapping) else None
         committed = proof.complete
         if isinstance(queued, Mapping):
@@ -10130,7 +10140,6 @@ def _busy_write_intake(
         if injected and committed:
             write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
                                             result if isinstance(result, Mapping) else None)
-        return result
 
     def _answer_admission(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         from . import write_intake
@@ -10209,6 +10218,10 @@ def _busy_write_intake(
         result = admission.run(call)
         if admission.claim_only:
             return result
+        proof = _RESEND_COMMIT.get()
+        if proof is not None:
+            # Before the block is read, so the reply already names a failed save that this save answered.
+            _settle_committed(command, injected, kwargs, admission, result, proof)
         try:
             return write_intake.with_unsettled_writes(
                 admission.drainer.vault_root, result, scopes=admission.receipt_scopes,

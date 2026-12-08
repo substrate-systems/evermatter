@@ -32,6 +32,7 @@ import logging
 import mimetypes
 import os
 import re
+import sqlite3
 import stat
 import tempfile
 import unicodedata
@@ -432,8 +433,12 @@ def stored_artifact(
 
     How a write that a stop interrupted after its commit finds its own result. It
     reads the artifact and its page directly, so it answers for every page kind,
-    a dataset card included, which the destination index cannot read.
+    a dataset card included, which the destination index cannot read. A store-mode
+    vault's committed page may have no file yet, so the page read asks the store first.
     """
+    from .collection_store import connection as store_connection
+    from .vault_store import read as store_read
+
     artifact, protected = evidence_artifact(
         vault_root, scope=scope, category=category, filename=filename, raw_protection=raw_protection
     )
@@ -447,7 +452,16 @@ def stored_artifact(
             stored_sha256 = digest.hexdigest()
         except FileNotFoundError:
             stored_sha256 = _pooled_sha256(vault_root, artifact)
-        ref = memory_refs.ref_from_markdown(sidecar.read_text(encoding="utf-8"))
+        try:
+            body = store_read.owned_bytes(vault_root, sidecar.relative_to(vault_root).as_posix())
+        except FileNotFoundError:
+            # The store serves this path and holds no page for it: the page is absent, not on disk.
+            return None
+        except (OSError, sqlite3.Error, store_connection.CollectionStoreError):
+            body = None
+        ref = memory_refs.ref_from_markdown(
+            body.decode("utf-8") if body is not None else sidecar.read_text(encoding="utf-8")
+        )
     except (OSError, UnicodeDecodeError):
         return None
     if stored_sha256 != sha256 or not isinstance(ref, str) or not ref:

@@ -944,7 +944,14 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
 
     import httpx
 
-    from . import held_fs, held_uploads, upload_handoff, upload_sessions, upload_tokens
+    from . import (
+        held_fs,
+        held_uploads,
+        upload_handoff,
+        upload_sessions,
+        upload_tokens,
+        wire_headers,
+    )
     from .source_capture import validate_sha256
 
     try:
@@ -978,7 +985,9 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
             if (type(size) is not int or size != descriptor["max_bytes"]
                     or transfer["create_url"] != base + upload_sessions.SESSIONS_PATH
                     or transfer["protocol"] != f"tus {upload_sessions.TUS_VERSION}"
-                    or transfer["resend_header"] != upload_sessions.SECRET_HEADER
+                    # A descriptor may name either spelling while writers flip.
+                    or str(transfer["resend_header"]).lower()
+                    not in {spelling.lower() for spelling in wire_headers.spellings(upload_sessions.SECRET_HEADER)}
                     or not isinstance(transfer["metadata"], list)
                     or sorted(transfer["metadata"]) != sorted(upload_sessions.TICKET_METADATA)
                     or type(transfer["max_part_bytes"]) is not int
@@ -1167,7 +1176,7 @@ def _send_upload_session(
 
     import httpx
 
-    from . import private_state, upload_sessions
+    from . import private_state, upload_sessions, wire_headers
     from .state_paths import state_store_root
 
     part_bytes = max(1, (max_part_bytes or upload_sessions.MAX_PATCH_BYTES) // 2)
@@ -1206,7 +1215,7 @@ def _send_upload_session(
     except (OSError, ValueError, KeyError, TypeError):
         session = None
     if session is not None:
-        held = client.head(url, headers={**tus, "Exomem-Upload-Secret": secret})
+        held = client.head(url, headers={**tus, upload_sessions.SECRET_HEADER: secret})
         if delegated and held.status_code == 410:
             # HEAD also returns 410 for a retained failed record. GET can still give its exact failure.
             offset = size
@@ -1247,7 +1256,8 @@ def _send_upload_session(
             except ValueError:
                 payload = None
             return _attach_refused(created, payload)
-        secret = created.headers.get(upload_sessions.SECRET_HEADER, "")
+        # Accepted under the `evermatter-` spelling too; writers flip in a later release.
+        secret = wire_headers.read(created.headers.get, upload_sessions.SECRET_HEADER) or ""
         try:
             url = checked_location(created.headers.get("location", ""), secret)
         except ValueError:
@@ -1775,8 +1785,8 @@ def _mode_main(argv: list[str]) -> int:
     """`exomem mode [quiet|normal|performance]` — show or set the per-machine compute mode.
 
     Torch-free (no vault, no model import) so it stays instant. Writing persists to
-    ~/.exomem/config.json, which the running server picks up live within ~10s and CLI
-    ops read on their next run.
+    the per-machine config file (`mode.config_path()`), which the running server picks up live within ~10s
+    and CLI ops read on their next run.
     """
     from . import mode as mode_mod
 
@@ -1785,7 +1795,8 @@ def _mode_main(argv: list[str]) -> int:
         description="Show or set the compute mode: quiet (CPU, low footprint) | normal "
         "(default, CPU steady-state) | performance (use the GPU; aliases gpu/turbo). "
         "Low-resource aliases resource-saver/low-resource map to quiet. Persisted to "
-        "~/.exomem/config.json, read by BOTH the server and CLI ops.",
+        "the per-machine config file (~/.evermatter/config.json; ~/.exomem/config.json on a machine set up "
+        "before the rename, until `evermatter move-state`), read by BOTH the server and CLI ops.",
     )
     parser.add_argument(
         "mode",
@@ -1858,6 +1869,13 @@ def _mode_main(argv: list[str]) -> int:
     print("A running Evermatter server applies it live within ~10s (or restart to apply now).")
     print("CLI ops (evermatter index / warm) use it on their next run.")
     return 0
+
+
+def _move_state_main(argv: list[str]) -> int:
+    """`evermatter move-state` — rename the machine-local state to the new product name (see `state_move`)."""
+    from . import state_move
+
+    return state_move.main(argv)
 
 
 def _dreamer_main(argv: list[str]) -> int:
@@ -2056,6 +2074,12 @@ def _doctor_main(argv: list[str]) -> int:
         default=None,
         help="with --profile ha --probe: replica origin to inspect; repeat once per replica",
     )
+    parser.add_argument(
+        "--canary-observes-another-service",
+        action="store_true",
+        help="this run checks a service other than the default one; the host's recall canary "
+        "observes only the default service, so its failure warns instead of failing",
+    )
     args = parser.parse_args(argv)
 
     _load_cwd_dotenv()
@@ -2069,6 +2093,7 @@ def _doctor_main(argv: list[str]) -> int:
         profile=args.profile,
         probe=args.probe,
         replica_urls=args.replica_url,
+        canary_observes_another_service=args.canary_observes_another_service,
     )
     if args.json:
         print(json.dumps(report.as_dict(), ensure_ascii=False, default=str))
@@ -5985,6 +6010,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "status": _status_main,
     "warm": _warm_main,
     "mode": _mode_main,
+    "move-state": _move_state_main,
     "dreamer": _dreamer_main,
     "prominence": _prominence_main,
     "backfill-media": _backfill_media_main,
@@ -6039,6 +6065,8 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "activate",
         # The process holds a browser login while it runs, so it writes no log file.
         "save",
+        # The CLI log sits inside the state directory that this command renames.
+        "move-state",
     }
 )
 # Subcommands `_dispatch_main` routes explicitly, before falling through to `_serve_main`: all of `_COMMANDS`

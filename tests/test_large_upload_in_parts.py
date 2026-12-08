@@ -30,7 +30,7 @@ from filelock import FileLock, Timeout
 from test_agent_upload_handoff import upload_env  # noqa: F401 - the fixture is used by name
 from test_upload_sessions import _listening
 
-from exomem import (
+from evermatter import (
     client_artifacts,
     commands,
     duplicates,
@@ -44,9 +44,9 @@ from exomem import (
     upload_handoff,
     upload_sessions,
 )
-from exomem.__main__ import _attach_main
-from exomem.governance import principal, raw_protection
-from exomem.state_paths import vault_state_dir
+from evermatter.__main__ import _attach_main
+from evermatter.governance import principal, raw_protection
+from evermatter.state_paths import vault_state_dir
 
 needs_shell = pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("sh") is None or shutil.which("curl") is None,
@@ -78,7 +78,7 @@ def _small_requests(upload_env, monkeypatch):  # noqa: F811
     _, who, *_ = upload_env
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(64 * 1024))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", str(64 * 1024))
     monkeypatch.setattr(upload_sessions, "PART_BYTES", 48 * 1024)
 
 
@@ -228,7 +228,7 @@ def test_a_refused_destination_is_refused_when_its_upload_opens(upload_env, monk
     vault, who, *_, receiver = upload_env
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(64 * 1024))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", str(64 * 1024))
     scope = preserve.evidence_folder(vault, "Case", "Recordings").parent
     scope.parent.mkdir(parents=True, exist_ok=True)
     scope.write_text("a file where the scope folder would go", encoding="utf-8")
@@ -526,7 +526,7 @@ def test_one_setting_bounds_a_file_on_every_upload_route(upload_env, monkeypatch
     """Catches a route that keeps its own copy of the per-file limit and refuses, or admits, what the setting does not."""
     cap = 4096
     monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(cap))
-    monkeypatch.delenv("EXOMEM_UPLOAD_MAX_BYTES", raising=False)
+    monkeypatch.delenv("EVERMATTER_UPLOAD_MAX_BYTES", raising=False)
     monkeypatch.delenv("EXOMEM_LOCAL_UPLOAD_MAX_BYTES", raising=False)
     vault, who, *_ = upload_env
 
@@ -630,7 +630,7 @@ def test_a_held_commit_links_its_part_with_no_handle_open(upload_env, tmp_path, 
 
 def test_a_destination_status_lasts_while_its_parts_arrive(upload_env, monkeypatch):  # noqa: F811
     """Catches a status record that lapses at the ticket's window while its session still takes parts."""
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(64 * 1024))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", str(64 * 1024))
     vault, who, *_, receiver = upload_env
     digest = hashlib.sha256(_DATA).hexdigest()
     clock = [time.time()]
@@ -713,7 +713,7 @@ def test_an_import_archive_larger_than_an_import_unpacks_is_refused_at_its_ticke
 
 def test_a_raised_single_request_setting_keeps_tickets_within_the_proxy_edge(upload_env, monkeypatch):  # noqa: F811
     """Catches a ticket that follows a raised single-request setting into one request that the proxy edge refuses."""
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(1024**3))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", str(1024**3))
     monkeypatch.delenv(upload_sessions.EDGE_REQUEST_ENV, raising=False)
     vault, who, *_ = upload_env
 

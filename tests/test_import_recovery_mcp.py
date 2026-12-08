@@ -475,7 +475,7 @@ def test_same_identity_recovers_a_frozen_chunk_after_rename_before_source(tmp_pa
     import test_adoption_consume as consume
     import test_adoption_rename as rename
 
-    monkeypatch.setattr(consume.local_import, "user_state_dir", lambda name: str(tmp_path / "user-state"))
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
     root = consume._vault(tmp_path)
     original = b"representative staged binary\x00\xff" * 128
     import_id = rename._job_stage(root, {"scan.bin": original})
