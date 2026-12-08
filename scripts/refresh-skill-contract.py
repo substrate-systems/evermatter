@@ -16,6 +16,7 @@ from evermatter import (  # noqa: E402
     activation_conventions,
     domain_registers,
     read_next_action,
+    repository_identity,
     semantic_authoring,
     vault_skills,
     workflow_skills,
@@ -68,7 +69,34 @@ def main() -> None:
         f"_REGISTERS_STALE_NOTICE = {domain_registers.STALE_NOTICE!r}\n\n\n"
         f"{inspect.getsource(domain_registers.register_line)}"
     )
-    changes[hook] = before + start + register_display + end + after
+    hook_text = before + start + register_display + end + after
+    start = "# BEGIN GENERATED REPOSITORY KEY\n"
+    end = "# END GENERATED REPOSITORY KEY"
+    before, rest = hook_text.split(start, 1)
+    _, after = rest.split(end, 1)
+    # The hook derives the repository key without the installed package: embed the package's own functions.
+    repository_key = (
+        f"REPOSITORY_KEY_LABEL = {repository_identity.REPOSITORY_KEY_LABEL!r}\n"
+        f"REPOSITORY_KEY_HEX = {repository_identity.REPOSITORY_KEY_HEX}\n"
+        # Keeps its bytes: stored or signed data derives from the workspace key, so the rename never changes it.
+        f"WORKSPACE_KEY_LABEL = {repository_identity.WORKSPACE_KEY_LABEL!r}\n"
+        f"WORKSPACE_KEY_HEX = {repository_identity.WORKSPACE_KEY_HEX}\n"
+        f"_GIT_CONFIG_MAX_BYTES = {repository_identity._GIT_CONFIG_MAX_BYTES}\n\n\n"  # noqa: SLF001
+        + "\n\n".join(
+            inspect.getsource(function)
+            for function in (
+                repository_identity.normalise_remote,
+                repository_identity.repository_key,
+                repository_identity.workspace_root,
+                repository_identity.workspace_key,
+                repository_identity._read_regular,  # noqa: SLF001
+                repository_identity._git_config_path,  # noqa: SLF001
+                repository_identity.origin_remote,
+                repository_identity.repository_key_for,
+            )
+        )
+    )
+    changes[hook] = before + start + repository_key + end + after
     stale = [path for path, text in changes.items() if path.read_text(encoding="utf-8") != text]
     if args.check:
         if stale:

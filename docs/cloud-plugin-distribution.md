@@ -271,9 +271,11 @@ Neither portal renames a package, and the Claude connector keeps the MCP resourc
 A release that changes the plugin name or the MCP resource therefore moves each listing:
 
 1. Release the renamed packages; the release assets carry the new name.
-2. In the OpenAI portal, create a new plugin from the new OpenAI ZIP and submit it; keep the old plugin published.
-3. In the Claude directory, submit the plugin folder `plugins/cloud/generated/claude` again and a connector with the new MCP resource.
-4. After each new listing is approved, unpublish or withdraw the old one; users of the old listing move once and sign in again.
+2. In the OpenAI portal, create a new plugin from the new OpenAI ZIP; keep the old plugin published.
+3. When the portal asks to verify the MCP host's domain, set `cloudGateway.openaiAppsChallenge` to its token in the private platform values and upgrade the platform release.
+4. Confirm that `https://<MCP host>/.well-known/openai-apps-challenge` returns exactly the token, then select "Verify Domain" and submit the plugin.
+5. In the Claude directory, submit the plugin folder `plugins/cloud/generated/claude` again and a connector with the new MCP resource.
+6. After each new listing is approved, unpublish or withdraw the old one; users of the old listing move once and sign in again.
 
 Expected result: each portal lists one approved plugin under the new name.
 

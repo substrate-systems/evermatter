@@ -195,6 +195,18 @@ spec:
         - name: exomem-cloud-gateway
           port: 8080
           serversTransport: exomem-cloud-gateway
+    {{- if .Values.cloudGateway.openaiAppsChallenge }}
+    # OpenAI's domain proof for this MCP host, which the gateway answers from
+    # OPENAI_APPS_CHALLENGE (cloud-gateway.yaml renders it from the same value).
+    - kind: Rule
+      match: {{ include "exomem.cloudHostMatch" . }} && Path(`/.well-known/openai-apps-challenge`) && (Method(`GET`) || Method(`HEAD`))
+      middlewares:
+        - name: exomem-cloud-trusted-ingress
+      services:
+        - name: exomem-cloud-gateway
+          port: 8080
+          serversTransport: exomem-cloud-gateway
+    {{- end }}
     # Cell discovery for a product that holds a service credential. The gateway serves every
     # cell from this host and answers only an authenticated GET, with that credential's cell's
     # document; an older gateway answers 404, so the route is safe before its release.
