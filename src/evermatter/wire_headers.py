@@ -17,6 +17,9 @@ data.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, MutableMapping
+from typing import TypeVar
+
+_T = TypeVar("_T", str, bytes)
 
 #: The spelling writers have always emitted, and the spelling they now also
 #: emit; readers accept either.
@@ -119,19 +122,19 @@ def write(headers: MutableMapping[str, str], name: str, value: str) -> None:
         headers[spelling] = value
 
 
-def write_pairs(
-    pairs: Iterable[tuple[str, str] | tuple[bytes, bytes]],
-) -> list[tuple[str, str] | tuple[bytes, bytes]]:
+def write_pairs(pairs: Iterable[tuple[_T, _T]]) -> list[tuple[_T, _T]]:
     """The header pair list with every internal name set under both spellings.
 
     A pair whose name has no alias passes through unchanged, so a mixed list
     is safe to expand whole.
     """
-    expanded: list[tuple[str, str] | tuple[bytes, bytes]] = []
+    expanded: list[tuple[_T, _T]] = []
     for name, value in pairs:
         if isinstance(name, bytes):
-            emitted = (s.encode("latin-1") for s in spellings(name.decode("latin-1")))
+            emitted: Iterable[_T] = (
+                s.encode("latin-1") for s in spellings(name.decode("latin-1"))  # type: ignore[misc]
+            )
         else:
-            emitted = iter(spellings(name))
+            emitted = spellings(name)  # type: ignore[arg-type]
         expanded.extend((spelling, value) for spelling in emitted)
     return expanded

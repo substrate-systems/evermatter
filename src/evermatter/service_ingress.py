@@ -335,8 +335,17 @@ class ServiceIngress:
         self, limits: IngressLimits | None = None, *, ingress_key: str | None = None
     ) -> None:
         self.limits = limits or IngressLimits()
+        # The stamp is written under both spellings; the worker-side guards
+        # strip a caller's copies of either before it is applied.
         self._local_stamp: tuple[tuple[bytes, bytes], ...] = (
-            ((INGRESS_STAMP_HEADER, b"local"), (INGRESS_PROOF_HEADER, ingress_key.encode("ascii")))
+            tuple(
+                wire_headers.write_pairs(
+                    (
+                        (INGRESS_STAMP_HEADER, b"local"),
+                        (INGRESS_PROOF_HEADER, ingress_key.encode("ascii")),
+                    )
+                )
+            )
             if ingress_key
             else ()
         )
