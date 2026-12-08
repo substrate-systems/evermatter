@@ -11,7 +11,7 @@ import pytest
 
 pytest.importorskip("cryptography", reason="tenant lock vectors need cryptography")
 try:
-    from cryptography.exceptions import InvalidTag, UnsupportedAlgorithm
+    from cryptography.exceptions import UnsupportedAlgorithm
     from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 except ImportError:
     pytest.skip("cryptography build lacks Argon2id", allow_module_level=True)
@@ -40,10 +40,11 @@ def test_committed_vectors_regenerate_byte_for_byte() -> None:
     assert tenant_lock_vectors.render_json().encode("utf-8") == VECTORS_PATH.read_bytes()
 
 
-def test_negative_wrap_cases_fail() -> None:
+def test_negative_wrap_cases_fail_at_their_named_stage() -> None:
     data = vectors()
     for case in data["wrap_envelopes"]["negative_cases"]:
-        with pytest.raises((InvalidTag, ValueError)):
+        assert case["expected_failure_stage"] in {"length", "format_byte", "authentication"}
+        with pytest.raises(tenant_lock_vectors.WrapFailure) as raised:
             tenant_lock_vectors.open_wrap(
                 bytes.fromhex(case["envelope_hex"]),
                 bytes.fromhex(case["wrap_key_hex"]),
@@ -51,18 +52,65 @@ def test_negative_wrap_cases_fail() -> None:
                 case["cell_id"],
                 case["key_version"],
             )
+        assert raised.value.stage == case["expected_failure_stage"]
 
 
 def test_refused_argon2_parameters_are_rejected_before_derivation() -> None:
     for case in vectors()["password"]["refused_parameter_cases"]:
         parameters = dict(case["parameters"])
         parameters.pop("version_hex")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError) as raised:
             tenant_lock_vectors.validate_argon2_parameters(parameters)
+        assert str(raised.value) == case["reason"]
+        assert case["refuse_before_deriving"] is True
+
+
+def test_refused_prf_output_lengths_are_rejected_before_hkdf() -> None:
+    for case in vectors()["prf"]["refused_output_cases"]:
+        output = bytes.fromhex(case["output_hex"])
+        assert len(output) == case["length_bytes"]
+        with pytest.raises(ValueError) as raised:
+            tenant_lock_vectors.validate_prf_output(output)
+        assert str(raised.value) == case["reason"]
+        assert case["refuse_before_hkdf"] is True
+
+
+def test_wrap_transport_is_unpadded_base64url() -> None:
+    transport = vectors()["wrap_envelopes"]["transport"]
+    assert (
+        tenant_lock_vectors.decode_wrap_transport(transport["unpadded_base64url"]).hex()
+        == transport["envelope_hex"]
+    )
+    for case in transport["refused_cases"]:
+        with pytest.raises(ValueError) as raised:
+            tenant_lock_vectors.decode_wrap_transport(case["transport"])
+        assert str(raised.value) == case["reason"]
+        assert case["refuse_before_decoding"] is True
+
+
+def test_code_normalisation_acceptance_and_refusals() -> None:
+    codes = vectors()["codes"]
+    for case in codes["accepted_normalisation_cases"]:
+        decoded = tenant_lock_vectors.decode_code(case["typed"])
+        assert decoded is not None
+        assert decoded.hex() == case["decoded_bytes_hex"]
+    for case in codes["refused"]:
+        assert tenant_lock_vectors.decode_code(case["code"]) is None
+
+
+def test_password_whitespace_is_not_trimmed() -> None:
+    for case in vectors()["password"]["whitespace_cases"]:
+        assert case["input"] != case["trimmed_input"]
+        assert case["argon2id_output_hex"] != case["trimmed_argon2id_output_hex"]
+        assert case["wrap_key_hex"] != case["trimmed_wrap_key_hex"]
+        assert case["check_seed_hex"] != case["trimmed_check_seed_hex"]
+        assert case["must_differ_from_trimmed"] is True
 
 
 def test_published_signin_vector_is_reproduced() -> None:
     signin = vectors()["hkdf"]["signin_code"]
+    assert signin["role"] == "purpose_specific_vector"
+    assert signin["input_role"] == "real_code_bytes"
     first = signin["vectors"][0]
     assert first["seed_hex"] == "9d5d495692b88275a8a049cb29753a5b1a17448fc7259db70713a056c9f4a659"
     assert (
@@ -80,7 +128,18 @@ def test_vector_wire_shapes() -> None:
     assert re.fullmatch(r"[a-z2-7]{16}", data["deterministic_inputs"]["cell_id"])
     assert data["prf"]["eval_first_length_bytes"] == 60
     assert len(bytes.fromhex(data["prf"]["eval_first_hex"])) == 60
-    for case in data["wrap_envelopes"]["cases"].values():
+    for case in data["hkdf"]["cell_bound_cases"]:
+        assert case["role"] == "generic_cell_bound_label"
+        assert case["input_role"] == "stand_in_key"
+    expected_input_roles = {
+        "prf_passkey": "real_prf_output",
+        "password": "real_argon2id_output",
+        "recovery_code": "real_code_bytes",
+        "contact_code": "real_code_bytes",
+    }
+    for purpose, case in data["wrap_envelopes"]["cases"].items():
+        assert case["role"] == "purpose_specific_vector"
+        assert case["input_role"] == expected_input_roles[purpose]
         assert len(bytes.fromhex(case["envelope_hex"])) == 61
         assert bytes.fromhex(case["envelope_hex"])[0] == 1
         assert bytes.fromhex(case["additional_data_hex"])

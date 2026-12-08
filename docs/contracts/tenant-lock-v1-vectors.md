@@ -1,8 +1,10 @@
 # Tenant lock version 1 test vectors
 
-`tenant-lock-v1-vectors.json` is the machine-readable conformance vector file for the version 1 tenant-lock key contract in `openspec/changes/make-cloud-cells-operator-resistant/design.md`, section D3. It covers the HKDF labels, the PRF input, wrap envelopes and their authentication failures, the password path, code decoding and files, the ceremony and escrow key encodings, and the content key labels. It does not cover the unlock channel's HPKE format; task 5.2 owns that format.
+`tenant-lock-v1-vectors.json` is the machine-readable conformance vector file for the version 1 tenant-lock key contract in `openspec/changes/make-cloud-cells-operator-resistant/design.md`, section D3. It covers the HKDF labels, the PRF input and output-length refusals, wrap envelopes and their staged failures, the unpadded base64url transport form, the password path and refused Argon2id parameters, code normalisation and files, the ceremony and escrow key encodings, and the content key labels. It does not cover the unlock channel's HPKE format; task 5.2 owns that format.
 
 The browser module and the node agent must each pass these vectors in their own test suites. The generator is deliberately independent of both consumers: it is Python and uses `cryptography`, while the browser module is TypeScript and the node agent is a separate implementation. The age secret-key bech32 encoding is implemented in the generator itself.
+
+`hkdf.cell_bound_cases` are generic label and info-layout fixtures: their `input_role` is `stand_in_key`, so a wrap-label output there is not an operational wrap key. The operational chains carry `role: purpose_specific_vector` and an `input_role` naming their real input: `real_prf_output`, `real_argon2id_output` or `real_code_bytes`. Wrap negative cases name an exact `expected_failure_stage` of `length`, `format_byte` or `authentication`; an implementation must not accept a length or format refusal as an authentication failure. `wrap_envelopes.transport` is the byte transport form: unpadded base64url is accepted, and the padded form in `refused_cases` must be refused before decoding.
 
 Regenerate the file from the repository root:
 
