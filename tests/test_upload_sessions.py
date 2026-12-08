@@ -133,6 +133,20 @@ def _create(client: _ASGIClient, data: bytes, *, sha256: str | None = None) -> t
     return created.headers["location"], created.headers["exomem-upload-secret"]
 
 
+def test_a_created_session_returns_its_secret_under_both_spellings(vault, monkeypatch) -> None:
+    client = _client(vault, monkeypatch)
+    data = b"secret-bearing upload"
+    metadata = {"filename": "samples.json", "scope": "Device", "category": "Uploads",
+                "sha256": hashlib.sha256(data).hexdigest()}
+    created = client.request("POST", "/upload/sessions", headers={
+        **TUS, "Upload-Length": str(len(data)),
+        "Upload-Metadata": ",".join(
+            f"{key} {base64.b64encode(value.encode()).decode()}" for key, value in metadata.items()),
+    })
+    assert created.status_code == 201, created.text
+    assert created.headers["evermatter-upload-secret"] == created.headers["exomem-upload-secret"]
+
+
 def _patch(client: _ASGIClient, location: str, secret: str, offset: int, chunk: bytes) -> httpx.Response:
     return client.request(
         "PATCH",

@@ -81,7 +81,7 @@ class Substrate:
         self.key = Ed25519PrivateKey.generate()
         self.generation_offset = generation_offset
         self.lose_first_reply = lose_first_reply
-        self.requests: list[tuple[bytes, str]] = []
+        self.requests: list[tuple[bytes, httpx.Headers]] = []
 
     @property
     def public_key(self) -> str:
@@ -92,7 +92,7 @@ class Substrate:
         )
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append((request.content, request.headers[EXECUTOR_SIGNATURE_HEADER]))
+        self.requests.append((request.content, request.headers))
         if self.lose_first_reply and len(self.requests) == 1:
             raise httpx.ReadError("the response ended early", request=request)
         body = json.loads(request.content)
@@ -169,6 +169,8 @@ def test_a_worker_that_asks_again_after_a_lost_reply_gets_the_receipt_it_already
 
     assert first == again == journal.consumed[2]
     assert len(substrate.requests) == 1, "a repeat must not mint a second permission"
+    headers = substrate.requests[0][1]
+    assert headers["x-evermatter-executor-signature"] == headers[EXECUTOR_SIGNATURE_HEADER]
     bound = json.loads(substrate.requests[0][0])
     assert (bound["fence_generation"], bound["storage_binding_id"]) == (4, str(fence.storage_binding_id))
     assert (bound["pod_uid"], bound["account_uid"]) == (str(fence.worker_pod_uid), str(fence.worker_account_uid))
@@ -232,7 +234,7 @@ def test_substrate_is_asked_again_with_the_same_signed_body_after_a_lost_reply()
 
     assert len(substrate.requests) == 2 and substrate.requests[0] == substrate.requests[1]
     body, header = substrate.requests[0]
-    assert header == "v1=" + hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+    assert header[EXECUTOR_SIGNATURE_HEADER] == "v1=" + hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
 
 
 def test_an_overlapping_request_of_the_same_process_returns_the_receipt_that_committed_first() -> None:

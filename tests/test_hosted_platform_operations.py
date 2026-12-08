@@ -1774,7 +1774,7 @@ def test_external_probe_reports_a_stale_backup_under_either_header_spelling() ->
             target="https://probe.invalid/health",
             fetch=lambda _target, _timeout: Response(),
             timeout_seconds=5,
-            maximum_age_header="x-exomem-backup-age-seconds",
+            maximum_age_headers=["x-exomem-backup-age-seconds", "x-evermatter-backup-age-seconds"],
             maximum_age_seconds=3600,
         )
 
@@ -1783,6 +1783,27 @@ def test_external_probe_reports_a_stale_backup_under_either_header_spelling() ->
     assert probe({"x-evermatter-backup-age-seconds": "60"}).ok is True
     conflicting = probe({"x-exomem-backup-age-seconds": "60", "x-evermatter-backup-age-seconds": "999999"})
     assert (conflicting.ok, conflicting.reason) == (False, "freshness-signal-invalid")
+
+
+def test_the_shipped_observability_contract_names_both_header_spellings(monkeypatch) -> None:
+    # The contract's freshness fields list both spellings while writers flip.
+    module = _load("infra/scripts/external_blackbox.py", "external_blackbox_contract_test")
+    contract = json.loads((INFRA / "contracts" / "observability-v1.json").read_text(encoding="utf-8"))
+    seen: dict[str, list[str]] = {}
+
+    def observe(**kwargs):
+        seen[kwargs["name"]] = list(kwargs["maximum_age_headers"] or [])
+        return module.Observation(name=kwargs["name"], ok=True, status_code=200, duration_ms=0, reason="ok")
+
+    monkeypatch.setattr(module, "observe", observe)
+    monkeypatch.setenv("EXOMEM_BLACKBOX_CONTROL_URL", "https://a.invalid")
+    monkeypatch.setenv("EXOMEM_BLACKBOX_BACKUP_FRESHNESS_URL", "https://b.invalid")
+    monkeypatch.setenv("EXOMEM_BLACKBOX_SCHEDULER_URL", "https://c.invalid")
+    module._contract_observations(contract)
+    assert seen["backup-freshness"] == [
+        "x-exomem-backup-age-seconds", "x-evermatter-backup-age-seconds"]
+    assert seen["scheduler-last-success"] == [
+        "x-exomem-scheduler-last-success-age-seconds", "x-evermatter-scheduler-last-success-age-seconds"]
 
 
 def test_new_operator_scripts_are_executable() -> None:
