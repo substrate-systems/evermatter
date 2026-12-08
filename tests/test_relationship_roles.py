@@ -5,11 +5,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import attention as attention_module
-from exomem import audit as audit_module
-from exomem import commands, relationship_roles
-from exomem.governance.principal import library_scope
-from exomem.vocabulary import registry
+from evermatter import attention as attention_module
+from evermatter import audit as audit_module
+from evermatter import commands, relationship_roles
+from evermatter.governance.principal import library_scope
+from evermatter.vocabulary import registry
 
 
 def _write_overlay(vault: Path, text: str) -> None:

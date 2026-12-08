@@ -9,7 +9,7 @@ import pytest
 import yaml
 from record_fixtures import copy_vehicle_maintenance_fixture
 
-from exomem import (
+from evermatter import (
     add,
     call_spans,
     commands,
@@ -20,7 +20,7 @@ from exomem import (
     preserve,
     semantic_contract,
 )
-from exomem import vault as vault_module
+from evermatter import vault as vault_module
 
 TODAY = dt.date(2026, 7, 9)
 
@@ -353,7 +353,7 @@ def test_legacy_negative_reference_refreshes_when_identity_is_added(
 
 
 def test_ask_memory_enriches_references_once(vault: Path, monkeypatch) -> None:
-    from exomem import due_state
+    from evermatter import due_state
 
     # The first recall of a vault builds its due-state projection, which resolves refs too.
     due_state.reconcile(vault)
@@ -544,7 +544,8 @@ def test_backfill_is_dry_run_by_default_and_preserves_content(tmp_path: Path) ->
     applied = memory_refs.backfill_ids(vault, dry_run=False)
     updated = path.read_text(encoding="utf-8")
     fm, body, _ = vault_module.parse_frontmatter(updated)
-    assert memory_refs.normalize_id(fm["exomem_id"])
+    assert "evermatter_id:" in updated and "exomem_id" not in updated
+    assert memory_refs.read_identity(fm).id
     assert body == "# Legacy\n\nExact body.\n"
     assert applied["updated"] == ["Knowledge Base/Notes/legacy.md"]
 
@@ -856,8 +857,8 @@ def test_the_projection_resolves_twins_exactly_as_the_scan_does(
     which tells the caller that a hidden page shares the id, and would turn two
     visible twins into "not found" instead of ambiguous.
     """
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal
 
     hidden_twin = memory_refs.new_id()
     visible_twins = memory_refs.new_id()
@@ -944,8 +945,8 @@ def test_artifact_redaction_borrows_the_current_identity_projection(
     tmp_path: Path, corpus_cache_on: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two release passes preserve redaction without reparsing the corpus per token."""
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     visible, hidden, twin, absent = (memory_refs.new_id() for _ in range(4))
     for path, identity in (
@@ -983,8 +984,8 @@ def test_through_the_projection_a_hidden_only_id_reads_as_an_absent_one(
     tmp_path: Path, corpus_cache_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two vaults that differ only by one withheld page answer the same."""
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal
 
     identity = memory_refs.new_id()
     held = tmp_path / "held"
@@ -1017,7 +1018,7 @@ def test_through_the_projection_a_hidden_only_id_reads_as_an_absent_one(
 
 
 def test_excluded_owners_do_not_change_visible_reference_resolution(tmp_path: Path) -> None:
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     shared, hidden_only = memory_refs.new_id(), memory_refs.new_id()
     visible = "Knowledge Base/Notes/Open/shown.md"
@@ -1207,8 +1208,8 @@ def test_a_stale_read_still_decides_release_live(
     The page is released when the projection is built. A rule written after that
     withholds it, and the read answers as it would for a page that never was.
     """
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal
 
     identity = memory_refs.new_id()
     _write_page(tmp_path, "Knowledge Base/Notes/Hidden/withheld.md", _page(identity))
@@ -1245,7 +1246,7 @@ def test_a_stale_read_never_returns_a_page_that_no_longer_holds_the_id(
     The stale projection still names the page. The read checks the page's own id
     before it returns the path, and otherwise takes the strict lookup.
     """
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     identity = memory_refs.new_id()
     page = tmp_path / "Knowledge Base/Notes/page.md"
@@ -1273,7 +1274,7 @@ def test_a_stale_read_rechecks_every_visible_owner_before_calling_it_ambiguous(
     The stale projection still names both. The read answers what the strict
     lookup answers, the one page that holds the id, not an ambiguity.
     """
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     identity = memory_refs.new_id()
     _write_page(tmp_path, "Knowledge Base/Notes/one.md", _page(identity))
@@ -1299,8 +1300,8 @@ def test_a_stale_lookup_does_the_same_work_whether_or_not_the_id_exists(
     The batch takes one source, chosen from vault state, so what a caller can
     time or count does not tell them whether a page they cannot see holds the id.
     """
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal
 
     shown, withheld, absent = (memory_refs.new_id() for _ in range(3))
     _write_page(tmp_path, "Knowledge Base/Notes/Open/shown.md", _page(shown))

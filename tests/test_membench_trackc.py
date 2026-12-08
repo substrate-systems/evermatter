@@ -84,7 +84,7 @@ def test_installer_wires_isolated_codex_home() -> None:
 def test_suite_premises_match_hook_source() -> None:
     """The predeclared cases' premises hold against the shipped gate source
     (guards against silent gate edits invalidating the frozen suite)."""
-    from exomem._hooks import exomem_retrieve_nudge as nudge
+    from evermatter._hooks import exomem_retrieve_nudge as nudge
 
     # cp12's prompt really is control-shaped AND above the control window.
     cp12 = case_by_id("cp12")
@@ -204,15 +204,15 @@ def test_injection_cli_rung_and_degradation(claude_home, monkeypatch) -> None:
     workdir = make_workdir("inject")
     try:
         state_root = workdir / "external-state"
-        monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state_root))
+        monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state_root))
         seeded = injection_ladder.build_seeded_vault(workdir)
         assert seeded.ingested > 0
-        from exomem import state_migration
+        from evermatter import state_migration
 
         assert state_migration.migration_completed(seeded.vault)
         # HookHome deliberately starts from a minimal environment. Retain the
         # exact root the seed migration completed under for its CLI subprocess.
-        seeded.env["EXOMEM_STATE_ROOT"] = str(state_root)
+        seeded.env["EVERMATTER_STATE_ROOT"] = str(state_root)
         # Happy path: CLI rung reachable -> stub block cites corpus content.
         happy = injection_ladder.run_injection(
             claude_home, seeded, state_home=workdir / "state-happy"
@@ -244,7 +244,7 @@ def test_injection_cli_rung_and_degradation(claude_home, monkeypatch) -> None:
 def test_rest_rung_stub_is_documented_not_run() -> None:
     stub = injection_ladder.rest_rung_stub()
     assert stub["status"] == "not_run"
-    assert "EXOMEM_REST_API_KEY" in stub["user_command"]
+    assert "EVERMATTER_REST_API_KEY" in stub["user_command"]
     assert "8765/api/ask_memory" in stub["contract"]
 
 
@@ -275,7 +275,7 @@ def test_checkpoint_round_trip_cross_client_shared_home() -> None:
     result = checkpoint_driver.round_trip("claude", "codex")
     # Contract (exomem_continuation_checkpoint.py lines 316-317, 2845-2850):
     # per-client state roots + client/state-root binding checks make a claude
-    # checkpoint invisible to codex even in one shared EXOMEM_HOOK_HOME.
+    # checkpoint invisible to codex even in one shared EVERMATTER_HOOK_HOME.
     assert result.cross_client
     assert result.isolation_respected is True
     # The shared home still serves codex fully: its own round trip recalls

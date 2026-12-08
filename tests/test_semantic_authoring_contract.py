@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import observe_memory, semantic_authoring, semantic_units
+from evermatter import observe_memory, semantic_authoring, semantic_units
 
 pytestmark = pytest.mark.reads_repository_docs
 
@@ -599,7 +599,7 @@ def test_contract_is_deeply_immutable_and_as_dict_is_detached() -> None:
 def test_contract_and_renderers_are_stable_across_process_hash_seeds() -> None:
     script = """
 import json
-from exomem import semantic_authoring
+from evermatter import semantic_authoring
 
 contract = semantic_authoring.get_semantic_authoring_contract()
 print(json.dumps({

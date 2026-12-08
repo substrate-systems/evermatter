@@ -2,7 +2,7 @@
 
 The gate compares the MCP read tools of the working tree (head) with the latest release (base).
 It times each read through the managed worker's socket, the same boundary a service client uses
-(`mcp-worker-socket-v1` in `src/exomem/request_latency_contract.json`).
+(`mcp-worker-socket-v1` in `src/evermatter/request_latency_contract.json`).
 
 `scripts/mcp_read_latency_gate.py` is the runner. `profile.json` defines the generated fixture,
 and `summary.schema.json` defines every document the runner writes.

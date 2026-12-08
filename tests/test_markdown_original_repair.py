@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     add,
     extract,
     markdown_original_repair,
@@ -23,8 +23,8 @@ from exomem import (
     preserve,
     state_paths,
 )
-from exomem import vault as vault_module
-from exomem.governance.principal import library_scope
+from evermatter import vault as vault_module
+from evermatter.governance.principal import library_scope
 
 ORIGINAL = "# Tank log\n\nThe zebrafish tank is cleaned on Friday.\n".encode("utf-16")
 
@@ -118,7 +118,7 @@ def test_the_repair_selects_only_a_page_that_a_markdown_original_left_unextracte
 ):
     """Catches a repair that declares a user's own binary as text, rewrites a page that holds its text or has
     a worker, writes a page whose original is gone or whose folder is read-only, or skips one that waits."""
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     page, original = _legacy_capture(vault, source_schema, monkeypatch)
     arrange(vault, page, original)
     before = page.read_bytes()
@@ -139,7 +139,7 @@ def test_the_repair_selects_only_a_page_that_a_markdown_original_left_unextracte
 
 def test_a_failed_extraction_is_reset_by_the_next_run_and_then_extracts(vault, source_schema, monkeypatch):
     """Catches a rerun that leaves a failed job failed, so the page never gets its text."""
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     page, original = _legacy_capture(vault, source_schema, monkeypatch)
     _repair(vault, dry_run=False)
     real = extract.extract_text
@@ -162,7 +162,7 @@ def test_a_failed_extraction_is_reset_by_the_next_run_and_then_extracts(vault, s
 def test_a_failed_job_that_the_store_does_not_reset_leaves_its_page_as_it_is(vault, source_schema, monkeypatch):
     """Catches a write that moves a page from failed to pending while its job stays failed, because the store
     refuses to reset a row that holds an explicit reprocess request."""
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     page, original = _legacy_capture(vault, source_schema, monkeypatch)
     _repair(vault, dry_run=False)
     monkeypatch.setattr(extract, "extract_text", lambda *_a, **_k: (_ for _ in ()).throw(ValueError("the reader crashed")))

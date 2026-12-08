@@ -13,21 +13,21 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit, commands, layout, state_migration
-from exomem import schema as schema_module
-from exomem import vault as vault_module
-from exomem.collection_store import connection, preview
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope
-from exomem.vault_store import migrate, ownership, rederive, write
-from exomem.vault_store import read as store_read
+from evermatter import audit, commands, layout, state_migration
+from evermatter import schema as schema_module
+from evermatter import vault as vault_module
+from evermatter.collection_store import connection, preview
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import migrate, ownership, rederive, write
+from evermatter.vault_store import read as store_read
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"
 NOTES = "Notes"
 AT = "2026-11-08T00:00:00Z"
 UNIT = "## Observations\n\n- [finding] The runbook lists the restart order.\n"
-LEASE_ENV = ("EXOMEM_WRITER_LEASE_URL", "EXOMEM_WRITER_LEASE_TOPOLOGY", "EXOMEM_CLOUD_CELL")
+LEASE_ENV = ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY", "EVERMATTER_CLOUD_CELL")
 
 
 @pytest.fixture

@@ -17,7 +17,7 @@ ARM_IDS: tuple[str, ...] = ("A", "M", "P")
 
 
 def _read_commands() -> tuple:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     commands = {command.name: command for command in product_commands_for("mcp")}
     # The protocol fixes these execution identities; the registry owns discovery names.
@@ -113,7 +113,7 @@ def snapshot() -> dict:
 
 def rebind_discovery(recorded: dict) -> tuple[dict, dict]:
     """Rebind registry spellings only when their ordered execution identities match."""
-    from exomem.commands import product_commands_for, resolve_command
+    from evermatter.commands import product_commands_for, resolve_command
 
     if not isinstance(recorded, dict) or not isinstance(recorded.get("READ_TOOLS"), list):
         raise ValueError("the recorded read tools are missing")

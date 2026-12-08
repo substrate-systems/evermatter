@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import semantic_authoring, workflow_skills
+from evermatter import semantic_authoring, workflow_skills
 
 EXPECTED_WORKFLOW_SKILLS = [
     "evermatter-continue",
@@ -46,7 +46,7 @@ def test_engagement_reference_preserves_the_live_user_preference() -> None:
     # live policy or turn an ordinary lookup into a saved configuration change.
     reference = (
         Path(__file__).resolve().parents[1]
-        / "src/exomem/_scaffold/_Schema/references/engagement.md"
+        / "src/evermatter/_scaffold/_Schema/references/engagement.md"
     ).read_text()
     assert "`maximal` is the shipped default on clients without hooks" not in reference
     assert "Only an explicit user request to change the setting" in reference
@@ -313,7 +313,7 @@ def test_core_skill_routes_tool_loading_by_current_intent() -> None:
 
 def test_core_skill_reference_routes_resolve_inside_every_distribution() -> None:
     """Native installs and uploads must carry the router's actual destinations."""
-    from exomem import package_skills
+    from evermatter import package_skills
 
     root = workflow_skills.WORKFLOW_SKILLS_DIR.parent
     text = (root / "SKILL.md").read_text(encoding="utf-8")

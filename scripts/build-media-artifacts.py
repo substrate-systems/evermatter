@@ -123,7 +123,7 @@ def compare_faces(kind: str, spec: dict, built: Path, source: Path, fixtures: Pa
     import onnxruntime as ort
     from PIL import Image
 
-    from exomem import face_models, media_models
+    from evermatter import face_models, media_models
 
     def session(graph: Path):
         return ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
@@ -179,8 +179,8 @@ def compare_faces(kind: str, spec: dict, built: Path, source: Path, fixtures: Pa
 
 
 def pack(root: Path, spec: dict, destination: Path) -> dict:
-    from exomem.embedding_backend import artifact_sha256, write_artifact_asset
-    from exomem.media_models import artifact_spec
+    from evermatter.embedding_backend import artifact_sha256, write_artifact_asset
+    from evermatter.media_models import artifact_spec
 
     served = artifact_spec(spec)
     identity = artifact_sha256(root, served.files)
@@ -202,7 +202,7 @@ def main() -> None:
     # The Cyrillic recogniser is copied as bytes, so its build needs no ONNX tooling.
     onnx = None if args.kind == OCR_SECOND_READER else __import__("onnx")
 
-    from exomem.media_models import check_entry
+    from evermatter.media_models import check_entry
 
     spec = json.loads(args.registry.read_text())[args.kind]
     check_entry(args.kind, spec)

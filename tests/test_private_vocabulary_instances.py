@@ -10,16 +10,16 @@ import pytest
 from test_connector_boundary import INBOX, SCOPE
 from test_connector_boundary import configured_boundary as configured_boundary
 
-from exomem import entity_types, registry_history
-from exomem.governance.principal import library_scope
-from exomem.vocabulary import registry
-from exomem.vocabulary.registry import content_hash
+from evermatter import entity_types, registry_history
+from evermatter.governance.principal import library_scope
+from evermatter.vocabulary import registry
+from evermatter.vocabulary.registry import content_hash
 
 
 @pytest.fixture
 def private_instances(configured_boundary, vault):
-    from exomem import state_migration
-    from exomem.vocabulary import registry_specs
+    from evermatter import state_migration
+    from evermatter.vocabulary import registry_specs
 
     config, authenticate = configured_boundary
     public = {"namespace": "Knowledge Base/_Schema/public", "history": "public", "overrides": {}}
@@ -48,9 +48,60 @@ def private_instances(configured_boundary, vault):
     return authenticate
 
 
+def test_an_entity_page_of_a_private_type_edits_its_kind_fields_against_its_own_registry(private_instances, vault):
+    """Catches the kind refusal reading the public entity types: a page of a private type is then
+    refused its own entity type, and an unknown `type` is told the private type does not exist."""
+    from evermatter import commands
+    from evermatter.governance.principal import request_scope
+
+    with request_scope(private_instances("full")):
+        inspected = commands.op_schema_memory(vault, "inspect", subject="entity-types", registry_scope=SCOPE)
+        saved = commands.op_schema_memory(
+            vault, "save", subject="entity-types", registry_scope=SCOPE,
+            expected_hash=inspected["content_hash"], why="Register a private entity type.",
+            proposal={"upsert": {"venue": {
+                "label": "Venue", "guidance": "A recurring meeting place.", "parent": "concept",
+                "attributes": {"folder": "Private Venues", "optional_frontmatter": ["project"]},
+            }}},
+        )
+        assert saved["valid"], saved
+        page = commands.op_connect_memory(
+            vault, "create-entity", entity_type="venue", name="Tidal Ledger",
+            summary="A recurring synthetic ledger.", project="private-project", registry_scope=SCOPE,
+        )["path"]
+        before = (vault / page).read_bytes()
+
+        kept = commands.op_edit(vault, page, "Keep its entity type.", field="entity_type", value="venue",
+                                validate_only=True)
+        assert "error" not in kept, kept
+        with pytest.raises(Exception, match="KIND_UNKNOWN") as refused:
+            commands.op_edit(vault, page, "Set an unknown type.", field="type", value="gizmo")
+        assert "This page's entity type is `venue`" in str(refused.value)
+
+        # Pages of the public instance, which no project or selection binds, keep the public entity types.
+        person = commands.op_connect_memory(
+            vault, "create-entity", entity_type="person", name="Ada Quay", summary="An invented person.",
+            registry_scope="public",
+        )["path"]
+        note = "Knowledge Base/Notes/Insights/public-reading.md"
+        (vault / note).parent.mkdir(parents=True, exist_ok=True)
+        (vault / note).write_text(
+            "---\ntype: insight\nstatus: active\nexomem_id: 33333333-3333-4333-8333-333333333333\n"
+            "title: Public reading\n---\n# Public reading\n\nA plain public note.\n", encoding="utf-8",
+        )
+        assert "error" not in commands.op_edit(vault, note, "Retype it.", field="type", value="pattern",
+                                               validate_only=True)
+        assert "error" not in commands.op_edit(vault, person, "Keep it.", field="entity_type", value="person",
+                                               validate_only=True)
+        with pytest.raises(Exception, match="KIND_UNKNOWN") as public_refused:
+            commands.op_edit(vault, person, "Set an unknown type.", field="type", value="gizmo")
+        assert "This page's entity type is `person`" in str(public_refused.value)
+    assert (vault / page).read_bytes() == before
+
+
 def test_private_relation_alias_records_the_canonical_promoted_edge(private_instances, vault):
-    from exomem import commands, review_state
-    from exomem.governance.principal import request_scope
+    from evermatter import commands, review_state
+    from evermatter.governance.principal import request_scope
 
     with request_scope(private_instances("full")):
         inspected = commands.op_schema_memory(
@@ -103,8 +154,8 @@ def test_private_promotion_is_admitted_before_count_read_or_settlement(
     private_instances, vault, monkeypatch, include_public_subject,
 ):
     """A limited client cannot discover or consume a private registry notice."""
-    from exomem import command_surface, commands, due_state, promotions, review_state
-    from exomem.governance.principal import request_scope
+    from evermatter import command_surface, commands, due_state, promotions, review_state
+    from evermatter.governance.principal import request_scope
 
     monkeypatch.setattr(command_surface, "mcp_caller_identity", lambda: {"session_id": "creator"})
     monkeypatch.setattr(promotions, "write_token", lambda: "one-originating-bulk-write")
@@ -165,11 +216,11 @@ def test_catalogue_ranking_keeps_the_page_selected_status_instance(
     """Equal authored labels in two instances must retain their different multipliers."""
     from test_recall_integration import _PageReadSentinel
 
-    from exomem import find as find_module
-    from exomem import find_policy, lifecycle_statuses
-    from exomem.governance.principal import request_scope
-    from exomem.ranking_config import DEFAULT_RANKING
-    from exomem.vocabulary import instances
+    from evermatter import find as find_module
+    from evermatter import find_policy, lifecycle_statuses
+    from evermatter.governance.principal import request_scope
+    from evermatter.ranking_config import DEFAULT_RANKING
+    from evermatter.vocabulary import instances
 
     who = private_instances("full")
     with request_scope(who):
@@ -218,9 +269,9 @@ def bound_private_session(private_instances, vault, tmp_path, monkeypatch, reque
     import test_authorization_session_wire_reconnect as wire
     from test_vocabulary_authority_lifecycle import _publish_floor_two
 
-    from exomem.governance import authorization_custody, authorization_session_lifecycle, store
-    from exomem.governance.principal import request_scope
-    from exomem.vocabulary import instances
+    from evermatter.governance import authorization_custody, authorization_session_lifecycle, store
+    from evermatter.governance.principal import request_scope
+    from evermatter.vocabulary import instances
 
     transport = private_instances("full")
     with request_scope(transport):
@@ -264,7 +315,7 @@ def bound_private_session(private_instances, vault, tmp_path, monkeypatch, reque
 
 @pytest.fixture
 def private_writer(bound_private_session, vault, tmp_path):
-    from exomem import vocabulary_authority, vocabulary_control, writer_lease
+    from evermatter import vocabulary_authority, vocabulary_control, writer_lease
 
     who, custody = bound_private_session
     now = int(time.time())
@@ -292,9 +343,9 @@ def test_bound_private_session_inspects_and_publishes_with_history_storage(
     bound_private_session, private_instances, private_writer, vault, history_exists,
 ):
     """A signed floor-two session must admit directory metadata before registry publication."""
-    from exomem import commands
-    from exomem.governance import principal
-    from exomem.vocabulary import instances
+    from evermatter import commands
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
 
     who, _custody = bound_private_session
     manager, control = private_writer
@@ -343,10 +394,10 @@ def test_bound_history_metadata_refuses_lost_session_authority(
     bound_private_session, vault, failure,
 ):
     """Owner and open-policy shortcuts cannot retain metadata authority after a session loses custody."""
-    from exomem import commands
-    from exomem.governance import authorization_custody, authorization_session_lifecycle, store
-    from exomem.governance.principal import request_scope
-    from exomem.vocabulary import contract, instances
+    from evermatter import commands
+    from evermatter.governance import authorization_custody, authorization_session_lifecycle, store
+    from evermatter.governance.principal import request_scope
+    from evermatter.vocabulary import contract, instances
 
     who, custody = bound_private_session
     who = replace(who, purpose="registry-editing")
@@ -380,9 +431,9 @@ def test_bound_history_metadata_refuses_physical_substitution(
     bound_private_session, vault, tmp_path, monkeypatch, substitution,
 ):
     """Directory metadata admission must not accept aliases, reserved identities or a file replacement."""
-    from exomem import commands, reserved_paths
-    from exomem.governance.principal import request_scope
-    from exomem.vocabulary import contract, instances
+    from evermatter import commands, reserved_paths
+    from evermatter.governance.principal import request_scope
+    from evermatter.vocabulary import contract, instances
 
     who, _custody = bound_private_session
     with request_scope(who):
@@ -429,10 +480,10 @@ def test_bound_history_metadata_cannot_inherit_an_artifact_byte_grant(
     """A valid grant for private bytes must not lift a default-denied directory or changed bytes."""
     import hashlib
 
-    from exomem import commands
-    from exomem.governance import authorization_session_authority, egress, membership, policy, store
-    from exomem.governance.principal import request_scope
-    from exomem.vocabulary import contract, instances
+    from evermatter import commands
+    from evermatter.governance import authorization_session_authority, egress, membership, policy, store
+    from evermatter.governance.principal import request_scope
+    from evermatter.vocabulary import contract, instances
 
     who, custody = bound_private_session
     with request_scope(who):
@@ -487,10 +538,10 @@ def test_bound_history_metadata_does_not_release_a_withheld_snapshot(
     """Readable directory metadata cannot disclose snapshot bytes without their own current grant."""
     import hashlib
 
-    from exomem import commands
-    from exomem.governance import authorization_session_authority, egress, membership, policy, store
-    from exomem.governance.principal import request_scope
-    from exomem.vocabulary import instances
+    from evermatter import commands
+    from evermatter.governance import authorization_session_authority, egress, membership, policy, store
+    from evermatter.governance.principal import request_scope
+    from evermatter.vocabulary import instances
 
     who, custody = bound_private_session
     with request_scope(who):
@@ -540,9 +591,9 @@ def test_history_refuses_a_denied_snapshot_created_after_preflight(
     bound_private_session, vault, monkeypatch, history_exists,
 ):
     """A safe empty history must not authorize a newly created snapshot's reason."""
-    from exomem import commands
-    from exomem.governance.principal import request_scope
-    from exomem.vocabulary import instances
+    from evermatter import commands
+    from evermatter.governance.principal import request_scope
+    from evermatter.vocabulary import instances
 
     who, _custody = bound_private_session
     with request_scope(who):
@@ -570,9 +621,9 @@ def test_history_refuses_a_denied_snapshot_created_after_preflight(
 def granted_private_snapshot(bound_private_session, vault):
     import hashlib
 
-    from exomem.governance import authorization_session_authority, membership, policy, store
-    from exomem.governance.principal import request_scope
-    from exomem.vocabulary import instances
+    from evermatter.governance import authorization_session_authority, membership, policy, store
+    from evermatter.governance.principal import request_scope
+    from evermatter.vocabulary import instances
 
     who, custody = bound_private_session
     with request_scope(who):
@@ -613,9 +664,9 @@ def test_history_and_restore_refuse_snapshot_authority_lost_after_preflight(
     granted_private_snapshot, private_writer, vault, monkeypatch, operation, change,
 ):
     """Consumed bytes and live custody must remain admitted before parsing or publication."""
-    from exomem import _held_fs_posix, commands
-    from exomem.governance import authorization_session_lifecycle, store
-    from exomem.governance.principal import request_scope
+    from evermatter import _held_fs_posix, commands
+    from evermatter.governance import authorization_session_lifecycle, store
+    from evermatter.governance.principal import request_scope
 
     who, custody, spec, retained, raw, version = granted_private_snapshot
     manager, _control = private_writer
@@ -677,9 +728,9 @@ def test_bootstrap_does_not_reuse_history_after_session_closes(
     bound_private_session, vault, monkeypatch,
 ):
     """A previously populated bootstrap must omit new keys after current custody is lost."""
-    from exomem.governance import authorization_session_lifecycle, store
-    from exomem.governance.principal import request_scope
-    from exomem.vocabulary import bootstrap, instances
+    from evermatter.governance import authorization_session_lifecycle, store
+    from evermatter.governance.principal import request_scope
+    from evermatter.vocabulary import bootstrap, instances
 
     who, custody = bound_private_session
     monkeypatch.setattr(bootstrap, "registry_specs", lambda: {"entity-types": entity_types.SPEC})
@@ -724,9 +775,9 @@ def test_first_use_capture_registers_in_selected_storage_and_can_rearm(
     """A new source kind registers in the selected storage; a restricted writer cannot publish it."""
     from test_source_taxonomy import _capture
 
-    from exomem import source_taxonomy, state_migration
-    from exomem.governance import principal
-    from exomem.vocabulary import instances
+    from evermatter import source_taxonomy, state_migration
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
 
     legacy = source_taxonomy.registry_path(vault)
     with principal.request_scope(private_instances(client)):
@@ -759,7 +810,7 @@ def test_complete_batch_uses_each_staged_instance_definition(private_instances, 
         install_unit_session_boundary,
     )
 
-    from exomem import (
+    from evermatter import (
         epistemic_graph,
         find,
         freshness,
@@ -768,8 +819,8 @@ def test_complete_batch_uses_each_staged_instance_definition(private_instances, 
         vocabulary_effects,
         vocabulary_gate,
     )
-    from exomem import vault as vault_module
-    from exomem.governance import principal
+    from evermatter import vault as vault_module
+    from evermatter.governance import principal
 
     images = []
     for instance, folder, identifier in (
@@ -881,10 +932,10 @@ def test_complete_batch_uses_each_staged_instance_definition(private_instances, 
 
 def test_identical_selected_proposals_review_and_apply_to_their_own_instance(private_instances, vault, tmp_path):
     """The queue must retain both proposals and apply each reviewed target exactly."""
-    from exomem import commands, vocabulary_review, writer_lease
-    from exomem.governance import principal
-    from exomem.vocabulary import contract, instances
-    from exomem.vocabulary_state import VocabularyState
+    from evermatter import commands, vocabulary_review, writer_lease
+    from evermatter.governance import principal
+    from evermatter.vocabulary import contract, instances
+    from evermatter.vocabulary_state import VocabularyState
 
     delta = {"upsert": {"venue": {"label": "Venue", "guidance": "A recurring place.",
                                   "attributes": {"folder": "Venues"}}}}
@@ -939,10 +990,10 @@ def test_private_registry_evidence_checks_its_snapshots_without_loading_public_s
     private_instances, configured_boundary, vault, monkeypatch,
 ):
     """A private-only save must not consume public definitions or retain a changed binding."""
-    from exomem import state_migration, vocabulary_gate_evidence
-    from exomem.governance import principal
-    from exomem.vocabulary import instances
-    from exomem.vocabulary_effects import CanonicalWriteImage
+    from evermatter import state_migration, vocabulary_gate_evidence
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
+    from evermatter.vocabulary_effects import CanonicalWriteImage
 
     with principal.request_scope(private_instances("full")):
         spec = instances.select(vault, entity_types.SPEC, SCOPE, authoring=True)
@@ -984,9 +1035,9 @@ def test_capture_keeps_the_binding_used_to_resolve_a_registered_kind(
     """Rearming between resolution and planning must not repin a capture's meaning."""
     from test_source_taxonomy import _capture
 
-    from exomem import source_taxonomy, state_migration
-    from exomem.governance import principal
-    from exomem.vocabulary import instances
+    from evermatter import source_taxonomy, state_migration
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
 
     original = source_taxonomy.plan_registrations
     with principal.request_scope(private_instances("full")):
@@ -1018,9 +1069,9 @@ def test_reclassification_keeps_its_binding_through_source_publication(
     """A stopped rearm must refuse a correction and restore an already renamed source."""
     from test_source_taxonomy import _capture
 
-    from exomem import move_file, reclassify_source, source_taxonomy, state_migration
-    from exomem.governance import principal
-    from exomem.vocabulary import instances
+    from evermatter import move_file, reclassify_source, source_taxonomy, state_migration
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
 
     with principal.request_scope(private_instances("full")):
         config, _authenticate = configured_boundary
@@ -1077,9 +1128,9 @@ def test_capture_refuses_a_binding_rearmed_after_its_registration_plan(
     """A retained capture plan cannot publish into storage from a previous binding."""
     from test_source_taxonomy import _capture
 
-    from exomem import add, source_taxonomy, state_migration
-    from exomem.governance import principal
-    from exomem.vocabulary import instances
+    from evermatter import add, source_taxonomy, state_migration
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
 
     original = add.batch_atomic_write
     with principal.request_scope(private_instances("full")):
@@ -1105,9 +1156,9 @@ def test_capture_refuses_a_binding_rearmed_after_its_registration_plan(
 @pytest.mark.parametrize(("relation", "changed"), [("venue.near", True), ("relates_to", False)])
 def test_instance_moves_change_extension_meaning_but_keep_core_meaning(private_instances, vault, relation, changed):
     """A move between instances must not relabel a private extension as an unchanged public edge."""
-    from exomem import memory_refs, relation_registry, vocabulary_effects
-    from exomem.governance import principal
-    from exomem.vocabulary import instances
+    from evermatter import memory_refs, relation_registry, vocabulary_effects
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
 
     path = "Knowledge Base/Notes/Insights/connection.md"
     target = "Knowledge Base/Notes/Insights/target.md"
@@ -1132,9 +1183,9 @@ def test_instance_moves_change_extension_meaning_but_keep_core_meaning(private_i
 @pytest.mark.parametrize("operation", ["save-entity-types", "save-relations"])
 def test_legacy_queued_registry_request_applies_to_selected_public_storage(private_instances, vault, tmp_path, operation):
     """A legacy request retains its original public writer and review schema."""
-    from exomem import commands, relation_registry, vocabulary_review, writer_lease
-    from exomem.governance import principal
-    from exomem.vocabulary import contract, instances
+    from evermatter import commands, relation_registry, vocabulary_review, writer_lease
+    from evermatter.governance import principal
+    from evermatter.vocabulary import contract, instances
 
     if operation == "save-entity-types":
         base = entity_types.SPEC
@@ -1170,8 +1221,8 @@ def test_legacy_queued_registry_request_applies_to_selected_public_storage(priva
 
 
 def test_authenticated_private_promotion_cannot_change_public_observations(private_instances, vault):
-    from exomem import commands
-    from exomem.governance import egress, principal
+    from evermatter import commands
+    from evermatter.governance import egress, principal
 
     limited, full = private_instances("limited"), private_instances("full")
     proposal = {"upsert": {"venue": {
@@ -1226,8 +1277,8 @@ def test_authenticated_private_promotion_cannot_change_public_observations(priva
 
 def test_a_limited_client_cannot_publish_a_public_registry_overlay(private_instances, vault):
     """Public vocabulary storage has no scope, so a restricted writer's save is refused and the owner's lands."""
-    from exomem import commands
-    from exomem.governance import principal
+    from evermatter import commands
+    from evermatter.governance import principal
 
     proposal = {"upsert": {"venue": {
         "label": "Venue", "guidance": "A place for recurring meetings.", "parent": "concept",
@@ -1253,8 +1304,8 @@ def test_a_limited_client_cannot_publish_a_public_registry_overlay(private_insta
 
 
 def test_prospective_selector_never_overrides_canonical_destination(private_instances, vault):
-    from exomem.governance import principal
-    from exomem.vocabulary import instances
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
 
     with principal.request_scope(private_instances("full")):
         with pytest.raises(registry.RegistryError, match="binding is ambiguous"):
@@ -1273,8 +1324,8 @@ def test_prospective_selector_never_overrides_canonical_destination(private_inst
 
 
 def test_entity_creation_selects_instance_before_type_derived_folder(private_instances, vault):
-    from exomem import commands, epistemic_graph
-    from exomem.governance import principal
+    from evermatter import commands, epistemic_graph
+    from evermatter.governance import principal
 
     with principal.request_scope(private_instances("full")):
         for selector, folder in (("public", "Public Venues"), (SCOPE, "Private Venues")):
@@ -1317,8 +1368,8 @@ def test_entity_creation_selects_instance_before_type_derived_folder(private_ins
 
 
 def test_legacy_armed_registry_requires_explicit_assignment(configured_boundary, vault):
-    from exomem import commands, state_migration
-    from exomem.governance import principal
+    from evermatter import commands, state_migration
+    from evermatter.governance import principal
 
     _, authenticate = configured_boundary
     authority = state_migration.assert_offline_migration_authority(source="legacy instance assignment fixture")
@@ -1329,7 +1380,7 @@ def test_legacy_armed_registry_requires_explicit_assignment(configured_boundary,
 
 
 def test_explicit_public_history_does_not_override_an_unsafe_companion(private_instances, vault):
-    from exomem.governance import egress, principal
+    from evermatter.governance import egress, principal
 
     path = "Knowledge Base/_Schema/history/public/entity-types/retained.yaml"
     history = vault / path
@@ -1343,8 +1394,8 @@ def test_explicit_public_history_does_not_override_an_unsafe_companion(private_i
 
 
 def test_arming_requires_existing_history_assignment(private_instances, vault):
-    from exomem import state_migration
-    from exomem.governance import connector_boundary
+    from evermatter import state_migration
+    from evermatter.governance import connector_boundary
 
     legacy = registry_history.history_dir(vault, entity_types.SPEC.stem)
     legacy.mkdir(parents=True, exist_ok=True)
@@ -1426,9 +1477,9 @@ def test_private_history_preserves_reason_without_touching_shared_logs(vault: Pa
 
 
 def test_private_heading_read_uses_its_instance_without_publishing_that_meaning(private_instances, vault):
-    from exomem import commands, epistemic_graph, freshness, semantic_contract, semantic_index
-    from exomem.governance import principal
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import commands, epistemic_graph, freshness, semantic_contract, semantic_index
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances, registry_spec
 
     path = "Knowledge Base/Notes/Insights/private-interpretation.md"
     source = (
@@ -1461,10 +1512,10 @@ def test_private_heading_read_uses_its_instance_without_publishing_that_meaning(
 
 def test_a_public_unit_filter_never_names_a_private_extension(private_instances, vault):
     """A private kind spelled like a public filter value is another entry."""
-    from exomem import find as find_module
-    from exomem import freshness, lexstore
-    from exomem.governance import principal
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import find as find_module
+    from evermatter import freshness, lexstore
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances, registry_spec
 
     path = "Knowledge Base/Notes/Insights/private-filter.md"
     (vault / path).parent.mkdir(parents=True, exist_ok=True)
@@ -1497,9 +1548,9 @@ def test_vector_candidates_take_their_selected_meaning_before_the_result_limit(p
     """Hidden or unrecognized occurrences spend no slot; unpublished coverage is never a miss."""
     import numpy as np
 
-    from exomem import embedding_index, semantic_index
-    from exomem.governance import principal
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import embedding_index, semantic_index
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances, registry_spec
 
     heading = "## Container\n\n### Protocol\n- id: local-protocol\n\nShared procedure text.\n"
     pages = {
@@ -1585,9 +1636,9 @@ def test_a_live_revocation_withholds_warm_private_units_but_keeps_the_page_reada
     This catches a warm projection that keeps serving the private interpretation,
     and a refusal that withholds the readable page along with its definitions.
     """
-    from exomem import commands, epistemic_graph, freshness, lexstore, semantic_contract
-    from exomem.governance import principal
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import commands, epistemic_graph, freshness, lexstore, semantic_contract
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances, registry_spec
 
     path = "Knowledge Base/Notes/Insights/revocable-interpretation.md"
     source = (
@@ -1654,9 +1705,9 @@ def test_a_private_unit_update_uses_its_definitions_and_reports_revoked_definiti
     """Public labels cannot reinterpret a private update, or turn withheld units into missing ones."""
     import yaml
 
-    from exomem import commands, freshness, lexstore, semantic_index
-    from exomem.governance import principal
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import commands, freshness, lexstore, semantic_index
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances, registry_spec
 
     path = "Knowledge Base/Notes/Insights/private-update.md"
     source = (
@@ -1768,9 +1819,9 @@ def test_unit_ranking_keeps_only_public_instance_parents_across_requests(
     This catches retention that widens to private meaning, owner-only parents that leak into a
     restricted client's counts, and a warm answer that outlives a revocation.
     """
-    from exomem import call_spans, epistemic_graph, freshness, lexstore
-    from exomem.governance import principal
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import call_spans, epistemic_graph, freshness, lexstore
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances, registry_spec
 
     def write(name: str, extra: str, number: int, content: str) -> str:
         path = f"Knowledge Base/Notes/Insights/{name}.md"
@@ -1837,9 +1888,9 @@ def test_an_owner_only_page_without_units_leaves_the_owner_its_unit_counts(
     counts only the changed parents. This catches a build that treats every owner-only parent as
     private and leaves the owner recounting its whole unit corpus on every rebuild.
     """
-    from exomem import epistemic_graph, freshness, lexstore
-    from exomem.governance import principal
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import epistemic_graph, freshness, lexstore
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances, registry_spec
 
     def write(name: str, extra: str, number: int, content: str) -> str:
         path = f"Knowledge Base/Notes/Insights/{name}.md"
@@ -1882,10 +1933,10 @@ def test_an_owner_only_page_without_units_that_leaves_its_project_still_ranks(
     The earlier build read the owner-only page but kept nothing of it. A build that expects every
     read parent among the kept ones fails on it, and every later search of the set fails too.
     """
-    from exomem import epistemic_graph, freshness, lexstore
-    from exomem import find as find_module
-    from exomem.governance import principal
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import epistemic_graph, freshness, lexstore
+    from evermatter import find as find_module
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances, registry_spec
 
     def write(name: str, extra: str, number: int, content: str) -> str:
         path = f"Knowledge Base/Notes/Insights/{name}.md"
@@ -1935,9 +1986,9 @@ def test_a_limited_client_after_the_owners_patched_unit_build_answers_as_a_cold_
     owner-only page's empty reading in the shared base: the limited client would reuse it instead of
     reading the page itself.
     """
-    from exomem import call_spans, epistemic_graph, freshness, lexstore
-    from exomem.governance import principal
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import call_spans, epistemic_graph, freshness, lexstore
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances, registry_spec
 
     def write(name: str, extra: str, number: int, content: str) -> str:
         path = f"Knowledge Base/Notes/Insights/{name}.md"
@@ -2005,7 +2056,7 @@ def test_a_stopped_unit_build_keeps_the_public_parents_it_finished_and_never_a_p
     """
     import time
 
-    from exomem import (
+    from evermatter import (
         bm25,
         call_spans,
         epistemic_graph,
@@ -2014,8 +2065,8 @@ def test_a_stopped_unit_build_keeps_the_public_parents_it_finished_and_never_a_p
         request_budget,
         working_set,
     )
-    from exomem.governance import principal
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances, registry_spec
 
     def write(name: str, extra: str, number: int, content: str) -> str:
         path = f"Knowledge Base/Notes/Insights/{name}.md"
@@ -2100,9 +2151,9 @@ def test_a_private_page_without_referable_units_still_reports_unavailable_after_
     owner's private reading. If that empty reading were kept, a caller later refused the instance would
     reuse it, skip interpreting the page, and get a complete answer where the cold path says unavailable.
     """
-    from exomem import epistemic_graph, freshness, lexstore
-    from exomem.governance import principal
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import epistemic_graph, freshness, lexstore
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances, registry_spec
 
     def write(name: str, extra: str, number: int, content: str) -> str:
         path = f"Knowledge Base/Notes/Insights/{name}.md"
@@ -2159,9 +2210,9 @@ def test_a_hidden_page_with_a_private_status_never_changes_a_limited_clients_fin
     """
     import shutil
 
-    from exomem import commands, freshness, lexstore, state_migration
-    from exomem.governance import principal
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import commands, freshness, lexstore, state_migration
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances, registry_spec
 
     config, authenticate = configured_boundary
     data = json.loads(config.read_text())
@@ -2186,7 +2237,7 @@ def test_a_hidden_page_with_a_private_status_never_changes_a_limited_clients_fin
         "Links [[Notes/public]].\n" + "public information\n" * 20, encoding="utf-8")
     observed = []
     for root in (vault, twin):
-        monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
         stop = state_migration.assert_offline_migration_authority(source="hidden status twin")
         state_migration.arm_connector_boundary_offline(root, authority=stop)
         with principal.request_scope(authenticate("full")):
@@ -2218,9 +2269,9 @@ def test_a_limited_client_validates_a_planning_value_from_the_bound_public_overl
     It used to admit the unbound default path, which a limited client cannot read,
     and so refused a value the public instance defines.
     """
-    from exomem import planning, planning_values
-    from exomem.governance import principal
-    from exomem.vocabulary import instances
+    from evermatter import planning, planning_values
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
 
     overlay = instances.select(vault, planning_values.SPEC).overlay(vault)
     overlay.parent.mkdir(parents=True, exist_ok=True)
@@ -2237,9 +2288,9 @@ def test_a_legacy_armed_vault_refuses_an_unassigned_planning_value_and_keeps_shi
 
     The selection error used to escape the Planning validator instead of its refusal.
     """
-    from exomem import planning, planning_values, state_migration
-    from exomem.governance import principal
-    from exomem.structured_collections import CollectionError
+    from evermatter import planning, planning_values, state_migration
+    from evermatter.governance import principal
+    from evermatter.structured_collections import CollectionError
 
     _, authenticate = configured_boundary
     overlay = planning_values.registry_path(vault)
@@ -2263,7 +2314,7 @@ MEETING_TYPE_OVERLAY = (
 
 def _blocking_codes(vault, path, page_type, *, overwrite=False):
     """What the write gate blocks for a draft page with no semantic unit."""
-    from exomem import commands
+    from evermatter import commands
 
     validation = commands.op_manage_memory_file(
         vault, operation="create", path=path, content="# Sync\n\nThe crew met.\n",
@@ -2278,9 +2329,9 @@ def test_a_limited_client_classifies_a_note_type_from_the_bound_public_overlay(p
     It used to admit the unbound default path, which a limited client cannot read,
     and so judged a type that the public instance defines as no type at all.
     """
-    from exomem import note_types
-    from exomem.governance import principal
-    from exomem.vocabulary import instances
+    from evermatter import note_types
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
 
     overlay = instances.select(vault, note_types.SPEC).overlay(vault)
     overlay.parent.mkdir(parents=True, exist_ok=True)
@@ -2302,9 +2353,9 @@ def test_a_legacy_armed_vault_refuses_an_unassigned_note_type_and_keeps_shipped_
 
     The selection error used to escape the write gate instead of its refusal.
     """
-    from exomem import note_types, state_migration
-    from exomem.cli_ops import OpError
-    from exomem.governance import principal
+    from evermatter import note_types, state_migration
+    from evermatter.cli_ops import OpError
+    from evermatter.governance import principal
 
     _, authenticate = configured_boundary
     overlay = note_types.registry_path(vault)
@@ -2330,8 +2381,8 @@ def test_a_legacy_armed_vault_reports_unassigned_registries_instead_of_failing_b
     The selection error used to escape the bootstrap's entity, relation and
     source-taxonomy blocks and fail the whole bootstrap.
     """
-    from exomem import commands, entity_types, relation_registry, source_taxonomy, state_migration
-    from exomem.governance import principal
+    from evermatter import commands, entity_types, relation_registry, source_taxonomy, state_migration
+    from evermatter.governance import principal
 
     _, authenticate = configured_boundary
     for spec in (entity_types.SPEC, relation_registry.SPEC, source_taxonomy.KIND_SPEC):
@@ -2357,8 +2408,8 @@ def test_a_limited_client_reads_entity_types_from_the_bound_public_overlay(priva
     They used to admit the unbound default path, which a limited client cannot
     read, and so withheld a type that the public instance defines.
     """
-    from exomem import commands
-    from exomem.governance import principal
+    from evermatter import commands
+    from evermatter.governance import principal
 
     proposal = {"upsert": {"venue": {
         "label": "Venue", "guidance": "A place for recurring meetings.", "parent": "concept",
@@ -2388,8 +2439,8 @@ def test_a_limited_client_resolves_and_observes_the_bound_public_registries(
     They used to admit the unbound default paths, which a limited client cannot
     read, and so refused registries that the public instance defines.
     """
-    from exomem import commands, vocabulary_review
-    from exomem.governance import principal
+    from evermatter import commands, vocabulary_review
+    from evermatter.governance import principal
 
     full, limited = private_instances("full"), private_instances("limited")
     with principal.request_scope(full):
@@ -2437,9 +2488,9 @@ def test_a_private_relation_label_resolves_only_for_a_caller_admitted_to_its_ins
     private_instances, vault
 ):
     """A caller who cannot admit the private instance gets what an unregistered label gets."""
-    from exomem import commands, relation_registry
-    from exomem.governance import principal
-    from exomem.vocabulary import instances
+    from evermatter import commands, relation_registry
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
 
     with principal.request_scope(private_instances("full")):
         overlay = instances.select(vault, relation_registry.SPEC, SCOPE).overlay(vault)
@@ -2477,9 +2528,9 @@ def test_queue_selection_resolves_a_label_in_the_instance_of_the_source_page(
     private_instances, vault
 ):
     """A private page accepts its instance's label; a public page does not know it."""
-    from exomem import relation_queue, relation_registry
-    from exomem.governance import principal
-    from exomem.vocabulary import instances
+    from evermatter import relation_queue, relation_registry
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
 
     notes = vault / "Knowledge Base/Notes"
     with principal.request_scope(private_instances("full")):
@@ -2517,8 +2568,8 @@ def test_bootstrap_vocabulary_describes_one_admitted_instance_and_hides_the_rest
     private_instances, vault
 ):
     """A scope the caller cannot admit reads the same whether it is withheld or absent."""
-    from exomem.governance import principal
-    from exomem.vocabulary import bootstrap, instances
+    from evermatter.governance import principal
+    from evermatter.vocabulary import bootstrap, instances
 
     absent = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
     with principal.request_scope(private_instances("full")):
@@ -2540,8 +2591,8 @@ def test_curation_creates_an_entity_in_its_private_instance_and_binds_that_insta
     private_instances, vault
 ):
     """A create-entity step carries `aliases` and `registry_scope`; a registry move blocks it."""
-    from exomem import commands, curation
-    from exomem.governance import principal
+    from evermatter import commands, curation
+    from evermatter.governance import principal
 
     step = {"step_id": "venue", "kind": "create-entity", "args": {
         "entity_type": "meeting-place", "name": "Private venue",
@@ -2599,8 +2650,8 @@ def test_registry_saves_and_bootstrap_name_the_bound_public_overlay(private_inst
     They used to name the unbound default path while the bytes went to the bound
     path. A limited client reads the bootstrap; only the owner saves a public overlay.
     """
-    from exomem import commands, relation_registry
-    from exomem.governance import principal
+    from evermatter import commands, relation_registry
+    from evermatter.governance import principal
 
     venue = {"schema_version": 1, "entity_types": {"venue": {
         "parent": "concept", "folder": "Venues", "label": "Venue", "aliases": [],
@@ -2629,10 +2680,10 @@ def test_registry_saves_and_bootstrap_name_the_bound_public_overlay(private_inst
 
 def test_an_outcome_takes_the_verdicts_of_its_page_instance(private_instances, vault):
     """A verdict that one instance adds is a valid outcome on that instance's pages only."""
-    from exomem import semantic_language_registry
-    from exomem import vault as vault_module
-    from exomem.governance import principal
-    from exomem.vocabulary import instances
+    from evermatter import semantic_language_registry
+    from evermatter import vault as vault_module
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
 
     path = "Knowledge Base/Notes/Experiments/trial.md"
     private = {"type": "experiment", "projects": ["private-project"], "registry_scope": SCOPE}
@@ -2659,9 +2710,9 @@ def test_an_outcome_takes_the_verdicts_of_its_page_instance(private_instances, v
 @pytest.mark.parametrize("bound_private_session", ["v1"], indirect=True)
 def test_a_read_stops_releasing_the_tie_table_once_its_session_expires(bound_private_session, vault, monkeypatch):
     """A raw-access verdict kept for the whole read would keep releasing the tie table after the session lapsed."""
-    from exomem import vocabulary_topics
-    from exomem.governance import egress, policy
-    from exomem.governance.principal import request_scope
+    from evermatter import vocabulary_topics
+    from evermatter.governance import egress, policy
+    from evermatter.governance.principal import request_scope
 
     who, _custody = bound_private_session
     tie_table = vocabulary_topics.registry_path(vault).relative_to(vault).as_posix()

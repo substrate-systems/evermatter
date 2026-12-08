@@ -13,8 +13,8 @@ import time
 
 import pytest
 
-from exomem import export_transcripts
-from exomem.source_formats import SourceFormat
+from evermatter import export_transcripts
+from evermatter.source_formats import SourceFormat
 
 CHATGPT = SourceFormat(
     "chatgpt-conversations", "conversations.json", ("mapping", "current_node"), "chatgpt-conversations", "session",

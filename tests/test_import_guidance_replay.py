@@ -178,7 +178,7 @@ def seed_a_vault(root: Path, name: str, *, ready_graph: bool) -> tuple[Path, dic
 
 def pages_and_seed_bytes(vault: Path, seed: Path) -> tuple[set[str], bool]:
     """Every markdown page of the vault, and whether each seed file is in the vault byte for byte."""
-    from exomem.kbdir import kb_dirname
+    from evermatter.kbdir import kb_dirname
 
     pages = {path.relative_to(vault).as_posix() for path in vault.rglob("*.md")}
     same = all((vault / kb_dirname() / path.relative_to(seed)).read_bytes() == path.read_bytes() for path in seed.rglob("*") if path.is_file())
@@ -865,8 +865,8 @@ def test_the_replay_stages_the_arms_prompt_hook_in_mcp_mode_under_an_isolated_ho
     commands = json.dumps(settings["hooks"]["UserPromptSubmit"])
     assert "exomem-retrieve-nudge" in commands and "${CLAUDE_PLUGIN_ROOT}" not in commands and str(ROOT) in commands
     assert "--include-hook-events" in fake.argv
-    assert fake.env["EXOMEM_RETRIEVE_INJECT"] == "mcp" and fake.env["EXOMEM_PROMINENCE"] == "balanced"
-    assert Path(fake.env["EXOMEM_HOOK_HOME"]).is_relative_to(tmp_path / "run")
+    assert fake.env["EVERMATTER_RETRIEVE_INJECT"] == "mcp" and fake.env["EVERMATTER_PROMINENCE"] == "balanced"
+    assert Path(fake.env["EVERMATTER_HOOK_HOME"]).is_relative_to(tmp_path / "run")
     assert fake.judge_calls == 0 and row["hook_invocations"] == 1 and row["final_text"] == "Sails at 07:15."
 
 

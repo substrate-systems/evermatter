@@ -14,7 +14,7 @@ from test_vault_store_lifecycle_writers import store_folder
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_readers import damage_every_owned_projection
 
-from exomem import (
+from evermatter import (
     commands,
     delete_directory,
     delete_file,
@@ -23,8 +23,8 @@ from exomem import (
     recover_from_trash,
     writer_lease,
 )
-from exomem import vault as vaults
-from exomem.vault_store import read
+from evermatter import vault as vaults
+from evermatter.vault_store import read
 
 pytestmark = pytest.mark.timeout(900)
 stored, writer, served = read_write.stored, read_write.writer, write_path.served

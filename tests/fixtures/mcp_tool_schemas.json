@@ -1406,7 +1406,7 @@
           },
           "maxItems": 3,
           "type": "array",
-          "description": "Pages this concerns, by their exomem:// ref."
+          "description": "Pages this concerns, by their evermatter:// ref."
         },
         "client": {
           "type": "string"

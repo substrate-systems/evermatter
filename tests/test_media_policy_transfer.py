@@ -16,7 +16,7 @@ from test_media_store import _offload, _preserved
 from test_media_store import selected_store as selected_store
 from test_original_fixity import _stored
 
-from exomem import (
+from evermatter import (
     held_fs,
     media_jobs,
     media_protection,
@@ -25,7 +25,7 @@ from exomem import (
     originals,
     preserve,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 DATA = b"An original for the storage policy."
 

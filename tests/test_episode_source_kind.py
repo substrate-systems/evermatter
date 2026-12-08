@@ -15,10 +15,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import add as add_module
-from exomem import schema as schema_module
-from exomem import source_taxonomy as st
-from exomem.vault import ContentHashMismatchError, content_hash
+from evermatter import add as add_module
+from evermatter import schema as schema_module
+from evermatter import source_taxonomy as st
+from evermatter.vault import ContentHashMismatchError, content_hash
 
 TODAY = dt.datetime(2026, 5, 18, 9, 12, 33, tzinfo=dt.UTC)
 KEY = "ep-" + "a1" * 16
@@ -307,7 +307,7 @@ def test_existing_kinds_render_byte_identically() -> None:
     )
 
     assert article == (
-        "---\ntype: source\nexomem_id: 0123456789abcdef0123456789abcdef\n"
+        "---\ntype: source\nevermatter_id: 0123456789abcdef0123456789abcdef\n"
         "title: Harbor Lamp purchase\nsource_type: article\ndomain: equipment\n"
         "projects: [project-alpha]\ncaptured: 2026-05-18T09:12:33Z\n"
         'url: "https://example.com/lamp"\ntags: [lamp, harbor]\ningested_into: []\n'
@@ -315,7 +315,7 @@ def test_existing_kinds_render_byte_identically() -> None:
         "## Capture\n\nBody text.\n"
     )
     assert session == (
-        "---\ntype: source\nexomem_id: fedcba9876543210fedcba9876543210\n"
+        "---\ntype: source\nevermatter_id: fedcba9876543210fedcba9876543210\n"
         "title: Scope session\nsource_type: session\ncaptured: 2026-05-18\n"
         "tags: []\ningested_into: []\n---\n\n# Scope session\n\n## Capture\n\n"
         "Pasted conversation.\n"
@@ -329,7 +329,7 @@ EPISODES = "Knowledge Base/Sources/Episodes"
 
 
 def _move(vault: Path, door: str, old_path: str, new_path: str, **extra: object) -> dict:
-    from exomem import commands
+    from evermatter import commands
 
     if door == "move_file":
         return commands.op_move_file(vault, old_path=old_path, new_path=new_path, **extra)

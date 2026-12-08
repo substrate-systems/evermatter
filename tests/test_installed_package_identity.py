@@ -26,7 +26,7 @@ def test_controller_reads_older_installed_target_without_the_new_helper(tmp_path
         "print(json.dumps(module.package_identity('installed',role='observer-and-direct-runtime')))"
     )
     observed = subprocess.run(
-        [sys.executable, "-c", command, str(shim)],
+        [sys.executable, "-S", "-c", command, str(shim)],
         cwd=tmp_path,
         env={**os.environ, "PYTHONPATH": str(site)},
         capture_output=True,

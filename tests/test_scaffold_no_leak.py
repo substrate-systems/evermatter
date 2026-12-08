@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-import exomem
-from exomem import semantic_authoring, workflow_skills
-from exomem.public_artifact_privacy import (
+import evermatter
+from evermatter import semantic_authoring, workflow_skills
+from evermatter.public_artifact_privacy import (
     assert_public_artifacts_clean,
     repository_input_paths,
     scan_repository_inputs,
@@ -23,7 +23,7 @@ from exomem.public_artifact_privacy import (
 pytestmark = pytest.mark.reads_repository_docs
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SOURCE = Path(exomem.__file__).resolve().parent
+SOURCE = Path(evermatter.__file__).resolve().parent
 SCAFFOLD = SOURCE / "_scaffold"
 SAMPLE_VAULT = SOURCE / "_sample_vault"
 PUBLIC_INPUTS = tuple(REPO_ROOT / path for path in repository_input_paths(REPO_ROOT))

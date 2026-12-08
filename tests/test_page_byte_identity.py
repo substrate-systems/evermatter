@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import activation_manifest, deferred_write_advisory, memory_refs, semantic_index
-from exomem import find as find_module
-from exomem import vault as vault_module
+from evermatter import activation_manifest, deferred_write_advisory, memory_refs, semantic_index
+from evermatter import find as find_module
+from evermatter import vault as vault_module
 
 
 @pytest.mark.parametrize(
@@ -179,7 +179,7 @@ def test_backfill_refuses_a_page_changed_after_its_read(
 
 
 def test_recovery_refreshes_a_legacy_derived_hash_without_changing_the_page(tmp_path: Path) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     path = tmp_path / "Knowledge Base" / "Notes" / "page.md"
     path.parent.mkdir(parents=True)
@@ -208,7 +208,7 @@ def test_recovery_refreshes_a_legacy_derived_hash_without_changing_the_page(tmp_
 
 
 def test_saved_contract_hashes_and_overwrite_use_its_current_bytes(tmp_path: Path) -> None:
-    from exomem import memory_schema
+    from evermatter import memory_schema
 
     contract = {"schema_version": 1, "name": "example"}
     saved = memory_schema.save_contract(tmp_path, contract)
@@ -228,7 +228,7 @@ def test_saved_contract_hashes_and_overwrite_use_its_current_bytes(tmp_path: Pat
 def test_saved_contract_refuses_drift_after_its_expected_hash_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import memory_schema
+    from evermatter import memory_schema
 
     contract = {"schema_version": 1, "name": "example"}
     saved = memory_schema.save_contract(tmp_path, contract)
@@ -248,7 +248,7 @@ def test_saved_contract_refuses_drift_after_its_expected_hash_check(
 
 
 def test_bounded_embedding_preparation_keeps_the_parent_byte_identity(tmp_path: Path) -> None:
-    from exomem import find_corpus, runtime_resources
+    from evermatter import find_corpus, runtime_resources
 
     path = tmp_path / "Knowledge Base" / "Notes" / "page.md"
     path.parent.mkdir(parents=True)

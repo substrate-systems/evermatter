@@ -11,6 +11,11 @@ prefix-restricted key. cellctl checks the parts against the upload's report
 before it completes the upload, keeps the object for the export TTL,
 presigns short download links on request, and deletes every version at
 expiry or supersede.
+
+A row that names a `recipient` is protected (contain-cloud-controller-compromise D4): the same three steps run
+against the protected executor, which issues each part URL, completes the upload, reads the sealed version back,
+publishes it and removes it. cellctl creates no upload, presigns nothing and touches no object for such a row; it
+only starts the Jobs, records their end and releases the hold.
 """
 from __future__ import annotations
 
@@ -61,6 +66,8 @@ TRANSFER = "transfer"
 STAGING_NOT_RUNNING = "staging_not_running"
 PAUSE_BELOW_COPY_FLOOR = "pause_below_copy_floor"
 TRANSFER_DEADLINE = "transfer_deadline"
+# A protected row that the platform cannot serve: the switch is off, or enrolment never labelled the namespace.
+PROTECTED_EXPORTS_DISABLED = "protected_exports_disabled"
 _MIB = 1024 * 1024
 # C6: CELLCTL_EXPORT_DEADLINE_MINUTES is the deadline for each started 10 GiB of
 # the planned archive, the size of a default cell, so a larger archive gets the
@@ -92,10 +99,16 @@ class ExportRow:
     # contain-cloud-controller-compromise D4: the grant Substrate signed with the request. cellctl only relays
     # it, so it stays out of the row's repr and any log line that prints the row.
     operation_grant: str | None = field(default=None, repr=False)
+    # The owner's age recipient. Substrate writes it with the request, and a row that has one is protected.
+    recipient: str | None = None
 
     def __post_init__(self):
         if str(uuid.UUID(self.export_id)) != self.export_id:
             raise ValueError("invalid export UUID")
+
+    @property
+    def protected(self) -> bool:
+        return self.recipient is not None
 
     @property
     def key(self) -> str:
@@ -155,6 +168,15 @@ def accepted_report(report: dict) -> dict | None:
     return {"bytes": size, "sha256": sha256, "parts": parts, "etag_digest": digest}
 
 
+def accepted_protected_report(report: dict) -> dict | None:
+    """A protected pack's success report: the length and digest it sealed, or None when either is malformed."""
+
+    sha256, size = report.get("sha256"), _count(report.get("bytes"), minimum=1)
+    if size is None or not isinstance(sha256, str) or not _HEX64.fullmatch(sha256):
+        return None
+    return {"bytes": size, "sha256": sha256}
+
+
 def accepted_pause_report(report: dict) -> dict | None:
     """The pause's numbers-only plan report, or None when any count is missing or malformed."""
 
@@ -191,12 +213,18 @@ def export_size(planned_bytes: int) -> ExportSize:
     return ExportSize(max_bytes=planned_bytes, part_bytes=part_bytes, parts=-(-covered // part_bytes))
 
 
-def export_deadline(planned_bytes: int, config: ReconcileConfig = DEFAULT_RECONCILE_CONFIG) -> timedelta:
+def export_deadline(planned_bytes: int, config: ReconcileConfig = DEFAULT_RECONCILE_CONFIG, *,
+                    protected: bool = False) -> timedelta:
     """The deadline after the pause, which the pack, the upload, the verification
     and the part URLs' expiry share: the configured deadline per started 10 GiB
-    of the planned archive."""
+    of the planned archive. A protected export reads the whole sealed version back through the executor
+    inside its pack, so its deadline adds that readback at the configured floor rate."""
 
-    return config.export_deadline * max(1, -(-planned_bytes // DEADLINE_STEP_BYTES))
+    deadline = config.export_deadline * max(1, -(-planned_bytes // DEADLINE_STEP_BYTES))
+    if not protected:
+        return deadline
+    sealed_bound = -(-planned_bytes * SIZE_MARGIN_PERCENT // 100)
+    return deadline + timedelta(seconds=-(-sealed_bound // (config.export_readback_floor_mib * _MIB)))
 
 
 def _copied_bytes(row: CellRow) -> int:
@@ -222,13 +250,15 @@ def pause_window(row: CellRow, config: ReconcileConfig = DEFAULT_RECONCILE_CONFI
 
 def decide_export(row: CellRow, item: ExportRow, observation: ClusterObservation, job: ExportJob, *,
                   now: datetime, config: ReconcileConfig = DEFAULT_RECONCILE_CONFIG,
-                  volume_unavailable: bool = False, slot_free: bool = True) -> Decision | None:
+                  volume_unavailable: bool = False, slot_free: bool = True,
+                  protected_exports: bool = False) -> Decision | None:
     """One pass of the export's pause, or of the newest export while its hold
     is still on. `job` is the pause Job. Returns None when the export leaves
     the cell to routine reconciliation this pass, which it does for good once
     the pause reported (transfer_step continues it). `volume_unavailable` says
     the cell's volume is due to relocate or move, so decide() owns it this
     pass. `slot_free` says its node has room for one more export (D8).
+    `protected_exports` says the platform serves protected rows in this cell's namespace.
     reconcile.py never asks while a cell that has had a volume has no claim."""
 
     if item.cell_id != row.cell_id:
@@ -286,6 +316,9 @@ def decide_export(row: CellRow, item: ExportRow, observation: ClusterObservation
         return release()
     if item.requested_state == "superseded":
         return end("expired", None)
+    if item.protected and not protected_exports:
+        # No Job can render, so no hold starts; a hold already taken ends with the row.
+        return end("failed", EXPORT_FAILED, PROTECTED_EXPORTS_DISABLED)
     if item.observed_state is None:
         if image is None:
             # A cell that never served has no vault to pack.
@@ -298,8 +331,9 @@ def decide_export(row: CellRow, item: ExportRow, observation: ClusterObservation
         if not slot_free:
             # D8: the node's export slot is taken; the hold starts once it frees, so the vault never waits paused.
             return release() if held else None
-        # D8: the pack and the upload run the image the pause runs.
-        return hold(export_transport="create", export_updates={
+        # D8: the pack and the upload run the image the pause runs. A protected row's upload belongs to the
+        # executor, so cellctl creates none.
+        return hold(export_transport=None if item.protected else "create", export_updates={
             "observed_state": "packing", "packing_report": json.dumps({"step": PAUSE, "image": image})})
 
     if job.succeeded:
@@ -366,15 +400,18 @@ def transfer_deadline(item: ExportRow, config: ReconcileConfig = DEFAULT_RECONCI
     state = export_state(item)
     if state.get("step") != TRANSFER:
         return None
-    return datetime.fromisoformat(state["paused_at"]) + export_deadline(state["planned_bytes"], config)
+    return datetime.fromisoformat(state["paused_at"]) + export_deadline(
+        state["planned_bytes"], config, protected=item.protected)
 
 
 def transfer_step(row: CellRow, item: ExportRow, jobs: dict[str, ExportJob], *, now: datetime,
-                  config: ReconcileConfig = DEFAULT_RECONCILE_CONFIG) -> TransferStep | None:
+                  config: ReconcileConfig = DEFAULT_RECONCILE_CONFIG,
+                  protected_exports: bool = False) -> TransferStep | None:
     """One pass of an export whose pause reported, beside the serving runtime.
     The upload Job starts first, so on a Hetzner volume the pack can join its
     node. cellctl completes the upload from the upload's report, then verifies
-    the completed version. Returns None when nothing changes this pass."""
+    the completed version. A protected row runs the same two Jobs and records only their end: the executor
+    completes, verifies and publishes. Returns None when nothing changes this pass."""
 
     state = export_state(item)
     if item.observed_state != "packing" or state.get("step") != TRANSFER or row.desired_state == "deleted":
@@ -390,6 +427,8 @@ def transfer_step(row: CellRow, item: ExportRow, jobs: dict[str, ExportJob], *, 
 
     if item.requested_state == "superseded":
         return end("expired", None)
+    if item.protected:
+        return _protected_transfer_step(item, upload, pack, now=now, config=config, enabled=protected_exports, end=end)
     if item.archive_version_id is not None:
         if verify.succeeded:
             report = verify.report
@@ -427,6 +466,33 @@ def transfer_step(row: CellRow, item: ExportRow, jobs: dict[str, ExportJob], *, 
     return None
 
 
+def _protected_transfer_step(item: ExportRow, upload: ExportJob, pack: ExportJob, *, now: datetime,
+                             config: ReconcileConfig, enabled: bool, end) -> TransferStep | None:
+    if not enabled:
+        return end("failed", EXPORT_FAILED, PROTECTED_EXPORTS_DISABLED)
+    if pack.succeeded:
+        # The pack ends only after the executor published the version it read back in full, so its success is
+        # the outcome. The spool and staging are done with; Substrate shows the export from the attempt row.
+        report = accepted_protected_report(pack.report)
+        if report is None:
+            return end("failed", EXPORT_FAILED)
+        # The row's `ready` state requires the digest (Substrate's exports check). It is the pack's own report,
+        # kept for display only; the executor's attempt row holds the digest and version that a download uses.
+        return TransferStep(stop=(UPLOAD, PACK), remove_staging=True, export_updates={
+            "observed_state": "ready", "error_code": None, "ready_at": now, "expires_at": now + config.export_ttl,
+            "archive_bytes": report["bytes"], "archive_sha256": report["sha256"]})
+    if upload.failed or pack.failed:
+        reported = [job.report.get("error") for job in (pack, upload) if job.failed]
+        return end("failed", next((code for code in reported if code in JOB_FAILURE_CODES), EXPORT_FAILED))
+    if now >= transfer_deadline(item, config):
+        return end("failed", EXPORT_FAILED, TRANSFER_DEADLINE)
+    if not upload.present:
+        return TransferStep(run=UPLOAD)
+    if not pack.present:
+        return TransferStep(run=PACK)
+    return None
+
+
 def settle_step(row: CellRow, item: ExportRow, *, now: datetime,
                 config: ReconcileConfig = DEFAULT_RECONCILE_CONFIG) -> tuple[str, dict] | None:
     """What one pass does to an export no hold is needed for: remove a ready
@@ -436,7 +502,8 @@ def settle_step(row: CellRow, item: ExportRow, *, now: datetime,
     if item.observed_state == "ready":
         if item.requested_state == "superseded" or now >= item.expires_at or row.desired_state == "deleted":
             return "remove", {"observed_state": "expired", "download_url": None, "download_url_expires_at": None}
-        if item.link_requested_at is not None and (
+        # A protected export's link is the one the executor published; cellctl answers no request for it.
+        if not item.protected and item.link_requested_at is not None and (
                 item.link_issued_at is None or item.link_issued_at < item.link_requested_at):
             return "link", {"download_url_expires_at": now + config.export_link_ttl}
         return None

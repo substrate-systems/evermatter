@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, source_capture
+from evermatter import commands, source_capture
 
 
 def test_retyped_timestamp_is_refused_before_source_capture(vault, source_schema):
@@ -53,7 +53,7 @@ def test_text_integrity_assertion_describes_supplied_utf8_bytes(vault, source_sc
 
 
 def test_file_hash_mismatch_does_not_publish_original(vault, source_schema, tmp_path, monkeypatch):
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     original = b"00:12:04 Shipping call\r\n\x00exact bytes\xff"
     staged = tmp_path / "original.bin"
@@ -78,7 +78,7 @@ def test_file_hash_mismatch_does_not_publish_original(vault, source_schema, tmp_
 
 
 def test_exact_original_file_is_preserved_with_its_hash(vault, source_schema, tmp_path, monkeypatch):
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     original = b"\xef\xbb\xbfFirst line\r\n\r\nLast line\x00\xff"
     staged = tmp_path / "original.bin"
@@ -103,7 +103,7 @@ def test_exact_original_file_is_preserved_with_its_hash(vault, source_schema, tm
     assert stored["hash"] == digest
 
 def test_a_committed_save_reply_asks_the_agent_to_update_a_presented_current_state(vault, source_schema):
-    from exomem import mutation_terminal
+    from evermatter import mutation_terminal
 
     leaf = commands.op_capture_source(
         vault, source_schema, title="Applied export", source_kind="session",
@@ -115,7 +115,7 @@ def test_a_committed_save_reply_asks_the_agent_to_update_a_presented_current_sta
 
 
 def test_a_custody_only_save_reply_carries_no_current_state_instruction(vault, source_schema):
-    from exomem import mutation_terminal
+    from evermatter import mutation_terminal
 
     leaf = commands.op_capture_source(
         vault, source_schema, title="Kept export", source_kind="session",

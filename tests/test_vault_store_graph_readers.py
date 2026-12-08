@@ -46,7 +46,7 @@ from test_vault_store_rederive import PROFILES, project, settle_to_the_end, stor
 from test_vault_store_write_path import commits_since
 from test_vault_store_write_path import served as served  # noqa: F401
 
-from exomem import (
+from evermatter import (
     access,
     commands,
     delete_directory,
@@ -66,13 +66,13 @@ from exomem import (
     working_set,
     writer_lease,
 )
-from exomem import vault as vaults
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, preview
-from exomem.governance import egress, lifecycle, page_admission, scope_sets, trusted_views
-from exomem.governance import policy as policy_module
-from exomem.governance.principal import library_scope, request_scope
-from exomem.vault_store import (
+from evermatter import vault as vaults
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, preview
+from evermatter.governance import egress, lifecycle, page_admission, scope_sets, trusted_views
+from evermatter.governance import policy as policy_module
+from evermatter.governance.principal import library_scope, request_scope
+from evermatter.vault_store import (
     derivation,
     mode,
     ownership,
@@ -83,7 +83,7 @@ from exomem.vault_store import (
     targets,
     write,
 )
-from exomem.vocabulary import instances
+from evermatter.vocabulary import instances
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
 CLAIM = f"{INSIGHTS}/Lantern Claim.md"
@@ -358,7 +358,7 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
         if os.name != "nt":
             # The POSIX backend imports `posix`, so a module-level import would stop collection on
             # Windows.
-            from exomem import _held_fs_posix
+            from evermatter import _held_fs_posix
 
             # The held filesystem binds its own native calls, so patching `os` does not reach them.
             # Its `_open` stays: the capability probe requires it in `os.supports_dir_fd`, and on
@@ -438,8 +438,8 @@ def test_a_store_commit_expires_vocabulary_continuations_and_advances_census(vau
     from test_vault_store_migration import DIAGRAM
     from test_vocabulary_projection import fixture_many_edges
 
-    from exomem import relation_census, vocabulary_projection
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter import relation_census, vocabulary_projection
+    from evermatter.collection_store.writer import CollectionWriter
 
     path = fixture_many_edges(vault)
     build_indexes(vault)
@@ -772,7 +772,7 @@ def test_a_store_from_an_older_build_refuses_link_reads_until_its_pass_derives_t
 
     path = connection.store_path(vault)
     with connection.open_writer(path, lease_check=lambda: True) as handle:
-        from exomem.collection_store.writer import CollectionWriter
+        from evermatter.collection_store.writer import CollectionWriter
 
         upgrading = CollectionWriter(vault, handle)
         write.commit(upgrading, put(RIVAL, PAGES[RIVAL].encode()))  # a commit before the pass
@@ -803,9 +803,9 @@ def test_a_store_from_an_older_build_refuses_link_reads_until_its_pass_derives_t
 
 
 #: When set, the plan test writes each graph and link statement's ``EXPLAIN QUERY PLAN`` here: the
-#: plans that tasks.md 3.2 records, run with ``EXOMEM_READERS_DRILL_PAGES`` at scale.
-PLAN_REPORT = os.environ.get("EXOMEM_GRAPH_PLAN_REPORT")
-GENERATED = int(os.environ.get("EXOMEM_READERS_DRILL_PAGES", "40"))
+#: plans that tasks.md 3.2 records, run with ``EVERMATTER_READERS_DRILL_PAGES`` at scale.
+PLAN_REPORT = os.environ.get("EVERMATTER_GRAPH_PLAN_REPORT")
+GENERATED = int(os.environ.get("EVERMATTER_READERS_DRILL_PAGES", "40"))
 
 
 def linked_page(index, *, pages=None):
@@ -813,7 +813,7 @@ def linked_page(index, *, pages=None):
     pages = GENERATED if pages is None else pages
     units = "".join(
         f"- [constraint] The keeper logs observation {unit} of lantern {index}. ^observation-{unit}\n"
-        for unit in range(int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")))
+        for unit in range(int(os.environ.get("EVERMATTER_ADMISSION_DRILL_UNITS", "0")))
     )
     return (
         f"Knowledge Base/Notes/Gen/Page-{index:04d}.md",
@@ -862,7 +862,7 @@ GRAPH_CALLS = {
     ),
 }
 #: When set, the plan test writes each call's median cold and warm milliseconds here.
-DRILL_REPORT = os.environ.get("EXOMEM_GRAPH_DRILL_REPORT")
+DRILL_REPORT = os.environ.get("EVERMATTER_GRAPH_DRILL_REPORT")
 
 
 def graph_and_link_reads(root):
@@ -1221,7 +1221,7 @@ def test_dimension_edges_of_a_restricted_store_caller_read_the_released_edges(va
 def test_each_graph_caller_that_serves_a_restricted_store_caller_reads_the_released_edges(vault):  # noqa: F811
     """Defect: a caller that reaches the graph through its own call, not a tool's entry, reads the whole
     edge table and leaves the withheld page's edges to Python. Each one binds the caller's views itself."""
-    from exomem import context_pack, memory_context, referent_runtime, review_context
+    from evermatter import context_pack, memory_context, referent_runtime, review_context
 
     write_pages(vault)
     restrict_external(vault, 'tags: ["secret"]')
@@ -1305,7 +1305,7 @@ def test_each_released_graph_statement_finds_its_rows_through_an_index(vault):  
     answers stay right, so only the plan shows it. The census reads the whole vault by design and is left out."""
     from test_vault_store_readers import full_reads
 
-    from exomem.graph_released import governed_reads
+    from evermatter.graph_released import governed_reads
 
     write_pages(vault, {**PAGES, **UNIT_PAGES, **mention_pages(3)})
     restrict_external(vault, 'tags: ["secret"]')
@@ -1381,7 +1381,7 @@ def test_the_correction_context_of_a_unit_reads_the_store_snapshot(vault):  # no
         _target_text,
     )
 
-    from exomem import freshness, semantic_index, semantic_language_registry, unit_corrections
+    from evermatter import freshness, semantic_index, semantic_language_registry, unit_corrections
 
     registry = semantic_language_registry.registry_path(vault)
     registry.parent.mkdir(parents=True, exist_ok=True)
@@ -1471,7 +1471,7 @@ def test_stored_family_dimensions_fill_the_limit_before_ranking(stored, writer, 
         )
         assert len(nested["hits"]) == 2
         assert all("qualifying source material" in hit["excerpt"] for hit in nested["hits"])
-        from exomem import request_budget
+        from evermatter import request_budget
 
         for expression in (positive, {"$not": positive}):
             token = request_budget.set_current(request_budget.RequestBudget(seconds=0))
@@ -1760,8 +1760,8 @@ def test_a_family_dimension_does_no_graph_work_for_unrelated_pages(stored, write
 
 def test_stored_family_dimensions_keep_the_authors_private_meaning(vault, private_instances):  # noqa: F811
     """The query's same-named extension cannot replace a private author's family."""
-    from exomem import relation_registry, semantic_language_registry
-    from exomem.vocabulary import instances
+    from evermatter import relation_registry, semantic_language_registry
+    from evermatter.vocabulary import instances
 
     dimension = (
         "schema_version: 1\ndimensions:\n  family_view:\n    labels: {en: Family view}\n"
@@ -1857,7 +1857,7 @@ def test_stored_dimension_resolves_an_unreturned_author_without_parsing_its_page
         write.PagePut(target, target_body),
         write.PagePut(twin, b"---\ntitle: Shared survey\ntags: [secret]\n---\n# Hidden survey\n\nA competitor.\n"),
     )))
-    from exomem import call_spans
+    from evermatter import call_spans
 
     parsed, family_parsed = [], []
     phase, prepared = 0, 0
@@ -1902,7 +1902,7 @@ def test_stored_dimension_resolves_an_unreturned_author_without_parsing_its_page
 
 def test_dimension_preparation_reuses_facts_only_inside_the_same_live_snapshot(stored, writer):  # noqa: F811
     """A second borrowed preparation cannot reuse a closed view or a preceding snapshot's positive membership."""
-    from exomem import epistemic_dimensions, relation_registry, semantic_language_registry
+    from evermatter import epistemic_dimensions, relation_registry, semantic_language_registry
 
     source = "Knowledge Base/Notes/Origin.md"
     target = "Knowledge Base/Notes/Stable target.md"
@@ -1934,7 +1934,7 @@ def test_a_retired_collection_alias_cannot_supply_an_ordinary_family_endpoint(se
     """A legacy alias still resolves to its row but cannot qualify a unit through a removed item file."""
     from test_collection_store_migration import WORK
 
-    from exomem.collection_store import aliases, conversion
+    from evermatter.collection_store import aliases, conversion
 
     (retired,) = writer.connection.execute(
         "SELECT i.view_path FROM items i JOIN collections c USING(collection_id) WHERE c.manifest_path = ? LIMIT 1",
@@ -2363,7 +2363,7 @@ def drill_subprocess_env():
     process, whose warm-up steps would each return at once under that switch.
     """
     path = os.pathsep.join(filter(None, [str(Path(__file__).parent), os.environ.get("PYTHONPATH")]))
-    return {**{key: value for key, value in os.environ.items() if key != "EXOMEM_DISABLE_WARMUP"}, "PYTHONPATH": path}
+    return {**{key: value for key, value in os.environ.items() if key != "EVERMATTER_DISABLE_WARMUP"}, "PYTHONPATH": path}
 
 
 def service_warm_up(root):
@@ -2375,7 +2375,7 @@ def service_warm_up(root):
     import logging
     import time
 
-    from exomem import foreground_priority, readiness, runtime_resources, server_runtime, warmup
+    from evermatter import foreground_priority, readiness, runtime_resources, server_runtime, warmup
 
     done = []
 
@@ -2435,10 +2435,10 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
 
     import yaml
 
-    from exomem import find_corpus, reserved_paths, state_paths, writer_lease
-    from exomem.collection_store import ownership as collection_ownership
-    from exomem.governance import membership, page_admission
-    from exomem.governance.principal import library_scope
+    from evermatter import find_corpus, reserved_paths, state_paths, writer_lease
+    from evermatter.collection_store import ownership as collection_ownership
+    from evermatter.governance import membership, page_admission
+    from evermatter.governance.principal import library_scope
 
     counters = {"scalar_decisions": 0, "page_parses": 0, "yaml_decodes": 0,
                 "ordinary_scalar_decisions": 0, "ordinary_page_parses": 0,
@@ -2559,8 +2559,8 @@ def store_load_verdicts(report):
     import statistics
     import time
 
-    from exomem import latency_watch
-    from exomem.request_latency_contract import load_contract
+    from evermatter import latency_watch
+    from evermatter.request_latency_contract import load_contract
 
     contract = load_contract()
     scopes = contract.references["store-load-drill"]["cells"]
@@ -2610,7 +2610,7 @@ def assert_store_load_budgets(budgets):
     ``budgets`` is the report's `budgets`: its `target_reached` and the verdicts of its `cells`. A run that
     measured only part of what the contract declares, or below the size it declares, must not pass for it.
     """
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     verdicts = budgets["cells"]
     judged = {name: row for name, row in verdicts.items() if row["bar"]}
@@ -2628,7 +2628,7 @@ def drill_series(milliseconds, count=3, warm_up_seconds=1.0):
 
 def test_the_store_load_budgets_fail_a_slow_cell_and_never_pass_a_cell_without_a_bar():
     """A drill that reports medians but judges none of them passes every run, so each verdict is pinned."""
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     contract = load_contract()
     owner_first = contract.bar("store-load-owner-first-read").threshold_ms
@@ -2672,7 +2672,7 @@ def test_the_store_load_budgets_fail_a_slow_cell_and_never_pass_a_cell_without_a
 
 def test_a_run_that_judged_less_than_the_contract_declares_fails_when_it_asserts():
     """Defect: an asserting run that measured only some declared cells passed for all of them."""
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     contract = load_contract()
     owner_first = contract.bar("store-load-owner-first-read").threshold_ms
@@ -2716,8 +2716,8 @@ def test_a_fence_moved_during_a_restricted_store_read_refuses_the_read(
 
     from test_managed_collections_migration import OPERATOR_SECRET
 
-    from exomem import writer_lease
-    from exomem.collection_store import ownership as collection_ownership
+    from evermatter import writer_lease
+    from evermatter.collection_store import ownership as collection_ownership
 
     write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
     commit_linked(writer, 20)
@@ -3101,8 +3101,8 @@ def test_a_store_hub_find_gives_every_caller_the_hits_that_ranking_its_whole_poo
     than that window, and the multipliers lift insights from below the window's raw order above
     the superseded notes that fill it. Every caller must get the hits of a pass over the whole
     pool, and never a withheld page, including a withheld insight that would lead the answer."""
-    from exomem import find_candidates
-    from exomem.ranking_config import DEFAULT_RANKING
+    from evermatter import find_candidates
+    from evermatter.ranking_config import DEFAULT_RANKING
 
     limit = 5
     hub = "Knowledge Base/Notes/Hub"
@@ -3189,7 +3189,7 @@ def test_a_store_hub_find_gives_every_caller_the_hits_that_reading_the_whole_cat
     removes and adds pool pages. No answer holds a withheld page or a page outside the pool, and at
     a limit above the pool each caller gets every matching page that it may read. A scene frame
     still answers as its video, which the kept rows name as its parent."""
-    from exomem.ranking_config import DEFAULT_RANKING
+    from evermatter.ranking_config import DEFAULT_RANKING
 
     hub, strays = "Knowledge Base/Notes/Hub", "Knowledge Base/Notes/Stray"
     link = "as [[Lantern Claim]] says."
@@ -3295,7 +3295,7 @@ def test_a_stores_ordering_rows_equal_its_full_ranking_rows_field_for_field(stor
     must be the full ranking row's, including a status that is not a plain string."""
     import dataclasses
 
-    from exomem import find_types
+    from evermatter import find_types
 
     media = "Knowledge Base/media/lighthouse.mp4"
     pages = {
@@ -3357,20 +3357,20 @@ def test_a_stored_ranking_row_with_a_mistyped_text_field_declines_a_slim_read_as
         assert (result.readiness.complete, result.value) == (False, None), kwargs
 
 
-@pytest.mark.skipif(not os.environ.get("EXOMEM_ADMISSION_DRILL_REPORT"), reason="Explicit load drill")
+@pytest.mark.skipif(not os.environ.get("EVERMATTER_ADMISSION_DRILL_REPORT"), reason="Explicit load drill")
 # A mark overrides `--timeout`, so the dispatched drill at the load target sets its own limit here.
-@pytest.mark.timeout(int(os.environ.get("EXOMEM_ADMISSION_DRILL_TIMEOUT_SECONDS", "1800")))
+@pytest.mark.timeout(int(os.environ.get("EVERMATTER_ADMISSION_DRILL_TIMEOUT_SECONDS", "1800")))
 def test_restricted_admission_drill(stored, writer):  # noqa: F811
     """Measure a realistic hub before and after commits and owner-pass revision bumps."""
     import statistics
     import subprocess
 
-    from exomem.governance import membership
-    from exomem.request_latency_contract import load_contract
+    from evermatter.governance import membership
+    from evermatter.request_latency_contract import load_contract
 
-    links = int(os.environ.get("EXOMEM_ADMISSION_DRILL_LINKS", str(GENERATED)))
+    links = int(os.environ.get("EVERMATTER_ADMISSION_DRILL_LINKS", str(GENERATED)))
     # The degree sweep reads smaller hubs of the same corpus: the first `degree` pages also link to their anchor.
-    degrees = [int(value) for value in os.environ.get("EXOMEM_ADMISSION_DRILL_DEGREES", "").split(",") if value]
+    degrees = [int(value) for value in os.environ.get("EVERMATTER_ADMISSION_DRILL_DEGREES", "").split(",") if value]
     anchors = {degree: CLAIM if degree == links else f"{INSIGHTS}/Sweep {degree}.md" for degree in degrees}
     for rel in (CLAIM, EVIDENCE, RIVAL):
         write.commit(writer, put(rel, PAGES[rel].encode()))
@@ -3382,14 +3382,14 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                   sweep_degrees=tuple(degree for degree, anchor in anchors.items() if anchor != CLAIM))
     restrict_external(stored, 'tags: ["cohort-0"]')
     report = {"pages": GENERATED, "hub_links": links, "host": host_identity(),
-              "units_per_page": int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")), "samples": {}}
-    report_path = Path(os.environ["EXOMEM_ADMISSION_DRILL_REPORT"])
-    repeats = int(os.environ.get("EXOMEM_ADMISSION_DRILL_REPEATS", "3"))
+              "units_per_page": int(os.environ.get("EVERMATTER_ADMISSION_DRILL_UNITS", "0")), "samples": {}}
+    report_path = Path(os.environ["EVERMATTER_ADMISSION_DRILL_REPORT"])
+    repeats = int(os.environ.get("EVERMATTER_ADMISSION_DRILL_REPEATS", "3"))
     # The default callers and states are the ones a bar declares; a profile run names others, such as the cold process.
     declared = [cell.split("/") for cell in declared_store_load_cells(load_contract())]
-    callers = os.environ.get("EXOMEM_ADMISSION_DRILL_CALLERS", ",".join(dict.fromkeys(caller for caller, _, _ in declared))).split(",")
-    operations = os.environ.get("EXOMEM_ADMISSION_DRILL_OPERATIONS", "participants,find").split(",")
-    states = os.environ.get("EXOMEM_ADMISSION_DRILL_STATES", ",".join(dict.fromkeys(state for _, _, state in declared))).split(",")
+    callers = os.environ.get("EVERMATTER_ADMISSION_DRILL_CALLERS", ",".join(dict.fromkeys(caller for caller, _, _ in declared))).split(",")
+    operations = os.environ.get("EVERMATTER_ADMISSION_DRILL_OPERATIONS", "participants,find").split(",")
+    states = os.environ.get("EVERMATTER_ADMISSION_DRILL_STATES", ",".join(dict.fromkeys(state for _, _, state in declared))).split(",")
     for caller in callers:
         scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
         selector = '["cohort-0"]' if caller != "most withheld" else (
@@ -3482,7 +3482,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                 "pass": {"covered": first_pass["covered"], "seconds": first_pass["wall"], "batches": first_pass["batches"]},
             }
         if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_admission'").fetchone():
-            from exomem.governance import page_admission, policy
+            from evermatter.governance import page_admission, policy
 
             facts = snapshot.connection.execute("SELECT path, simple, subject FROM page_admission").fetchall()
             subjects = [page_admission._subject(raw, path) for path, simple, raw in facts if simple]
@@ -3499,7 +3499,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
         # is old and the pass derives them all. The epoch digests `VERSION`, so moving it here stands for a release.
         from unittest import mock
 
-        from exomem.collection_store import runtime
+        from evermatter.collection_store import runtime
 
         with mock.patch.object(scope_sets, "VERSION", scope_sets.VERSION + 1):
             moved = scope_sets.current_basis(stored).epoch
@@ -3525,11 +3525,11 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
             "constants": {"FOREGROUND_GRACE_SECONDS": runtime.FOREGROUND_GRACE_SECONDS,
                           "MAINTENANCE_DEFER_SECONDS": runtime.MAINTENANCE_DEFER_SECONDS},
         }
-    if profile_path := os.environ.get("EXOMEM_ADMISSION_DRILL_PROFILE"):
+    if profile_path := os.environ.get("EVERMATTER_ADMISSION_DRILL_PROFILE"):
         import cProfile
         import pstats
 
-        named = [cell for cell in os.environ.get("EXOMEM_ADMISSION_DRILL_PROFILE_CELLS", "").split(";") if cell]
+        named = [cell for cell in os.environ.get("EVERMATTER_ADMISSION_DRILL_PROFILE_CELLS", "").split(";") if cell]
         slowest = named or sorted(
             report["samples"],
             key=lambda cell: statistics.median(sample["ms"] for sample in report["samples"][cell]),
@@ -3587,5 +3587,5 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
         print(f"{row['verdict']}: {name} median {row['p50_ms']:.0f} ms of {row['samples']} against {row['ceiling_ms']}")
     print(f"target_reached: {report['budgets']['target_reached']}")
     # The workflow sets this; a local profile run reads the verdicts from the report instead.
-    if os.environ.get("EXOMEM_ADMISSION_DRILL_ASSERT_BUDGETS"):
+    if os.environ.get("EVERMATTER_ADMISSION_DRILL_ASSERT_BUDGETS"):
         assert_store_load_budgets(report["budgets"])

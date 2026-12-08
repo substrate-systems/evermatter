@@ -7,14 +7,14 @@ from typing import Any
 
 import pytest
 
-from exomem.governance.principal import RequestPrincipal
-from exomem.vocabulary_authority import (
+from evermatter.governance.principal import RequestPrincipal
+from evermatter.vocabulary_authority import (
     AuthorityStatus,
     VocabularyAuthorityUnavailable,
     _deployment_floor_for_adapter,
     _trusted_owner_decision_for_adapter,
 )
-from exomem.vocabulary_control import OwnerControlIntent, VocabularyControl
+from evermatter.vocabulary_control import OwnerControlIntent, VocabularyControl
 
 
 @dataclass

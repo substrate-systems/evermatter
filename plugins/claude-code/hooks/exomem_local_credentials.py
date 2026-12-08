@@ -13,15 +13,15 @@ and body, and never holds the secret or opens a connection itself.
 
 Sources, in the order a lane resolves them:
 
-- `EXOMEM_LOCAL_TOKEN_FILE` names a local client token (`exomem auth
-  issue-local`). With a local port (`EXOMEM_LOCAL_PORT`, else the managed
+- `EVERMATTER_LOCAL_TOKEN_FILE` names a local client token (`exomem auth
+  issue-local`). With a local port (`EVERMATTER_LOCAL_PORT`, else the managed
   install's `service.env`) it yields the `local` lane: the managed service's
   local listener on `127.0.0.1`.
-- `EXOMEM_REST_API_KEY` in the environment, else the same name in the managed
-  install's `service.env` (`EXOMEM_SERVICE_ENV` overrides its path), yields the
+- `EVERMATTER_REST_API_KEY` in the environment, else the same name in the managed
+  install's `service.env` (`EVERMATTER_SERVICE_ENV` overrides its path), yields the
   `rest` lane against the hook's configured REST origin.
 
-A key read from `service.env` travels only to loopback: an `EXOMEM_HOST` that
+A key read from `service.env` travels only to loopback: an `EVERMATTER_HOST` that
 points anywhere else yields no `rest` lane for it, so the hook cannot become the
 primitive that posts a key it lifted off disk, plus the prompt, to another host.
 A key the user exported into the environment keeps its configured host, since
@@ -115,28 +115,28 @@ class Lane:
 
 
 def _rename_aliases(environ: MutableMapping[str, str]) -> list[str]:
-    """Rename each alias name in `environ` into its EXOMEM_ name and remove the alias names.
+    """Rename each alias name in `environ` into its EVERMATTER_ name and remove the alias names.
 
-    Copy of `exomem.env_compat.rename_settings` for a hook, which cannot import the
-    package; `tests/test_setting_names_in_step.py` keeps the copy in step. EVERMATTER_X then
-    KB_MCP_X fills EXOMEM_X only when it is unset. Returns the EVERMATTER_ names whose
-    value differs from a set EXOMEM_ name. This hook reads one credential, and a conflict
+    Copy of `evermatter.env_compat.rename_settings` for a hook, which cannot import the
+    package; `tests/test_setting_names_in_step.py` keeps the copy in step. EXOMEM_X then
+    KB_MCP_X fills EVERMATTER_X only when it is unset. Returns the EXOMEM_ names whose
+    value differs from a set EVERMATTER_ name. This hook reads one credential, and a conflict
     over it is unclear which credential to send, so its caller treats every conflict as a refusal.
     """
     conflicts: list[str] = []
-    for prefix in ("EVERMATTER_", "KB_MCP_"):  # the product's closed naming history
+    for prefix in ("EXOMEM_", "KB_MCP_"):  # the product's closed naming history
         for name in [name for name in environ if name.startswith(prefix)]:
             value = environ.pop(name)
-            canonical = "EXOMEM_" + name[len(prefix) :]
+            canonical = "EVERMATTER_" + name[len(prefix) :]
             if canonical not in environ:
                 environ[canonical] = value
-            elif prefix == "EVERMATTER_" and environ[canonical] != value:
+            elif prefix == "EXOMEM_" and environ[canonical] != value:
                 conflicts.append(name)
     return conflicts
 
 
 def service_env_path() -> Path | None:
-    explicit = os.environ.get("EXOMEM_SERVICE_ENV", "").strip()
+    explicit = os.environ.get("EVERMATTER_SERVICE_ENV", "").strip()
     if explicit:
         return Path(explicit).expanduser()
     if os.name == "nt":
@@ -150,8 +150,8 @@ def service_env_path() -> Path | None:
 def service_env_value(name: str, path: Path | None) -> str:
     """Read the last dotenv value of each name, as python-dotenv does, keeping the install's quoting.
 
-    The file's EVERMATTER_ and KB_MCP_ names fill an unset EXOMEM_ name. When the file sets
-    EVERMATTER_X and EXOMEM_X to different values it returns nothing: it never picks one.
+    The file's EXOMEM_ and KB_MCP_ names fill an unset EVERMATTER_ name. When the file sets
+    EXOMEM_X and EVERMATTER_X to different values it returns nothing: it never picks one.
     """
     if path is None:
         return ""
@@ -162,7 +162,7 @@ def service_env_value(name: str, path: Path | None) -> str:
     found: dict[str, str] = {}
     for candidate in (
         name,
-        *(prefix + name[len("EXOMEM_") :] for prefix in ("EVERMATTER_", "KB_MCP_")),
+        *(prefix + name[len("EVERMATTER_") :] for prefix in ("EXOMEM_", "KB_MCP_")),
     ):
         for line in text.splitlines():
             match = re.match(rf"^\s*{re.escape(candidate)}\s*=\s*(.*)$", line)
@@ -181,17 +181,17 @@ def service_env_value(name: str, path: Path | None) -> str:
 
 def rest_key() -> tuple[str, str]:
     """Return the key and its origin without logging either."""
-    key = os.environ.get("EXOMEM_REST_API_KEY", "").strip()
+    key = os.environ.get("EVERMATTER_REST_API_KEY", "").strip()
     if key:
         return key, "env"
-    key = service_env_value("EXOMEM_REST_API_KEY", service_env_path())
+    key = service_env_value("EVERMATTER_REST_API_KEY", service_env_path())
     return (key, "file") if key else ("", "")
 
 
 def local_port() -> int | None:
     """The managed service's local listener port: this env, else `service.env`."""
-    value = os.environ.get("EXOMEM_LOCAL_PORT", "").strip() or service_env_value(
-        "EXOMEM_LOCAL_PORT", service_env_path()
+    value = os.environ.get("EVERMATTER_LOCAL_PORT", "").strip() or service_env_value(
+        "EVERMATTER_LOCAL_PORT", service_env_path()
     )
     if not value.isascii() or not value.isdigit():
         return None
@@ -201,7 +201,7 @@ def local_port() -> int | None:
 
 def local_credential() -> tuple[str, int | None]:
     """Read the explicitly issued loopback token, never a provider OAuth token."""
-    path = os.environ.get("EXOMEM_LOCAL_TOKEN_FILE", "").strip()
+    path = os.environ.get("EVERMATTER_LOCAL_TOKEN_FILE", "").strip()
     if not path:
         return "", None
     try:

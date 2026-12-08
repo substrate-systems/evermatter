@@ -7,9 +7,9 @@ import datetime as dt
 import pytest
 from test_vault_store_write_path import coordinator_url, served, stored, vault, writer  # noqa: F401
 
-from exomem import adopt, create_file, link, preserve
-from exomem import vault as vault_module
-from exomem.vault_store import read, write
+from evermatter import adopt, create_file, link, preserve
+from evermatter import vault as vault_module
+from evermatter.vault_store import read, write
 
 pytestmark = pytest.mark.timeout(180)
 

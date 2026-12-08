@@ -15,8 +15,11 @@ All under the resolved log directory (`logging_config.resolve_log_dir()`):
 per-platform location for a packaged (wheel) install with no override:
 `%ProgramData%\exomem\logs` on Windows (machine-wide, since the service
 commonly runs as `LocalSystem` while the `exomem` CLI runs as the logged-in
-user), `~/Library/Logs/Exomem` on macOS, `$XDG_STATE_HOME/exomem/logs`
-(falling back to `~/.local/state/exomem/logs`) on Linux. `evermatter doctor`
+user), `~/Library/Logs/Exomem` on macOS, `$XDG_STATE_HOME/evermatter/logs`
+(falling back to `~/.local/state/evermatter/logs`) on Linux, or the same path under
+`exomem` on a machine set up before the rename, until `evermatter move-state` renames
+it (the move runs on Linux, macOS and Windows and re-pins every service that uses
+the state). `evermatter doctor`
 reports the resolved path under the `observability` check's `log_dir` detail
 (`--json`), so a misresolved directory is never silent. Every file below
 resolves through this SAME function — none of them may compute their own
@@ -156,7 +159,7 @@ identify which branch a historical attempt took.
 
 ## Event schema
 
-A structured log record (`src/exomem/log_events.py`) carries:
+A structured log record (`src/evermatter/log_events.py`) carries:
 
 - `event` — a machine-readable name from a fixed catalog (`tool_start`,
   `tool_success`, `tool_failure`, `rest_failure`, `hosted_call`,
@@ -593,7 +596,7 @@ the call path and never changes a call's result.
 
 ## Metrics
 
-`src/exomem/metrics.py` is one process-wide registry (counters + fixed-bucket
+`src/evermatter/metrics.py` is one process-wide registry (counters + fixed-bucket
 histograms) exposed at `GET /metrics.json` (beside `/health/ready`,
 unauthenticated, `Cache-Control: no-store`). It persists to the writer-lease
 state directory every `EVERMATTER_METRICS_SNAPSHOT_SECONDS` (default 60; `0`

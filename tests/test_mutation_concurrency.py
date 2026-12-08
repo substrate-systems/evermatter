@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, preserve, schema
-from exomem.cli_ops import OpError
-from exomem.writer_lease import LeaseConfig, LeaseManager
+from evermatter import commands, preserve, schema
+from evermatter.cli_ops import OpError
+from evermatter.writer_lease import LeaseConfig, LeaseManager
 
 #: The wall-clock shape of every contention test in this file.
 #:
@@ -56,7 +56,7 @@ def _add_command():
 def test_twenty_concurrent_real_captures_leave_complete_vault_state(
     vault: Path, source_schema
 ) -> None:
-    assert os.environ["EXOMEM_DISABLE_EMBEDDINGS"] == "1"
+    assert os.environ["EVERMATTER_DISABLE_EMBEDDINGS"] == "1"
     state_dir = vault.parent / "mutation-state"
     manager = LeaseManager(LeaseConfig(state_dir=state_dir), mutation_timeout_seconds=0.05)
     retry_manager = LeaseManager(LeaseConfig(state_dir=state_dir), mutation_timeout_seconds=0.05)

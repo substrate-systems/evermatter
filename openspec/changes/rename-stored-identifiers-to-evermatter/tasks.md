@@ -6,10 +6,10 @@
 
 ## 2. Note identity: readers and writers (D1, D2)
 
-- [ ] 2.1 Add one accessor that reads note identity and returns an integrity error for two different values, and one writer that writes `evermatter_id`. Route every read and write through them.
+- [x] 2.1 Add one accessor that reads note identity and returns an integrity error for two different values, and one writer that writes `evermatter_id`. Route every read and write through them.
 - [x] 2.2 Keep a conflicting note in the index without an identity, resolve neither value, and report it in the audit.
-- [ ] 2.3 Update the scaffold's frontmatter reference and skill text to name `evermatter_id`.
-- [ ] 2.4 Ship every comparison over reference text through the stored spelling, collection grants included, in a readers release before the writer flip. Prove a rollback from the writers release with the product E2E's compatible-application step pinned to the published readers release (it covers the collection store), and with the other-scheme unit cases for the other stores.
+- [x] 2.3 Update the scaffold's frontmatter reference and skill text to name `evermatter_id`.
+- [x] 2.4 Ship every comparison over reference text through the stored spelling, collection grants included, in a readers release before the writer flip. Prove a rollback from the writers release with the product E2E's compatible-application step pinned to the published readers release (it covers the collection store), and with the other-scheme unit cases for the other stores.
 
 ## 3. Note identity: the rewrite job (D3)
 
@@ -20,12 +20,13 @@
 
 ## 4. Reference scheme (D4)
 
-- [ ] 4.1 Emit `evermatter://` for new references from one emitter. Resolve both schemes, and register MCP resources under both. After the flip, check that no tool result carries `exomem://` except where it echoes the caller's input.
+- [x] 4.1 Emit `evermatter://` for new references from one emitter. Resolve both schemes, and register MCP resources under both. After the flip, check that no tool result carries `exomem://` except where it echoes the caller's input.
 
 ## 5. Package and state (D5, D6)
 
 - [ ] 5.1 Rename the import package to `evermatter` in an announced freeze window. Ship the `exomem` alias package with the same module objects and `python -m` entry points, and re-target `kb_mcp`. Move the internal settings names and every in-process writer to `EVERMATTER_X` in the same commit.
-- [ ] 5.2 Add the explicit command that stops the service and renames the state directory, the mode config and the import journals. Make readers fall back to the old paths.
+- [ ] 5.2 Add the explicit command that renames the state directory, the mode config and the import journals on Linux, macOS and Windows, after it stops and re-pins every installed service whose pin lies inside a moving location. Every location takes its name from one decision anchored on the state home, so a machine that never runs the command keeps working.
+- [ ] 5.4 Move the installer-owned paths, `%ProgramData%\exomem` and the local unit names (`$XDG_CONFIG_HOME/exomem`, `$XDG_DATA_HOME/exomem/service`, `~/Library/Application Support/Exomem`, `exomem.service`, `com.exomem`, NSSM `exomem`) through the installer and upgrade path: readers first, new installs on the new names, and an existing machine moves only on the owner's explicit request with an undo.
 
 ## 6. Cloud infrastructure (D7)
 
@@ -37,4 +38,4 @@
 
 Archive this change after `rename-agent-surfaces-to-evermatter`, because both modify the same requirement. At archive, rename the requirement "Exomem Is the Canonical Internal Name" to "Evermatter Is the Canonical Internal Name", and update the spec's Purpose to match.
 
-- [ ] 7.1 On or after 2027-11-23, review use of the alias package and the old state-path fallback, and remove each only with evidence.
+- [ ] 7.1 On or after 2027-11-23, review use of the alias package, the old state-path fallback and the state-move links, and remove each only with evidence from every supported platform.

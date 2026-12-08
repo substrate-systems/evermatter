@@ -3,7 +3,7 @@
 # Evermatter Cloud plugin operations
 
 Claude and OpenAI packages use the same hand-authored skill and workflow files
-under `src/exomem/_scaffold/_Schema/`. `plugins/cloud/definition.json` contains
+under `src/evermatter/_scaffold/_Schema/`. `plugins/cloud/definition.json` contains
 public identity and listing URLs. The existing Cloud MCP/OAuth connection serves
 the `product-cloud` surface. Self-hosted Claude Code remains the separate
 `plugins/claude-code` package; historical Hosted Alpha packages are not current
@@ -56,7 +56,7 @@ added as a connector. Its hooks then activate that existing connection. The
 hooked edition would add a second server that points at Evermatter Cloud.
 
 The server edition, `claude-server`, is a template that ships inside the Python
-package at `src/exomem/_plugins/claude-server.zip`, outside the marketplace. It
+package at `src/evermatter/_plugins/claude-server.zip`, outside the marketplace. It
 carries the hooked edition's hooks and skills and a server at the reserved origin
 `https://server.invalid`. A self-hosted server with `EVERMATTER_BASE_URL` serves it at
 `/claude-plugin.zip`, with its own origin in place of the placeholder and a plugin

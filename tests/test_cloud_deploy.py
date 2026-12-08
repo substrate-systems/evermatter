@@ -52,7 +52,7 @@ NOW = datetime(2026, 11, 10, 11, 0, tzinfo=UTC)
 LAG_RESOLVED = [(cloud_deploy.RELEASE_BEHIND_ALERT, False), (cloud_deploy.CELL_PINNED_ALERT, False)]
 FAILING_RESOLVED = (cloud_deploy.FAILING_ALERT, False)
 # Only the chart and controller's test and Markdown files changed since the platform's release.
-TESTS_AND_DOCS = ["infra/cellctl/tests/test_reconcile.py", "infra/helm/platform/OWNERSHIP.md", "src/exomem/server.py"]
+TESTS_AND_DOCS = ["infra/cellctl/tests/test_reconcile.py", "infra/helm/platform/OWNERSHIP.md", "src/evermatter/server.py"]
 CHART_CHANGE = ["infra/helm/platform/templates/cellctl.yaml"]
 
 
@@ -247,7 +247,8 @@ def test_the_deploy_chart_and_release_name_the_same_cell_image_repositories() ->
         if str(step.get("with", {}).get("subject-name", "")).startswith("ghcr.io/")
     }
     newest = next(iter(cloud_deploy.CELL_IMAGE_BUILDERS))
-    assert published == {newest, f"{newest}-cellctl", f"{newest}-key-custodian", f"{newest}-protected-executor"}
+    assert published == {newest, f"{newest}-cellctl", f"{newest}-key-custodian", f"{newest}-protected-executor",
+                         f"{newest}-release-verifier"}
 
 
 @pytest.mark.parametrize("answer", ["substrate_error_image_seen", "substrate_error_release_older"])
@@ -530,7 +531,7 @@ def test_the_gate_globs_select_the_chart_and_controller_build_inputs() -> None:
 
     assert cloud_deploy.platform_inputs([
         "infra/helm/platform/templates/cloud-gateway.yaml", "infra/cellctl/src/cellctl/reconcile.py",
-        "infra/cellctl/tests/test_rollout.py", "infra/helm/platform/OWNERSHIP.md", "src/exomem/server.py",
+        "infra/cellctl/tests/test_rollout.py", "infra/helm/platform/OWNERSHIP.md", "src/evermatter/server.py",
         "infra/helm/platform/files/upgrade-barriers-v1.json",
     ], include, exclude) == [
         "infra/helm/platform/templates/cloud-gateway.yaml", "infra/cellctl/src/cellctl/reconcile.py",

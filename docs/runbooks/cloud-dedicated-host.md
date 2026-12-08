@@ -1063,11 +1063,11 @@ its kubelet client certificate.
 
 If step 4 reports that the server token changed, do not restart K3s. With the
 old token in its configuration, the server would no longer find its bootstrap
-data in etcd. While the server runs, rotate the token back to the escrowed
+data in etcd. While the server runs, rotate the token back to the selected escrowed
 server token, then run step 4 again:
 
 ```bash
-sops decrypt --extract '["token"]' infra/secrets/escrow/k3s-server-token.v1.sops.json \
+sops decrypt --extract '["token"]' infra/secrets/escrow/k3s-server-token.v2.sops.json \
   | ssh exomem-admin@<server> "sudo sh -c 'read -r t; test -n \"\$t\" && exec k3s token rotate --new-token \"\$t\"'"
 ```
 

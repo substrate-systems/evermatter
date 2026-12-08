@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import reserved_paths, state_migration, state_paths
-from exomem.collection_store import connection
-from exomem.kbdir import kb_dirname
+from evermatter import reserved_paths, state_migration, state_paths
+from evermatter.collection_store import connection
+from evermatter.kbdir import kb_dirname
 
 STORE_DESCRIPTOR = "collection-store"
 
@@ -69,7 +69,7 @@ def test_the_store_resolves_under_the_external_state_root(tmp_path: Path) -> Non
     path = connection.store_path(vault)
     assert path == state_paths.vault_state_dir(vault) / "collections.sqlite"
     assert vault not in path.parents
-    assert Path(os.environ["EXOMEM_STATE_ROOT"]) in path.parents
+    assert Path(os.environ["EVERMATTER_STATE_ROOT"]) in path.parents
 
 
 @pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
@@ -139,10 +139,10 @@ def test_state_adoption_never_deletes_the_store(tmp_path: Path, keep: str) -> No
 def test_index_rebuilds_leave_the_store_untouched(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands, lexstore
-    from exomem import reconcile as reconcile_module
+    from evermatter import commands, lexstore
+    from evermatter import reconcile as reconcile_module
 
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     store = _make_store(vault)
     before = _fingerprint(store)
 

@@ -57,7 +57,7 @@ def test_uv_writer_version_is_pinned_across_repository_surfaces() -> None:
     assert f'UV_VERSION: "{UV_VERSION}"' in _read(
         ".github/workflows/hosted-infrastructure.yml"
     )
-    for dockerfile in ("infra/cellctl/Dockerfile", "infra/key-custodian/Dockerfile"):
+    for dockerfile in ("infra/cellctl/Dockerfile", "infra/key-custodian/Dockerfile", "infra/release-verifier/Dockerfile"):
         assert f"'uv=={UV_VERSION} --hash=" in _read(dockerfile), dockerfile
 
 
@@ -78,11 +78,11 @@ def test_ci_checks_and_never_rewrites_the_root_lockfile() -> None:
 
 def test_cloud_python_images_share_one_pinned_base() -> None:
     """A base-image bump in one Dockerfile must not leave the key custodian, which
-    holds the key-creating credential, on an older base."""
+    holds the key-creating credential, or the release verifier on an older base."""
     pinned = re.search(r"^PYTHON_SLIM_IMAGE=(\S+)$", _read("infra/tool-versions.env"), re.M)
     assert pinned is not None
 
-    for dockerfile in ("infra/cellctl/Dockerfile", "infra/key-custodian/Dockerfile"):
+    for dockerfile in ("infra/cellctl/Dockerfile", "infra/key-custodian/Dockerfile", "infra/release-verifier/Dockerfile"):
         assert f"ARG PYTHON_IMAGE={pinned.group(1)}\n" in _read(dockerfile), dockerfile
     assert f'PYTHON_IMAGE = "{pinned.group(1)}"' in _read(
         "infra/cloud-rehearsal/src/cloud_rehearsal/build.py"

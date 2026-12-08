@@ -10,10 +10,10 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from exomem import cloud_executor_service as service
-from exomem.cloud_restore_executor import PermissionRefused, PermissionUnavailable
-from exomem.cloud_restore_permission import RESTORE_PERMISSION_PATH
-from exomem.cloud_service_config import ServiceConfigError
+from evermatter import cloud_executor_service as service
+from evermatter.cloud_restore_executor import PermissionRefused, PermissionUnavailable
+from evermatter.cloud_restore_permission import RESTORE_PERMISSION_PATH
+from evermatter.cloud_service_config import ServiceConfigError
 from prometheus_client import CollectorRegistry
 
 KEY = (
@@ -84,7 +84,7 @@ def _raising(error: Exception) -> Callable[[], str]:
 
 
 async def _post(issuer: Issuer, *, headers: dict[str, str] | None = None, content: str | None = None) -> httpx.Response:
-    app = service.restore_app(issuer, CollectorRegistry())
+    app = service.executor_app(service.restore_route(issuer, CollectorRegistry()))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://executor") as client:
         return await client.post(
             RESTORE_PERMISSION_PATH, headers={"authorization": "Bearer worker.token"} | (headers or {}),
@@ -133,7 +133,7 @@ async def test_a_request_that_is_not_a_permission_request_is_never_retried(heade
 
 async def test_a_request_beyond_the_routes_capacity_is_told_to_come_back() -> None:
     hold = asyncio.Event()
-    app = service.restore_app(Issuer(hold=hold), CollectorRegistry())
+    app = service.executor_app(service.restore_route(Issuer(hold=hold), CollectorRegistry()))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://executor") as client:
         calls = [
             asyncio.create_task(client.post(RESTORE_PERMISSION_PATH, json=BODY, headers={"authorization": "Bearer t"}))
