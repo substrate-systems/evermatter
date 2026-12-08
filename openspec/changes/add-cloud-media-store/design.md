@@ -168,7 +168,7 @@ This contract does not imply that tenant lock or its delivery channel is impleme
 | In the store, any version | Nobody without the media key. The provider and the edge hold only ciphertext and keyed names. |
 | The media key | Whoever can unwrap the cell root: the platform in standard mode, or the tenant in tenant-locked mode. The tenant-held claim applies only after `lock_complete_at`. |
 | In the cell during processing, hydration or playback | The cell runtime. An operator with live node access can deliberately read unlocked content; the access record does not prevent that attack. |
-| On its way to the owner | The public TLS edge and the gateway, which see requests and responses in transit, as the privacy copy already discloses. |
+| On its way to the owner | The public TLS edge and the gateway, which see requests and responses in transit, as the privacy copy already discloses. Whoever holds the redirected gateway address can read that one file until its ticket expires. |
 | In an export | The packing step decrypts without public egress (D8). The archive follows `hosted-vault-portability`: a plain ZIP over the owner's authorized export path. Key custody does not change that delivery contract. |
 
 The privacy copy states this custody truthfully (`cloud-operator-access`).
