@@ -480,6 +480,7 @@ def _read_frame(output, path: str, inline_bytes: int) -> tuple[tuple[int, int], 
 def _decode_in_child(
     spool, store: Path, suffix: str, side: int | None, crop: Region | None,
     inline_bytes: int, inline_side: int, path: str,
+    # Test seams: no product caller passes them; tests inject the clock and the process starter.
     *, clock: Callable[[], float] | None = None,
     start_process: Callable[..., subprocess.Popen] | None = None,
 ) -> tuple[tuple[int, int], tuple[int, int], str | None, bytes, bool]:
