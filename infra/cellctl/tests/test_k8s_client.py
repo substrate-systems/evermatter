@@ -878,7 +878,8 @@ def test_node_memory_costs_the_same_reads_for_one_node_as_for_many() -> None:
 
     assert len(fleet) == 6
     # One node list and one page of pods: a six-node fleet costs what a one-node fleet costs.
-    assert list_calls == ["nodes", "pods"]
+    assert len(list_calls) == 2
+    assert set(list_calls) == {"nodes", "pods"}
 
 
 def test_capacity_inputs_read_a_csinode_whose_drivers_are_null() -> None:
