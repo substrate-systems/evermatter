@@ -444,7 +444,7 @@ def _terraform_show_plan(options: Options, plan: Path) -> str:
     return next((line for line in result.stdout.splitlines() if line.startswith("Plan:")), "")
 
 
-def _delete_planArtifacts(work_dir: Path) -> None:
+def _delete_plan_artifacts(work_dir: Path) -> None:
     for path in (work_dir / "etcd.plan", work_dir / "etcd.plan.review.json"):
         try:
             path.unlink()
@@ -589,7 +589,7 @@ def _step10(options: Options, state: State) -> str:
         raise RotationError("failed", f"exit {result.returncode}", 1)
     line = _terraform_show_plan(options, plan)
     if line != PLAN_LINE:
-        _delete_planArtifacts(options.work_dir)
+        _delete_plan_artifacts(options.work_dir)
         raise RotationError("refused", line or "no Terraform plan summary", 2)
     return PLAN_LINE
 
@@ -611,7 +611,7 @@ def _step11(options: Options, state: State) -> str:
         if result.returncode != 0:
             raise RotationError("failed", f"exit {result.returncode}", 1)
     finally:
-        _delete_planArtifacts(options.work_dir)
+        _delete_plan_artifacts(options.work_dir)
     return "plan applied"
 
 
@@ -758,10 +758,12 @@ def _probe_token(options: Options, token: str, user: str) -> int:
         "curl -sS -o /dev/null -w '%{http_code}' -K - "
         "--cacert /var/lib/rancher/k3s/server/tls/server-ca.crt https://127.0.0.1:6443/v1-k3s/readyz"
     )
+    # Basic auth takes the bare password; a full K10 token carries it after `::<user>:`.
+    password = token.split(f"::{user}:")[-1]
     deadline = time.monotonic() + 3 * 60
     code = 0
     while True:
-        result = _node(options, script, input_text=token + "\n", timeout=60)
+        result = _node(options, script, input_text=password + "\n", timeout=60)
         try:
             code = int(result.stdout.strip()) if result.returncode == 0 else 0
         except ValueError:

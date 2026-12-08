@@ -140,6 +140,8 @@ def test_k3s_credentials_render_to_root_only_files_not_config(tmp_path: Path) ->
     )
     unit = rendered["k3s.service"].read_text(encoding="utf-8")
     assert "EnvironmentFile=/etc/rancher/k3s/etcd-s3.env" in unit
+    for sentinel in SENTINELS:
+        assert sentinel not in unit
 
     for task in [*server_tasks, agent_task]:
         module = next(value for key, value in task.items() if key.startswith("ansible.builtin.") and isinstance(value, dict))

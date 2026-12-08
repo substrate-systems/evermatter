@@ -461,7 +461,7 @@ Expected result: `cat /proc/mdstat` shows every array rebuilding, then `[UU]`.
 A `RESOLVED: cell-array-degraded` email follows within a few minutes of the
 rebuild finishing. After the last `site.yml` run, every peer holds the host's new public key and the tunnel is up.
 The removed disk held the old WireGuard key, the agent token
-(`/etc/rancher/k3s/config.yaml`) and the agent's kubelet client certificate
+(`/etc/rancher/k3s/join-token`) and the agent's kubelet client certificate
 unencrypted. Unless the provider confirms that it destroyed the disk,
 [rotate the agent token](#rotate-the-agent-token), then
 [the client CA](#rotate-the-client-ca).
