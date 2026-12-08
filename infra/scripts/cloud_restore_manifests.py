@@ -71,12 +71,12 @@ from cellctl.manifests import (  # noqa: E402
     _restic_repo,
     backup_job_store,
     is_restic_verification_pod_spec,
-    namespace_name,
     render_cell_manifests,
     render_original_offer_job,
     render_restore_job,
 )
 from cellctl.storage_config import parse_storage_config  # noqa: E402
+from keycustodian.cells import namespace_name, namespace_names  # noqa: E402
 
 CELL_ID_RE = re.compile(r"[a-z2-7]{16}")  # shape check: a cell ID is 16 base32 characters
 DIGEST_IMAGE_RE = re.compile(r"@sha256:[a-f0-9]{64}$")
@@ -342,11 +342,20 @@ def platform_settings(deployment: dict) -> PlatformSettings:
 
 
 def _read_cell_namespace(kubeconfig: str, cell_id: str) -> tuple[str, dict]:
-    source = namespace_name(cell_id)
-    metadata = _get(kubeconfig, "namespace", source)["metadata"]
-    if metadata["labels"].get("exomem.io/cloud-cell") != cell_id:
-        raise ValueError(f"{source} is not the namespace of cell {cell_id}")
-    return source, metadata
+    found: list[tuple[str, dict]] = []
+    for source in namespace_names(cell_id):
+        try:
+            metadata = _get(kubeconfig, "namespace", source)["metadata"]
+        except RuntimeError:
+            continue
+        if metadata.get("labels", {}).get("exomem.io/cloud-cell") == cell_id:
+            found.append((source, metadata))
+    if len(found) != 1:
+        names = " or ".join(namespace_names(cell_id))
+        raise ValueError(
+            f"exactly one of {names} must exist and carry exomem.io/cloud-cell={cell_id}; check both namespaces"
+        )
+    return found[0]
 
 
 def _check_cell_namespace(kubeconfig: str, cell_id: str) -> str:
@@ -621,7 +630,7 @@ def print_running_pods(kubeconfig: str, cell_id: str, except_pod: str) -> None:
         raise ValueError("not a cell ID")
     if except_pod and not POD_NAME_RE.fullmatch(except_pod):
         raise ValueError("not a pod name")
-    for name in _running_pods(kubeconfig, namespace_name(cell_id), except_pod=except_pod):
+    for name in _running_pods(kubeconfig, _check_cell_namespace(kubeconfig, cell_id), except_pod=except_pod):
         print(name)
 
 

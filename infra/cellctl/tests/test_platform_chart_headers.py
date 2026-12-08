@@ -1267,15 +1267,15 @@ def test_connect_subresources_in_cell_namespaces_are_admitted_only_for_break_gla
     # namespaces (exo-scratch-<cell id>-<8 hex>), which hold a restored
     # plaintext vault.
     scope = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
-    assert "matches('^exo-cell-[a-z2-7]{16}$')" in " ".join(v["expression"] for v in scope["spec"]["validations"])
-    guarded = "^exo-(cell-[a-z2-7]{16}|scratch-[a-z2-7]{16}-[0-9a-f]{8})$"
+    assert "matches('^(exo-cell-|evm-cell-)[a-z2-7]{16}$')" in " ".join(v["expression"] for v in scope["spec"]["validations"])
+    guarded = "^((exo|evm)-cell-[a-z2-7]{16}|exo-scratch-[a-z2-7]{16}-[0-9a-f]{8})$"
     assert f"request.namespace.matches('{guarded}')" in expression
     import re
 
     pattern = re.compile(guarded)
-    for name in ("exo-cell-" + "a" * 16, "exo-scratch-" + "a" * 16 + "-0123abcd"):
+    for name in ("exo-cell-" + "a" * 16, "evm-cell-" + "a" * 16, "exo-scratch-" + "a" * 16 + "-0123abcd"):
         assert pattern.fullmatch(name), name
-    for name in ("exo-cell-" + "a" * 15, "exo-scratch-" + "a" * 16, "exo-scratch-" + "a" * 8, "exomem-cloud", "exo-cell-" + "A" * 16):
+    for name in ("exo-cell-" + "a" * 15, "exo-scratch-" + "a" * 16, "exo-scratch-" + "a" * 8, "exomem-cloud", "exo-cell-" + "A" * 16, "evm-scratch-" + "a" * 16 + "-0123abcd"):
         assert not pattern.fullmatch(name), name
     binding = _find(documents, "ValidatingAdmissionPolicyBinding", "exomem-cell-connect-guard")["spec"]
     assert binding == {"policyName": "exomem-cell-connect-guard", "validationActions": ["Deny"]}
@@ -1386,12 +1386,15 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
     assert env["CELLCTL_ARTIFACT_BROKER_URL"] == "http://10.43.0.25:8767"
     assert env["CELLCTL_ARTIFACT_BROKER_CELL_IDS"] == '["aaaaaaaaaaaaaaaa"]'
     policies = _find(documents, "NetworkPolicy", "exomem-artifact-broker")["spec"]
-    peer, = policies["ingress"][0]["from"]
+    legacy_peer, new_peer = policies["ingress"][0]["from"]
     assert policies["ingress"][0]["ports"] == [{"protocol": "TCP", "port": 8767}]
-    assert _selects(peer["namespaceSelector"], {"exomem.io/cloud-cell": "aaaaaaaaaaaaaaaa", "kubernetes.io/metadata.name": "exo-cell-aaaaaaaaaaaaaaaa"})
-    assert not _selects(peer["namespaceSelector"], {"exomem.io/cloud-cell": "bbbbbbbbbbbbbbbb", "kubernetes.io/metadata.name": "exo-cell-bbbbbbbbbbbbbbbb"})
-    assert _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa"})
-    assert not _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa", "exomem.io/cell-job": "backup"})
+    assert _selects(legacy_peer["namespaceSelector"], {"exomem.io/cloud-cell": "aaaaaaaaaaaaaaaa", "kubernetes.io/metadata.name": "exo-cell-aaaaaaaaaaaaaaaa"})
+    assert not _selects(legacy_peer["namespaceSelector"], {"exomem.io/cloud-cell": "aaaaaaaaaaaaaaaa", "kubernetes.io/metadata.name": "evm-cell-aaaaaaaaaaaaaaaa"})
+    assert _selects(new_peer["namespaceSelector"], {"exomem.io/cloud-cell": "aaaaaaaaaaaaaaaa", "kubernetes.io/metadata.name": "evm-cell-aaaaaaaaaaaaaaaa"})
+    assert not _selects(new_peer["namespaceSelector"], {"exomem.io/cloud-cell": "bbbbbbbbbbbbbbbb", "kubernetes.io/metadata.name": "evm-cell-bbbbbbbbbbbbbbbb"})
+    for peer in (legacy_peer, new_peer):
+        assert _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa"})
+        assert not _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa", "exomem.io/cell-job": "backup"})
     https, dns = policies["egress"]
     assert https["ports"] == [{"protocol": "TCP", "port": 443}]
     values = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text())
@@ -1912,7 +1915,7 @@ EVERY_ROUTE_ARGS = (
 
 def _cloud_route_matches(documents: list[dict[str, Any]]) -> list[str]:
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
-    assert len(routes) == 8, "the test must cover every route the chart can render"
+    assert len(routes) == 9, "the test must cover every route the chart can render"
     return [route["match"] for route in routes]
 
 
@@ -2547,12 +2550,15 @@ def test_media_slot_lease_holds_no_secret_reaches_nothing_and_admits_only_cell_r
     assert service["ports"] == [{"name": "http", "port": 8768, "targetPort": "http", "protocol": "TCP"}]
     policy = _find(documents, "NetworkPolicy", "exomem-media-slot-lease")["spec"]
     assert policy["policyTypes"] == ["Ingress", "Egress"] and "egress" not in policy
-    peer, = policy["ingress"][0]["from"]
+    legacy_peer, new_peer = policy["ingress"][0]["from"]
     assert policy["ingress"][0]["ports"] == [{"protocol": "TCP", "port": 8768}]
     runtime = {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa"}
-    assert _selects(peer["podSelector"], runtime)
-    assert not _selects(peer["podSelector"], {**runtime, "exomem.io/cell-job": "backup"})
-    assert not _selects(peer["podSelector"], {**runtime, "exomem.io/cell": "bbbbbbbbbbbbbbbb"})
+    assert _selects(legacy_peer["namespaceSelector"], {"exomem.io/cloud-cell": "aaaaaaaaaaaaaaaa", "kubernetes.io/metadata.name": "exo-cell-aaaaaaaaaaaaaaaa"})
+    assert _selects(new_peer["namespaceSelector"], {"exomem.io/cloud-cell": "aaaaaaaaaaaaaaaa", "kubernetes.io/metadata.name": "evm-cell-aaaaaaaaaaaaaaaa"})
+    for peer in (legacy_peer, new_peer):
+        assert _selects(peer["podSelector"], runtime)
+        assert not _selects(peer["podSelector"], {**runtime, "exomem.io/cell-job": "backup"})
+        assert not _selects(peer["podSelector"], {**runtime, "exomem.io/cell": "bbbbbbbbbbbbbbbb"})
     controller = _find(documents, "Deployment", "cellctl")["spec"]["template"]["spec"]["containers"][0]
     env = {e["name"]: e.get("value") for e in controller["env"]}
     assert env["CELLCTL_MEDIA_SLOT_URL"] == "http://10.43.0.26:8768"

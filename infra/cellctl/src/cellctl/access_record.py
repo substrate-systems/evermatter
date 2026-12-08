@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 import boto3
 from botocore.config import Config
+from keycustodian.cells import LEGACY_NAMESPACE_PREFIX, NEW_NAMESPACE_PREFIX
 
 from . import db
 from .state import PodPlacement
@@ -279,7 +280,7 @@ async def derive_receipts(connection, reader: AccessVersionReader) -> int:
         f"INSERT INTO exomem_cloud_access_entries ({','.join(ENTRY_COLUMNS)}) "
         "SELECT cell.cell_id,record.id FROM exomem_cloud_access_records record "
         "JOIN exomem_cloud_cells cell ON "
-        "(record.namespace='exo-cell-'||cell.cell_id AND record.kind='kubernetes' "
+        "(record.namespace IN ($3||cell.cell_id,$4||cell.cell_id) AND record.kind='kubernetes' "
         " AND (record.resource='secrets' OR record.subresource IN ('exec','attach','portforward','proxy','ephemeralcontainers'))) "
         "OR (record.kind IN ('node_session','sudo') AND EXISTS (SELECT 1 FROM exomem_cloud_placements placement "
         " WHERE placement.cell_id=cell.cell_id AND placement.node=record.node "
@@ -299,10 +300,12 @@ async def derive_receipts(connection, reader: AccessVersionReader) -> int:
         "WHERE record.kind IN ('kubernetes','node_session','sudo') "
         "AND NOT EXISTS (SELECT 1 FROM exomem_cloud_access_entries entry "
         " WHERE entry.cell_id=cell.cell_id AND entry.record_id=record.id) "
-        "ORDER BY record.provider_at,record.id LIMIT $3 "
+        "ORDER BY record.provider_at,record.id LIMIT $5 "
         "ON CONFLICT (cell_id,record_id) DO NOTHING",
         reader.config.platform_namespace,
         f"/apis/apps/v1/namespaces/{reader.config.platform_namespace}/deployments/{reader.config.platform_workload}",
+        LEGACY_NAMESPACE_PREFIX,
+        NEW_NAMESPACE_PREFIX,
         reader.config.max_records,
     )
     return processed

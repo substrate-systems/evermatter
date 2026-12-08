@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import get_args
 
 import httpx
-from keycustodian.cells import NAMESPACE_PREFIX, cell_id_from_namespace
+from keycustodian.cells import cell_id_from_namespace, namespace_names
 from keycustodian.deletion_grant import DELETIONS_CONFIGMAP
 from kubernetes import client as k8s
 from kubernetes.client.rest import ApiException
@@ -90,7 +90,6 @@ from .manifests import (
     clone_claim_name,
     hold_job_name,
     is_restic_verification_pod_spec,
-    namespace_name,
     restic_verification_invocation,
     snapshot_backup_name,
 )
@@ -299,7 +298,7 @@ class ClusterClient:
 
     def delete_secret(self, namespace: str, name: str, *, cell_id: str) -> bool:
         """Mutate a Secret only after the namespace API proves its expected cell ownership."""
-        if namespace != namespace_name(cell_id):
+        if cell_id_from_namespace(namespace) != cell_id:
             return False
         try:
             owner = self._core.read_namespace(namespace)
@@ -844,7 +843,7 @@ class ClusterClient:
         placements: dict[str, list[PodPlacement]] = {}
         for pod in self._core.list_pod_for_all_namespaces().items:
             cell_id = namespaces.get(pod.metadata.namespace)
-            if cell_id not in cells or pod.metadata.namespace != namespace_name(cell_id):
+            if cell_id not in cells or cell_id_from_namespace(pod.metadata.namespace) != cell_id:
                 continue
             owner = next((owner for owner in (pod.metadata.owner_references or [])
                           if owner.controller and owners.get((pod.metadata.namespace, owner.uid)) == owner.kind), None)
@@ -928,23 +927,29 @@ class ClusterClient:
                 family_secret_references = None
         observations: dict[str, ClusterObservation | Exception] = {}
         for cell_id, namespace in cells.items():
+            names = namespace_names(cell_id)
+            other = next((name for name in names if name != namespace), None)
+            twin_exists = other in namespaces if other is not None else False
             namespace_obj = namespaces.get(namespace)
             if namespace_obj is None:
-                observations[cell_id] = ClusterObservation()
+                observations[cell_id] = ClusterObservation(namespace_twin_exists=twin_exists)
                 continue
             pvc = pvcs.get(namespace)
             pv_name = pvc.spec.volume_name if pvc and pvc.spec else None
             try:
-                observations[cell_id] = self._observation(
-                    namespace,
-                    namespace_obj,
-                    pvc,
-                    pvs.get(pv_name) if pv_name else None,
-                    statefulsets.get(namespace),
-                    pods.get(namespace, []),
-                    node_presence,
-                    family_secret_references,
-                    node_custody,
+                observations[cell_id] = replace(
+                    self._observation(
+                        namespace,
+                        namespace_obj,
+                        pvc,
+                        pvs.get(pv_name) if pv_name else None,
+                        statefulsets.get(namespace),
+                        pods.get(namespace, []),
+                        node_presence,
+                        family_secret_references,
+                        node_custody,
+                    ),
+                    namespace_twin_exists=twin_exists,
                 )
             except Exception as error:  # noqa: BLE001 - H4: one cell's failure is that cell's alone
                 observations[cell_id] = error
@@ -1120,7 +1125,10 @@ class ClusterClient:
         if backup_family_request:
             local = self._storage_config.local
             request = FamilyRequest.parse(backup_family_request)
-            name = snapshot_backup_name(SNAPSHOT_NAME, namespace.removeprefix(NAMESPACE_PREFIX), None, request)
+            cell_id = cell_id_from_namespace(namespace)
+            if cell_id is None:
+                raise ValueError("not a cell namespace")
+            name = snapshot_backup_name(SNAPSHOT_NAME, cell_id, None, request)
             secret_referenced = (None if family_secret_references is None or local is None else
                                  (local.reservation_namespace, name) in family_secret_references)
         return ClusterObservation(
@@ -1214,7 +1222,9 @@ class ClusterClient:
         names; the clone shares the snapshot's hold digest."""
 
         request = FamilyRequest.parse(family_raw) if family_raw else None
-        cell_id = namespace.removeprefix(NAMESPACE_PREFIX)
+        cell_id = cell_id_from_namespace(namespace)
+        if cell_id is None:
+            raise ValueError("not a cell namespace")
         if volume_snapshot_name is not None:
             snapshot_name = volume_snapshot_name
             clone_name = clone_claim_name(volume_snapshot_name)
@@ -1287,17 +1297,20 @@ class ClusterClient:
 
     # -- absence checks (D10) --
 
-    def namespace_absent(self, name: str) -> bool:
-        return self._get_namespace(name) is None
+    def cell_namespaces_absent(self, cell_id: str) -> bool:
+        """True when neither of the cell's namespace names exists."""
 
-    def pv_absent_for_namespace(self, namespace: str) -> bool:
-        """True when no PersistentVolume's `claimRef` points at `namespace`
-        (cluster-scoped list, using the existing persistentvolumes get/list
-        right — D10 amendment)."""
+        return all(self._get_namespace(name) is None for name in namespace_names(cell_id))
 
+    def cell_volumes_absent(self, cell_id: str) -> bool:
+        """True when no PersistentVolume's `claimRef` points at either of the
+        cell's namespace names (cluster-scoped list, using the existing
+        persistentvolumes get/list right — D10 amendment)."""
+
+        names = set(namespace_names(cell_id))
         volumes = self._core.list_persistent_volume().items
         return not any(
-            pv.spec and pv.spec.claim_ref and pv.spec.claim_ref.namespace == namespace
+            pv.spec and pv.spec.claim_ref and pv.spec.claim_ref.namespace in names
             for pv in volumes
         )
 
@@ -1355,7 +1368,7 @@ class ClusterClient:
             namespace = pv_namespace.get(pv_name) if pv_name else None
             attachments.append(AttachmentReservation(node=node, volume=pv_name or attachment.metadata.name,
                                                      cell_id=cell_id_from_namespace(namespace)))
-            if namespace is None or not namespace.startswith(NAMESPACE_PREFIX):
+            if namespace is None or cell_id_from_namespace(namespace) is None:
                 non_cell_attachments[node] = non_cell_attachments.get(node, 0) + 1
 
         reserved_nodes = (set(allocatable) | set(attachments_used)) - general_nodes

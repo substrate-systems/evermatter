@@ -41,7 +41,7 @@ from .cells import (
     OBJECT_STORE_KEY_SECRET,
     OBJECT_STORE_KEY_SECRET_FIELD,
     cell_id_from_namespace,
-    namespace_name,
+    namespace_names,
 )
 from .deletion_grant import (
     DELETIONS_CONFIGMAP,
@@ -103,6 +103,18 @@ def ensure_cell_key(
     cell_id = cell_id_from_namespace(name)
     # A deleting namespace refuses the Secret, so a key made for it would be stranded.
     if cell_id is None or namespace.metadata.deletion_timestamp is not None or cell_id in granted:
+        return False
+    names = namespace_names(cell_id)
+    other = names[0] if name == names[1] else names[1]
+    # Release boundary: an older custodian ignores evm-cell namespaces, so the
+    # writer flip waits until this custodian runs everywhere.
+    try:
+        core.read_namespace(other)
+    except ApiException as error:
+        if error.status != 404:
+            raise
+    else:
+        logger.error("key custodian: cell %s has both namespaces; refusing to rotate its object-store key", cell_id)
         return False
     if _secret_exists(core, name):
         return False
@@ -193,14 +205,17 @@ class Purger:
         return True
 
     def _namespace_exists(self, cell_id: str) -> bool:
-        # A direct GET, never a cache: a namespace that appears again stops the purge at once.
-        try:
-            self.core.read_namespace(namespace_name(cell_id))
-        except ApiException as error:
-            if error.status == 404:
-                return False
-            raise
-        return True
+        # A direct GET, never a cache: a namespace that appears again under either
+        # name stops the purge at once.
+        for name in namespace_names(cell_id):
+            try:
+                self.core.read_namespace(name)
+            except ApiException as error:
+                if error.status == 404:
+                    continue
+                raise
+            return True
+        return False
 
     def _delete_prefix_keys(self, cell_id: str) -> int:
         stale = self.key_store.prefix_key_ids(cell_id)

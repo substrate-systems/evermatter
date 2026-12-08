@@ -54,6 +54,24 @@ opening() { "$K3S" kubectl --kubeconfig "$BG_DIR/kubeconfig" "$@"; }
 # cellctl.namespace) and names the Deployment cellctl (templates/cellctl.yaml).
 ctl() { admin -n exomem-cloud "$@"; }
 
+
+# An existing cell has exactly one namespace, under either the legacy or the
+# new name, labelled for its cell. Anything else is an operator stop: the
+# restore must never guess which namespace holds the volume.
+resolve_cell_namespace() {
+  local cell_id=$1 candidate owner existing=() labelled=()
+  for candidate in "exo-cell-$cell_id" "evm-cell-$cell_id"; do
+    if owner=$(admin get namespace "$candidate" -o jsonpath='{.metadata.labels.exomem\.io/cloud-cell}' 2>/dev/null); then
+      existing+=("$candidate")
+      [ "$owner" = "$cell_id" ] && labelled+=("$candidate")
+    fi
+  done
+  if [ "${#existing[@]}" -ne 1 ] || [ "${#labelled[@]}" -ne 1 ]; then
+    die "exactly one of exo-cell-$cell_id or evm-cell-$cell_id must exist and carry exomem.io/cloud-cell=$cell_id; check both namespaces"
+  fi
+  printf '%s\n' "${labelled[0]}"
+}
+
 # Shape checks, before the values reach names and paths. The manifests module
 # checks the cell and snapshot again.
 check_arguments() {
@@ -625,7 +643,7 @@ run() {
   [[ "$RUN_ID" =~ ^[0-9a-f]{8}$ ]] || die 'bad run ID'
   check_arguments "$MODE" "$@"
   CELL_ID=$1 SNAPSHOT=$2
-  NS="exo-cell-$CELL_ID"
+  NS=$(resolve_cell_namespace "$CELL_ID")
   SCRATCH="exo-scratch-$CELL_ID-$RUN_ID"
   SCRATCH_PV="" SCRATCH_CLEAN=no PHASE=checks VERDICT=fail BG_LAPSES=0 BG_BOUND=0 RESTORED_BYTES=0 CUTOFF_NS=""
   CELLCTL_REPLICAS="" BACKUP_PATHS=() IN_PLACE_JOB="" RESTORE_JOBS=""

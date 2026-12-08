@@ -153,6 +153,8 @@ def _identity_conflict(row: CellRow, observation: ClusterObservation, storage: S
     # same apply, so an unlabelled-but-existing namespace was never its own.
     # PersistentVolumes are never labelled (nothing copies a PVC's labels to
     # its PV), so the PV check uses the claimRef binding identity instead.
+    if observation.namespace_twin_exists:
+        return True
     if observation.namespace_exists and (
         observation.namespace_cell_label is None or observation.namespace_cell_label != row.cell_id
     ):
