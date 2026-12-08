@@ -374,6 +374,23 @@ def _unheld_steps(phase: str, items: Sequence[Any], step: Callable[[Any], bool])
     maintenance_jobs.checkpoint(phase, done=done, total=len(items))
 
 
+def _settle_reference_sidecar(vault_root: Path) -> None:
+    """Rebuild an unavailable reference sidecar before the holds that refresh its rows.
+
+    Each hold that writes a page refreshes that page's identity row, and a sidecar that is absent or at
+    another schema version first rebuilds from every page: a whole-corpus read under the vault boundary,
+    which kept a waiting save out for as long as the read ran. The read runs here on the job's thread
+    with no boundary held, with a check for a stop before each page, and one short hold publishes it
+    unless a writer rebuilt the sidecar since.
+    """
+    from . import memory_refs
+
+    index = memory_refs.ReferenceIndex(vault_root)
+    rows = index.scan_if_unavailable(between=maintenance_jobs.raise_if_stopped)
+    if rows is not None:
+        _phase_hold(vault_root, "reconcile_references", lambda: index.publish_if_unavailable(rows), dry_run=False)
+
+
 def _current_hash(vault_root: Path, rel: str) -> str | None:
     """The content hash of a path's bytes now, as the corpus hashes a page, or None with no file there."""
     try:
@@ -870,6 +887,8 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     suppressed_paths, missing_clip_orphans = _phase_hold(vault_root, "reconcile_purging", purge, dry_run=dry_run)
 
     maintenance_jobs.checkpoint("units")
+    if not dry_run:
+        _settle_reference_sidecar(vault_root)
     from .vault_store import mode as store_mode
 
     # A store-mode vault's commits write its lexical and graph rows with each page (design D9), so
