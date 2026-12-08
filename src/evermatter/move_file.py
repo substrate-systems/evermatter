@@ -765,7 +765,8 @@ def _name_withholder(
     from .governance import name_disclosure
 
     frontmatter: dict[str, Any] | None = {}
-    if old_rel.lower().endswith(".md"):
+    # A Markdown destination's frontmatter decides scope however the source was named; unread, it is unknown.
+    if old_rel.lower().endswith(".md") or new_rel.lower().endswith(".md"):
         frontmatter = None
         if moved_text is not None:
             # Unreadable frontmatter may hide the selectors that withhold the page; judge it unknown.

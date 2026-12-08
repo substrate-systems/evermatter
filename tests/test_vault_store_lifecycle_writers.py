@@ -32,7 +32,7 @@ from test_vault_store_bypass_writers import (
     store_gamma,
     unimported_note,
 )
-from test_vault_store_migration import vault  # noqa: F401
+from test_vault_store_migration import DIAGRAM, vault  # noqa: F401
 from test_vault_store_rederive import PROFILES, settle_to_the_end
 from test_vault_store_write_path import commits_since, planned, revision, store_rows, tree
 
@@ -1349,4 +1349,22 @@ def test_a_move_whose_moved_page_has_malformed_frontmatter_writes_its_new_name_i
     with library_scope(), pytest.raises(move_file.MoveFileError) as refused:
         move_file.move_file(served, old_path=GAMMA, new_path=renamed)
     assert refused.value.code == "INVALID_FRONTMATTER"
+    assert read.owned_bytes(served, DELTA) == DELTA_TEXT.encode()
+
+
+def test_a_move_of_a_binary_to_a_markdown_name_writes_its_new_name_into_no_page_a_restricted_reader_reads(served):
+    """A rename of a file that is not Markdown to a Markdown name: the repair judged the destination as a page
+    with no selector metadata, though its bytes become a page whose frontmatter may withhold it. The store
+    refuses such a move today; the disclosure judgment fails closed on its own."""
+    from test_vault_store_readers import restrict_external
+
+    restrict_external(served, 'types: ["entity"]')
+    store_delta(served)
+    renamed = "Knowledge Base/Notes/Harbour Plan.md"
+
+    withholds = move_file._name_withholder(served, DIAGRAM, renamed, None)
+    assert withholds is not None and withholds(DELTA, DELTA_TEXT)
+    with library_scope(), pytest.raises(OpError) as refused:
+        move_file.move_file(served, old_path=DIAGRAM, new_path=renamed)
+    assert refused.value.code == availability.KIND_CHANGE
     assert read.owned_bytes(served, DELTA) == DELTA_TEXT.encode()
