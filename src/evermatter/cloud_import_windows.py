@@ -25,6 +25,7 @@ from fastmcp.exceptions import ToolError
 
 from . import (
     adoption_run,
+    cloud_address,
     export_pairing,
     export_sidecars,
     extraction_parts,
@@ -822,7 +823,7 @@ class _Run:
         await self.settle(window)
 
     def _row_url(self, import_id: str) -> str:
-        return self.config.api_base_url.rstrip("/") + "/api/exomem/cloud/imports/" + import_id
+        return self.config.api_base_url.rstrip("/") + "/api/evermatter/cloud/imports/" + import_id
 
     async def _own_row(self, import_id: str) -> dict | None:
         """Cloud's row for one of the window's import IDs, or None when Cloud cannot show a row for it."""
@@ -1223,11 +1224,12 @@ async def _import_folder(source, config, checkpoint, *, cell, api, uploads, incl
     _ensure_private_directory(checkpoint)
     record = checkpoint / (RESEND_RECORD if resend else SERIES_RECORD)
     series = Series.read(record)
-    if series is not None and (series.source, series.api_base_url) != (str(source), config.api_base_url):
+    if series is not None and (series.source, cloud_address.stored_api_origin(series.api_base_url)) != (
+            str(source), cloud_address.stored_api_origin(config.api_base_url)):
         raise CloudImportError(PREFLIGHT, "CHECKPOINT_MISMATCH", "the checkpoint belongs to another source or Cloud endpoint")
     if series is not None:
         held.append(series)
-    base = config.api_base_url.rstrip("/") + "/api/exomem/cloud/imports"
+    base = config.api_base_url.rstrip("/") + "/api/evermatter/cloud/imports"
     response = await api.request("GET", base)
     response.raise_for_status()
     limits = response.json().get("limits")
@@ -1260,7 +1262,8 @@ async def _begin(source, config, record, first, options, settings, origin_label,
     _report(selection, settings["progress"])
     # The preflight needs classes, which need the cell's classification inputs; an unknown input waits.
     placeholders = _placeholders(selection)
-    series = Series(str(source), config.api_base_url, str(uuid.uuid4()), "", placeholders, options=options)
+    series = Series(str(source), cloud_address.stored_api_origin(config.api_base_url), str(uuid.uuid4()), "", placeholders,
+                    options=options)
     run = _Run(series, record, source, config, **settings)
     reading, since = first, run.clock()
     while reading.bounds is None or reading.reachable.bytes is None or reading.effective.bytes is None:
@@ -1379,7 +1382,8 @@ async def _resend(source, config, checkpoint, record, series, options, settings,
             progress.say(f"Not resent, because the source file changed since the series began ({len(skipped):,}): " + _listed(skipped))
         if not members:
             return {"import_id": None, "windows": 0, "import_ids": [], "keep_source": None}
-        series = Series(str(source), config.api_base_url, str(uuid.uuid4()), original.series_file, _sorted(members), options=options,
+        series = Series(str(source), cloud_address.stored_api_origin(config.api_base_url), str(uuid.uuid4()), original.series_file,
+                        _sorted(members), options=options,
                         clears={member.path: found[member.path][0] for member in members})
         series.write(record)
     cell = settings["cell"]
