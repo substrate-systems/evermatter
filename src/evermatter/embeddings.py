@@ -2309,14 +2309,16 @@ def _upsert_after_write_status(
         )
     from . import freshness, vault
 
-    stored = index.stored_states([
+    state_rels = [
         rel for path in md_paths if (rel := index_paths.rel_to_vault(vault_root, path)) is not None
-    ])
-    stored_before_encode = {
-        rel: stored.get(rel, EMPTY_STORED_STATE)
-        for path in md_paths
-        if (rel := index_paths.rel_to_vault(vault_root, path)) is not None
-    }
+    ]
+    try:
+        stored = index.stored_states(state_rels)
+        stored_before_encode = {rel: stored.get(rel, EMPTY_STORED_STATE) for rel in state_rels}
+    except Exception as e:  # noqa: BLE001 - a sidecar read failure must not end the refresh
+        log.warning("embedding stored-state read failed: %s", e)
+        # With no trustworthy token, keep a drifted page's rows rather than delete a newer publication.
+        stored_before_encode = {rel: object() for rel in state_rels}
     captured_policy_identity = recall_policy.recall_policy_identity(vault_root)
     per_file: list[tuple[Path, Any, list[str], float, freshness.FileSignature, Any]] = []
     failure_code: str | None = None
