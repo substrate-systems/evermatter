@@ -3872,12 +3872,34 @@ class IdempotencyStore:
         The intake may ask while it holds its own write lock, because the lookup never waits on
         this store's writer.
         """
+        return self._retained_refusal_row(scope, receipt, generation) is not None
+
+    def retained_refusal(self, scope: str, receipt: str, generation: int) -> dict[str, Any] | None:
+        """The public refusal that a queued save's attempt under this replay identity left, or None.
+
+        None means no refusal is retained or the stored one cannot be read as a definite no-effect
+        refusal; a caller that must not guess then keeps its own outcome. TimeoutError means the
+        lookup could not say in time.
+        """
+        row = self._retained_refusal_row(scope, receipt, generation)
+        if row is None:
+            return None
+        try:
+            refusal = json.loads(row[0])
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(refusal, dict) or not isinstance(refusal.get("code"), str) or refusal.get("committed") is not False:
+            return None
+        # A refusal that lets the same identity run again settles nothing, so it is no final outcome.
+        return None if refusal.pop("_intake_may_retry", False) else refusal
+
+    def _retained_refusal_row(self, scope: str, receipt: str, generation: int) -> tuple[Any, ...] | None:
         return self._foreground_row(
-            "SELECT 1 FROM mutations WHERE state = 'refused' AND refusal_scope = ? "
+            "SELECT result FROM mutations WHERE state = 'refused' AND refusal_scope = ? "
             "AND refusal_receipt = ? AND refusal_generation = ? LIMIT 1",
             (scope, receipt, generation),
             subject="the retained refusal",
-        ) is not None
+        )
 
     def _foreground_row(
         self, sql: str, parameters: tuple[Any, ...], *, subject: str,

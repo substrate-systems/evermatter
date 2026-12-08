@@ -39,6 +39,7 @@ from evermatter import (
 from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
 from evermatter.collection_store.writer import CollectionWriter
+from evermatter.edit_operations import ReplaceStringOperation
 from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
@@ -281,6 +282,7 @@ _PENDING_SAVE = {"path": _PAGE, "operation": "add", "category": "operating_const
 
 def _first_claim_held(
     vault: Path, managers, caller, retry: str, monkeypatch: pytest.MonkeyPatch,
+    command: str = "observe_memory", save: dict = _PENDING_SAVE,
 ) -> tuple[threading.Thread, threading.Event, list]:
     """Start the save as another process would, so it holds its claim; returns its thread, release and replies."""
     writer, holder = managers
@@ -288,7 +290,7 @@ def _first_claim_held(
     real_context, real_drainer_for = vocabulary_gate.operation_context, write_intake.drainer_for
 
     def send() -> None:
-        replies.append(_send(_command("observe_memory"), vault, _PENDING_SAVE, principal=caller, scope=retry))
+        replies.append(_send(_command(command), vault, save, principal=caller, scope=retry))
 
     other_process = threading.Thread(target=send)
 
@@ -350,6 +352,47 @@ def test_a_resend_that_meets_the_earlier_claims_outcome_inside_the_ceiling_answe
     assert (vault / _PAGE).read_text(encoding="utf-8").count("A pending claim settles once") == 1
     # No receipt was needed, so the intake holds no row (its store may not even exist).
     assert not write_intake.store_path(vault).exists() or _intake_states(vault) == []
+
+
+_EDIT_PAGE = {"path": _PAGE, "why": "A source corrected the cohort steps.",
+              "operation": ReplaceStringOperation(kind="replace_string", old_string="1%, 5%, 25%, 100%",
+                                                  new_string="1%, 10%, 50%, 100%")}
+_NEW_FILE_PATH = "Knowledge Base/Capture/pending-claim-file.md"
+_NEW_FILE = {"operation": "create", "path": _NEW_FILE_PATH, "content": "# A pending claim file\n\nIt lands once.\n"}
+
+
+@pytest.mark.parametrize(("command", "save", "landed"), [
+    pytest.param("edit_memory", _EDIT_PAGE,
+                 lambda vault: (vault / _PAGE).read_text(encoding="utf-8").count("1%, 10%, 50%, 100%") == 1,
+                 id="edit_note"),
+    pytest.param("manage_memory_file", _NEW_FILE, lambda vault: (vault / _NEW_FILE_PATH).is_file(),
+                 id="manage_memory_file_create"),
+])
+def test_a_resend_of_an_edit_or_a_file_create_gets_the_receipt_and_the_login_refusal_names_it(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, save: dict, landed,
+) -> None:
+    """Defect: a page edit or a file create that met its own earlier claim answered
+    `MUTATION_ACKNOWLEDGEMENT_PENDING`, then `QUEUED_WRITE_STATUS_UNAVAILABLE`, with no reference to read either by."""
+    caller, retry = test_write_intake._remote_owner(tmp_path, monkeypatch)  # noqa: SLF001
+    first, release, replies = _first_claim_held(vault, managers, caller, retry, monkeypatch, command, save)
+    login = {"state": auth_sessions.OriginLogin.VALID}
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: login["state"])
+    try:
+        with write_intake.receipt_delivery() as delivery:
+            receipt = _send(_command(command), vault, save, principal=caller, scope=retry)
+            ref = receipt["queued_write"]["ref"]
+            login["state"] = auth_sessions.OriginLogin.UNREADABLE
+            with pytest.raises(write_intake._StatusUnavailable) as unchecked:  # noqa: SLF001
+                delivery.check_release(caller, has_unsettled=False)
+            login["state"] = auth_sessions.OriginLogin.VALID
+    finally:
+        release.set()
+        first.join(10)
+
+    assert receipt["user_summary"].startswith("Not confirmed yet:")
+    assert cli_ops.error_dict(unchecked.value)["kept"] == {"ref": ref}
+    assert write_intake.read(vault, ref=ref)["queued_write"]["ref"] == ref
+    assert replies and "error" not in replies[0] and landed(vault)
 
 
 # --------------------------------------------------------------------------- no queue, caps and refusal at once

@@ -2274,6 +2274,29 @@ def _relations_main(argv: list[str]) -> int:
     return 0
 
 
+def _warm_ocr_second_reader() -> bool:
+    """Fetch the served artifact that the second OCR reader's enabled scripts need; False when that fails.
+
+    It runs on a lexical-only install too, because the reader does not use the search models.
+    Only the served artifact downloads; RapidOCR's own models ship in the extra's wheel.
+    """
+    from . import ocr_second_reader
+
+    if not ocr_second_reader.configured_setting(ocr_second_reader.load_entry()).names:
+        return True
+    t0 = time.perf_counter()
+    try:
+        runnable = ocr_second_reader.fetch_models()
+    except Exception as e:  # noqa: BLE001 — warm reports the failure and exits non-zero
+        print(f"  second OCR reader models: FAILED ({e})", file=sys.stderr)
+        return False
+    if runnable is None:
+        print("  second OCR reader models: skipped (a Cloud cell does not run the second reader)")
+    else:
+        print(f"  second OCR reader models: ready ({time.perf_counter() - t0:.1f}s)")
+    return True
+
+
 def _warm_main(argv: list[str]) -> int:
     """`exomem warm` — pre-download/load the search models on the user's terms.
 
@@ -2305,10 +2328,10 @@ def _warm_main(argv: list[str]) -> int:
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
         print(
             "warm: EVERMATTER_DISABLE_EMBEDDINGS is set — this install runs lexical-only, "
-            "so there are no models to warm. Unset it (and `uv sync --extra embeddings`) "
+            "so there are no search models to warm. Unset it (and `uv sync --extra embeddings`) "
             "for hybrid search."
         )
-        return 0
+        return 0 if _warm_ocr_second_reader() else 1
 
     from . import embedding_backend, embeddings
 
@@ -2374,11 +2397,8 @@ def _warm_main(argv: list[str]) -> int:
     else:
         print("  CLIP: skipped (EVERMATTER_DISABLE_CLIP)")
 
-    from . import ocr_second_reader
-
-    # Only the served Cyrillic artifact downloads; RapidOCR's own models ship in the extra's wheel.
-    if ocr_second_reader.configured_setting(ocr_second_reader.load_entry()).names:
-        _step("second OCR reader models", ocr_second_reader.fetch_models)
+    if not _warm_ocr_second_reader():
+        failed = True
 
     if vault_root is not None:
         from . import warmup
