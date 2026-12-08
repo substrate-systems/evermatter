@@ -1254,10 +1254,16 @@ spec:
       expression: >-
         {'EXOMEM_CLOUD_BACKUP_ENDPOINT': {{ .Values.cellData.endpoint | toJson }},
          'EXOMEM_CLOUD_BACKUP_BUCKET': {{ .Values.cellData.backupBucketName | toJson }}}
+    # A clone restore has an empty RESTIC_REPOSITORY and reads no object store; its closed environment therefore
+    # excludes the bucket key explicitly. Every other restic Job must carry that key.
+    - name: cloneRestore
+      expression: >-
+        variables.servingContainer.env.exists(e, e.name == 'RESTIC_REPOSITORY' && !has(e.valueFrom) && e.value == '')
     # This is the environment of the fixed restic entry points. Other AWS and process settings are outside it.
     - name: resticEnvironment
       expression: >-
-        ['RESTIC_REPOSITORY', 'RESTIC_PASSWORD', 'RESTIC_CACHE_DIR', 'TMPDIR', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'] +
+        ['RESTIC_REPOSITORY', 'RESTIC_PASSWORD', 'RESTIC_CACHE_DIR', 'TMPDIR'] +
+        (variables.cloneRestore ? [] : ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY']) +
         (variables.servingContainer.name == 'restic-verify' ? [] : ['EXOMEM_CLOUD_CELL_ID'] + variables.backupAnchors.map(name, name))
     {{- end }}
     # add-cloud-media-store D8: the media keys of the cell Secret, and the ones each pod
