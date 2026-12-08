@@ -42,12 +42,11 @@ def test_committed_vectors_regenerate_byte_for_byte() -> None:
 
 def test_negative_wrap_cases_fail() -> None:
     data = vectors()
-    recovery_key = bytes.fromhex(data["codes"]["recovery"]["wrap_key_hex"])
     for case in data["wrap_envelopes"]["negative_cases"]:
         with pytest.raises((InvalidTag, ValueError)):
             tenant_lock_vectors.open_wrap(
                 bytes.fromhex(case["envelope_hex"]),
-                recovery_key,
+                bytes.fromhex(case["wrap_key_hex"]),
                 case["purpose"],
                 case["cell_id"],
                 case["key_version"],

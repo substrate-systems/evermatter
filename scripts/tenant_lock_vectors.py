@@ -333,6 +333,8 @@ def render_vectors() -> dict[str, object]:
         raise ValueError("the fixed recovery code encoding changed")
     if decode_code(" aaaq-eaye-auda-ocaj-bifq-ydio-b4 ") != RECOVERY_CODE_BYTES:
         raise ValueError("typed-code normalisation does not reproduce the published vector")
+    if decode_code(contact_code) != CONTACT_CODE_BYTES:
+        raise ValueError("the fixed contact code does not decode to its bytes")
 
     signin_vectors = [
         signin_vector(ACCOUNT_ID, 1),
@@ -417,6 +419,8 @@ def render_vectors() -> dict[str, object]:
     for purpose, item in wrap_inputs.items():
         envelope = seal_wrap(keys[purpose], nonces[purpose], purpose)
         item["additional_data_hex"] = wrap_aad(purpose).hex()
+        item["ciphertext_hex"] = envelope[13:45].hex()
+        item["tag_hex"] = envelope[45:].hex()
         item["envelope_hex"] = envelope.hex()
         envelopes[purpose] = envelope
         if open_wrap(envelope, keys[purpose], purpose, CELL_ID, ROOT_KEY_VERSION) != ROOT_KEY:
@@ -476,6 +480,7 @@ def render_vectors() -> dict[str, object]:
             {
                 "name": name,
                 "base_purpose": "recovery_code",
+                "wrap_key_hex": recovery_wrap_key.hex(),
                 "envelope_hex": envelope.hex(),
                 "purpose": purpose,
                 "cell_id": cell_id,
