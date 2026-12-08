@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import (
@@ -60,6 +60,21 @@ from .scenarios import (
     run_steps,
 )
 from .shell import run, wait_for
+
+
+@dataclass(frozen=True)
+class ObjectStorageShape:
+    """The object-store shape a rehearsal mode's production readback or restore path requires."""
+
+    tls: bool
+    versioned: bool
+
+
+def object_storage_shape(args: argparse.Namespace, *, native_cli: bool) -> ObjectStorageShape:
+    """Keep each mode's HTTPS and versioning requirements in one place, so a new mode cannot split them."""
+
+    tls = native_cli or args.operator_restore_abort or args.owner_export or args.original_fixity or args.relay_throughput
+    return ObjectStorageShape(tls=tls, versioned=native_cli or args.owner_export or args.relay_throughput)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -307,6 +322,7 @@ async def _run(args: argparse.Namespace) -> int:
             else f"only steps {sorted(only)} were selected")
     # The CLI journey needs the disposable CA in the images and versioned object storage.
     native_cli = args.cloud_import or args.large_import or args.raw_import or args.home_import
+    storage_shape = object_storage_shape(args, native_cli=native_cli)
     # These modes need a dedicated filesystem, not the runner's shared filesystem under a hostPath.
     mailbox_gib = large_import_fixture.MIN_VOLUME_GIB if args.home_import_mailbox else None
     mailbox_deadline = started + home_import.MAILBOX_RUN_BUDGET_SECONDS if args.home_import_mailbox else None
@@ -339,7 +355,7 @@ async def _run(args: argparse.Namespace) -> int:
                               if args.catalogue_prewarm else [])
         with stage(report, "infrastructure"):
             # The restore renderers accept only an HTTPS object store, as production has; the offer Job is one.
-            tls_storage = native_cli or args.operator_restore_abort or args.owner_export or args.original_fixity or args.relay_throughput
+            tls_storage = storage_shape.tls
             stack = infra.create_stack(run_id, workdir, node_storage=node_storage, tls_storage=tls_storage)
             report.adaptations.extend(stack.adaptations)
             if node is not None:
@@ -358,7 +374,7 @@ async def _run(args: argparse.Namespace) -> int:
                 if baseline_payload != trusted_payload:
                     raise RuntimeError("the CA layer changed product or model bytes")
                 report.stages[tls_stage]["product_and_model"] = trusted_payload
-                if native_cli or args.owner_export or args.relay_throughput:
+                if storage_shape.versioned:
                     from .native_import import enable_versioning
 
                     if native_cli:

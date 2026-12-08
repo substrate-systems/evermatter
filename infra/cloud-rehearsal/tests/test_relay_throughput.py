@@ -1,5 +1,7 @@
 import json
+from types import SimpleNamespace
 
+from cloud_rehearsal.__main__ import object_storage_shape
 from cloud_rehearsal.relay_throughput import (
     BLOCK_BYTES,
     MARKER,
@@ -61,8 +63,6 @@ def test_measurement_pod_is_one_pack_shaped_pod_with_the_executor_audience_and_c
 
 def test_relay_mode_setup_uses_tls_storage_and_a_versioned_bucket():
     """The protected readback refuses HTTP storage and the unversioned object's literal null version."""
-    source = open("infra/cloud-rehearsal/src/cloud_rehearsal/__main__.py", encoding="utf-8").read()
-    tls_line = next(line for line in source.splitlines() if "tls_storage = " in line)
-    assert "args.relay_throughput" in tls_line
-    versioning = source[source.index("if native_cli or args.owner_export"):source.index("enable_versioning(stack.object_store)")]
-    assert "args.relay_throughput" in versioning
+    args = SimpleNamespace(operator_restore_abort=False, owner_export=False, original_fixity=False, relay_throughput=True)
+    shape = object_storage_shape(args, native_cli=False)
+    assert shape.tls and shape.versioned
