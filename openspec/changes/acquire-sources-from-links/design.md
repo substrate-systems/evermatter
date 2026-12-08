@@ -227,7 +227,7 @@ Rollout order:
 Broker changes:
 
 - `acquire` is an operation of its own, apart from `GRANT_OPERATIONS`, so a file grant is never valid for a link fetch. Only an `acquire` grant may carry `max_bytes` of 200 MiB, the adoption ceiling. Other operations keep their cap and their 60-second expiry.
-- Small and large acquisition pools, apart from attachment fetches. Their sizes are configured. The starting sizes are 8 small slots and 4 large slots, fleet-wide. The broker stages each fetch on disk; the scratch is the chart's `scratchMiB` (default 1792 MiB), the disk the attachment fetches share, sized so both fit with headroom. These are starting values for the 10,000-cell target, where acquisitions are interactive and occasional. The saturation metric and its alert drive any resizing.
+- Small and large acquisition pools, apart from attachment fetches. Their sizes are configured. The starting sizes are 8 small slots and 4 large slots, fleet-wide. The broker stages each fetch on disk; the scratch is the chart's `scratchMiB` (default 1792 MiB), the disk the attachment fetches share, sized so both fit with headroom. These are starting values for the 10,000-cell target, where acquisitions are interactive and occasional. The saturation metric and its alert drive any resizing. A response whose head names a large or size-unknown body is fetched twice: the first pass ends at the head, the broker waits for a large slot on its event loop, and the second pass fetches the body. The double fetch is intentional: the large-slot wait holds neither an origin connection nor a broker worker.
 - A saturation metric for each pool, with an alert. When no slot frees before the grant's 15-minute window ends, the job ends `failed` "the service is busy; call again", with a retry hint.
 - The origin status and allow-listed headers return to the cell on success and on failure: `Retry-After`, `cf-mitigated`, `WWW-Authenticate`, `tdm-reservation`, `tdm-policy`, `Content-Type` and `Content-Length`.
 - The deadline scales with size at the 256 KiB/s floor.
@@ -243,7 +243,7 @@ An acquisition ref is readable only by the principal that made the call, the sam
 
 ### D11. Limits
 
-- Each vault has two lanes. The small lane takes pages and documents up to 25 MiB. The large lane takes audio and larger documents. Each lane runs one active job. On a personal server a lane covers the fetch; on Cloud it covers only the in-cluster copy, and the vault's in-flight broker calls cap at two whatever their kind.
+- Each vault has two lanes. The small lane takes pages and documents up to 25 MiB. The large lane takes audio and larger documents. Each lane runs one active job. On a personal server a lane covers the fetch; on Cloud it covers only the in-cluster copy, and the vault's in-flight broker calls cap at two whatever their kind. The broker's head pass and later body pass for a large or size-unknown body are one job's intentional double fetch, not a retry: the slot wait must not hold the origin connection or a broker worker.
 - Each vault holds at most 5 open jobs, on a personal server and on Cloud. A further call answers busy with a retry hint.
 - Size is checked first against `Content-Length`, then enforced while the bytes stream.
 

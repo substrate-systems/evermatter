@@ -463,7 +463,8 @@ class _Fetch:
     def run(self) -> artifacts.StagedArtifact:
         url = self.admission.url
         if url not in self._site_policies:
-            # A large body is fetched twice in one job, seconds apart: the policy reads of the first pass stand.
+            # A large or size-unknown body is fetched twice in one job: the first pass ends at the head so the
+            # large-slot wait holds neither the origin connection nor a broker worker, and this pass reuses its policy reads.
             self._site_policies[url] = acquisition_fetch.site_policy(
                 url, self.scratch, stop=self.cancelled, allowed_ports=ORIGIN_PORTS)
         self._check_reservation(self._site_policies[url])
