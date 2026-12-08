@@ -1606,3 +1606,96 @@ def test_the_projection_loop_charges_the_measured_cost_of_method_backed_leads(
     if method_backed:
         assert task["state"] == "partial"
         assert {"role": "task_context", "reason": "budget"} in task["missing"]
+
+
+def _compile_one_cached_lead(monkeypatch: pytest.MonkeyPatch, vault: Path, clock: list[float], declared_method: bool):
+    """Compile one already-projected lead with every later lane stubbed, returning the block and captured details."""
+    from types import SimpleNamespace
+
+    from evermatter import context_fit, context_task
+
+    path = "alignment-visit-0.md"
+    source = context_task.SourceProjection(
+        {"path": path, "frontmatter": {}, "body": "Inspect the optical alignment.\n"},
+        "raw", "version", None, "Alignment", None,
+    )
+
+    def projected_by_revalidate(root, held, caller, sources):
+        clock[0] += 0.4
+        sources[path] = source
+        return False, False
+
+    def one_lead(*args, **kwargs):
+        return [{"ref": path, "source_ref": path, "origins": ["turn"]}], [], {}
+
+    def declare_methods(root, caller, leads, sources, methods_by_source):
+        if declared_method:
+            methods_by_source["declared-method.md"] = [{"source_ref": "declared-method.md", "ref": "method"}]
+        return {}, False, False
+
+    remembered = {}
+    remember = context_task._remember_sources
+
+    def capture_memory(*args, **kwargs):
+        remembered.update(kwargs)
+        return remember(*args, **kwargs)
+
+    monkeypatch.setattr(context_task, "_revalidate", projected_by_revalidate)
+    monkeypatch.setattr(context_task, "full_source_access", lambda *args, **kwargs: True)
+    monkeypatch.setattr(working_set, "task_candidates", one_lead)
+    monkeypatch.setattr(context_task, "_selected_methods", lambda *args, **kwargs: ([], []))
+    monkeypatch.setattr(context_task, "_declared_methods", declare_methods)
+    monkeypatch.setattr(
+        context_fit, "interpret",
+        lambda root, caller, candidates, turn, conversation, sources: (candidates, {}),
+    )
+    monkeypatch.setattr(context_task, "approvals", lambda *args, **kwargs: ({}, True))
+    monkeypatch.setattr(working_set, "attach_task_links", lambda *args, **kwargs: [])
+    monkeypatch.setattr(context_task, "_remember_sources", capture_memory)
+    monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
+
+    caller = SimpleNamespace(binding="caller", purpose=None, restricted=False)
+    conversation = SimpleNamespace(focus="")
+    block = context_task.compile_context(
+        vault, caller=caller, catalogue=None, turn="Inspect the optical alignment", conversation=conversation,
+        snapshot=None, held=[], max_chars=8000,
+    )
+    return block, remembered
+
+
+def test_the_revalidated_projection_cost_is_recorded_when_the_loop_hits_the_cache(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lead already projected while held methods were rechecked still contributes the measured cost."""
+    block, remembered = _compile_one_cached_lead(monkeypatch, vault, _clock_at(monkeypatch), declared_method=False)
+
+    assert [item["source_ref"] for item in block["candidates"]] == ["alignment-visit-0.md"]
+    assert remembered["projection_cost"] == pytest.approx(0.4)
+
+
+def test_a_declared_method_raises_the_completion_reserve_by_its_own_cost(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A method page discovered after the first hold still has its full guard recheck held back."""
+    from contextlib import contextmanager
+
+    from evermatter import context_task
+
+    reserves: list[float] = []
+    leaving = request_budget.leaving
+
+    @contextmanager
+    def capture_leaving(reserve):
+        reserves.append(reserve)
+        with leaving(reserve):
+            yield
+
+    monkeypatch.setattr(context_task.request_budget, "leaving", capture_leaving)
+    budget = request_budget.RequestBudget(seconds=10)
+    token = request_budget.set_current(budget)
+    try:
+        _compile_one_cached_lead(monkeypatch, vault, _clock_at(monkeypatch), declared_method=True)
+    finally:
+        request_budget.reset_current(token)
+
+    assert reserves[:2] == [pytest.approx(1.1), pytest.approx(0.4)]

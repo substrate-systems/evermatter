@@ -154,17 +154,25 @@ def _reasoned(block: dict[str, Any], link: dict[str, Any], reach: Reach | None =
     return True
 
 
+def _admission_leg(root: Path, source_ref: str, caller: Any) -> str | None:
+    """The first admission leg that refuses `source_ref`, or None when every cheap leg passes."""
+    path = (root / source_ref).resolve()
+    if not path.is_relative_to(root.resolve()) or path.relative_to(root.resolve()).as_posix() != source_ref:
+        return "confinement"
+    if not caller.sees(source_ref):
+        return "caller"
+    if not egress.quick_page_visible(root, source_ref, purpose=caller.purpose):
+        return "visible"
+    return None
+
+
 def _source(root: Path, source_ref: str, caller: Any):
     # Continuation references are read hints, so confinement and current admission precede every read.
+    if _admission_leg(root, source_ref, caller) is not None:
+        return None
     path = (root / source_ref).resolve()
-    if (not path.is_relative_to(root.resolve())
-            or path.relative_to(root.resolve()).as_posix() != source_ref
-            or not caller.sees(source_ref)):
-        return None
-    if not egress.quick_page_visible(root, source_ref, purpose=caller.purpose):
-        return None
     page = find_corpus.CACHE.get(path, root)
-    if page is None or not caller.sees(source_ref) or not egress.quick_page_visible(root, source_ref, purpose=caller.purpose):
+    if page is None or _admission_leg(root, source_ref, caller) is not None:
         return None
     return page
 
@@ -358,15 +366,17 @@ def guard_reserve(root: Path, caller: Any, block: Mapping[str, Any]) -> float:
     )
 
 
-def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expected_hash=None, provider=None, check=None):
+def project_source(
+    root: Path, source_ref: str, caller: Any, *, cache=None, expected_hash=None, provider=None, check=None,
+    light: bool = False,
+):
     """Release one immutable source before its text, metadata or version can influence a task."""
     check = check or _deadline_check
     check()
     if cache is not None and source_ref in cache and expected_hash is None and provider is None:
         return cache[source_ref]
     path = (root / source_ref).resolve()
-    if (not path.is_relative_to(root.resolve()) or path.relative_to(root.resolve()).as_posix() != source_ref
-            or not caller.sees(source_ref) or not egress.quick_page_visible(root, source_ref, purpose=caller.purpose)):
+    if _admission_leg(root, source_ref, caller) is not None:
         return None
     check()
     if full_source_access(root, caller, provider=provider):
@@ -379,15 +389,22 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
         page = _source(root, source_ref, caller)
         if page is None:
             return None
-        current, methods = _current_methods(root, page, caller, check=check)
         public = {"path": source_ref, "frontmatter": dict(page.frontmatter), "body": page.body}
         reference = procedure_approval.page_ref(page.frontmatter)
-        skill, off = skill_block.identify(root, public["path"], public.get("frontmatter"))
-        result = SourceProjection(
-            public, page.snapshot_hash, page.snapshot_hash, _with_skill(methods, skill is not None and not off, public, reference),
-            egress.without_wikilinks(page.title), page.page_type, reference, current=current, skill=skill,
-            switched_off=off,
-        )
+        if light:
+            result = SourceProjection(
+                public, page.snapshot_hash, page.snapshot_hash, None,
+                egress.without_wikilinks(page.title), page.page_type, reference,
+            )
+        else:
+            current, methods = _current_methods(root, page, caller, check=check)
+            skill, off = skill_block.identify(root, public["path"], public.get("frontmatter"))
+            result = SourceProjection(
+                public, page.snapshot_hash, page.snapshot_hash,
+                _with_skill(methods, skill is not None and not off, public, reference),
+                egress.without_wikilinks(page.title), page.page_type, reference, current=current, skill=skill,
+                switched_off=off,
+            )
     else:
         with runtime_resources.semantic_preparation(root, path, check=check, expected_hash=expected_hash) as prepared:
             raw = prepared.source.encode("utf-8")
@@ -467,47 +484,21 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
 def _recheck_source(
     root: Path, source_ref: str, caller: Any, expected_hash: str, *, needs_methods: bool,
 ) -> SourceProjection | None:
-    """Recheck one served source for the final guard.
-
-    A candidate-only page for a caller with unrestricted source access needs its exact bytes and admission
-    rechecked, not the method projection compile already used. Method-backed and restricted sources keep the
-    full projection because the guard must resolve the method identities again.
-    """
-    if needs_methods or not full_source_access(root, caller):
-        return project_source(root, source_ref, caller, expected_hash=expected_hash, check=_serve_until_the_call_deadline)
-    _serve_until_the_call_deadline()
-    path = (root / source_ref).resolve()
-    if (not path.is_relative_to(root.resolve()) or path.relative_to(root.resolve()).as_posix() != source_ref
-            or not caller.sees(source_ref) or not egress.quick_page_visible(root, source_ref, purpose=caller.purpose)):
-        return None
-    _raw, guard = vault.read_bounded_guarded_bytes(
-        root, source_ref, limit=runtime_resources.SEMANTIC_SOURCE_MAX_BYTES, expected_hash=expected_hash,
-    )
-    guard.recheck(root)
-    _serve_until_the_call_deadline()
-    page = _source(root, source_ref, caller)
-    if page is None:
-        return None
-    public = {"path": source_ref, "frontmatter": dict(page.frontmatter), "body": page.body}
-    reference = procedure_approval.page_ref(page.frontmatter)
-    return SourceProjection(
-        public, page.snapshot_hash, page.snapshot_hash, None,
-        egress.without_wikilinks(page.title), page.page_type, reference,
+    """Recheck one served source for the final guard."""
+    return project_source(
+        root, source_ref, caller, expected_hash=expected_hash, check=_serve_until_the_call_deadline,
+        light=not needs_methods,
     )
 
 
 def _absent_leg(root: Path, source_ref: str, caller: Any) -> str:
     """The first cheap recheck leg that still fails, for diagnostics only."""
     try:
-        path = (root / source_ref).resolve()
-        if not path.is_relative_to(root.resolve()) or path.relative_to(root.resolve()).as_posix() != source_ref:
-            return "confinement"
-        if not caller.sees(source_ref):
-            return "caller"
-        if not egress.quick_page_visible(root, source_ref, purpose=caller.purpose):
-            return "visible"
+        if (leg := _admission_leg(root, source_ref, caller)) is not None:
+            return leg
         if not full_source_access(root, caller):
             return "release"
+        path = (root / source_ref).resolve()
         if find_corpus.CACHE.get(path, root) is None:
             return "corpus"
         return "flapped"
@@ -931,8 +922,14 @@ def compile_context(
             reach.stop("task_context_unavailable")
         return empty("unavailable", reset=bool(held))
     sources: dict[str, SourceProjection | None] = {}
+    projected = 0
+    projection_seconds = 0.0
+    sources_before = len(sources)
+    revalidate_started = time.monotonic()
     with find_types.timing_span(timings, "working_set.methods"):
         reset, rechecked_short = _revalidate(root, held, caller, sources)
+    projection_seconds += time.monotonic() - revalidate_started
+    projected += len(sources) - sources_before
     block = empty(reset=reset)
     if rechecked_short:
         # The deadline stopped the recheck of held methods: they stay held, and the next call rechecks them.
@@ -981,8 +978,6 @@ def compile_context(
         contract_chars = int(
             activation_conventions.load_conventions(root).conventions.budget("method_contract_max_chars") or 0
         )
-        projected = 0
-        projection_seconds = 0.0
         for candidate in discovered:
             if projected:
                 mean_projection = projection_seconds / projected
@@ -1048,12 +1043,11 @@ def compile_context(
             ):
                 methods_by_source.setdefault(candidate["source_ref"], []).extend(items)
         projection_cost = projection_seconds / projected if projected else 0.0
-        completion_holds.enter_context(request_budget.leaving(
-            _guard_reserve(
-                root, caller, {item["source_ref"] for item in candidates}, set(methods_by_source),
-                full_cost=projection_cost,
-            )
-        ))
+        completion_reserve = _guard_reserve(
+            root, caller, {item["source_ref"] for item in candidates}, set(methods_by_source),
+            full_cost=projection_cost,
+        )
+        completion_holds.enter_context(request_budget.leaving(completion_reserve))
         if len(candidates) > 1 and full_source_access(root, caller):
             working_set_runtime.prefer_named_task_notes(root, turn, candidates, routed, current)
         with find_types.timing_span(timings, "working_set.method_fit"):
@@ -1063,6 +1057,12 @@ def compile_context(
             )
         selected_paths = {method["source_ref"] for method in selected}
         declared_by_lead, cut_short, resolver_cold = _declared_methods(root, caller, candidates, sources, methods_by_source)
+        declared_reserve = _guard_reserve(
+            root, caller, {item["source_ref"] for item in candidates} | set(methods_by_source), set(methods_by_source),
+            full_cost=projection_cost,
+        )
+        if declared_reserve > completion_reserve:
+            completion_holds.enter_context(request_budget.leaving(declared_reserve - completion_reserve))
         if cut_short:
             _add_missing(block, "budget")
         if resolver_cold:
