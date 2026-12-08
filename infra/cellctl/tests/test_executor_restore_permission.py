@@ -97,7 +97,7 @@ async def _worker_route(cell_db):
                 }},
             }})
 
-        async def physical_device_id(_fence) -> str:
+        async def physical_device_id(_fence, _names) -> str:
             return PHYSICAL_DEVICE_ID
 
         issuer = RestorePermissionIssuer(

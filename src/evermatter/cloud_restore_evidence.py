@@ -17,7 +17,6 @@ Every read is bounded and the whole exchange runs under one deadline.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import NamedTuple
 from urllib.parse import quote
@@ -117,30 +116,29 @@ class MountEvidenceReader:
         *,
         kubernetes_api: httpx.AsyncClient,
         store: BindingStore,
-        worker_names: Callable[[Fence], Awaitable[WorkerNames]],
         container: str,
         mount_path: str,
         read_only: bool,
         deadline_seconds: float = _DEADLINE_SECONDS,
     ) -> None:
-        self._api, self._store, self._names = kubernetes_api, store, worker_names
+        self._api, self._store = kubernetes_api, store
         self._container, self._mount_path, self._read_only = container, mount_path, read_only
         self._deadline = deadline_seconds
 
-    async def __call__(self, fence: Fence) -> str:
+    async def __call__(self, fence: Fence, names: WorkerNames) -> str:
         try:
             async with asyncio.timeout(self._deadline):
-                return await self._evidence(fence)
+                return await self._evidence(fence, names)
         except TimeoutError:
             raise PermissionUnavailable("Kubernetes did not answer in time") from None
 
-    async def _evidence(self, fence: Fence) -> str:
+    async def _evidence(self, fence: Fence, names: WorkerNames) -> str:
         pod_uid = fence.worker_pod_uid
         if pod_uid is None:
             raise PermissionRefused("the journal holds no worker Pod for this fence")
         bound = await journal_volume(self._store, fence)
-        names = await self._names(fence)
         mounted = await read_mounted_pod(self._api, PodExpectation(
+            # The issuer resolved the cell's one namespace in this request.
             cell_id=fence.cell_id, namespace=names.namespace, namespaces=(names.namespace,), pod_name=names.pod_name,
             pod_uid=pod_uid, container=self._container, mount_path=self._mount_path, read_only=self._read_only,
         ))

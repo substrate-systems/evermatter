@@ -160,7 +160,7 @@ class RestorePermissionIssuer:
     worker_names: Callable[[Fence], Awaitable[WorkerNames]]
     # The provider-qualified physical device under the admitted worker's data mount, read from the Kubernetes API.
     # Substrate signs it as it is.
-    physical_device_id: Callable[[Fence], Awaitable[str]]
+    physical_device_id: Callable[[Fence, WorkerNames], Awaitable[str]]
     grant_next_public_key: str = ""
 
     async def issue(self, request: PermissionRequest, token: str) -> str:
@@ -196,7 +196,7 @@ class RestorePermissionIssuer:
                 identity = {"pod_uid": pod_uid, "account_uid": account_uid, "process_nonce": process_nonce}
                 if receipt := await self.journal.read_consumed_grant(fence, **identity):
                     return receipt
-                physical_device_id = await self.physical_device_id(fence)
+                physical_device_id = await self.physical_device_id(fence, names)
                 signed = await self.signer.sign({
                     "cell_id": request.cell_id, "operation_id": request.operation_id,
                     "writer_id": str(fence.writer_id), "fence_generation": fence.fence_generation,

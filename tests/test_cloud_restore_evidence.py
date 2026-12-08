@@ -57,10 +57,10 @@ class World:
 
     def read(self, *, client: httpx.AsyncClient | None = None, deadline: float = 2.0) -> str:
         reader = MountEvidenceReader(
-            kubernetes_api=client or self.cluster.client(), store=self.store, worker_names=_names,
+            kubernetes_api=client or self.cluster.client(), store=self.store,
             container="restore", mount_path="/data", read_only=False, deadline_seconds=deadline,
         )
-        return asyncio.run(reader(self.fence))
+        return asyncio.run(reader(self.fence, NAMES))
 
 
 def test_the_admitted_workers_mount_is_the_volume_that_the_journal_binds() -> None:

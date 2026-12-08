@@ -445,7 +445,7 @@ def build_issuer(
         grant_next_public_key=config.grant_next_public_key,
         worker_names=names,
         physical_device_id=MountEvidenceReader(
-            kubernetes_api=kubernetes_api, store=StorageBindingJournal(pool), worker_names=names,
+            kubernetes_api=kubernetes_api, store=StorageBindingJournal(pool),
             container=WORKER_CONTAINER, mount_path=WORKER_MOUNT_PATH, read_only=WORKER_MOUNT_READ_ONLY,
         ),
     )
