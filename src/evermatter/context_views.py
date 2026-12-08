@@ -34,7 +34,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -47,13 +47,13 @@ from . import (
     context_catalogue,
     context_refs,
     context_roles,
+    domain_profile_selection,
     domain_profiles,
     find_types,
     foreground_priority,
     homes,
     lifecycle_statuses,
     plan_row_release,
-    domain_profile_selection,
     project_keys,
     published_admission,
     request_budget,
@@ -1593,6 +1593,7 @@ def _activation_packet(
             keyed=family is not None,
         )
     catalogue = prepared.catalogue
+    completion_holds = ExitStack()
     try:
         metadata = {
             **generation,
@@ -1691,6 +1692,10 @@ def _activation_packet(
 
             task_block = task_context(prepared.caller, catalogue, reserve, prepare_slice if turn_leads is not None else None)
             packet["task_context"] = context_task.pin(root, prepared.caller, task_block, limit=packet["budget"]["limit_chars"])
+            if isinstance(task_block, dict):
+                completion_holds.enter_context(request_budget.leaving(
+                    context_task.guard_reserve(root, prepared.caller, task_block)
+                ))
             task_chars = context_task.packet_chars(task_block)
             packet["budget"]["used_chars"] += task_chars
             reserve = max(0, reserve - task_chars)
@@ -1774,6 +1779,7 @@ def _activation_packet(
         packet.pop("abstention", None)
         return packet
     finally:
+        completion_holds.close()
         if catalogue is not None:
             catalogue.close()
 

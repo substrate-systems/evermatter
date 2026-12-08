@@ -7731,7 +7731,7 @@ def op_activate_context(
     # What the final guard kept of the task context compile found, read for the activation log below.
     from . import context_task as context_task_module
 
-    guard_counts: dict[str, int] = {}
+    guard_counts: dict[str, object] = {}
     activation_scope.callback(context_task_module.GUARD_COUNTS.reset, context_task_module.GUARD_COUNTS.set(guard_counts))
     try:
         from .collection_store import ownership

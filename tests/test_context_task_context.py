@@ -20,8 +20,17 @@ from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
 from evermatter import (
-    call_spans, commands, context_catalogue, find, freshness, lexstore, memory_refs, page_names,
-    request_budget, working_set, working_set_runtime,
+    call_spans,
+    commands,
+    context_catalogue,
+    find,
+    freshness,
+    lexstore,
+    memory_refs,
+    page_names,
+    request_budget,
+    working_set,
+    working_set_runtime,
 )
 from evermatter.governance import principal
 from evermatter.vault import WikilinkResolver
@@ -1462,8 +1471,10 @@ def test_a_full_access_projection_versions_the_exact_page_snapshot(vault: Path) 
     from evermatter.governance import principal
 
     rel = _page(vault, "alignment-visit", body="Inspect the optical alignment before the workshop.\n")
-    caller = context_views.CallerView.current(vault, principal=principal.owner_principal(surface="library"))
-    source = context_task.project_source(vault, rel, caller)
+    owner = principal.owner_principal(surface="library")
+    with principal.request_scope(owner):
+        caller = context_views.CallerView.current(vault, principal=owner)
+        source = context_task.project_source(vault, rel, caller)
 
     digest = hashlib.sha256((vault / rel).read_bytes()).hexdigest()
     assert source is not None
