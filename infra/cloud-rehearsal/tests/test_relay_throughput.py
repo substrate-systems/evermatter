@@ -57,3 +57,12 @@ def test_measurement_pod_is_one_pack_shaped_pod_with_the_executor_audience_and_c
     env = {item["name"]: item["value"] for item in container["env"]}
     assert env["MEASUREMENT_BLOCK_BYTES"] == str(BLOCK_BYTES)
     assert env["MEASUREMENT_ARCHIVE_BYTES"] == str(64 * 1024**2)
+
+
+def test_relay_mode_setup_uses_tls_storage_and_a_versioned_bucket():
+    """The protected readback refuses HTTP storage and the unversioned object's literal null version."""
+    source = open("infra/cloud-rehearsal/src/cloud_rehearsal/__main__.py", encoding="utf-8").read()
+    tls_line = next(line for line in source.splitlines() if "tls_storage = " in line)
+    assert "args.relay_throughput" in tls_line
+    versioning = source[source.index("if native_cli or args.owner_export"):source.index("enable_versioning(stack.object_store)")]
+    assert "args.relay_throughput" in versioning

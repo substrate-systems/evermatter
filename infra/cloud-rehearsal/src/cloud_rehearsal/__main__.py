@@ -339,7 +339,7 @@ async def _run(args: argparse.Namespace) -> int:
                               if args.catalogue_prewarm else [])
         with stage(report, "infrastructure"):
             # The restore renderers accept only an HTTPS object store, as production has; the offer Job is one.
-            tls_storage = native_cli or args.operator_restore_abort or args.owner_export or args.original_fixity
+            tls_storage = native_cli or args.operator_restore_abort or args.owner_export or args.original_fixity or args.relay_throughput
             stack = infra.create_stack(run_id, workdir, node_storage=node_storage, tls_storage=tls_storage)
             report.adaptations.extend(stack.adaptations)
             if node is not None:
@@ -358,7 +358,7 @@ async def _run(args: argparse.Namespace) -> int:
                 if baseline_payload != trusted_payload:
                     raise RuntimeError("the CA layer changed product or model bytes")
                 report.stages[tls_stage]["product_and_model"] = trusted_payload
-                if native_cli or args.owner_export:
+                if native_cli or args.owner_export or args.relay_throughput:
                     from .native_import import enable_versioning
 
                     if native_cli:
