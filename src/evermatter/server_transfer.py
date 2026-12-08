@@ -2214,14 +2214,9 @@ def register_transfer_routes(
         def refused_before_record(code: str, reason: str, status: int, **headers: str) -> JSONResponse:
             """Answer a typed refusal raised before any session record.
 
-            The ticket comes back when retrying it can help. A session-quota refusal with the binding's
-            quota already open cannot use that ticket before it expires, so it stays spent and its status settles.
+            No byte was taken, so the ticket comes back whenever it can be restored.
             """
-            restorable = ticket is not None and not (
-                code == "UPLOAD_SESSION_QUOTA"
-                and upload_sessions.live_session_count(vault_root, ticket["binding"]) >= upload_sessions.MAX_LIVE_PER_BINDING
-            )
-            restored = restorable and upload_handoff.restore_ticket(vault_root, ticket, resumable=True)
+            restored = ticket is not None and upload_handoff.restore_ticket(vault_root, ticket, resumable=True)
             if ticket is not None:
                 key = ticket["source_handoff"]["ticket_sha256"]
                 if restored:
@@ -2230,6 +2225,7 @@ def register_transfer_routes(
                 else:
                     upload_handoff.end_arrival(vault_root, key, state="refused", code=code, reason=reason)
             return _tus_refusal(code, reason, status, handoff_spent=ticket is not None and not restored, **headers)
+
 
         try:
             if delegated:

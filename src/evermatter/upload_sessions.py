@@ -294,18 +294,6 @@ def _existing_stores(vault_root: Path) -> Iterator[Path]:
             yield _store(vault_root, delegated=delegated)
 
 
-def live_session_count(vault_root: Path, binding: str) -> int:
-    """The binding's unexpired sessions in a live state, for a refusal deciding whether a retry can help."""
-    now = _now()
-    count = 0
-    for store in _existing_stores(vault_root):
-        for meta in store.glob("*.json"):
-            record = _read_record_at(store, meta.stem)
-            if record and record.get("binding") == binding and record.get("state") in _LIVE and not _expired(record, now):
-                count += 1
-    return count
-
-
 def delegated_source(session_id: str) -> bool:
     return session_id.startswith(SOURCE_ID_PREFIX)
 

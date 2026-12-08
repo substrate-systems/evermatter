@@ -21,7 +21,7 @@ A session that an `upload_files` ticket opens SHALL take its lane, hold, destina
 
 ### Requirement: A ticket's session that keeps nothing settles its status
 
-When a destination ticket's session ends with nothing kept, the ticket's status SHALL report `refused` or `failed` with the code and reason, as a refused one-request send does. This SHALL hold when the bytes fail the declared digest, when the session is cancelled, and when the open is refused after the claim spent the ticket. A status that already reports an outcome SHALL keep it.
+When a destination ticket's session ends with nothing kept, the ticket's status SHALL report `refused` or `failed` with the code and reason, as a refused one-request send does. This SHALL hold when the bytes fail the declared digest, when the session is cancelled, and when the open is refused after the claim in a way that cannot restore the ticket. A typed open refusal raised before any session record SHALL restore the ticket, and the status SHALL remain `not_received` with `last_refusal` set to the refusal's code. A status that already reports an outcome SHALL keep it.
 
 #### Scenario: Bytes that fail the declared digest
 
@@ -33,10 +33,10 @@ When a destination ticket's session ends with nothing kept, the ticket's status 
 - **WHEN** the agent deletes a destination ticket's session before it commits
 - **THEN** the ticket's status reports `failed` with the code `UPLOAD_CANCELLED` and its reason
 
-#### Scenario: An open refused after the claim
+#### Scenario: An open refused at the live session limit
 
-- **WHEN** a destination ticket's open is refused after the claim spent the ticket, such as at the live session limit
-- **THEN** the refusal reports `handoff_spent`, and the ticket's status reports `refused` with the refusal's code and reason
+- **WHEN** a destination ticket's open is refused at the live session limit before any session record exists
+- **THEN** the refusal does not report `handoff_spent`, the ticket is restored with its `last_refusal` set to `UPLOAD_SESSION_QUOTA`, and a later open can use it
 
 ### Requirement: A ticket's parked save reports that it waits
 

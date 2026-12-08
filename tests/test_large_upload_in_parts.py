@@ -357,8 +357,8 @@ def test_a_parked_save_on_arrival_that_expires_reads_failed(upload_env, tmp_path
 
 
 @needs_shell
-def test_an_open_refused_after_its_ticket_is_spent_reads_refused(upload_env, monkeypatch):  # noqa: F811
-    """Catches a destination status left `arriving` when its open is refused after the claim spent the ticket."""
+def test_an_open_refused_before_any_session_record_restores_its_ticket(upload_env, monkeypatch):  # noqa: F811
+    """Catches a quota refusal before any session record that spends a ticket which a later open can still use."""
     vault, who, *_, receiver = upload_env
     _small_requests(upload_env, monkeypatch)
     monkeypatch.setattr(upload_sessions, "MAX_LIVE_PER_BINDING", 1)
@@ -366,15 +366,24 @@ def test_an_open_refused_after_its_ticket_is_spent_reads_refused(upload_env, mon
 
     with _listening(receiver) as listener:
         first = _ask(destination, _DATA)
-        _shell(next(step for step in first["next"] if step["step"] == "open")["shell"], listener, token=first["token"])
+        first_steps = {step["step"]: step for step in first["next"]}
+        first_opened = _shell(first_steps["open"]["shell"], listener, token=first["token"])
+        first_session = {"location": _header(first_opened, "location"),
+                         "secret": _header(first_opened, upload_sessions.SECRET_HEADER)}
         second = _ask(destination, _DATA, "second.bin")
-        opened = _shell(next(step for step in second["next"] if step["step"] == "open")["shell"], listener,
-                        token=second["token"])
+        second_steps = {step["step"]: step for step in second["next"]}
+        refused = _shell(second_steps["open"]["shell"], listener, token=second["token"])
 
-    assert opened.split(None, 2)[1] == "429" and '"handoff_spent":true' in opened
-    with principal.request_scope(who):
-        status = commands.op_transfer_artifact(vault, operation="status", status=second["status"])
-    assert (status["state"], status["code"]) == ("refused", "UPLOAD_SESSION_QUOTA") and status["reason"]
+        assert refused.split(None, 2)[1] == "429" and '"handoff_spent":true' not in refused
+        assert upload_handoff.RETRY_REMEDY in refused
+        with principal.request_scope(who):
+            status = commands.op_transfer_artifact(vault, operation="status", status=second["status"])
+        assert (status["state"], status["last_refusal"]) == ("not_received", "UPLOAD_SESSION_QUOTA")
+
+        _shell(first_steps["check"]["shell"].replace("curl -sS", "curl -sS -X DELETE", 1), listener, **first_session)
+        opened = _shell(second_steps["open"]["shell"], listener, token=second["token"])
+
+    assert opened.split(None, 2)[1] == "201"
 
 
 @needs_shell
