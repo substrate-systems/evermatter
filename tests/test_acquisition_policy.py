@@ -181,6 +181,17 @@ def test_a_block_that_is_not_json_does_not_hide_a_later_paywall_marker() -> None
     assert policy.marked_paid(policy.read_markup(page)) is True
 
 
+def test_a_marker_inside_the_prefix_is_found_and_a_huge_page_is_not_parsed_in_full() -> None:
+    inside = (b'<html><head>' + b' ' * 100
+              + b'<script type="application/ld+json">{"isAccessibleForFree": false}</script></head>')
+    # A marker beyond the head prefix is not the parse's business: the bound keeps the cost flat.
+    outside = (b'<html><head></head><body>' + b' ' * policy.MAX_MARKUP_PREFIX_BYTES
+               + b'<script type="application/ld+json">{"isAccessibleForFree": false}</script></body>')
+
+    assert policy.marked_paid(policy.read_markup(inside)) is True
+    assert policy.marked_paid(policy.read_markup(outside)) is False
+
+
 def test_an_atom_feed_lists_its_episodes_from_enclosure_links() -> None:
     feed = (b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>One</title>'
             b'<link rel="enclosure" href="https://example.org/one.mp3"/></entry></feed>')
