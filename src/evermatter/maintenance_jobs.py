@@ -476,6 +476,19 @@ def is_job_write(kwargs: Mapping[str, Any]) -> bool:
     )
 
 
+def is_job_start(
+    kwargs: Mapping[str, Any], *, write_side: bool, request_bound_surface: bool
+) -> bool:
+    """Whether these arguments start a plan-bound job on a request-bound surface."""
+    return (
+        write_side
+        and request_bound_surface
+        and kwargs.get("mode") in JOB_MODES
+        and kwargs.get("plan_id") is not None
+        and kwargs.get("why") is not None
+    )
+
+
 def is_job_cancel(kwargs: Mapping[str, Any]) -> bool:
     """Whether these arguments ask a job to stop. A cancel flags the job's row and its stop signal; it writes no page."""
     return kwargs.get("mode") == MODE_CANCEL
