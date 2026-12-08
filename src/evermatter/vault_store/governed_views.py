@@ -372,15 +372,14 @@ def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
     admitted = conn.governed_slot.admitted  # type: ignore[attr-defined] - `decides_by_page` built it
     if admitted.fill() == LEVEL_FULL:
         return None
-    # What names the rows that the cut reads at this snapshot: the revision moves on a commit, derivation or registry
-    # batch, the scope-pass count on its batches, and `changed_at` when the store is set up again. The instance names
-    # the store and the head hash its committed content, so a restore over the same file that repeats the counters
-    # still differs; the file's inode cannot tell that restore apart.
+    # What names the rows that the cut reads: the revision moves on a commit, derivation or registry batch, the
+    # scope-pass count on its batches, `changed_at` when the store is set up again, and the instance names the store.
+    # A restore over the same file can repeat all four; the token, which each revision move draws at random, cannot.
     store = conn.execute(
         "SELECT revision, changed_at, (SELECT value FROM store_meta WHERE key = ?), "
         "(SELECT value FROM store_meta WHERE key = ?), (SELECT value FROM store_meta WHERE key = ?) "
         "FROM store_mode WHERE id = 1",
-        (rederive.SCOPE_ROWS, schema.META_INSTANCE_ID, schema.META_STORE_HEAD_HASH),
+        (rederive.SCOPE_ROWS, schema.META_INSTANCE_ID, schema.META_REVISION_TOKEN),
     ).fetchone()
 
     def read() -> dict[str, frozenset[str]]:

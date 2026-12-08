@@ -197,3 +197,4 @@ def test_a_store_restored_out_of_process_reuses_no_kept_page_cut(vault, tmp_path
     restored = external_named_cut(vault)
     assert restored is not first
     assert plum in restored.paths
+    assert peach not in restored.paths
