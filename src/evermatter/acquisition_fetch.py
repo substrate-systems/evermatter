@@ -93,11 +93,15 @@ def _origin(url: str) -> tuple[str, int | None]:
 
 def fetch_item(
     url: str, scratch: Path, *, max_bytes: int, stop: threading.Event,
-    gate: Callable[[artifacts.FetchResponse], int | None], allowed_ports: frozenset[int] | None = None,
+    gate: Callable[[artifacts.FetchResponse], int | None],
+    hop_gate: Callable[[artifacts.FetchResponse], None] | None = None,
+    allowed_ports: frozenset[int] | None = None,
 ) -> artifacts.StagedArtifact:
     """Fetch the item under the link rules. `gate` sees the final response before a body byte is read.
 
-    Each attempt gets a fresh budget: the gate narrows it, and a repeat after a reset must not inherit the bytes read.
+    `hop_gate` sees each redirect's target before it is requested, so a row's verdict can end the
+    fetch on a hop's host, not only on the final one. Each attempt gets a fresh budget: the gate
+    narrows it, and a repeat after a reset must not inherit the bytes read.
     """
 
     def attempt() -> artifacts.StagedArtifact:
@@ -106,6 +110,6 @@ def fetch_item(
         return artifacts.stage_direct_artifact(
             {"file_id": "link", "download_url": url}, budget, directory=scratch, allowed_ports=allowed_ports,
             user_agent=policy.USER_AGENT, max_redirects=policy.AUDIO_REDIRECTS,
-            final_redirect_limit=policy.redirect_limit, gate=gate, cancelled=stop)
+            final_redirect_limit=policy.redirect_limit, gate=gate, redirect_gate=hop_gate, cancelled=stop)
 
     return with_retries(attempt, stop=stop)

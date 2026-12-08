@@ -44,6 +44,8 @@ ACQUIRE_WINDOW_SECONDS = 15 * 60
 #: The broker returns each origin header that `client_artifacts.SIGNAL_HEADERS` names, and the origin status, under this prefix.
 ORIGIN_HEADER_PREFIX = "x-exomem-origin-"
 ORIGIN_STATUS_HEADER = ORIGIN_HEADER_PREFIX + "status"
+#: The final address a link fetch ended on, so the cell's row and verdict pick the same one the broker applied.
+ORIGIN_URL_HEADER = ORIGIN_HEADER_PREFIX + "url"
 #: A failure body names the closed cause (`client_artifacts.CAUSES`) in this key.
 CAUSE_KEY = "cause"
 MAX_FILENAME_BYTES = 1024
@@ -55,6 +57,37 @@ _PRIVATE_NETWORKS = tuple(
 
 def _failure() -> artifacts.SafeFetchError:
     return artifacts.SafeFetchError("SAFE_FETCH_FAILED", "artifact broker transport is unavailable")
+
+
+def artifact_head_headers(staged: artifacts.StagedArtifact) -> list[tuple[bytes, bytes]]:
+    """The head a broker writes for one staged artifact, on both the file-fetch and the link-acquisition paths."""
+    return [
+        (b"content-length", str(staged.size).encode("ascii")),
+        (b"content-type", transport_content_type(staged.content_type).encode("ascii")),
+        (b"x-exomem-artifact-sha256", staged.sha256.encode("ascii")),
+        (b"x-exomem-artifact-filename", encode_filename(staged.filename).encode("ascii")),
+    ]
+
+
+def read_artifact_head(response: http.client.HTTPResponse) -> tuple[int, str, str, str | None]:
+    """The (size, sha256, mime, filename) of a staged artifact's response head, or raise the transport failure.
+
+    The artifact headers read through `wire_headers`: a broker that already emits the renamed
+    `x-evermatter-*` spellings must parse the same as one that emits the legacy ones.
+    """
+    length = response.getheader("Content-Length")
+    if not isinstance(length, str) or re.fullmatch(r"[0-9]{1,10}", length) is None:
+        raise _failure()
+    size = int(length)
+    expected = wire_headers.read(response.getheader, "X-Exomem-Artifact-SHA256")
+    if not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
+        raise _failure()
+    declared_mime = response.getheader("Content-Type")
+    if not isinstance(declared_mime, str) or not declared_mime:
+        raise _failure()
+    mime = transport_content_type(declared_mime)
+    filename = decode_filename(wire_headers.read(response.getheader, "X-Exomem-Artifact-Filename"))
+    return size, expected, mime, filename
 
 
 def descriptor_digest(file: Mapping[str, object]) -> str:
@@ -290,22 +323,8 @@ def stage_cloud_artifact(
         )
         if response.status != 200:
             raise _failure()
-        length = response.getheader("Content-Length")
-        if not isinstance(length, str) or re.fullmatch(r"[0-9]{1,10}", length) is None:
-            raise _failure()
-        size = int(length)
+        size, expected, mime, filename = read_artifact_head(response)
         budget.validate_content_length(size)
-        # Each accepts the `x-evermatter-` spelling too; writers flip in a later release.
-        expected = wire_headers.read(response.getheader, "X-Exomem-Artifact-SHA256")
-        if not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
-            raise _failure()
-        declared_mime = response.getheader("Content-Type")
-        if not isinstance(declared_mime, str) or not declared_mime:
-            raise _failure()
-        mime = transport_content_type(declared_mime)
-        filename = decode_filename(
-            wire_headers.read(response.getheader, "X-Exomem-Artifact-Filename")
-        )
         fd, raw_path = tempfile.mkstemp(prefix="exomem-artifact-")
         destination = Path(raw_path)
         with os.fdopen(fd, "wb") as output:
@@ -386,10 +405,15 @@ def _origin_headers(response: http.client.HTTPResponse) -> dict[str, str]:
     """The origin's headers that the broker passes through, by their origin names."""
     found = {}
     for name in artifacts.SIGNAL_HEADERS:
-        value = response.getheader(ORIGIN_HEADER_PREFIX + name)
+        value = wire_headers.read(response.getheader, ORIGIN_HEADER_PREFIX + name)
         if value is not None:
             found[name] = value[:512]
     return found
+
+
+def _origin_header(response: http.client.HTTPResponse, name: str) -> str | None:
+    """One origin header of the response head, under either of its two spellings."""
+    return wire_headers.read(response.getheader, ORIGIN_HEADER_PREFIX + name)
 
 
 def _acquire_failure(response: http.client.HTTPResponse, origin: Mapping[str, str]) -> artifacts.SafeFetchError:
@@ -400,7 +424,7 @@ def _acquire_failure(response: http.client.HTTPResponse, origin: Mapping[str, st
         cause = value if value in artifacts.CAUSES else None
     except (ValueError, AttributeError, OSError, http.client.HTTPException):
         pass
-    status = response.getheader(ORIGIN_STATUS_HEADER)
+    status = _origin_header(response, "status")
     return artifacts.SafeFetchError(
         "SAFE_FETCH_FAILED", "the artifact broker could not fetch the link", cause=cause,
         status=int(status) if status is not None and status.isascii() and status.isdigit() else None, headers=origin,
@@ -415,11 +439,14 @@ def stage_cloud_acquisition(
     scratch: Path,
     gate: Callable[[artifacts.FetchResponse], int | None],
     stop: threading.Event,
+    setting: Mapping[str, object] | None = None,
 ) -> artifacts.StagedArtifact:
     """Fetch a link through the broker under one `acquire` grant, and stage the bytes in `scratch`.
 
-    The grant is presented once: the broker makes the site-policy reads and the narrow retries inside that use. `gate`
-    sees the origin's status and allow-listed headers before a body byte is read, as it does for a direct fetch.
+    The grant is presented once: the broker makes the site-policy reads and the narrow retries inside that use.
+    `setting` is the cell's own link-acquisition setting, so the broker stops before the body of a row the cell
+    will not keep. `gate` sees the final address, the origin's status and its allow-listed headers before a body
+    byte is read, as it does for a direct fetch — and it takes the cell's lane there.
     """
     endpoint = broker_endpoint(os.environ.get("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", ""))
     cell = os.environ.get("EVERMATTER_CLOUD_CELL_ID", "")
@@ -430,7 +457,10 @@ def stage_cloud_acquisition(
     if window <= 0:
         # The grant's window ended while the job waited for its lane; the broker would refuse it.
         raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "the grant's window ended", cause="busy")
-    body = json.dumps({"url": url, "cell": cell, "max_bytes": max_bytes}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    request = {"url": url, "cell": cell, "max_bytes": max_bytes}
+    if setting is not None:
+        request["setting"] = setting
+    body = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     budget = artifacts.FetchBudget(
         max_file_bytes=max_bytes, max_total_bytes=ACQUIRE_MAX_BYTES, min_bytes_per_second=artifacts.MIN_BYTES_PER_SECOND)
     connection = _PrivateConnection(*endpoint, timeout=artifacts._TIMEOUT_SECONDS)
@@ -450,21 +480,12 @@ def stage_cloud_acquisition(
         origin = _origin_headers(response)
         if response.status != 200:
             raise _acquire_failure(response, origin)
-        length = response.getheader("Content-Length")
-        if not isinstance(length, str) or re.fullmatch(r"[0-9]{1,10}", length) is None:
-            raise _failure()
-        size = int(length)
-        expected = response.getheader("X-Exomem-Artifact-SHA256")
-        if not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
-            raise _failure()
-        declared_mime = response.getheader("Content-Type")
-        if not isinstance(declared_mime, str) or not declared_mime:
-            raise _failure()
-        mime = transport_content_type(declared_mime)
-        filename = decode_filename(response.getheader("X-Exomem-Artifact-Filename"))
-        status = response.getheader(ORIGIN_STATUS_HEADER)
+        size, expected, mime, filename = read_artifact_head(response)
+        final_url = _origin_header(response, "url")
+        status = _origin_header(response, "status")
         cap = gate(artifacts.FetchResponse(
-            url, int(status) if status is not None and status.isdigit() else 200,
+            final_url if isinstance(final_url, str) and final_url else url,
+            int(status) if status is not None and status.isdigit() else 200,
             {**origin, "content-type": mime, "content-length": str(size)}, 0))
         if cap is not None:
             budget.max_file_bytes = min(budget.max_file_bytes, cap)

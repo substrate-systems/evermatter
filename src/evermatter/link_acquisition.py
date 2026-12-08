@@ -58,8 +58,6 @@ MAX_OPEN_JOBS = 5
 #: refuses a longer one with its fix before it looks for a grant.
 MAX_URL_CHARS = 2048
 _BUSY_RETRY_MS = 30_000
-#: The longest a Cloud fetch holds its broker response while it waits for the large lane; past it the fetch ends as busy.
-_PROMOTE_SECONDS = 60.0
 #: Hold lifetime left that a resumed filing still trusts; a shorter one fetches again.
 _HOLD_MARGIN_SECONDS = 120
 
@@ -317,24 +315,11 @@ class Acquirer:
 
 
 class Lane:
-    """The lane one job holds. It can move from the small lane to the large one when the response proves too big."""
+    """The lane one job holds, named for the body size the fetch expects."""
 
     def __init__(self, acquirer: Acquirer, name: str) -> None:
         self.acquirer = acquirer
         self.name = name
-
-    def promote(self, *, timeout: float) -> None:
-        """Take the large lane and give up the small one, for a response that cannot be fetched again.
-
-        A holder of the large lane never waits for the small one, so waiting here while holding the small lane cannot
-        deadlock. A large lane that stays busy past `timeout` ends the fetch as busy.
-        """
-        if self.name == "large":
-            return
-        if not self.acquirer._large.acquire(timeout=timeout):
-            raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "the large lane is busy", cause="busy")
-        self.acquirer._small.release()
-        self.name = "large"
 
 
 _ACQUIRERS: dict[Path, Acquirer] = {}  # nosemgrep: ep-word-dict -- one acquirer per vault, keyed by the vault path.
@@ -605,11 +590,17 @@ class _Job:
         self.vault_root = acquirer.vault_root
         self.record = record
         self.request = record["request"]
-        self.setting = policy.load_setting()
+        try:
+            self.setting = policy.load_setting()
+            self.setting_error: str | None = None
+        except policy.SettingError as error:
+            self.setting = None
+            self.setting_error = str(error)
         self.address = Address(self.request["given"], self.request["canonical"], self.request["fetch"],
                                (urlsplit(self.request["fetch"]).hostname or "").lower(), self.request["raw"])
         self.lane = record.get("lane", "small")
         self.held: Lane
+        self._lane_cm: contextlib.AbstractContextManager[Lane] | None = None
         self.cap = 0
         self.reservation: policy.Reservation | None = None
         self.row: link_providers.ProviderRow | None = None
@@ -659,6 +650,9 @@ class _Job:
         return result
 
     def _pipeline(self, principal: Any) -> dict[str, Any] | None:
+        if self.setting_error is not None:
+            return {"outcome": FAILED, "reason": "this service's link-acquisition setting is malformed",
+                    "fix": f"fix the setting: {self.setting_error}", "diagnostics": {"setting": self.setting_error}}
         if self.request.get("earlier_save_unknown"):
             earlier = self._earlier_save(principal)
             if earlier is not None:
@@ -715,7 +709,19 @@ class _Job:
     # ----- fetching
 
     def _fetch_in_lane(self, scratch: Path) -> _Fetched | None:
-        """Fetch once the job holds its lane. A response too big for the small lane fetches again in the large lane."""
+        """Fetch once the job holds its lane. A response too big for the small lane fetches again in the large lane.
+
+        The grant path holds no lane while the broker fetches: a grant is single-use, so the cell
+        learns the row and size from the broker's response head and takes its lane inside `_gate`,
+        waiting for it while the broker holds the response open — before it stages a body byte.
+        """
+        if self.record["grant"] is not None:
+            if self.acquirer.stopped:
+                return None
+            try:
+                return self._fetch(scratch)
+            finally:
+                self._release_lane()
         while True:
             with self.acquirer.lane(self.lane) as held:
                 if self.acquirer.stopped:
@@ -726,6 +732,11 @@ class _Job:
                 except _NeedsLargeLane:
                     self.lane = "large"
                     self._note(lane="large")
+
+    def _release_lane(self) -> None:
+        held, self._lane_cm = self._lane_cm, None
+        if held is not None:
+            held.__exit__(None, None, None)
 
     def _fetch(self, scratch: Path) -> _Fetched:
         self._note(phase="fetching")
@@ -742,7 +753,8 @@ class _Job:
             if reservation is not None:
                 self._reserved(reservation)
             staged = acquisition_fetch.fetch_item(
-                self.address.fetch, scratch, max_bytes=policy.request_cap(self.setting, self.address.host), stop=stop, gate=gate)
+                self.address.fetch, scratch, max_bytes=policy.request_cap(self.setting, self.address.host),
+                stop=stop, gate=gate, hop_gate=self._hop)
         return _Fetched(staged, chosen["row"], chosen["headers"], self.reservation)
 
     def _through_broker(self, scratch: Path, gate: Callable[[artifacts.FetchResponse], int | None]) -> artifacts.StagedArtifact:
@@ -757,7 +769,9 @@ class _Job:
         try:
             return cloud_artifact_transport.stage_cloud_acquisition(
                 self.address.raw, grant=grant["token"], max_bytes=policy.request_cap(self.setting, self.address.host),
-                scratch=scratch, gate=gate, stop=self.acquirer._stop)
+                scratch=scratch, gate=gate, stop=self.acquirer._stop,
+                setting={"column": self.setting.column, "routes": dict(self.setting.routes),
+                         "hosts": dict(self.setting.hosts)})
         except artifacts.SafeFetchError as error:
             if error.cause == "tdm_reserved":
                 # The broker never fetches a page whose site reserves its pages, whatever the cell's column says.
@@ -770,10 +784,30 @@ class _Job:
             raise _Stop(SAVED_LINK_ONLY, policy.REASON_TDM, "")
         self.reservation = self.reservation or reservation
 
+    def _hop(self, response: artifacts.FetchResponse) -> None:
+        """End the fetch on a redirect target whose host's row or override this service does not fetch."""
+        host = (urlsplit(response.url).hostname or "").lower()
+        if policy.host_row(host) is None and policy.host_override(host, self.setting) is None:
+            # The fallback row keeps only the link in every column, but it means "no row named this
+            # content" — a host no row or override names keeps its verdict for the response's head.
+            return
+        self._verdict_for(policy.row_for(host, None), host)
+
+    def _verdict_for(self, row: link_providers.ProviderRow, host: str) -> None:
+        """Apply `host`'s row verdict: a row the service does not fetch ends the job with the row's outcome."""
+        self.row = row
+        verdict = policy.verdict(row, host, self.setting)
+        if verdict.state == "link-only":
+            raise _Stop(SAVED_LINK_ONLY, verdict.reason or row.reason or "this service keeps only the link for this kind of address", "")
+        if verdict.state == "off":
+            raise _Stop(REFUSED, verdict.reason or "this kind of link is turned off",
+                        f"{_SAVE_TEXT}, or ask the operator of this service to turn it on")
+
     def _gate(self, response: artifacts.FetchResponse, state: dict[str, Any], scratch: Path) -> int | None:
-        """Choose the row from the final response, apply the policy to it, and return the byte cap, before a body byte is read."""
+        """Choose the row from the final response, apply the policy to it, and take the lane, before a body byte is read."""
         content_type = response.headers.get("content-type")
-        row = policy.host_row(self.address.host) or policy.content_row(policy.media_type(content_type)) or policy.fallback_row()
+        host = (urlsplit(response.url).hostname or "").lower()
+        row = policy.row_for(host, content_type)
         header = policy.tdm_header(response.headers)
         if header is not None:
             self._reserved(header)
@@ -781,22 +815,21 @@ class _Job:
             self.address.fetch, response.url, scratch, stop=self.acquirer._stop)
         if reservation is not None:
             self._reserved(reservation)
-        verdict = policy.verdict(row, self.address.host, self.setting)
-        if verdict.state == "link-only":
-            raise _Stop(SAVED_LINK_ONLY, verdict.reason or row.reason or "this service keeps only the link for this kind of address", "")
-        if verdict.state == "off":
-            raise _Stop(REFUSED, verdict.reason or "this kind of link is turned off",
-                        f"{_SAVE_TEXT}, or ask the operator of this service to turn it on")
+        self._verdict_for(row, host)  # records self.row; a row the service does not fetch ends the job here
         declared = response.headers.get("content-length", "")
         size = int(declared) if declared.isascii() and declared.isdigit() else None
         needs_large = (size or row.max_bytes) > policy.SMALL_LANE_BYTES
-        if needs_large and self.lane != "large":
-            if self.record["grant"] is None:
-                raise _NeedsLargeLane
-            # A grant is single-use, so a response in hand cannot be fetched again: take the large lane in place.
-            self.held.promote(timeout=_PROMOTE_SECONDS)
-            self.lane = "large"
-            self._note(lane="large")
+        if self.record["grant"] is not None:
+            # A grant is single-use, so the response cannot be fetched again: take the lane the head
+            # names while the broker holds its response open — the same wait a personal job makes.
+            lane = "large" if needs_large else "small"
+            held = self.acquirer.lane(lane)
+            self.held = held.__enter__()
+            self._lane_cm = held
+            self.lane = lane
+            self._note(lane=lane)
+        elif needs_large and self.lane != "large":
+            raise _NeedsLargeLane
         state.update(row=row, headers=dict(response.headers))
         self.cap = row.max_bytes
         return row.max_bytes

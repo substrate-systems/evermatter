@@ -133,6 +133,15 @@ def fallback_row() -> link_providers.ProviderRow:
     return next(row for row in link_providers.rows() if row.fallback)
 
 
+def row_for(host: str, content_type: str | None) -> link_providers.ProviderRow:
+    """The row one response picks: the host's row, else the content type's, else the fallback.
+
+    `host` is the host that served the response — after redirects, the final hop's — so a
+    short link that lands on a listed host takes that host's row, on both fetch paths.
+    """
+    return host_row(host) or content_row(media_type(content_type)) or fallback_row()
+
+
 @dataclass(frozen=True, slots=True)
 class Verdict:
     """What a row's state is under this deployment: `on`, `off` or `link-only`, and the sentence that says why."""
@@ -141,13 +150,20 @@ class Verdict:
     reason: str | None
 
 
+def host_override(host: str, setting: Setting) -> str | None:
+    """The override state a `hosts` entry gives `host`, under the longest matching suffix, or None."""
+    host = host.lower()
+    longest = max((suffix for suffix in setting.hosts if _suffix_matches(host, suffix)), key=len, default=None)
+    return setting.hosts.get(longest) if longest is not None else None
+
+
 def verdict(row: link_providers.ProviderRow, host: str, setting: Setting) -> Verdict:
     """The row's state in the setting's column, replaced by the most specific override that names it.
 
-    An override can only turn a row `off` or `link-only`, so it never enables what the pack keeps closed.
+    The most specific host override is the longest matching suffix; an override can only turn
+    a row `off` or `link-only`, so it never enables what the pack keeps closed.
     """
-    host = host.lower()
-    override_host = next((state for suffix, state in setting.hosts.items() if _suffix_matches(host, suffix)), None)
+    override_host = host_override(host, setting)
     override_route = setting.routes.get(row.route or "")
     state = override_host or override_route
     if state is not None:
@@ -185,8 +201,7 @@ def request_cap(setting: Setting, host: str) -> int:
 
 def response_cap(host: str, content_type: str | None) -> int | None:
     """The `max_bytes` of the row a response of `content_type` on `host` picks, or None when it picks none."""
-    row = host_row(host) or content_row(media_type(content_type)) or fallback_row()
-    return row.max_bytes or None
+    return row_for(host, content_type).max_bytes or None
 
 
 def media_type(content_type: str | None) -> str | None:
@@ -478,6 +493,8 @@ def classify(error: artifacts.SafeFetchError, *, cap: int | None = None) -> Fail
         return Failure("refused", "the address is not a public one", "give the item's public web address")
     if cause == "redirects":
         return Failure("failed", "the address redirects too many times", "give the final address of the item")
+    if cause == "downgrade":
+        return Failure("refused", "the link redirects to a plain http address", "give the item's https address")
     if cause == "timeout":
         return Failure("failed", "try again later", _TRY_LATER, 60_000)
     if cause == "tls":

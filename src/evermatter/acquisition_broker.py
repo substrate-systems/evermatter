@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -38,8 +38,8 @@ from .cloud_artifact_transport import (
     GRANT_AUDIENCE,
     ORIGIN_HEADER_PREFIX,
     ORIGIN_STATUS_HEADER,
-    encode_filename,
-    transport_content_type,
+    ORIGIN_URL_HEADER,
+    artifact_head_headers,
     url_digest,
 )
 
@@ -69,8 +69,13 @@ def refusal() -> artifacts.SafeFetchError:
 
 
 def _setting(name: str, default: int) -> int:
+    """A positive-integer pool setting; a bad value refuses to start, naming the variable, rather than silently defaulting."""
     value = os.environ.get(name, "").strip()
-    return int(value) if value.isascii() and value.isdigit() and int(value) > 0 else default
+    if not value:
+        return default
+    if not value.isascii() or not value.isdigit() or int(value) <= 0:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return int(value)
 
 
 class UsedGrants:
@@ -154,6 +159,8 @@ class _Admission:
     url: str
     max_bytes: int
     expiry: int
+    #: The cell's link-acquisition setting, sent in the body, so a row the cell will not keep reads no body.
+    setting: policy.Setting
 
 
 class AcquisitionBroker:
@@ -179,9 +186,10 @@ class AcquisitionBroker:
             now_ms = int(time.time() * 1000)
             issued, expiry = claims["issued_ms"], claims["exp"]
             url, cell, cap = body["url"], body["cell"], body["max_bytes"]
+            setting = policy.setting_from(body.get("setting"))
             if (
                 set(claims) != _ACQUIRE_CLAIMS
-                or set(body) != {"url", "cell", "max_bytes"}
+                or set(body) - {"url", "cell", "max_bytes", "setting"}
                 or type(claims["v"]) is not int
                 or claims["v"] != 1
                 or claims["aud"] != GRANT_AUDIENCE
@@ -214,7 +222,7 @@ class AcquisitionBroker:
             raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "the broker restarted", cause="restarted")
         # No await between validation and admission: all state belongs to this ASGI event loop.
         self.grants.claim(jti, expiry, now_ms // 1000)
-        return _Admission(_without_fragment(url), min(cap, claims["max_bytes"]), expiry)
+        return _Admission(_without_fragment(url), min(cap, claims["max_bytes"]), expiry, setting)
 
     # ----- the request
 
@@ -254,13 +262,14 @@ class AcquisitionBroker:
                 return
             staged = worker.result()
             headers = [
-                (b"content-length", str(staged.size).encode("ascii")),
-                (b"content-type", transport_content_type(staged.content_type).encode("ascii")),
-                (b"x-exomem-artifact-sha256", staged.sha256.encode("ascii")),
-                (b"x-exomem-artifact-filename", encode_filename(staged.filename).encode("ascii")),
+                *artifact_head_headers(staged),
                 *_origin_headers(fetch.status, fetch.headers),
+                (ORIGIN_URL_HEADER.encode(), fetch.final_url.encode("utf-8")[:2048]),
             ]
-            async with asyncio.timeout(_SEND_SECONDS + staged.size / artifacts.MIN_BYTES_PER_SECOND):
+            # The cell may wait for its large lane once it has the head: the send may take as long as the grant's
+            # window, plus the transfer of the staged bytes at the floor rate.
+            async with asyncio.timeout(
+                max(_SEND_SECONDS, admission.expiry - time.time()) + staged.size / artifacts.MIN_BYTES_PER_SECOND):
                 started = True
                 await send({"type": "http.response.start", "status": 200, "headers": headers})
                 with staged.path.open("rb") as source:
@@ -366,8 +375,18 @@ def _origin_headers(status: int | None, headers: Mapping[str, str]) -> list[tupl
     return found
 
 
+class _EndedAtHop(Exception):
+    """A redirect's target carried a row the cell will not keep: the fetch ends with the hop's head, unfetched."""
+
+    def __init__(self, response: artifacts.FetchResponse) -> None:
+        super().__init__(response.url)
+        self.url = response.url
+        self.status = response.status
+        self.headers = dict(response.headers)
+
+
 class _Fetch:
-    """One fetch, run on a worker thread: the site policy, the item and the gate that checks the final response."""
+    """One fetch, run on a worker thread: the site policy, the item and the gates that check each response."""
 
     def __init__(
         self, admission: _Admission, scratch: Path, cancelled: threading.Event, loop: asyncio.AbstractEventLoop,
@@ -381,33 +400,54 @@ class _Fetch:
         self.slot = slot
         self.status: int | None = None
         self.headers: dict[str, str] = {}
+        self.final_url = admission.url
 
     def run(self) -> artifacts.StagedArtifact:
         url = self.admission.url
         # The broker is the fetcher for every tenant, so a reservation keeps the item unfetched whatever a cell's column says.
         self._refuse_reservation(acquisition_fetch.site_policy(
             url, self.scratch, stop=self.cancelled, allowed_ports=ORIGIN_PORTS))
-        return acquisition_fetch.fetch_item(
-            url, self.scratch, max_bytes=self.admission.max_bytes, stop=self.cancelled, gate=self._gate,
-            allowed_ports=ORIGIN_PORTS)
+        try:
+            return acquisition_fetch.fetch_item(
+                url, self.scratch, max_bytes=self.admission.max_bytes, stop=self.cancelled, gate=self._gate,
+                hop_gate=self._hop, allowed_ports=ORIGIN_PORTS)
+        except _EndedAtHop as ended:
+            # The head the cell sees is the hop's: its gate picks the same row and verdict from it.
+            self.final_url, self.status, self.headers = ended.url, ended.status, ended.headers
+            fd, path = tempfile.mkstemp(prefix="acquire-empty-", dir=self.scratch)
+            os.close(fd)
+            return artifacts.StagedArtifact(
+                "link", Path(path), 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "application/octet-stream", "empty")
 
     @staticmethod
     def _refuse_reservation(reservation: policy.Reservation | None) -> None:
         if reservation is not None:
             raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", policy.REASON_TDM, cause="tdm_reserved")
 
+    def _hop(self, response: artifacts.FetchResponse) -> None:
+        """End the fetch on a hop whose host's row or override the cell does not fetch."""
+        host = acquisition_fetch._origin(response.url)[0]
+        if policy.host_row(host) is None and policy.host_override(host, self.admission.setting) is None:
+            return  # the fallback's link-only state is about unmatched content, not this host
+        if policy.verdict(policy.row_for(host, None), host, self.admission.setting).state != "on":
+            raise _EndedAtHop(response)
+
     def _gate(self, response: artifacts.FetchResponse) -> int | None:
         self._refuse_reservation(policy.tdm_header(response.headers))
         self._refuse_reservation(acquisition_fetch.final_site_policy(
             self.admission.url, response.url, self.scratch, stop=self.cancelled, allowed_ports=ORIGIN_PORTS))
-        row = (policy.host_row(acquisition_fetch._origin(self.admission.url)[0])
-               or policy.content_row(policy.media_type(response.headers.get("content-type")))
-               or policy.fallback_row())
+        host = acquisition_fetch._origin(response.url)[0]
+        row = policy.row_for(host, response.headers.get("content-type"))
         declared = response.headers.get("content-length", "")
         size = int(declared) if declared.isascii() and declared.isdigit() else None
-        self.status, self.headers = response.status, dict(response.headers)
+        self.status, self.headers, self.final_url = response.status, dict(response.headers), response.url
+        verdict = policy.verdict(row, host, self.admission.setting)
+        # A row the cell will not keep is a cap of zero: the fetcher stages an empty artifact and reads no body.
+        if verdict.state != "on":
+            return 0
         # The request's cap is the largest a candidate row allows; the row this response picked narrows it.
-        bound = min(row.max_bytes or self.admission.max_bytes, self.admission.max_bytes)
+        bound = min(row.max_bytes, self.admission.max_bytes)
         if (size or bound) > policy.SMALL_LANE_BYTES:
             if self.slot.pool == "small":
                 self._promote()
@@ -416,7 +456,11 @@ class _Fetch:
         return min(bound, policy.SMALL_LANE_BYTES)
 
     def _promote(self) -> None:
-        """Move from the small pool to the large one in place: this response cannot be fetched again under a spent grant."""
+        """Move from the small pool to the large one in place: this response cannot be fetched again under a spent grant.
+
+        A disconnected client ends the wait and releases the worker rather than holding a small
+        slot until the grant's window ends.
+        """
         timeout = max(0.0, self.admission.expiry - time.time())
 
         async def move() -> bool:
@@ -426,6 +470,15 @@ class _Fetch:
             self.slot.pool = "large"
             return True
 
-        if not asyncio.run_coroutine_threadsafe(move(), self.loop).result():
+        future = asyncio.run_coroutine_threadsafe(move(), self.loop)
+        while True:
+            try:
+                taken = future.result(timeout=0.05)
+                break
+            except FuturesTimeoutError:
+                if self.cancelled.is_set():
+                    future.cancel()
+                    raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "download retrieval cancelled") from None
+        if not taken:
             raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "no large pool slot freed in time", cause="busy")
 

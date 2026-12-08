@@ -24,9 +24,8 @@ from .cloud_artifact_transport import (
     GRANT_AUDIENCE,
     GRANT_OPERATIONS,
     MAX_GRANT_CHARS,
+    artifact_head_headers,
     descriptor_digest,
-    encode_filename,
-    transport_content_type,
 )
 from .cloud_origin import load_public_key
 
@@ -270,15 +269,7 @@ class ArtifactBroker:
                 if disconnected in done:
                     return
                 staged = worker.result()
-                headers = [
-                    (b"content-length", str(staged.size).encode("ascii")),
-                    (b"content-type", transport_content_type(staged.content_type).encode("ascii")),
-                    (b"x-exomem-artifact-sha256", staged.sha256.encode("ascii")),
-                    (
-                        b"x-exomem-artifact-filename",
-                        encode_filename(staged.filename).encode("ascii"),
-                    ),
-                ]
+                headers = artifact_head_headers(staged)
                 started = True
                 await send({"type": "http.response.start", "status": 200, "headers": headers})
                 with staged.path.open("rb") as source:
