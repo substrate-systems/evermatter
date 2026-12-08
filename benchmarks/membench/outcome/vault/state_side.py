@@ -314,19 +314,35 @@ def remove_page(vault: Path, path: str) -> dict:
     The harness uses the delete operation itself rather than unlinking the file: in store mode the same
     transaction retires the store's page and projects the Trash entry, so no row is left for the path.
     """
+    from evermatter.collection_store import admission
     from evermatter.delete_file import DeleteFileError, delete_file
+    from evermatter.vault_store import mode
 
-    try:
-        result = delete_file(
-            vault,
-            path=path,
-            confirm=True,
-            force_orphan=True,
-            force_superseded=True,
-            allow_curated=True,
-        )
-    except DeleteFileError as error:
-        raise SystemExit(f"delete_file refused {path}: {error.code}: {error.reason}") from error
+    def delete_once() -> object:
+        try:
+            return delete_file(
+                vault,
+                path=path,
+                confirm=True,
+                force_orphan=True,
+                force_superseded=True,
+                allow_curated=True,
+            )
+        except DeleteFileError as error:
+            raise SystemExit(f"delete_file refused {path}: {error.code}: {error.reason}") from error
+
+    if mode.store_mode_active(vault):
+        done = {}
+
+        def offline_delete(_session, _token, _writer) -> None:
+            # The writer context is the offline owner's admitted store writer, so delete_file's governed
+            # store-mode branch commits through it rather than refusing as an off-thread write.
+            done["result"] = delete_once()
+
+        admission.store_mode_route(vault, "subject-page-removal", offline_delete)
+        result = done["result"]
+    else:
+        result = delete_once()
     return {
         "method": "delete_file",
         "path": result.path,
