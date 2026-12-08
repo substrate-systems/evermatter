@@ -838,7 +838,7 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
         candidates = sorted(_unit_directory().glob("*.service"))
     services, left_alone, problems = [], [], []
     for unit in candidates:
-        text, env_pin, env_files, props = "", "", [], {}
+        text, env_pin, props = "", "", {}
         if layout == "macos":
             try:
                 payload = plistlib.loads(unit.read_bytes())
