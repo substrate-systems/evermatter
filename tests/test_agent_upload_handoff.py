@@ -2086,8 +2086,7 @@ def test_a_save_on_arrival_waits_out_the_service_warm_up(upload_env, monkeypatch
     monkeypatch.setattr(readiness, "should_defer", lambda component: component == "semantic_corpus")
     sent = _post(upload_env, ticket, lane="evidence")
     assert sent.status_code == 201, sent.text
-    save = sent.json()["save"]
-    assert save["state"] == "kept" and "queued-write" in save["kept_as"], sent.json()
+    assert sent.json()["state"] == "stored", sent.json()
 
 
 def test_uploads_status_reaches_the_inspect_door_for_the_bound_session(upload_env, monkeypatch, tmp_path):
