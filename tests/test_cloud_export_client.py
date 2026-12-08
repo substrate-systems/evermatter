@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import zipfile
+from dataclasses import replace
 
 import httpx2
 import pytest
@@ -45,7 +46,7 @@ def _display(**overrides):
     return {**ready, **overrides}
 
 
-def _download(tmp_path, *, storage, link=LINK, display=None, binding=None, identity_file=None):
+def _download(tmp_path, *, storage, link=LINK, display=None, binding=None, identity_file=None, config=CONFIG):
     """Run the client against stand-in API and storage servers and return the outcome."""
     api_requests = []
     pending_once = {"left": 1}
@@ -73,7 +74,7 @@ def _download(tmp_path, *, storage, link=LINK, display=None, binding=None, ident
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(api),
                                       headers={"Authorization": "Bearer example-session"}) as client:
             return await cloud_export_client.download_export(
-                CONFIG, tmp_path / "out", identity_file=identity_file, api=client, poll_seconds=0,
+                config, tmp_path / "out", identity_file=identity_file, api=client, poll_seconds=0,
                 download_transport=httpx2.MockTransport(storage_handler))
 
     try:
@@ -91,7 +92,7 @@ def test_a_verified_export_lands_privately_and_storage_never_sees_the_bearer(tmp
         assert archive.stat().st_mode & 0o777 == 0o600
     assert sorted(path.name for path in (tmp_path / "out").iterdir()) == [archive.name]
     # The link request retries a 202 until the controller issues the link.
-    assert api_requests.count(("POST", f"/api/exomem/cloud/exports/{EXPORT_ID}/link")) == 2
+    assert api_requests.count(("POST", f"/api/evermatter/cloud/exports/{EXPORT_ID}/link")) == 2
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows retains the destination without sharing delete access")
@@ -254,6 +255,25 @@ def test_retry_of_an_encrypted_request_preserves_its_locally_generated_key(tmp_p
     assert len(requests) == 2 and requests[0] == requests[1]
     assert identity.read_bytes() == before
     assert (out_dir / f"exomem-export-{EXPORT_ID}.zip").read_bytes() == ARCHIVE
+
+
+def test_a_key_written_under_the_previous_cloud_origin_still_decrypts_the_export(tmp_path, monkeypatch,
+                                                                                encrypted_export):
+    """Catches a kept age key filed before the Cloud domain move: a download after the move finds it."""
+    identity, archive, sealed, binding = encrypted_export
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
+    kept = cloud_export_client._identity_path("https://substratesystems.io", EXPORT_ID)
+    kept.parent.mkdir(parents=True, mode=0o700)
+    kept.parent.chmod(0o700)  # mkdir's mode is masked by the umask; the client refuses a folder others can read
+    kept.write_bytes(identity.read_bytes())
+    kept.chmod(0o600)
+
+    result, _, _ = _download(tmp_path, storage=lambda request: _served(sealed), binding=binding,
+                             display=_display(archive_bytes=1, archive_sha256=None),
+                             config=replace(CONFIG, api_base_url="https://evermatter.ai"))
+
+    assert result["export_id"] == EXPORT_ID
+    assert (tmp_path / "out" / f"exomem-export-{EXPORT_ID}.zip").read_bytes() == archive
 
 
 def test_export_resolves_the_age_program_from_an_absolute_search_directory(tmp_path, monkeypatch):
@@ -502,7 +522,7 @@ def test_request_with_a_live_protected_export_and_no_key_here_posts_nothing(tmp_
     assert error.code == "REPLACE_NEEDS_CONFIRMATION"
     assert f"--replace {EXPORT_ID}" in error.message and "pause" in error.message
     assert "daily export limit" in error.message
-    assert calls == [("GET", "/api/exomem/cloud/exports")]
+    assert calls == [("GET", "/api/evermatter/cloud/exports")]
     assert list(state_dir.rglob("*.age-key")) == []  # the refusal landed before any key was minted
 
 
@@ -530,7 +550,7 @@ def test_request_with_a_failed_protected_export_posts_nothing(tmp_path, monkeypa
     assert f"--replace {EXPORT_ID}" in error.message
     # A failed export has no archive, so the refusal offers no download command that would only loop.
     assert "--export-id" not in error.message
-    assert calls == [("GET", "/api/exomem/cloud/exports")]
+    assert calls == [("GET", "/api/evermatter/cloud/exports")]
     assert list(state_dir.rglob("*.age-key")) == []
 
 
@@ -574,7 +594,7 @@ def test_request_with_a_live_protected_export_whose_key_is_here_offers_the_downl
     assert error.code == "REPLACE_NEEDS_CONFIRMATION"
     assert f"--export-id {EXPORT_ID}" in error.message
     assert error.message.index("--export-id") < error.message.index("--replace")
-    assert calls == [("GET", "/api/exomem/cloud/exports")]
+    assert calls == [("GET", "/api/evermatter/cloud/exports")]
 
 
 def test_request_supersedes_an_expired_protected_export_without_asking(tmp_path, monkeypatch):
@@ -688,7 +708,7 @@ def test_replace_conflict_uses_one_lookup_to_explain_the_refusal(tmp_path, monke
         asyncio.run(run())
     error = refused.value
     assert error.code == code and fragment in error.message
-    assert calls == [("POST", "/api/exomem/cloud/exports"), ("GET", "/api/exomem/cloud/exports")]
+    assert calls == [("POST", "/api/evermatter/cloud/exports"), ("GET", "/api/evermatter/cloud/exports")]
     assert replaced_key.is_file()
     # The refused run minted NEW's key, so it is removed; an earlier run's key is never touched.
     assert not cloud_export_client._identity_path(CONFIG.api_base_url, NEW_EXPORT_ID).exists()
@@ -723,7 +743,7 @@ def test_replace_refusal_rate_limited_drops_the_minted_key_and_says_when(tmp_pat
     assert output["replaces_export_id"] == OLD_EXPORT_ID and output["export_id"]
     assert output["retry_after"].endswith("Z")
     assert OLD_EXPORT_ID in output["message"] and "unchanged" in output["message"]
-    assert calls == [("POST", "/api/exomem/cloud/exports")]
+    assert calls == [("POST", "/api/evermatter/cloud/exports")]
     assert replaced_key.is_file()
     assert not cloud_export_client._identity_path(CONFIG.api_base_url, output["export_id"]).exists()
 
@@ -805,7 +825,7 @@ def test_an_ended_export_names_the_command_to_run_next(tmp_path, state, code, fr
 
     assert error.code == code and fragment in error.message
     assert "--export-id" not in error.message
-    assert api_requests == [("GET", "/api/exomem/cloud/exports")] and storage_requests == []
+    assert api_requests == [("GET", "/api/evermatter/cloud/exports")] and storage_requests == []
     assert list((tmp_path / "out").iterdir()) == []
 
 
@@ -818,5 +838,5 @@ def test_a_protected_export_without_its_key_is_refused_on_the_first_get(tmp_path
     assert error.code == "EXPORT_KEY_NOT_ON_THIS_MACHINE"
     assert f"--replace {EXPORT_ID}" in error.message and "--identity" in error.message
     assert "only on this machine" in error.message
-    assert api_requests == [("GET", "/api/exomem/cloud/exports")] and storage_requests == []
+    assert api_requests == [("GET", "/api/evermatter/cloud/exports")] and storage_requests == []
     assert list((tmp_path / "out").iterdir()) == []

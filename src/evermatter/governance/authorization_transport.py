@@ -333,8 +333,17 @@ def _is_http_command_path(path: str) -> bool:
             and parts[:4] == ("private", "exomem", "v1", "command")
         )
         or (
+            len(parts) == 5
+            and parts[:4] == ("private", "evermatter", "v1", "command")
+        )
+        or (
             len(parts) == 7
             and parts[:4] == ("private", "exomem", "v1", "agent")
+            and parts[5] == "command"
+        )
+        or (
+            len(parts) == 7
+            and parts[:4] == ("private", "evermatter", "v1", "agent")
             and parts[5] == "command"
         )
     )

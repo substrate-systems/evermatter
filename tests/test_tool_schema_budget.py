@@ -121,11 +121,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `query_records.options` names `detail`, and `more` tells callers to resend the same query.
 # Each fragment reply explains how to reassemble the row.
 # `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers).
+# `recall_context.repository`, the key of the session's origin remote that a hook sends so a project's goals reach a
+# session in its repository, added 78 B on 2026-12-05 (serve-goals-for-the-working-subject).
+# The same change lets an agent bind a repository or a folder to its project without computing a hash: `repository`
+# takes the remote URL as well as the key, `workspace` says that a registered project key serves that project's
+# profiles, and the two doors list `schema.bind_project`, `schema.unbind_project` and `schema.preview_binding`.
 # `upload_files.uploads`, up to eight files with their own name, size, digest and caption in one call, added 457 B on
 # 2026-12-05 (keep-originals-until-the-disk-is-full) with no prose beyond the field's own line.
 # `upload` on `save_source` and `save_evidence`, keeping a disk file in one call plus the served send
 # line, added 1,042 B (keep-a-sandbox-file-in-one-step).
-TOTAL_BUDGET = 37_810
+TOTAL_BUDGET = 37_920
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -146,7 +151,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
-    "inspect_memory": 2350,
+    "inspect_memory": 2370,
     "list_review_items": 750,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
@@ -158,7 +163,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "query_records": 1380,
     "read_instructions": 780,
     "read_page": 800,
-    "recall_context": 2930,
+    "recall_context": 3050,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B.
     "save_episode": 1610,

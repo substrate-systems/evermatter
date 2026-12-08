@@ -208,6 +208,9 @@ _GPU_BUSY_RECHECK_SECONDS = 60.0
 #: failure delay to this ceiling, so a job that always kills its child costs one start per ceiling.
 _CHILD_CRASH_BACKOFF_MAX_SECONDS = 300.0
 _LOCK_UNAVAILABLE_RECHECK_SECONDS = 30.0
+#: How long the supervisor waits to read a layout that it could not read again. A child binds the layout before it
+#: claims a job, so it would only exit; the read costs a few stats, and a record that a person fixes counts within it.
+_LAYOUT_RECHECK_SECONDS = 30.0
 #: How long the supervisor sleeps between passes.  Deliberately unchanged: the
 #: cost being removed below is the store open, not the wakeup, and stretching
 #: this is what would actually delay a job.
@@ -706,6 +709,8 @@ class MediaWorker:
         self._memory_hold_until = 0.0
         self._memory_recovery_at = 0.0
         self._memory_recovery_interval = _MEMORY_RECOVERY_SECONDS
+        #: The code of the layout failure that the supervisor last warned about; None while the layout reads.
+        self._layout_failure: str | None = None
         self._authority_backoff = _FOLLOWER_RECHECK_SECONDS
         self._child_started_at = 0.0
         self._engine_waits: list[_Job] = []
@@ -2676,6 +2681,32 @@ class MediaWorker:
             )
         return True
 
+    def _layout_unreadable(self) -> bool:
+        """Whether a child would refuse this vault's layout, which it binds before it claims a job.
+
+        Without this read the supervisor started a child every two seconds for as long as jobs waited, each one an
+        interpreter start and a traceback. `layout.managed_of` keeps no failure, so a fixed record reads at once.
+        """
+        from . import layout
+
+        try:
+            layout.managed_of(self._vault_root)
+        except Exception as failure:  # noqa: BLE001 - the child's bind fails on the store's open-ended read errors too
+            code = str(getattr(failure, "code", None) or type(failure).__name__)
+            if code != self._layout_failure:
+                log.warning(
+                    "media worker: media jobs wait until the vault's layout can be read; rechecking every %.0fs: %s %s",
+                    _LAYOUT_RECHECK_SECONDS,
+                    failure,
+                    getattr(failure, "remediation", None) or "",
+                )
+            self._layout_failure = code
+            return True
+        if self._layout_failure is not None:
+            log.info("media worker: the vault's layout reads again; media jobs resume")
+            self._layout_failure = None
+        return False
+
     def _launch_child(self) -> subprocess.Popen:
         args = [
             sys.executable,
@@ -2968,6 +2999,8 @@ class MediaWorker:
                                     relaunch_after = _clock() + _authority_recheck_seconds(
                                         refusal
                                     )
+                                elif self._layout_unreadable():
+                                    relaunch_after = _clock() + _LAYOUT_RECHECK_SECONDS
                                 elif brakes and self._slot is not None and not self._ask_slot():
                                     # No node slot yet, or no answer: wait as a memory-blocked job waits.
                                     relaunch_after = _clock() + _MEMORY_WAIT_SECONDS

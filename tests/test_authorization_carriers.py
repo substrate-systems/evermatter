@@ -255,7 +255,22 @@ def test_cli_fd_reader_marks_oversized_or_malformed_input_invalid(payload: bytes
             ).encode(),
         ),
         (
+            "/private/evermatter/v1/command/ask_memory",
+            b"",
+            json.dumps(
+                {
+                    "query": "governance",
+                    "authorization_session_credential": BEARER,
+                }
+            ).encode(),
+        ),
+        (
             "/private/exomem/v1/agent/hosted-alpha-agent-v2/command/ask_memory",
+            b"",
+            json.dumps({"query": f"show inert text {BEARER}"}).encode(),
+        ),
+        (
+            "/private/evermatter/v1/agent/hosted-alpha-agent-v2/command/ask_memory",
             b"",
             json.dumps({"query": f"show inert text {BEARER}"}).encode(),
         ),

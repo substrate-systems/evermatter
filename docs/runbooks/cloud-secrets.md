@@ -167,7 +167,7 @@ digest locally; never send the token itself to Vercel:
 
 ```bash
 token="$(openssl rand -hex 32)"
-printf '%s' "https://substratesystems.io/api/exomem/alerts/${token}" \
+printf '%s' "https://evermatter.ai/api/evermatter/alerts/${token}" \
   | infra/scripts/secret_handoff.py \
     --matrix "$matrix" \
     --repository-root "$repo_root" \
