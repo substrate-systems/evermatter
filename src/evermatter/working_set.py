@@ -6484,6 +6484,8 @@ def _routing_targets_or_none(
         manifests = working_set_index.records_manifests(
             vault_root, index_generation, token=index_token
         )
+    except working_set_index.ManifestReadBudgetExhausted:
+        raise  # a read the budget cut is unknown, not "no targets": the caller's own gate decides
     except Exception:  # noqa: BLE001 - a caller decides whether a failed read differs from no targets
         log.debug("activation: routing targets unavailable", exc_info=True)
         return None

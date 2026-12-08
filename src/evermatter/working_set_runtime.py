@@ -3176,7 +3176,7 @@ def serve(
             reader=reader,
             leads_only=leads_only,
         )
-    except working_set.BudgetExhausted as exc:
+    except (working_set.BudgetExhausted, working_set_index.ManifestReadBudgetExhausted) as exc:
         # A deliberate budget skip, not a bug: `log.info`, no traceback. The
         # broad handler below is for genuine compilation failures and would
         # otherwise log this expected, request-shaped outcome as a WARNING

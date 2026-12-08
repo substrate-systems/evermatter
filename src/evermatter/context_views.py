@@ -56,6 +56,7 @@ from . import (
     domain_profile_selection,
     project_keys,
     published_admission,
+    request_budget,
     skills_context,
     source_taxonomy,
     stance,
@@ -566,8 +567,13 @@ class _World:
 def _world(
     catalogue: context_catalogue.ContextCatalogue, caller: CallerView,
     among: Sequence[context_catalogue.Entry] | None = None, timings: find_types.FindTimings | None = None,
+    *, bounded: bool = False,
 ) -> _World:
-    """The caller's world over `among`, entries chosen before admission (default: every entry)."""
+    """The caller's world over `among`, entries chosen before admission (default: every entry).
+
+    `bounded` stops the build at the request's deadline with `working_set.BudgetExhausted` rather than serving
+    a world that lacks entries. Only a caller that has an earlier map to serve instead passes it.
+    """
     with find_types.timing_span(timings, "working_set.map_entries"):
         if among is None:
             among = catalogue.entries()
@@ -583,12 +589,17 @@ def _world(
         published_admission.announce(
             entry.path for entry in among if entry.path and (cut is None or not cut.decides(entry.path))
         )
-        entries = [
-            entry for entry in among
-            if _admits(entry, sees)
-            # A project anchor is the project registry's entry: its title is the registry's folder.
-            and (caller.projects_admitted or entry.anchor_kind != working_set_index.PROJECT_ANCHOR_KIND)
-        ]
+        entries = []
+        for position, entry in enumerate(among):
+            if bounded and position and not position % request_budget.CHECKPOINT_EVERY:
+                working_set.budget_checkpoint("working_set.map_entries")
+            if _admits(entry, sees) and (
+                # A project anchor is the project registry's entry: its title is the registry's folder.
+                caller.projects_admitted or entry.anchor_kind != working_set_index.PROJECT_ANCHOR_KIND
+            ):
+                entries.append(entry)
+    if bounded:
+        working_set.budget_checkpoint("working_set.map_memberships")
     # The join runs over the visible entries only: a relation to an entry the caller cannot see adds nothing.
     # It resolves through the domain registry, so a caller who may not read the registry joins no topic.
     with find_types.timing_span(timings, "working_set.map_memberships"):
@@ -746,7 +757,11 @@ def _compile(prepared: _Prepared, *, timings: find_types.FindTimings | None = No
         try:
             with find_types.timing_span(timings, "working_set.map_state"):
                 states = _states(prepared.root, rows, caller)
-        except (egress.ReaderViewUnavailable, lifecycle_statuses.ClassificationUnavailable):
+        except (
+            egress.ReaderViewUnavailable,
+            lifecycle_statuses.ClassificationUnavailable,
+            working_set_index.ManifestReadBudgetExhausted,
+        ):
             states, state_available = {}, False
     # The generation covers every field an item is served, its state included, so a continuation
     # minted before any of them changed is stale. It reads nothing else: a registry edit that
@@ -1106,7 +1121,11 @@ def _select(
                     # A single-row batch stops state work as soon as the budget is full.
                     states.update(_anchor_states(prepared.root, (anchor,), caller, index.token()))
                 states.setdefault(row.entry_id, None)  # read: an entry with no state is not read again
-            except (egress.ReaderViewUnavailable, lifecycle_statuses.ClassificationUnavailable):
+            except (
+                egress.ReaderViewUnavailable,
+                lifecycle_statuses.ClassificationUnavailable,
+                working_set_index.ManifestReadBudgetExhausted,
+            ):
                 states.clear()
                 available = False
         return _map_item(view, row)
@@ -1191,8 +1210,21 @@ def _served_map(
         if held is not None and (hit or stale):
             owner = held[1]
         else:
-            world = _world(catalogue, caller, timings=timings)
-            owner = _owner_map(prepared, world, timings, index_generation=index_generation, freshness_key=freshness_key)
+            try:
+                world = _world(catalogue, caller, timings=timings, bounded=True)
+            except working_set.BudgetExhausted:
+                # The request cannot afford to build the map, and a partial world would drop entries from it. Hand
+                # the build to the vault's background pass. An earlier build is served `stale` meanwhile; with
+                # none, the request abstains (`unavailable`), as any activation stage that runs out of budget does.
+                _schedule_refresh(prepared.root, caller, purpose, freshness_key, map_chars, family)
+                if held is None:
+                    raise
+                stale = True
+                owner = held[1]
+            else:
+                owner = _owner_map(
+                    prepared, world, timings, index_generation=index_generation, freshness_key=freshness_key
+                )
         graph = owner.graph if stale else (None if caller.restricted else catalogue.graph_state())
         with find_types.timing_span(timings, "working_set.map_stale" if stale else "working_set.map_select"):
             compiled, read = _select(
@@ -1564,15 +1596,21 @@ def _activation_packet(
         view = _usable(prepared)
         description = _map_description()
         with find_types.timing_span(timings, "working_set.stance"):
-            try:
-                # The stance has its own bound, the vault's `stance_max_chars`, as the skills block has: it rides on
-                # every packet, so taking it from `max_chars` would cut the turn's leads on every call.
-                stance_block = stance.compile_block(
-                    root, caller, catalogue=catalogue, known_generation=known_stance,
-                ) if stance.enabled() else None
-            except Exception as exc:  # noqa: BLE001 - optional stance must leave the map available
-                log.debug("stance block unavailable: %r", exc)
-                stance_block = stance._empty("unavailable") if stance.enabled() else None  # noqa: SLF001
+            stance_block = None
+            if stance.enabled():
+                if working_set.budget_exhausted("working_set.stance"):
+                    # Optional and unread when the request cannot afford it: unknown, not absent.
+                    stance_block = stance._empty("unavailable")  # noqa: SLF001
+                else:
+                    try:
+                        # The stance has its own bound, the vault's `stance_max_chars`, as the skills block has: it rides on
+                        # every packet, so taking it from `max_chars` would cut the turn's leads on every call.
+                        stance_block = stance.compile_block(
+                            root, caller, catalogue=catalogue, known_generation=known_stance,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - optional stance must leave the map available
+                        log.debug("stance block unavailable: %r", exc)
+                        stance_block = stance._empty("unavailable")  # noqa: SLF001
         available_chars = max_chars
         # Task invalidation keeps its fixed share even when no complete slice line fits.
         reserve = (int((available_chars + spent_after) * TURN_SLICE_SHARE) if task_context is not None
@@ -1671,11 +1709,13 @@ def _activation_packet(
         # Attached last of the turn-reading blocks: the pointers size from what
         # is LEFT after the map, the task context and the slice, so they never
         # cost another lane an item.
-        try:
-            recurrence_block = _recurrence_block(root, prepared.caller, packet)
-        except Exception:  # noqa: BLE001 - optional pointers cannot break recall
-            log.warning("recurrence pointers unavailable", exc_info=True)
-            recurrence_block = None
+        recurrence_block = None
+        # Gated like the profiles: the pointers read the recurrence view, which costs what the vault's groups cost.
+        if not working_set.budget_exhausted("working_set.recurrence"):
+            try:
+                recurrence_block = _recurrence_block(root, prepared.caller, packet)
+            except Exception:  # noqa: BLE001 - optional pointers cannot break recall
+                log.warning("recurrence pointers unavailable", exc_info=True)
         if recurrence_block is not None:
             packet["recurrence"], recurrence_chars = recurrence_block
             count_attached(packet, recurrence_chars)
@@ -1707,14 +1747,18 @@ def _activation_packet(
             # compiles last among the blocks that read the turn: an overflowing catalogue leads with the domains the
             # profiles selected and the pages the task context reached, and a catalogue that fits reads neither.
             with find_types.timing_span(timings, "working_set.skills"):
-                try:
-                    packet["skills"] = skills_context.compile_block(
-                        root, caller, native=native_skills, known_generation=known_skills, catalogue=catalogue,
-                        domains=() if reading is None else reading.domains(), reached=() if reached is None else reached(),
-                    )
-                except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
-                    log.warning("skills unavailable", exc_info=True)
+                if working_set.budget_exhausted("working_set.skills"):
+                    # The request cannot afford the catalogue: the skills are unknown, not absent.
                     packet["skills"] = skills_context._empty("unavailable")  # noqa: SLF001
+                else:
+                    try:
+                        packet["skills"] = skills_context.compile_block(
+                            root, caller, native=native_skills, known_generation=known_skills, catalogue=catalogue,
+                            domains=() if reading is None else reading.domains(), reached=() if reached is None else reached(),
+                        )
+                    except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
+                        log.warning("skills unavailable", exc_info=True)
+                        packet["skills"] = skills_context._empty("unavailable")  # noqa: SLF001
         packet["abstained"] = False
         packet.pop("abstention", None)
         return packet
@@ -1994,7 +2038,11 @@ def _slice_within(
             anchor = anchors.get(row.entry_id)
             if anchor is not None:
                 states.update(_anchor_states(prepared.root, (anchor,), prepared.caller, index.token()))
-        except (egress.ReaderViewUnavailable, lifecycle_statuses.ClassificationUnavailable):
+        except (
+            egress.ReaderViewUnavailable,
+            lifecycle_statuses.ClassificationUnavailable,
+            working_set_index.ManifestReadBudgetExhausted,
+        ):
             states.clear()
             readable = False
 
