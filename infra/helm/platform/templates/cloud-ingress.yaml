@@ -206,6 +206,15 @@ spec:
         - name: exomem-cloud-gateway
           port: 8080
           serversTransport: exomem-cloud-gateway
+    # The domain rename's twin; an older gateway answers 404, so the route is safe early.
+    - kind: Rule
+      match: {{ include "exomem.cloudHostMatch" . }} && Path(`/.well-known/evermatter-cell`) && Method(`GET`)
+      middlewares:
+        - name: exomem-cloud-trusted-ingress
+      services:
+        - name: exomem-cloud-gateway
+          port: 8080
+          serversTransport: exomem-cloud-gateway
     # The gateway authenticates the owner and proves the exact import to the cell.
     - kind: Rule
       match: {{ include "exomem.cloudHostMatch" . }} && Path(`/import-recipient`) && Method(`GET`)

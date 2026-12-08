@@ -378,7 +378,7 @@ def test_cloud_server_exposes_mcp_health_ready_and_content_free_identity(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from evermatter import recall_space
-    from evermatter.cell_identity import DISCOVERY_PATH
+    from evermatter.cell_identity import DISCOVERY_PATH, DISCOVERY_PATH_ALIAS
     from evermatter.embedding_index import EmbeddingIndex
 
     index = EmbeddingIndex(vault)
@@ -400,6 +400,7 @@ def test_cloud_server_exposes_mcp_health_ready_and_content_free_identity(
                     upload = await client.post("/upload")
                     download = await client.post("/download")
                     identity = await client.get(DISCOVERY_PATH)
+                    alias_identity = await client.get(DISCOVERY_PATH_ALIAS)
                     wrong_credential = await _initialize(client, token="another-cell-credential")
                     with index._connect() as connection:
                         recall_space.write_identity(connection, recall_space.SpaceIdentity(
@@ -408,9 +409,9 @@ def test_cloud_server_exposes_mcp_health_ready_and_content_free_identity(
                     with index._connect() as connection:
                         recall_space.clear_identity(connection)
                     empty_identity = await client.get(DISCOVERY_PATH)
-                    return health, ready, rest, upload, download, identity, wrong_credential, changed_identity, empty_identity
+                    return health, ready, rest, upload, download, identity, alias_identity, wrong_credential, changed_identity, empty_identity
 
-        health, ready, rest, upload, download, identity, wrong_credential, changed_identity, empty_identity = asyncio.run(scenario())
+        health, ready, rest, upload, download, identity, alias_identity, wrong_credential, changed_identity, empty_identity = asyncio.run(scenario())
         assert health.status_code == 200, health.text
         assert ready.status_code in {200, 503}, ready.text
         assert rest.status_code == 404
@@ -418,6 +419,8 @@ def test_cloud_server_exposes_mcp_health_ready_and_content_free_identity(
         assert download.status_code == 404
         assert dotenv_calls == []
         assert identity.status_code == 200
+        assert alias_identity.status_code == 200
+        assert alias_identity.json() == identity.json()
         body = identity.json()
         assert body["cell_id"] == CELL_ID
         assert {"declared_passages", "passage_results"} <= set(body["operations"])

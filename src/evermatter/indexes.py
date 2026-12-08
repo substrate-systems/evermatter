@@ -580,8 +580,8 @@ def _update_sources_index(
 
 
 #: Descriptions for the folders that existed before the source taxonomy became
-#: an open vocabulary, kept verbatim so upgrading never rewrites an existing
-#: index row. Everything beyond these is described by the taxonomy registry, so
+#: an open vocabulary, kept verbatim so upgrading keeps each existing row's
+#: description. Everything beyond these is described by the taxonomy registry, so
 #: a kind Evermatter never shipped still gets a real description — this table is no
 #: longer a vocabulary, and nothing should be added to it.
 _LEGACY_FOLDER_DESCRIPTIONS: dict[str, str] = {
@@ -625,7 +625,8 @@ def _replace_by_type_section(
 
     for name in sorted(counts.keys()):
         desc = known_descriptions.get(name, "captured material")
-        rows.append(f"- [[{managed_join(f'Sources/{name}/')}|{name}]] — {desc} ({counts[name]})")
+        # A folder has no page, so a `[[Sources/<name>/]]` link resolves to nothing: the row names the folder.
+        rows.append(f"- {name} — {desc} ({counts[name]})")
 
     new_block = SOURCES_BY_TYPE_HEADER + "\n\n" + "\n".join(rows) + "\n"
     return _replace_section(text, SOURCES_BY_TYPE_HEADER, new_block, next_h2_or_end=True)

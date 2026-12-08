@@ -1062,6 +1062,8 @@ def test_the_cloud_route_objects_render_in_the_edge_namespace() -> None:
     # credential holder can verify its cell.
     assert any(rule["match"] == "Host(`mcp.example.test`) && Path(`/.well-known/exomem-cell`) && Method(`GET`)"
                for rule in route["spec"]["routes"])
+    assert any(rule["match"] == "Host(`mcp.example.test`) && Path(`/.well-known/evermatter-cell`) && Method(`GET`)"
+               for rule in route["spec"]["routes"])
 
     # The edge namespace holds no Secret but the certificate cert-manager
     # writes there at runtime: the chart itself renders none, and no issuer.
@@ -1905,7 +1907,7 @@ EVERY_ROUTE_ARGS = (*UPLOAD_ARGS, "--set", "cloudIngress.functionalHealthEnabled
 
 def _cloud_route_matches(documents: list[dict[str, Any]]) -> list[str]:
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
-    assert len(routes) == 7, "the test must cover every route the chart can render"
+    assert len(routes) == 8, "the test must cover every route the chart can render"
     return [route["match"] for route in routes]
 
 
