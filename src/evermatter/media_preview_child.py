@@ -1,9 +1,11 @@
-"""One disposable codec invocation. Its only input is a held original on stdin."""
+"""One disposable codec invocation. Its only input is a held original on stdin or a spool file."""
 
 from __future__ import annotations
 
+import json
 import os
 import signal
+import struct
 import sys
 import time
 from typing import BinaryIO
@@ -11,6 +13,8 @@ from typing import BinaryIO
 MAX_SIDE = 512
 # DCI 4K fits. Limit codec pixels before any decoded frame reaches Pillow.
 _MAX_VIDEO_PIXELS = 16_000_000
+# The "view" answer's JSON metadata is a handful of small fields; a longer frame is not ours.
+_VIEW_META_MAX = 4096
 
 
 def _video_poster(source: BinaryIO, inline_bytes: int) -> bytes:
@@ -61,12 +65,68 @@ def _limit(kind: int, maximum: int) -> None:
     resource.setrlimit(kind, (limit, limit))
 
 
+def _answer(meta: dict, payload: bytes = b"") -> int:
+    """One whole frame on stdout: the length-prefixed metadata, then the JPEG bytes it describes."""
+    head = json.dumps(meta, separators=(",", ":")).encode()
+    out = memoryview(struct.pack("!I", len(head)) + head + payload)
+    while out:
+        out = out[os.write(1, out):]
+    return 0
+
+
+def _view() -> int:
+    """Decode one spooled image for `read_media`, answering with a bounded frame.
+
+    argv: ``view <spool> <suffix> <max_side|0> <x,y,w,h|-> <inline_bytes> <inline_side>
+    <memory_limit> <deadline>``. Error codes travel in the frame: the parent composes
+    the refusal text, which needs the serving surface's call spelling it cannot see here.
+    """
+    try:
+        from PIL import Image
+    except ImportError as error:
+        return _answer({"error": "IMAGE_DEPS_MISSING", "reason": str(error)})
+    spool, suffix, max_side, region, inline_bytes, inline_side, memory_limit, deadline = sys.argv[2:]
+    remaining = float(deadline) - time.monotonic()
+    if remaining <= 0:
+        return 1
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.setitimer(signal.ITIMER_REAL, remaining)
+    inline_limit = int(inline_bytes)
+    import resource
+
+    _limit(resource.RLIMIT_DATA, int(memory_limit))
+    _limit(resource.RLIMIT_AS, int(memory_limit))
+    _limit(resource.RLIMIT_FSIZE, _VIEW_META_MAX + inline_limit)
+    from . import image_view
+
+    try:
+        crop = None if region == "-" else image_view.Region(*(float(v) for v in region.split(",")))
+        with open(spool, "rb") as source:
+            original, size, taken_at, jpeg, shrunk = image_view.render_view(
+                source, suffix, int(max_side) or None, crop, inline_limit, int(inline_side)
+            )
+    except image_view._TooLarge as error:
+        return _answer({"error": "IMAGE_TOO_LARGE", "smaller_helps": error.smaller_helps})
+    except ImportError as error:
+        return _answer({"error": "IMAGE_DEPS_MISSING", "reason": str(error)})
+    except (Image.DecompressionBombError, MemoryError):
+        return _answer({"error": "IMAGE_TOO_LARGE", "smaller_helps": False})
+    except (OSError, ValueError):
+        return _answer({"error": "IMAGE_UNDECODABLE"})
+    return _answer(
+        {"original": list(original), "size": list(size), "taken_at": taken_at, "shrunk": shrunk},
+        jpeg,
+    )
+
+
 def main() -> int:
     # This platform must provide both a bounded allocation and a real-time kill.
     if os.name != "posix":
         return 1
     import resource
 
+    if sys.argv[1] == "view":
+        return _view()
     kind, suffix, wire_limit, memory_limit, deadline = sys.argv[1:]
     remaining = float(deadline) - time.monotonic()
     if remaining <= 0:

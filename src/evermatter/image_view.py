@@ -14,9 +14,17 @@ settings. The bounds in code protect the serving process only.
 from __future__ import annotations
 
 import io
+import json
 import math
 import os
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,8 +64,21 @@ MAX_ORIGINAL_BYTES = 128 * 1024 * 1024
 # converted and encoded. A 50 MP camera JPEG asked for at a smaller size decodes at a quarter
 # scale, and a 13,000 px PNG is refused.
 MAX_DECODE_PIXELS = 50_000_000
-# One decode at a time bounds the memory that concurrent image reads can take.
+# One decode at a time bounds the memory that concurrent image reads can take. On Cloud it
+# serialises the decode children a cell runs.
 _DECODE = threading.Lock()
+#: The private store under the vault's state directory where a Cloud read spools one staged
+#: original for the decode child. It must be disk-backed (the cell's PVC), never tmpfs or a
+#: memory-backed emptyDir: a memory-backed spool charges the cell cgroup outside the child's
+#: VmData limit, and the child reads and decodes that file.
+_SPOOL_STORE = "image-view"
+# The decode child's answer is a length-prefixed JSON metadata frame, then the JPEG bytes
+# it describes. The metadata is a handful of small fields; a longer head is not ours.
+_FRAME_META_MAX = 4096
+#: The environment names the decode child may inherit. The cell's credential variables
+#: (`EVERMATTER_*` tokens and DSNs) are never among them: a codec process holds no
+#: credentials, so a hostile image it decodes cannot exfiltrate them through its output.
+_CHILD_ENV_KEYS = ("PATH", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
 # EXIF tags fixed by the EXIF specification, not by any vault vocabulary.
 _EXIF_IFD = 0x8769
 _DATE_TIME_ORIGINAL = 0x9003
@@ -269,6 +290,15 @@ def render_preview(source: BinaryIO, suffix: str, *, max_side: int, inline_bytes
         return _render(source, suffix, max_side, None, inline_bytes, max_side, pixels_only=True)[3]
 
 
+def render_view(
+    source: BinaryIO, suffix: str, max_side: int | None, region: Region | None,
+    inline_bytes: int, inline_side: int,
+) -> tuple[tuple[int, int], tuple[int, int], str | None, bytes, bool]:
+    """The metadata-returning render the Cloud decode child runs. The parent's `_DECODE`
+    serialises children, so the child takes no lock of its own."""
+    return _render(source, suffix, max_side, region, inline_bytes, inline_side)
+
+
 def _jpeg(image) -> bytes:
     out = io.BytesIO()
     image.save(out, format="JPEG", quality=_JPEG_QUALITY, optimize=True)
@@ -302,27 +332,233 @@ def _download_instead(path: str, *, smaller_helps: bool = False) -> str:
     return f"{path} is too large to show; download the original with {_download_call(path)}"
 
 
+def _check_image_kind(copied, descriptor: dict, path: str) -> tuple[str, str, str]:
+    """The stored path, file name and suffix, with the refusals an image read can make."""
+    original_path = descriptor["path"]
+    suffix = Path(original_path).suffix.lower()
+    kind = media_types.media_type_for(original_path)
+    if kind == "video":
+        raise ImageViewError(
+            "NOT_AN_IMAGE", f"{path} is a video; read it with {_call_text('read_media', {'media': 'video', 'path': path})}"
+        )
+    if kind != "image":
+        raise ImageViewError(
+            "IMAGE_FORMAT_UNSUPPORTED",
+            f"{path} ({suffix or 'no extension'}) cannot be shown as an image; "
+            f"download the original with {_download_call(path)}",
+        )
+    if copied.size > MAX_ORIGINAL_BYTES:
+        raise ImageViewError("IMAGE_TOO_LARGE", _download_instead(path))
+    return original_path, descriptor["file_name"], suffix
+
+
 def _read_original(vault_root: Path, path: str, who) -> tuple[str, str, str, bytes]:
     """The stored path, file name, suffix and verified bytes of one requested image."""
     # The recovery slot covers the verified read only; downloads share the two slots.
     with artifact_recovery.stage(vault_root, path, who) as (copied, descriptor):
-        original_path = descriptor["path"]
-        suffix = Path(original_path).suffix.lower()
-        kind = media_types.media_type_for(original_path)
-        if kind == "video":
-            raise ImageViewError(
-                "NOT_AN_IMAGE", f"{path} is a video; read it with {_call_text('read_media', {'media': 'video', 'path': path})}"
-            )
-        if kind != "image":
-            raise ImageViewError(
-                "IMAGE_FORMAT_UNSUPPORTED",
-                f"{path} ({suffix or 'no extension'}) cannot be shown as an image; "
-                f"download the original with {_download_call(path)}",
-            )
-        if copied.size > MAX_ORIGINAL_BYTES:
-            raise ImageViewError("IMAGE_TOO_LARGE", _download_instead(path))
+        original_path, file_name, suffix = _check_image_kind(copied, descriptor, path)
         # `stage` hands over a held handle; read_held refuses bytes read across a change.
-        return original_path, descriptor["file_name"], suffix, reserved_paths.read_held(copied, 0, copied.size)
+        return original_path, file_name, suffix, reserved_paths.read_held(copied, 0, copied.size)
+
+
+def _spool_original(vault_root: Path, path: str, who) -> tuple[str, str, str, Path]:
+    """Stage the original and copy its verified bytes to a private spool file for the decode child.
+
+    The recovery slot is released when the stage exits — before the child decodes — exactly
+    as the personal path releases it before its in-process decode.
+    """
+    from . import private_state
+
+    with artifact_recovery.stage(vault_root, path, who) as (copied, descriptor):
+        original_path, file_name, suffix = _check_image_kind(copied, descriptor, path)
+        store = private_state.store(vault_root, _SPOOL_STORE)
+        descriptor_fd, spool = tempfile.mkstemp(dir=store, prefix="view-", suffix=".bin")
+        try:
+            source = copied.held
+            if source is None:
+                raise reserved_paths.ReservedPathLeafError("IO_REFUSED")
+            source.stream.seek(0)
+            with os.fdopen(descriptor_fd, "wb") as sink:
+                shutil.copyfileobj(source.stream, sink, 1024 * 1024)
+            if source.current_version() != copied.source_version:
+                raise reserved_paths.ReservedPathLeafError("IDENTITY_CHANGED")
+        except BaseException:
+            private_state.remove(Path(spool))
+            raise
+        return original_path, file_name, suffix, Path(spool)
+
+
+def _child_environment(spool_dir: Path) -> dict[str, str]:
+    # The child gets an allow-listed environment; `_CHILD_ENV_KEYS` names the constraint.
+    env = {name: os.environ[name] for name in _CHILD_ENV_KEYS if os.environ.get(name)}
+    # A codec's scratch lands beside the spool: private, and disk-backed for the same reason.
+    env["TMPDIR"] = str(spool_dir)
+    env["OPENBLAS_NUM_THREADS"] = env["OMP_NUM_THREADS"] = env["MKL_NUM_THREADS"] = "1"
+    return env
+
+
+def _request_cancelled() -> bool:
+    """The serving request's cancel event — the one `server` arms through `async_owner`."""
+    from . import video_frames_worker
+
+    event = video_frames_worker._CANCEL.get()
+    return event is not None and event.is_set()
+
+
+def _stop_child(child: subprocess.Popen) -> None:
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _is_jpeg(data: bytes) -> bool:
+    return len(data) > 4 and data[:2] == b"\xff\xd8" and data[-2:] == b"\xff\xd9"
+
+
+def _undecodable(path: str) -> ImageViewError:
+    return ImageViewError("IMAGE_UNDECODABLE", f"{path} could not be decoded as an image")
+
+
+def _read_frame(output, path: str, inline_bytes: int) -> tuple[tuple[int, int], tuple[int, int], str | None, bytes, bool]:
+    """The child's bounded, validated answer; a malformed or oversized frame refuses."""
+    raw = output.read(4)
+    if len(raw) != 4:
+        raise _undecodable(path)
+    (meta_len,) = struct.unpack("!I", raw)
+    if meta_len > _FRAME_META_MAX:
+        raise _undecodable(path)
+    try:
+        meta = json.loads(output.read(meta_len))
+    except ValueError:
+        raise _undecodable(path) from None
+    if not isinstance(meta, dict):
+        raise _undecodable(path)
+    error = meta.get("error")
+    if error is not None:
+        if error == "IMAGE_TOO_LARGE":
+            raise ImageViewError(
+                "IMAGE_TOO_LARGE", _download_instead(path, smaller_helps=bool(meta.get("smaller_helps")))
+            )
+        if error == "IMAGE_DEPS_MISSING":
+            raise ImageViewError("IMAGE_DEPS_MISSING", str(meta.get("reason") or "the image codec is not installed"))
+        raise _undecodable(path)
+    jpeg = output.read(inline_bytes + 1)
+    try:
+        original = (int(meta["original"][0]), int(meta["original"][1]))
+        size = (int(meta["size"][0]), int(meta["size"][1]))
+    except (KeyError, TypeError, IndexError, ValueError):
+        raise _undecodable(path) from None
+    if not _is_jpeg(jpeg):
+        raise _undecodable(path)
+    taken_at = meta["taken_at"] if isinstance(meta.get("taken_at"), str) else None
+    return original, size, taken_at, jpeg, bool(meta.get("shrunk"))
+
+
+def _decode_in_child(
+    spool: Path, suffix: str, side: int | None, crop: Region | None,
+    inline_bytes: int, inline_side: int, path: str,
+) -> tuple[tuple[int, int], tuple[int, int], str | None, bytes, bool]:
+    """Decode one spooled image in the bounded child, within the request's remaining budget."""
+    from . import media_brakes, media_engines
+
+    config = media_brakes.settings()
+    # The images budget is the child's whole cap — its margin is inside the budget, because the
+    # pod's scheduler-visible raise equals this number and the child may not exceed it.
+    memory_limit = config.budget_for(media_engines.IMAGES).vmdata_bytes
+    budget = request_budget.current()
+    deadline = (budget.deadline if budget is not None else time.monotonic() + request_budget.budget_seconds())
+    deadline -= request_budget.DELIVERY_RESERVE_SECONDS
+    # The request's own deadline bounds how long a second caller may wait for the decode slot.
+    if not _DECODE.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        raise ImageViewError(
+            "IMAGE_TIMEOUT", f"{path} waited past the request deadline for the cell's image decoder"
+        )
+    child = None
+    try:
+        region = "-" if crop is None else f"{crop.x},{crop.y},{crop.width},{crop.height}"
+        output = tempfile.TemporaryFile(dir=spool.parent)
+        child = subprocess.Popen(
+            [
+                sys.executable, "-m", "evermatter.media_preview_child", "view",
+                str(spool), suffix, str(side or 0), region,
+                str(inline_bytes), str(inline_side), str(memory_limit), str(deadline),
+            ],
+            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+            env=_child_environment(spool.parent), start_new_session=True,
+        )
+        while True:
+            if _request_cancelled():
+                _stop_child(child)
+                raise ImageViewError("IMAGE_CANCELLED", f"the request showing {path} was cancelled")
+            if time.monotonic() >= deadline:
+                _stop_child(child)
+                raise ImageViewError(
+                    "IMAGE_TIMEOUT",
+                    f"{path} could not be decoded before the request deadline; "
+                    f"download the original with {_download_call(path)}",
+                )
+            try:
+                child.wait(timeout=min(0.05, max(0.0, deadline - time.monotonic())))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if child.returncode != 0:
+            raise _undecodable(path)
+        output.seek(0)
+        return _read_frame(output, path, inline_bytes)
+    finally:
+        _DECODE.release()
+        if child is not None and child.poll() is None:
+            _stop_child(child)
+
+
+def _show_one_cloud(
+    vault_root: Path, path: str, who, side: int | None, crop: Region | None,
+    inline_bytes: int, inline_side: int,
+) -> ShownImage:
+    """The Cloud path: stage and spool in the parent, decode in the bounded child."""
+    from . import private_state
+
+    original_path, file_name, suffix, spool = _spool_original(vault_root, path, who)
+    try:
+        original, size, taken_at, jpeg, shrunk = _decode_in_child(
+            spool, suffix, side, crop, inline_bytes, inline_side, path
+        )
+    finally:
+        private_state.remove(spool)
+    return ShownImage(original_path, file_name, original, size, taken_at, jpeg, shrunk)
+
+
+def _show_one(
+    vault_root: Path, path: str, who, side: int | None, crop: Region | None,
+    inline_bytes: int, inline_side: int,
+) -> ShownImage:
+    """The personal path: the serving process itself decodes the staged original."""
+    original_path, file_name, suffix, data = _read_original(vault_root, path, who)
+    from PIL import Image
+
+    try:
+        with _DECODE:
+            original, size, taken_at, jpeg, shrunk = _render(io.BytesIO(data), suffix, side, crop, inline_bytes, inline_side)
+    except ImportError as error:
+        raise ImageViewError("IMAGE_DEPS_MISSING", str(error)) from error
+    except _TooLarge as error:
+        raise ImageViewError(
+            "IMAGE_TOO_LARGE", _download_instead(path, smaller_helps=error.smaller_helps)
+        ) from error
+    except (Image.DecompressionBombError, MemoryError) as error:
+        # A decoder out of memory names the same remedy as a declared size over the ceiling.
+        raise ImageViewError("IMAGE_TOO_LARGE", _download_instead(path)) from error
+    except (OSError, ValueError) as error:
+        raise _undecodable(path) from error
+    finally:
+        del data
+    return ShownImage(original_path, file_name, original, size, taken_at, jpeg, shrunk)
 
 
 def show(
@@ -344,6 +580,9 @@ def show(
     inline_side = _setting(INLINE_SIDE_SETTING, DEFAULT_INLINE_SIDE)
     call_bytes = _setting(CALL_BYTES_SETTING, DEFAULT_CALL_BYTES)
     who = artifact_recovery.delegated_principal()
+    from . import cloud_cell
+
+    cloud = cloud_cell.cloud_mode_enabled()
     shown: list[ShownImage] = []
     held = 0
     for index, path in enumerate(selected):
@@ -353,33 +592,24 @@ def show(
         if shown and not request_budget.can_afford(_IMAGE_RESERVE_SECONDS):
             return Shown(shown, list(selected[index:]), "time")
         try:
-            original_path, file_name, suffix, data = _read_original(vault_root, path, who)
+            item = (
+                _show_one_cloud(vault_root, path, who, side, crop, inline_bytes, inline_side)
+                if cloud
+                else _show_one(vault_root, path, who, side, crop, inline_bytes, inline_side)
+            )
         except artifact_recovery.RecoveryUnavailable:
             # The request's deadline also ends a staged read; past it, return what was shown.
             budget = request_budget.current()
             if shown and budget is not None and budget.remaining() <= 0:
                 return Shown(shown, list(selected[index:]), "time")
             raise
-        from PIL import Image
-
-        try:
-            with _DECODE:
-                original, size, taken_at, jpeg, shrunk = _render(io.BytesIO(data), suffix, side, crop, inline_bytes, inline_side)
-        except ImportError as error:
-            raise ImageViewError("IMAGE_DEPS_MISSING", str(error)) from error
-        except _TooLarge as error:
-            raise ImageViewError(
-                "IMAGE_TOO_LARGE", _download_instead(path, smaller_helps=error.smaller_helps)
-            ) from error
-        except (Image.DecompressionBombError, MemoryError) as error:
-            # A decoder out of memory names the same remedy as a declared size over the ceiling.
-            raise ImageViewError("IMAGE_TOO_LARGE", _download_instead(path)) from error
-        except (OSError, ValueError) as error:
-            raise ImageViewError("IMAGE_UNDECODABLE", f"{path} could not be decoded as an image") from error
-        finally:
-            del data
-        if shown and held + wire_bytes(jpeg) > call_bytes:
+        except ImageViewError as error:
+            # A timed-out decode child is the same exhaustion the budget check answers.
+            if error.code == "IMAGE_TIMEOUT" and shown:
+                return Shown(shown, list(selected[index:]), "time")
+            raise
+        if shown and held + wire_bytes(item.jpeg) > call_bytes:
             return Shown(shown, list(selected[index:]), "size")
-        held += wire_bytes(jpeg)
-        shown.append(ShownImage(original_path, file_name, original, size, taken_at, jpeg, shrunk))
+        held += wire_bytes(item.jpeg)
+        shown.append(item)
     return Shown(shown, [])

@@ -67,6 +67,12 @@ _DEFAULT_ANON_MIB = 640
 _DEFAULT_MARGIN_MIB = 128
 # The service-v1 profile's 80% cgroup peak gate (add-cloud-service-resource-policy).
 _DEFAULT_ADMISSION_FRACTION = 0.80
+# The image-view decode budget, reserved for the `images` engine's bounded child
+# (`show-preserved-images-to-agents` D1): it is the child's whole memory cap, margin
+# included, measured to cover the MAX_DECODE_PIXELS ceiling with margin. cellctl's
+# manifests.IMAGE_VIEW_MEMORY_MIB raises the cell pod's request and limit by the same
+# amount, so the reservation is scheduler-visible and the child may not exceed it.
+IMAGES_VMDATA_MIB = 1024
 # Percent of the last 10 s that tasks stalled on memory; 10% is sustained reclaim,
 # well above the idle cell's ~0%, and below the stalls that precede an OOM kill.
 _DEFAULT_PRESSURE_AVG10 = 10.0
@@ -114,6 +120,8 @@ class Settings:
     job_timeout_seconds: float
 
     def budget_for(self, engine: str | None) -> Budget:
+        if engine == media_engines.IMAGES:
+            return self.budgets.get(engine, _image_view_budget())
         return self.budgets.get(engine or "", self.default_budget)
 
     def budget_for_loaded(self, engines: Iterable[str | None]) -> Budget:
@@ -193,6 +201,24 @@ def _budgets(raw: str, cell_max: int | None) -> dict[str, Budget]:
             continue
         budgets[engine] = Budget(anon, vmdata)
     return budgets
+
+
+def _image_view_budget() -> Budget:
+    """The `images` engine's reserved budget: the measured decode child's ceiling plus margin."""
+    return Budget(IMAGES_VMDATA_MIB * _MIB, IMAGES_VMDATA_MIB * _MIB)
+
+
+def image_reserve_bytes(config: Settings) -> int:
+    """Anonymous memory `admits` must leave free for one image-view decode on this cell.
+
+    The `images` engine's budget is the scheduler's reservation: no media job may
+    spend it, or an image read could not run beside ingestion.
+    """
+    # The deployed set, not `enabled_engines`: a job narrowing its engines with `only()`
+    # must still leave the image headroom free for a read that arrives beside it.
+    if media_engines.IMAGES not in media_engines._deployed_engines():
+        return 0
+    return config.budget_for(media_engines.IMAGES).anon_bytes
 
 
 def settings(env: Mapping[str, str] | None = None, cell: CellMemory | None = None) -> Settings:
@@ -313,7 +339,7 @@ def admits(cell: CellMemory, budget: Budget, config: Settings) -> bool:
     limit = ceiling(cell, config)
     if cell.problem is not None or limit is None or cell.anon is None:
         return False
-    return cell.anon + budget.anon_bytes < limit
+    return cell.anon + budget.anon_bytes + image_reserve_bytes(config) < limit
 
 
 def pressure_exceeded(cell: CellMemory, config: Settings) -> bool:
@@ -363,6 +389,7 @@ def context(cell: CellMemory, budget: Budget, config: Settings) -> str:
             "anon_budget": budget.anon_bytes,
             "vmdata_budget": budget.vmdata_bytes,
             "margin": config.margin_bytes,
+            "image_reserve": image_reserve_bytes(config),
         },
         sort_keys=True,
     )

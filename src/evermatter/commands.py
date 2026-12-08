@@ -11747,9 +11747,9 @@ def op_read_media(
     if media == "image":
         from . import cloud_cell
 
-        if cloud_cell.cloud_mode_enabled():
+        if cloud_cell.cloud_mode_enabled() and not _cloud_images_selected():
             raise ValueError(
-                "IMAGE_VIEW_UNAVAILABLE: Evermatter Cloud does not show images yet; "
+                "IMAGE_VIEW_UNAVAILABLE: this cell has not selected the image-view engine; "
                 "download the original with `evermatter cloud download`"
             )
         return _show_images(vault_root, path=path, paths=paths, max_side=max_side, region=region)
@@ -18283,9 +18283,9 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
             SurfaceExclusion(
                 command="read_media",
                 reason=(
-                    "This cell has not selected the on-demand frame engine."
+                    "This cell has not selected the on-demand frame or image-view engine."
                 ),
-                lifted_when="the cell selects the frame engine",
+                lifted_when="the cell selects the frame or image-view engine",
             ),
             SurfaceExclusion(
                 command="approve_procedure",
@@ -18317,10 +18317,19 @@ def _cloud_frames_selected() -> bool:
     )
 
 
+def _cloud_images_selected() -> bool:
+    from . import media_engines
+
+    return media_engines.IMAGES in media_engines.enabled_engines(
+        {**os.environ, cloud_cell_module.CLOUD_MODE_ENV: "1"}
+    )
+
+
 #: One operation of a served command withheld from a Cloud cell, keyed (command, action), with why.
-#: Lifted when a cell decodes images in an owned child under the media brakes, as frames are.
+#: The image action lifts when the cell selects the `images` engine, which decodes views in
+#: the bounded child a cell runs under the media brakes.
 CLOUD_WITHHELD_ACTIONS = MappingProxyType({
-    ("read_media", "image"): "Images decode in the serving process, and a cell runs no decode child for them yet.",
+    ("read_media", "image"): "The cell has not selected the image-view engine that decodes them in a bounded child.",
 })
 
 
@@ -18330,7 +18339,7 @@ def cloud_surface_exclusions(*, upload_bridge: bool = False) -> tuple[SurfaceExc
         exclusion
         for exclusion in CLOUD_SURFACE_EXCLUSIONS.values()
         if not (upload_bridge and exclusion.lifted_by_upload_bridge)
-        and not (exclusion.command == "read_media" and _cloud_frames_selected())
+        and not (exclusion.command == "read_media" and (_cloud_frames_selected() or _cloud_images_selected()))
     )
 
 
@@ -18372,12 +18381,16 @@ def product_commands_for(
 
 
 def _without_cloud_withheld_actions(command: Command) -> Command:
-    if not any(name == command.name for name, _action in CLOUD_WITHHELD_ACTIONS):
+    withheld = {
+        key: reason for key, reason in CLOUD_WITHHELD_ACTIONS.items()
+        if not (key == ("read_media", "image") and _cloud_images_selected())
+    }
+    if not any(name == command.name for name, _action in withheld):
         return command
     return replace(command, renderings=tuple(
         replace(rendering, variants=tuple(
             variant for variant in rendering.variants
-            if (command.name, variant.action) not in CLOUD_WITHHELD_ACTIONS
+            if (command.name, variant.action) not in withheld
         ))
         for rendering in command.renderings
     ))
