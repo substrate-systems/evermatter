@@ -483,13 +483,37 @@ def _failed_in_the_replay(vault: Path, who, call: dict, command: str = "remember
             "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
             "VALUES (?, ?, ?, 'failed', 1, 1, 1)",
             (intake_id, command, write_intake._json(write_intake.principal_record(who))))  # noqa: SLF001
-    kept.record_failed_call(vault, call, intake_id)
-    return intake_id
+    # `record_failed_call` swallows a busy store, so the fixture repeats it until the call is recorded.
+    deadline = time.monotonic() + 10
+    while True:
+        kept.record_failed_call(vault, call, intake_id)
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            if conn.execute("SELECT resend_digest FROM intake WHERE id = ?", (intake_id,)).fetchone()[0] is not None:
+                return intake_id
+        assert time.monotonic() < deadline, "the failed call was never recorded"
+        time.sleep(0.1)
 
 
 def _is_cleared(vault: Path, intake_id: str) -> bool:
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         return conn.execute("SELECT superseded_at IS NOT NULL FROM intake WHERE id = ?", (intake_id,)).fetchone()[0] == 1
+
+
+def _settle(vault: Path, command, call: dict) -> None:
+    """Settle a landed `call` as a client's committed save does, repeating it while the store answers busy.
+
+    A busy store settles nothing and rolls back, so the answer is a poll to repeat, as `_wait_for_state` treats a busy
+    read; the tests check what a settlement clears, not whether it met a busy window.
+    """
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            kept._settle_resend(vault, command, call, None)  # noqa: SLF001 - the public wrapper hides a busy store
+            return
+        except Exception as error:  # noqa: BLE001 - only store contention is repeated
+            if not write_intake._store_contention(error) or time.monotonic() >= deadline:  # noqa: SLF001
+                raise
+        time.sleep(0.1)
 
 
 def test_a_failure_is_cleared_by_the_same_call_from_a_later_sign_in_of_the_same_client_only(
@@ -503,18 +527,18 @@ def test_a_failure_is_cleared_by_the_same_call_from_a_later_sign_in_of_the_same_
     remember = test_write_intake._command("remember")
 
     with request_scope(_login("login-b")):
-        kept._settle_resend(vault, remember, {**call, "content": "# Field notes\n\nStatus fixed."}, None)  # noqa: SLF001
+        _settle(vault, remember, {**call, "content": "# Field notes\n\nStatus fixed."})
     assert not _is_cleared(vault, failed)
 
     with monkeypatch.context() as restricted, request_scope(_login("login-b")):
         restricted.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
             revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
         ))
-        kept._settle_resend(vault, remember, call, None)  # noqa: SLF001
+        _settle(vault, remember, call)
     assert not _is_cleared(vault, failed)
 
     with request_scope(_login("login-b")):
-        kept._settle_resend(vault, remember, call, None)  # noqa: SLF001
+        _settle(vault, remember, call)
     assert _is_cleared(vault, failed)
 
 
@@ -530,7 +554,7 @@ def test_a_run_of_matching_failures_of_other_registrations_cannot_hide_the_calle
     remember = test_write_intake._command("remember")
 
     with request_scope(_login("login-b")):
-        kept._settle_resend(vault, remember, call, None)  # noqa: SLF001
+        _settle(vault, remember, call)
 
     assert _is_cleared(vault, own)
     assert not any(_is_cleared(vault, intake_id) for intake_id in foreign)
@@ -547,7 +571,7 @@ def test_the_same_arguments_recorded_under_another_command_clear_nothing(
     remember = test_write_intake._command("remember")
 
     with request_scope(_login("login-b")):
-        kept._settle_resend(vault, remember, call, None)  # noqa: SLF001
+        _settle(vault, remember, call)
 
     assert _is_cleared(vault, own)
     assert not _is_cleared(vault, other_command)
