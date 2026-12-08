@@ -61,7 +61,8 @@ class BrowserSession:
 
     @property
     def csrf(self) -> str:
-        return self.cookies["exomem_csrf"]
+        # The pinned Substrate writes `evermatter_csrf` and expires `exomem_csrf`; an older pin wrote only the old name.
+        return self.cookies.get("evermatter_csrf") or self.cookies["exomem_csrf"]
 
 
 class HeadlessBrowser:
