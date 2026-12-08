@@ -922,8 +922,8 @@ def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager
     except preserve_module.PreserveError as exc:
         raise upload_sessions.CommitFailed(exc.code, exc.reason, retryable=exc.code == media_capacity.UPLOAD_SPACE_BUSY) from exc
     if receipt.get("code") == "REPLY_WITHHELD":
-        # A committed reply the destination cannot account for is replayed, so a retry ends the
-        # session with the true receipt instead of recording the unknown one for good.
+        # A committed reply the destination cannot account for is retried. The retry finds the stored
+        # page and ends the session with its true receipt instead of recording the unknown one for good.
         raise upload_sessions.CommitFailed(
             "EVIDENCE_OUTCOME_UNKNOWN", "the Evidence outcome is unknown. Uploaded bytes remain held",
             retryable=True)
