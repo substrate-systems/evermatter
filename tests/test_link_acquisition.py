@@ -15,6 +15,7 @@ import json
 import ssl
 import sys
 import threading
+import os
 import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -437,6 +438,19 @@ def test_a_personal_fetch_that_meets_a_reservation_files_the_page_and_records_it
     assert "reserves text and data mining, found in its response header" in page.read_text(encoding="utf-8")
 
 
+def test_a_personal_fetch_under_a_tdmrep_rule_records_where_the_rule_was_found(
+        upload_env, origin, monkeypatch, tmp_path):
+    """Provenance names its real source: a `tdmrep.json` rule, not the response header."""
+    origin.serve("/.well-known/tdmrep.json", b'[{"location": "/article", "tdm-reservation": 1}]', content_type="application/json")
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "saved"
+    (page,) = _pages(upload_env[0])
+    assert "reserves text and data mining, found in its tdmrep.json (/article)" in page.read_text(encoding="utf-8")
+
+
 def test_the_business_column_keeps_only_the_link_of_a_public_article(upload_env, origin, monkeypatch, tmp_path):
     monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"column": "business"}))
     origin.serve("/article", ARTICLE)
@@ -572,6 +586,13 @@ def test_a_fetch_that_a_restart_interrupted_runs_again_and_saves(upload_env, ori
     threading.Timer(0.5, origin.hold.set).start()
     link_acquisition.stop_all()  # the service stops while the fetch is open
     restarted_reply = _read(upload_env, monkeypatch, tmp_path, first["ref"])
+    # A restart adopts only a stale lease — a fresh one could be another live process's. The service
+    # stayed down past the lease's slack, as a real restart does before the runtime comes up.
+    vault = upload_env[0]
+    job_id = first["ref"].rsplit("/", 1)[-1]
+    lease = link_acquisition._lease_path(vault, job_id)
+    moment = time.time() - link_acquisition.LEASE_STALE_SECONDS - 60
+    os.utime(lease, (moment, moment))
     link_acquisition.start(upload_env[0])
     done = _poll(upload_env, monkeypatch, tmp_path, first["ref"])
 
@@ -579,7 +600,7 @@ def test_a_fetch_that_a_restart_interrupted_runs_again_and_saves(upload_env, ori
     assert done["outcome"] == "saved" and len(_pages(upload_env[0])) == 1
 
 
-def test_an_expired_record_answers_as_gone_and_the_read_runs_the_sweep(upload_env, origin, monkeypatch, tmp_path):
+def test_an_expired_record_answers_as_gone_and_the_read_sweeps_nothing(upload_env, origin, monkeypatch, tmp_path):
     origin.serve("/article", ARTICLE)
     first = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
     assert first["outcome"] == "saved"
@@ -594,31 +615,62 @@ def test_an_expired_record_answers_as_gone_and_the_read_runs_the_sweep(upload_en
     reply = _read(upload_env, monkeypatch, tmp_path, first["ref"])
 
     assert reply["error"]["code"] == "NOT_FOUND"
-    assert not path.exists()  # the read ran the sweep, as a restart does
+    assert path.exists()  # a read is one primary-key read; the sweep stays on the acquirer's schedule
 
 
-def test_a_job_whose_owning_process_exited_answers_failed_with_a_next_step(
-        upload_env, origin, monkeypatch, tmp_path):
-    """A stdio session that closed mid-download has no runtime to resume the job: the caller saves again."""
-    monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 0.3)
-    origin.hold = threading.Event()
-    origin.serve("/article", ARTICLE)
-    first = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
-    assert first["outcome"] == "still_working"
-    link_acquisition.stop_all(timeout=2)
-
+def _stranded_open_record(
+        upload_env, monkeypatch, tmp_path, origin, *, lease_age: float, path: str = "/article") -> str:
+    """A real job's record flipped back to open with no thread and no owner process — the shape a death mid-fetch leaves."""
+    origin.serve(path, ARTICLE)
+    save = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url(path)})
+    assert save["outcome"] == "saved"
     vault = upload_env[0]
-    job_id = first["ref"].rsplit("/", 1)[-1]
+    job_id = save["ref"].rsplit("/", 1)[-1]
     record = link_acquisition._read(vault, job_id)
-    record["owner"] = {"pid": 2 ** 30, "started": 1}
+    record["state"] = "open"
+    record.pop("result", None)
     link_acquisition._write(vault, record)
-    try:
-        reply = _read(upload_env, monkeypatch, tmp_path, first["ref"])
-    finally:
-        origin.hold.set()
+    lease = link_acquisition._lease_path(vault, job_id)
+    lease.touch()
+    moment = time.time() - lease_age
+    os.utime(lease, (moment, moment))
+    return save["ref"]
+
+
+def test_a_record_whose_lease_is_stale_answers_failed_with_a_next_step(upload_env, origin, monkeypatch, tmp_path):
+    """A stdio session that closed mid-download stopped rewriting the lease: the caller saves again."""
+    ref = _stranded_open_record(
+        upload_env, monkeypatch, tmp_path, origin, lease_age=link_acquisition.LEASE_STALE_SECONDS + 60)
+
+    reply = _read(upload_env, monkeypatch, tmp_path, ref)
 
     assert (reply["outcome"], reply["reason"], reply["next_step"]) == (
         "failed", "the save stopped when the app closed", "save the link again")
+
+
+def test_a_record_whose_lease_is_live_stays_still_working(upload_env, origin, monkeypatch, tmp_path):
+    """A lease the owner still rewrites belongs to a running process: the caller waits, it never fails."""
+    ref = _stranded_open_record(upload_env, monkeypatch, tmp_path, origin, lease_age=0)
+
+    reply = _read(upload_env, monkeypatch, tmp_path, ref)
+
+    assert reply["outcome"] == "still_working"
+
+
+def test_resume_adopts_a_stale_lease_but_leaves_a_live_one(upload_env, origin, monkeypatch, tmp_path):
+    """A restart runs the dead owner's open jobs again; a running process's jobs are its own."""
+    vault = upload_env[0]
+    stale_ref = _stranded_open_record(
+        upload_env, monkeypatch, tmp_path, origin, lease_age=link_acquisition.LEASE_STALE_SECONDS + 60)
+    live_ref = _stranded_open_record(upload_env, monkeypatch, tmp_path, origin, lease_age=0, path="/other")
+    stale, live = stale_ref.rsplit("/", 1)[-1], live_ref.rsplit("/", 1)[-1]
+    acquirer = link_acquisition._acquirer(vault)[0]
+    try:
+        acquirer.resume()
+
+        assert stale in acquirer._open and live not in acquirer._open
+    finally:
+        acquirer.stop(timeout=1)
 
 
 def test_only_the_caller_who_started_a_fetch_reads_its_ref(upload_env, origin, monkeypatch, tmp_path):

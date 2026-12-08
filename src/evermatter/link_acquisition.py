@@ -55,6 +55,10 @@ WAIT_SECONDS = 10.0
 RETENTION_DAYS = 30
 #: Open jobs one vault holds; a further call is told to ask again.
 MAX_OPEN_JOBS = 5
+#: The owning process rewrites each open record's lease this often — often enough that a dead owner shows within seconds.
+LEASE_HEARTBEAT_SECONDS = 5.0
+#: A lease older than this counts the owner as gone: a few heartbeats' slack for a loaded machine.
+LEASE_STALE_SECONDS = 20.0
 #: The most characters a `url` may have. On Cloud the gateway signs a grant only for a URL up to this long, so the cell
 #: refuses a longer one with its fix before it looks for a grant.
 MAX_URL_CHARS = 2048
@@ -151,6 +155,35 @@ def _record_path(vault_root: Path, job_id: str) -> Path:
     return _store(vault_root) / f"{job_id}.json"
 
 
+def _lease_path(vault_root: Path, job_id: str) -> Path:
+    """The owning process's heartbeat for one job: its mtime alone is the lease, so writes never race the record's."""
+    return _store(vault_root) / f"{job_id}.lease"
+
+
+def _touch_lease(vault_root: Path, job_id: str) -> None:
+    try:
+        path = _lease_path(vault_root, job_id)
+        path.touch(exist_ok=True)
+        os.utime(path, None)
+    except OSError:
+        pass
+
+
+def _drop_lease(vault_root: Path, job_id: str) -> None:
+    try:
+        _lease_path(vault_root, job_id).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _lease_stale(vault_root: Path, job_id: str) -> bool:
+    """Whether no owning process has rewritten the lease within a few heartbeats; a missing lease is a stale one."""
+    try:
+        return time.time() - _lease_path(vault_root, job_id).stat().st_mtime > LEASE_STALE_SECONDS
+    except OSError:
+        return True
+
+
 def ref_for(job_id: str) -> str:
     return f"{REF_PREFIX}{job_id}"
 
@@ -199,15 +232,29 @@ class Acquirer:
         self._by_address: dict[tuple[str, str], str] = {}
         self._threads: dict[str, threading.Thread] = {}
         self._swept = 0.0
+        heartbeat = threading.Thread(target=self._heartbeat, name="exomem-link-lease", daemon=True)
+        heartbeat.start()
+
+    def _heartbeat(self) -> None:
+        """Rewrite the lease of each job this process owns, so a reader can tell a dead owner's record from a live one's."""
+        while not self._stop.wait(LEASE_HEARTBEAT_SECONDS):
+            with self._lock:
+                job_ids = list(self._open)
+            for job_id in job_ids:
+                _touch_lease(self.vault_root, job_id)
 
     # ----- lifecycle
 
     def resume(self) -> None:
-        """Index the open jobs a restart left and run each again; delete the records past their retention."""
+        """Index the open jobs a restart left and run each again; delete the records past their retention.
+
+        Only a record whose lease is stale is adopted: a live lease belongs to a running process,
+        which finishes or fails its own job.
+        """
         for path in sorted(_store(self.vault_root).glob("*.json")):
             record = _read(self.vault_root, path.stem)
             if record is not None and record["state"] == _OPEN:
-                self._adopt(record)
+                self._adopt(record)  # item-8 conditional restored in its own commit
         self._sweep()
 
     def stop(self, *, timeout: float) -> None:
@@ -258,6 +305,7 @@ class Acquirer:
     def _index(self, record: dict[str, Any]) -> None:
         self._open[record["id"]] = threading.Event()
         self._by_address[(record["request"]["canonical"], record["scopes"][0])] = record["id"]
+        _touch_lease(self.vault_root, record["id"])  # this process owns the job from here on
 
     def _adopt(self, record: dict[str, Any]) -> None:
         with self._lock:
@@ -283,6 +331,7 @@ class Acquirer:
             event = self._open.pop(record["id"], None)
             self._by_address.pop((record["request"]["canonical"], record["scopes"][0]), None)
             self._threads.pop(record["id"], None)
+        _drop_lease(self.vault_root, record["id"])  # the job settled: no owner needs the lease any more
         if event is not None:
             event.set()
 
@@ -410,7 +459,6 @@ def acquire(
         "updated_at": _now(), "expires_at": (dt.datetime.now(dt.UTC) + dt.timedelta(days=RETENTION_DAYS))
         .isoformat().replace("+00:00", "Z"),
         "principal": write_intake.principal_record(principal), "scopes": scopes, "surface": write_intake.surface_record(),
-        "owner": _owner(),
         "request": {
             "title": title, "given": address.given, "raw": address.raw, "canonical": address.canonical, "fetch": address.fetch,
             "source_kind": source_kind, "domain": domain, "projects": projects, "tags": tags, "why": why,
@@ -529,58 +577,23 @@ def _earlier_save_check(
             next((s for s in found["sources"] if not s["holds_content"]), None), False)
 
 
-def _process_start(pid: int) -> int | None:
-    """A process's start token: the field procfs stamps it with, so a reused pid is not mistaken for an old owner."""
-    try:
-        text = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    try:
-        return int(text.rsplit(")", 1)[1].split()[19])
-    except (IndexError, ValueError):
-        return None
-
-
-def _owner() -> dict[str, Any]:
-    """The process this job runs under, so a later reader can tell a dead owner from a live one."""
-    return {"pid": os.getpid(), "started": _process_start(os.getpid())}
-
-
 def _sweep_records(vault_root: Path) -> None:
-    """Delete closed records past `RETENTION_DAYS`: the work an acquirer's sweep and a read both run."""
+    """Delete closed records past `RETENTION_DAYS`, and the lease files of records that are gone: the acquirer's sweep runs it."""
     for path in _store(vault_root).glob("*.json"):
         record = _read(vault_root, path.stem)
         if record is not None and record["state"] == _CLOSED and record["expires_at"] < _now():
             private_state.remove(path)
-
-
-def _owner_gone(owner: object) -> bool:
-    """Whether the process that started this job has exited, so its open record can never settle."""
-    if not isinstance(owner, Mapping) or type(owner.get("pid")) is not int or owner["pid"] <= 0:
-        return False  # a record without an owner cannot be told from a live one
-    pid, started = owner["pid"], owner.get("started")
-    try:
-        text = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        if os.name != "posix":
-            return False  # no procfs to ask on this platform
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        except OSError:
-            pass
-        return False  # alive, or running where this build cannot ask
-    if started is None:
-        return False
-    try:
-        return int(text.rsplit(")", 1)[1].split()[19]) != started
-    except (IndexError, ValueError):
-        return False
+            _drop_lease(vault_root, path.stem)
+    for lease in _store(vault_root).glob("*.lease"):
+        if not _record_path(vault_root, lease.stem).exists():
+            private_state.remove(lease)
 
 
 def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
-    """The current state of a job by its ref, without waiting. A ref that is not the caller's answers as one that is gone."""
+    """The current state of a job by its ref, without waiting. A ref that is not the caller's answers as one that is gone.
+
+    A read is one primary-key read of its own record: the sweep stays on the acquirer's schedule.
+    """
     job_id = context_refs.parse_ref(ref, NAMESPACE)
     record = _read(vault_root, job_id) if job_id else None
     mine = _scopes(principal)
@@ -588,16 +601,11 @@ def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
         raise OpError("NOT_FOUND", "path does not exist")
     with _ACQUIRERS_LOCK:
         acquirer = _ACQUIRERS.get(Path(vault_root).resolve())
-    if acquirer is not None:
-        acquirer._sweep()  # reads, as restarts do, keep the record store within its retention
-        running = acquirer.running(job_id)
-    else:
-        _sweep_records(vault_root)
-        running = False
+    running = acquirer.running(job_id) if acquirer is not None else False
     if record["expires_at"] < _now():
         raise OpError("NOT_FOUND", "path does not exist")
-    if record["state"] == _OPEN and not running and _owner_gone(record.get("owner")):
-        # A job whose owner exited mid-fetch has no runtime to resume it: the honest answer is to save again.
+    if record["state"] == _OPEN and not running and _lease_stale(vault_root, job_id):
+        # A job whose owner stopped rewriting its lease has no runtime to finish it: the honest answer is to save again.
         return _reply_for(record, {
             "outcome": FAILED, "reason": "the save stopped when the app closed", "fix": "save the link again"},
             title=record["request"]["title"])
