@@ -232,6 +232,8 @@ def uses_local_configuration() -> bool:
 #: The parsed media-store configuration by file path, invalidated by the file's own stat: the offload
 #: scan calls `configuration` per candidate, and a read and a parse per call cost the request threads
 #: the interpreter lock. One entry per config file; each write is a single atomic dict assignment.
+#: `configuration_entry` hands every caller a shallow copy of its vault's entry, so the held mapping
+#: is never the caller's; the nested values it shares stay read-only.
 _CONFIG_CACHE: dict[str, tuple[tuple[int, int, int], object]] = {}
 
 
@@ -309,7 +311,8 @@ def configuration_entry(vault: Path, value: object) -> dict[str, object] | None:
         return None
     if not isinstance(selected, dict) or not isinstance(selected.get("store"), str) or not selected["store"]:
         raise ValueError("media store configuration requires a stable store identity")
-    return selected
+    # A copy, so a caller's mutation of its entry cannot reach the mapping the cache holds.
+    return dict(selected)
 
 
 # The retrieval classes of a store's capability descriptor: a protocol value that the descriptor schema fixes, never

@@ -38,7 +38,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-from . import cli_ops
+from . import cli_ops, wire_headers
 from .cli_ops import OpError
 from .writer_lease import LeaseConfig
 
@@ -175,8 +175,10 @@ class EdgeIngressMiddleware:
             token=config.token,
             method=str(scope.get("method") or ""),
             has_cf_ray=_header_value(headers, b"cf-ray") is not None,
-            request_id=_header_value(headers, b"x-exomem-request-id"),
-            presented_auth=_header_value(headers, b"x-exomem-edge-auth"),
+            # Each accepts the `x-evermatter-` spelling too; writers flip in a
+            # later release.
+            request_id=wire_headers.raw_value(headers, b"x-exomem-request-id"),
+            presented_auth=wire_headers.raw_value(headers, b"x-exomem-edge-auth"),
         )
         if violation:
             # Content-free: only the path and a running counter are logged, never

@@ -18,5 +18,5 @@
 
 ## 3. Outcome
 
-- [ ] 3.1 On the installed release, file a transcript and its recording in both orders, on real files. Verify the link, the text used, a restart, and that removing the link alone gives the recording its own transcription.
-- [ ] 3.2 Add the user note, then synchronise the spec and archive this change.
+- [x] 3.1 On the installed release, file a transcript and its recording in both orders, on real files. Verify the link, the text used, a restart, and that removing the link alone gives the recording its own transcription.
+- [x] 3.2 Add the user note, then synchronise the spec and archive this change.

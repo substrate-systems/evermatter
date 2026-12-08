@@ -10,10 +10,10 @@ import mimetypes
 import os
 import secrets
 import tempfile
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from email.utils import formatdate
 from pathlib import Path
-from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import quote
 
@@ -48,10 +48,11 @@ from . import (
     upload_sessions,
     upload_stage,
     upload_tokens,
+    wire_headers,
 )
+from .cloud_import_reply import ImportReplyRegistration
 from .governance import egress, lifecycle
 from .governance import principal as principal_module
-from .cloud_import_reply import ImportReplyRegistration
 from .vault import VaultPathError
 
 DEFAULT_UPLOAD_MAX_BYTES = 100 * 1024 * 1024
@@ -277,12 +278,14 @@ def _preserve_under_guard(
         raw_protection=bool(kwargs.get("raw_protection")),
     )
     limit = kwargs["max_bytes"]
+    staged_seen: list[tuple[str, int]] = []
 
     def attempt() -> Any:
         with upload_stage.stage(
             vault_root, stream, limit=limit, too_large=lambda: preserve_module.too_large(limit),
             pooled=preserve_module.pools_evidence_original(vault_root, artifact.name),
         ) as staged:
+            staged_seen.append((staged.sha256, staged.size))
             return _commit_on_writer(
                 vault_root, writer_lease.UPLOAD_PRESERVE,
                 lambda: preserve_stream(vault_root, staged=staged, defer_fanout_to_terminal=True, **kwargs).as_dict(),
@@ -290,7 +293,93 @@ def _preserve_under_guard(
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
-    return {**result, "derived_sync": fanout.derived_sync}
+    recovered = _committed_reply_receipt(
+        result,
+        recover=lambda: _recovered_evidence_receipt(
+            vault_root, scope=kwargs["scope"], category=kwargs["category"], filename=kwargs["filename"],
+            sha256=staged_seen[-1][0] if staged_seen else "",
+            size=staged_seen[-1][1] if staged_seen else None,
+            content_type=kwargs.get("content_type"),
+            raw_protection=bool(kwargs.get("raw_protection")),
+            description=kwargs.get("description"),
+            diarize=kwargs.get("diarize"),
+        ),
+    )
+    receipt = result if recovered is None else recovered
+    return {**receipt, "derived_sync": fanout.derived_sync}
+
+
+def _committed_reply_receipt(result: Any, *, recover: Callable[[], dict | None]) -> dict | None:
+    """The receipt for a save reply that a committed store-mode save withheld, else None.
+
+    On a store-mode vault the worker answers `{request_id, withheld, committed: true}` when the
+    read that releases a committed save's reply gets no turn, so a door never indexes that reply
+    for receipt fields it does not carry. The save's outcome is recovered where it wrote
+    (`recover`); a save that nothing finds gets an honest `unknown` receipt, never `failed`.
+    Its code is `REPLY_WITHHELD`; the worker's internal reason stays in diagnostics.
+    """
+    if not (
+        isinstance(result, Mapping)
+        and result.get("committed") is True
+        and isinstance(result.get("withheld"), Mapping)
+    ):
+        return None
+    recovered = recover()
+    if recovered is not None:
+        return recovered
+    return {
+        "state": "unknown",
+        "code": "REPLY_WITHHELD",
+        "reason": "the save committed but where it was filed is not known yet",
+        "diagnostics": {"withheld": dict(result["withheld"])},
+    }
+
+
+def _recovered_evidence_receipt(
+    vault_root: Path, *, scope: str, category: str, filename: str, sha256: str,
+    size: int | None, content_type: str | None, raw_protection: bool = False,
+    description: str | None = None, diarize: bool | None = None,
+) -> dict | None:
+    """The receipt of a committed evidence save, recovered at its destination, or None.
+
+    The artifact at the save's own name finds a save that stored its file (`stored`); that name
+    lookup reads the save's own destination directly, without a read-admission check. The
+    duplicate index's digest lookup finds a save that deduplicated by adding this family to an
+    earlier page (`already_stored`), which the name lookup cannot see; it keeps the caller's
+    read admission, so a page it may not read counts as absent.
+    """
+    from . import evidence_reuse
+
+    preserve_module = _preserve_module()
+    try:
+        stored = preserve_module.stored_artifact(
+            vault_root, scope=scope, category=category, filename=filename,
+            sha256=sha256, raw_protection=raw_protection,
+        )
+        if stored is not None:
+            # This save did the storing, so its receipt reads `stored`, not `already_stored`.
+            receipt = stored.receipt(
+                size=size, content_type=content_type or mimetypes.guess_type(stored.path)[0],
+            )
+            receipt.pop("duplicate_of", None)
+            receipt["state"] = "stored"
+            return receipt
+        # A save that committed by handing its bytes over to an earlier page's family list left no
+        # artifact at its own name, so only the digest lookup can find its outcome.
+        _name, protected = preserve_module._artifact_name(
+            vault_root, scope, category, filename, raw_protection=raw_protection,
+        )
+        receipt = evidence_reuse.reuse_receipt(
+            vault_root, scope=scope, category=category, sha256=sha256, protected=protected,
+            filename=filename, description=description, size=size, content_type=content_type,
+        )
+        if receipt is None:
+            return None
+        preserve_module.disclose_retained_speaker_choice(receipt, diarize)
+        return receipt
+    except Exception:  # noqa: BLE001 - a recovery that cannot answer reports the save unknown, never failed
+        log.warning("a committed save's outcome could not be recovered at its destination", exc_info=True)
+        return None
 
 
 def _commit_on_writer(vault_root: Path, operation: str, commit: Any) -> Any:
@@ -338,10 +427,16 @@ def _preserve_members_under_guard(vault_root: Path, **kwargs: Any) -> tuple[dict
     """Expand an archive's members outside the guard; commit its manifest under it, and fan it out after."""
     from . import archive_members, writer_lease
 
+    def commit(manifest_commit: Any) -> Any:
+        outcome = _commit_on_writer(vault_root, writer_lease.UPLOAD_MANIFEST, manifest_commit)
+        # The manifest reply has no member index to recover by; a committed one answers honestly unknown.
+        receipt = _committed_reply_receipt(outcome, recover=lambda: None)
+        return (receipt, True) if receipt is not None else outcome
+
     with writer_lease.fanout_after_release(vault_root) as fanout:
         receipt, stored = archive_members.preserve_members(
             vault_root,
-            commit=lambda manifest_commit: _commit_on_writer(vault_root, writer_lease.UPLOAD_MANIFEST, manifest_commit),
+            commit=commit,
             defer_fanout_to_terminal=True,
             **kwargs,
         )
@@ -406,7 +501,12 @@ def _capture_source_under_guard(
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
-    return {**_source_upload_receipt(vault_root, result, inspected[0]), "derived_sync": fanout.derived_sync}
+    # A digest lookup cannot recover a Source capture's page: every upload writes its own page
+    # even for bytes already stored, so a digest hit names another capture. Answer the honest unknown.
+    receipt = _committed_reply_receipt(result, recover=lambda: None)
+    if receipt is None:
+        receipt = _source_upload_receipt(vault_root, result, inspected[0])
+    return {**receipt, "derived_sync": fanout.derived_sync}
 
 
 def _source_pools_original(add_module: Any, vault_root: Path, filename: str) -> bool:
@@ -637,7 +737,7 @@ def commit_session(vault_root: Path, part: Path, record: dict) -> dict:
                     # reserves again, so the parked session holds no room meanwhile.
                     try:
                         media_capacity.release_commit_credit(vault_root, record["id"])
-                    except Exception:  # Expiry retires the credit again; the unknown outcome must still surface.
+                    except Exception:  # noqa: BLE001 - expiry retires the credit again; the unknown outcome must still surface.
                         log.warning("upload session credit cleanup will retry at expiry", exc_info=True)
                     raise _source_outcome_unknown() from error
                 raise upload_sessions.CommitFailed(error.code, error.message, retryable=True) from error
@@ -677,8 +777,11 @@ def _commit_session(vault_root: Path, part: Path, record: dict) -> dict:
         error = error_dict(exc)
         raise upload_sessions.CommitFailed(error["code"], error["message"], retryable=True) from exc
     try:
-        # The Source receipt names its page; its artifact is what needs extraction.
-        _reconcile_under_guard(manager, vault_root, vault_root / receipt.get("artifact_path", receipt["path"]))
+        # The Source receipt names its page; its artifact is what needs extraction. An unknown receipt
+        # of a committed save names neither, so the reconcile has nothing to point at.
+        artifact_rel = receipt.get("artifact_path") or receipt.get("path")
+        if artifact_rel is not None:
+            _reconcile_under_guard(manager, vault_root, vault_root / artifact_rel)
     except Exception:  # noqa: BLE001 - preserved originals remain recoverable
         log.warning("media reconciliation failed after upload; the original remains recoverable", exc_info=True)
     return receipt
@@ -727,31 +830,35 @@ def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager
                     description=target.get("description"),
                     sha256=record["sha256"],
                 )
-                return receipt
-            try:
-                result = _preserve_under_guard(
-                    vault_root,
-                    preserve_module.preserve_stream,
-                    scope=target["scope"],
-                    category=target["category"],
-                    filename=target["filename"],
-                    stream=stream,
-                    description=target.get("description"),
-                    max_bytes=int(record["length"]),
-                    raw_protection=bool(target.get("raw_protection")),
-                    media_pending=True,
-                    diarize=target.get("diarize"),
-                )
-            except preserve_module.PreserveError as exc:
-                stored = _stored_already(vault_root, record) if exc.code == "ARTIFACT_EXISTS" else None
-                if stored is None:
-                    raise
-                # This door did not run the stored page's fan-out, so it cannot say that it completed.
-                receipt = {**stored, "derived_sync": "pending"}
             else:
-                receipt = result
+                try:
+                    receipt = _preserve_under_guard(
+                        vault_root,
+                        preserve_module.preserve_stream,
+                        scope=target["scope"],
+                        category=target["category"],
+                        filename=target["filename"],
+                        stream=stream,
+                        description=target.get("description"),
+                        max_bytes=int(record["length"]),
+                        raw_protection=bool(target.get("raw_protection")),
+                        media_pending=True,
+                        diarize=target.get("diarize"),
+                    )
+                except preserve_module.PreserveError as exc:
+                    stored = _stored_already(vault_root, record) if exc.code == "ARTIFACT_EXISTS" else None
+                    if stored is None:
+                        raise
+                    # This door did not run the stored page's fan-out, so it cannot say that it completed.
+                    receipt = {**stored, "derived_sync": "pending"}
     except preserve_module.PreserveError as exc:
         raise upload_sessions.CommitFailed(exc.code, exc.reason, retryable=exc.code == media_capacity.UPLOAD_SPACE_BUSY) from exc
+    if receipt.get("code") == "REPLY_WITHHELD":
+        # A committed reply the destination cannot account for is replayed, so a retry ends the
+        # session with the true receipt instead of recording the unknown one for good.
+        raise upload_sessions.CommitFailed(
+            "EVIDENCE_OUTCOME_UNKNOWN", "the Evidence outcome is unknown. Uploaded bytes remain held",
+            retryable=True)
     return receipt
 
 
@@ -1107,7 +1214,12 @@ def _record_send_outcome(vault_root: Path, ticket: dict, status: int, body: dict
     elif body.get("save") is not None:
         # A save whose outcome is unknown may have kept the file, so its status never reads "held".
         state = "unknown" if body["save"].get("state") == "unknown" else "held"
-        upload_handoff.update_status(vault_root, key, state=state, code=body["save"].get("code"), file=body.get("file"))
+        fields: dict[str, Any] = {"state": state, "code": body["save"].get("code")}
+        if body.get("file") is not None:
+            fields["file"] = body["file"]
+        if isinstance(body["save"].get("diagnostics"), Mapping):
+            fields["diagnostics"] = body["save"]["diagnostics"]
+        upload_handoff.update_status(vault_root, key, **fields)
     else:
         upload_handoff.update_status(vault_root, key, state="saved", receipt=body)
 
@@ -1273,7 +1385,8 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
     Runs under the ticket's principal, which owns the hold. A save that fails leaves the hold in place, so the
     reply carries the held handle and the refusal, and the agent can still redeem it with `save_evidence`.
     """
-    from . import commands
+    from . import client_artifacts, commands
+    from . import preserve as preserve_module
     from .cli_ops import OpError
     from .vault_store import media as store_media
     from .writer_lease import invoke_command
@@ -1291,7 +1404,6 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
                 scope=destination["scope"], category=destination["category"],
                 files=[handle], description=destination.get("description"),
             )
-            return dict(result["files"][0])
         except OpError as exc:
             kept = getattr(exc, "kept", None)
             if isinstance(kept, dict) and kept.get("ref"):
@@ -1302,9 +1414,30 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
             return {"state": state, "code": exc.code, "reason": exc.message[:300]}
         except (ValueError, OSError) as exc:
             return {"state": "failed", "code": type(exc).__name__, "reason": str(exc)[:300]}
+        rows = result.get("files") if isinstance(result, Mapping) else None
+        if isinstance(rows, list) and rows and isinstance(rows[0], Mapping):
+            return dict(rows[0])
+        # The recovery of a committed save runs outside the save's own error handling, so an error
+        # the recovery raises cannot report the committed save as failed.
+        recovered = _committed_reply_receipt(
+            result,
+            recover=lambda: _recovered_evidence_receipt(
+                vault_root, scope=destination["scope"], category=destination["category"],
+                filename=str(handle["file_name"]), sha256=held["hash"], size=held["size"],
+                content_type=handle.get("mime_type"),
+                description=destination.get("description"),
+            ),
+        )
+        if recovered is None:
+            return {"state": "unknown", "code": "REPLY_WITHOUT_OUTCOME",
+                    "reason": "the save's reply carried no outcome; whether the file is filed is not known yet"}
+        if recovered.get("state") != "unknown":
+            # This door did not watch the stored page's fan-out, so it cannot say that it completed.
+            recovered["derived_sync"] = "pending"
+            client_artifacts._add_citation(recovered, recovered.get("sidecar_path"))
+        return recovered
 
     row = save(held["file"])
-    from . import preserve as preserve_module
 
     name, _protected = preserve_module._artifact_name(
         vault_root, destination["scope"], destination["category"], str(held["file"]["file_name"]), raw_protection=False,
@@ -1321,11 +1454,25 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
             "next": f"the file is kept with {row['kept_as']}: "
                     "send it with manage_memory operation review.redeem_save",
         }
-    if row.get("state") not in ("stored", "already_stored"):
-        return {**held, "save": {key: row.get(key) for key in ("state", "code", "reason")},
-                "next": "save_evidence with this `file` in `files` keeps it before the hold expires"}
-    row.pop("file_id", None)
-    return {**row, "lane": held["lane"]}
+    if row.get("state") in ("stored", "already_stored"):
+        row.pop("file_id", None)
+        return {**row, "lane": held["lane"]}
+    save_reply = {key: row.get(key) for key in ("state", "code", "reason")}
+    if row.get("diagnostics") is not None:
+        save_reply["diagnostics"] = row["diagnostics"]
+    if row.get("code") == "REPLY_WITHHELD":
+        # The save committed and its hold is spent; only where it filed the bytes is unknown, so
+        # it carries no redeem step.
+        return {
+            "state": "unknown",
+            "lane": held["lane"],
+            "save": save_reply,
+            "size": held["size"],
+            "hash": held["hash"],
+            "hash_algorithm": held["hash_algorithm"],
+        }
+    return {**held, "save": save_reply,
+            "next": "save_evidence with this `file` in `files` keeps it before the hold expires"}
 
 
 def _handoff_unavailable() -> JSONResponse:
@@ -1342,7 +1489,9 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
 
     @mcp_app.custom_route("/upload", methods=["POST"])
     async def _cloud_upload(request: Request) -> JSONResponse:
-        ticket = request.headers.get(cloud_origin.TICKET_HEADER, "")
+        # Accepted under the `x-evermatter-` spelling too; writers flip in a
+        # later release.
+        ticket = wire_headers.read(request.headers.get, cloud_origin.TICKET_HEADER) or ""
         if upload_handoff.parse_ticket(ticket) is None:
             return _handoff_unavailable()
         request_origin = cloud_origin.verify_request(request.headers, ticket=ticket)
@@ -1785,19 +1934,22 @@ def register_transfer_routes(
                 headers=disk_report.retry_headers(exc) if isinstance(exc, OpError) else None,
             )
 
-        try:
-            await run_in_threadpool(
-                _reconcile_under_guard,
-                manager,
-                vault_root,
-                vault_root / (result.get("artifact_path") or result["path"]),
-            )
-        except Exception:  # noqa: BLE001 - preserved evidence remains recoverable
-            log.warning(
-                "media reconciliation failed for %s; evidence remains recoverable",
-                result["path"],
-                exc_info=True,
-            )
+        # An unknown receipt of a committed save names no path; the reconcile has nothing to point at.
+        artifact_rel = result.get("artifact_path") or result.get("path")
+        if artifact_rel is not None:
+            try:
+                await run_in_threadpool(
+                    _reconcile_under_guard,
+                    manager,
+                    vault_root,
+                    vault_root / artifact_rel,
+                )
+            except Exception:  # noqa: BLE001 - preserved evidence remains recoverable
+                log.warning(
+                    "media reconciliation failed for %s; evidence remains recoverable",
+                    artifact_rel,
+                    exc_info=True,
+                )
         return JSONResponse(result, status_code=201)
 
     def _credential_binding(request: Request) -> str:
@@ -2084,7 +2236,9 @@ def register_transfer_routes(
                 upload_sessions.open_session,
                 vault_root,
                 request.path_params["session_id"],
-                request.headers.get(upload_sessions.SECRET_HEADER),
+                # Accepted under the `evermatter-` spelling too; writers flip in
+                # a later release.
+                wire_headers.read(request.headers.get, upload_sessions.SECRET_HEADER),
             )
         except upload_sessions.SessionError as exc:
             return _tus_refusal(exc.code, exc.reason, exc.status)

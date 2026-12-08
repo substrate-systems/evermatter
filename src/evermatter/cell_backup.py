@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import httpx
 
-from . import cloud_cell, cloud_grant
+from . import cloud_cell, cloud_grant, machine_paths
 from .media_edge_store import URL_ENV as MEDIA_EDGE_URL_ENV
 from .originals import is_sha256
 from .reserved_paths import (
@@ -146,8 +146,9 @@ def _take_snapshot(cell_id: str, *, collects: bool, tag: str | None) -> str | No
     paths = [str(DATA / name) for name in BACKUP_ROOTS]
     if collects:
         paths.append(str(MEDIA_MANIFEST))
-    state_root = DATA / "host/.local/state/exomem/state/*"
-    excludes = [arg for name in STATE_EXCLUDES for arg in ("--exclude", str(state_root / name))]
+    # A cell keeps its state under either name until its state moves, so exclude both.
+    state_roots = [DATA / "host/.local/state" / name / "state/*" for name in (machine_paths.NAME, machine_paths.LEGACY_NAME)]
+    excludes = [arg for root in state_roots for name in STATE_EXCLUDES for arg in ("--exclude", str(root / name))]
     command = ["restic", "backup", "--json", "--host", cell_id]
     if tag is not None:
         command.extend(["--tag", tag])

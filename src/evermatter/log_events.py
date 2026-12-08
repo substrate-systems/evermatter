@@ -69,6 +69,7 @@ EVENT_CATALOG: dict[str, EventSpec] = {
     "prevalidated_commit": EventSpec(),
     "latency_ceiling_exceeded": EventSpec(),
     "recall_canary_failed": EventSpec(),
+    "recall_canary_passed": EventSpec(),
     "lexical_repair_started": EventSpec(),
     "lexical_repair_finished": EventSpec(),
     "lexical_catalogue_materialized": EventSpec(),
