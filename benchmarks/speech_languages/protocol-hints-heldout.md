@@ -1,6 +1,6 @@
 # Held-out decision protocol: speech vocabulary hints
 
-Drafted 2026-12-07 from the development results, before any held-out case is built or decoded. It is frozen when it is committed. A later change is a numbered amendment with its reason (section 14).
+Drafted 2026-12-07 from the development results, before any held-out case is built or decoded. It is frozen by the commit dated 2026-12-08 that adds this sentence, after the eval-runs record of the development rerun (section 7) stated each layer's verdict. A later change is a numbered amendment with its reason (section 14).
 
 ## 1. Decision
 
