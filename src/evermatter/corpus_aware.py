@@ -37,7 +37,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import call_spans, context_refs, lifecycle_statuses, note_types, recall_space, runtime_resources
+from . import (
+    call_spans,
+    context_refs,
+    lifecycle_statuses,
+    note_types,
+    recall_space,
+    runtime_resources,
+)
 from .kbdir import managed_join, managed_relative, managed_split
 from .vault import content_hash
 

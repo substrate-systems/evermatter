@@ -24,8 +24,13 @@ from test_collection_link_values import ALPHA as TARGET_ID
 from test_collection_link_values import _ready, append, log_text
 from test_collection_row_references import path as collection_path
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_vault_store_migration import ALPHA, build_indexes, migrate_apply, rollback_apply
-from test_vault_store_migration import vault  # noqa: F401  (the fixture that `stored` builds on)
+from test_vault_store_migration import (
+    ALPHA,
+    build_indexes,
+    migrate_apply,
+    rollback_apply,
+    vault,  # noqa: F401  (the fixture that `stored` builds on)
+)
 from test_vault_store_served import worker_writes
 from test_vault_store_write_cost import create, edit, grow
 

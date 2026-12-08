@@ -42,7 +42,11 @@ from evermatter.governance import (
     raw_protection,
     scope_sets,
 )
-from evermatter.governance.admitted_view import AdmittedView, AdmittedViewCallerChanged, AdmittedViewUnbuilt
+from evermatter.governance.admitted_view import (
+    AdmittedView,
+    AdmittedViewCallerChanged,
+    AdmittedViewUnbuilt,
+)
 from evermatter.governance.principal import (
     MOST_RESTRICTIVE_AUDIENCE,
     RequestPrincipal,
