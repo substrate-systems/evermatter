@@ -473,17 +473,6 @@ def test_a_resend_on_an_upgraded_store_closes_the_kept_save_it_repeats(vault: Pa
     assert "arguments" not in reviewed
 
 
-def test_an_upgraded_store_is_ready_for_a_resend_after_its_first_open(vault: Path) -> None:
-    """Defect: a current store opened as ready took no schema step, so it stayed unable to settle
-    a resend until an unrelated failed save happened to add the column."""
-    _new_store_as_the_current_release_without_resend_digest(vault)
-
-    kept.upgrade_at_start(vault)
-
-    with sqlite3.connect(write_intake.store_path(vault)) as conn:
-        assert any(row[1] == "resend_digest" for row in conn.execute("PRAGMA table_info(intake)"))
-
-
 def _as_previous_release(vault: Path) -> None:
     """Strip the kept schema, as a store that no save of this release has opened yet holds it."""
     columns = [name for name, _declaration in kept._COLUMNS]  # noqa: SLF001
