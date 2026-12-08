@@ -23,7 +23,14 @@ from urllib.parse import quote, unquote
 
 from . import call_spans, context_refs, item_keys, memory_refs, query_compat, reserved_paths, vault
 from .collection_profiles import RECORDS_PROFILE, profile_for
-from .kbdir import Layout, managed_join, managed_root_label, managed_split, managed_split_parts
+from .kbdir import (
+    Layout,
+    is_managed_root_name,
+    managed_join,
+    managed_root_label,
+    managed_split,
+    managed_split_parts,
+)
 from .kbdir import bound as bound_managed_root
 from .planning_values import PlanningValues, Unavailable
 
@@ -1838,7 +1845,11 @@ def discover_file_manifests(
                 "COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect"
             )
     manifests: list[CollectionManifest] = []
+    from . import request_budget
+
     for candidate in candidates:
+        # Checked before each manifest read, so a call whose allowance is spent stops at the next one.
+        request_budget.checkpoint()
         safe = _safe_candidate_rel(root, candidate)
         if safe is None:
             continue
@@ -4581,16 +4592,29 @@ def _vault_relative_path(
 ) -> str:
     """The vault path of ``value``: a vault path as it is, else a path relative to the manifest's folder.
 
-    ``in_layer`` says the path must stay in the manifest's own layer, as ``storage.source`` must.
+    ``in_layer`` marks a value that lives in the manifest's own layer, as ``storage.source`` does. Only a root
+    vault reads it: there a first segment that is not the manifest's layer keeps the value manifest-relative,
+    and one that names the nested layout's wrapper folder is refused as a carried-over spelling. Staying in
+    the layer is ``_require_profile_layer``'s check on the result, not this one's.
     """
     if type(value) is not str or not value or len(value.encode("utf-8")) > _MAX_PATH_BYTES:
         raise CollectionError("INVALID_COLLECTION_PATH", f"{name} must be a bounded relative path")
     raw = value.replace("\\", "/")
     vault_path = managed_split(raw) is not None
-    if vault_path and in_layer and bound_managed_root().layout is Layout.ROOT:
-        # A root vault has no prefix that marks a vault path, so a bare "Items" would read as the vault's top folder:
-        # there only a path that starts with the manifest's layer is a vault path, and "Items" stays beside it.
-        vault_path = raw.partition("/")[0] == manifest_rel.partition("/")[0]
+    if in_layer and bound_managed_root().layout is Layout.ROOT:
+        # A root vault has no prefix that marks a vault path, so a bare "Items" would read as the vault's top
+        # folder: there only a path that starts with the manifest's layer is a vault path, and "Items" stays
+        # beside it. A path that starts with the nested layout's wrapper folder is a carried-over spelling —
+        # read beside the manifest it would name a folder nobody wrote — so it is refused by name.
+        head = raw.partition("/")[0]
+        if head != manifest_rel.partition("/")[0] and is_managed_root_name(head, layout=Layout.NESTED):
+            tail = raw.partition("/")[2]
+            raise CollectionError(
+                "INVALID_COLLECTION_PATH",
+                f"{name} must drop the nested vault's {managed_root_label(layout=Layout.NESTED)} prefix"
+                + (f"; spell it {tail}" if tail else ""),
+            )
+        vault_path = vault_path and head == manifest_rel.partition("/")[0]
     if vault_path:
         rel = raw
     else:

@@ -312,7 +312,7 @@ async def measure_call(client, case, timeout: float) -> Measurement:
     )
 
 
-def _canary_warning(report: dict[str, Any]) -> dict[str, Any]:
+def _canary_verdict(report: dict[str, Any]) -> dict[str, Any]:
     report.setdefault("check", "acceptance")
     report["check_verdict"] = (
         (
@@ -325,6 +325,11 @@ def _canary_warning(report: dict[str, Any]) -> dict[str, Any]:
         if report["check"] == "availability"
         else report["verdict"]
     )
+    return report
+
+
+def _canary_warning(report: dict[str, Any]) -> dict[str, Any]:
+    _canary_verdict(report)
     from evermatter.log_events import log_event
 
     # A passed run logs too, so counting the canary's events gives its pass rate, not only its failures.
@@ -667,25 +672,21 @@ def run_cli(args) -> int:
     try:
         validate_target(args.mcp_url)
     except ValueError:
-        report = _canary_warning(
-            {
-                "mode": "mcp-canary",
-                "verdict": "failed",
-                "check": check,
-                "failure": "invalid-target" if args.mcp_url else "unconfigured",
-            }
-        )
+        report = {
+            "mode": "mcp-canary",
+            "verdict": "failed",
+            "check": check,
+            "failure": "invalid-target" if args.mcp_url else "unconfigured",
+        }
     else:
         token = _token_setting(args.token_env)
         if not token:
-            report = _canary_warning(
-                {
-                    "mode": "mcp-canary",
-                    "verdict": "failed",
-                    "check": check,
-                    "failure": "missing-token",
-                }
-            )
+            report = {
+                "mode": "mcp-canary",
+                "verdict": "failed",
+                "check": check,
+                "failure": "missing-token",
+            }
         else:
             from fastmcp import Client
             from fastmcp.client.transports import StreamableHttpTransport
@@ -734,20 +735,23 @@ def run_cli(args) -> int:
             finally:
                 logging.disable(previous_logging)
             report["http_transport_observations"] = http_observations
-            _canary_warning(report)
     report.setdefault("started_at", started)
     report.setdefault("ended_at", time.time())
     report.setdefault(
         "execution_id_sha256",
         _digest(os.environ["INVOCATION_ID"]) if os.environ.get("INVOCATION_ID") else None,
     )
+    # The report file carries the check verdict, so settle it before the write.
+    _canary_verdict(report)
     if args.report_file:
         try:
             _write_report(args.report_file, report)
         except Exception:  # noqa: BLE001 - report paths and errors stay private
             report["failure"] = "report-write-failed"
             report["verdict"] = "failed"
-            _canary_warning(report)
+    # The run's one verdict event waits for the report write, so a pass whose
+    # report could not be written logs the failure it became.
+    _canary_warning(report)
     logger.removeHandler(handler)
     print(json.dumps(report, sort_keys=True))
     return 0 if report["check_verdict"] == "passed" else 1

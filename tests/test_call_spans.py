@@ -298,13 +298,39 @@ def test_span_measures_real_elapsed_time(token) -> None:
 def test_a_call_generating_names_is_truncated_not_unbounded(token) -> None:
     """Exceeding the name budget is a caller bug; it must not grow the row,
     and the spans it could not name are summed rather than dropped unseen."""
-    for index in range(call_spans.MAX_NAMES_PER_CALL + 50):
+    generated = call_spans.MAX_NAMES_PER_CALL + 50
+    for index in range(generated):
         call_spans.record_span(f"generated.{index}", 1.0)
 
     spans = {item["name"]: item for item in call_spans.pop_call_spans(token)}
-    assert len(spans) == call_spans.MAX_NAMES_PER_CALL
-    assert spans[call_spans.OVERFLOW_SPAN]["count"] == 51
-    assert spans[call_spans.OVERFLOW_SPAN]["ms"] == 51.0
+    named = sum(1 for name in spans if name.startswith("generated."))
+    assert len(spans) <= call_spans.MAX_NAMES_PER_CALL
+    assert spans[call_spans.OVERFLOW_SPAN]["count"] == generated - named
+    assert spans[call_spans.OVERFLOW_SPAN]["ms"] == float(generated - named)
+
+
+@pytest.mark.parametrize(
+    "leaf_first", [False, True], ids=["leaf after the names", "leaf before the names"]
+)
+def test_the_leaf_and_post_filter_keep_their_names_when_every_other_is_used(
+    token, leaf_first: bool
+) -> None:
+    """A call that generated its way to the name bound had its leaf time summed into
+    `spans.overflow`, so the ledger row could no longer say how long the command itself ran."""
+    if leaf_first:
+        call_spans.record_span("command.leaf", 2500.0)
+    for index in range(call_spans.MAX_NAMES_PER_CALL + 6):
+        call_spans.record_span(f"generated.{index}", 1.0)
+    if not leaf_first:
+        call_spans.record_span("command.leaf", 2500.0)
+    call_spans.record_span("command.postfilter", 40.0)
+
+    spans = {item["name"]: item for item in call_spans.pop_call_spans(token)}
+
+    assert spans["command.leaf"]["ms"] == 2500.0
+    assert spans["command.postfilter"]["ms"] == 40.0
+    assert call_spans.OVERFLOW_SPAN in spans
+    assert len(spans) <= call_spans.MAX_NAMES_PER_CALL
 
 
 def test_a_missed_pop_cannot_leak_indefinitely() -> None:

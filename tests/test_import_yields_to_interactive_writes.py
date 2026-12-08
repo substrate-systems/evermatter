@@ -827,6 +827,8 @@ def test_the_import_filer_waiting_for_the_boundary_is_no_interactive_writer_and_
     for thread in (filer_thread, agent_thread):
         thread.join(120)
 
+    unexpected = [error for error in ends if getattr(error, "code", None) != "MUTATION_BUSY"]
+    assert unexpected == [], f"a worker thread failed: {unexpected!r}"
     assert counted_with_the_filer == 0, "the filer's wait counted as an interactive writer's"
     assert counted_with_the_agent == 1, "only the agent's call is an interactive writer"
 

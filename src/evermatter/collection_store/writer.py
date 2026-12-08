@@ -2008,6 +2008,10 @@ class CollectionWriter:
                     result["next_path"] = min(consumed, previous)
                 else:
                     result["next_path"] = consumed if more else None
+        if batch.cut:
+            # A cut at the publication step left this window's pages pending: resume at the window's
+            # start, since resuming after `consumed` would skip them, and None would count a finished pass.
+            result["next_path"] = after or ""
         return result
 
     def _history_reselection(self, cid, *, new_row=False):

@@ -802,7 +802,11 @@ class ContextCatalogue:
             return {"entries": 0, "generation": 0, "unavailable": True}
         for _attempt in range(WRITE_ATTEMPTS):
             token = sidecar_store.read_meta_token(conn)
-            plan = _Fold(self.vault_root, conn, prove=prove)
+            try:
+                plan = _Fold(self.vault_root, conn, prove=prove)
+            except working_set_index.ManifestReadBudgetExhausted:
+                # The budget cut the collection set off, so nothing is folded or committed; a caller serves the stored rows as behind.
+                return {"entries": 0, "generation": 0, "unavailable": True}
             plan.decide(
                 full=full or not self.built(),
                 changed=changed,
@@ -1466,6 +1470,10 @@ def _collections(vault_root: Path, token: tuple[int, int, int]) -> dict[str, tup
 
     try:
         manifests = working_set_index.collection_manifests(vault_root, token[1], token=token)
+    except working_set_index.ManifestReadBudgetExhausted:
+        # The fold removes every stored collection that this set lacks, and commits. A set that the budget cut off
+        # is unknown, not empty, so the fold stops here, before it opens a transaction.
+        raise
     except Exception:  # noqa: BLE001 - an unreadable manifest costs its collection entry, not the fold
         log.debug("context catalogue: collection discovery failed", exc_info=True)
         return {}

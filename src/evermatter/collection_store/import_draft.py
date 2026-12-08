@@ -232,13 +232,13 @@ def derived_format(source: importer.Source, sniff: bytes) -> str | None:
     return None
 
 
-def _head(source: importer.Source, size: int) -> bytes:
-    with importer._open_source(source) as stream:
+def _head(root: Path, source: importer.Source, size: int) -> bytes:
+    with importer._open_source(root, source) as stream:
         return stream.read(min(size, 64))
 
 
-def _whole(source: importer.Source) -> bytes:
-    with importer._open_source(source) as stream:
+def _whole(root: Path, source: importer.Source) -> bytes:
+    with importer._open_source(root, source) as stream:
         return stream.read(TABLE_WALK_BYTES + 1)
 
 
@@ -577,7 +577,7 @@ def _original_name(root: Path, source: importer.Source) -> str | None:
             # This source reads as the original that the page fences, so the page's own front matter is read here.
             header = vault.read_guarded_bytes(root, root / source.ref)[0]
         elif source.ref.endswith(".md"):
-            with importer._open_source(source) as stream:
+            with importer._open_source(root, source) as stream:
                 header = vault.read_frontmatter_header(stream, 64 * 1024)
         else:
             header = vault.read_guarded_bytes(root, root / f"{source.ref}.md")[0]
@@ -658,7 +658,7 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
         if not raw_protection.has_unrestricted_access(root, writer._operation.who):
             importer._source_not_found()
         source, _sha256, size = importer.resolve_source(root, writer._operation, request.source_ref)
-    fmt = request.format or derived_format(source, _head(source, size))
+    fmt = request.format or derived_format(source, _head(root, source, size))
     if fmt is None:
         _invalid("import_request.format", "the file's format cannot be told from its name", allowed=list(_FORMATS.values()))
     if fmt == "markdown-table":
@@ -677,7 +677,7 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
         from ..table_calls import listing
 
         try:
-            tables = json_tables(json.load(io.BytesIO(_whole(source))))
+            tables = json_tables(json.load(io.BytesIO(_whole(root, source))))
         except (ValueError, RecursionError):
             _invalid("import_request.source_ref", "the file is not a JSON document")
         reply["tables"] = listing(tables, source_ref=source.ref)
@@ -694,7 +694,7 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
 
         if size <= TABLE_WALK_BYTES:
             try:
-                tables = json_tables(json.load(io.BytesIO(_whole(source))))
+                tables = json_tables(json.load(io.BytesIO(_whole(root, source))))
             except (ValueError, RecursionError):
                 tables = ()
     rows = importer._row_path(rows_raw) if fmt == "json-document" else None

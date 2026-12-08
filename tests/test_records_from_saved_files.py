@@ -9,17 +9,30 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_collection_store_derived import DERIVED
 from test_collection_store_derived import derived as derived  # noqa: F401 - the fixture, by name
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
+from test_root_store import stored_root as stored_root  # noqa: F401 - the fixture, by name
 
-from evermatter import commands, envelope, kbdir, prominence, table_calls
+from evermatter import (
+    commands,
+    envelope,
+    kbdir,
+    prominence,
+    structured_collections,
+    table_calls,
+    vault,
+)
 from evermatter.collection_store import importer, tokens, typed_storage
+from evermatter.collection_store import preview as collection_preview
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.operation_entries import unspell_call
+from evermatter.vault_store import mode as store_mode
+from evermatter.vault_store import read as store_read
 from evermatter.writer_lease import invoke_command
 from tests.conftest import bind_root_vault
 
@@ -489,3 +502,67 @@ def test_a_preview_that_does_not_ask_for_the_extension_drafts_no_revise(store):
         "mode": "preview", "source_ref": newer, "mapping": {"fields": {"id": {"from": "id", "type": "integer"},
                                                                        "title": "title"}}}}})
     assert "draft" not in checked
+
+
+# --- review follow-ups: the store-bound source guard and the carried-over nested spelling -----------------------------
+
+
+def test_a_source_bound_in_a_store_rollback_window_refuses_as_a_changed_binding(stored_root):
+    """Defect: a rollback commits the store's file mode while a held answer still says store; a bound
+    caller's source resolution in that window let VAULT_STORE_NOT_ACTIVE escape raw instead of refusing
+    like a lost binding."""
+    evidence = commands.op_preserve_evidence(
+        stored_root, scope="Club", category="Exports", filename="loans.md",
+        content="| loan_id | title |\n| --- | --- |\n| L1 | Atlas |\n| L2 | Herbal |\n",
+    )
+    path = evidence["path"]
+    assert store_read.serves(stored_root, path)  # the answer a rollback's committed flip makes stale
+    writer = collection_preview._BOUND.get()[1]
+    released = SimpleNamespace(allows_file=lambda relative, content_sha256=None: True)
+
+    with store_mode.read_mode_scope(stored_root):  # a request that already holds store mode, as a bound job's does
+        with writer.handle.transaction() as tx:
+            tx.execute("UPDATE store_mode SET mode = 'file' WHERE id = 1")
+        with pytest.raises(structured_collections.CollectionError, match="IMPORT_SOURCE_NOT_FOUND"):
+            importer.resolve_source(stored_root, released, path)
+
+
+def test_a_store_bound_source_s_recheck_in_a_rollback_window_is_the_binding_s_refusal(stored_root):
+    """Defect: the importer's own store binding duplicated the vault's guard and let VAULT_STORE_NOT_ACTIVE
+    escape raw when a bound source was re-proved after the rollback's committed flip."""
+    evidence = commands.op_preserve_evidence(
+        stored_root, scope="Club", category="Exports", filename="loans.md",
+        content="| loan_id | title |\n| --- | --- |\n| L1 | Atlas |\n| L2 | Herbal |\n",
+    )
+    path = evidence["path"]
+    assert store_read.serves(stored_root, path)
+    released = SimpleNamespace(allows_file=lambda relative, content_sha256=None: True)
+    source, _digest, _size = importer.resolve_source(stored_root, released, path)
+
+    writer = collection_preview._BOUND.get()[1]
+    with writer.handle.transaction() as tx:
+        tx.execute("UPDATE store_mode SET mode = 'file' WHERE id = 1")
+
+    # A batch's authority recheck binds through the vault's guard: the refusal is the binding's, not a store error.
+    with pytest.raises(vault.PathGuardError):
+        source.guard.recheck(stored_root)
+
+
+def test_a_manifest_source_spelled_through_the_nested_wrapper_is_refused_on_a_root_vault(any_layout):
+    """Defect: on a root vault a manifest's `source: Knowledge Base/Records/x/Items` — the nested spelling —
+    read as a folder beside the manifest, so it resolved to `Records/x/Knowledge Base/...` instead of refusing."""
+    manifest = (
+        "---\ntype: collection\nexomem_id: 0b7e3c52-6d1a-4f0e-9b8c-000000000001\ntitle: Shelves\n"
+        "semantic_profile: records\ncollection_version: 1\nschema_version: 1\nlifecycle: active\nstorage:\n"
+        "  strategy: markdown-items\n  source: Knowledge Base/Records/Shelves/Items\n  format_version: 1\n"
+        "item_schema:\n  natural_key: [\"code\"]\n  fields:\n    code: {type: string}\n---\n"
+    )
+    path = kbdir.managed_join("Records/Shelves/_collection.md")
+    if kbdir.bound().layout is kbdir.Layout.ROOT:
+        with pytest.raises(structured_collections.CollectionError, match="INVALID_COLLECTION_PATH") as refused:
+            any_layout.create_collection(path, manifest, why="fixture", scaffold=False)
+        text = str(refused.value)
+        assert "Knowledge Base/" in text and "Records/Shelves/Items" in text
+    else:
+        created = any_layout.create_collection(path, manifest, why="fixture", scaffold=False)
+        assert created["collection_id"] == "0b7e3c52-6d1a-4f0e-9b8c-000000000001"

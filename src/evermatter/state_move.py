@@ -222,7 +222,13 @@ def _under_any(paths: list[str], roots: list[str]) -> bool:
 def _users_on_macos(roots: list[str]) -> list[str]:
     """The same check through `lsof`, which lists working directories as well as open files."""
     done = subprocess.run(
-        ["lsof", "-nPw", "-u", str(os.getuid()), "-Fpcn"], capture_output=True, text=True, timeout=120, check=False
+        ["lsof", "-nPw", "-u", str(os.getuid()), "-Fpcn"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",  # a path in another encoding must not abort the check; it compares as replaced
+        timeout=120,
+        check=False,
     )
     found, pid, command = [], "", ""
     for line in done.stdout.splitlines():
@@ -268,7 +274,10 @@ class ServiceError(Exception):
 
 def _call(command: list[str], timeout: int = 60) -> str:
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
+        # Service managers print ASCII keys; `replace` keeps a localised message readable instead of failing.
+        done = subprocess.run(
+            command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False
+        )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ServiceError(f"`{' '.join(command)}`: {error}") from error
     if done.returncode != 0:
