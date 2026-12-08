@@ -1074,6 +1074,32 @@ def test_a_drop_in_decides_what_the_unit_runs(
     assert _readers() == machine.new()
 
 
+def test_a_drop_in_pin_outside_the_move_is_reported_as_pinned_not_unset(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Under --service-stopped a drop-in's `Environment=` pin outside the moving locations is the
+    unit's pin: the report must not claim the unit holds no state root setting."""
+    _install_old_layout(machine)
+    unit = tmp_path / "xdg-config" / "systemd" / "user" / "exomem.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/venv/bin/exomem serve\n", encoding="utf-8")
+    drop_in = unit.with_name("exomem.service.d") / "pin.conf"
+    drop_in.parent.mkdir()
+    elsewhere = tmp_path / "elsewhere" / "state"
+    drop_in.write_text(f"[Service]\nEnvironment=EVERMATTER_STATE_ROOT={elsewhere}\n", encoding="utf-8")
+    shim = tmp_path / "systemctl"
+    shim.write_text("#!/bin/bash\necho 'Failed to connect to bus' >&2\nexit 1\n", encoding="utf-8")
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "service: exomem is left alone (its state root setting does not move)" in out
+    assert f"service: exomem state root setting {elsewhere} is not in a location that moves; it stays" in out
+    assert "no state root setting" not in out
+    assert _readers() == machine.old()
+
+
 def test_a_leftover_config_write_temporary_does_not_block_the_move(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:

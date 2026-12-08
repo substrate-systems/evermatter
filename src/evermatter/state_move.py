@@ -849,7 +849,15 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 props = {} if service_stopped else None
                 show_failed = True
             env_words = [word for value in (props or {}).get("Environment", []) for word in _words(value)]
-            for word in env_words:
+            # `show` reports the merged `Environment=`, drop-ins included; when it cannot be read the
+            # unit's own files are the record, in the same order, each later setting winning.
+            pin_words = env_words or [
+                word
+                for line in text.splitlines()
+                if line.strip().startswith("Environment=")
+                for word in _words(line.partition("=")[2])
+            ]
+            for word in pin_words:
                 key, _, value = word.partition("=")
                 # `EnvironmentFile=` wins over `Environment=`; a drop-in setting shows here all the same.
                 if key.strip() in service_state_binding.NAMES:
