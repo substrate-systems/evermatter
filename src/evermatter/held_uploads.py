@@ -236,11 +236,11 @@ def pending_count(store: Path, binding: str) -> tuple[int, int]:
 
 
 def hold_limit(*, session: bool, ticket_max_bytes: int | None = None) -> int:
-    """The per-file limit that a hold applies, which is also the cap on the session's held total.
+    """The per-file limit that a hold applies.
 
-    A one-shot ticket's send holds under the ticket's own ``ticket_max_bytes``. A held resumable session holds under
-    the session maximum, because its ticket's limit is the size of its one file. Every caller that holds, checks the
-    hold quota or issues a ticket for a hold takes the limit from here, so that a check never differs from the hold.
+    A one-shot ticket's send holds one file under the ticket's own ``ticket_max_bytes``. A held resumable session
+    holds its file under the session maximum. The cap on the binding's held total is not always this per-file limit:
+    `quota_refusal` and `_hold` derive it from whether a part-sent file is involved, so issue and send use one rule.
     """
     if session:
         from . import upload_sessions
