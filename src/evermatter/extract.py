@@ -22,6 +22,7 @@ transcription when the model is unavailable.
 
 from __future__ import annotations
 
+import bisect
 import codecs
 import functools
 import html
@@ -625,7 +626,8 @@ class _WindowDetections:
         self.last_chunk: int | None = None  # sequential path: the latest window's items index
         self.precomputed: list | None = None  # this batch's first window's detection, scored with the previous batch
         self.lookahead: list | None = None  # the next batch's first window's detection, scored with this batch
-        self.passthrough = False  # a re-decode in a held window's own top-1 needs no rule and no record
+        self.forced: str | None = None  # a re-decode in one named language needs no rule and no record
+        self.speech: list[tuple[float, float]] = []  # the VAD speech intervals, in original seconds
 
     def record(self, encoder_output, detect) -> list:
         """Record one `detect_language(encoder_output)` call's result, reordered for the rule.
@@ -633,6 +635,18 @@ class _WindowDetections:
         `detect` is the real CTranslate2 call; slice detections for `language_mixed`
         go through it too, but they are not recorded as windows.
         """
+        if self.phase == "chunk" and self.forced is not None:
+            results = detect(encoder_output)
+            forced_token = f"<|{self.forced}|>"
+            shown = []
+            for window in results:
+                ordered = [entry for entry in window if entry[0] == forced_token] + [
+                    entry for entry in window if entry[0] != forced_token
+                ]
+                if not ordered or ordered[0][0] != forced_token:
+                    raise ExtractionUnavailable(f"the speech model's detection holds no entry for {self.forced!r}")
+                shown.append(ordered)
+            return shown
         if self.precomputed is not None and self.phase == "chunk" and not self.round:
             first, self.precomputed = self.precomputed, None
             results = [first] + self._detect_after_first(encoder_output, detect)
@@ -642,8 +656,6 @@ class _WindowDetections:
             dists = [window[0] for window in results if window]
             if dists:
                 self.previous = dists[0][0][2:-2]
-            return results
-        if self.passthrough:
             return results
         switch_p = float(self.policy.get("switch_probability") or 0.0) if self.switch else 0.0
         slices = self._detect_slices(encoder_output, detect)
@@ -656,6 +668,7 @@ class _WindowDetections:
                 if self.round and self.parents and position < len(self.parents)
                 else self.previous
             )
+            before_probability = dict(dist).get(before, 0.0) if before is not None else None
             if not dist:
                 # The model scored no language for this window's speech. The decode
                 # still needs a token: hold the language the switch rule would keep,
@@ -674,6 +687,8 @@ class _WindowDetections:
                         "overridden": False,
                         "round": self.round,
                         "following": None,
+                        "before": before,
+                        "before_probability": before_probability,
                         "slices": slices[position] if slices else None,
                     }
                 )
@@ -690,7 +705,19 @@ class _WindowDetections:
                 # At the batch's edge the look-ahead is the next batch's first window: the
                 # batch size must not change the decision.
                 following = upcoming[0][0][2:-2] if upcoming else lookahead
-            chosen = switch_choice(top, probability, before, following, switch_p)
+            threshold = switch_p
+            if self.round and switch_p > 0 and "tail_switch_probability" in self.policy:
+                threshold = float(self.policy["tail_switch_probability"])
+            chosen = switch_choice(
+                top,
+                probability,
+                before,
+                following,
+                threshold,
+                before_probability=before_probability,
+                hold_min=float(self.policy.get("hold_min_probability") or 0.0),
+                last_probability=self.policy.get("last_window_probability"),
+            )
             self.items.append(
                 {
                     "language": top,
@@ -700,6 +727,8 @@ class _WindowDetections:
                     "overridden": chosen != top,
                     "round": self.round,
                     "following": following,
+                    "before": before,
+                    "before_probability": before_probability,
                     "slices": slices[position] if slices else None,
                 }
             )
@@ -829,6 +858,52 @@ def _window_repeats(segments: list, run: int) -> bool:
     return False
 
 
+def _loops(segments: list, threshold: float | None) -> bool:
+    """Whether a window's decoded text is a repetition loop under the decoder's compression rule."""
+    if threshold is None:
+        return False
+    for segment in segments:
+        ratio = segment.get("compression_ratio")
+        if isinstance(ratio, int | float) and ratio > threshold:
+            return True
+    text = "".join(segment.get("text") or "" for segment in segments)
+    if not text.strip():
+        return False
+    from faster_whisper.transcribe import get_compression_ratio
+
+    return get_compression_ratio(text) > threshold
+
+
+def _start_at_first_timestamp(segments: list, timestamp_begin: int | None, offset: float, precision: float) -> None:
+    """Move each segment's start to the time its first timestamp token states."""
+    if timestamp_begin is None:
+        return
+    for segment in segments:
+        tokens = segment.get("tokens") or []
+        if tokens and tokens[0] >= timestamp_begin:
+            # faster-whisper 1.2.x `_split_segments_by_timestamps` starts a decode that has no consecutive timestamps at the window offset, whatever its first timestamp says.
+            stamped = offset + (tokens[0] - timestamp_begin) * precision
+            segment["start"] = max(segment.get("start", stamped), min(segment.get("end", stamped), stamped))
+
+
+def _speech_start(start: float, end: float, speech: list[tuple[float, float]], snap: float) -> float:
+    """Move a start that restoration left before a removed span to the next speech interval."""
+    if not speech:
+        return start
+    ends = [interval_end for _interval_start, interval_end in speech]
+    at = bisect.bisect_left(ends, start)
+    candidates = sorted({index for index in (at - 1, at) if 0 <= index < len(speech)})
+    for index in candidates:
+        interval_end = speech[index][1]
+        if index + 1 >= len(speech) or abs(start - interval_end) > snap:
+            continue
+        next_start = speech[index + 1][0]
+        # faster-whisper 1.2.x SpeechTimestampsMap maps a start on, or a rounding step before, a chunk boundary into the earlier speech chunk.
+        if next_start > interval_end and end > next_start:
+            return next_start
+    return start
+
+
 def _tag_segments(segments: Iterable, detections: _WindowDetections | None):
     """Yield each segment with its decoding window's language tags set on it."""
     for segment in segments:
@@ -837,6 +912,8 @@ def _tag_segments(segments: Iterable, detections: _WindowDetections | None):
             # The batched segment names its window by `seek` (int(chunk_offset*fps));
             # the sequential path reads the latest detection at yield time.
             index = detections.by_seek.get(getattr(segment, "seek", -1), detections.last_chunk)
+            snap = float(detections.policy.get("start_snap_seconds") or 0.0)
+            segment.start = _speech_start(segment.start, segment.end, detections.speech, snap)
         if index is not None:
             item = detections.items[index]
             segment.language = item["chosen"]
@@ -845,10 +922,13 @@ def _tag_segments(segments: Iterable, detections: _WindowDetections | None):
             segment.window = index
             segment.window_slices = item["slices"]
             segment.window_redecoded = bool(item.get("redecoded"))
+            segment.text_dropped = bool(item.get("dropped"))
         yield segment
 
 
-def _per_window_pipeline(base, detections: _WindowDetections, policy: dict) -> type:
+def _per_window_pipeline(
+    base, detections: _WindowDetections, policy: dict, *, compression_ratio_threshold: float | None = None
+) -> type:
     """A BatchedInferencePipeline that keeps each window's detection and resumes early stops.
 
     After a batch decodes, each window whose last segment ends more than
@@ -886,29 +966,43 @@ def _per_window_pipeline(base, detections: _WindowDetections, policy: dict) -> t
             return self.model.model._real.detect_language(encoder_output)[0]
 
         def _redecode(self, features, tokenizer, chunks_metadata, options, outputs, main):
-            """Decode each held window whose wrong-language decode repeats, in its own top-1.
+            """Decode a looping window once more in the other candidate language.
 
-            The switch rule can hold a window that is a real change: the held decode then
-            repeats one line across segments, each too short for the decoder's own
-            compression check. The second decode runs the window alone through the same
-            `forward`, with the recorder passing its own detection through, so the window
-            decodes in its top-1 language. At most once per held window; holds are rare.
+            A held window decodes again in its own top-1; a window taken in its top-1
+            decodes again in the previous window's language. The second decode runs the
+            window alone through the same `forward`, with the recorder forcing the chosen
+            language, so it adds no window record.
             """
+            timestamp_begin = getattr(tokenizer, "timestamp_begin", None)
+            precision = getattr(self.model, "time_precision", 0.02)
             for position, index in enumerate(main):
                 item = detections.items[index]
-                if not item.get("overridden") or not _window_repeats(outputs[position], repeats):
+                output = outputs[position]
+                held = item.get("overridden") and item.get("language") is not None
+                if held and ((repeats and _window_repeats(output, repeats)) or _loops(output, compression_ratio_threshold)):
+                    forced = item["language"]
+                elif (
+                    not item.get("overridden")
+                    and _loops(output, compression_ratio_threshold)
+                    and item.get("before") not in (None, item.get("chosen"))
+                ):
+                    forced = item["before"]
+                else:
                     continue
-                detections.passthrough = True
+                meta = dict(chunks_metadata[position])
+                meta.pop("segments", None)
+                detections.forced = forced
                 try:
-                    redone = super().forward(
-                        features[position : position + 1], tokenizer, [chunks_metadata[position]], options
-                    )
+                    redone = super().forward(features[position : position + 1], tokenizer, [meta], options)
                 finally:
-                    detections.passthrough = False
-                outputs[position] = redone[0]
-                item.update(
-                    chosen=item["language"], chosen_probability=item["probability"], redecoded=True
-                )
+                    detections.forced = None
+                _start_at_first_timestamp(redone[0], timestamp_begin, meta["offset"], precision)
+                if held:
+                    outputs[position] = redone[0]
+                    item.update(chosen=item["language"], chosen_probability=item["probability"], redecoded=True)
+                elif not _loops(redone[0], compression_ratio_threshold):
+                    outputs[position] = redone[0]
+                    item.update(chosen=item["before"], chosen_probability=item["before_probability"], redecoded=True)
             if main:
                 detections.previous = detections.items[main[-1]]["chosen"]
 
@@ -952,6 +1046,10 @@ def _per_window_pipeline(base, detections: _WindowDetections, policy: dict) -> t
                     results = super().forward(np.stack(windows), tokenizer, metas, options)
                 finally:
                     detections.round, detections.parents, detections.ahead = 0, None, None
+                timestamp_begin = getattr(tokenizer, "timestamp_begin", None)
+                precision = getattr(self.model, "time_precision", 0.02)
+                for tail_segments, tail_meta in zip(results, metas, strict=True):
+                    _start_at_first_timestamp(tail_segments, timestamp_begin, tail_meta["offset"], precision)
                 indices = range(before, len(detections.items))
                 if len(indices) != len(positions):
                     raise ExtractionUnavailable(
@@ -965,16 +1063,45 @@ def _per_window_pipeline(base, detections: _WindowDetections, policy: dict) -> t
                 for index in indices:
                     detections.items[index]["tail_call"] = dict(tail_call)
                 begun, start = start, {}
-                for position, segments, index, tail_meta in zip(positions, results, indices, metas, strict=True):
+                for tail_number, (position, segments, index, tail_meta) in enumerate(
+                    zip(positions, results, indices, metas, strict=True)
+                ):
                     detections.by_seek.setdefault(int(tail_meta["offset"] * fps), index)
-                    used[position] = detections.items[index]["chosen"]
+                    item = detections.items[index]
+                    used[position] = item["chosen"]
                     meta, begin = chunks_metadata[position], begun[position]
                     # A tail is padded to the full window; the decoder can stamp a segment's end into the padding.
                     for segment in segments:
                         segment["end"] = min(segment["end"], meta["offset"] + meta["duration"])
+                    if _loops(segments, compression_ratio_threshold):
+                        if item.get("overridden") and item.get("language") is not None:
+                            detections.forced = item["language"]
+                            try:
+                                redone = super().forward(np.stack([windows[tail_number]]), tokenizer, [tail_meta], options)
+                            finally:
+                                detections.forced = None
+                            segments = redone[0]
+                            _start_at_first_timestamp(segments, timestamp_begin, tail_meta["offset"], precision)
+                            for segment in segments:
+                                segment["end"] = min(segment["end"], meta["offset"] + meta["duration"])
+                            item.update(
+                                chosen=item["language"], chosen_probability=item["probability"], redecoded=True
+                            )
+                        if _loops(segments, compression_ratio_threshold) or not item.get("overridden"):
+                            segments = [
+                                {
+                                    **segments[0],
+                                    "text": "",
+                                    "tokens": [],
+                                    "start": tail_meta["offset"],
+                                    "end": meta["offset"] + meta["duration"],
+                                    "compression_ratio": 0.0,
+                                }
+                            ]
+                            item["dropped"] = True
                     outputs[position].extend(segments)
                     ended = segments[-1]["end"] - meta["offset"] if segments else begin
-                    if ended > begin and meta["duration"] - ended > tail_min:
+                    if not item.get("dropped") and ended > begin and meta["duration"] - ended > tail_min:
                         start[position] = ended
 
         def forward(self, features, tokenizer, chunks_metadata, options):
@@ -992,23 +1119,33 @@ def _per_window_pipeline(base, detections: _WindowDetections, policy: dict) -> t
                     detections.lookahead,
                     self._detect_next(features, len(chunks_metadata)),
                 )
+            rate = getattr(self.model.feature_extractor, "sampling_rate", 16000)
+            for meta in chunks_metadata:
+                for clip in meta.get("segments") or ():
+                    interval = (clip["start"] / rate, clip["end"] / rate)
+                    if interval not in detections.speech:
+                        detections.speech.append(interval)
             try:
                 outputs = super().forward(features, tokenizer, chunks_metadata, options)
+                timestamp_begin = getattr(tokenizer, "timestamp_begin", None)
+                precision = getattr(self.model, "time_precision", 0.02)
+                for meta, segments in zip(chunks_metadata, outputs, strict=True):
+                    _start_at_first_timestamp(segments, timestamp_begin, meta["offset"], precision)
+                new = list(range(before, len(detections.items)))
+                if new and len(new) != len(chunks_metadata):
+                    raise ExtractionUnavailable(
+                        f"{len(new)} language detections for a batch of {len(chunks_metadata)} windows"
+                    )
+                for position, index in enumerate(new):
+                    meta = chunks_metadata[position]
+                    detections.by_seek.setdefault(int(meta["offset"] * self.model.frames_per_second), index)
+                if detections.switch and new and (repeats or compression_ratio_threshold is not None):
+                    self._redecode(features, tokenizer, chunks_metadata, options, outputs, new)
+                if new and tail_min > 0 and tail_rounds > 0 and not options.word_timestamps:
+                    self.resume_tails(features, tokenizer, chunks_metadata, options, outputs, new)
+                return outputs
             finally:
                 detections.phase = previous
-            new = list(range(before, len(detections.items)))
-            if new and len(new) != len(chunks_metadata):
-                raise ExtractionUnavailable(
-                    f"{len(new)} language detections for a batch of {len(chunks_metadata)} windows"
-                )
-            for position, index in enumerate(new):
-                meta = chunks_metadata[position]
-                detections.by_seek.setdefault(int(meta["offset"] * self.model.frames_per_second), index)
-            if detections.switch and repeats and new:
-                self._redecode(features, tokenizer, chunks_metadata, options, outputs, new)
-            if new and tail_min > 0 and tail_rounds > 0 and not options.word_timestamps:
-                self.resume_tails(features, tokenizer, chunks_metadata, options, outputs, new)
-            return outputs
 
     return PerWindowPipeline
 
@@ -1063,7 +1200,12 @@ def _start_decoding(model, policy: dict, audio, *, language: str | None, multili
         # A fresh dict: the library pops `max_speech_duration_s` from the one it is given.
         options["vad_parameters"] = vad_parameters(policy, shared.feature_extractor.chunk_length)
         pipeline_cls = (
-            _per_window_pipeline(BatchedInferencePipeline, detections, policy["detection"])
+            _per_window_pipeline(
+                BatchedInferencePipeline,
+                detections,
+                policy["detection"],
+                compression_ratio_threshold=options["compression_ratio_threshold"],
+            )
             if detections is not None
             else BatchedInferencePipeline
         )
@@ -1208,11 +1350,13 @@ class FasterWhisperBackend:
                     continue
                 features = model.feature_extractor(waveform)
                 encoder_output = model.encode(pad_or_trim(features))
-                token, probability = model.model.detect_language(encoder_output)[0][0]
+                result = model.model.detect_language(encoder_output)[0]
+                token, probability = result[0]
                 speech_seconds = float(meta.get("duration") or len(waveform) / 16000)
                 windows.append({
                     "language": token[2:-2],
                     "probability": float(probability),
+                    "probabilities": {entry_token[2:-2]: float(entry_probability) for entry_token, entry_probability in result},
                     "speech_seconds": speech_seconds,
                     "start": offset,
                     "end": offset + speech_seconds,
@@ -1579,7 +1723,7 @@ def _transcribe(
                 ) from exc
             log.warning("timed transcript rendering failed for %s; using flat text", path.name)
 
-    text = " ".join(seg.text.strip() for seg in seg_list).strip()
+    text = " ".join(text for seg in seg_list if (text := seg.text.strip())).strip()
     return ExtractResult(
         text=text,
         media_type=media_type,
@@ -1605,6 +1749,7 @@ class _Heard:
     #: so the track is part of a window's identity and windows of two tracks never group.
     window: tuple[str, object] | None = None
     window_slices: object = None
+    text_dropped: bool = False
 
 
 def _diarize_track(path: Path, track: Track, sample_rate: int) -> list[tuple[float, float, str]] | None:
@@ -1677,6 +1822,7 @@ def _transcribe_tracks(
                     compression_ratio=getattr(seg, "compression_ratio", None),
                     window=None if getattr(seg, "window", None) is None else (track.key, seg.window),
                     window_slices=getattr(seg, "window_slices", None),
+                    text_dropped=bool(getattr(seg, "text_dropped", False)),
                 )
                 for seg in segments
             ]

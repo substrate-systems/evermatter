@@ -1834,15 +1834,18 @@ def test_a_weak_change_is_taken_when_the_next_window_also_leaves_the_language_be
     assert _chosen(detections) == ["de", "hi", "hi", "hi"]
 
 
-def test_a_weak_change_in_the_last_window_of_a_batch_is_taken() -> None:
-    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
-    detections.phase = "chunk"
-    detections.previous = "de"
+def test_the_recordings_last_window_holds_a_weak_change_but_takes_a_confident_one() -> None:
+    for probability, expected in ((0.68, "de"), (0.8, "en")):
+        detections = extract._WindowDetections(
+            {"switch_probability": 0.9, "last_window_probability": 0.75}, window_seconds=30.0, switch=True
+        )
+        detections.phase = "chunk"
+        detections.previous = "de"
 
-    detections.record(object(), lambda _view: _batch(("de", 0.95), ("en", 0.6)))
+        detections.record(object(), lambda _view, probability=probability: _batch(("de", 0.95), ("en", probability)))
 
-    # No next window shows a flip, and holding would decode a real change in "de".
-    assert _chosen(detections) == ["de", "en"]
+        # With no look-ahead this is the recording's last window: no next window can confirm the change.
+        assert _chosen(detections) == ["de", expected]
 
 
 def test_a_resumed_tail_looks_ahead_to_the_main_window_after_its_own() -> None:
@@ -2043,3 +2046,233 @@ def test_a_held_window_whose_decode_does_not_repeat_keeps_the_held_language() ->
     assert item["chosen"] == "de" and "redecoded" not in item
     assert not calls  # no second decode
 
+
+
+def test_a_confident_tail_change_is_not_held_to_the_language_around_it() -> None:
+    detections = extract._WindowDetections(
+        {"switch_probability": 0.9, "tail_switch_probability": 0.5}, window_seconds=30.0, switch=True
+    )
+    detections.phase = "chunk"
+    detections.round, detections.parents, detections.ahead = 1, ["kn"], ["kn"]
+
+    detections.record(object(), lambda _view: _batch(("ko", 0.58)))
+
+    assert _chosen(detections) == ["ko"]
+
+
+def test_the_hold_floor_lets_a_weak_change_through_when_the_previous_language_is_absent() -> None:
+    detections = extract._WindowDetections(
+        {"switch_probability": 0.9, "hold_min_probability": 0.05}, window_seconds=30.0, switch=True
+    )
+    detections.phase = "chunk"
+    detections.previous = "de"
+
+    detections.record(
+        object(),
+        lambda _view: [
+            [("<|en|>", 0.6), ("<|de|>", 0.01), ("<|fr|>", 0.39)],
+            [("<|de|>", 0.95), ("<|en|>", 0.04), ("<|fr|>", 0.01)],
+        ],
+    )
+
+    assert _chosen(detections) == ["en", "de"]
+
+
+def test_a_decode_starts_at_its_first_timestamp_not_the_window_offset() -> None:
+    import numpy as np
+
+    detections = extract._WindowDetections({}, window_seconds=30.0, switch=True)
+    real = SimpleNamespace(detect_language=lambda _enc: _batch(("en", 0.95)))
+    timestamp_begin = 1000
+    segment = {"text": "late words", "start": 30.0, "end": 40.0, "tokens": [timestamp_begin + 300, 4], "compression_ratio": 1.0}
+    model = _FakeSpeechModel(detections, real, [[[segment]]])
+    pipeline = extract._per_window_pipeline(_FakePipelineBase, detections, {}, compression_ratio_threshold=None)(model)
+    features = np.stack([np.full((3, 8), 1, dtype=np.float32)])
+    metas = [{"offset": 30.0, "duration": 30.0}]
+
+    outputs = pipeline.forward(
+        features,
+        SimpleNamespace(language_code="en", timestamp_begin=timestamp_begin),
+        metas,
+        SimpleNamespace(word_timestamps=False),
+    )
+
+    assert outputs[0][0]["start"] == pytest.approx(36.0)
+
+
+def _looping_window_pipeline(looping_redecode: bool):
+    import numpy as np
+
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    calls = deque(
+        [
+            _batch(("de", 0.95), ("en", 0.6), ("en", 0.8)),
+            _batch(("de", 0.95)),
+        ]
+    )
+    real = SimpleNamespace(detect_language=lambda _enc: calls.popleft())
+    looping = [{"text": "loop loop loop", "start": 30.0, "end": 55.0, "tokens": [1], "compression_ratio": 3.0}]
+    redone = [
+        {
+            "text": "loop loop loop" if looping_redecode else "plain words",
+            "start": 30.0,
+            "end": 55.0,
+            "tokens": [1],
+            "compression_ratio": 3.0 if looping_redecode else 1.0,
+        }
+    ]
+    model = _FakeSpeechModel(
+        detections,
+        real,
+        [
+            [
+                [{"text": "first", "start": 0.0, "end": 30.0, "tokens": [1], "compression_ratio": 1.0}],
+                looping,
+                [{"text": "third", "start": 60.0, "end": 90.0, "tokens": [1], "compression_ratio": 1.0}],
+            ],
+            [redone],
+        ],
+    )
+    pipeline = extract._per_window_pipeline(
+        _FakePipelineBase, detections, {}, compression_ratio_threshold=2.4
+    )(model)
+    features = np.stack([np.full((3, 8), i, dtype=np.float32) for i in range(3)])
+    metas = [{"offset": float(30 * i), "duration": 30.0} for i in range(3)]
+    outputs = pipeline.forward(
+        features, SimpleNamespace(language_code="de"), metas, SimpleNamespace(word_timestamps=False)
+    )
+    return outputs, detections, looping, redone, calls
+
+
+def test_a_looping_window_decodes_again_in_the_previous_language_and_keeps_a_clean_decode() -> None:
+    outputs, detections, _looping, redone, _calls = _looping_window_pipeline(False)
+
+    item = detections.items[1]
+    assert outputs[1] is redone
+    assert (item["chosen"], item["redecoded"]) == ("de", True)
+    assert item["chosen_probability"] == pytest.approx(0.4)
+
+
+def test_a_looping_window_keeps_its_original_decode_when_the_previous_language_still_loops() -> None:
+    outputs, detections, looping, _redone, _calls = _looping_window_pipeline(True)
+
+    item = detections.items[1]
+    assert outputs[1] is looping
+    assert item["chosen"] == "en" and "redecoded" not in item
+
+
+def _tail_pipeline(redecode_loops: bool):
+    import numpy as np
+
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    calls = deque(
+        [
+            _batch(("de", 0.95), ("de", 0.94)),
+            _batch(("en", 0.6)),
+            _batch(("en", 0.6)),
+        ]
+    )
+    real = SimpleNamespace(detect_language=lambda _enc: calls.popleft())
+    main = [
+        [{"text": "first", "start": 0.0, "end": 5.0, "tokens": [1], "compression_ratio": 1.0}],
+        [{"text": "second", "start": 30.0, "end": 60.0, "tokens": [1], "compression_ratio": 1.0}],
+    ]
+    looping_tail = [{"text": "loop loop loop", "start": 5.0, "end": 10.0, "tokens": [1], "compression_ratio": 3.0}]
+    redone_tail = [
+        {
+            "text": "loop loop loop" if redecode_loops else "tail words",
+            "start": 5.0,
+            "end": 10.0,
+            "tokens": [1],
+            "compression_ratio": 3.0 if redecode_loops else 1.0,
+        }
+    ]
+    model = _FakeSpeechModel(detections, real, [main, [looping_tail], [redone_tail]])
+    pipeline = extract._per_window_pipeline(
+        _FakePipelineBase,
+        detections,
+        {"tail_min_seconds": 2.0, "tail_rounds": 1},
+        compression_ratio_threshold=2.4,
+    )(model)
+    features = np.stack([np.full((3, 1500), i, dtype=np.float32) for i in range(2)])
+    metas = [{"offset": 0.0, "duration": 30.0}, {"offset": 30.0, "duration": 30.0}]
+    outputs = pipeline.forward(
+        features, SimpleNamespace(language_code="de"), metas, SimpleNamespace(word_timestamps=False)
+    )
+    return outputs, detections, redone_tail
+
+
+def test_a_held_looping_tail_decodes_once_in_its_own_language_and_keeps_a_clean_decode() -> None:
+    outputs, detections, redone_tail = _tail_pipeline(False)
+
+    item = detections.items[2]
+    assert outputs[0][-1] is redone_tail[0]
+    assert (item["chosen"], item["redecoded"]) == ("en", True)
+    assert item["chosen_probability"] == pytest.approx(0.6)
+    assert len(detections.items) == 3  # the forced re-decode adds no window
+
+
+def test_a_tail_that_still_loops_drops_its_text_over_the_tail_region() -> None:
+    outputs, detections, _redone_tail = _tail_pipeline(True)
+
+    item = detections.items[2]
+    placeholder = outputs[0][-1]
+    assert placeholder["text"] == "" and placeholder["tokens"] == []
+    assert (placeholder["start"], placeholder["end"]) == (5.0, 30.0)
+    assert placeholder["compression_ratio"] == 0.0
+    assert item["dropped"] is True
+
+
+def test_a_restored_segment_start_snaps_across_a_removed_span() -> None:
+    detections = extract._WindowDetections({"start_snap_seconds": 0.1}, window_seconds=30.0, switch=True)
+    detections.speech = [(40.0, 43.57), (70.83, 80.0)]
+    moved = SimpleNamespace(start=43.53, end=79.21, seek=-1)
+    unchanged = SimpleNamespace(start=42.57, end=79.21, seek=-1)
+
+    list(extract._tag_segments(iter([moved, unchanged]), detections))
+
+    assert moved.start == pytest.approx(70.83)
+    assert unchanged.start == pytest.approx(42.57)
+
+
+@pytest.mark.usefixtures("batched_calls")
+def test_the_flat_transcript_join_skips_blank_segments(monkeypatch: pytest.MonkeyPatch) -> None:
+    segs = [_FakeSeg("first", 0.0, 1.0), _FakeSeg("   ", 1.0, 2.0), _FakeSeg("second", 2.0, 3.0)]
+    monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
+
+    result = extract._transcribe(Path("x.wav"), "audio")
+
+    assert result.text == "first second"
+
+
+def test_detect_windows_carries_each_windows_full_language_probabilities(monkeypatch: pytest.MonkeyPatch) -> None:
+    import faster_whisper.audio
+    import faster_whisper.vad
+
+    class _Features:
+        chunk_length = 30
+
+        def __call__(self, waveform):
+            return waveform
+
+    class _Model:
+        feature_extractor = _Features()
+        model = SimpleNamespace(
+            detect_language=lambda _encoded: [[( "<|en|>", 0.6), ("<|de|>", 0.3), ("<|fr|>", 0.1)]]
+        )
+
+        def encode(self, features):
+            return features
+
+    monkeypatch.setattr(extract, "_get_whisper", lambda: _Model())
+    monkeypatch.setattr(faster_whisper.vad, "get_speech_timestamps", lambda *_args, **_kwargs: [{"start": 0, "end": 16000}])
+    monkeypatch.setattr(
+        faster_whisper.vad,
+        "collect_chunks",
+        lambda *_args, **_kwargs: ([[0.0] * 16000], [{"duration": 1.0}]),
+    )
+    monkeypatch.setattr(faster_whisper.audio, "pad_or_trim", lambda features: features)
+
+    windows, _report = extract.FasterWhisperBackend().detect_windows(Path("x.wav"))
+
+    assert windows[0]["probabilities"] == {"en": 0.6, "de": 0.3, "fr": 0.1}
