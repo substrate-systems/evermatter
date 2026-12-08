@@ -206,6 +206,40 @@ def test_server_token_guard_carries_the_reset_input(tmp_path: Path, monkeypatch)
     assert not any("selected-token" in part for part in calls[0])
 
 
+def test_rotation_transport_carries_the_host_style_k3s_shim(tmp_path: Path) -> None:
+    class Server:
+        container = "server-container"
+
+        def volume_at(self, path: str) -> str:
+            assert path == k3s_link.K3S_DATA
+            return "server-data-volume"
+
+    class Stack:
+        workdir = tmp_path
+
+    link = object.__new__(k3s_link.Link)
+    link.rotation_workdir = tmp_path
+    link.stack = Stack()
+    link.server = Server()
+    link.labels = []
+    link.tools_image = "tools-image"
+    k3s = tmp_path / "k3s"
+    k3s.write_bytes(b"k3s-binary")
+    kubeconfig = tmp_path / "k3s.yaml"
+    kubeconfig.write_text("kubeconfig", encoding="utf-8")
+
+    transport = k3s_link.rotation_transport(link)
+
+    assert f"type=bind,source={k3s},target=/opt/k3s/k3s,readonly" in transport
+    assert f"type=bind,source={k3s},target=/opt/k3s/kubectl,readonly" in transport
+    shim = tmp_path / "k3s-shim"
+    assert f"type=bind,source={shim},target=/usr/local/bin/k3s,readonly" in transport
+    content = shim.read_text(encoding="utf-8")
+    assert 'if [ "${1:-}" = kubectl ]; then shift; exec /opt/k3s/kubectl "$@"; fi' in content
+    assert 'exec /opt/k3s/k3s "$@"' in content
+    assert shim.stat().st_mode & 0o111
+
+
 def test_rotation_step_passes_recipients_and_persistent_state_dir(tmp_path: Path, monkeypatch) -> None:
     link = object.__new__(k3s_link.Link)
     link.rotation_workdir = tmp_path

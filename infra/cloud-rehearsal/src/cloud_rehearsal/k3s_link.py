@@ -119,6 +119,7 @@ UNDERLAY_TABLE, UNDERLAY_MARK, UNDERLAY_PRIORITY = 51820, "0xca6c", 100
 TOOLS_DOCKERFILE = (
     "FROM {alpine}\n"
     "RUN apk add --no-cache iputils-ping openssl busybox-extras curl tcpdump iproute2 wireguard-tools-wg\n"
+    "RUN mkdir -p /opt/k3s\n"
 )
 # Restarts K3s in place (encrypt-cloud-pod-traffic D5): stopped from outside
 # while HELD exists, K3s starts again once it is gone.
@@ -141,6 +142,8 @@ ADAPTATIONS = [
     "namespace over a second Docker network, with all traffic between the node addresses routed into it",
     "the server-token rotation runs against the same server after the other checks, through the tools image in the "
     "server's network namespace rather than through ssh and systemd",
+    "the rehearsal image's inner k3s binary dispatches kubectl only under that name, so the rotation transport "
+    "binds it as both k3s and kubectl behind a /usr/local/bin/k3s shim that behaves like a host's release binary",
 ]
 
 
@@ -1533,11 +1536,23 @@ def rotation_transport(link: Link) -> list[str]:
     if not kubeconfig.exists():
         run(["docker", "cp", "--follow-link", f"{link.server.container}:/etc/rancher/k3s/k3s.yaml", str(kubeconfig)])
         kubeconfig.chmod(0o600)
+    shim = workdir / "k3s-shim"
+    shim.write_text(
+        """#!/bin/sh
+# The rehearsal image's k3s runs kubectl only under that name; a host's release binary takes `k3s kubectl`.
+if [ "${1:-}" = kubectl ]; then shift; exec /opt/k3s/kubectl "$@"; fi
+exec /opt/k3s/k3s "$@"
+""",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
     return [
         "docker", "run", "--rm", "-i", *link.labels,
         "--network", f"container:{link.server.container}",
         "--mount", f"type=volume,src={link.server.volume_at(K3S_DATA)},dst={K3S_DATA}",
-        "--mount", f"type=bind,source={k3s},target=/usr/local/bin/k3s,readonly",
+        "--mount", f"type=bind,source={k3s},target=/opt/k3s/k3s,readonly",
+        "--mount", f"type=bind,source={k3s},target=/opt/k3s/kubectl,readonly",
+        "--mount", f"type=bind,source={shim},target=/usr/local/bin/k3s,readonly",
         "--mount", f"type=bind,source={kubeconfig},target=/etc/rancher/k3s/k3s.yaml,readonly",
         "--mount", f"type=bind,source={RESAVE_SOURCE},target={RESAVE},readonly",
         link.tools_image, "sh", "-c",
