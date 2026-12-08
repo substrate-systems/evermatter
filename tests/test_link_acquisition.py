@@ -586,8 +586,6 @@ def test_a_fetch_that_a_restart_interrupted_runs_again_and_saves(upload_env, ori
     threading.Timer(0.5, origin.hold.set).start()
     link_acquisition.stop_all()  # the service stops while the fetch is open
     restarted_reply = _read(upload_env, monkeypatch, tmp_path, first["ref"])
-    # A restart adopts only a stale lease — a fresh one could be another live process's. The service
-    # stayed down past the lease's slack, as a real restart does before the runtime comes up.
     vault = upload_env[0]
     job_id = first["ref"].rsplit("/", 1)[-1]
     lease = link_acquisition._lease_path(vault, job_id)
@@ -646,6 +644,26 @@ def test_a_record_whose_lease_is_stale_answers_failed_with_a_next_step(upload_en
 
     assert (reply["outcome"], reply["reason"], reply["next_step"]) == (
         "failed", "the save stopped when the app closed", "save the link again")
+
+
+def test_an_orphaned_record_closes_failed_and_no_resume_brings_it_back(upload_env, origin, monkeypatch, tmp_path):
+    """The failed answer is final: a ref the caller already saved again never answers saved later."""
+    ref = _stranded_open_record(
+        upload_env, monkeypatch, tmp_path, origin, lease_age=link_acquisition.LEASE_STALE_SECONDS + 60)
+    first = _read(upload_env, monkeypatch, tmp_path, ref)
+    assert first["outcome"] == "failed"
+
+    vault = upload_env[0]
+    origin.requests.clear()
+    acquirer = link_acquisition._acquirer(vault)[0]
+    try:
+        acquirer.resume()  # a restart must not adopt a closed record
+        again = _read(upload_env, monkeypatch, tmp_path, ref)
+    finally:
+        acquirer.stop(timeout=1)
+
+    assert again["outcome"] == "failed"
+    assert not [path for path, _agent in origin.requests if path == "/article"]  # no second fetch happened
 
 
 def test_a_record_whose_lease_is_live_stays_still_working(upload_env, origin, monkeypatch, tmp_path):

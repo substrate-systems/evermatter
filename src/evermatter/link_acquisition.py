@@ -605,10 +605,16 @@ def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
     if record["expires_at"] < _now():
         raise OpError("NOT_FOUND", "path does not exist")
     if record["state"] == _OPEN and not running and _lease_stale(vault_root, job_id):
-        # A job whose owner stopped rewriting its lease has no runtime to finish it: the honest answer is to save again.
-        return _reply_for(record, {
-            "outcome": FAILED, "reason": "the save stopped when the app closed", "fix": "save the link again"},
-            title=record["request"]["title"])
+        # A job whose owner stopped rewriting its lease has no runtime to finish it: the honest answer is to save
+        # again, and it is final — the record closes as failed, so a later resume never adopts it and a repeat read
+        # never answers a different outcome for a ref the caller already saved again.
+        outcome = {"outcome": FAILED, "reason": "the save stopped when the app closed", "fix": "save the link again"}
+        latest = _read(vault_root, job_id)  # compare-and-set: close it only if it is still open and still orphaned
+        if latest is not None and latest["state"] == _OPEN and _lease_stale(vault_root, job_id):
+            latest.update(state=_CLOSED, result=outcome, updated_at=_now(), grant=None)
+            _write(vault_root, latest)
+            _drop_lease(vault_root, job_id)
+        return _reply_for(record, outcome, title=record["request"]["title"])
     result = record.get("result") or {}
     queued = result.get("queued_write") or {}
     if record["state"] == _CLOSED and isinstance(queued, Mapping) and queued.get("ref"):
