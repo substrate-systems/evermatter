@@ -219,9 +219,14 @@ def test_a_real_child_killed_at_the_deadline_answers_image_timeout(vault, cloud_
     assert fired, "the child never exited inside the read: the test exercises nothing"
 
 
-def test_a_finished_or_killed_decode_leaves_no_spool_file(vault, cloud_images):
-    """Failure caught: a named spool file surviving the read in the private store."""
-    from evermatter import private_state
+def test_a_finished_or_killed_decode_leaves_no_spool_file(vault, cloud_images, monkeypatch):
+    """Failure caught: a named spool file surviving the read in the private store — after a
+    finished decode, and after a child killed mid-decode, when a cleanup that never runs
+    would leave it behind."""
+    import time as time_module
+    from types import SimpleNamespace
+
+    from evermatter import private_state, request_budget
 
     path = _store_photo(vault)
     result = _read(vault, path=path, max_side=256)
@@ -230,6 +235,38 @@ def test_a_finished_or_killed_decode_leaves_no_spool_file(vault, cloud_images):
     store = private_state.store(vault, image_view._SPOOL_STORE)
     left = [entry for entry in store.iterdir() if entry.is_file()]
     assert not left, f"spool files left behind: {left}"
+
+    # The killed child: once the child is decoding — its reads of the spool stdin visible
+    # in the raw offset — the parent's clock jumps past the deadline and the parent kills
+    # the child itself, mid-decode. The store must still hold nothing.
+    real_monotonic = time_module.monotonic
+    real_temporary_file = image_view.tempfile.TemporaryFile
+    spools = []
+    fired = []
+
+    def capture_spool(*args, **kwargs):
+        handle = real_temporary_file(*args, **kwargs)
+        if not spools:
+            spools.append(handle)
+        return handle
+
+    def compressed_monotonic():
+        if not fired and spools and os.lseek(spools[0].fileno(), 0, os.SEEK_CUR) > 0:
+            fired.append(True)
+        return real_monotonic() + 3600 if fired else real_monotonic()
+
+    monkeypatch.setattr(image_view, "tempfile", SimpleNamespace(TemporaryFile=capture_spool))
+    monkeypatch.setattr(image_view, "time", SimpleNamespace(monotonic=compressed_monotonic))
+    budget = request_budget.RequestBudget(seconds=30)
+    token = request_budget._BUDGET.set(budget)
+    try:
+        with pytest.raises(ValueError, match="IMAGE_TIMEOUT"):
+            _read(vault, path=path, max_side=256)
+    finally:
+        request_budget._BUDGET.reset(token)
+    assert fired, "the deadline never passed while the child decoded: the kill never happened"
+    left = [entry for entry in store.iterdir() if entry.is_file()]
+    assert not left, f"spool files left behind by the killed child: {left}"
 
 
 def test_cloud_surface_exposes_image_action_only_when_selected(vault, cloud_images, monkeypatch):
