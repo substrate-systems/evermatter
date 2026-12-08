@@ -31,7 +31,7 @@ FORMAT_BYTE = 1
 
 ROOT_KEY = bytes(range(0x20, 0x40))
 PRF_OUTPUT = bytes(range(0x40, 0x60))
-PRF_SALT = bytes(range(0xA0, 0xC0))
+PRF_SALT = bytes(range(0xE0, 0x100))
 ARGON2_SALT = bytes(range(0x60, 0x70))
 PASSWORD_CHALLENGE = bytes(range(0xC0, 0xE0))
 SIGNIN_CHALLENGE = bytes(range(0xA0, 0xC0))
@@ -82,9 +82,6 @@ PUBLISHED_SIGNIN_SIGNATURE = (
     "be6d0f048805b887a8877eb2aa8ad3a600afb9212c655deb2240d3123bd809"
 )
 
-
-def byte_range(start: int, count: int) -> bytes:
-    return bytes(range(start, start + count))
 
 
 def assert_fixed_inputs() -> None:

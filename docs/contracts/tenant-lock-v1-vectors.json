@@ -262,11 +262,11 @@
     "wrap_key_hex": "b7f1a6f7ca734e8be7bc84fb81bc4aecbcfa8cb1201db5c4bf5c03076ca5b610"
   },
   "prf": {
-    "eval_first_hex": "657665726d61747465722f6c6f636b2f76312f7072662d6576616c00a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+    "eval_first_hex": "657665726d61747465722f6c6f636b2f76312f7072662d6576616c00e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
     "eval_first_length_bytes": 60,
     "fixed_prf_output_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
     "label": "evermatter/lock/v1/prf-eval",
-    "salt_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+    "salt_hex": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
   },
   "root_derived_keys": {
     "ceremony": {
