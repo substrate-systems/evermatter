@@ -120,7 +120,7 @@ print(json.dumps({"roots": {str(p): {"uid": p.stat().st_uid, "mode": stat.S_IMOD
     "sentinel_mode": stat.S_IMODE(sentinel.stat().st_mode) if sentinel.exists() else None,
     "partial_absent": all(not (p / ("restore-abort-" + run_id + ".partial")).exists() for p in roots),
     "prior_absent": not Path("/data/.restore-prior-" + run_id).exists(),
-    "custody_root_present": Path("/data/host/.local/state/exomem/standalone-host-control-v1").exists()}))
+    "custody_root_present": Path("/data/host/.local/state/evermatter/standalone-host-control-v1").exists()}))
 '''.replace("@roots@", repr(list(BACKUP_PATHS)))
 
 

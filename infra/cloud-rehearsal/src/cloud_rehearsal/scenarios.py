@@ -804,7 +804,7 @@ async def step_6_write_after_pod_kill(ctx: Context, record: StepRecord) -> None:
     modes = ctx.exec_in(
         namespace, ctx.runtime_pod(ctx.a.cell_id)["metadata"]["name"],  # type: ignore[index]
         "python3", "-c",
-        "import os,stat,json;r='/data/host/.local/state/exomem/standalone-host-control-v1';"
+        "import os,stat,json;r='/data/host/.local/state/evermatter/standalone-host-control-v1';"
         "print(json.dumps({p:oct(stat.S_IMODE(os.stat(p).st_mode)) for p in ['/data/vault','/data/host',r] if os.path.exists(p)}))",
     ).stdout
     record.evidence.update(
