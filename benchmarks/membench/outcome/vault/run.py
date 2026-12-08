@@ -125,6 +125,43 @@ def wait_until_copy_quiet(
     return {"seconds": round(time.monotonic() - started, 1), "changing_polls": moved}
 
 
+#: How long the server may take over the day's first ownership rotation once a review listing starts it.
+DAILY_WORK_SECONDS = 10 * 60
+
+
+async def run_daily_work(
+    config: dict, work: Path, *, bound: float = DAILY_WORK_SECONDS, poll: float = 5.0
+) -> dict:
+    """List the review queue once and wait until the day's ownership rotation has run, as on a used service.
+
+    A review listing starts the rotation in the background once a day; it appends the pages it asks and then
+    updates the due-state projection. A service in use ran it hours ago, so it must not land inside a case.
+    Returns the seconds waited and the day the rotation file records; a rotation that is switched off, or
+    that has not recorded today within ``bound``, is reported as such and the case check still holds.
+    """
+    from fastmcp import Client
+
+    from exomem import ownership_rotation
+
+    started = time.monotonic()
+    async with Client({"mcpServers": {SERVER: config}}) as client:
+        await client.call_tool(
+            "list_review_items", {"queue": "due", "limit": 1}, raise_on_error=False
+        )
+    today = datetime.now().date().isoformat()
+    day = None
+    while time.monotonic() - started < bound:
+        days = [
+            json.loads(path.read_text(encoding="utf-8")).get("rotated_on")
+            for path in (work / "exomem-state").rglob(ownership_rotation.ROTATION_FILENAME)
+        ]
+        day = days[0] if days else None
+        if day == today:
+            break
+        await asyncio.sleep(poll)
+    return {"seconds": round(time.monotonic() - started, 1), "rotated_on": day, "today": today}
+
+
 async def wait_until_search_answers(
     config: dict, *, budget: float = SEARCH_WARM_SECONDS, poll: float = SEARCH_POLL_SECONDS
 ) -> float:
@@ -413,6 +450,7 @@ def serve(arm: dict, work: Path, record_: dict) -> Iterator[Serving]:
         if not tools["read"]:
             raise ServeError("the server lists no read-only tool")
         record_["tools"] = tools
+        record_["daily_work"] = asyncio.run(run_daily_work(config, work))
         record_["quiet"] = wait_until_copy_quiet(work)
         block = None
         if arm["surface"] == "shipped":
