@@ -3310,8 +3310,8 @@ def op_find(
                     "reason": "explain_does_not_trace_dataset_values",
                 }
             elif not request_budget_module.skipped_at_deadline(dataset_values_module.LANE):
-                # The lane stops at the deadline card by card, so it starts whenever time is left.
-                with find_module._span(timings, "dataset_values"):
+                # Inside the budget scope so its catalogue reads stop at the deadline as `find`'s do.
+                with find_module._span(timings, "dataset_values"), find_module.reading_within_budget():
                     value_lane = dataset_values_module.search(
                         vault_root, query=query, scope=scope, admit_path=admit_path, limit=retrieval_limit
                     )
@@ -7753,7 +7753,10 @@ def op_activate_context(
                         # Holds the pages this request proves withheld (`pin_lexical_checkpoint`).
                         egress_module.proven_withheld_scope(),
                         # A store-mode vault's lanes read one store revision on this thread.
-                        store_read_module.request_snapshot(Path(vault_root)),
+                        # Timed for its entry alone: opening the snapshot is the prelude's one wait on the store.
+                        call_spans_module.entered(
+                            "activation.request_snapshot", store_read_module.request_snapshot(Path(vault_root)),
+                        ),
                     ):
                         if readiness_module.runtime_managed() and request_budget_module.current() is None:
                             bound_token = request_budget_module.set_current(
@@ -7781,7 +7784,9 @@ def op_activate_context(
                         # as the block itself is.
                         from . import subject_records
 
-                        with principal_module.declared_purpose_scope(purpose):
+                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                            "activation.subject_records_reserve"
+                        ):
                             ledger_reserve = subject_records.reserve(
                                 vault_root, turn, requested_chars - read_next_action.MAX_CHARS - later_turns
                                 - (capture_policy.reserve if capture_policy else 0),
@@ -7819,7 +7824,9 @@ def op_activate_context(
 
                         # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
                         with records_digest.open_reads(vault_root) as store_reads:
-                            with principal_module.declared_purpose_scope(purpose):
+                            with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                                "activation.subject_records"
+                            ):
                                 listed = subject_records.for_packet(
                                     vault_root, packet, turn, _packet_leads(packet), store_reads,
                                 )
@@ -7836,7 +7843,8 @@ def op_activate_context(
                             if carry_notices:
                                 upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                             # Also outside the cache: each resolved anchor page's sensed status.
-                            sensed_model.for_packet(vault_root, packet)
+                            with call_spans_module.span("activation.sensed_model"):
+                                sensed_model.for_packet(vault_root, packet)
                             # After the ledger entry, which serves a collection's sums, and the notices: the rows
                             # then take what room is left, before the leads' citations.
                             with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
@@ -7846,7 +7854,9 @@ def op_activate_context(
                         # Outside the shared snapshot, which holds one of the two reader slots: the citation read opens
                         # its own, and the agent's own query keeps the other. Decided under the purpose the request
                         # declared, as its leads were.
-                        with principal_module.declared_purpose_scope(purpose):
+                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                            "activation.cite_leads"
+                        ):
                             _cite_packet_leads(vault_root, packet, listed)
                         from . import due_state as due_state_module
 
@@ -7854,18 +7864,21 @@ def op_activate_context(
                         due_state_module.for_activation(vault_root, packet, purpose=purpose)
                         # The owner's own page, from stored rows, after the guard: a withheld or restricted caller gets none.
                         if _abstention_reason(packet) != activation_result_module.WITHHELD:
-                            _attach_owner_page(vault_root, packet)
+                            with call_spans_module.span("activation.owner_page"):
+                                _attach_owner_page(vault_root, packet)
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
                         if carry_notices:
-                            vocabulary_delta_module.for_packet(
-                                vault_root, packet, session=session, after_release=deliveries,
-                            )
+                            with call_spans_module.span("activation.vocabulary_delta"):
+                                vocabulary_delta_module.for_packet(
+                                    vault_root, packet, session=session, after_release=deliveries,
+                                )
                         # A store-mode vault serves its rows while a registry pass re-derives them,
                         # or while the rows of recent saves are still being derived: the packet says
                         # so in the words of every store-mode reader, the diagnostics name the pass,
                         # and the lanes serve.
-                        registry_lag = store_read_module.request_registry_notice(vault_root)
+                        with call_spans_module.span("activation.registry_notice"):
+                            registry_lag = store_read_module.request_registry_notice(vault_root)
                         if registry_lag is not None:
                             packet.update(_store_registry_lag(vault_root) or {})
                             if isinstance(packet.get("generation"), dict):
