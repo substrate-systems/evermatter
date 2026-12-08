@@ -346,8 +346,9 @@ def _keep_as(vault: Path, who, title: str | None, *, unknown: bool = False) -> s
 
 
 def _notice_for(vault: Path, who) -> str | None:
-    """The notice once a count read succeeds. A read that a loaded runner's store lock fails answers the unknown
-    line by design and backs off; these tests check what a successful read names, so they read again past it."""
+    """The notice once a count read succeeds. A failed read answers unknown and backs off, so these tests read
+    again past it. The retry stays as a guard although a short lock now waits inside the refresh; 15 s covers
+    the counter's 1, 2 and 4 s backoff steps with room for the reads."""
     deadline = time.monotonic() + 15
     while (notice := write_intake_notice.save_notice(vault, who)) == write_intake_notice.UNKNOWN_LINE:
         if time.monotonic() > deadline:
