@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 from pathlib import Path
 
@@ -11,11 +12,18 @@ import pytest
 from test_context_catalogue import _write
 from test_governance_egress import _external
 from test_skill_block import CHECK, MEETING, _skill_page
-from test_skills_context import KB, _activate, _names, _refresh, skills_vault
+from test_skills_context import ALPHA, KB, _activate, _names, _refresh, skills_vault
 from test_skills_extension import _cap_below_full
 
 from evermatter import audit as audit_module
-from evermatter import create_file, set_frontmatter_field, skill_files, skill_findings, vault_skills
+from evermatter import (
+    claude_skill_limits,
+    create_file,
+    set_frontmatter_field,
+    skill_files,
+    skill_findings,
+    vault_skills,
+)
 from evermatter.governance import principal
 
 BAD = f"{KB}/Skills/bad/SKILL.md"
@@ -242,3 +250,77 @@ def test_an_ordinary_page_write_carries_no_skill_warning(skills_vault):
     )
 
     assert vault_skills.NOT_A_SKILL not in result.warnings
+
+
+def _client_limits(monkeypatch, **fields) -> None:
+    """Shrink the client's limits so a test file need not reach 100 KB to cross one."""
+    patched = dataclasses.replace(claude_skill_limits.load(), **fields)
+    monkeypatch.setattr(claude_skill_limits, "load", lambda: patched)
+
+
+def _client(root: Path, limit: str) -> list[audit_module.AuditFinding]:
+    return [finding for finding in _of(root, skill_findings.CLIENT_LIMIT) if finding.meta.get("limit") == limit]
+
+
+def _put_file(root: Path, rel: str, data: bytes) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def test_a_skill_past_a_client_limit_is_reported(skills_vault, monkeypatch):
+    """A scanned connector takes at most 100 KB a text file and 400 KB a skill, sizes the extension does not set."""
+    _client_limits(monkeypatch, text_file_bytes=400, skill_bytes=600)
+    zeta = f"{KB}/Skills/zeta"
+    _put_file(skills_vault, f"{zeta}/references/big-table.md", b"x" * 500)
+    _put_file(skills_vault, f"{zeta}/references/another.md", b"y" * 50)
+    _refresh(skills_vault)
+
+    (text,) = _client(skills_vault, "text_file")
+    (skill,) = _client(skills_vault, "skill_bytes")
+
+    assert (text.path, text.severity, text.paths) == (f"{zeta}/SKILL.md", "warn", ["references/big-table.md"])
+    assert "Recall and read_page" in text.detail and text.proposed_fix
+    assert (skill.path, skill.severity) == (f"{zeta}/SKILL.md", "warn")
+
+
+def test_a_binary_a_scanned_connector_refuses_is_reported(skills_vault):
+    """An archive or another binary, such as WebP, keeps a scanned skill from loading; a text file under a
+    folder such as dist/ does the same."""
+    _put_file(skills_vault, f"{KB}/Skills/zeta/bundle.zip", b"PK\x03\x04" + bytes(range(256)))
+    _put_file(skills_vault, ALPHA.replace("SKILL.md", "dist/built.md"), b"# Built\n")
+    _refresh(skills_vault)
+
+    refused = _client(skills_vault, "unsupported_file")
+    (zeta,) = [f for f in refused if f.path.endswith("/zeta/SKILL.md")]
+    (alpha,) = [f for f in refused if f.path == ALPHA]
+
+    assert zeta.paths == ["bundle.zip"]
+    assert alpha.paths == ["dist/built.md"]
+
+
+def test_a_skill_within_every_client_limit_is_not_reported(skills_vault):
+    _put_file(skills_vault, f"{KB}/Skills/zeta/references/checklist.md", b"# Checklist\n- passport\n")
+    _refresh(skills_vault)
+
+    assert _of(skills_vault, skill_findings.CLIENT_LIMIT) == []
+
+
+def test_an_unscanned_file_a_scanned_connector_passes_is_not_reported(skills_vault):
+    """Images, PDF, fonts and media are not scanned or counted, nor are dependency lock files."""
+    _put_file(skills_vault, f"{KB}/Skills/zeta/assets/map.png", b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4)
+    _put_file(skills_vault, f"{KB}/Skills/zeta/package-lock.json", b'{"lockfileVersion": 3}\n')
+    _refresh(skills_vault)
+
+    assert _of(skills_vault, skill_findings.CLIENT_LIMIT) == []
+
+
+def test_more_live_skills_than_a_client_lists_is_one_finding(skills_vault, monkeypatch):
+    """Each server shows at most the client's per-server number of skills; the extra ones never load there."""
+    _client_limits(monkeypatch, skills_per_server=2)
+
+    (found,) = _client(skills_vault, "skills_per_server")
+
+    assert found.severity == "warn"
+    assert "3 live skills are more than the 2" in found.detail
+    assert "Recall and read_page" in found.detail and found.proposed_fix
