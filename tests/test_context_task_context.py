@@ -1452,3 +1452,95 @@ def test_a_manifest_read_the_deadline_cut_stops_discovery_as_a_budget_stop(
     assert {"role": "task_context", "reason": "budget"} in task["missing"]
     assert task["methods"]["reset"] is False
     assert "advice" not in task["methods"]
+
+
+def test_a_full_access_projection_versions_the_exact_page_snapshot(vault: Path) -> None:
+    """The cheap recheck compares the same snapshot hash that compile recorded for a full-access source."""
+    import hashlib
+
+    from evermatter import context_task, context_views
+    from evermatter.governance import principal
+
+    rel = _page(vault, "alignment-visit", body="Inspect the optical alignment before the workshop.\n")
+    caller = context_views.CallerView.current(vault, principal=principal.owner_principal(surface="library"))
+    source = context_task.project_source(vault, rel, caller)
+
+    digest = hashlib.sha256((vault / rel).read_bytes()).hexdigest()
+    assert source is not None
+    assert source.raw_hash == source.version == digest
+
+
+def test_guard_reserve_counts_full_and_light_rechecks_and_clamps(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Method-backed and restricted sources cost a projection again; candidate-only ones cost the light recheck."""
+    from types import SimpleNamespace
+
+    from evermatter import context_task, request_budget
+    from evermatter.governance import principal
+
+    caller = SimpleNamespace(binding="caller", purpose=None)
+    block = {
+        "candidates": [{"source_ref": "a"}, {"source_ref": "b"}, {"source_ref": "c"}],
+        "methods": {"items": [{"source_ref": "a"}]},
+    }
+    assert context_task.guard_reserve(vault, caller, {"candidates": [], "methods": {"items": []}}) == 0.0
+
+    budget = request_budget.RequestBudget(seconds=10.0)
+    token = request_budget.set_current(budget)
+    try:
+        with principal.invocation_scope():
+            served = principal.invocation_served()
+            assert served is not None
+            served[("task_context_projection_cost", str(vault), caller.binding)] = 0.6
+            monkeypatch.setattr(context_task, "full_source_access", lambda *args, **kwargs: True)
+            assert context_task.guard_reserve(vault, caller, block) == pytest.approx(1.8)
+            monkeypatch.setattr(context_task, "full_source_access", lambda *args, **kwargs: False)
+            assert context_task.guard_reserve(vault, caller, block) == pytest.approx(2.5)
+            served[("task_context_projection_cost", str(vault), caller.binding)] = 10.0
+            assert context_task.guard_reserve(vault, caller, block) == pytest.approx(2.5)
+    finally:
+        request_budget.reset_current(token)
+
+
+def test_projection_stops_when_the_next_lead_plus_the_guard_reserve_no_longer_fits(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The projection loop keeps the leads it already read instead of starting one the guard could not recheck."""
+    from evermatter import context_task
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    pages = {
+        _page(
+            vault,
+            f"alignment-visit-{number}",
+            body="Inspect the optical alignment before the workshop.\n",
+        )
+        for number in range(3)
+    }
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    turn = "Inspect the optical alignment before the workshop"
+    unhurried, _ = _activate_within(vault, 50, turn=turn, max_chars=8000)
+    assert pages <= {item["source_ref"] for item in unhurried["task_context"]["candidates"]}
+
+    clock = _clock_at(monkeypatch)
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
+    project = context_task.project_source
+
+    def one_second_projection(root, source_ref, caller, **kwargs):
+        source = project(root, source_ref, caller, **kwargs)
+        if kwargs.get("expected_hash") is None:
+            clock[0] += 1.0
+        return source
+
+    monkeypatch.setattr(context_task, "project_source", one_second_projection)
+    packet, _ = _activate_within(vault, 3.5, turn=turn, max_chars=8000)
+    task = packet["task_context"]
+
+    assert len(task["candidates"]) == 2
+    assert task["state"] == "partial"
+    assert {"role": "task_context", "reason": "budget"} in task["missing"]

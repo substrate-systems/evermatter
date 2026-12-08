@@ -53,18 +53,18 @@ def _deadline_after_guard_checks(monkeypatch: pytest.MonkeyPatch, checks: int) -
     Only the guard passes the raw hash it recorded, so compile's own reads, which come first, are untouched.
     """
     clock = _clock_at(monkeypatch)
-    project = context_task.project_source
+    read = context_task.vault.read_bounded_guarded_bytes
     rechecked: list[str] = []
 
-    def project_then_run_out_of_time(root, source_ref, caller, **kwargs):
-        found = project(root, source_ref, caller, **kwargs)
+    def read_then_run_out_of_time(root, source_ref, **kwargs):
+        found = read(root, source_ref, **kwargs)
         if kwargs.get("expected_hash") is not None:
             rechecked.append(source_ref)
             if len(rechecked) == checks:
                 clock[0] += 60.0
         return found
 
-    monkeypatch.setattr(context_task, "project_source", project_then_run_out_of_time)
+    monkeypatch.setattr(context_task.vault, "read_bounded_guarded_bytes", read_then_run_out_of_time)
     return rechecked
 
 
@@ -362,9 +362,13 @@ def test_the_activation_row_records_the_trigger_and_what_the_guard_kept(
     _deadline_after_guard_checks(monkeypatch, checks=1)
     _activate_within(vault, 50, turn=ALIGNMENT_TURN, trigger="task_refresh", max_chars=8000)
 
-    no_guard, _whole, cut = _rows(activation_log)
+    no_guard, whole, cut = _rows(activation_log)
     assert no_guard["task_context_guard"] is None
-    assert cut["trigger"] == "task_refresh" and cut["task_context_guard"] == {"kept": 1, "found": len(found)}
+    assert whole["task_context_guard"]["stop"] is None
+    assert cut["trigger"] == "task_refresh"
+    assert cut["task_context_guard"]["kept"] == 1 and cut["task_context_guard"]["found"] == len(found)
+    assert cut["task_context_guard"]["stop"] == "deadline"
+    assert isinstance(cut["task_context_guard"]["ms"], int) and cut["task_context_guard"]["ms"] >= 0
 
 
 def test_the_carry_reports_its_admission_readiness_and_query_as_spans(
@@ -427,3 +431,120 @@ def test_an_optional_block_is_not_started_when_half_a_second_is_left(
 
     assert started == []
     assert stage in budget.skipped
+
+
+def test_the_light_guard_recheck_does_not_resolve_methods_for_candidate_only_leads(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lead with no method item needs only its exact bytes rechecked, not another method projection."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _alignment_pages(vault)
+    current_methods = context_task._current_methods
+    guard = context_task.guarded
+    armed = [False]
+
+    def methods_while_guarded(*args, **kwargs):
+        if armed[0]:
+            raise AssertionError("the light recheck resolved methods")
+        return current_methods(*args, **kwargs)
+
+    def guard_with_methods_armed(*args, **kwargs):
+        armed[0] = True
+        try:
+            return guard(*args, **kwargs)
+        finally:
+            armed[0] = False
+
+    monkeypatch.setattr(context_task, "_current_methods", methods_while_guarded)
+    monkeypatch.setattr(context_task, "guarded", guard_with_methods_armed)
+    packet = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)
+
+    assert len(packet["task_context"]["candidates"]) == 3
+
+
+def test_a_page_invisible_before_the_light_recheck_withholds_as_absent(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The cheap recheck keeps the admission decision of the full one: a page no longer visible is absent."""
+    from evermatter.governance import egress
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _alignment_pages(vault, count=1)
+    quick_page_visible = egress.quick_page_visible
+    guard = context_task.guarded
+    hidden = [False]
+
+    def hidden_once_guarded(*args, **kwargs):
+        if hidden[0]:
+            return False
+        return quick_page_visible(*args, **kwargs)
+
+    def guard_after_access_changes(*args, **kwargs):
+        hidden[0] = True
+        try:
+            return guard(*args, **kwargs)
+        finally:
+            hidden[0] = False
+
+    monkeypatch.setattr(egress, "quick_page_visible", hidden_once_guarded)
+    monkeypatch.setattr(context_task, "guarded", guard_after_access_changes)
+    with caplog.at_level("WARNING", logger="evermatter.context_task"):
+        task = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)["task_context"]
+
+    assert task["candidates"] == [] and task["methods"]["reset"] is True
+    assert "withheld at the final guard" in caplog.text and "absent" in caplog.text
+
+
+def test_a_method_item_still_goes_through_the_full_guard_recheck(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A method's unit identity is still enforced; the cheap byte check is only for candidate-only sources."""
+    _held_method(vault, monkeypatch)
+    holds_method = context_task._holds_method
+    guard = context_task.guarded
+    armed = [False]
+
+    def method_missing_once_guarded(*args, **kwargs):
+        if armed[0]:
+            return False
+        return holds_method(*args, **kwargs)
+
+    def guard_with_the_method_gone(*args, **kwargs):
+        armed[0] = True
+        try:
+            return guard(*args, **kwargs)
+        finally:
+            armed[0] = False
+
+    monkeypatch.setattr(context_task, "_holds_method", method_missing_once_guarded)
+    monkeypatch.setattr(context_task, "guarded", guard_with_the_method_gone)
+    with caplog.at_level("WARNING", logger="evermatter.context_task"):
+        task = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)["task_context"]
+
+    assert task["methods"]["items"] == [] and task["methods"]["reset"] is True
+    assert "withheld at the final guard" in caplog.text and "changed" in caplog.text
+
+
+def test_the_turn_reading_blocks_leave_the_guard_time_to_keep_the_leads(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow optional block may not spend the time the final guard needs for the leads already found."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _alignment_pages(vault)
+    found = {item["source_ref"] for item in _activate_within(vault, 50, turn=ALIGNMENT_TURN, max_chars=8000)[0]["task_context"]["candidates"]}
+    assert len(found) >= 3
+    clock = _clock_at(monkeypatch)
+    recurrence = context_views._recurrence_block
+
+    def spends_past_the_call(*args, **kwargs):
+        clock[0] += 3.0
+        return recurrence(*args, **kwargs)
+
+    monkeypatch.setattr(context_views, "_recurrence_block", spends_past_the_call)
+    packet, budget = _activate_within(vault, 1.5, turn=ALIGNMENT_TURN, max_chars=8000)
+
+    assert {item["source_ref"] for item in packet["task_context"]["candidates"]} == found
+    assert "working_set.recurrence" in budget.skipped
