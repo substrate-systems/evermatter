@@ -320,8 +320,9 @@ function ConvertTo-ExomemPublishedSettings {
 
 function Get-ExomemStateHome {
     <# The state home under the machine's one product name: evermatter when that state home is a
-       real directory or the exomem one links to it; else exomem when it exists; else evermatter.
-       A mirror of evermatter.machine_paths.name_for, kept in step by tests/test_state_move.py. #>
+       real directory or the exomem one links to it without the new one linking back; else exomem
+       when it exists; else evermatter. A mirror of evermatter.machine_paths.name_for, kept in step
+       by tests/test_state_move.py. #>
     $base = if ($env:LOCALAPPDATA) {
         $env:LOCALAPPDATA
     } else {
@@ -331,20 +332,11 @@ function Get-ExomemStateHome {
     $old = Join-Path $base "exomem"
     $newItem = Get-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
     $oldItem = Get-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
-    if ($newItem -and $newItem.PSIsContainer -and -not $newItem.LinkType) {
+    if (($newItem -and $newItem.PSIsContainer -and -not $newItem.LinkType) -or
+        ($newItem -and $newItem.PSIsContainer -and
+            (Test-ExomemLinkTo -Link $old -Target $new) -and
+            -not (Test-ExomemLinksThrough -Path $new -Waypoint $old))) {
         return $new
-    }
-    if ($oldItem -and $oldItem.LinkType -and $newItem -and $newItem.PSIsContainer) {
-        $target = @($oldItem.Target)[0]
-        # A junction's target can come back with the \\?\ device prefix (or \\?\UNC\ for shares).
-        if ($target.StartsWith("\\?\UNC\")) { $target = "\\" + $target.Substring(8) }
-        elseif ($target.StartsWith("\\?\")) { $target = $target.Substring(4) }
-        if (-not [System.IO.Path]::IsPathRooted($target)) {
-            $target = Join-Path $base $target
-        }
-        if ([System.IO.Path]::GetFullPath($target).TrimEnd('\', '/') -eq [System.IO.Path]::GetFullPath($new).TrimEnd('\', '/')) {
-            return $new
-        }
     }
     if ($oldItem) {
         return $old
@@ -1589,15 +1581,24 @@ function Get-ExomemTorchVersion {
     return $version.Trim()
 }
 
+function Get-ExomemServiceStatus {
+    <# The service's state as Get-Service reports it ("Running", "Stopped", ...), or "" when it is not
+       registered. Read through Get-Service as the rest of these scripts do: nssm's own status output
+       is SERVICE_RUNNING-style text, written UTF-16 when redirected. #>
+    param([string]$Name)
+    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (-not $service) { return "" }
+    return [string]$service.Status
+}
+
 function Wait-ExomemNssmServiceState {
-    param([string]$NssmPath, [string]$Name, [string]$Target, [int]$TimeoutSec = 30)
+    param([string]$Name, [string]$Target, [int]$TimeoutSec = 30)
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     do {
-        $status = [string](& $NssmPath status $Name 2>$null)
-        if ($status -eq $Target) { return $true }
+        if ((Get-ExomemServiceStatus -Name $Name) -eq $Target) { return $true }
         Start-Sleep -Milliseconds 200
     } while ((Get-Date) -lt $deadline)
-    return ([string](& $NssmPath status $Name 2>$null) -eq $Target)
+    return ((Get-ExomemServiceStatus -Name $Name) -eq $Target)
 }
 
 function New-ExomemDirectoryLink {
@@ -1606,33 +1607,72 @@ function New-ExomemDirectoryLink {
     New-Item -ItemType $type -Path $Path -Target $Target | Out-Null
 }
 
+function Get-ExomemRegistryKeyNode {
+    <# Copy one registry key's values and subkeys into plain hashtables, preserving value kinds. #>
+    param([Parameter(Mandatory)]$Key)
+
+    $node = @{ Entries = @{}; Subkeys = @{} }
+    foreach ($name in $Key.GetValueNames()) {
+        $node["Entries"][$name] = @{
+            Value = $Key.GetValue($name, $null, "DoNotExpandEnvironmentNames")
+            Kind = [string]$Key.GetValueKind($name)
+        }
+    }
+    foreach ($subkeyName in $Key.GetSubKeyNames()) {
+        $subkey = $Key.OpenSubKey($subkeyName, $false)
+        if ($null -eq $subkey) { throw "could not open registry subkey $subkeyName" }
+        try {
+            $node["Subkeys"][$subkeyName] = Get-ExomemRegistryKeyNode -Key $subkey
+        } finally {
+            $subkey.Close()
+        }
+    }
+    return $node
+}
+
 function Get-ExomemServiceParameterValues {
     param([Parameter(Mandatory)][string]$ServiceName)
     $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
     $item = Get-Item -Path $key -ErrorAction Stop
-    $values = @{}
-    foreach ($name in $item.GetValueNames()) {
-        $values[$name] = @{ Value = $item.GetValue($name, $null, "DoNotExpandEnvironmentNames"); Kind = [string]$item.GetValueKind($name) }
-    }
-    return $values
+    return Get-ExomemRegistryKeyNode -Key $item
 }
 
 function ConvertTo-ExomemMovedValue {
     param($Value, [Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To)
     if ($Value -is [string]) {
-        return [regex]::Replace($Value, "(?i)" + [regex]::Escape($From) + '(?=[\\/";]|$)', $To.Replace('$', '$$'))
+        return [regex]::Replace($Value, "(?i)" + [regex]::Escape($From) + '(?=[\\/"''<;\s]|$)', $To.Replace('$', '$$'))
     }
     if ($Value -is [array]) { return ,[string[]]@($Value | ForEach-Object { ConvertTo-ExomemMovedValue -Value $_ -From $From -To $To }) }
     return $Value
 }
 
-function Set-ExomemServiceParameterValues {
-    param([Parameter(Mandatory)][string]$ServiceName, [Parameter(Mandatory)][hashtable]$Values)
-    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
-    New-Item -Path $key -Force | Out-Null
-    foreach ($entry in $Values.GetEnumerator()) {
-        New-ItemProperty -Path $key -Name $entry.Key -Value $entry.Value.Value -PropertyType $entry.Value.Kind -Force | Out-Null
+function ConvertTo-ExomemMovedParameterNode {
+    param([Parameter(Mandatory)][hashtable]$Node, [Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To)
+    foreach ($entry in @($Node["Entries"].GetEnumerator())) {
+        $Node["Entries"][$entry.Key].Value = ConvertTo-ExomemMovedValue -Value $entry.Value.Value -From $From -To $To
     }
+    foreach ($entry in @($Node["Subkeys"].GetEnumerator())) {
+        $Node["Subkeys"][$entry.Key] = ConvertTo-ExomemMovedParameterNode -Node $entry.Value -From $From -To $To
+    }
+    return $Node
+}
+
+function Write-ExomemRegistryKeyNode {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][hashtable]$Node)
+
+    New-Item -Path $Path -Force | Out-Null
+    foreach ($entry in $Node["Entries"].GetEnumerator()) {
+        New-ItemProperty -Path $Path -Name $entry.Key -Value $entry.Value.Value -PropertyType $entry.Value.Kind -Force | Out-Null
+    }
+    foreach ($entry in $Node["Subkeys"].GetEnumerator()) {
+        Write-ExomemRegistryKeyNode -Path (Join-Path $Path $entry.Key) -Node $entry.Value
+    }
+}
+
+function Set-ExomemServiceParameterValues {
+    param([Parameter(Mandatory)][string]$ServiceName, [Parameter(Mandatory)][hashtable]$Node)
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
+    Write-ExomemRegistryKeyNode -Path $key -Node $Node
 }
 
 function Invoke-ExomemInstallNameMove {
@@ -1649,7 +1689,12 @@ function Invoke-ExomemInstallNameMove {
     $srcDir = Join-Path $base $src
     $dstDir = Join-Path $base $dst
     $srcService = Get-Service -Name $src -ErrorAction SilentlyContinue
-    if (-not $srcService -or (Get-Service -Name $dst -ErrorAction SilentlyContinue)) {
+    $dstService = Get-Service -Name $dst -ErrorAction SilentlyContinue
+    if ($srcService -and $dstService) {
+        Write-Host 'Both the exomem and evermatter services are registered: a move was interrupted. For an interrupted move to the new names, check that evermatter runs and finish with `nssm remove exomem confirm`; for an interrupted move back, check that exomem runs and finish with `nssm remove evermatter confirm`.'
+        return 1
+    }
+    if (-not $srcService -or $dstService) {
         Write-Host "Cannot move this install: the source service is not registered alone."
         return 1
     }
@@ -1671,10 +1716,11 @@ function Invoke-ExomemInstallNameMove {
     $actions = @()
     $createdDst = $false
     try {
-        $wasRunning = ([string](& $NssmPath status $src 2>$null) -eq "RUNNING")
+        $wasRunning = ((Get-ExomemServiceStatus -Name $src) -eq "Running")
         if ($wasRunning) {
             & $NssmPath stop $src | Out-Null
-            if (-not (Wait-ExomemNssmServiceState -NssmPath $NssmPath -Name $src -Target "STOPPED")) {
+            if ($LASTEXITCODE -ne 0) { throw "could not stop the service; nothing moved" }
+            if (-not (Wait-ExomemNssmServiceState -Name $src -Target "Stopped")) {
                 throw "could not stop the service; nothing moved"
             }
         }
@@ -1706,38 +1752,47 @@ function Invoke-ExomemInstallNameMove {
         if ($LASTEXITCODE -ne 0) { throw "could not register the renamed service" }
         $createdDst = $true
         $values = Get-ExomemServiceParameterValues -ServiceName $src
-        foreach ($name in @($values.Keys)) {
-            $values[$name].Value = ConvertTo-ExomemMovedValue -Value $values[$name].Value -From $srcDir -To $dstDir
-        }
-        Set-ExomemServiceParameterValues -ServiceName $dst -Values $values
+        $values = ConvertTo-ExomemMovedParameterNode -Node $values -From $srcDir -To $dstDir
+        Set-ExomemServiceParameterValues -ServiceName $dst -Node $values
         foreach ($property in @("Start", "Description", "DisplayName")) {
             $value = [string](& $NssmPath get $src $property 2>$null)
             if ($value) {
                 if ($property -eq "DisplayName" -and $value -eq $src) { $value = $dst }
                 & $NssmPath set $dst $property $value | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "could not copy service setting $property" }
             }
         }
         $acl = (& sc.exe sdshow $src | Where-Object { $_ -match '^D:' } | Select-Object -First 1)
-        if ($acl) { & sc.exe sdset $dst $acl | Out-Null }
+        if ($acl) {
+            & sc.exe sdset $dst $acl | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "could not copy the service security descriptor" }
+        }
         if ($wasRunning) {
             & $NssmPath start $dst | Out-Null
-            if (-not (Wait-ExomemNssmServiceState -NssmPath $NssmPath -Name $dst -Target "RUNNING")) { throw "the renamed service did not start" }
+            if ($LASTEXITCODE -ne 0) { throw "the renamed service did not start" }
+            if (-not (Wait-ExomemNssmServiceState -Name $dst -Target "Running")) { throw "the renamed service did not start" }
             $settleMs = if ($script:ExomemInstallNameMoveSettleMs) { [int]$script:ExomemInstallNameMoveSettleMs } else { 2000 }
             Start-Sleep -Milliseconds $settleMs
-            if ([string](& $NssmPath status $dst) -ne "RUNNING") { throw "the renamed service did not stay running" }
+            if ((Get-ExomemServiceStatus -Name $dst) -ne "Running") { throw "the renamed service did not stay running" }
         }
         & $NssmPath remove $src confirm | Out-Null
+        if ($LASTEXITCODE -ne 0 -or (Get-Service -Name $src -ErrorAction SilentlyContinue)) { throw "could not remove the source service" }
         if ($Undo) { Write-Host "Moved this install back to the old names." } else {
             Write-Host "Moved this install to the new names."
             Write-Host "Undo: pwsh -File scripts/install-service.ps1 -UndoMoveToNewNames"
         }
         return 0
     } catch {
+        $rollbackErrors = @()
         if ($createdDst) {
             & $NssmPath stop $dst 2>$null | Out-Null
             & $NssmPath remove $dst confirm 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                $rollbackErrors += "the renamed service could not be removed"
+            } elseif (Get-Service -Name $dst -ErrorAction SilentlyContinue) {
+                $rollbackErrors += "the renamed service is still registered"
+            }
         }
-        $rollbackErrors = @()
         $reversedActions = @($actions)
         [array]::Reverse($reversedActions)
         foreach ($action in $reversedActions) {
@@ -1747,7 +1802,13 @@ function Invoke-ExomemInstallNameMove {
                 elseif ($action.Kind -eq "link" -and -not (Test-Path -LiteralPath $action.Path)) { New-ExomemDirectoryLink -Path $action.Path -Target $action.Target }
             } catch { $rollbackErrors += $_.Exception.Message }
         }
-        if ($wasRunning) { & $NssmPath start $src 2>$null | Out-Null }
+        if ($wasRunning) {
+            & $NssmPath start $src 2>$null | Out-Null
+            $startExit = $LASTEXITCODE
+            if (($startExit -ne 0) -or -not (Wait-ExomemNssmServiceState -Name $src -Target "Running")) {
+                $rollbackErrors += "the original service did not restart"
+            }
+        }
         if ($rollbackErrors) {
             Write-Host "The move failed and rollback also failed: $($rollbackErrors -join '; '). The service is stopped."
             return 2

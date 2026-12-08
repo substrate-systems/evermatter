@@ -39,7 +39,7 @@ def linux_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path
     monkeypatch.setattr(install_names, "SETTLE_SECONDS", 0.01)
     _write_executable(
         bin_dir / "systemctl",
-        '''#!/bin/sh
+        """#!/bin/sh
 printf 'systemctl %s\n' "$*" >> "$FAKE_SYSTEMCTL_LOG"
 service="$3"
 state="$FAKE_SYSTEMD_STATE/$service.state"
@@ -67,12 +67,21 @@ if [ "$2" = start ]; then
 fi
 if [ "$2" = stop ]; then echo inactive > "$state"; rm -f "$pidfile"; exit 0; fi
 exit 0
-''',
+""",
     )
-    return {"home": home, "config": config, "data": data, "state": state, "log": log, "bin": bin_dir}
+    return {
+        "home": home,
+        "config": config,
+        "data": data,
+        "state": state,
+        "log": log,
+        "bin": bin_dir,
+    }
 
 
-def _old_linux_layout(env: dict[str, Path], *, custom_root: bool = False) -> dict[str, bytes | Path]:
+def _old_linux_layout(
+    env: dict[str, Path], *, custom_root: bool = False
+) -> dict[str, bytes | Path]:
     old = install_names.posix_install("Linux", install_names.OLD, env["home"], os.environ)
     service_root = env["data"] / "custom-service" if custom_root else old.default_service_root
     python = service_root / ".venv" / "bin" / "python"
@@ -85,9 +94,9 @@ def _old_linux_layout(env: dict[str, Path], *, custom_root: bool = False) -> dic
     (old.config_root / "unrelated.txt").write_text("kept\n", encoding="utf-8")
     unit_text = (
         "[Service]\n"
-        f'EnvironmentFile={old.config_root}/service.env\n'
+        f"EnvironmentFile={old.config_root}/service.env\n"
         f'ExecStart="{python}" -m exomem --transport streamable-http\n'
-        f'WorkingDirectory={service_root}\n'
+        f"WorkingDirectory={service_root}\n"
     )
     old.unit_path.write_text(unit_text, encoding="utf-8")
     (env["state"] / "exomem.state").write_text("active\n", encoding="utf-8")
@@ -114,8 +123,12 @@ def test_linux_move_and_undo_restore_the_original_layout(linux_env: dict[str, Pa
     assert (config / "exomem").resolve() == config / "evermatter"
     assert (data / "exomem" / "service").is_symlink()
     assert (data / "exomem" / "service").resolve() == data / "evermatter" / "service"
-    assert 'EVERMATTER_LOG_DIR="' in (config / "evermatter" / "service.env").read_text(encoding="utf-8")
-    assert str(data / "evermatter" / "service") in (config / "evermatter" / "service.env").read_text(encoding="utf-8")
+    assert 'EVERMATTER_LOG_DIR="' in (config / "evermatter" / "service.env").read_text(
+        encoding="utf-8"
+    )
+    assert str(data / "evermatter" / "service") in (
+        config / "evermatter" / "service.env"
+    ).read_text(encoding="utf-8")
     assert (config / "exomem" / "unrelated.txt").read_bytes() == original["unrelated"]
     calls = linux_env["log"].read_text(encoding="utf-8").splitlines()
     wanted = [
@@ -129,7 +142,13 @@ def test_linux_move_and_undo_restore_the_original_layout(linux_env: dict[str, Pa
     assert positions == sorted(positions)
     assert install_names.posix_name("Linux", linux_env["home"], os.environ) == install_names.NEW
     shell = subprocess.run(
-        ["bash", "-c", '. "$1"; exomem_installer_name', "bash", str(ROOT / "scripts" / "_service-common.sh")],
+        [
+            "bash",
+            "-c",
+            '. "$1"; exomem_installer_name',
+            "bash",
+            str(ROOT / "scripts" / "_service-common.sh"),
+        ],
         text=True,
         capture_output=True,
         check=False,
@@ -148,7 +167,9 @@ def test_linux_move_and_undo_restore_the_original_layout(linux_env: dict[str, Pa
     assert install_names.posix_name("Linux", linux_env["home"], os.environ) == install_names.OLD
 
 
-def test_linux_failed_start_rolls_everything_back(linux_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_linux_failed_start_rolls_everything_back(
+    linux_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     original = _old_linux_layout(linux_env)
     monkeypatch.setenv("FAKE_FAIL_START", "evermatter")
 
@@ -174,9 +195,14 @@ def test_move_refusals_change_nothing(
     old_unit = linux_env["config"] / "systemd" / "user" / "exomem.service"
     args = ["move", "--platform", "Linux"]
     if managed:
-        old_unit.write_text('ExecStart="/x/.venv/bin/python" -m exomem.service_manager serve --runtime-dir /x/managed\n', encoding="utf-8")
+        old_unit.write_text(
+            'ExecStart="/x/.venv/bin/python" -m exomem.service_manager serve --runtime-dir /x/managed\n',
+            encoding="utf-8",
+        )
     if receipt:
-        pending = linux_env["home"] / ".local" / "state" / "evermatter" / "transitions" / "exomem.json"
+        pending = (
+            linux_env["home"] / ".local" / "state" / "evermatter" / "transitions" / "exomem.json"
+        )
         pending.parent.mkdir(parents=True)
         pending.write_text("{}", encoding="utf-8")
         args += ["--transition-receipt", str(pending)]
@@ -199,7 +225,9 @@ def test_a_custom_service_root_stays_in_place(linux_env: dict[str, Path]) -> Non
 
     custom = original["service_root"]
     assert (custom / ".venv" / "bin" / "python").is_file()
-    unit = (linux_env["config"] / "systemd" / "user" / "evermatter.service").read_text(encoding="utf-8")
+    unit = (linux_env["config"] / "systemd" / "user" / "evermatter.service").read_text(
+        encoding="utf-8"
+    )
     assert str(custom) in unit
     assert not (linux_env["data"] / "exomem" / "service").exists()
     assert (linux_env["config"] / "exomem").is_symlink()
@@ -233,7 +261,16 @@ def test_an_upgrade_without_the_request_keeps_the_old_names(linux_env: dict[str,
     vault.mkdir()
 
     subprocess.run(
-        ["bash", str(ROOT / "scripts" / "upgrade.sh"), "--profile", "lean", "--cli-sync", "never", "--vault", str(vault)],
+        [
+            "bash",
+            str(ROOT / "scripts" / "upgrade.sh"),
+            "--profile",
+            "lean",
+            "--cli-sync",
+            "never",
+            "--vault",
+            str(vault),
+        ],
         text=True,
         capture_output=True,
         check=False,
@@ -261,7 +298,7 @@ def test_macos_move_and_undo_skip_journals(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setenv("FAKE_LAUNCHCTL_LOG", str(log))
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(install_names, "SETTLE_SECONDS", 0.01)
-    launcher = r'''#!/bin/sh
+    launcher = r"""#!/bin/sh
 printf 'launchctl %s\n' "$*" >> "$FAKE_LAUNCHCTL_LOG"
 case "$1" in
   print)
@@ -280,7 +317,7 @@ case "$1" in
     ;;
 esac
 exit 0
-'''
+"""
     _write_executable(bin_dir / "launchctl", launcher)
     old = install_names.posix_install("Darwin", install_names.OLD, home, os.environ)
     new = install_names.posix_install("Darwin", install_names.NEW, home, os.environ)
@@ -294,8 +331,8 @@ exit 0
     env_bytes = f'EVERMATTER_LOG_DIR="{old.default_service_root}/logs"\n'.encode()
     (old.config_root / "service.env").write_bytes(env_bytes)
     plist_bytes = (
-        '<plist><dict><key>Label</key><string>com.exomem</string>'
-        f'<key>ProgramArguments</key><array><string>{service_python}</string></array></dict></plist>'
+        "<plist><dict><key>Label</key><string>com.exomem</string>"
+        f"<key>ProgramArguments</key><array><string>{service_python}</string></array></dict></plist>"
     ).encode()
     old.unit_path.write_bytes(plist_bytes)
     (state / "com.exomem.running").touch()
@@ -305,9 +342,13 @@ exit 0
     assert new.unit_path.is_file() and not old.unit_path.exists()
     assert "<string>com.evermatter</string>" in new.unit_path.read_text(encoding="utf-8")
     assert (new.config_root / "service.env").is_file()
-    assert str(new.default_service_root) in (new.config_root / "service.env").read_text(encoding="utf-8")
+    assert str(new.default_service_root) in (new.config_root / "service.env").read_text(
+        encoding="utf-8"
+    )
     assert (old.config_root / "service.env").is_symlink()
-    assert (old.config_root / "local-imports" / "journal").read_text(encoding="utf-8") == "journal\n"
+    assert (old.config_root / "local-imports" / "journal").read_text(
+        encoding="utf-8"
+    ) == "journal\n"
     assert not (old.config_root / "local-imports").is_symlink()
     assert install_names.posix_name("Darwin", home, os.environ) == install_names.NEW
 
@@ -336,46 +377,143 @@ def _windows_fake_tools(tmp_path: Path) -> tuple[Path, Path, Path]:
     nssm = bin_dir / "nssm"
     _write_executable(
         nssm,
-        '''#!/bin/sh
+        """#!/bin/sh
 printf 'nssm %s\n' "$*" >> "$FAKE_NSSM_LOG"
 name="$2"
 svc="$FAKE_WIN_SERVICE_STATE/$name"
 case "$1" in
   status) [ -d "$svc" ] && cat "$svc/status" || exit 1 ;;
-  stop) [ -d "$svc" ] && echo STOPPED > "$svc/status" ;;
+  stop)
+    if [ "${FAKE_NSSM_FAIL_COMMAND:-}" = "stop:$name" ]; then exit 1; fi
+    [ -d "$svc" ] && echo SERVICE_STOPPED > "$svc/status" ;;
   start)
-    if [ "${FAKE_NSSM_FAIL_START:-}" = "$name" ]; then echo STOPPED > "$svc/status"; else echo RUNNING > "$svc/status"; fi ;;
+    case ",${FAKE_NSSM_FAIL_START:-}," in
+      *",$name,"*) echo SERVICE_STOPPED > "$svc/status" ;;
+      *) echo SERVICE_RUNNING > "$svc/status" ;;
+    esac ;;
   install)
-    svc="$FAKE_WIN_SERVICE_STATE/$2"; mkdir -p "$svc"; echo STOPPED > "$svc/status"; printf '%s' "$3" > "$svc/app" ;;
-  remove) rm -rf "$FAKE_WIN_SERVICE_STATE/$2" ;;
+    if [ "${FAKE_NSSM_FAIL_COMMAND:-}" = "install:$name" ]; then exit 1; fi
+    svc="$FAKE_WIN_SERVICE_STATE/$2"; mkdir -p "$svc"; echo SERVICE_STOPPED > "$svc/status"; printf '%s' "$3" > "$svc/app" ;;
+  remove)
+    if [ "${FAKE_NSSM_FAIL_COMMAND:-}" = "remove:$name" ]; then exit 1; fi
+    rm -rf "$FAKE_WIN_SERVICE_STATE/$2" ;;
   get)
     case "$3" in
       ObjectName) echo LocalSystem ;;
       Application) cat "$svc/app" ;;
       *) cat "$svc/$3" 2>/dev/null || true ;;
     esac ;;
-  set) printf '%s' "$4" > "$svc/$3" ;;
+  set)
+    if [ "${FAKE_NSSM_FAIL_COMMAND:-}" = "set:$name" ]; then exit 1; fi
+    printf '%s' "$4" > "$svc/$3" ;;
 esac
 exit 0
-''',
+""",
     )
     sc = bin_dir / "sc.exe"
     _write_executable(
         sc,
-        '''#!/bin/sh
+        """#!/bin/sh
 printf 'sc %s\n' "$*" >> "$FAKE_NSSM_LOG"
 svc="$FAKE_WIN_SERVICE_STATE/$2"
 if [ "$1" = sdshow ]; then cat "$svc/acl" 2>/dev/null || echo 'D:acl'; fi
-if [ "$1" = sdset ]; then printf '%s' "$3" > "$svc/acl"; fi
+if [ "$1" = sdset ]; then
+  if [ "${FAKE_SC_FAIL_COMMAND:-}" = "sdset:$2" ]; then exit 1; fi
+  printf '%s' "$3" > "$svc/acl"
+fi
 exit 0
-''',
+""",
     )
     services = state / "services"
     (services / "exomem").mkdir(parents=True)
-    (services / "exomem" / "status").write_text("RUNNING", encoding="utf-8")
+    (services / "exomem" / "status").write_text("SERVICE_RUNNING", encoding="utf-8")
     (services / "exomem" / "app").write_text("python.exe", encoding="utf-8")
     (services / "exomem" / "acl").write_text("D:acl", encoding="utf-8")
+    (services / "exomem" / "Start").write_text("SERVICE_AUTO_START", encoding="utf-8")
     return nssm, state, programdata
+
+
+def _windows_move_script(nssm: Path, state: Path, programdata: Path) -> str:
+    services = state / "services"
+    return f'''
+$ErrorActionPreference = "Stop"
+. "{ROOT / "scripts" / "_service-common.ps1"}"
+function Get-Service {{
+    param([string]$Name, $ErrorAction)
+    if (-not (Test-Path "{services}/$Name")) {{ return }}
+    $raw = (Get-Content -Raw -LiteralPath "{services}/$Name/status").Trim()
+    $status = @{{ SERVICE_RUNNING = "Running"; SERVICE_STOPPED = "Stopped" }}[$raw]
+    return [pscustomobject]@{{ Name = $Name; Status = $status }}
+}}
+function Wait-ExomemNssmServiceState {{ param([string]$Name, [string]$Target, [int]$TimeoutSec = 30) return ((Get-ExomemServiceStatus -Name $Name) -eq $Target) }}
+function Get-ExomemServiceParameterValues {{ param([string]$ServiceName) return @{{
+    Entries=@{{
+        AppEnvironmentExtra=@{{Value=[string[]]@("EVERMATTER_LOG_DIR={programdata / "exomem"}\\logs","OTHER=1"); Kind="MultiString"}}
+        AppStdout=@{{Value="{programdata / "exomem"}\\logs\\service.log"; Kind="ExpandString"}}
+        AppParameters=@{{Value="--root {programdata / "exomem"} --verbose"; Kind="ExpandString"}}
+    }}
+    Subkeys=@{{
+        AppExit=@{{
+            Entries=@{{
+                "0"=@{{Value="{programdata / "exomem"}\\logs\\exit.log"; Kind="ExpandString"}}
+            }}
+            Subkeys=@{{}}
+        }}
+    }}
+}} }}
+function Set-ExomemServiceParameterValues {{ param([string]$ServiceName, [hashtable]$Node)
+    $lines = @()
+    foreach ($entry in $Node["Entries"].GetEnumerator()) {{
+        $lines += "entry $($entry.Key)=$($entry.Value.Value -join ';') kind $($entry.Value.Kind)"
+    }}
+    foreach ($subkey in $Node["Subkeys"].GetEnumerator()) {{
+        foreach ($entry in $subkey.Value["Entries"].GetEnumerator()) {{
+            $lines += "subkey $($subkey.Key) $($entry.Key)=$($entry.Value.Value -join ';') kind $($entry.Value.Kind)"
+        }}
+    }}
+    $lines | Set-Content "{state}/$ServiceName.params" }}
+function New-FakeRegistryKey {{ param([hashtable]$Values, [hashtable]$Subkeys)
+    $key = [pscustomobject]@{{ Values=$Values; Subkeys=$Subkeys }}
+    $key | Add-Member -MemberType ScriptMethod -Name GetValueNames -Value {{ return @($this.Values.Keys) }}
+    $key | Add-Member -MemberType ScriptMethod -Name GetValue -Value {{ param($name, $default, $options) return $this.Values[$name].Value }}
+    $key | Add-Member -MemberType ScriptMethod -Name GetValueKind -Value {{ param($name) return $this.Values[$name].Kind }}
+    $key | Add-Member -MemberType ScriptMethod -Name GetSubKeyNames -Value {{ return @($this.Subkeys.Keys) }}
+    $key | Add-Member -MemberType ScriptMethod -Name OpenSubKey -Value {{ param($name, $writable) return $this.Subkeys[$name] }}
+    $key | Add-Member -MemberType ScriptMethod -Name Close -Value {{ }}
+    return $key
+}}
+$fakeAppExit = New-FakeRegistryKey -Values @{{ "0"=@{{Value="restart"; Kind="String"}} }} -Subkeys @{{}}
+$fakeParameters = New-FakeRegistryKey -Values @{{ Application=@{{Value="python.exe"; Kind="String"}} }} -Subkeys @{{ AppExit=$fakeAppExit }}
+$registryNode = Get-ExomemRegistryKeyNode -Key $fakeParameters
+if ($registryNode["Subkeys"]["AppExit"]["Entries"]["0"].Kind -ne "String") {{ throw "registry subkey copy lost its value kind" }}
+$script:ExomemInstallNameMoveSettleMs = 1
+$code = Invoke-ExomemInstallNameMove -NssmPath "{nssm}" -Root "{programdata}"
+exit $code
+'''
+
+
+def _windows_env(
+    nssm: Path, services: Path, log: Path, extra: dict[str, str] | None = None
+) -> dict[str, str]:
+    env = os.environ.copy()
+    env.update(
+        {
+            "FAKE_WIN_SERVICE_STATE": str(services),
+            "FAKE_NSSM_LOG": str(log),
+            "PATH": f"{nssm.parent}{os.pathsep}{env['PATH']}",
+        }
+    )
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _windows_case(case: Path) -> tuple[Path, Path, Path, Path, Path]:
+    nssm, state, programdata = _windows_fake_tools(case)
+    services = state / "services"
+    script = case / "move.ps1"
+    script.write_text(_windows_move_script(nssm, state, programdata), encoding="utf-8")
+    return nssm, state, programdata, services, script
 
 
 def test_windows_move_undo_and_rollback(tmp_path: Path) -> None:
@@ -385,26 +523,15 @@ def test_windows_move_undo_and_rollback(tmp_path: Path) -> None:
     log = tmp_path / "nssm.log"
     services = state / "services"
     runner = tmp_path / "move.ps1"
-    runner.write_text(
-        f'''
-$ErrorActionPreference = "Stop"
-. "{ROOT / 'scripts' / '_service-common.ps1'}"
-function Get-Service {{ param([string]$Name, $ErrorAction) if (Test-Path "{services}/$Name") {{ return [pscustomobject]@{{Name=$Name}} }} }}
-function Get-ExomemServiceParameterValues {{ param([string]$ServiceName) return @{{
-    AppEnvironmentExtra=@{{Value=[string[]]@("EVERMATTER_LOG_DIR={programdata / 'exomem'}\\logs","OTHER=1"); Kind="MultiString"}}
-    AppStdout=@{{Value="{programdata / 'exomem'}\\logs\\service.log"; Kind="ExpandString"}}
-}} }}
-function Set-ExomemServiceParameterValues {{ param([string]$ServiceName, [hashtable]$Values)
-    @($Values.AppEnvironmentExtra.Value) + @($Values.AppStdout.Value, $Values.AppEnvironmentExtra.Kind) | Set-Content "{state}/$ServiceName.params" }}
-$script:ExomemInstallNameMoveSettleMs = 1
-$code = Invoke-ExomemInstallNameMove -NssmPath "{nssm}" -Root "{programdata}"{ '-Undo' if False else '' }
-exit $code
-''',
-        encoding="utf-8",
+    runner.write_text(_windows_move_script(nssm, state, programdata), encoding="utf-8")
+    env = _windows_env(nssm, services, log)
+    moved = subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(runner)],
+        text=True,
+        capture_output=True,
+        env=env,
+        check=False,
     )
-    env = os.environ.copy()
-    env.update({"FAKE_WIN_SERVICE_STATE": str(services), "FAKE_NSSM_LOG": str(log), "PATH": f"{nssm.parent}{os.pathsep}{env['PATH']}"})
-    moved = subprocess.run(["pwsh", "-NoProfile", "-File", str(runner)], text=True, capture_output=True, env=env, check=False)
     assert moved.returncode == 0, moved.stderr + moved.stdout
     assert (programdata / "exomem").is_symlink()
     assert (programdata / "evermatter").is_dir()
@@ -414,15 +541,24 @@ exit $code
     assert f"{programdata / 'evermatter'}\\logs\\service.log" in params
     assert "MultiString" in params
     assert "D:acl" in (services / "evermatter" / "acl").read_text(encoding="utf-8")
+    assert (services / "evermatter" / "Start").read_text(encoding="utf-8") == "SERVICE_AUTO_START"
+    assert f"subkey AppExit 0={programdata / 'evermatter'}\\logs\\exit.log" in params
+    assert f"--root {programdata / 'evermatter'} --verbose" in params
 
     undo_runner = tmp_path / "undo.ps1"
     undo_runner.write_text(
         runner.read_text(encoding="utf-8").replace(
-            'Invoke-ExomemInstallNameMove -NssmPath', 'Invoke-ExomemInstallNameMove -Undo -NssmPath'
+            "Invoke-ExomemInstallNameMove -NssmPath", "Invoke-ExomemInstallNameMove -Undo -NssmPath"
         ),
         encoding="utf-8",
     )
-    undone = subprocess.run(["pwsh", "-NoProfile", "-File", str(undo_runner)], text=True, capture_output=True, env=env, check=False)
+    undone = subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(undo_runner)],
+        text=True,
+        capture_output=True,
+        env=env,
+        check=False,
+    )
     assert undone.returncode == 0, undone.stderr + undone.stdout
     assert (services / "exomem").is_dir() and not (services / "evermatter").exists()
     assert (programdata / "exomem").is_dir() and not (programdata / "exomem").is_symlink()
@@ -440,26 +576,140 @@ exit $code
         encoding="utf-8",
     )
     fail_env = env.copy()
-    fail_env.update({"FAKE_WIN_SERVICE_STATE": str(fail_state / "services"), "FAKE_NSSM_FAIL_START": "evermatter"})
-    failed = subprocess.run(["pwsh", "-NoProfile", "-File", str(fail_runner)], text=True, capture_output=True, env=fail_env, check=False)
+    fail_env.update(
+        {
+            "FAKE_WIN_SERVICE_STATE": str(fail_state / "services"),
+            "FAKE_NSSM_FAIL_START": "evermatter",
+        }
+    )
+    failed = subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(fail_runner)],
+        text=True,
+        capture_output=True,
+        env=fail_env,
+        check=False,
+    )
     assert failed.returncode == 1
     assert (fail_state / "services" / "exomem").is_dir()
     assert not (fail_state / "services" / "evermatter").exists()
     assert (fail_pd / "exomem").is_dir() and not (fail_pd / "exomem").is_symlink()
-    assert (fail_state / "services" / "exomem" / "status").read_text(encoding="utf-8").strip() == "RUNNING"
+    assert (fail_state / "services" / "exomem" / "status").read_text(
+        encoding="utf-8"
+    ).strip() == "SERVICE_RUNNING"
     never_moved = tmp_path / "undo-unmoved.ps1"
     never_moved.write_text(
         fail_runner.read_text(encoding="utf-8").replace(
-            'Invoke-ExomemInstallNameMove -NssmPath', 'Invoke-ExomemInstallNameMove -Undo -NssmPath'
+            "Invoke-ExomemInstallNameMove -NssmPath", "Invoke-ExomemInstallNameMove -Undo -NssmPath"
         ),
         encoding="utf-8",
     )
-    refused = subprocess.run(["pwsh", "-NoProfile", "-File", str(never_moved)], text=True, capture_output=True, env=fail_env, check=False)
+    refused = subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(never_moved)],
+        text=True,
+        capture_output=True,
+        env=fail_env,
+        check=False,
+    )
     assert refused.returncode == 1
     assert (fail_state / "services" / "exomem").is_dir()
 
 
-def test_rollback_restores_owner_only_modes(linux_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_windows_torn_move_refuses_in_both_directions(tmp_path: Path) -> None:
+    if not shutil.which("pwsh"):
+        pytest.skip("pwsh is not installed")
+    case = tmp_path / "torn"
+    case.mkdir()
+    nssm, state, programdata, services, script = _windows_case(case)
+    (services / "evermatter").mkdir()
+    (services / "evermatter" / "status").write_text("SERVICE_STOPPED", encoding="utf-8")
+    env = _windows_env(nssm, services, case / "nssm.log")
+
+    moved = subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(script)],
+        text=True,
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+
+    assert moved.returncode == 1
+    assert "Both the exomem and evermatter services are registered" in moved.stdout
+    assert "nssm remove exomem confirm" in moved.stdout
+    assert "nssm remove evermatter confirm" in moved.stdout
+
+    undo_script = case / "undo.ps1"
+    undo_script.write_text(
+        script.read_text(encoding="utf-8").replace(
+            "Invoke-ExomemInstallNameMove -NssmPath", "Invoke-ExomemInstallNameMove -Undo -NssmPath"
+        ),
+        encoding="utf-8",
+    )
+    undone = subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(undo_script)],
+        text=True,
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+
+    assert undone.returncode == 1
+    assert "Both the exomem and evermatter services are registered" in undone.stdout
+
+
+def test_windows_rollback_is_honest_when_the_old_service_does_not_restart(tmp_path: Path) -> None:
+    if not shutil.which("pwsh"):
+        pytest.skip("pwsh is not installed")
+    case = tmp_path / "restart-failure"
+    case.mkdir()
+    nssm, state, programdata, services, script = _windows_case(case)
+    env = _windows_env(
+        nssm, services, case / "nssm.log", {"FAKE_NSSM_FAIL_START": "evermatter,exomem"}
+    )
+
+    failed = subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(script)],
+        text=True,
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+
+    assert failed.returncode == 2
+    assert "rollback also failed" in failed.stdout
+    assert "The service is stopped." in failed.stdout
+    assert "runs under its old names" not in failed.stdout
+    assert (services / "exomem" / "status").read_text(encoding="utf-8").strip() == "SERVICE_STOPPED"
+
+
+def test_windows_a_failed_nssm_set_exit_code_rolls_back(tmp_path: Path) -> None:
+    if not shutil.which("pwsh"):
+        pytest.skip("pwsh is not installed")
+    case = tmp_path / "set-failure"
+    case.mkdir()
+    nssm, state, programdata, services, script = _windows_case(case)
+    env = _windows_env(
+        nssm, services, case / "nssm.log", {"FAKE_NSSM_FAIL_COMMAND": "set:evermatter"}
+    )
+
+    failed = subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(script)],
+        text=True,
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+
+    assert failed.returncode == 1
+    assert "could not copy service setting Start" in failed.stdout
+    assert "runs under its old names" in failed.stdout
+    assert (services / "exomem").is_dir()
+    assert not (services / "evermatter").exists()
+    assert (services / "exomem" / "status").read_text(encoding="utf-8").strip() == "SERVICE_RUNNING"
+
+
+def test_rollback_restores_owner_only_modes(
+    linux_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     _old_linux_layout(linux_env)
     env_file = linux_env["config"] / "exomem" / "service.env"
     env_file.chmod(0o600)
@@ -487,7 +737,9 @@ def test_a_failed_restart_in_rollback_reports_the_service_stopped(
     )
 
 
-def test_a_torn_move_is_refused_with_its_repair(linux_env: dict[str, Path], capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_torn_move_is_refused_with_its_repair(
+    linux_env: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
     original = _old_linux_layout(linux_env)
     units = linux_env["config"] / "systemd" / "user"
     (units / "evermatter.service").write_bytes(original["unit"])
@@ -498,7 +750,9 @@ def test_a_torn_move_is_refused_with_its_repair(linux_env: dict[str, Path], caps
         assert str(units / "exomem.service") in out and str(units / "evermatter.service") in out
         assert "finish the undo by removing the evermatter unit" in out
     assert (units / "exomem.service").read_bytes() == original["unit"]
-    assert not linux_env["log"].exists() or "stop" not in linux_env["log"].read_text(encoding="utf-8")
+    assert not linux_env["log"].exists() or "stop" not in linux_env["log"].read_text(
+        encoding="utf-8"
+    )
 
 
 def test_dropins_move_with_the_unit_and_back(linux_env: dict[str, Path]) -> None:
@@ -506,7 +760,9 @@ def test_dropins_move_with_the_unit_and_back(linux_env: dict[str, Path]) -> None
     units = linux_env["config"] / "systemd" / "user"
     conf = units / "exomem.service.d" / "affinity.conf"
     conf.parent.mkdir()
-    conf_bytes = f"[Service]\nCPUAffinity=0\nEnvironment=X={linux_env['config'] / 'exomem'}/x\n".encode()
+    conf_bytes = (
+        f"[Service]\nCPUAffinity=0\nEnvironment=X={linux_env['config'] / 'exomem'}/x\n".encode()
+    )
     conf.write_bytes(conf_bytes)
 
     assert install_names.main(["move", "--platform", "Linux"]) == 0
@@ -520,7 +776,9 @@ def test_dropins_move_with_the_unit_and_back(linux_env: dict[str, Path]) -> None
     assert conf.read_bytes() == conf_bytes and not moved.parent.exists()
 
 
-def test_dropins_come_back_when_the_move_fails(linux_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_dropins_come_back_when_the_move_fails(
+    linux_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     _old_linux_layout(linux_env)
     conf = linux_env["config"] / "systemd" / "user" / "exomem.service.d" / "affinity.conf"
     conf.parent.mkdir()
@@ -534,36 +792,50 @@ def test_dropins_come_back_when_the_move_fails(linux_env: dict[str, Path], monke
     assert not (linux_env["config"] / "systemd" / "user" / "evermatter.service.d").exists()
 
 
-def test_runtime_enablement_carries_over_and_indirect_is_refused(linux_env: dict[str, Path]) -> None:
+def test_runtime_enablement_carries_over_and_indirect_is_refused(
+    linux_env: dict[str, Path],
+) -> None:
     _old_linux_layout(linux_env)
     (linux_env["state"] / "exomem.enabled").write_text("enabled-runtime\n", encoding="utf-8")
 
     assert install_names.main(["move", "--platform", "Linux"]) == 0
 
-    assert (linux_env["state"] / "evermatter.enabled").read_text(encoding="utf-8").strip() == "enabled-runtime"
-    assert "systemctl --user enable evermatter --runtime" in linux_env["log"].read_text(encoding="utf-8")
+    assert (linux_env["state"] / "evermatter.enabled").read_text(
+        encoding="utf-8"
+    ).strip() == "enabled-runtime"
+    assert "systemctl --user enable evermatter --runtime" in linux_env["log"].read_text(
+        encoding="utf-8"
+    )
 
     (linux_env["state"] / "evermatter.enabled").write_text("indirect\n", encoding="utf-8")
     assert install_names.main(["undo", "--platform", "Linux"]) == 1
     assert (linux_env["config"] / "systemd" / "user" / "evermatter.service").is_file()
 
 
-def test_a_unit_only_install_is_refused_up_front(linux_env: dict[str, Path], capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_unit_only_install_is_refused_up_front(
+    linux_env: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
     original = _old_linux_layout(linux_env)
     shutil.rmtree(linux_env["config"] / "exomem")
 
     assert install_names.main(["move", "--platform", "Linux"]) == 1
 
     assert "is missing" in capsys.readouterr().out
-    assert (linux_env["config"] / "systemd" / "user" / "exomem.service").read_bytes() == original["unit"]
-    assert not linux_env["log"].exists() or "stop" not in linux_env["log"].read_text(encoding="utf-8")
+    assert (linux_env["config"] / "systemd" / "user" / "exomem.service").read_bytes() == original[
+        "unit"
+    ]
+    assert not linux_env["log"].exists() or "stop" not in linux_env["log"].read_text(
+        encoding="utf-8"
+    )
 
 
 def test_a_symlinked_lock_is_refused(linux_env: dict[str, Path], tmp_path: Path) -> None:
     _old_linux_layout(linux_env)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.write_text("keep\n", encoding="utf-8")
-    (linux_env["config"] / "systemd" / "user" / "evermatter.service.install.lock").symlink_to(elsewhere)
+    (linux_env["config"] / "systemd" / "user" / "evermatter.service.install.lock").symlink_to(
+        elsewhere
+    )
 
     assert install_names.main(["move", "--platform", "Linux"]) == 1
 
