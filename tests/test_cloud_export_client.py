@@ -672,6 +672,97 @@ def test_request_redecides_once_when_a_race_refuses_the_first_post(tmp_path, mon
     assert gets["n"] == 3
 
 
+@pytest.mark.parametrize("race_code", ["EXPORT_IN_PROGRESS", "EXPORT_CONFLICT"])
+def test_redecision_refusal_after_a_conflict_removes_the_minted_key(tmp_path, monkeypatch, race_code):
+    """A 409 followed by a re-decision refusal removes the key minted for the POST that never happened."""
+    if not shutil.which("age-keygen"):
+        pytest.skip("the request requires age-keygen")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
+    posts = []
+    gets = {"n": 0}
+
+    def api(request):
+        if request.method == "GET":
+            gets["n"] += 1
+            if gets["n"] == 1:
+                export = {"state": "none", "pauses_assistants": False}
+            else:
+                export = _display(format="age-v1")
+            return httpx2.Response(200, json={"export": export})
+        posts.append(json.loads(request.content))
+        return httpx2.Response(409, json={"error": {"code": race_code, "message": "raced"}})
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            await cloud_export_client.download_export(
+                CONFIG, tmp_path / "out", export_id=NEW_EXPORT_ID, request_new=True, api=client)
+
+    with pytest.raises(CloudExportError) as refused:
+        asyncio.run(run())
+    assert refused.value.code == "REPLACE_NEEDS_CONFIRMATION"
+    assert len(posts) == 1
+    assert not cloud_export_client._identity_path(CONFIG.api_base_url, NEW_EXPORT_ID).exists()
+
+
+def test_request_conflict_with_an_unchanged_newest_says_the_export_id_is_taken(tmp_path, monkeypatch):
+    """A repeated conflict against an unchanged newest export means `--export-id` names a taken id."""
+    if not shutil.which("age-keygen"):
+        pytest.skip("the request requires age-keygen")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
+    posts = []
+
+    display = _display(export_id=NEW_EXPORT_ID, format="age-v1")
+
+    def api(request):
+        if request.method == "GET":
+            return httpx2.Response(200, json={"export": display})
+        posts.append(json.loads(request.content))
+        return httpx2.Response(409, json={"error": {"code": "EXPORT_CONFLICT", "message": "conflict"}})
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            await cloud_export_client.download_export(
+                CONFIG, tmp_path / "out", export_id=NEW_EXPORT_ID, request_new=True, api=client)
+
+    with pytest.raises(CloudExportError) as refused:
+        asyncio.run(run())
+    error = refused.value
+    assert error.code == "EXPORT_ID_TAKEN"
+    assert f"Export id {NEW_EXPORT_ID} is already taken" in error.message
+    assert "without `--export-id`" in error.message
+    assert len(posts) == 2
+
+
+def test_request_conflict_with_a_changed_newest_still_reports_the_race(tmp_path, monkeypatch):
+    """A repeated conflict after the newest export changed is still reported as a race."""
+    if not shutil.which("age-keygen"):
+        pytest.skip("the request requires age-keygen")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
+    posts = []
+    gets = {"n": 0}
+
+    def api(request):
+        if request.method == "GET":
+            gets["n"] += 1
+            export = ({"state": "none", "pauses_assistants": False} if gets["n"] == 1
+                      else _display(state="expired", format="age-v1", expires_at=None))
+            return httpx2.Response(200, json={"export": export})
+        posts.append(json.loads(request.content))
+        return httpx2.Response(409, json={"error": {"code": "EXPORT_CONFLICT", "message": "conflict"}})
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            await cloud_export_client.download_export(
+                CONFIG, tmp_path / "out", export_id=NEW_EXPORT_ID, request_new=True, api=client)
+
+    with pytest.raises(CloudExportError) as refused:
+        asyncio.run(run())
+    error = refused.value
+    assert error.code == "EXPORT_CONFLICT"
+    assert "the newest export changed during the request" in error.message
+    assert len(posts) == 2
+
+
 @pytest.mark.parametrize(
     ("newest", "code", "fragment"),
     [
@@ -774,6 +865,12 @@ def test_replace_with_a_lost_post_keeps_every_key_and_names_the_exact_retry(tmp_
     assert f"--replace {OLD_EXPORT_ID}" in output["message"] and f"--export-id {new_id}" in output["message"]
     assert replaced_key.is_file()
     assert cloud_export_client._identity_path(CONFIG.api_base_url, new_id).is_file()
+
+
+def test_windows_suggested_commands_quote_cmd_metacharacters():
+    """A Windows suggestion quotes the command shell's control and expansion characters."""
+    assert cloud_export_client._quote_cmd_arg("export&a|b<c>d^e%PATH% end") == \
+        '^"export^&a^|b^<c^>d^^e^%PATH^% end^"'
 
 
 def test_suggested_commands_carry_the_endpoint_flags_the_owner_typed(tmp_path, monkeypatch, capsys):

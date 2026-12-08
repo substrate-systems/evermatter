@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import shlex
 import stat
 import string
@@ -34,6 +35,7 @@ CHUNK_BYTES = 1 << 20
 TRANSFER_IDLE_SECONDS = 120
 PROTECTED_FORMAT = "age-v1"
 KEY_COMMAND_TIMEOUT_SECONDS = 10
+PROG = "evermatter cloud export"
 
 
 class CloudExportError(Exception):
@@ -251,9 +253,25 @@ async def _current_export(api: httpx2.AsyncClient, base: str) -> dict:
     return body["export"]
 
 
+def _quote_cmd_arg(token: str) -> str:
+    """Quote one token for the Windows command shell."""
+    quote = not token or any(char in token for char in " \t")
+    escaped = re.sub(r'(\\*)"', lambda match: match.group(1) * 2 + '\\"', token)
+    meta = '"' in token or re.search(r"%[^%]+%", escaped) is not None
+    if not meta:
+        quote = quote or any(char in escaped for char in "^&|<>()")
+    if quote:
+        trailing = len(escaped) - len(escaped.rstrip("\\"))
+        escaped = '"' + escaped + ("\\" * trailing) + '"'
+    if meta:
+        # The shell expands %...% even inside quotes, so the argv-quoted form is caret-escaped whole.
+        escaped = re.sub(r'(["^&|<>()%])', r"^\1", escaped)
+    return escaped
+
+
 def _quote_arg(token: str) -> str:
     """Quote one command token for the shell this machine's terminal runs."""
-    return subprocess.list2cmdline([token]) if os.name == "nt" else shlex.quote(token)
+    return _quote_cmd_arg(token) if os.name == "nt" else shlex.quote(token)
 
 
 def _export_command(out_dir: Path, endpoint: list[str], prog: str, *args: str) -> str:
@@ -441,11 +459,14 @@ async def _request_export(api: httpx2.AsyncClient, base: str, *, export_id: str,
     """
     await asyncio.to_thread(_validate_key_directory, identity_file.parent)
     retried = False
+    raced_decision = None
     created_key = False
     recipient = None
     try:
         while True:
-            supersedes = _request_predecessor(await _current_export(api, base), export_id=export_id,
+            display = await _current_export(api, base)
+            decision = (display.get("export_id"), display.get("state"), display.get("format"))
+            supersedes = _request_predecessor(display, export_id=export_id,
                                               origin=origin, out_dir=out_dir, endpoint=endpoint, prog=prog)
             if recipient is None:
                 created_key = _managed_key(origin, export_id) is None
@@ -460,13 +481,22 @@ async def _request_export(api: httpx2.AsyncClient, base: str, *, export_id: str,
                 if error.code != "EXPORT_IN_PROGRESS" and error.code != "EXPORT_CONFLICT":
                     raise
                 if retried:
+                    if error.code == "EXPORT_CONFLICT" and decision == raced_decision:
+                        raise CloudExportError(
+                            "EXPORT_ID_TAKEN",
+                            f"Export id {export_id} is already taken by another request; nothing was requested. "
+                            f"Rerun `{_export_command(out_dir, endpoint, prog, '--request')}` "
+                            "— without `--export-id` it mints a fresh id.",
+                            status=error.status) from error
                     error.message = ("another export is already being packed; nothing was requested"
                                      if error.code == "EXPORT_IN_PROGRESS"
                                      else "the newest export changed during the request; nothing was requested")
                     raise
+                raced_decision = decision
                 retried = True
     except CloudExportError as error:
-        if created_key and _definitive(error):
+        # A re-decision refusal precedes the retry POST; the first POST's 409 was definitive.
+        if created_key and (_definitive(error) or error.code == "REPLACE_NEEDS_CONFIRMATION"):
             _remove_created_key(identity_file)
         raise
 
@@ -656,7 +686,7 @@ async def _verify_then_publish(link: str, filename: str, size: int | None, sha25
 async def download_export(config: CloudImportClientConfig, out_dir: Path, *, export_id: str | None = None,
                           identity_file: Path | None = None, request_new: bool = False,
                           replaces: str | None = None, endpoint: list[str] | None = None,
-                          prog: str = "evermatter cloud export",
+                          prog: str = PROG,
                           api=None, download_transport=None,
                           poll_seconds: float = POLL_SECONDS,
                           packing_deadline: float = PACKING_DEADLINE_SECONDS,
@@ -748,7 +778,7 @@ def _uuid_text(value: str) -> str:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        prog="evermatter cloud export",
+        prog=PROG,
         description="Download your Cloud export to a folder, verified against its recorded digest.")
     parser.add_argument("--out", type=Path, required=True, help="Folder that receives the archive.")
     parser.add_argument("--export-id", type=_uuid_text,
