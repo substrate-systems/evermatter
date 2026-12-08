@@ -2211,21 +2211,23 @@ def register_transfer_routes(
                                         state="refused", code=code, reason=reason)
             return _tus_refusal(code, reason, status, handoff_spent=ticket is not None, **extra)
 
-        def refused_before_record(code: str, reason: str, status: int, **headers: str) -> JSONResponse:
+        async def refused_before_record(code: str, reason: str, status: int, **headers: str) -> JSONResponse:
             """Answer a typed refusal raised before any session record.
 
             No byte was taken, so the ticket comes back whenever it can be restored.
             """
-            restored = ticket is not None and upload_handoff.restore_ticket(vault_root, ticket, resumable=True)
+            restored = ticket is not None and await run_in_threadpool(
+                upload_handoff.restore_ticket, vault_root, ticket, resumable=True)
             if ticket is not None:
                 key = ticket["source_handoff"]["ticket_sha256"]
                 if restored:
-                    upload_handoff.update_status(vault_root, key, state="not_received", last_refusal=code)
+                    await run_in_threadpool(
+                        upload_handoff.update_status, vault_root, key, state="not_received", last_refusal=code)
                     reason = upload_handoff.say_ticket(reason, usable=True)
                 else:
-                    upload_handoff.end_arrival(vault_root, key, state="refused", code=code, reason=reason)
+                    await run_in_threadpool(
+                        upload_handoff.end_arrival, vault_root, key, state="refused", code=code, reason=reason)
             return _tus_refusal(code, reason, status, handoff_spent=ticket is not None and not restored, **headers)
-
 
         try:
             if delegated:
@@ -2262,14 +2264,14 @@ def register_transfer_routes(
             if isinstance(exc, OpError):
                 # A typed refusal from `create`, raised before any session record exists.
                 space = error["code"] == media_capacity.UPLOAD_SPACE_BUSY
-                return refused_before_record(
+                return await refused_before_record(
                     error["code"], error["message"], http_status_for(error["code"]) if space else 400,
                     **disk_report.retry_headers(exc))
-            return refused_before_record(error["code"], error["message"], 400)
+            return await refused_before_record(error["code"], error["message"], 400)
         except add.AddError as exc:
             return await refused(exc.code, exc.reason, 400)
         except upload_sessions.SessionError as exc:
-            return refused_before_record(exc.code, exc.reason, exc.status, **exc.headers)
+            return await refused_before_record(exc.code, exc.reason, exc.status, **exc.headers)
         except OSError:
             if ticket is None:
                 raise
