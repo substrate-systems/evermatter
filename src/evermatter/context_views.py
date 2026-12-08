@@ -2020,10 +2020,15 @@ def _slice_within(
     index = working_set_index.WorkingSetIndex(prepared.root)
     anchors: dict[str, Any] | None = None
     readable = True
+    budget_cut = False
 
     def read_state(row: Row) -> None:
-        nonlocal anchors, readable
-        if not readable or row.kind not in (KIND_ANCHOR, KIND_COLLECTION):
+        nonlocal anchors, readable, budget_cut
+        if row.kind not in (KIND_ANCHOR, KIND_COLLECTION):
+            return
+        if not readable:
+            if budget_cut:
+                states.setdefault(row.entry_id, {"state": "unavailable", "reason": "budget"})
             return
         try:
             if anchors is None:
@@ -2031,10 +2036,13 @@ def _slice_within(
             anchor = anchors.get(row.entry_id)
             if anchor is not None:
                 states.update(_anchor_states(prepared.root, (anchor,), prepared.caller, index.token()))
+        except working_set_index.ManifestReadBudgetExhausted:
+            states[row.entry_id] = {"state": "unavailable", "reason": "budget"}
+            budget_cut = True
+            readable = False
         except (
             egress.ReaderViewUnavailable,
             lifecycle_statuses.ClassificationUnavailable,
-            working_set_index.ManifestReadBudgetExhausted,
         ):
             states.clear()
             readable = False

@@ -6373,7 +6373,7 @@ def _named_beside(
             status_basis=status_basis,
             query_context=query_context,
         )
-    except BudgetExhausted:
+    except (BudgetExhausted, working_set_index.ManifestReadBudgetExhausted):
         groups = ()  # the carry yielded to the deadline (noted on the budget); the resolved material stands
     # A carry the budget refused (`None`) names nothing beside what resolved, and the resolved material stands.
     domains, _contested = named_domains(groups or (), exclude=frozenset(exclude))
@@ -6396,7 +6396,7 @@ def _named_beside(
             retrieval_eligible=retrieval_eligible,
             status_basis=status_basis,
         )
-    except BudgetExhausted:
+    except (BudgetExhausted, working_set_index.ManifestReadBudgetExhausted):
         return (), (), (), tuple(dict(role) for role in selected_roles)
     # Marked so the packet ranks the resolved anchors' material ahead of what
     # was carried beside them, and so a reader can tell "you named this
