@@ -1203,7 +1203,9 @@ def alert_request(url: str, alert: str, active: bool, stamp: str) -> urllib.requ
     return urllib.request.Request(
         url,
         data=body,
-        headers={"Content-Type": "application/json", "X-Exomem-Alert-Transition": identifier},
+        headers={"Content-Type": "application/json",
+                 "X-Exomem-Alert-Transition": identifier,
+                 "X-Evermatter-Alert-Transition": identifier},
         method="POST",
     )
 

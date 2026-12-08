@@ -483,7 +483,9 @@ class Arm:
         ready = time.perf_counter() - started
         secret = self.run_python(SESSION_ISSUE).splitlines()[-1]
         headers = {"Authorization": f"Bearer {secret}", "x-exomem-internal-ingress": "local",
-                   "x-exomem-internal-ingress-proof": self.ingress_key}
+                   "x-exomem-internal-ingress-proof": self.ingress_key,
+                   "x-evermatter-internal-ingress": "local",
+                   "x-evermatter-internal-ingress-proof": self.ingress_key}
         socket_path = str(self.socket)
 
         def factory(headers=None, timeout=None, auth=None, **_):

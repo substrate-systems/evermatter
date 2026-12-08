@@ -591,7 +591,14 @@ def ingress_routing(ingress_source_value: str) -> dict[str, Any]:
     return {
         "http": {
             "middlewares": {
-                "trusted-ingress": {"headers": {"customRequestHeaders": {TRUSTED_INGRESS_HEADER: ingress_source_value}}}
+                "trusted-ingress": {
+                    "headers": {
+                        "customRequestHeaders": {
+                            TRUSTED_INGRESS_HEADER: ingress_source_value,
+                            TRUSTED_INGRESS_HEADER.replace("x-exomem-", "x-evermatter-", 1): ingress_source_value,
+                        }
+                    }
+                }
             },
             "routers": {
                 "mcp": {

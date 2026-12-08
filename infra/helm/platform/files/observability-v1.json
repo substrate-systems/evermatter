@@ -11,14 +11,20 @@
       "name": "backup-freshness",
       "target_environment_variable": "EXOMEM_BLACKBOX_BACKUP_FRESHNESS_URL",
       "timeout_seconds": 10,
-      "maximum_age_header": "x-exomem-backup-age-seconds",
+      "maximum_age_header": [
+        "x-exomem-backup-age-seconds",
+        "x-evermatter-backup-age-seconds"
+      ],
       "maximum_age_seconds": 108000
     },
     {
       "name": "scheduler-last-success",
       "target_environment_variable": "EXOMEM_BLACKBOX_SCHEDULER_URL",
       "timeout_seconds": 10,
-      "maximum_age_header": "x-exomem-scheduler-last-success-age-seconds",
+      "maximum_age_header": [
+        "x-exomem-scheduler-last-success-age-seconds",
+        "x-evermatter-scheduler-last-success-age-seconds"
+      ],
       "maximum_age_seconds": 480
     }
   ],

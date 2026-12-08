@@ -25,7 +25,7 @@ scheduler:
       servesCloud: true
 
 observability:
-  contractSha256: 93fa58c5a1de22b5c202e82d302164920705b98451db0d61fde9806eed389db1
+  contractSha256: fb15a12f562d84827c92de874c6c8afd4dc2ae9f548c19b9e633760ea7fffefb
   alertDeliverySecretName: exomem-hosted-alert-delivery
   alertDeliverySecretKey: url
 

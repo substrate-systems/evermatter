@@ -936,7 +936,10 @@ def test_the_cloud_ingress_sets_the_trusted_ingress_source_header_the_gateway_ex
 
     middleware = _find(documents, "Middleware", "exomem-cloud-trusted-ingress")
     assert middleware["metadata"]["namespace"] == EDGE_NAMESPACE
-    assert middleware["spec"]["headers"]["customRequestHeaders"] == {header: value}
+    assert middleware["spec"]["headers"]["customRequestHeaders"] == {
+        header: value,
+        header.replace("x-exomem-", "x-evermatter-"): value,
+    }
     route = _find(documents, "IngressRoute", "exomem-cloud-gateway")
     for rule in route["spec"]["routes"]:
         assert rule["middlewares"] == [{"name": "exomem-cloud-trusted-ingress"}], rule["match"]

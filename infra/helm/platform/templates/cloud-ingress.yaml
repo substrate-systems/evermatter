@@ -120,6 +120,7 @@ spec:
   headers:
     customRequestHeaders:
       {{ .Values.cloudGateway.trustedIngressSourceHeader }}: {{ .Values.cloudGateway.trustedIngressSourceValue | quote }}
+      {{ .Values.cloudGateway.trustedIngressSourceHeader | replace "x-exomem-" "x-evermatter-" }}: {{ .Values.cloudGateway.trustedIngressSourceValue | quote }}
 {{- if .Values.cloudIngress.functionalHealthEnabled }}
 ---
 apiVersion: traefik.io/v1alpha1

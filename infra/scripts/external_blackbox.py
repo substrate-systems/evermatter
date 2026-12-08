@@ -10,7 +10,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -96,7 +96,7 @@ def observe(
     target: str,
     fetch: Callable[[str, int], _Response] = _fetch,
     timeout_seconds: int,
-    maximum_age_header: str | None = None,
+    maximum_age_headers: Iterable[str] | None = None,
     maximum_age_seconds: int | None = None,
 ) -> Observation:
     started = time.monotonic()
@@ -113,8 +113,15 @@ def observe(
         else:
             ok = status == 200
             reason = "ok" if ok else "unexpected-status"
-        if ok and maximum_age_header is not None:
-            raw_age = _freshness_value(response.headers, maximum_age_header)
+        if ok and maximum_age_headers:
+            raw_age = next(
+                (
+                    reading
+                    for header in maximum_age_headers
+                    if (reading := _freshness_value(response.headers, header)) is not None
+                ),
+                None,
+            )
             if raw_age is None:
                 ok = False
                 reason = "freshness-signal-invalid"
@@ -132,7 +139,7 @@ def observe(
         # A failure after the status check must never leave the observation healthy.
         if ok:
             ok = False
-            reason = "freshness-signal-invalid" if maximum_age_header is not None else "transport-failed"
+            reason = "freshness-signal-invalid" if maximum_age_headers else "transport-failed"
     duration_ms = max(0, round((time.monotonic() - started) * 1000))
     return Observation(name=name, ok=ok, status_code=status, duration_ms=duration_ms, reason=reason)
 
@@ -161,12 +168,21 @@ def _contract_observations(contract: dict[str, Any]) -> list[Observation]:
             or maximum_age < poll_interval
         ):
             raise ValueError("black-box freshness threshold is shorter than its cadence")
+        age_headers = check.get("maximum_age_header")
+        if isinstance(age_headers, str):
+            age_headers = [age_headers]
+        if age_headers is not None and (
+            not isinstance(age_headers, list)
+            or not age_headers
+            or not all(isinstance(header, str) for header in age_headers)
+        ):
+            raise ValueError("black-box freshness header list is malformed")
         observations.append(
             observe(
                 name=check["name"],
                 target=os.environ[target_env],
                 timeout_seconds=check["timeout_seconds"],
-                maximum_age_header=check.get("maximum_age_header"),
+                maximum_age_headers=age_headers,
                 maximum_age_seconds=check.get("maximum_age_seconds"),
             )
         )

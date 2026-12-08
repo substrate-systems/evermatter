@@ -130,6 +130,7 @@ class HeadlessBrowser:
             return await client.post(
                 f"{PUBLIC_BASE_URL}{path}",
                 json=payload,
+                # Exomem spelling only: the CSRF header's rename is owned separately.
                 headers={"origin": PUBLIC_BASE_URL, "x-exomem-csrf": session.csrf},
             )
 

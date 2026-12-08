@@ -364,7 +364,8 @@ def deliver(webhook_url: str, *, alert: str, active: bool, observed_at: datetime
                         separators=(",", ":"), sort_keys=True).encode(),
         method="POST",
         headers={"Content-Type": "application/json", "Accept": "application/json",
-                 "X-Exomem-Alert-Transition": transition_id},
+                 "X-Exomem-Alert-Transition": transition_id,
+                 "X-Evermatter-Alert-Transition": transition_id},
     )
     try:
         with urllib.request.build_opener(_NoRedirect()).open(request, timeout=10) as response:
