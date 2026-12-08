@@ -2032,7 +2032,7 @@ def test_a_failed_arrival_save_leaves_a_held_status_with_the_handle(upload_env, 
     def fail(*_args, **_kwargs):
         raise ValueError("PRESERVE_REFUSED: not today")
 
-    monkeypatch.setattr(writer_lease, "invoke_command", fail)
+    monkeypatch.setattr(commands, "op_preserve_artifacts", fail)
     sent = _post(upload_env, ticket, lane="evidence")
     assert sent.status_code == 201, sent.text
     record = _status(upload_env, who, ticket["status"])
@@ -2050,7 +2050,7 @@ def test_a_send_that_breaks_reads_unknown_not_refused(upload_env, monkeypatch):
     def broken(*_args, **_kwargs):
         raise RuntimeError("the worker went away")
 
-    monkeypatch.setattr(writer_lease, "invoke_command", broken)
+    monkeypatch.setattr(commands, "op_preserve_artifacts", broken)
     with pytest.raises(RuntimeError):
         _post(upload_env, ticket, lane="evidence")
     record = _status(upload_env, who, ticket["status"])
@@ -2069,7 +2069,7 @@ def test_a_save_on_arrival_with_an_unknown_outcome_reads_unknown_not_held(upload
         raise OpError("MUTATION_OUTCOME_UNKNOWN", "the outcome was not recorded",
                       details={"status": "uncertain", "committed": None})
 
-    monkeypatch.setattr(writer_lease, "invoke_command", unsettled)
+    monkeypatch.setattr(commands, "op_preserve_artifacts", unsettled)
     sent = _post(upload_env, ticket, lane="evidence")
     assert sent.status_code == 201, sent.text
     assert sent.json()["save"]["state"] == "unknown"
