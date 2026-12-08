@@ -806,7 +806,9 @@ def test_step17_sends_only_the_bare_password_from_a_full_k10_token(
         assert token not in state
 
 
-def _step19_result(tmp_path: Path, shm_workdir: Path, contents: list[dict[str, object]], label: str):
+def _step19_result(
+    tmp_path: Path, shm_workdir: Path, contents: list[dict[str, object]], label: str
+):
     case = tmp_path / label
     case.mkdir()
     repo = _make_repo(case)
