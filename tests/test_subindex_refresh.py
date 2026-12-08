@@ -367,6 +367,23 @@ def test_entities_refresh_keeps_trailing_numbers_in_handwritten_descriptions() -
     assert _refresh_entities_rows(once) == once
 
 
+def test_entities_refresh_leaves_prose_bullets_starting_with_folder_names_untouched() -> None:
+    text = _entities_index_with({
+        "People": "- People (2)",
+        "Organizations": "- Organizations (5)",
+        "Concepts": "- Concepts (3)",
+        "Libraries": "- Libraries (1)",
+        "Decisions": "- Decisions (7)",
+    }).replace(
+        "- Decisions (7)\n",
+        "- Decisions (7)\n"
+        "- Concepts and how they relate\n"
+        "- People I want to meet — notes (3)\n",
+    )
+
+    assert _refresh_entities_rows(text) == text
+
+
 def _seed_plain_notes_index(vault: Path) -> Path:
     """A Notes index already carrying plain rows; `Health` ends in two spaces."""
     p = vault / "Knowledge Base" / "Notes" / "index.md"

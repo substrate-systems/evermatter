@@ -958,6 +958,7 @@ def _entities_plain_row_re(folders: tuple[str, ...]) -> re.Pattern[str]:
 
 
 def _handwritten_entity_description(tail: str) -> str | None:
+    """Accept folder-row tails: bare, `— description`, `(N)`, and `(N) — description`."""
     tail = tail.rstrip(" \t\r")
     if not tail:
         return ""
@@ -967,7 +968,7 @@ def _handwritten_entity_description(tail: str) -> str | None:
 
     if tail.startswith("("):
         close = tail.find(")")
-        if close < 2 or not tail[1:close].isdigit():
+        if close < 2 or not tail[1:close].isdecimal():
             return None
         tail = tail[close + 1:]
         if tail and tail[0] not in " \t—":
@@ -981,6 +982,11 @@ def _handwritten_entity_description(tail: str) -> str | None:
     return tail[1:].strip(" \t")
 
 
+_BY_TYPE_HEADING_WORDS = tuple(
+    markdown_relations.heading_key(BY_TYPE_HEADER.removeprefix("## ")).split("_")[:2]
+)
+
+
 def _is_by_type_title(title: str) -> bool:
     """Whether a level-2 heading opens the index's `By type` section.
 
@@ -988,11 +994,8 @@ def _is_by_type_title(title: str) -> bool:
     a trailing colon (`By type:`) or a qualifier (`By type of entity`). A heading
     that merely starts with the words (`By typeface`) is not the section.
     """
-    by, type_word = markdown_relations.heading_key(
-        BY_TYPE_HEADER.removeprefix("## ")
-    ).split("_")
     words = markdown_relations.heading_key(title).split("_")
-    return len(words) >= 2 and words[0] == by and words[1].rstrip(":") == type_word
+    return len(words) >= 2 and (words[0], words[1].rstrip(":")) == _BY_TYPE_HEADING_WORDS
 
 
 def _count_notes_by_subfolder(
