@@ -20,7 +20,7 @@
     k3s_remove_local_cells: >-
       {%- set cells = [] -%}
       {%- for pv in k3s_remove_pvs_doc['items'] if pv.spec.claimRef is defined
-          and (pv.spec.claimRef.namespace | default('')) is match(k3s_cell_namespace_prefix)
+          and (pv.spec.claimRef.namespace | default('')) is match(k3s_cell_namespace_pattern)
           and (pv.spec.csi | default({})).driver | default('') == k3s_local_storage_driver -%}
         {%- for term in ((pv.spec.nodeAffinity | default({})).required | default({})).nodeSelectorTerms | default([]) -%}
           {%- for expression in term.matchExpressions | default([])
@@ -42,7 +42,7 @@
           if attachment.spec.attacher == k3s_csi_driver and attachment.spec.nodeName == k3s_remove_node
           and (attachment.status.attached | default(false)) -%}
         {%- set namespace = claims.get(attachment.spec.source.persistentVolumeName | default(''), '') -%}
-        {%- if namespace is match(k3s_cell_namespace_prefix) -%}
+        {%- if namespace is match(k3s_cell_namespace_pattern) -%}
           {%- set _ = cells.append(namespace) -%}
         {%- endif -%}
       {%- endfor -%}
@@ -122,7 +122,7 @@
                | map(attribute='value', default='') | list) -%}
       {%- set cells = [] -%}
       {%- for workload in k3s_remove_statefulsets_doc['items']
-          if workload.metadata.namespace is match(k3s_cell_namespace_prefix) -%}
+          if workload.metadata.namespace is match(k3s_cell_namespace_pattern) -%}
         {%- set selector = workload.spec.template.spec.nodeSelector | default({}) -%}
         {%- if ('exomem.io/dedicated-cell' in selector
             and selector['exomem.io/dedicated-cell'] in reservations)
@@ -155,7 +155,7 @@
           and (attachment.status.attached | default(false)) -%}
         {%- set namespace = claimed.get(attachment.spec.source.persistentVolumeName | default(''), '') -%}
         {%- set _ = attached.append({'node': attachment.spec.nodeName,
-                                     'cell': namespace is match(k3s_cell_namespace_prefix)}) -%}
+                                     'cell': namespace is match(k3s_cell_namespace_pattern)}) -%}
       {%- endfor -%}
       {{ attached }}
 
@@ -171,7 +171,7 @@
     # any other class, or of none, counts here as every claim did before.
     k3s_remove_cell_volumes: >-
       {{ k3s_remove_pvcs_doc['items']
-         | selectattr('metadata.namespace', 'match', k3s_cell_namespace_prefix)
+         | selectattr('metadata.namespace', 'match', k3s_cell_namespace_pattern)
          | map(attribute='spec.storageClassName', default='')
          | reject('in', k3s_remove_local_classes) | list | length }}
     k3s_remove_target_non_cell: >-
@@ -233,7 +233,7 @@
         k3s_remove_local_claims: >-
           {%- set claims = [] -%}
           {%- for claim in k3s_remove_pvcs_doc['items']
-              if claim.metadata.namespace is match(k3s_cell_namespace_prefix)
+              if claim.metadata.namespace is match(k3s_cell_namespace_pattern)
               and (claim.spec.storageClassName | default('')) in k3s_remove_local_classes -%}
             {%- set request = ((claim.spec.resources | default({})).requests | default({})).storage
                   | default('') | string -%}
