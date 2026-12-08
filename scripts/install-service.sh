@@ -14,8 +14,6 @@
 
 set -euo pipefail
 
-LABEL="com.exomem"
-SERVICE_NAME="exomem"
 MODE="repo-dev"
 PROFILE="standard"
 BIND_HOST=""
@@ -170,16 +168,22 @@ ARCH="$(uname -m)"
 CURRENT_USER="${USER:-$(id -un)}"
 case "$OS" in
     Darwin)
-        CONFIG_ROOT="$HOME/Library/Application Support/Exomem"
-        DEFAULT_SERVICE_ROOT="$CONFIG_ROOT/service"
+        INSTALLER_NAME="$(exomem_installer_name)" || die "could not decide the installer's service name"
+        SERVICE_NAME="$INSTALLER_NAME"
+        LABEL="com.$INSTALLER_NAME"
+        CONFIG_ROOT="$(_exomem_config_root_for_name "$INSTALLER_NAME")"
+        DEFAULT_SERVICE_ROOT="$(_exomem_default_service_root_for_name "$INSTALLER_NAME")"
         PLIST_SRC="$SCRIPT_DIR/com.exomem.plist"
         PLIST_DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
         EXPECTED_SERVICE_ID="$LABEL"
         require_command launchctl
         ;;
     Linux)
-        CONFIG_ROOT="${XDG_CONFIG_HOME:-$HOME/.config}/exomem"
-        DEFAULT_SERVICE_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/exomem/service"
+        INSTALLER_NAME="$(exomem_installer_name)" || die "could not decide the installer's service name"
+        SERVICE_NAME="$INSTALLER_NAME"
+        LABEL="com.$INSTALLER_NAME"
+        CONFIG_ROOT="$(_exomem_config_root_for_name "$INSTALLER_NAME")"
+        DEFAULT_SERVICE_ROOT="$(_exomem_default_service_root_for_name "$INSTALLER_NAME")"
         UNIT_SRC="$SCRIPT_DIR/exomem.service"
         UNIT_DEST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$SERVICE_NAME.service"
         EXPECTED_SERVICE_ID="$SERVICE_NAME"
@@ -836,12 +840,13 @@ render_launchd_plist() {
         "$WORKING_DIRECTORY" \
         "$BIND_HOST" \
         "$PORT" \
-        "$LOG_DIR" <<'PY'
+        "$LOG_DIR" \
+        "$LABEL" <<'PY'
 from pathlib import Path
 from sys import argv
 from xml.sax.saxutils import escape
 
-src, dest, env_xml, python, working_dir, host, port, log_dir = argv[1:]
+src, dest, env_xml, python, working_dir, host, port, log_dir, label = argv[1:]
 text = Path(src).read_text(encoding="utf-8")
 replacements = {
     "__VENV_PYTHON__": python,
@@ -849,6 +854,7 @@ replacements = {
     "__BIND_HOST__": host,
     "__PORT__": port,
     "__LOG_DIR__": log_dir,
+    "__LABEL__": label,
 }
 for marker, value in replacements.items():
     text = text.replace(marker, escape(value))
@@ -868,12 +874,13 @@ render_systemd_unit() {
         "$WORKING_DIRECTORY" \
         "$SERVICE_ENV_FILE" \
         "$BIND_HOST" \
-        "$PORT" <<'PY'
+        "$PORT" \
+        "$SERVICE_NAME.service" <<'PY'
 import os
 from pathlib import Path
 from sys import argv
 
-src, dest, python, working_dir, env_file, host, port = argv[1:]
+src, dest, python, working_dir, env_file, host, port, unit_name = argv[1:]
 
 def scalar_path(value: str) -> str:
     escaped = {" ": "\\x20", "\t": "\\x09", "\n": "\\x0a", "\r": "\\x0d", "\\": "\\x5c"}
@@ -897,6 +904,7 @@ replacements = {
     "__BIND_HOST__": host,
     "__PORT__": port,
     "__CPU_QUOTA__": quota,
+    "__UNIT_NAME__": unit_name,
 }
 for marker, value in replacements.items():
     text = text.replace(marker, value)

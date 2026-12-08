@@ -17,12 +17,12 @@
 #   pwsh -File scripts/install-service.ps1 -Release -Profile media
 #
 # Uninstall:
-#   nssm stop exomem
-#   nssm remove exomem confirm
+#   nssm stop <service-name>
+#   nssm remove <service-name> confirm
 
 param(
     [string]$NssmPath = "nssm",
-    [string]$ServiceName = "exomem",
+    [string]$ServiceName = "",
     [string]$BindHost = "127.0.0.1",
     [int]$Port = 8765,
     [ValidateSet("lean", "hybrid", "standard", "media")]
@@ -36,6 +36,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+. "$PSScriptRoot\_service-common.ps1"
+if (-not $ServiceName) { $ServiceName = Get-ExomemInstallServiceName }
 
 # Service install/config needs a full admin token. With UAC enabled, a normal admin
 # shell gets a *filtered* token and the nssm/sc calls fail ("Administrator access is
@@ -64,8 +67,6 @@ if (-not $isAdmin) {
     Start-Process -FilePath $hostExe -Verb RunAs -ArgumentList $relaunchArgs
     exit
 }
-
-. "$PSScriptRoot\_service-common.ps1"
 
 $script:StateRootTransitionBegan = $false
 $workerBefore = 0
@@ -326,15 +327,9 @@ if ($existingTransition) {
 if ($Release) {
     $python = Install-ReleaseVenv
     # Wheel-backed service venv: `resolve_log_dir()` resolves an unset
-    # EVERMATTER_LOG_DIR to %ProgramData%\exomem\logs there (not a checkout).
-    # The last tier is spelled as a concatenation, exactly as the Python side
-    # (`_user_log_dir()`, `mode.config_path()`) spells its own `"C:" + r"\ProgramData"`:
-    # the literal must stay byte-identical to Python's, so `$env:SystemDrive` is
-    # deliberately NOT used -- it resolves to a non-C: volume on a box where Windows
-    # was installed elsewhere, which would silently pin a directory the service's own
-    # `resolve_log_dir()` would never pick.
-    $logDirBase = if ($env:ProgramData) { $env:ProgramData } elseif ($env:ALLUSERSPROFILE) { $env:ALLUSERSPROFILE } else { "C:" + "\ProgramData" }
-    $pinnedLogDir = Join-Path $logDirBase "exomem\logs"
+    # EVERMATTER_LOG_DIR to the decided machine-wide logs folder there (not a checkout).
+    # `Get-ExomemMachineDir` owns the same machine-wide decision and fallback root as the Python readers.
+    $pinnedLogDir = Join-Path (Get-ExomemMachineDir) "logs"
 } else {
     $python = Join-Path $repoRoot ".venv\Scripts\python.exe"
     if (-not (Test-Path $python)) {
@@ -359,9 +354,8 @@ if ($existingTransition) {
 # independently re-derive its own fallback. `$pinnedLogDir` is computed per
 # install mode above to be the SAME value `resolve_log_dir()` (issue #552)
 # already resolves an unset EVERMATTER_LOG_DIR to for the interpreter this
-# install will actually run -- %ProgramData%\exomem\logs for the wheel-backed
-# -Release venv, <repo>\logs for a repo-mode editable checkout -- so the pin
-# changes behavior in NEITHER mode today. What it buys is that the service
+# install will actually run -- the decided machine-wide logs folder for the
+# wheel-backed -Release venv, <repo>\logs for a repo-mode editable checkout. What it buys is that the service
 # (via AppEnvironmentExtra below) and any operator-run CLI on this box
 # (`exomem doctor`, `exomem trace`) PROVABLY agree, rather than merely
 # happening to because both sides independently compute the identical
