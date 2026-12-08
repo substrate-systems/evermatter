@@ -21,7 +21,7 @@ The server and agent K3s configuration SHALL contain no server token, agent toke
 
 ### Requirement: A server-token change outside a rotation is refused
 
-Before writing the server token file, the server play SHALL compare a digest of the selected server token with a digest of the password part of the token K3s records as running. A missing or empty state file SHALL pass for first install. A mismatch SHALL stop the play before configuration is changed and SHALL name the required correction: select the version the server runs or rotate first with the operator-only procedure. The comparison SHALL accept a mismatch only when the operator passes `k3s_etcd_restore=true` and K3s's cluster-reset flag file exists, which is only between a cluster-reset restore and the server's first start after it.
+Before writing the server token file, the server play SHALL compare a digest of the selected server token's password with that of the token K3s runs. A missing or empty state file SHALL pass. A mismatch SHALL stop the play before configuration changes and SHALL name the correction, unless the operator passes `k3s_etcd_restore=true` while K3s's cluster-reset flag file exists.
 
 #### Scenario: First server install
 
