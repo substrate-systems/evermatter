@@ -55,7 +55,7 @@ A save SHALL run before an earlier open save of another login only when the earl
 
 ### Requirement: A failed queued save is marked when a later save of its target commits
 
-A queued create or update that fails with nothing committed SHALL record its exact target key and receipt scope. When a covered save of the same scope and key later commits, inline or from the queue, the failed save SHALL be marked, found by an indexed lookup. It SHALL stay failed, keep its arguments and stay listed until it is dismissed or redeemed. A save that the resend rule queues again SHALL lose its mark.
+A queued create or update that fails with nothing committed SHALL record its exact target key and receipt scope. When a covered save of the same scope and key later commits, inline or from the queue, the failed save SHALL be marked, found by an indexed lookup. It SHALL stay failed, keep its arguments and stay listed until it is dismissed or redeemed, or its own call lands. A save that the resend rule queues again SHALL lose its mark.
 
 #### Scenario: A corrected save that queues too marks the failed save
 

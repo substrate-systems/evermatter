@@ -4283,6 +4283,31 @@ def test_a_busy_record_with_a_stale_guard_queues_for_the_same_first_refusal(serv
         write_intake.stop(root)
 
 
+@pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
+def test_a_queued_store_save_refused_for_its_value_ends_failed_not_unknown(service, monkeypatch):
+    """Defect: the store marks its commit gate before it validates, and its held-candidate refusal was not the
+    definite type, so a queued save refused for an undeclared value ended `MUTATION_OUTCOME_UNKNOWN`."""
+    from types import MappingProxyType
+
+    from evermatter import write_intake
+
+    root = service.root
+    guards = _incident_guards(root)
+    # The declaration allowed the value when the save queued and no longer does at its replay.
+    monkeypatch.setattr(commands, "_DECLARED_VALUE_REFUSALS", MappingProxyType(
+        {**commands._DECLARED_VALUE_REFUSALS, "record_memory": lambda _root, _arguments, _budget: None}))
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            receipt = _save_by_title(service, {"status": "resolved"}, hold=True, **guards)
+        ref = receipt["queued_write"]["ref"]
+        _until(lambda: write_intake.read(root, ref=ref)["queued_write"]["state"] == "failed")
+        failed = write_intake.read(root, ref=ref)["queued_write"]["error"]
+        assert failed["code"] == "SCHEMA_ENUM"
+        assert "may have landed" not in write_intake.read(root, ref=ref)["user_summary"]
+    finally:
+        write_intake.stop(root)
+
+
 @pytest.mark.parametrize(
     ("item", "code"),
     [({"title": "Held queued", "count": "invalid"}, "SCHEMA_FIELD_TYPE"),
