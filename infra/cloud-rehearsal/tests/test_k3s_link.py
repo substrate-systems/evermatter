@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -196,9 +197,13 @@ def test_server_token_guard_carries_the_reset_input(tmp_path: Path, monkeypatch)
     play = yaml.safe_load((tmp_path / "server-token-guard.yml").read_text(encoding="utf-8"))[0]
     names = {task["name"] for task in play["tasks"]}
     assert "Check for a pending cluster-reset restore" in names
-    assert play["vars"]["k3s_etcd_reset_flag_file"] == str(flag)
-    assert play["vars"]["k3s_etcd_restore"] is True
+    inputs = json.loads((tmp_path / "server-token-guard-vars.json").read_text(encoding="utf-8"))
+    assert inputs["k3s_etcd_reset_flag_file"] == str(flag)
+    assert inputs["k3s_etcd_restore"] is True
+    assert inputs["k3s_server_token"] == "selected-token"
     assert calls and "ansible-playbook" in calls[0]
+    assert calls[0][-2:] == ["-e", f"@{tmp_path / 'server-token-guard-vars.json'}"]
+    assert not any("selected-token" in part for part in calls[0])
 
 
 def test_rotation_step_passes_recipients_and_persistent_state_dir(tmp_path: Path, monkeypatch) -> None:

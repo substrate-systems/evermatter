@@ -1485,21 +1485,28 @@ def run_server_token_guard(link: Link, state_file: Path, selected_token: str, wo
     tasks = [task for task in validate if task.get("name") in names]
     if len(tasks) != 4:
         raise RuntimeError("validate.yml no longer carries the four server-token guard tasks")
+    # The role defaults arrive through vars_files, which outrank play vars, so
+    # the guard inputs travel as extra vars from a root-only file in the tmpfs.
+    inputs = {
+        "k3s_node_role": "server",
+        "k3s_server_token": selected_token,
+        "k3s_server_token_state_file": str(state_file),
+        "k3s_etcd_reset_flag_file": str(reset_flag_file or workdir / "reset-flag"),
+        "k3s_etcd_restore": restore,
+    }
+    extra_vars = workdir / "server-token-guard-vars.json"
+    extra_vars.touch(mode=0o600)
+    extra_vars.write_text(json.dumps(inputs), encoding="utf-8")
     play = workdir / "server-token-guard.yml"
     play.write_text(yaml.safe_dump([{
         "hosts": "localhost", "gather_facts": False,
-        "vars": {
-            "ansible_python_interpreter": "{{ ansible_playbook_python }}",
-            "k3s_server_token": selected_token,
-            "k3s_server_token_state_file": str(state_file),
-            "k3s_etcd_reset_flag_file": str(reset_flag_file or workdir / "reset-flag"),
-            "k3s_etcd_restore": restore,
-        },
+        "vars": {"ansible_python_interpreter": "{{ ansible_playbook_python }}"},
         "vars_files": [str(ROLE / "defaults/main.yml")],
         "tasks": tasks,
     }]), encoding="utf-8")
     return run(["uvx", "--from", f"ansible-core=={tool_version('ANSIBLE_CORE_VERSION')}", "ansible-playbook",
-                "-i", "localhost,", "-c", "local", str(play)], cwd=workdir, check=False, timeout=600)
+                "-i", "localhost,", "-c", "local", str(play), "-e", f"@{extra_vars}"],
+               cwd=workdir, check=False, timeout=600)
 
 
 def rotation_workdir(link: Link) -> Path:
