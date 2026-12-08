@@ -404,3 +404,10 @@ Moved to the change `adopt-root-vault-layout`, which never gates 7.4.
 - [ ] 10.10 Remove multi-host writer-lease support and its `multi-host-writer-lease` requirements. First find every live install and Cloud cell that uses it, and move each to one owning machine.
 - [ ] 10.12 Propose and ship a change that keeps the governance catalog in step with the pages in both modes: a publication that fails or is killed after its commit is repaired, and a restricted read never serves a stale item. It lifts D8's catalog refusal and gates D15 step 2 (item 5).
 - [ ] 10.11 Replace the in-vault collection replica's other jobs (the store-mode decision register that a second root reads, and the collection flush that Cloud export uses), then remove the replica.
+
+## 11. Sensitivity selection in a store vault
+
+- [ ] 11.1 Let a policy scope select a page by its sensitivity class in a store vault, the sensitivity selector that the governance-kernel requirement "Query-time scope membership" names. No hold exists in this tree to release (no `CLASS_SELECTORS_RELEASED`, fixture or marker); the selector itself is not yet implemented. Then replace any governance-kernel wording that no longer matches.
+  - Done when: the class-policy tests pass, and a store vault accepts a sensitivity scope and withholds a page by it.
+- [ ] 11.2 The owner's rename link repair under a sensitivity scope: a test renames a page that a sensitivity class withholds and shows that no page a restricted reader can see gains its new name, next to `test_an_owner_rename_of_a_withheld_page_writes_its_new_name_into_no_page_a_restricted_reader_reads` in `tests/test_vault_store_lifecycle_writers.py`.
+  - Done when: that test passes.
