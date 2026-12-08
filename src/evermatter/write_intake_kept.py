@@ -1259,13 +1259,15 @@ def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
         log.debug("a resent save's kept row could not be settled", exc_info=True)
 
 
-def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], scope: str,
+def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], command: str, scope: str,
                     registration: tuple[str, str] | None) -> list[tuple[str, str]]:
     """The queued failures of the registration whose own call is `leaf`, as (id, scope of the login that sent it).
 
-    The digest index holds only failures that recorded one, so a store with none has no such index, which is no
-    fault. The registration's scope range filters inside the read's own limit, so a run of matching failures of
-    other registrations cannot crowd the caller's own out of it.
+    A call is its command with its arguments: matching the arguments' digest alone would let a resend under one
+    command close another command's failure that carried the same arguments. The command filters inside the
+    digest's indexed seek, so the index stays the seek. The digest index holds only failures that recorded one,
+    so a store with none has no such index, which is no fault. The registration's scope range filters inside the
+    read's own limit, so a run of matching failures of other registrations cannot crowd the caller's own out of it.
     """
     from . import write_intake, write_intake_access
 
@@ -1277,12 +1279,12 @@ def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], scope: st
     return [
         (row["id"], row["scope"]) for row in conn.execute(
             f"SELECT id, scope FROM (SELECT id, {scope_sql} AS scope FROM intake "
-            f"INDEXED BY {_FAILED_CALL_INDEX} WHERE resend_digest = ? "
+            f"INDEXED BY {_FAILED_CALL_INDEX} WHERE resend_digest = ? AND command = ? "
             # A literal state, not a parameter: SQLite uses a partial index only for its own predicate.
             f"AND state = '{write_intake.FAILED}' AND kept_custody = 0 AND superseded_at IS NULL "
             f"AND NOT {write_intake_access.unresolved_effect_sql()}) "
             "WHERE scope >= ? AND scope < ? LIMIT ?",
-            (digest(leaf), low, high, _SUPERSEDE_LIMIT),
+            (digest(leaf), command, low, high, _SUPERSEDE_LIMIT),
         )
     ]
 
@@ -1323,7 +1325,8 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                 target_values,
             ).fetchone() is not None
             # A local owner has no registration: only its own scope.
-            failed = _failed_by_call(conn, leaf, captured.scope, write_intake_access.registration_range(captured.scope))
+            failed = _failed_by_call(conn, leaf, captured.command, captured.scope,
+                                     write_intake_access.registration_range(captured.scope))
             try:
                 answering = keyed and conn.execute(
                     f"SELECT 1 FROM intake INDEXED BY {FAILED_TARGET_INDEX} WHERE {answered} LIMIT 1",

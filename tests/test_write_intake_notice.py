@@ -475,14 +475,14 @@ def _refused_with_target(vault: Path, who, title: str) -> str:
     return write_intake.ref_for(row.intake_id)
 
 
-def _failed_in_the_replay(vault: Path, who, call: dict) -> str:
-    """A queued `remember` of `who` that its replay refused, with its call recorded as the drainer records it."""
+def _failed_in_the_replay(vault: Path, who, call: dict, command: str = "remember") -> str:
+    """A queued `command` of `who` that its replay refused, with its call recorded as the drainer records it."""
     intake_id = uuid.uuid4().hex
     with write_intake._write(vault, create=True) as conn:  # noqa: SLF001
         conn.execute(
             "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
-            "VALUES (?, 'remember', ?, 'failed', 1, 1, 1)",
-            (intake_id, write_intake._json(write_intake.principal_record(who))))  # noqa: SLF001
+            "VALUES (?, ?, ?, 'failed', 1, 1, 1)",
+            (intake_id, command, write_intake._json(write_intake.principal_record(who))))  # noqa: SLF001
     kept.record_failed_call(vault, call, intake_id)
     return intake_id
 
@@ -534,6 +534,23 @@ def test_a_run_of_matching_failures_of_other_registrations_cannot_hide_the_calle
 
     assert _is_cleared(vault, own)
     assert not any(_is_cleared(vault, intake_id) for intake_id in foreign)
+
+
+def test_the_same_arguments_recorded_under_another_command_clear_nothing(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: the own-call lookup matched the arguments' digest alone, so a resend under one command could
+    close a failure of another command that carried the same arguments."""
+    call = {"title": "Field notes", "content": "# Field notes"}
+    own = _failed_in_the_replay(vault, _login("login-a"), call)
+    other_command = _failed_in_the_replay(vault, _login("login-a"), call, command="observe_memory")
+    remember = test_write_intake._command("remember")
+
+    with request_scope(_login("login-b")):
+        kept._settle_resend(vault, remember, call, None)  # noqa: SLF001
+
+    assert _is_cleared(vault, own)
+    assert not _is_cleared(vault, other_command)
 
 
 def _wait_for_recorded_call(vault: Path) -> None:
