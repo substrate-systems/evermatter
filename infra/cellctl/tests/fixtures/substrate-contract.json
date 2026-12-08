@@ -1,6 +1,6 @@
 {
   "repository": "substrate-systems/substrate",
-  "ref": "3e90a37c01dd754f2c9418c1b30b8d1c8709aea5",
+  "ref": "65c1f75fc44fcd15715259bf022f63e3cdd1a056",
   "migration": "migrations/0071_exomem_cloud_paid_storage.sql",
   "grants": "scripts/exomem-cloud-grants.sql",
   "exports_migration": "migrations/0066_exomem_cloud_home_and_exports.sql",
