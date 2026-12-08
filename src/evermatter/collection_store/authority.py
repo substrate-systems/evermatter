@@ -346,25 +346,78 @@ def require_selected(conn, marker, entry, *, root):
 
 
 def require_marker(conn, marker, *, root):
-    """Verify canonical bindings and reject projections outside the marker's declared ownership."""
+    """Verify canonical bindings and reject projections outside the marker's declared ownership.
+
+    Returns the marker that the projections were checked against: ``marker``, or its upgrade.
+    """
     for entry in marker["collections"]:
         require_selected(conn, marker, entry, root=root)
     if marker["version"] == 1:
         marker = upgraded_marker(root, conn, marker)
     require_projection_ownership(conn, marker, root=root)
+    return marker
+
+
+def projection_ownership(marker):
+    """Everything `require_projection_ownership` reads from a marker, so two equal results check alike.
+
+    Entry order decides only a path that two entries own, and `parse_marker` refuses a current marker whose
+    namespaces overlap. So against a marker it accepted, the entries compare as a set: the store lists them
+    by id, and a marker in the order it grew.
+    """
+    return marker["version"], sorted((entry["collection_id"], entry["manifest_path"], entry.get("source_path"),
+                                      entry.get("layout")) for entry in marker["collections"])
 
 
 def require_projection_ownership(conn, marker, *, root):
     """Check projections against ownership that the current canonical marker already proved."""
     routed = {entry["collection_id"] for entry in marker["collections"]}
+    owner = None
     for cid, path in conn.execute(
             "SELECT collection_id,path FROM projection_state UNION "
             "SELECT collection_id,view_path FROM items UNION SELECT collection_id,view_path FROM held_candidates"):
         if cid not in routed or path is None:
             continue
-        owner = owned_entry(root, marker, path)
-        if owner is None or owner["collection_id"] != cid:
+        reference = collections._reference_key(Path(root), path)
+        if reference is None:
+            # A legacy marker is refused for its version before the path, as `owned_entry` does.
+            _require_current_marker(marker)
+            raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "invalid canonical projection path")
+        if owner is None:
+            _require_current_marker(marker)
+            owner = _folder_owners(marker)
+        found = owner(collections._portable_path_key(reference))
+        if found is None or found["collection_id"] != cid:
             raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "projection lies outside canonical ownership")
+
+
+def _folder_owners(marker):
+    """`_owned_entry_for_key` for many keys, testing each key only against the entries that can own its folder.
+
+    Every way `_owns_key` matches compares a prefix of the key with one of the entry's region keys:
+    the region key itself, a subtree root and "/", or a log source and "#". Each such prefix begins
+    with the folder that holds the region key, up to its last "/". So an entry owns a key only when
+    the key's folder begins with one of those folders, and the entries left keep marker order, so
+    the first match is the scan's owner. A row in a folder costs one lookup, not one test per entry.
+    """
+    def folder(key):
+        return key[:key.rfind("/") + 1]
+
+    entries = [(entry, _entry_regions(entry)) for entry in marker["collections"]]
+    folders = [{folder(key) for key in (*exact, *(root[:-1] for root in subtrees), *((log[:-1],) if log else ()))}
+               for _, (exact, subtrees, log) in entries]
+    candidates = {}
+
+    def owner(key):
+        within = folder(key)
+        found = candidates.get(within)
+        if found is None:
+            found = candidates[within] = [
+                (entry, regions) for (entry, regions), starts in zip(entries, folders, strict=True)
+                if any(within.startswith(start) for start in starts)]
+        return next((entry for entry, regions in found if _owns_key(regions, key)), None)
+
+    return owner
 
 
 def required_state_compatibility_ids(root):

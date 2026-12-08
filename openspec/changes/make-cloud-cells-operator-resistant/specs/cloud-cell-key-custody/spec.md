@@ -4,7 +4,7 @@
 
 Each Cloud cell SHALL have one cell root key, generated for that cell and used by no other cell.
 
-A content key is a key that decrypts the cell's content without any other tenant-held key. Every content key SHALL be derived from the cell root key or wrapped by it. That covers the volume passphrase in standard mode, the inner-layer key in tenant-locked mode, the backup repository password, the media key bundle and any later key that decrypts content. No content key SHALL be wrapped only by a platform-wide key.
+A content key is a key that decrypts the cell's content without any other tenant-held key. Every content key SHALL be derived from the cell root key or wrapped by it. That covers the volume passphrase in standard mode, the inner-layer key in tenant-locked mode, the media key bundle and any later key that decrypts content. No content key SHALL be wrapped only by a platform-wide key. The backup repository password is outside this rule, because each cell generates its own.
 
 An infrastructure key is a per-cell key that decrypts only the ciphertext of a tenant-held inner layer. A tenant-locked cell's outer volume passphrase is one, and it MAY be wrapped under the platform master key. No key of either kind SHALL be shared between cells.
 
@@ -184,7 +184,7 @@ A tenant SHALL be able to opt in to a tenant-locked mode, in which the tenant's 
 
 ### Requirement: A tenant-locked cell has at least one unlock method
 
-A tenant-locked cell SHALL have at least one unlock method: a PRF passkey or an unlock password. Each method SHALL add one independent AES-256-GCM wrap of the cell root key, with the cell ID, purpose and version as additional data. A tenant MAY hold a passkey wrap and a password wrap together. The platform SHALL refuse to remove the last unlock method. The PRF output, the password and the key that either derives SHALL NOT leave the client.
+A tenant-locked cell SHALL have at least one unlock method: a PRF passkey or an unlock password. Each method SHALL add one independent AES-256-GCM wrap of the cell root key, with the cell ID, purpose and version as additional data. A tenant MAY hold a passkey wrap and a password wrap together. The platform SHALL refuse to remove the last unlock method. The PRF output, the password and every secret key that either derives SHALL NOT leave the client.
 
 #### Scenario: Two unlock methods
 
@@ -203,7 +203,7 @@ A tenant-locked cell SHALL have at least one unlock method: a PRF passkey or an 
 
 ### Requirement: A PRF passkey unlocks in its own ceremony
 
-The unlock SHALL use the same passkey credential as sign-in, under the sign-in relying party ID `evermatter.ai`. Home SHALL request PRF only in the unlock ceremony and the unwrap ceremony, never at sign-in, with a per-credential random salt that the wrap stores, and user verification SHALL be required. Only Home's origin SHALL serve code that runs either ceremony. Enrolment SHALL unlock twice and check the key-check value before the wrap counts.
+The unlock SHALL use the same passkey credential as sign-in, under the sign-in relying party ID `evermatter.ai`. Home SHALL evaluate PRF only in the unlock ceremony and the unwrap ceremony, never at sign-in, with a per-credential random salt that the wrap stores, and user verification SHALL be required. Only Home's origin SHALL serve code that runs either ceremony. Enrolment SHALL unlock twice and check the key-check value before the wrap counts.
 
 #### Scenario: Unlock with a PRF passkey
 
@@ -246,7 +246,7 @@ The client SHALL derive the key-check value from the cell root key under its own
 
 ### Requirement: An unlock password has a strength floor
 
-Argon2id SHALL take the unlock password with m = 64 MiB, t = 3, p = 4 and a 128-bit random salt for each wrap. The wrap SHALL record its parameters. The client SHALL refuse a password below the strength floor, a configuration value with a hard minimum of an estimated 10^10 guesses. Before the tenant picks a password, the product SHALL say that the operator holds its wrap and could guess it offline.
+Argon2id SHALL take the unlock password with at least m = 64 MiB, t = 3, p = 4 and a 128-bit random salt for each wrap. The wrap SHALL record its parameters. The client SHALL refuse a password below the strength floor, a configuration value with a hard minimum of an estimated 10^10 guesses. Before the tenant picks a password, the product SHALL say that the operator holds its wrap and could guess it offline.
 
 #### Scenario: A weak unlock password
 
@@ -257,20 +257,20 @@ Argon2id SHALL take the unlock password with m = 64 MiB, t = 3, p = 4 and a 128-
 
 - **WHEN** a tenant chooses an unlock password
 - **THEN** the product states, before the wrap is made, that the operator holds the wrap and could guess a weak password offline
-- **AND** the platform stores only the wrap, its salt, its Argon2id parameters and a hash of the password check key
+- **AND** the platform stores only the wrap, its salt, its Argon2id parameters and the public key of the password check key pair
 
 ### Requirement: The password wrap is served only after a password check
 
-The client SHALL derive a password check key from the Argon2id output, and the platform SHALL store only a hash of it. The platform SHALL serve the password wrap only after the client presents a matching check. Failed checks SHALL count against a per-account daily failure budget, a configuration value between 3 and 50. Past the budget, password unlock SHALL pause until the next day, and the owner SHALL get a notice.
+The client SHALL derive a password check key pair from the Argon2id output, and the platform SHALL store only its public key and SHALL NOT send it to a client. The platform SHALL serve the password wrap only after the client signs a one-use challenge with the check key. Failed checks SHALL count against a per-account daily failure budget, a configuration value between 3 and 50. Past the budget, password unlock SHALL pause until the failure window ends, and the owner SHALL get a notice.
 
 #### Scenario: A session holder guesses the password
 
-- **WHEN** a holder of an owner session presents wrong password checks until the failure budget is spent
-- **THEN** the platform never serves the password wrap, password unlock pauses until the next day, and the owner receives a notice
+- **WHEN** a holder of an owner session presents wrong password signatures until the failure budget is spent
+- **THEN** the platform never serves the password wrap, password unlock pauses until the failure window ends, and the owner receives a notice
 
 #### Scenario: The right password
 
-- **WHEN** the owner presents a matching password check within the budget
+- **WHEN** the owner presents a valid signature over a password challenge within the budget
 - **THEN** the platform serves the password wrap, and the client unwraps the cell root key
 
 ### Requirement: A locked cell's backups die with it

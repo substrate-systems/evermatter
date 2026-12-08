@@ -135,7 +135,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # the merged wire up to 10.
 # `save_source` says that a title and an https `url` alone fetch the link (2026-12-06, acquire-sources-from-links); the
 # total and the save_source ceiling round the measured wire up to 10.
-TOTAL_BUDGET = 37_060
+# The write door's `maintenance.collections` operation, the owner's import of a file collection into the store
+# (make-vault-store-canonical D16), adds to manage_memory; the total rounds the merged wire up to 10.
+TOTAL_BUDGET = 37_090
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -160,7 +162,8 @@ TOOL_CEILINGS: dict[str, int] = {
     "list_review_items": 750,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
-    "manage_memory": 2760,
+    # `maintenance.collections` joined the write door (make-vault-store-canonical D16): 2,761 B.
+    "manage_memory": 2770,
     "memory_settings": 1030,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on

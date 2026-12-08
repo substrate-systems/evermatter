@@ -152,7 +152,9 @@ def add(top: argparse.ArgumentParser) -> None:
         help="print the cases the impact selection keeps, and why it sets the others apart",
     )
     held_out(p_select)
-    p_run = sub.add_parser("run", help="play the selected cases on API credits")
+    p_run = sub.add_parser(
+        "run", help="play the selected cases on API credits, or on the subscription when declared"
+    )
     p_run.add_argument("--run-id", required=True)
     p_run.add_argument(
         "--arms",

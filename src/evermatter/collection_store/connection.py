@@ -99,16 +99,17 @@ class CollectionStoreError(RuntimeError):
         self.reason = message
 
 
-def busy(message: str, *, admission: str | None = None):
+def busy(message: str, *, admission: str | None = None, lead: str | None = None):
     """The one shape of every COLLECTION_STORE_BUSY a caller sees: retryable, nothing committed.
 
     ``admission`` names why the store refused admission, for the terminal read's fallback. It stays
     on the error (``store_admission``) and off the details, so the caller's shape never changes.
+    ``lead`` is a cause that the agent can repeat; its reply leads with it (``agent_refusal``).
     """
     from ..cli_ops import OpError
 
     error = OpError("COLLECTION_STORE_BUSY", message, "Retry shortly.",
-                    details={"status": "retryable", "committed": False})
+                    details={"status": "retryable", "committed": False, **({"lead": lead} if lead else {})})
     error.store_admission = admission
     return error
 
