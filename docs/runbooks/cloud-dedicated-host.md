@@ -1023,10 +1023,22 @@ etcd snapshot upload key together, as steps 06 to 21 of one procedure. It does
 not rotate the agent token: use [Rotate the agent token](#rotate-the-agent-token)
 for that. It does not rotate a CA either.
 
-The operator runs it outside any agent session. The rotation protects the new
-values only once root SSH has left agent enrolment and the SOPS age identity is
-in operator-only custody. Another programme owns that custody work. Until it
-lands, an agent with production access can still read the new values.
+The operator runs it outside any agent session, and only after the whole
+credential-custody programme has landed. Another programme owns that work. It
+has four parts:
+
+- root SSH leaves agent enrolment;
+- the SOPS age identity moves to operator-only custody;
+- the HCP Terraform state of the durability root becomes operator-only, because
+  step 12 escrows the new upload key from that state's outputs;
+- decrypts run where agents cannot reach.
+
+Until all four land, a rotation leaves the new values readable by an agent with
+production access. Agents run as the operator's own OS user, so the places this
+procedure uses are agent-reachable until then too: the work directory
+`/run/user/$UID/k3s-rotation` holds the saved Terraform plan and step 15's
+plaintext variables, and step 4 puts `TF_TOKEN_app_terraform_io` in the
+operator's shell. The custody programme names where they move.
 
 The script prints one content-free line per step: its outcome, counts, HTTP
 codes and Terraform's plan summary, never a value. It keeps its non-secret step
@@ -1079,7 +1091,8 @@ take:
 3. Create a worktree from `origin/main` and check that `git status --short`
    prints nothing.
 4. Set `SOPS_AGE_KEY_FILE`, `TF_CLOUD_ORGANIZATION` and
-   `TF_TOKEN_app_terraform_io` in your shell.
+   `TF_TOKEN_app_terraform_io` in your shell. Until custody lands, an agent
+   session of your OS user can read them there.
 5. Start the rotation:
 
    ```bash

@@ -25,5 +25,5 @@
 ## 5. Rollout
 
 - [ ] 5.1 The operator converges the server with the hardened role. Expected result: after the rollout, the next scheduled S3 snapshot record (`ETCDSnapshotFile`) is READY.
-- [ ] 5.2 The operator performs the next credential rotation through the rotation script, after root SSH has left agent enrolment and the SOPS age identity has moved to operator-only custody.
+- [ ] 5.2 The operator performs the next credential rotation through the rotation script, only after the whole credential-custody programme has landed: root SSH has left agent enrolment; the SOPS age identity has moved to operator-only custody; the HCP Terraform state of the durability root has become operator-only, since step 12 escrows the new upload key from that state's outputs; and decrypts run where agents cannot reach.
 - [ ] 5.3 Archive this change only after the credential-custody programme lands and tasks 4.2, 5.1 and 5.2 are complete.
