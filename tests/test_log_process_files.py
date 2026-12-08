@@ -13,7 +13,7 @@ from textwrap import dedent
 
 import pytest
 
-from exomem import logging_config
+from evermatter import logging_config
 
 
 @pytest.fixture(autouse=True)
@@ -126,7 +126,7 @@ def test_interpreter_shutdown_does_not_wait_for_a_stalled_http_file_sink(tmp_pat
         import sys
         import threading
         from pathlib import Path
-        from exomem.logging_config import configure_logging
+        from evermatter.logging_config import configure_logging
 
         handler = configure_logging(Path(sys.argv[1]), queued=True)
         entered = threading.Event()
@@ -147,8 +147,8 @@ def test_log_max_mb_and_backups_env_configure_the_rotating_handler(
 ) -> None:
     from logging.handlers import RotatingFileHandler
 
-    monkeypatch.setenv("EXOMEM_LOG_MAX_MB", "2")
-    monkeypatch.setenv("EXOMEM_LOG_BACKUPS", "3")
+    monkeypatch.setenv("EVERMATTER_LOG_MAX_MB", "2")
+    monkeypatch.setenv("EVERMATTER_LOG_BACKUPS", "3")
     logging_config.configure_logging(tmp_path, process="server")
     handler = next(h for h in logging.getLogger().handlers if isinstance(h, RotatingFileHandler))
     assert handler.maxBytes == 2 * 1024 * 1024
@@ -160,7 +160,7 @@ def test_log_max_mb_env_invalid_falls_back_to_default(
 ) -> None:
     from logging.handlers import RotatingFileHandler
 
-    monkeypatch.setenv("EXOMEM_LOG_MAX_MB", "not-a-number")
+    monkeypatch.setenv("EVERMATTER_LOG_MAX_MB", "not-a-number")
     logging_config.configure_logging(tmp_path, process="server")
     handler = next(h for h in logging.getLogger().handlers if isinstance(h, RotatingFileHandler))
     assert handler.maxBytes == 5 * 1024 * 1024
@@ -169,7 +169,7 @@ def test_log_max_mb_env_invalid_falls_back_to_default(
 def test_exomem_log_level_env_takes_precedence_over_fastmcp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOG_LEVEL", "WARNING")
+    monkeypatch.setenv("EVERMATTER_LOG_LEVEL", "WARNING")
     monkeypatch.setenv("FASTMCP_LOG_LEVEL", "DEBUG")
     logging_config.configure_logging(tmp_path, process="server", level=logging.INFO)
     assert logging.getLogger().level == logging.WARNING
@@ -179,19 +179,19 @@ def test_exomem_log_level_env_takes_precedence_over_fastmcp(
 
 
 def test_doctor_is_a_cli_only_invocation() -> None:
-    from exomem.__main__ import _is_cli_only_invocation
+    from evermatter.__main__ import _is_cli_only_invocation
 
     assert _is_cli_only_invocation(["doctor"]) is True
 
 
 def test_a_core_op_is_a_cli_only_invocation() -> None:
-    from exomem.__main__ import _is_cli_only_invocation
+    from evermatter.__main__ import _is_cli_only_invocation
 
     assert _is_cli_only_invocation(["ask_memory", "hi"]) is True
 
 
 def test_bare_serve_is_not_a_cli_only_invocation() -> None:
-    from exomem.__main__ import _is_cli_only_invocation
+    from evermatter.__main__ import _is_cli_only_invocation
 
     assert _is_cli_only_invocation([]) is False
     assert _is_cli_only_invocation(["--transport", "stdio"]) is False
@@ -200,9 +200,9 @@ def test_bare_serve_is_not_a_cli_only_invocation() -> None:
 def test_main_configures_cli_logging_for_doctor_but_not_for_serve(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import exomem.__main__ as main_module
+    import evermatter.__main__ as main_module
 
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path))
     monkeypatch.setattr(main_module, "_dispatch_main", lambda raw: 0)
 
     assert main_module.main(["doctor"]) == 0
@@ -212,7 +212,7 @@ def test_main_configures_cli_logging_for_doctor_but_not_for_serve(
         logging.getLogger().removeHandler(handler)
         handler.close()
 
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "unused-by-serve"))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "unused-by-serve"))
     assert main_module.main([]) == 0
     assert not (tmp_path / "unused-by-serve").exists()
 
@@ -220,9 +220,9 @@ def test_main_configures_cli_logging_for_doctor_but_not_for_serve(
 def test_main_dispatches_trace_and_logs_end_to_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
-    import exomem.__main__ as main_module
+    import evermatter.__main__ as main_module
 
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path))
     assert main_module.main(["trace", "no-such-request-id"]) == 0
     assert "No records found" in capsys.readouterr().out
 

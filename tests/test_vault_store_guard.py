@@ -17,12 +17,12 @@ from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, IDENTITY, restrict_external
 from test_vault_store_scope_sets import OPEN, SECRET, commit, page
 
-from exomem import lexstore, memory_refs, request_budget
-from exomem import vault as vault_module
-from exomem.collection_store import connection
-from exomem.governance import trusted_views
-from exomem.governance.principal import request_scope
-from exomem.vault_store import derivation, read, store_guard
+from evermatter import lexstore, memory_refs, request_budget
+from evermatter import vault as vault_module
+from evermatter.collection_store import connection
+from evermatter.governance import trusted_views
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import derivation, read, store_guard
 
 
 @pytest.fixture(scope="module")
@@ -81,7 +81,10 @@ def test_a_catalogue_query_under_a_request_budget_answers_on_a_guarded_reader(st
     try:
         with read.request_snapshot(stored), lexstore.stopping_at_budget():
             result = lexstore.get_store(stored)._serve_store_catalog(  # noqa: SLF001 - the store-mode catalogue door
-                lambda conn: conn.execute("SELECT count(*) FROM pages").fetchone()[0], "catalogue count",
+                lambda conn: conn.execute(
+                    f"SELECT count(*) FROM {lexstore.lexical_source(conn, 'pages')}"
+                ).fetchone()[0],
+                "catalogue count",
             )
     finally:
         request_budget.reset_current(token)
@@ -162,8 +165,8 @@ def test_a_denied_table_refuses_a_direct_read_and_the_views_still_read_it(stored
 
 
 def test_each_denied_family_refuses_a_direct_read_and_its_trusted_source_reads(stored, writer):  # noqa: F811
-    """Defect: a graph, unit or relationship table that a restricted caller's request reads outside a governed view or a
-    trusted source, or a trusted source that cannot read the table it stands for."""
+    """Defect: a graph, unit, relationship or lexical table that a restricted caller's request reads outside a governed
+    view or a trusted source, or a trusted source that cannot read the table it stands for."""
     commit(writer, {OPEN: page("title: Open\ntype: note\n")})
     settle(stored, writer)
 
@@ -194,4 +197,4 @@ def test_pending_identity_and_inbound_checks_use_trusted_page_reads(stored, writ
 def test_no_trusted_view_exists_for_a_table_that_no_reader_needs_whole(empty_store):
     """Defect: a name that is handed out for a view that the connection never created."""
     with closing(connection.open_reader(empty_store)) as reader, pytest.raises(trusted_views.TrustedViewMissing):
-        trusted_views.name(reader, "pages")
+        trusted_views.name(reader, "store_meta")

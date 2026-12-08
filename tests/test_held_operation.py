@@ -32,11 +32,11 @@ from test_vault_store_migration import DIAGRAM, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, writer  # noqa: F401
 from test_vault_store_write_path import commits_since
 
-from exomem import commands, held_operation, state_paths
-from exomem.cli_ops import OpError
-from exomem.collection_store import preview
-from exomem.governance import egress, membership, policy, principal
-from exomem.vault_store import held, write
+from evermatter import commands, held_operation, state_paths
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import preview
+from evermatter.governance import egress, membership, policy, principal
+from evermatter.vault_store import held, write
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux", reason="The offline-owner lease is Linux-only"

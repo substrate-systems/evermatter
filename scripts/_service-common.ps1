@@ -1,3 +1,4 @@
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
 # Shared service-location helpers. Dot-source from the other scripts:
 #   . "$PSScriptRoot\_service-common.ps1"
 #
@@ -89,14 +90,14 @@ function Get-ExomemServiceAppDirectory {
 function Resolve-ExomemSetting {
     <#
     .SYNOPSIS
-      Read EXOMEM_X, else EVERMATTER_X, else KB_MCP_X from one source.
+      Read EVERMATTER_X, else EXOMEM_X, else KB_MCP_X from one source.
     .DESCRIPTION
       The package (env_compat) holds this rule, and scripts/_service-common.sh keeps
       the same copy for the shell readers; tests/test_setting_names_in_step.py keeps them in
       step. A placement setting (it picks the vault or a state root) that the source
-      names both EXOMEM_X and EVERMATTER_X with different values is refused, because a
+      names both EVERMATTER_X and EXOMEM_X with different values is refused, because a
       guess runs on the wrong data. The message names both variables, never the values.
-      Any other conflict lets EXOMEM_X win. -Lookup takes one literal name and returns
+      Any other conflict lets EVERMATTER_X win. -Lookup takes one literal name and returns
       its value, or $null when the source does not set it; an empty value counts as set.
     #>
     param(
@@ -105,20 +106,20 @@ function Resolve-ExomemSetting {
         [Parameter(Mandatory)][scriptblock]$Lookup
     )
 
-    if (-not $Name.StartsWith("EXOMEM_")) { return (& $Lookup $Name) }
-    $suffix = $Name.Substring("EXOMEM_".Length)
-    $explicit = & $Lookup "EXOMEM_$suffix"
-    $evermatter = & $Lookup "EVERMATTER_$suffix"
+    if (-not $Name.StartsWith("EVERMATTER_")) { return (& $Lookup $Name) }
+    $suffix = $Name.Substring("EVERMATTER_".Length)
+    $canonical = & $Lookup "EVERMATTER_$suffix"
+    $previous = & $Lookup "EXOMEM_$suffix"
     $legacy = & $Lookup "KB_MCP_$suffix"
-    if ($null -ne $explicit) {
+    if ($null -ne $canonical) {
         # The closed set of settings that choose where data lives, defined by the package itself.
-        if (($null -ne $evermatter) -and ($evermatter -cne $explicit) -and
+        if (($null -ne $previous) -and ($previous -cne $canonical) -and
             (@("VAULT_PATH", "STATE_ROOT", "HOSTED_STATE_ROOT") -contains $suffix)) {
-            throw "EVERMATTER_$suffix and EXOMEM_$suffix are set to different values in $Source, so it is unclear which to use. Set each value once, under its EVERMATTER_ name, and remove or unset the other name, then run it again."
+            throw "EXOMEM_$suffix and EVERMATTER_$suffix are set to different values in $Source, so it is unclear which to use. Set each value once, under its EVERMATTER_ name, and remove or unset the other name, then run it again."
         }
-        return $explicit
+        return $canonical
     }
-    if ($null -ne $evermatter) { return $evermatter }
+    if ($null -ne $previous) { return $previous }
     return $legacy
 }
 
@@ -141,7 +142,7 @@ function Get-ExomemDotenvLiteral {
 }
 
 function Get-ExomemMapSetting {
-    <# Read EXOMEM_X under any of its names out of a parsed dotenv map, or $null. #>
+    <# Read EVERMATTER_X under any of its names out of a parsed dotenv map, or $null. #>
     param([System.Collections.IDictionary]$Map, [string]$Name, [string]$Source)
 
     $lookup = { param($literal) if ($Map.Contains($literal)) { [string]$Map[$literal] } else { $null } }.GetNewClosure()
@@ -149,23 +150,23 @@ function Get-ExomemMapSetting {
 }
 
 function Get-ExomemProcessSetting {
-    <# Read EXOMEM_X under any of its names out of the process environment, or $null. #>
+    <# Read EVERMATTER_X under any of its names out of the process environment, or $null. #>
     param([string]$Name)
 
     $lookup = { param($literal) [Environment]::GetEnvironmentVariable($literal, "Process") }
     return Resolve-ExomemSetting -Name $Name -Source "the process environment" -Lookup $lookup
 }
 
-# The prefixes a setting's name may carry: EXOMEM_X is the name the package reads, the others are its
+# The prefixes a setting's name may carry: EVERMATTER_X is the name the package reads, the others are its
 # aliases (the package's env_compat holds the rule).
-$script:ExomemSettingPrefixes = @("EXOMEM_", "EVERMATTER_", "KB_MCP_")
+$script:ExomemSettingPrefixes = @("EVERMATTER_", "EXOMEM_", "KB_MCP_")
 
 function Set-ExomemProcessSetting {
     <#
     .SYNOPSIS
-      Force EXOMEM_X to a value for every process this script starts.
+      Force EVERMATTER_X to a value for every process this script starts.
     .DESCRIPTION
-      Sets EXOMEM_X and removes the EVERMATTER_X and KB_MCP_X spellings from the process
+      Sets EVERMATTER_X and removes the EXOMEM_X and KB_MCP_X spellings from the process
       environment. A child that inherited both names with different values refuses to start
       (the package rule), so a forced value that left an inherited alias in place would stop it.
     #>
@@ -192,7 +193,7 @@ function Set-ExomemProcessEnvFromMap {
     .SYNOPSIS
       Load a parsed dotenv map into the process environment.
     .DESCRIPTION
-      Each setting lands as EXOMEM_X (EXOMEM_, else EVERMATTER_, else KB_MCP_; a placement
+      Each setting lands as EVERMATTER_X (EVERMATTER_, else EXOMEM_, else KB_MCP_; a placement
       conflict in the map throws) with its other spellings removed, so a value the map names
       replaces what the process inherited. Other names are set as they are.
     #>
@@ -205,7 +206,7 @@ function Set-ExomemProcessEnvFromMap {
             [Environment]::SetEnvironmentVariable([string]$key, [string]$Map[$key], "Process")
             continue
         }
-        $canonical = "EXOMEM_" + ([string]$key).Substring($prefix.Length)
+        $canonical = "EVERMATTER_" + ([string]$key).Substring($prefix.Length)
         if ($loaded.ContainsKey($canonical)) { continue }
         $loaded[$canonical] = $true
         Set-ExomemProcessSetting -Name $canonical -Value (Get-ExomemMapSetting -Map $Map -Name $canonical -Source $Source)
@@ -217,7 +218,7 @@ function ConvertTo-ExomemPublishedSettings {
     .SYNOPSIS
       A parsed dotenv map with each setting once, under its published name EVERMATTER_X.
     .DESCRIPTION
-      The value is the one the package reads (EXOMEM_X, else EVERMATTER_X, else KB_MCP_X; a
+      The value is the one the package reads (EVERMATTER_X, else EXOMEM_X, else KB_MCP_X; a
       placement conflict in the map throws), and the other spellings are dropped, so a unit
       built from the result never holds two names for one setting. Other names pass through.
     #>
@@ -232,19 +233,48 @@ function ConvertTo-ExomemPublishedSettings {
         }
         $suffix = ([string]$key).Substring($prefix.Length)
         if ($published.Contains("EVERMATTER_$suffix")) { continue }
-        $published["EVERMATTER_$suffix"] = Get-ExomemMapSetting -Map $Map -Name "EXOMEM_$suffix" -Source $Source
+        $published["EVERMATTER_$suffix"] = Get-ExomemMapSetting -Map $Map -Name "EVERMATTER_$suffix" -Source $Source
     }
     return $published
 }
 
-function Get-ExomemDefaultManagedStateRoot {
-    <# Pin the installer/operator user's platform default for LocalSystem too. #>
+function Get-ExomemStateHome {
+    <# The state home under the machine's one product name: evermatter when that state home is a
+       real directory or the exomem one links to it; else exomem when it exists; else evermatter.
+       A mirror of evermatter.machine_paths.name_for, kept in step by tests/test_state_move.py. #>
     $base = if ($env:LOCALAPPDATA) {
         $env:LOCALAPPDATA
     } else {
         Join-Path $env:USERPROFILE "AppData\Local"
     }
-    return Join-Path $base "exomem\state"
+    $new = Join-Path $base "evermatter"
+    $old = Join-Path $base "exomem"
+    $newItem = Get-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+    $oldItem = Get-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+    if ($newItem -and $newItem.PSIsContainer -and -not $newItem.LinkType) {
+        return $new
+    }
+    if ($oldItem -and $oldItem.LinkType -and $newItem -and $newItem.PSIsContainer) {
+        $target = @($oldItem.Target)[0]
+        # A junction's target can come back with the \\?\ device prefix (or \\?\UNC\ for shares).
+        if ($target.StartsWith("\\?\UNC\")) { $target = "\\" + $target.Substring(8) }
+        elseif ($target.StartsWith("\\?\")) { $target = $target.Substring(4) }
+        if (-not [System.IO.Path]::IsPathRooted($target)) {
+            $target = Join-Path $base $target
+        }
+        if ([System.IO.Path]::GetFullPath($target).TrimEnd('\', '/') -eq [System.IO.Path]::GetFullPath($new).TrimEnd('\', '/')) {
+            return $new
+        }
+    }
+    if ($oldItem) {
+        return $old
+    }
+    return $new
+}
+
+function Get-ExomemDefaultManagedStateRoot {
+    <# Pin the installer/operator user's platform default for LocalSystem too. #>
+    return Join-Path (Get-ExomemStateHome) "state"
 }
 
 function Get-ExomemDotenvStateRootBinding {
@@ -253,9 +283,9 @@ function Get-ExomemDotenvStateRootBinding {
 
     $envPath = Join-Path $AppDirectory ".env"
     if (-not (Test-Path -LiteralPath $envPath -PathType Leaf)) {
-        throw "The managed service dotenv is missing; cannot bind EXOMEM_STATE_ROOT."
+        throw "The managed service dotenv is missing; cannot bind EVERMATTER_STATE_ROOT."
     }
-    # The binding may be named EXOMEM_, EVERMATTER_ or KB_MCP_STATE_ROOT; one name set twice
+    # The binding may be named EVERMATTER_, EXOMEM_ or KB_MCP_STATE_ROOT; one name set twice
     # to different values is its own conflict.
     $lookup = {
         param($literal)
@@ -274,10 +304,10 @@ function Get-ExomemDotenvStateRootBinding {
         }
         if ($observed.Count) { [string]$observed[-1] } else { $null }
     }.GetNewClosure()
-    $bound = Resolve-ExomemSetting -Name "EXOMEM_STATE_ROOT" -Source $envPath -Lookup $lookup
+    $bound = Resolve-ExomemSetting -Name "EVERMATTER_STATE_ROOT" -Source $envPath -Lookup $lookup
     if (-not $bound) { return "" }
     if (-not [System.IO.Path]::IsPathFullyQualified($bound)) {
-        throw "The managed EXOMEM_STATE_ROOT binding must be absolute."
+        throw "The managed EVERMATTER_STATE_ROOT binding must be absolute."
     }
     return [System.IO.Path]::GetFullPath($bound)
 }
@@ -292,7 +322,7 @@ function Resolve-ExomemDotenvStateRootBinding {
     $existing = Get-ExomemDotenvStateRootBinding -AppDirectory $AppDirectory
     $selected = if ($existing) { $existing } elseif ($PreferredRoot) { $PreferredRoot } else { Get-ExomemDefaultManagedStateRoot }
     if (-not [System.IO.Path]::IsPathFullyQualified($selected)) {
-        throw "The managed EXOMEM_STATE_ROOT binding must be absolute."
+        throw "The managed EVERMATTER_STATE_ROOT binding must be absolute."
     }
     return [System.IO.Path]::GetFullPath($selected)
 }
@@ -300,7 +330,7 @@ function Resolve-ExomemDotenvStateRootBinding {
 function Assert-ExomemHostedStateRootUnambiguous {
     <#
     .SYNOPSIS
-      Refuse an EXOMEM_/EVERMATTER_ conflict on the hosted state root, in the dotenv or the process.
+      Refuse an EVERMATTER_/EXOMEM_ conflict on the hosted state root, in the dotenv or the process.
     .DESCRIPTION
       Call it with the vault and state-root reads, before the service stops or anything is
       published: the first process that reads the hosted state root refuses a conflict, and by
@@ -308,8 +338,8 @@ function Assert-ExomemHostedStateRootUnambiguous {
     #>
     param([string]$AppDirectory)
 
-    $null = Get-ExomemDotenvValue -RepoRoot $AppDirectory -Name "EXOMEM_HOSTED_STATE_ROOT"
-    $null = Get-ExomemProcessSetting -Name "EXOMEM_HOSTED_STATE_ROOT"
+    $null = Get-ExomemDotenvValue -RepoRoot $AppDirectory -Name "EVERMATTER_HOSTED_STATE_ROOT"
+    $null = Get-ExomemProcessSetting -Name "EVERMATTER_HOSTED_STATE_ROOT"
 }
 
 function Ensure-ExomemDotenvStateRootBinding {
@@ -330,7 +360,7 @@ function Ensure-ExomemDotenvStateRootBinding {
     if ($ExpectedStateRoot) {
         $expected = [System.IO.Path]::GetFullPath($ExpectedStateRoot)
         if ($bound -ne $expected) {
-            throw "The managed EXOMEM_STATE_ROOT binding does not match the durable transition receipt."
+            throw "The managed EVERMATTER_STATE_ROOT binding does not match the durable transition receipt."
         }
     }
     if (-not $existing) {
@@ -338,7 +368,7 @@ function Ensure-ExomemDotenvStateRootBinding {
         # A binding that this writes is persisted as EVERMATTER_STATE_ROOT. An empty binding under
         # any name is filled in that name's place and the dotenv's other names for it are removed,
         # so the dotenv never holds two names for the state root.
-        $named = '(?m)^([ \t]*)(?:EXOMEM_STATE_ROOT|EVERMATTER_STATE_ROOT|KB_MCP_STATE_ROOT)[ \t]*=[^\r\n]*(\r?\n)?'
+        $named = '(?m)^([ \t]*)(?:EVERMATTER_STATE_ROOT|EXOMEM_STATE_ROOT|KB_MCP_STATE_ROOT)[ \t]*=[^\r\n]*(\r?\n)?'
         if ($raw -match $named) {
             $script:ExomemStateRootWritten = $false
             $filled = [regex]::Replace($raw, $named, {
@@ -782,8 +812,8 @@ function Sync-ExomemUvCli {
 }
 
 function Get-ExomemManagedManifestPath {
-    if ($env:EXOMEM_MANAGED_INSTALL_MANIFEST) {
-        return $env:EXOMEM_MANAGED_INSTALL_MANIFEST
+    if ($env:EVERMATTER_MANAGED_INSTALL_MANIFEST) {
+        return $env:EVERMATTER_MANAGED_INSTALL_MANIFEST
     }
     $root = if ($env:LOCALAPPDATA) {
         Join-Path $env:LOCALAPPDATA "Exomem"
@@ -957,10 +987,10 @@ function Get-ExomemTransitionReceiptPath {
     if ($ServiceName -notmatch '^[A-Za-z0-9_.@-]+$') {
         throw "Service identity is invalid for a transition receipt."
     }
-    $root = if ($env:EXOMEM_TRANSITION_RECEIPT_ROOT) {
-        $env:EXOMEM_TRANSITION_RECEIPT_ROOT
+    $root = if ($env:EVERMATTER_TRANSITION_RECEIPT_ROOT) {
+        $env:EVERMATTER_TRANSITION_RECEIPT_ROOT
     } else {
-        Join-Path $env:LOCALAPPDATA "exomem\transitions"
+        Join-Path (Get-ExomemStateHome) "transitions"
     }
     if (-not [System.IO.Path]::IsPathFullyQualified($root)) {
         throw "Transition receipt root must be absolute."
@@ -1424,7 +1454,7 @@ function Get-ExomemLogDir {
       nothing writes to -- reporting "No log file at ..." while the service
       logged normally somewhere else.
 
-      Resolution runs in this process, so it sees this process's EXOMEM_LOG_DIR.
+      Resolution runs in this process, so it sees this process's EVERMATTER_LOG_DIR.
       That matches the service whenever the variable is unset in both (the common
       case) or set identically; it is the same assumption the doctor check makes.
     #>

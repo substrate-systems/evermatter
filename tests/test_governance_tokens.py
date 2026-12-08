@@ -25,9 +25,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem.governance import egress, receipts, tokens
-from exomem.governance.principal import RequestPrincipal
-from exomem.governance.store import sidecar_path
+from evermatter.governance import egress, receipts, tokens
+from evermatter.governance.principal import RequestPrincipal
+from evermatter.governance.store import sidecar_path
 
 SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
@@ -70,7 +70,7 @@ def govern_broken(vault: Path) -> None:
 
 @pytest.fixture(autouse=True)
 def _clear_caches():
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -84,7 +84,7 @@ def _clear_caches():
 def _reset_policy_caches() -> None:
     """Drop every governance memo so a freshly written policy takes effect
     inside an already-built server process."""
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -450,7 +450,7 @@ def test_blocked_policy_refuses_to_mint(vault: Path) -> None:
     """A refused cold-start compile cannot be trusted to say what the ceiling
     is, so it cannot authorize an escalation above it."""
     govern_broken(vault)
-    from exomem.governance import policy as policy_module
+    from evermatter.governance import policy as policy_module
 
     assert policy_module.load(vault).blocked is True
     with pytest.raises(tokens.WithholdTokenError) as err:
@@ -481,7 +481,7 @@ def test_hmac_key_never_comes_from_the_environment(
     govern(vault)
     _mint(vault)
     key = tokens._hmac_key(vault)
-    for name in ("EXOMEM_WITHHOLD_KEY", "EXOMEM_HMAC_KEY", "EXOMEM_SECRET"):
+    for name in ("EVERMATTER_WITHHOLD_KEY", "EVERMATTER_HMAC_KEY", "EVERMATTER_SECRET"):
         monkeypatch.setenv(name, "attacker-controlled-value")
     tokens.clear_key_cache()
     assert tokens._hmac_key(vault) == key
@@ -564,7 +564,7 @@ def test_minting_sweeps_opportunistically(vault: Path) -> None:
 
 def test_withheld_notice_embeds_a_redeemable_token(vault: Path) -> None:
     govern(vault, ceiling=egress.LEVEL_NOTICE)
-    from exomem.find_types import Hit
+    from evermatter.find_types import Hit
 
     def _hit(path: str) -> Hit:
         return Hit(path=path, type="pattern", scope=None, title="t",
@@ -592,7 +592,7 @@ def test_l0_withholding_mints_no_token(vault: Path) -> None:
     """L0 is silent: there is no notice to carry a token, and minting one
     would create a capability nobody was told about."""
     govern(vault, ceiling=egress.LEVEL_NONE)
-    from exomem.find_types import Hit
+    from evermatter.find_types import Hit
 
     result = egress.annotate_hits(
         vault,
@@ -625,7 +625,7 @@ def test_transfer_download_denies_below_l6(vault: Path) -> None:
         egress.LEVEL_EXCERPT,
     ):
         govern(vault, ceiling=ceiling)
-        from exomem.governance import membership, policy
+        from evermatter.governance import membership, policy
 
         policy._CACHE.clear()
         membership.clear_memo()
@@ -661,7 +661,7 @@ def test_transfer_download_blocked_policy_denies(vault: Path) -> None:
 
 
 def test_transfer_download_unresolved_principal_denies(vault: Path) -> None:
-    from exomem.governance.principal import most_restrictive_principal
+    from evermatter.governance.principal import most_restrictive_principal
 
     govern(vault, ceiling=egress.LEVEL_FULL)
     assert not egress.release_allows_download(
@@ -673,7 +673,7 @@ def test_read_media_frames_gated(vault: Path, monkeypatch: pytest.MonkeyPatch) -
     """Video frames are the item's content in image form: `op_get_video_frames`
     must consult the release decision BEFORE returning frames, and refuse
     indistinguishably from a missing path below the floor."""
-    from exomem import commands
+    from evermatter import commands
 
     media_rel = "Knowledge Base/Sources/Media/demo-recording.mp4"
     target = vault / media_rel
@@ -704,7 +704,7 @@ def test_read_media_frames_gated(vault: Path, monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(commands, "_video_frames_module", lambda: _boom)
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     with request_scope(RequestPrincipal(audience_id=EXTERNAL, surface="mcp")):
         with pytest.raises(ValueError, match="NOT_FOUND"):
@@ -715,8 +715,8 @@ def test_read_media_frames_gated(vault: Path, monkeypatch: pytest.MonkeyPatch) -
 def test_read_media_frames_blocked_policy_denies(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands
-    from exomem.governance.principal import request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import request_scope
 
     media_rel = "Knowledge Base/Sources/Media/demo-recording.mp4"
     target = vault / media_rel
@@ -749,11 +749,11 @@ def test_local_download_route_consults_the_release_decision(
     """
     from starlette.testclient import TestClient
 
-    from exomem import server, upload_tokens
+    from evermatter import server, upload_tokens
 
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "sek")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sek")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     client = TestClient(server.build_server(require_auth=False).http_app())
     token = upload_tokens.mint_bound("sek", audience="owner")
     headers = {"Authorization": f"Bearer {token}"}
@@ -773,7 +773,7 @@ def test_local_download_route_consults_the_release_decision(
         egress.LEVEL_ABSTRACT,
         egress.LEVEL_EXCERPT,
     ):
-        # The bearer credential on this route is `EXOMEM_UPLOAD_TOKEN` — the
+        # The bearer credential on this route is `EVERMATTER_UPLOAD_TOKEN` — the
         # OWNER's own key — so an owner-audience ceiling (e.g. an org cap) is
         # what a policy would use to bound it.
         govern(vault, ceiling=ceiling, audience="owner")
@@ -799,11 +799,11 @@ def test_local_download_route_allows_at_l6(
 ) -> None:
     from starlette.testclient import TestClient
 
-    from exomem import server, upload_tokens
+    from evermatter import server, upload_tokens
 
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "sek")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sek")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     govern(vault, ceiling=egress.LEVEL_FULL, audience="owner")
     _reset_policy_caches()
     client = TestClient(server.build_server(require_auth=False).http_app())
@@ -823,14 +823,14 @@ def test_local_download_route_blocked_policy_denies(
     """The `.blocked` fail-closed check at the local transfer consumer."""
     from starlette.testclient import TestClient
 
-    from exomem import server, upload_tokens
+    from evermatter import server, upload_tokens
 
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "sek")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sek")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     govern_broken(vault)
     _reset_policy_caches()
-    from exomem.governance import policy as policy_module
+    from evermatter.governance import policy as policy_module
 
     assert policy_module.load(vault).blocked is True
     client = TestClient(server.build_server(require_auth=False).http_app())
@@ -847,7 +847,7 @@ def test_local_download_route_unresolved_principal_denies(vault: Path) -> None:
     """The route resolves no per-request identity of its own — the credential
     is the vault owner's. An unresolved-but-expected principal bound by an
     outer surface must still fail closed here."""
-    from exomem.governance.principal import most_restrictive_principal, request_scope
+    from evermatter.governance.principal import most_restrictive_principal, request_scope
 
     govern(vault, ceiling=egress.LEVEL_FULL)
     _reset_policy_caches()
@@ -860,7 +860,7 @@ def test_local_download_principal_separates_owner_from_cf_access(
 ) -> None:
     """Two credentials reach `/download` and they are NOT the same human.
 
-    `EXOMEM_UPLOAD_TOKEN` is the vault owner's key; a Cloudflare Access
+    `EVERMATTER_UPLOAD_TOKEN` is the vault owner's key; a Cloudflare Access
     assertion carries a third party. Resolving both to `owner` would let a
     CF-Access downloader inherit the owner's ceiling — the exact fail-open the
     canonical-audience work exists to prevent. The CF identity folds into the
@@ -868,8 +868,8 @@ def test_local_download_principal_separates_owner_from_cf_access(
     """
     from starlette.requests import Request
 
-    from exomem import cf_access, server_transfer, upload_tokens
-    from exomem.governance.principal import (
+    from evermatter import cf_access, server_transfer, upload_tokens
+    from evermatter.governance.principal import (
         MOST_RESTRICTIVE_AUDIENCE,
         OWNER_AUDIENCE,
         normalize_audience,
@@ -934,8 +934,8 @@ def test_local_download_wrong_scope_token_is_not_the_owner(vault: Path) -> None:
     as the other."""
     from starlette.requests import Request
 
-    from exomem import server_transfer, upload_tokens
-    from exomem.governance.principal import OWNER_AUDIENCE
+    from evermatter import server_transfer, upload_tokens
+    from evermatter.governance.principal import OWNER_AUDIENCE
 
     config = server_transfer.TransferConfig(
         upload_token="sek",

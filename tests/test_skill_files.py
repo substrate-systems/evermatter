@@ -11,9 +11,9 @@ from _vault_backend import vault_backend as vault_backend
 from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
-from exomem import commands, skill_block, skill_files
-from exomem.governance import principal
-from exomem.writer_lease import invoke_command
+from evermatter import commands, skill_block, skill_files
+from evermatter.governance import principal
+from evermatter.writer_lease import invoke_command
 
 FOLDER = "Knowledge Base/Skills/plan-a-trip"
 SKILL = f"{FOLDER}/SKILL.md"

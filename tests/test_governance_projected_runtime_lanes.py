@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from governance_projection_support import verified_namespace
 
-from exomem import embeddings, extraction_parts, lifecycle_statuses, readiness, transcript_passages
-from exomem.governance import (
+from evermatter import embeddings, extraction_parts, lifecycle_statuses, readiness, transcript_passages
+from evermatter.governance import (
     catalog_publication,
     principal,
     projected_graph,
@@ -24,8 +24,8 @@ from exomem.governance import (
     schema_v4,
     transcript_banks,
 )
-from exomem.governance.decisions import Decision
-from exomem.governance.policy import Policy
+from evermatter.governance.decisions import Decision
+from evermatter.governance.policy import Policy
 
 _VECTOR_EXTRACTOR = "projected-text-v1"
 _CLIP_EXTRACTOR = "pixels-v1"
@@ -37,9 +37,9 @@ _GRAPH_MODEL = "graph-schema-v1"
 def _enable_projected_query_models(monkeypatch):
     """Make model availability explicit; hard-off behavior has its own test."""
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_RANKING", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_RANKING", raising=False)
 
 
 def _variant(
@@ -1128,9 +1128,9 @@ def test_projected_models_respect_hard_off_and_readiness(
     monkeypatch.setattr(embeddings, "rerank_pairs", model_called)
     monkeypatch.setattr(embeddings, "clip_enabled", model_called)
     monkeypatch.setattr(embeddings, "ranking_enabled", model_called)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
 
     disabled = projection_runtime.find_projected_hits(
         tmp_path,
@@ -1147,9 +1147,9 @@ def test_projected_models_respect_hard_off_and_readiness(
 
     monkeypatch.setattr(embeddings, "clip_enabled", clip_enabled)
     monkeypatch.setattr(embeddings, "ranking_enabled", ranking_enabled)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP")
-    monkeypatch.delenv("EXOMEM_DISABLE_RANKING")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP")
+    monkeypatch.delenv("EVERMATTER_DISABLE_RANKING")
     monkeypatch.setattr(readiness, "should_defer", lambda _component: True)
     warming = projection_runtime.find_projected_hits(
         tmp_path,

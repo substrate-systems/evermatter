@@ -9,7 +9,7 @@ from pathlib import Path
 from import_guidance import checks, session_close, session_score, skill_fit_score
 from import_guidance.skill_fit_score import KEYED, NEW
 
-from exomem.kbdir import kb_prefix
+from evermatter.kbdir import kb_prefix
 
 SEEDS = session_close.suite_dir().parent / "method-activation" / "seeds"
 TRIP = "Skills/trip-planning/SKILL.md"

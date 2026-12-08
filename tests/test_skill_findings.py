@@ -14,9 +14,9 @@ from test_skill_block import CHECK, MEETING, _skill_page
 from test_skills_context import KB, _activate, _names, _refresh, skills_vault
 from test_skills_extension import _cap_below_full
 
-from exomem import audit as audit_module
-from exomem import create_file, set_frontmatter_field, skill_files, skill_findings, vault_skills
-from exomem.governance import principal
+from evermatter import audit as audit_module
+from evermatter import create_file, set_frontmatter_field, skill_files, skill_findings, vault_skills
+from evermatter.governance import principal
 
 BAD = f"{KB}/Skills/bad/SKILL.md"
 

@@ -19,7 +19,7 @@ import pytest
 from conftest import initialize_vault_state_offline
 from starlette.testclient import TestClient
 
-from exomem import (
+from evermatter import (
     memory_schema,
     relation_registry,
     relation_review,
@@ -28,8 +28,8 @@ from exomem import (
     semantic_writes,
     server,
 )
-from exomem.__main__ import main
-from exomem.governance import principal as principal_module
+from evermatter.__main__ import main
+from evermatter.governance import principal as principal_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -421,18 +421,18 @@ _ALIAS_FEEDBACK_FIELDS = {
 def _cross_surface_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     vault = tmp_path / "empty-vault"
     shutil.copytree(
-        REPO_ROOT / "src" / "exomem" / "_scaffold" / "_Schema",
+        REPO_ROOT / "src" / "evermatter" / "_scaffold" / "_Schema",
         vault / "Knowledge Base" / "_Schema",
     )
     initialize_vault_state_offline(vault, source="category feedback cross-surface fixture")
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "leases"))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", _CROSS_SURFACE_REST_KEY)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "leases"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", _CROSS_SURFACE_REST_KEY)
     return vault, server.build_server(require_auth=False)
 
 

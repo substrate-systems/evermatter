@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from exomem import find_corpus
+from evermatter import find_corpus
 
 
 def _page(path: Path, title: str) -> None:
@@ -15,7 +15,7 @@ def _page(path: Path, title: str) -> None:
 def test_cache_respects_bound_and_evicts_least_recently_used(
     tmp_path: Path, monkeypatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PAGE_CACHE_SIZE", "2")
+    monkeypatch.setenv("EVERMATTER_PAGE_CACHE_SIZE", "2")
     cache = find_corpus.FrontmatterCache()
     first = tmp_path / "first.md"
     second = tmp_path / "second.md"
@@ -33,7 +33,7 @@ def test_cache_respects_bound_and_evicts_least_recently_used(
 
 
 def test_cache_hit_within_bound_does_not_parse_again(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_PAGE_CACHE_SIZE", "2")
+    monkeypatch.setenv("EVERMATTER_PAGE_CACHE_SIZE", "2")
     page = tmp_path / "page.md"
     _page(page, "First title")
     cache = find_corpus.FrontmatterCache()
@@ -55,7 +55,7 @@ def test_cache_hit_within_bound_does_not_parse_again(tmp_path: Path, monkeypatch
 
 
 def test_mtime_change_invalidates_entry_within_bound(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_PAGE_CACHE_SIZE", "2")
+    monkeypatch.setenv("EVERMATTER_PAGE_CACHE_SIZE", "2")
     page = tmp_path / "page.md"
     _page(page, "Original title")
     cache = find_corpus.FrontmatterCache()
@@ -129,8 +129,8 @@ def test_same_size_content_change_with_unchanged_stat_invalidates_entry(
 
 def test_byte_budget_evicts_lru_without_retaining_oversized_pages(tmp_path, monkeypatch):
     # Count-only caching retains arbitrarily large bodies and normalized copies.
-    monkeypatch.setenv("EXOMEM_PAGE_CACHE_SIZE", "10")
-    monkeypatch.setenv("EXOMEM_PAGE_CACHE_BYTES", "40000")
+    monkeypatch.setenv("EVERMATTER_PAGE_CACHE_SIZE", "10")
+    monkeypatch.setenv("EVERMATTER_PAGE_CACHE_BYTES", "40000")
     cache = find_corpus.FrontmatterCache()
     paths = [tmp_path / (name + ".md") for name in ("first", "second", "third")]
     for path in paths:
@@ -147,7 +147,7 @@ def test_byte_budget_evicts_lru_without_retaining_oversized_pages(tmp_path, monk
 
 def test_byte_charge_is_retired_on_replacement_and_invalidation(tmp_path, monkeypatch):
     # A stale charge must not evict an unrelated page after a rewrite or removal.
-    monkeypatch.setenv("EXOMEM_PAGE_CACHE_BYTES", "18000")
+    monkeypatch.setenv("EVERMATTER_PAGE_CACHE_BYTES", "18000")
     cache = find_corpus.FrontmatterCache()
     first, second = tmp_path / "first.md", tmp_path / "second.md"
     first.write_text("LARGE " * 700)
@@ -170,7 +170,7 @@ def test_byte_charge_is_retired_on_replacement_and_invalidation(tmp_path, monkey
 def test_budgeted_page_does_not_retain_lazy_word_sets(tmp_path, monkeypatch):
     import weakref
 
-    monkeypatch.setenv("EXOMEM_PAGE_CACHE_BYTES", "60000")
+    monkeypatch.setenv("EVERMATTER_PAGE_CACHE_BYTES", "60000")
     path = tmp_path / "words.md"
     path.write_text(" ".join("token" + str(n) for n in range(2000)))
     page = find_corpus.FrontmatterCache().get(path, tmp_path)
@@ -185,7 +185,7 @@ def test_simultaneous_misses_do_not_leave_ghost_byte_charges(tmp_path, monkeypat
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    monkeypatch.setenv("EXOMEM_PAGE_CACHE_BYTES", "15000")
+    monkeypatch.setenv("EVERMATTER_PAGE_CACHE_BYTES", "15000")
     path = tmp_path / "shared.md"
     path.write_text("WORK " * 500)
     cache = find_corpus.FrontmatterCache()

@@ -4,7 +4,7 @@ Contract: openspec/changes/close-memory-loop tasks 3.3, 3.5, 3.6 and 3.7, with
 the live-enablement gate of task 5.5. A candidate names a typed destination for
 an existing writer (a closed curation step its route owns), never a free-form
 effect. `resume` is the episode's executor and refuses with
-`episode_workflow_disabled` unless the service sets `EXOMEM_EPISODE_WORKFLOW`,
+`episode_workflow_disabled` unless the service sets `EVERMATTER_EPISODE_WORKFLOW`,
 a feature switch rather than an authority boundary.
 """
 
@@ -19,12 +19,12 @@ import pytest
 from starlette.testclient import TestClient
 from test_managed_collections_migration import coordinator_url as coordinator_url
 
-from exomem import commands, curation, episode_store, episode_workflow, memory_refs, server
-from exomem import episode_model as model
-from exomem import schema as schema_module
-from exomem.__main__ import main as cli_main
-from exomem.episode_store import EpisodeStore
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter import commands, curation, episode_store, episode_workflow, memory_refs, server
+from evermatter import episode_model as model
+from evermatter import schema as schema_module
+from evermatter.__main__ import main as cli_main
+from evermatter.episode_store import EpisodeStore
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 KEY = "ep-" + "5e" * 16
 ENTITY = "Knowledge Base/Entities/Organizations/Marsh Dyeworks.md"
@@ -327,16 +327,16 @@ def test_arguments_of_another_action_are_refused(vault: Path, owner) -> None:
 
 def _rest_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    for leaky in ("EXOMEM_UPLOAD_TOKEN", "EXOMEM_CF_ACCESS_TEAM_DOMAIN", "EXOMEM_CF_ACCESS_AUD"):
+    for leaky in ("EVERMATTER_UPLOAD_TOKEN", "EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "EVERMATTER_CF_ACCESS_AUD"):
         monkeypatch.delenv(leaky, raising=False)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     return TestClient(server.build_server(require_auth=False).http_app())
 
 
 def test_three_doors_reach_one_leaf_and_refuse_untyped_fields(
     vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], disabled
 ) -> None:
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     with request_scope(owner_principal(surface="mcp")):
         _record(vault)
     client = _rest_client(monkeypatch)
@@ -390,7 +390,7 @@ def test_three_doors_reach_one_leaf_and_refuse_untyped_fields(
 def test_an_enabled_resume_reports_its_receipts_through_the_rest_door(
     vault: Path, monkeypatch: pytest.MonkeyPatch, enabled
 ) -> None:
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     with request_scope(owner_principal(surface="mcp")):
         _record(vault)
         _three_notes(vault)
@@ -521,7 +521,7 @@ def _prepare_slice(vault: Path, recap_ref: str) -> None:
 
 def _link_supplier(vault: Path) -> dict:
     """Hydrate the note by an accepted relation to the recap it cites, not a second page."""
-    from exomem import deferred_index, epistemic_graph, find, index_sync, semantic_contract
+    from evermatter import deferred_index, epistemic_graph, find, index_sync, semantic_contract
 
     note = "Knowledge Base/Notes/Insights/indigo-vat-thesis.md"
     # Publish the writers' derived state the way the service does: the graph,
@@ -534,7 +534,7 @@ def _link_supplier(vault: Path) -> dict:
             break
         index_sync.drain_graph_work(vault, limit=64)
     with pytest.MonkeyPatch.context() as patch:
-        patch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+        patch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
         semantic_contract.build_corpus_context(vault)
         review = commands.op_review_memory(vault, mode="relation-queue")
     item = next(
@@ -696,7 +696,7 @@ def test_synthetic_slice_runs_through_existing_writers_with_nothing_unexpressed(
 
 
 def _fresh_session_index(vault: Path) -> None:
-    from exomem import find, lexstore, working_set_index, working_set_runtime
+    from evermatter import find, lexstore, working_set_index, working_set_runtime
 
     find.clear_cache()
     lexstore.ensure_fresh(vault)
@@ -783,7 +783,7 @@ def test_a_shared_name_with_two_owners_is_not_resolved_to_either(vault: Path, en
 def test_an_unready_index_says_warming_instead_of_claiming_currentness(
     vault: Path, monkeypatch: pytest.MonkeyPatch, enabled
 ) -> None:
-    from exomem import freshness, readiness, working_set_runtime
+    from evermatter import freshness, readiness, working_set_runtime
 
     with request_scope(owner_principal(surface="mcp")):
         _seed_entity(vault)
@@ -1504,7 +1504,7 @@ def test_native_source_commit_recovers_after_lost_ack_and_output_deletion(vault,
 
 def test_a_withheld_preserved_original_reads_back_exactly_like_a_deleted_one(vault, enabled):
     """Coverage must not tell a caller that an original withheld from it still exists."""
-    from exomem.governance import egress, membership, policy
+    from evermatter.governance import egress, membership, policy
 
     client = RequestPrincipal(audience_id="client-a", surface="mcp")
     originals = {}
@@ -1555,7 +1555,7 @@ def test_a_withheld_preserved_original_reads_back_exactly_like_a_deleted_one(vau
 @pytest.mark.usefixtures("duplicate_index")
 @pytest.mark.parametrize("route", ["source", "evidence"])
 def test_known_native_preservation_does_not_seal_an_inert_leaf(vault, owner, route):
-    from exomem import add
+    from evermatter import add
 
     original = commands.op_preserve_evidence(
         vault, scope="study", category="accounts", filename="known.bin", content="Already retained bytes."
@@ -1621,7 +1621,7 @@ class ProcessDeath(BaseException):
 
 def _resume_through_the_dispatcher(vault: Path, journal_digest: str) -> dict:
     """`resume` as every door runs it, under the vault mutation boundary that the dispatcher holds."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     command = next(item for item in commands.product_commands_for("mcp") if item.name == "episode_memory")
     return writer_lease.invoke_command(
@@ -1650,9 +1650,9 @@ def _routed_preservation(vault: Path, kind: str, filename: str) -> tuple[dict, d
 def _coordinate_writes(monkeypatch: pytest.MonkeyPatch, url: str, topology: str) -> None:
     """Take the vault's writer lease from the coordinator at `url`, in a `topology` deployment."""
     for name, value in {
-        "EXOMEM_WRITER_LEASE_URL": url, "EXOMEM_WRITER_LEASE_TOPOLOGY": topology,
-        "EXOMEM_WRITER_LEASE_VAULT_ID": "episode", "EXOMEM_WRITER_LEASE_REPLICA_ID": "service",
-        "EXOMEM_WRITER_LEASE_TOKEN": "lease",
+        "EVERMATTER_WRITER_LEASE_URL": url, "EVERMATTER_WRITER_LEASE_TOPOLOGY": topology,
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "episode", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
+        "EVERMATTER_WRITER_LEASE_TOKEN": "lease",
     }.items():
         monkeypatch.setenv(name, value)
 
@@ -1666,7 +1666,7 @@ def _publication_record(vault: Path, leaf: dict, attempt: int) -> Path:
 @pytest.mark.parametrize("kind", ["capture-source", "preserve-evidence"])
 def test_moved_core_after_partial_native_publication_stays_uncertain(vault, owner, enabled, monkeypatch, kind):
     """An original that began publishing must never publish again after someone moves its installed core file."""
-    from exomem import vault as vault_writes
+    from evermatter import vault as vault_writes
 
     original, leaf, native, disposed = _routed_preservation(vault, kind, "moved.bin")
     core = {vault / item["path"] for item in native["core"]}
@@ -1711,7 +1711,7 @@ def test_native_attempt_stopped_before_first_install_retries_once(vault, owner, 
 
     A single-host coordinator keeps writer authority on this host, so it proves as much as no coordinator.
     """
-    from exomem import vault as vault_writes
+    from evermatter import vault as vault_writes
 
     if lease == "single-host":
         _coordinate_writes(monkeypatch, request.getfixturevalue("coordinator_url"), lease)
@@ -1745,7 +1745,7 @@ def test_native_attempt_stopped_before_first_install_retries_once(vault, owner, 
 
 def test_failed_rollback_then_kill_keeps_native_attempt_uncertain(vault, owner, enabled, monkeypatch):
     """A batch whose rollback left a core path behind must stay uncertain when its failed receipt is lost too."""
-    from exomem import vault as vault_writes
+    from evermatter import vault as vault_writes
 
     _original, leaf, native, disposed = _routed_preservation(vault, "preserve-evidence", "rollback.bin")
     core = {vault / item["path"] for item in native["core"]}
@@ -1786,7 +1786,7 @@ def test_failed_rollback_then_kill_keeps_native_attempt_uncertain(vault, owner, 
 
 def test_native_attempt_under_a_multi_host_lease_stays_uncertain(vault, owner, enabled, monkeypatch, coordinator_url):
     """An unstarted record proves nothing when another host can take writer authority before `started` reaches it."""
-    from exomem import vault as vault_writes
+    from evermatter import vault as vault_writes
 
     _coordinate_writes(monkeypatch, coordinator_url, "multi-host")
     _original, leaf, native, disposed = _routed_preservation(vault, "preserve-evidence", "elsewhere.bin")
@@ -1810,7 +1810,7 @@ def test_native_attempt_under_a_multi_host_lease_stays_uncertain(vault, owner, e
 
 def test_missing_publication_record_keeps_native_attempt_uncertain(vault, owner, enabled, monkeypatch):
     """An attempt without its publication record, as one from an earlier release, must never be proved unpublished."""
-    from exomem import vault as vault_writes
+    from evermatter import vault as vault_writes
 
     _original, leaf, native, disposed = _routed_preservation(vault, "preserve-evidence", "unrecorded.bin")
 
@@ -1859,7 +1859,7 @@ def test_native_planning_add_update_and_triage_keep_exact_owner_history(vault, o
     """Episode Planning effects must use native defaults, guarded corrections and triage history."""
     from test_planning_mutation import _manifest
 
-    from exomem import plan_memory
+    from evermatter import plan_memory
 
     collection = "Knowledge Base/Planning/Work/_collection.md"
     plan_memory.plan_memory(vault, "create", manifest_path=collection, manifest_text=_manifest(), why="Retain intended work.")
@@ -1897,10 +1897,10 @@ def test_native_store_planning_recovers_canonical_commit_without_item_files(vaul
     """A lost store acknowledgement must recover from the canonical transaction before any file view exists."""
     from test_planning_mutation import _manifest
 
-    from exomem import plan_memory
-    from exomem.collection_store import connection
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance.principal import library_scope
+    from evermatter import plan_memory
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance.principal import library_scope
 
     class PowerLoss(BaseException):
         pass
@@ -1973,7 +1973,7 @@ def test_planning_source_intent_rechecks_at_the_native_publication_boundary(vaul
     """A changed intent input during Planning audit preparation must prevent the canonical item write."""
     from test_planning_mutation import _manifest
 
-    from exomem import plan_memory, provenance, records
+    from evermatter import plan_memory, provenance, records
 
     original = commands.op_preserve_evidence(vault, scope="study", category="accounts", filename="intent.bin", content="Retained intent input.")
     source = vault / original["sidecar_path"]
@@ -2011,7 +2011,7 @@ def test_native_container_coverage_requires_every_preserved_payload(vault, owner
 
     from test_document_containers import container_bytes
 
-    from exomem import preserve
+    from evermatter import preserve
 
     data = container_bytes([("account.pdf", b"first retained payload"), ("appendix.docx", b"second retained payload")])
     original = preserve.preserve_stream(vault, scope="incoming", category="bundles", filename="account.asice", stream=io.BytesIO(data))
@@ -2044,7 +2044,7 @@ def test_native_container_rebuild_cannot_swap_sealed_member_identities(vault, ow
 
     from test_document_containers import container_bytes
 
-    from exomem import document_containers, preserve
+    from evermatter import document_containers, preserve
 
     data = container_bytes([("account.pdf", b"first retained payload"), ("appendix.docx", b"second retained payload")])
     original = preserve.preserve_stream(vault, scope="incoming", category="bundles", filename="account.asice", stream=io.BytesIO(data))

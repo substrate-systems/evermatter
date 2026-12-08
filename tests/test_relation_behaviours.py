@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import relation_registry
-from exomem.vocabulary import registry as vocabulary_registry
+from evermatter import relation_registry
+from evermatter.vocabulary import registry as vocabulary_registry
 
 OVERLAY = """\
 schema_version: 1

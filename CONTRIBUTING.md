@@ -69,7 +69,7 @@ which is exactly how it gets dropped when the chain is reproduced by hand.
 - **Python inside the package:** import `mode.windows_machine_wide_root()`.
   Nothing else may re-derive the chain; `tests/test_windows_machine_wide_root.py`
   fails if a new file does.
-- **The standalone hook scripts** under `src/exomem/_hooks/` run as bare files
+- **The standalone hook scripts** under `src/evermatter/_hooks/` run as bare files
   under the client's interpreter and cannot import the package, so they carry a
   deliberate mirror. The same test pins their spelling.
 - **PowerShell** cannot import a Python helper either. Use the same split --
@@ -112,20 +112,20 @@ barrier entry.
 
 ## The skill scaffold is hand-authored — keep it generic
 
-`src/exomem/_scaffold/_Schema/` (the skill shipped to new users via `init` /
+`src/evermatter/_scaffold/_Schema/` (the skill shipped to new users via `init` /
 `install-skill`) is a **hand-authored, deliberately-generic starter** — a lean
 example schema, not a copy of any private vault. Edit it directly.
 
 **The one rule: keep it generic.** `tests/test_scaffold_no_leak.py` fails if any
 personal name, product, podcast, domain, or vault-structure label appears in the
-scaffold — or anywhere under `src/exomem/`. That test is the hard wall against the
+scaffold — or anywhere under `src/evermatter/`. That test is the hard wall against the
 leak class that once shipped a maintainer's real names into a friend's clone. If
 it flags a token, genericize it (don't add it to an allowlist).
 
 ### Maintainer-only: the personal claude.ai skill
 The maintainer derives a personal claude.ai `.skill` zip via
 `scripts/rebuild-schema-zip.py`, which reads the **public scaffold**
-(`src/exomem/_scaffold/_Schema/`) and overlays their real `project-keys.yaml` from
+(`src/evermatter/_scaffold/_Schema/`) and overlays their real `project-keys.yaml` from
 their vault. There is no private canonical or marker system — the scaffold is the
 single source. That path is maintainer-only and unrelated to the public scaffold
 above; contributors can ignore it.
@@ -140,7 +140,7 @@ unprotected `cla-signatures` branch, which must exist with that file before the 
 allowlisted by exact login.
 
 Your Contribution keeps its path's licence: FSL-1.1-ALv2 by default, and Apache-2.0
-under `plugins/` and `src/exomem/_scaffold/` (the map is in the README). The CLA lets the
+under `plugins/` and `src/evermatter/_scaffold/` (the map is in the README). The CLA lets the
 maintainer relicense. It promises that each public version that includes your Contribution
 is available under an OSI-approved licence no later than two years after it is first made
 available, and stays available under that licence.

@@ -26,7 +26,7 @@ def _make_run(tmp_path, variants=("helpful_history",), *, contract_revision=None
     product_root = _product_root(tmp_path)
     asyncio.run(run_utility(
         tmp_path / "run", seed=7, product_root=product_root, python=Path(sys.executable),
-        tokenizer_path=product_root / "src" / "exomem" / "_scaffold" / "_Schema" / "SKILL.md",
+        tokenizer_path=product_root / "src" / "evermatter" / "_scaffold" / "_Schema" / "SKILL.md",
         profile="fixture", cap_usd=2.0, paid=True, approval_token="operator-approved",
         phase_seconds=5, variants=variants,
         identity_provider=lambda root: derive_preregistration_identity(

@@ -1,7 +1,8 @@
+# Release boundary: every module name here stays `exomem`; `uv run --no-sync` uses the project environment, which can predate this checkout; the D5 removal review flips it.
 # Build the speaker-diarization sidecar venv from a source checkout.
 #
 # The venv lives under the machine-local state root, keyed by the sidecar's lock
-# (see src/exomem/diarizer_sidecar.py). After it is built: set HUGGINGFACE_TOKEN
+# (see src/evermatter/diarizer_sidecar.py). After it is built: set HUGGINGFACE_TOKEN
 # (and accept the conditions for pyannote/speaker-diarization-3.1 and
 # pyannote/segmentation-3.0 on huggingface.co), set EVERMATTER_DIARIZE=1, and restart
 # the service.

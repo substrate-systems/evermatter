@@ -15,8 +15,8 @@ import pytest
 from governance_projection_support import verified_namespace
 from starlette.testclient import TestClient
 
-from exomem import embeddings, readiness, server, writer_lease
-from exomem.governance import (
+from evermatter import embeddings, readiness, server, writer_lease
+from evermatter.governance import (
     decisions,
     principal,
     projected_graph,
@@ -29,8 +29,8 @@ from exomem.governance import (
     projections,
     schema_v4,
 )
-from exomem.governance.policy import Policy, Rule, Scope
-from exomem.server_runtime import ServerRuntime
+from evermatter.governance.policy import Policy, Rule, Scope
+from evermatter.server_runtime import ServerRuntime
 
 _REST_KEY = "governance-oracle-key"
 _TRANSPORT_ONLY_HEADERS = frozenset({"date", "traceparent", "tracestate"})
@@ -552,11 +552,11 @@ def _wire_pages(
         "fixed_public_completion",
         lambda *_args, **_kwargs: nullcontext(),
     )
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", _REST_KEY)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", _REST_KEY)
     if query_vector is None:
-        monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     else:
-        monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
 
         def embed_query(_texts: list[str], *, is_query: bool) -> list[list[float]]:
             assert is_query is True
@@ -574,9 +574,9 @@ def _wire_pages(
     ):
         monkeypatch.setattr(readiness, "should_defer", lambda _lane: False)
     if clip_query_vector is None:
-        monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     else:
-        monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
         monkeypatch.setattr(embeddings, "clip_enabled", lambda: True)
         monkeypatch.setattr(
             embeddings,
@@ -584,14 +584,14 @@ def _wire_pages(
             lambda _query: list(clip_query_vector),
         )
     if rerank_scorer is None:
-        monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     else:
-        monkeypatch.delenv("EXOMEM_DISABLE_RANKING", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_RANKING", raising=False)
         monkeypatch.setattr(embeddings, "ranking_enabled", lambda: True)
         monkeypatch.setattr(embeddings, "rerank_pairs", rerank_scorer)
     writer_state = tmp_path / "writer-state"
     writer_state.mkdir()
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(writer_state))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(writer_state))
     monkeypatch.setattr(writer_lease, "start_server_lifecycle", lambda: None)
     writer_lease.reset_managers_for_tests()
     projection_runtime._clear_projected_continuations_for_tests()
@@ -948,9 +948,9 @@ def test_hot_runtime_reuse_keeps_principal_decisions_and_order_request_local(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     runtime = _projection_only_runtime(
         ("projectivequartz hidden owner-only source",)
     )

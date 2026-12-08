@@ -15,7 +15,7 @@ from _public_call import public_call
 from import_guidance import checks, session_close, session_score
 from import_guidance.session_close import Case
 
-from exomem import memory_refs
+from evermatter import memory_refs
 
 SEED = session_close.suite_dir() / "seeds" / "c01"
 PERSON = "Entities/People/Tavi Brennock.md"
@@ -154,7 +154,7 @@ def test_client_modes_keep_capture_and_fresh_configuration_separate_without_chan
             argv, settings = stage["argv"], stage["settings"]
             assert "--strict-mcp-config" in argv and "--include-hook-events" in argv
             assert argv[argv.index("--setting-sources") + 1] == "project"
-            assert json.loads(Path(argv[argv.index("--mcp-config") + 1]).read_text())["mcpServers"][checks.SERVER]["args"] == ["-m", "exomem", "--transport", "stdio"]
+            assert json.loads(Path(argv[argv.index("--mcp-config") + 1]).read_text())["mcpServers"][checks.SERVER]["args"] == ["-m", "evermatter", "--transport", "stdio"]
             if row["client_mode"] == "tool-only":
                 assert settings == {"disableAllHooks": True} and "--append-system-prompt-file" not in argv
             else:
@@ -457,7 +457,7 @@ def test_a_complete_fresh_answer_without_canonical_content_fails_even_if_it_repe
 
 
 def test_canonical_excerpts_activation_and_exact_units_reach_judgment_without_full_reads(tmp_path: Path) -> None:
-    from exomem.kbdir import kb_prefix
+    from evermatter.kbdir import kb_prefix
 
     selected = session_close.load_cases("c02")[0]
     key = session_score.refuse_unkeyed([selected])[selected.id]
@@ -695,7 +695,7 @@ def test_new_stdio_server_recalls_the_canonical_update_after_capture_closes(tmp_
     def transport(name: str) -> StdioTransport:
         return StdioTransport(
             command=sys.executable,
-            args=["-m", "exomem", "--transport", "stdio"],
+            args=["-m", "evermatter", "--transport", "stdio"],
             env=env,
             cwd=str(tmp_path),
             keep_alive=False,
@@ -759,18 +759,18 @@ def test_new_stdio_server_recalls_the_canonical_update_after_capture_closes(tmp_
 def test_working_set_actor_reaches_only_the_pinned_vault_and_neither_mode_reaches_a_live_service(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "parent-key")
-    pinned = {"EXOMEM_VAULT_PATH": str(tmp_path / "vault"), "PYTHONPATH": "arm/src", "HOME": "scratch-home"}
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "parent-key")
+    pinned = {"EVERMATTER_VAULT_PATH": str(tmp_path / "vault"), "PYTHONPATH": "arm/src", "HOME": "scratch-home"}
     plain = session_close.agent_env(tmp_path, case(), "mcp", pinned)
-    assert plain["EXOMEM_RETRIEVE_INJECT"] == "mcp" and "EXOMEM_VAULT_PATH" not in plain and "EXOMEM_RETRIEVE_INJECT_CLI" not in plain
+    assert plain["EVERMATTER_RETRIEVE_INJECT"] == "mcp" and "EVERMATTER_VAULT_PATH" not in plain and "EVERMATTER_RETRIEVE_INJECT_CLI" not in plain
     # The native-mode hook fetches its session context over REST, so on a host with a live service it would read that
     # service's vault unless the service file is pinned away.
-    assert "EXOMEM_REST_API_KEY" not in plain and not Path(plain["EXOMEM_SERVICE_ENV"]).exists()
+    assert "EVERMATTER_REST_API_KEY" not in plain and not Path(plain["EVERMATTER_SERVICE_ENV"]).exists()
     carried = session_close.agent_env(tmp_path, case(), "working_set", pinned)
-    assert carried["EXOMEM_RETRIEVE_INJECT"] == "working_set" and carried["EXOMEM_RETRIEVE_INJECT_CLI"] == "1"
+    assert carried["EVERMATTER_RETRIEVE_INJECT"] == "working_set" and carried["EVERMATTER_RETRIEVE_INJECT_CLI"] == "1"
     # The CLI rung needs the arm's vault; the REST rung must find no key, port or file of a live service.
-    assert carried["EXOMEM_VAULT_PATH"] == pinned["EXOMEM_VAULT_PATH"] and carried["HOME"] != "scratch-home"
-    assert "EXOMEM_REST_API_KEY" not in carried and not Path(carried["EXOMEM_SERVICE_ENV"]).exists()
+    assert carried["EVERMATTER_VAULT_PATH"] == pinned["EVERMATTER_VAULT_PATH"] and carried["HOME"] != "scratch-home"
+    assert "EVERMATTER_REST_API_KEY" not in carried and not Path(carried["EVERMATTER_SERVICE_ENV"]).exists()
     with pytest.raises(ValueError, match="--hook-inject"):
         session_close.run_all([], model="unused", repeats=1, out=tmp_path / "out", arms=[], hook_inject="stub")
 
@@ -793,7 +793,7 @@ def test_a_hook_service_run_lets_the_native_activation_hook_reach_the_arms_own_s
         "type": "http", "url": service.url + "/mcp", "headers": {"Authorization": f"Bearer {service.key}"},
     }
     hook = session_close.agent_env(tmp_path, probe_case, "mcp", env, service)
-    assert hook["EXOMEM_REST_PORT"] == str(service.port) and hook["EXOMEM_REST_API_KEY"] == service.key
+    assert hook["EVERMATTER_REST_PORT"] == str(service.port) and hook["EVERMATTER_REST_API_KEY"] == service.key
     with session_close.serving(service, env, tmp_path / "logs" / "hook-service.log"):
         assert session_close.hook_service_probe(arm, tmp_path, probe_case, env, "mcp", service) is None
     # The same probe with nothing listening on the port: the hook's session call reaches no server.
@@ -817,7 +817,7 @@ def test_the_method_activation_seed_takes_a_records_write_and_a_plan_write_throu
     from import_guidance.recording import Arm
     from import_guidance.session_seed import OPERATOR_ENV
 
-    from exomem.kbdir import kb_dirname
+    from evermatter.kbdir import kb_dirname
 
     arm = Arm("test", Path(__file__).resolve().parents[1])
     case = session_close.load_cases("m01", session_close.suite_dir().parent / "method-activation")[0]

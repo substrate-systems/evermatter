@@ -5,13 +5,13 @@ from uuid import UUID
 
 from test_planning_mutation import _manifest
 
-from exomem import bm25, freshness, index_sync
+from evermatter import bm25, freshness, index_sync
 
 
 def test_planning_manifest_is_discoverable_but_raw_items_are_structured_only(
     tmp_path: Path,
 ) -> None:
-    from exomem.recall_policy import is_recall_candidate, is_structured_only_path
+    from evermatter.recall_policy import is_recall_candidate, is_structured_only_path
 
     directory = tmp_path / "Knowledge Base" / "Planning" / "Work"
     items = directory / "Items"
@@ -44,9 +44,9 @@ item_schema:
 
 def test_every_collection_profile_layer_is_structured_only_in_any_letter_case(tmp_path: Path) -> None:
     # A profile layer that recall policy did not read from the profiles would leak raw items into recall.
-    from exomem.collection_profiles import PROFILES
-    from exomem.kbdir import managed_join
-    from exomem.recall_policy import is_structured_only_path
+    from evermatter.collection_profiles import PROFILES
+    from evermatter.kbdir import managed_join
+    from evermatter.recall_policy import is_structured_only_path
 
     for profile in PROFILES.values():
         layer = profile.placement_layer
@@ -55,7 +55,7 @@ def test_every_collection_profile_layer_is_structured_only_in_any_letter_case(tm
 
 
 def _seed_thousand_planning_items(tmp_path: Path) -> tuple[Path, Path]:
-    from exomem.planning import add, create_collection
+    from evermatter.planning import add, create_collection
 
     manifest_path = "Knowledge Base/Planning/Scale/_collection.md"
     (tmp_path / "Knowledge Base").mkdir()
@@ -89,9 +89,9 @@ def _seed_thousand_planning_items(tmp_path: Path) -> tuple[Path, Path]:
 def test_thousand_planning_items_stay_out_of_recall_but_queries_remain_complete(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from exomem.planning import query
+    from evermatter.planning import query
 
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     manifest, first_item = _seed_thousand_planning_items(tmp_path)
 
     bm25.clear_cache()
@@ -144,7 +144,7 @@ def test_index_sync_keeps_planning_identity_but_purges_raw_items_semantically(
 
         return _capture
 
-    from exomem import embeddings, epistemic_graph, find, lexstore, memory_refs
+    from evermatter import embeddings, epistemic_graph, find, lexstore, memory_refs
 
     monkeypatch.setattr(memory_refs, "upsert_after_write", capture("identity"))
     monkeypatch.setattr(lexstore, "upsert_after_write", capture("lexical"))
@@ -173,7 +173,7 @@ def test_index_sync_keeps_planning_identity_but_purges_raw_items_semantically(
 
 
 def test_reconcile_purges_a_stale_planning_semantic_receipt(tmp_path: Path, monkeypatch) -> None:
-    from exomem import deferred_index, reconcile
+    from evermatter import deferred_index, reconcile
 
     _manifest, first_item = _seed_thousand_planning_items(tmp_path)
     raw = first_item.relative_to(tmp_path).as_posix()
@@ -183,7 +183,7 @@ def test_reconcile_purges_a_stale_planning_semantic_receipt(tmp_path: Path, monk
             "VALUES (?, 0, 0, 1)",
             (raw,),
         )
-    monkeypatch.setattr("exomem.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr("evermatter.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
 
     dry = reconcile.reconcile(tmp_path, dry_run=True)
     assert {item["component"] for item in dry.semantic_suppressed_drift} >= {"deferred_semantic"}

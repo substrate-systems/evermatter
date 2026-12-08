@@ -10,7 +10,7 @@ degraded retrieval, structured errors with remediations.
 
 The TUI is a thin client. Every knowledge read and write goes through the
 unified command registry via the same invocation seam as the CLI
-(`src/exomem/product_invoke.py`): identical coercion, vault resolution, owner
+(`src/evermatter/product_invoke.py`): identical coercion, vault resolution, owner
 principal, writer lease, and governance egress. It adds no second storage or
 retrieval path and never writes vault files directly.
 

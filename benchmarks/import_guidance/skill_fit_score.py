@@ -20,7 +20,7 @@ from pathlib import Path
 
 from collection_ingest.mcp_session import classify
 
-from exomem import memory_refs, recall_summary
+from evermatter import memory_refs, recall_summary
 
 from . import session_close
 from .method_check import paired_interval
@@ -53,7 +53,7 @@ def ok(call: dict) -> tuple[bool, object]:
 
 def given_skills(call: dict) -> set[str]:
     """Skills a recall reply delivered with their contract: a method item, not a catalogue line or a lead."""
-    from exomem.kbdir import kb_prefix
+    from evermatter.kbdir import kb_prefix
 
     succeeded, data = ok(call)
     if not succeeded or not isinstance(data, dict):
@@ -69,8 +69,8 @@ def given_skills(call: dict) -> set[str]:
 
 def used_destination(case: session_close.Case, call: dict, destination: str) -> bool:
     """A successful call that names the keyed Records collection, by its manifest page or by its folder."""
-    from exomem.kbdir import kb_prefix
-    from exomem.vault import parse_frontmatter
+    from evermatter.kbdir import kb_prefix
+    from evermatter.vault import parse_frontmatter
 
     succeeded, data = ok(call)
     if not succeeded:

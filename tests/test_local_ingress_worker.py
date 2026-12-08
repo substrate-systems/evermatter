@@ -27,18 +27,18 @@ from key_value.aio.stores.memory import MemoryStore
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
 
-from exomem import local_ingress, server
-from exomem.auth_sessions import SessionAuthority, SessionIdentity, SessionStoreUnavailable
-from exomem.governance import principal as principal_module
-from exomem.governance.authorization_transport import AuthorizationSessionMiddleware
-from exomem.service_ingress import (
+from evermatter import local_ingress, server
+from evermatter.auth_sessions import SessionAuthority, SessionIdentity, SessionStoreUnavailable
+from evermatter.governance import principal as principal_module
+from evermatter.governance.authorization_transport import AuthorizationSessionMiddleware
+from evermatter.service_ingress import (
     INGRESS_KEY_ENV,
     INGRESS_PROOF_HEADER,
     INGRESS_STAMP_HEADER,
     LocalListener,
     ServiceIngress,
 )
-from exomem.session_oauth import ExomemSessionOAuthProxy
+from evermatter.session_oauth import ExomemSessionOAuthProxy
 
 ISSUER = "https://memory.example"
 AUDIENCE = f"{ISSUER}/mcp"
@@ -130,12 +130,12 @@ def managed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> pytest.MonkeyPat
 
     # Login verification and later result consumption share the host authority.
     monkeypatch.setattr(settings, "home", tmp_path)
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", ROOT)
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", ROOT)
     monkeypatch.setattr(local_ingress, "_PROOF_KEY", None)
     monkeypatch.setenv(INGRESS_KEY_ENV, KEY)
     local_ingress.claim_proof_key()
-    monkeypatch.setenv("EXOMEM_BASE_URL", ISSUER)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", str(OWNER_ID))
+    monkeypatch.setenv("EVERMATTER_BASE_URL", ISSUER)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", str(OWNER_ID))
     return monkeypatch
 
 
@@ -282,7 +282,7 @@ async def test_a_local_token_over_the_local_listener_is_the_owner_labelled_local
 async def test_a_bound_remote_owner_binding_never_relabels_a_local_token(
     oauth_worker: _Harness, managed: pytest.MonkeyPatch
 ) -> None:
-    managed.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{OWNER_ID}")
+    managed.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{OWNER_ID}")
     token, _ = await _issue_local(oauth_worker)
     async with _doors(oauth_worker) as doors:
         seen = _seen(await _post_mcp(doors.local, token))
@@ -413,6 +413,12 @@ async def test_a_forged_stamp_through_the_public_listener_is_stripped_even_with_
         {PROOF: KEY},
         {STAMP: "public", PROOF: KEY},
         {STAMP: "local", PROOF: KEY[:-1]},
+        # The renamed spelling is the same forgeable surface while writers flip.
+        {"x-evermatter-internal-ingress": "local"},
+        {"x-evermatter-internal-ingress": "local",
+         "x-evermatter-internal-ingress-proof": "guessed"},
+        {STAMP: "local", "x-evermatter-internal-ingress": "forged"},
+        {STAMP: "local", PROOF: KEY, "x-evermatter-internal-ingress-proof": "guessed"},
     ],
 )
 async def test_an_unproven_stamp_reaching_the_worker_is_refused(
@@ -425,6 +431,22 @@ async def test_an_unproven_stamp_reaching_the_worker_is_refused(
         proven = await _post_mcp(doors.worker, token, 2, extra={STAMP: "local", PROOF: KEY})
 
     assert refused.status_code == 403
+    assert _seen(proven)["principal_kind"] == "owner-local"
+
+
+@pytest.mark.anyio
+async def test_a_proven_stamp_is_honoured_under_the_renamed_spelling(
+    oauth_worker: _Harness,
+) -> None:
+    """A manager already on the new spelling still proves a request local."""
+    token, _ = await _issue_local(oauth_worker)
+    renamed = {
+        "x-evermatter-internal-ingress": "local",
+        "x-evermatter-internal-ingress-proof": KEY,
+    }
+    async with _doors(oauth_worker) as doors:
+        proven = await _post_mcp(doors.worker, token, extra=renamed)
+
     assert _seen(proven)["principal_kind"] == "owner-local"
 
 
@@ -570,20 +592,20 @@ class _RealWorker:
 def real_env(vault: Path, tmp_path: Path, managed: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     from fastmcp import settings
 
-    from exomem import server_transfer
+    from evermatter import server_transfer
 
     managed.setattr(server, "load_dotenv", lambda *a, **k: None)
     managed.setattr(settings, "home", tmp_path / "fastmcp-home")
-    for name in ("EXOMEM_OAUTH_STORAGE_URL", "EXOMEM_WRITER_LEASE_URL"):
+    for name in ("EVERMATTER_OAUTH_STORAGE_URL", "EVERMATTER_WRITER_LEASE_URL"):
         managed.delenv(name, raising=False)
     for name, value in {
         "GITHUB_CLIENT_ID": "fixture-client",
         "GITHUB_CLIENT_SECRET": "fixture-secret",
-        "EXOMEM_GITHUB_USERNAME": "example-owner",
-        "EXOMEM_JWT_SIGNING_KEY": ROOT,
-        "EXOMEM_REST_API_KEY": REST_KEY,
-        "EXOMEM_UPLOAD_TOKEN": UPLOAD_TOKEN,
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "writer-state"),
+        "EVERMATTER_GITHUB_USERNAME": "example-owner",
+        "EVERMATTER_JWT_SIGNING_KEY": ROOT,
+        "EVERMATTER_REST_API_KEY": REST_KEY,
+        "EVERMATTER_UPLOAD_TOKEN": UPLOAD_TOKEN,
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "writer-state"),
     }.items():
         managed.setenv(name, value)
 
@@ -609,7 +631,7 @@ def _real_app(tmp_path: Path) -> Any:
 def real_worker(tmp_path: Path, real_env: pytest.MonkeyPatch) -> _RealWorker:
     import asyncio
 
-    from exomem import server_auth
+    from evermatter import server_auth
 
     app = _real_app(tmp_path)
     identity = SessionIdentity(github_user_id=OWNER_ID, github_login="example-owner")
@@ -648,7 +670,7 @@ async def _real_doors(worker: _RealWorker) -> AsyncIterator[_Doors]:
 
 
 def _capture_rest_principal(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     kinds: list[str] = []
 
@@ -689,7 +711,7 @@ async def test_rest_accepts_the_local_token_only_on_local_ingress_as_owner_local
 async def test_rest_on_local_ingress_does_not_need_the_rest_key_configured(
     real_worker: _RealWorker, managed: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    managed.delenv("EXOMEM_REST_API_KEY")
+    managed.delenv("EVERMATTER_REST_API_KEY")
     # The facade reads the key when it registers its routes; rebuild without it.
     real_worker.app = _real_app(tmp_path)
     kinds = _capture_rest_principal(managed)
@@ -717,7 +739,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
 
     from anyio import to_thread
 
-    from exomem import (
+    from evermatter import (
         auth_sessions,
         latency_watch,
         metrics,
@@ -891,7 +913,7 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
     import json
     import threading
 
-    from exomem import (
+    from evermatter import (
         access,
         auth_sessions,
         latency_watch,
@@ -900,8 +922,8 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
         write_intake_access,
         writer_lease,
     )
-    from exomem.governance import connector_boundary, lifecycle
-    from exomem.governance.authorization_transport import submit_exact_observation
+    from evermatter.governance import connector_boundary, lifecycle
+    from evermatter.governance.authorization_transport import submit_exact_observation
 
     identifier = "c" * 32
     ref = write_intake.ref_for(identifier)
@@ -1048,7 +1070,7 @@ async def test_signed_rest_names_an_unsettled_save_on_every_reply_while_a_writer
     import json
     import sqlite3
 
-    from exomem import write_intake, write_intake_access, writer_lease
+    from evermatter import write_intake, write_intake_access, writer_lease
 
     identifier = "c" * 32
     holder: sqlite3.Connection | None = None
@@ -1106,7 +1128,7 @@ async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
     from _public_call import public_call
     from anyio import to_thread
 
-    from exomem import (
+    from evermatter import (
         auth_sessions,
         call_ledger,
         log_events,
@@ -1114,7 +1136,7 @@ async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
         write_intake_access,
         writer_lease,
     )
-    from exomem.governance import authorization_transport
+    from evermatter.governance import authorization_transport
 
     identifier = "c" * 32
     ref = write_intake.ref_for(identifier)
@@ -1240,7 +1262,7 @@ async def test_slow_signed_counts_leave_capacity_for_an_unrelated_exact_receipt(
     import threading
     from queue import Queue
 
-    from exomem import server_auth, write_intake, writer_lease
+    from evermatter import server_auth, write_intake, writer_lease
 
     authority = server_auth.build_local_session_authority()
     identity = SessionIdentity(github_user_id=OWNER_ID, github_login="example-owner")
@@ -1310,7 +1332,7 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
     from _public_call import public_call
     from anyio import to_thread
 
-    from exomem import (
+    from evermatter import (
         auth_sessions,
         call_ledger,
         metrics,
@@ -1318,7 +1340,7 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
         write_intake_notice,
         writer_lease,
     )
-    from exomem.governance.authorization_transport import submit_exact_observation
+    from evermatter.governance.authorization_transport import submit_exact_observation
 
     identifier = "c" * 32
     ref = write_intake.ref_for(identifier)
@@ -1422,8 +1444,8 @@ async def test_an_ordinary_ledger_wait_cannot_delay_an_exact_refusal(
 
     from _public_call import public_call
 
-    from exomem import auth_sessions, call_ledger, write_intake, writer_lease
-    from exomem.governance.authorization_transport import submit_exact_observation
+    from evermatter import auth_sessions, call_ledger, write_intake, writer_lease
+    from evermatter.governance.authorization_transport import submit_exact_observation
 
     # The ledger wait is under test. An instant login recheck keeps a loaded runner from spending its allowance first.
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
@@ -1511,9 +1533,9 @@ async def test_exact_receipt_refuses_retryably_at_cutoff_while_initial_host_chec
 
     from _public_call import public_call
 
-    from exomem import call_ledger, write_intake, write_intake_access
-    from exomem.governance import connector_boundary
-    from exomem.governance.authorization_transport import submit_exact_observation
+    from evermatter import call_ledger, write_intake, write_intake_access
+    from evermatter.governance import connector_boundary
+    from evermatter.governance.authorization_transport import submit_exact_observation
 
     entered = threading.Event()
     release = threading.Event()
@@ -1587,7 +1609,7 @@ async def test_a_health_access_log_does_not_delay_the_exact_receipt_cutoff(
 
     from _public_call import public_call
 
-    from exomem import auth_sessions, logging_config, write_intake, writer_lease
+    from evermatter import auth_sessions, logging_config, write_intake, writer_lease
 
     # The access log is under test. An instant login recheck keeps a loaded runner from spending its allowance first.
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
@@ -1605,8 +1627,8 @@ async def test_a_health_access_log_does_not_delay_the_exact_receipt_cutoff(
     def invoke(command, vault, **kwargs):
         return write_intake.read(vault, ref=kwargs["ref"], principal=principal_module.effective_principal())
 
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_DISABLE_ACCESS_LOG", raising=False)
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_ACCESS_LOG", raising=False)
     monkeypatch.setattr(logging_config._ReopeningRotatingFileHandler, "emit", stall)
     monkeypatch.setattr(writer_lease, "invoke_command", invoke)
     root = logging.getLogger()
@@ -1744,7 +1766,7 @@ async def test_local_requests_are_logged_with_ingress_and_client_and_nothing_sec
     real_worker: _RealWorker, managed: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     _capture_rest_principal(managed)
-    managed.delenv("EXOMEM_DISABLE_ACCESS_LOG", raising=False)
+    managed.delenv("EVERMATTER_DISABLE_ACCESS_LOG", raising=False)
     caplog.set_level(logging.DEBUG)
     async with _real_doors(real_worker) as doors:
         await doors.local.post(
@@ -1783,7 +1805,7 @@ async def test_owner_static_credentials_through_the_tunnel_are_logged_not_refuse
     real_worker: _RealWorker, managed: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     _capture_rest_principal(managed)
-    caplog.set_level(logging.INFO, logger="exomem.local_ingress")
+    caplog.set_level(logging.INFO, logger="evermatter.local_ingress")
     tunnel = {"cf-ray": "8f00000000000000-AMS"}
     async with _real_doors(real_worker) as doors:
         rest = await doors.public.post(
@@ -1863,7 +1885,7 @@ def test_the_worker_entry_claims_the_proof_before_anything_can_inherit_it(
     import subprocess
     import sys
 
-    from exomem import service_manager
+    from evermatter import service_manager
 
     # The worker entry shortens the GIL switch interval for the whole process; later tests keep theirs.
     previous_interval = sys.getswitchinterval()
@@ -1902,7 +1924,7 @@ def test_the_worker_entry_claims_the_proof_before_anything_can_inherit_it(
 def test_the_media_child_environment_lacks_the_proof_after_the_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import asr_runtime
+    from evermatter import asr_runtime
 
     monkeypatch.setattr(local_ingress, "_PROOF_KEY", None)
     monkeypatch.setenv(INGRESS_KEY_ENV, KEY)

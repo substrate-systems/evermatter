@@ -27,9 +27,9 @@ from test_skills_context import (
     skills_vault,  # noqa: F401 - the fixture `trip_vault` builds on
 )
 
-from exomem import served_context, server, skill_block, skill_files, skills_extension
-from exomem.governance import egress, lifecycle, principal
-from exomem.governance import policy as policy_module
+from evermatter import served_context, server, skill_block, skill_files, skills_extension
+from evermatter.governance import egress, lifecycle, principal
+from evermatter.governance import policy as policy_module
 
 TRIP = f"{KB}/Skills/plan-a-trip"
 HOTEL = f"{KB}/Skills/book-a-hotel/SKILL.md"
@@ -322,7 +322,7 @@ def test_the_owner_is_served_when_a_bound_store_gives_its_view_a_filter(trip_vau
 
 
 def test_the_off_switch_empties_the_list_for_the_owner(trip_vault, monkeypatch):
-    monkeypatch.setenv("EXOMEM_ACTIVATION_SKILLS", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_SKILLS", "off")
 
     assert _list(trip_vault)["skills"] == []
 

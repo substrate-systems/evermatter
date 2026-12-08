@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 from fastmcp.tools.function_tool import FunctionTool
 
-from exomem import command_surface, edit_operations
-from exomem.commands import product_commands_for
+from evermatter import command_surface, edit_operations
+from evermatter.commands import product_commands_for
 
 
 def _adapter():

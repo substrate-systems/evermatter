@@ -1,6 +1,6 @@
 """The anchors an import or export Job checks its grant and presigned URLs against (contain-cloud-controller-compromise D2/D4).
 
-The cell reads them by name (src/exomem/cloud_grant.py); only the Jobs that move a cell's data receive them.
+The cell reads them by name (src/evermatter/cloud_grant.py); only the Jobs that move a cell's data receive them.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from .test_reconcile import _cluster_config
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 MIB = 1024 * 1024
-# The cell reads exactly these names (src/exomem/cloud_grant.py).
+# The cell reads exactly these names (src/evermatter/cloud_grant.py).
 ENDPOINT_ENV = "EXOMEM_CLOUD_OBJECT_STORE_ENDPOINT"
 BUCKET_ENV = "EXOMEM_CLOUD_OBJECT_STORE_BUCKET"
 GRANT_KEY_ENV = "EXOMEM_CLOUD_GRANT_PUBLIC_KEY"
@@ -92,7 +92,7 @@ def test_an_anchor_that_is_not_configured_is_not_rendered(render) -> None:
     assert GRANT_KEY_ENV not in env and env[BUCKET_ENV] == "cells-bucket"
 
 
-# The grant Substrate signed for an operation (src/exomem/cloud_grant.py verifies it); cellctl relays it opaquely.
+# The grant Substrate signed for an operation (src/evermatter/cloud_grant.py verifies it); cellctl relays it opaquely.
 GRANT = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJvcGVyYXRpb24iOiJleHBvcnQifQ.c2lnbmF0dXJl"
 
 
@@ -218,7 +218,7 @@ def test_the_urls_for_a_job_are_path_style() -> None:
 def test_the_query_of_a_job_url_holds_only_the_names_the_cell_admits() -> None:
     """Defect: a new parameter in a presigned URL turns every export into a refusal once the cell enforces.
 
-    The cell's list is `_PRESIGN_QUERY` in src/exomem/cloud_grant.py. It is the SigV4 presign names plus
+    The cell's list is `_PRESIGN_QUERY` in src/evermatter/cloud_grant.py. It is the SigV4 presign names plus
     the multipart, version and response names that these four URL kinds carry.
     """
     admitted = {"X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date", "X-Amz-Expires", "X-Amz-SignedHeaders",

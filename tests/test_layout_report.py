@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import doctor as doctor_module
-from exomem import layout, layout_report
-from exomem.__main__ import main
+from evermatter import doctor as doctor_module
+from evermatter import layout, layout_report
+from evermatter.__main__ import main
 
 KB = "Knowledge Base"
 RECORD = f"_Schema/{layout.RECORD_NAME}"
@@ -167,7 +167,7 @@ def test_a_store_that_cannot_be_read_is_an_unknown_layout_and_the_remedy_names_t
     vault: Path, monkeypatch
 ) -> None:
     """A store that cannot be read raises something other than `LayoutError`; the report must still answer."""
-    from exomem.vault_store import read
+    from evermatter.vault_store import read
 
     def broken(_root: Path, _rel: str):
         raise sqlite3.DatabaseError("store unreadable")
@@ -216,7 +216,7 @@ def test_a_failure_outside_the_store_does_not_send_the_person_to_the_store(
     vault: Path, monkeypatch
 ) -> None:
     """A wrapper name with a separator in it fails before any store is read. Blaming the store would send the person to the wrong place."""
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "inner/outer")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "inner/outer")
 
     found = layout_report.report(vault)
 

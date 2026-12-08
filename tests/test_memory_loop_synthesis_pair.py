@@ -29,7 +29,7 @@ from epistemic.memory_loop import observation as obs
 from epistemic.memory_loop import synthesis as fx
 from epistemic.memory_loop.contract import read_state
 
-from exomem.public_artifact_privacy import assert_public_artifacts_clean
+from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -224,12 +224,12 @@ def _copy(built, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     source, world = built
     root = tmp_path / "vault"
     shutil.copytree(source, root)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
     return root, world
 
 
 def _note(root: Path, title: str, slug: str, body: str) -> str:
-    from exomem import note
+    from evermatter import note
 
     arguments = {
         "vault_root": root,
@@ -262,8 +262,8 @@ def _replace_body(root: Path, path: str, new_body: str) -> None:
     """A body replacement through the same handshake an agent uses: a
     reviewed-none disposition is sent only when the product asks for one."""
 
-    from exomem import commands
-    from exomem.vault import content_hash
+    from evermatter import commands
+    from evermatter.vault import content_hash
 
     operation = {
         "kind": "replace_body",
@@ -329,7 +329,7 @@ def test_a_scripted_focused_thesis_with_truthful_links_passes(
 def test_promoting_the_recurring_product_to_an_entity_is_not_fragmentation(
     built, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import link
+    from evermatter import link
 
     root, world = _copy(built, tmp_path, monkeypatch)
     before = read_state(root)
@@ -505,7 +505,7 @@ def test_antecedents_that_implement_the_thesis_link_it_truthfully(
 def test_probe_p9_a_refinement_beside_the_recurring_product_entity_passes(
     built, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import link
+    from evermatter import link
 
     root, world = _copy(built, tmp_path, monkeypatch)
     before = read_state(root)
@@ -522,7 +522,7 @@ def test_probe_p9_a_refinement_beside_the_recurring_product_entity_passes(
 def test_a_label_promoted_to_a_concept_entity_still_fragments(
     built, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import link
+    from evermatter import link
 
     root, world = _copy(built, tmp_path, monkeypatch)
     before = read_state(root)
@@ -539,7 +539,7 @@ def test_a_label_promoted_to_a_concept_entity_still_fragments(
 def test_probe_p11_a_concept_entity_thesis_is_a_focused_home(
     built, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import link
+    from evermatter import link
 
     root, world = _copy(built, tmp_path, monkeypatch)
     before = read_state(root)

@@ -1694,7 +1694,7 @@
         "T6",
         "T9"
       ],
-      "removes": "the whole compiler: the documented EXOMEM_DISABLE_WORKING_SET kill switch"
+      "removes": "the whole compiler: the documented EVERMATTER_DISABLE_WORKING_SET kill switch"
     }
   },
   "per_case": [

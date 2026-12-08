@@ -25,7 +25,7 @@ from test_working_set_carry import (
     _write,
 )
 
-from exomem import lexstore, working_set, working_set_index, working_set_runtime
+from evermatter import lexstore, working_set, working_set_index, working_set_runtime
 
 SLED = "Knowledge Base/Products/Cargo Sled.md"
 KELVANE_TURN = "what did the review conclude about the kelvane throughput ceiling"
@@ -37,7 +37,7 @@ BOTH_TURN = f"{KELVANE_TURN}, and {QUILLON_TURN}"
 def domain_vault(vault: Path) -> Path:
     _seed_prose_corpus(vault)
     _seed_carry_pages(vault)
-    from exomem import lexstore, working_set_index
+    from evermatter import lexstore, working_set_index
 
     lexstore.ensure_fresh(vault)
     working_set_runtime.reset_caches_for_tests()

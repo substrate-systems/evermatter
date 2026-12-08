@@ -13,6 +13,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -72,6 +73,14 @@ IMPORT_EXECUTOR_NAME = "exomem-protected-executor"
 IMPORT_EXECUTOR_PORT = 8770
 IMPORT_EXECUTOR_CA_CONFIGMAP = "exomem-protected-executor-ca"
 IMPORT_REGISTRATION_LABEL = "exomem.io/import-registration"
+# A protected export's three Jobs reach the same executor through the platform's own account and one projected
+# volume. cellctl imports no Evermatter runtime, so these literals repeat src/evermatter/cloud_export_protocol.py;
+# a test in tests/test_manifests.py fails when either side moves.
+PROTECTED_EXPORTS_LABEL = "exomem.io/protected-exports"
+EXPORT_WORKER_ACCOUNT = "exomem-export-worker"
+EXPORT_AUTHORITY_VOLUME = "export-authority"
+EXPORT_AUTHORITY_DIR = "/run/exomem/export-authority"
+EXPORT_EXECUTOR_URL_ENV = "EXOMEM_CLOUD_EXPORT_EXECUTOR_URL"
 GATEWAY_POD_LABEL = "app.kubernetes.io/name"
 GATEWAY_POD_LABEL_VALUE = "exomem-cloud-gateway"
 CELL_PORT = 8765
@@ -111,14 +120,14 @@ MEDIA_STORE_OWNED_KEYS = frozenset(
      "max_object_bytes", "root", "growth_threshold"}
 )
 # D12: the hydration capacity the cell reads from the policy, a pair the store protocol fixes. The cell's
-# copy is `_HYDRATION_KEYS` in src/exomem/media_capacity.py; cellctl cannot import the cell, so change both.
+# copy is `_HYDRATION_KEYS` in src/evermatter/media_capacity.py; cellctl cannot import the cell, so change both.
 # tests/test_media_capacity.py fails when they differ.
 MEDIA_HYDRATION_KEYS = ("max_temporary_bytes", "max_hydrations")
 MEDIA_STORE_CONFIG_ENV = "EXOMEM_MEDIA_STORE_CONFIG"
 MEDIA_EDGE_URL_ENV = "EXOMEM_MEDIA_EDGE_URL"
 MEDIA_EDGE_CREDENTIAL_ENV = "EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE"
 # collect-released-media D3: the backup Job's collector credential, a Secret key that only that Job mounts.
-# The environment name is COLLECTOR_CREDENTIAL_FILE_ENV in src/exomem/media_collect.py; cellctl cannot import
+# The environment name is COLLECTOR_CREDENTIAL_FILE_ENV in src/evermatter/media_collect.py; cellctl cannot import
 # the cell, so tests/test_media_collection.py fails when they differ.
 MEDIA_COLLECTOR_CREDENTIAL_KEY = "media-edge-collector-credential"
 MEDIA_COLLECTOR_DIR = "/run/exomem/media-collector"
@@ -143,7 +152,7 @@ CATALOGUE_BUILD_CANCELLED_ANNOTATION = "exomem.io/catalogue-build-cancelled"
 CATALOGUE_BUILD_OUTCOME_ANNOTATION = "exomem.io/catalogue-build-outcome"
 CATALOGUE_BUILD_JOB_ANNOTATION = "exomem.io/catalogue-build-job"
 # restore-original-from-operator-offer D7: the operator's offer Job, whose Secret-backed request and name are one
-# closed protocol with `exomem cell-original-offer` (src/exomem/cell_original_offer.py); a test pins the two equal.
+# closed protocol with `exomem cell-original-offer` (src/evermatter/cell_original_offer.py); a test pins the two equal.
 JOB_KIND_ORIGINAL_OFFER = "original-offer"
 ORIGINAL_OFFER_NAME = "original-offer"
 ORIGINAL_OFFER_REQUEST_DIR = "/run/exomem/original-offer"
@@ -162,6 +171,7 @@ NO_PUBLIC_EGRESS_JOB_KINDS = (JOB_KIND_EXPORT_PACK, JOB_KIND_EXPORT_PAUSE, JOB_K
 JOB_EGRESS_POLICY = "job-egress"
 EXPORT_STAGING_DIR = "/staging"
 INIT_CONTAINER_NAME = "cell-init"
+CELL_CONTAINER_NAME = "exomem"
 POD_SECURITY_VERSION = "v1.35"
 
 # D5: the Secret key that tells cell-init the cell has a recorded backup.
@@ -305,6 +315,21 @@ class ResourceSettings:
 # it: requests.cpu, requests.memory and limits.cpu still equal the serving pod's
 # values, so a Job next to the serving pod is bounded by those.
 JOB_MEMORY_LIMIT_MIB = 1024
+# The decode budget of a cell pod that selects the `images` engine (spec
+# preserved-image-access, "Agents see stored images as image content": a Cloud
+# cell decodes each image in a bounded child): the child's
+# whole cap, measured against the image pixel ceiling with margin. It must
+# equal the runtime's image-view budget (media_brakes.IMAGES_VMDATA_MIB):
+# the scheduler sees the same number the child's VmData limit enforces.
+IMAGE_VIEW_MEMORY_MIB = 1024
+# The fraction of the pod's cgroup limit the media brakes admit work under —
+# media_brakes' default admission fraction, tied to it by test.
+MEDIA_ADMISSION_FRACTION = 0.8
+# The raise the scheduler sees. cgroup memory.max grows by the raise, but
+# admission takes only MEDIA_ADMISSION_FRACTION of it, so the raise is the
+# budget divided by the fraction: less, and ingestion loses headroom to the
+# image reserve the budget subtracts whole.
+IMAGE_VIEW_RAISE_MIB = math.ceil(IMAGE_VIEW_MEMORY_MIB / MEDIA_ADMISSION_FRACTION)
 # Requests of one backup/restore Job pod.
 JOB_CPU_REQUEST = "100m"
 JOB_MEMORY_REQUEST = "256Mi"
@@ -321,6 +346,16 @@ def _memory_mib(quantity: str) -> int:
 
 def _quota_memory_limit(memory_limit: str, jobs: int) -> str:
     return _memory(_memory_mib(memory_limit) + jobs * JOB_MEMORY_LIMIT_MIB)
+
+
+def raise_memory(quantity: str, mib: int) -> str:
+    """A Gi/Mi quantity raised by `mib` MiB."""
+    return _memory(_memory_mib(quantity) + mib)
+
+
+def memory_mib(quantity: str) -> int:
+    """A Gi/Mi memory quantity in MiB; anything else is a chart-value error."""
+    return _memory_mib(quantity)
 
 
 @dataclass(frozen=True)
@@ -415,6 +450,9 @@ class CellManifestSpec:
     grant_next_public_key: str = ""
     enforce_pod_templates: bool = False
     import_registration_url: str = ""
+    # The executor's export URL (its origin plus the protocol's export path), which is also the audience of the
+    # export Jobs' token. "" renders no protected export Job and no policy for one.
+    export_executor_url: str = ""
     protected_executor_namespace: str = ""
     # cloud-multimodal-processing D7: the media engines switched on in this cell,
     # comma-separated, or "" to leave the image's default (every engine off).
@@ -726,28 +764,45 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
     if spec.import_registration_url:
         if not spec.protected_executor_namespace:
             raise ValueError("import registration requires the protected executor namespace")
-        policies.append({
-            "apiVersion": "networking.k8s.io/v1",
-            "kind": "NetworkPolicy",
-            "metadata": {"name": "import-registration", "namespace": spec.namespace, "labels": _labels(spec)},
-            "spec": {
-                "podSelector": {
-                    "matchLabels": {**_selector_labels(spec), IMPORT_REGISTRATION_LABEL: "true"},
-                    "matchExpressions": [{"key": JOB_KIND_LABEL, "operator": "DoesNotExist"}],
-                },
-                "policyTypes": ["Egress"],
-                "egress": [
-                    {"to": [{
-                        "namespaceSelector": {"matchLabels": {
-                            "kubernetes.io/metadata.name": spec.protected_executor_namespace,
-                        }},
-                        "podSelector": {"matchLabels": {GATEWAY_POD_LABEL: IMPORT_EXECUTOR_NAME}},
-                    }], "ports": [{"protocol": "TCP", "port": IMPORT_EXECUTOR_PORT}]},
-                    dns_egress,
+        policies.append(_executor_egress_policy(
+            spec, "import-registration", {
+                "matchLabels": {**_selector_labels(spec), IMPORT_REGISTRATION_LABEL: "true"},
+                "matchExpressions": [{"key": JOB_KIND_LABEL, "operator": "DoesNotExist"}],
+            }, dns_egress))
+    if spec.export_executor_url:
+        if not spec.protected_executor_namespace:
+            raise ValueError("protected exports require the protected executor namespace")
+        policies.append(_executor_egress_policy(
+            spec, "export-executor", {
+                # Additive to job-egress and runtime-ingress: the pause and the pack gain only this one peer.
+                "matchExpressions": [
+                    {"key": JOB_KIND_LABEL, "operator": "In",
+                     "values": [JOB_KIND_EXPORT_PAUSE, JOB_KIND_EXPORT, JOB_KIND_EXPORT_PACK]},
                 ],
-            },
-        })
+            }, dns_egress))
     return policies
+
+
+def _executor_egress_policy(spec: CellManifestSpec, name: str, pod_selector: dict, dns_egress: dict) -> dict:
+    """One egress NetworkPolicy whose only peers are the protected executor and cluster DNS."""
+    return {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": name, "namespace": spec.namespace, "labels": _labels(spec)},
+        "spec": {
+            "podSelector": pod_selector,
+            "policyTypes": ["Egress"],
+            "egress": [
+                {"to": [{
+                    "namespaceSelector": {"matchLabels": {
+                        "kubernetes.io/metadata.name": spec.protected_executor_namespace,
+                    }},
+                    "podSelector": {"matchLabels": {GATEWAY_POD_LABEL: IMPORT_EXECUTOR_NAME}},
+                }], "ports": [{"protocol": "TCP", "port": IMPORT_EXECUTOR_PORT}]},
+                dns_egress,
+            ],
+        },
+    }
 
 
 def _b64(value: str) -> str:
@@ -939,7 +994,7 @@ def check_model_env(model_env: object) -> None:
         validated.add(internal)
 
 
-# The longest signed object the cell reads (src/exomem/cloud_origin.py MAX_TOKEN_CHARS). cellctl is a separate
+# The longest signed object the cell reads (src/evermatter/cloud_origin.py MAX_TOKEN_CHARS). cellctl is a separate
 # package and cannot import it; a longer value is no grant the cell would accept.
 MAX_GRANT_CHARS = 8 * 1024
 
@@ -1073,7 +1128,7 @@ def _init_env(spec: CellManifestSpec) -> list[dict]:
 
 def _containment_env(spec: CellManifestSpec) -> list[dict]:
     """The anchors a Job that moves a cell's data checks its grant and presigned URLs against
-    (src/exomem/cloud_grant.py names them). An anchor that is not configured is not rendered."""
+    (src/evermatter/cloud_grant.py names them). An anchor that is not configured is not rendered."""
     anchors = {
         "EXOMEM_CLOUD_OBJECT_STORE_ENDPOINT": spec.object_store_endpoint,
         "EXOMEM_CLOUD_OBJECT_STORE_BUCKET": spec.object_store_bucket,
@@ -1256,7 +1311,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                     ],
                     "containers": [
                         {
-                            "name": "exomem",
+                            "name": CELL_CONTAINER_NAME,
                             "image": spec.image,
                             "imagePullPolicy": "IfNotPresent",
                             "command": _cell_command([
@@ -1392,8 +1447,13 @@ FACE_INDEX_BACKUP_EXCLUDES = tuple(
 # restore-original-from-operator-offer D8: a pending kept copy holds an original's full bytes, which the backup already
 # holds in their place. Mirrors `reserved_paths.ORIGINAL_KEPT_COPY_NAMES`; tests/test_cell_original_offer.py pins it.
 ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES = ("/data/host/.local/state/exomem/state/*/original-fixity/*.kept",)
-STATE_BACKUP_EXCLUDES = (
-    *CATALOGUE_BACKUP_EXCLUDES, *FACE_INDEX_BACKUP_EXCLUDES, *ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES,
+# A cell keeps its state under the old or the new name until its state moves, so every exclude covers both.
+# Mirrors `cell_backup`, which excludes under `machine_paths.NAME` and `LEGACY_NAME`; cellctl cannot import it.
+_OLD_STATE_HOME, _NEW_STATE_HOME = "/data/host/.local/state/exomem/", "/data/host/.local/state/evermatter/"
+STATE_BACKUP_EXCLUDES = tuple(
+    pattern.replace(_OLD_STATE_HOME, home, 1)
+    for home in (_NEW_STATE_HOME, _OLD_STATE_HOME)
+    for pattern in (*CATALOGUE_BACKUP_EXCLUDES, *FACE_INDEX_BACKUP_EXCLUDES, *ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES)
 )
 
 
@@ -2146,6 +2206,26 @@ def _media_key_volume(spec: CellManifestSpec, keys: tuple[str, ...]) -> list[dic
                                              "items": [{"key": key, "path": MEDIA_FILES[key]} for key in keys]}}]
 
 
+def _protect_export_pod(spec: CellManifestSpec, pod: dict, container: dict) -> None:
+    """A protected export's Job holds no storage credential and no part URL: it calls the protected executor
+    with a projected token for the platform's export account, and the executor checks the Pod before it answers."""
+    if not spec.enforce_pod_templates:
+        raise ValueError("a protected export requires closed pod templates")
+    if not spec.export_executor_url:
+        raise ValueError("a protected export requires the protected executor URL")
+    pod["serviceAccountName"] = EXPORT_WORKER_ACCOUNT
+    container["env"] = [*container["env"], {"name": EXPORT_EXECUTOR_URL_ENV, "value": spec.export_executor_url}]
+    container["volumeMounts"] = [*container["volumeMounts"],
+                                 {"name": EXPORT_AUTHORITY_VOLUME, "mountPath": EXPORT_AUTHORITY_DIR, "readOnly": True}]
+    pod["volumes"] = [*pod["volumes"], {
+        "name": EXPORT_AUTHORITY_VOLUME,
+        "projected": {"defaultMode": 0o440, "sources": [
+            {"serviceAccountToken": {"audience": spec.export_executor_url, "expirationSeconds": 600, "path": "token"}},
+            {"configMap": {"name": IMPORT_EXECUTOR_CA_CONFIGMAP, "items": [{"key": "ca.pem", "path": "ca.pem"}]}},
+        ]},
+    }]
+
+
 def render_export_job(spec: CellManifestSpec, item, step: str, *, deadline_seconds: int, size=None,
                       part_urls: list[str] = (), media_mode: str | None = None) -> dict:
     """add-cloud-media-store D8: one step of the export.
@@ -2158,12 +2238,18 @@ def render_export_job(spec: CellManifestSpec, item, step: str, *, deadline_secon
       the in-cluster peers runtime-ingress gives every cell pod, the edge among them.
     - The upload mounts only the spool directory of staging and no media key, and sends the parts.
     - The verification sees only its signed object version, never a cell volume or a cell key Secret.
+
+    A protected row (`item.protected`) has no verification and no part URL: its pause, upload and pack each run
+    with `--protected` and the executor credential of `_protect_export_pod`, and the pack carries the grant.
     """
     staging = staging_claim_name(item.export_id)
+    protected = item.protected
     command = ["exomem", "cell-export", "--export-id", item.export_id]
     log_env = {"name": "EXOMEM_LOG_DIR", "value": "/tmp/exomem-logs"}
     config_env = {"name": MEDIA_STORE_CONFIG_ENV, "value": f"{MEDIA_DIR}/{MEDIA_FILES[MEDIA_STORE_CONFIG_KEY]}"}
     if step == VERIFY:
+        if protected:
+            raise ValueError("a protected export is read back by its pack, not by a verification Job")
         command += ["--part-bytes", str(size.part_bytes), "--max-bytes", str(size.max_bytes), "--verify",
                     "--archive-bytes", str(item.archive_bytes), "--archive-sha256", item.archive_sha256,
                     "--archive-version-id", item.archive_version_id]
@@ -2182,6 +2268,8 @@ def render_export_job(spec: CellManifestSpec, item, step: str, *, deadline_secon
         kind = JOB_KIND_EXPORT
     elif step == PAUSE:
         command += ["--phase", PAUSE, "--staging", EXPORT_STAGING_DIR, "--max-bytes", str(ARCHIVE_BOUND)]
+        if protected:
+            command.append("--protected")
         if media_mode is not None:
             command += ["--media-mode", media_mode]
         # Read-write like the import Jobs, not read-only like a backup: SQLite cannot
@@ -2201,6 +2289,10 @@ def render_export_job(spec: CellManifestSpec, item, step: str, *, deadline_secon
     elif step == PACK:
         command += ["--phase", PACK, "--staging", "/data", "--part-bytes", str(size.part_bytes),
                     "--max-parts", str(size.parts), "--max-bytes", str(size.max_bytes)]
+        if protected:
+            # The pack ends by its own deadline, which covers the readback, and checks the signed recipient itself.
+            command += ["--protected", "--deadline-seconds", str(deadline_seconds)]
+            command += _grant_args(item.operation_grant, kind="export", operation_id=item.export_id)
         pod = _job_pod_spec(spec, job_kind=JOB_KIND_EXPORT_PACK, command=[], data_read_only=False, repo="",
                             claim_name=staging, tolerate_cordon=spec.local_volume)
         container = pod["containers"][0]
@@ -2217,7 +2309,7 @@ def render_export_job(spec: CellManifestSpec, item, step: str, *, deadline_secon
             # A retained store's pause already refused an evicted original; its pack reads only staging.
             keys = (MEDIA_STORE_CONFIG_KEY,)
             env.append(config_env)
-        container["env"] = env
+        container["env"] = [*env, *_containment_env(spec)] if protected else env
         if keys:
             container["volumeMounts"] = [*container["volumeMounts"], *_media_mounts(spec)]
             pod["volumes"] = [*pod["volumes"], *_media_key_volume(spec, keys)]
@@ -2230,9 +2322,12 @@ def render_export_job(spec: CellManifestSpec, item, step: str, *, deadline_secon
         kind = JOB_KIND_EXPORT_PACK
     elif step == UPLOAD:
         command += ["--phase", UPLOAD, "--staging", "/data", "--max-bytes", str(size.max_bytes)]
-        for url in part_urls:
-            command += ["--part-url", url]
-        command += _grant_args(item.operation_grant, kind="export", operation_id=item.export_id)
+        if protected:
+            command.append("--protected")
+        else:
+            for url in part_urls:
+                command += ["--part-url", url]
+            command += _grant_args(item.operation_grant, kind="export", operation_id=item.export_id)
         pod = _job_pod_spec(spec, job_kind=JOB_KIND_EXPORT, command=[], data_read_only=False, repo="",
                             claim_name=staging, tolerate_cordon=spec.local_volume)
         container = pod["containers"][0]
@@ -2246,6 +2341,8 @@ def render_export_job(spec: CellManifestSpec, item, step: str, *, deadline_secon
         kind = JOB_KIND_EXPORT
     else:
         raise ValueError(f"unknown export step {step!r}")
+    if protected:
+        _protect_export_pod(spec, pod, container)
     labels = {**_selector_labels(spec), JOB_KIND_LABEL: kind}
     return {
         "apiVersion": "batch/v1", "kind": "Job",

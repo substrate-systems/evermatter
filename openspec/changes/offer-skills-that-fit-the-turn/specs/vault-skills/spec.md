@@ -18,7 +18,7 @@ The served `SKILL.md` SHALL be the page followed by a delimited trailer that ren
 - **THEN** the bytes are the page followed by the trailer holding the follow text and naming `book-a-train` as a skill from this server, and their digest equals the one listed
 
 #### Scenario: Turning skills off removes them from the extension
-- **WHEN** a deployment sets `EXOMEM_ACTIVATION_SKILLS=off`
+- **WHEN** a deployment sets `EVERMATTER_ACTIVATION_SKILLS=off`
 - **THEN** `skills/list` holds no skill
 
 #### Scenario: A new skill is listed without an install

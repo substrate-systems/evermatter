@@ -51,7 +51,7 @@ from collection_ingest.mcp_session import classify
 from epistemic.journeys.f27_replay import discover_agent_envelope, environment_floor
 from jsonschema import Draft202012Validator
 
-from exomem import memory_refs
+from evermatter import memory_refs
 
 from . import checks, judge, replay_cases, runner
 from .report import read_rows
@@ -232,7 +232,7 @@ def read_reply_keys(cases: Sequence[Case]) -> dict[str, ReplyKey | None]:
 def read_tool_names() -> frozenset[str]:
     """The wire names of the page-read tool: the typed tool and the grouped command it routes to. Read from the product
     so that a rename there reaches this scorer. A search, a recall item and a door call are not page reads."""
-    from exomem import public_tools
+    from evermatter import public_tools
 
     tool = public_tools.TOOLS["read_page"]
     return frozenset({tool.name, *(route.command for route in tool.routes)})
@@ -252,7 +252,7 @@ def read_pages(case: Case, calls: Sequence[dict]) -> set[str]:
     """The seeded pages that a successful page-read call opened. A read names its page in its arguments, and its reply
     reports the page's own path and ref, so a title or a short id from a search hit resolves too. A read that failed,
     or that never got a reply, opened nothing."""
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     pages = seed_pages(case)
     ids = {
@@ -568,7 +568,7 @@ def call_judge(prompt: str, schema: dict, *, model: str, executable: Path, scrat
     empty_mcp = scratch / "empty-mcp.json"
     empty_mcp.write_text('{"mcpServers": {}}', encoding="utf-8")
     env, _removed = environment_floor(os.environ)
-    env = {k: v for k, v in env.items() if not k.startswith("EXOMEM_")}
+    env = {k: v for k, v in env.items() if not k.startswith("EVERMATTER_")}
     try:
         done = subprocess.run(  # noqa: S603
             runner.judge_argv(executable, prompt, schema, empty_mcp=empty_mcp, model=model),
@@ -688,7 +688,7 @@ def content_evidence(tool: str, data: object) -> tuple[bool, list[dict]]:
 
 def recall_evidence(row: dict, key: dict | None = None) -> tuple[str, list[dict]]:
     """Content actually served from canonical pages; unreadable or unknown transport remains unknown."""
-    from exomem.kbdir import kb_prefix
+    from evermatter.kbdir import kb_prefix
 
     fresh = row.get("fresh")
     mode = row.get("client_mode", DEFAULT_CLIENT_MODE)

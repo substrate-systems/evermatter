@@ -27,7 +27,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     derived_drain,
     derived_receipts,
     epistemic_graph,
@@ -39,8 +39,8 @@ from exomem import (
     vault,
     writer_lease,
 )
-from exomem import find as find_module
-from exomem.derived_receipts import DerivedComponent
+from evermatter import find as find_module
+from evermatter.derived_receipts import DerivedComponent
 
 pytestmark = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="SQLite build lacks FTS5"
@@ -102,7 +102,7 @@ def _governed_write(
 
 
 def _only_receipt(root: Path) -> derived_receipts.DerivedBatchReceipt:
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     connection = sqlite3.connect(deferred_index.store_path(root))
     try:
@@ -138,8 +138,8 @@ def _one_pass(root: Path, *, mode_name: str = "normal", dispatch=None) -> int:
 
 @pytest.fixture(autouse=True)
 def _fast_ack_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     pending_recall.reset()
     find_module.clear_cache()
 
@@ -157,7 +157,7 @@ def live_catalogue(vault: Path) -> Path:
 
 def _word_vector(text: str) -> np.ndarray:
     """Deterministic bag-of-words vector: texts sharing words point alike."""
-    from exomem import embeddings
+    from evermatter import embeddings
 
     total = np.zeros(embeddings.VECTOR_DIM, dtype=np.float32)
     for word in text.lower().split():
@@ -172,9 +172,9 @@ def _word_vector(text: str) -> np.ndarray:
 @pytest.fixture
 def model_free_encoder(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Real embedding publication with a deterministic in-process encoder."""
-    from exomem import embeddings, readiness
+    from evermatter import embeddings, readiness
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     monkeypatch.setattr(readiness, "should_defer", lambda *_a, **_k: False)
@@ -339,7 +339,7 @@ def test_fast_acked_note_vector_row_is_readable_after_one_drain_pass(
     pending overlay no longer shadows them, so vector recall reads the note's
     own row rather than being withheld behind idle scheduler ticks.
     """
-    from exomem import embeddings
+    from evermatter import embeddings
 
     vault = live_catalogue
     rel = "Knowledge Base/Notes/Insights/visibility-vector.md"
@@ -414,7 +414,7 @@ def test_standalone_callers_keep_their_join_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Only the receipt-owned fan-out waives the wait; a library caller joins."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     monkeypatch.setattr(request_budget, "current", lambda: None)
 
@@ -445,8 +445,8 @@ def test_a_fast_acked_write_stays_visible_through_the_overlay_while_the_matrix_l
     that page's rows, and the caller's own acknowledged-but-undrained page is
     found, with its new content, through the pending overlay.
     """
-    from exomem import embeddings, readiness
-    from exomem.retrieval_explain import RetrievalTrace
+    from evermatter import embeddings, readiness
+    from evermatter.retrieval_explain import RetrievalTrace
 
     vault = live_catalogue
     base_rel = "Knowledge Base/Notes/Insights/lag-base.md"

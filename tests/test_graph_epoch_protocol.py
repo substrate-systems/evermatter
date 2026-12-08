@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, graph_sync, vault, writer_lease
-from exomem import vault_portability as portability
+from evermatter import epistemic_graph, graph_sync, vault, writer_lease
+from evermatter import vault_portability as portability
 
 
 def _checkpoint_payload(**changes: object) -> str:
@@ -604,7 +604,7 @@ def test_protocol_artifact_reader_rejects_fifo_without_blocking(
 def test_protocol_artifact_reader_rejects_replace_during_guarded_read(
     tmp_path: Path, artifact: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import held_fs
+    from evermatter import held_fs
 
     token = "0123456789abcdef01234567"
     path = {
@@ -616,7 +616,7 @@ def test_protocol_artifact_reader_rejects_replace_during_guarded_read(
     path.write_text(_valid_protocol_artifact(artifact), encoding="utf-8")
     replacement = path.with_suffix(".replacement")
     replacement.write_text(_valid_protocol_artifact(artifact), encoding="utf-8")
-    from exomem import state_paths
+    from evermatter import state_paths
 
     # Warm the state-dir anchor's capability probe: its probe READS a probe
     # file, and a patched read that replaces on first call would otherwise
@@ -858,7 +858,7 @@ def test_acknowledgement_readers_close_the_sidecar_they_open(
 def test_status_and_public_graph_availability_agree_on_missing_checkpoint_meta(
     tmp_path: Path,
 ) -> None:
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     note = tmp_path / "Knowledge Base/Notes/proof.md"
     vault.batch_atomic_write(
@@ -960,7 +960,7 @@ def test_graph_receipt_rejects_non_nfc_checkpoint_paths() -> None:
 
 
 def test_receipt_leaf_projection_never_copies_collection_paths() -> None:
-    from exomem.mutation_terminal import receipt_leaf_projection
+    from evermatter.mutation_terminal import receipt_leaf_projection
 
     receipt = {
         "_record_receipt": "exomem.records-mutation",

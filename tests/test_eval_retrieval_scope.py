@@ -20,7 +20,7 @@ def evaluator(monkeypatch: pytest.MonkeyPatch):
     # The standalone evaluator enables embeddings on import. Keep that change
     # local to the import so a lean test cannot alter later tests' environment.
     with monkeypatch.context() as env:
-        env.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+        env.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
         spec.loader.exec_module(module)
     return module
 
@@ -60,7 +60,7 @@ def test_golden_scope_explicitly_requests_its_historical_reserve(
 
 
 def test_existing_outside_kb_golden_target_is_still_retrieved(evaluator, vault: Path) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     golden = evaluator._load_golden(ROOT / "tests" / "golden" / "queries.yaml")
     reserve_cases = [entry for entry in golden if entry["scope"] == "kb"]

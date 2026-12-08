@@ -1,4 +1,4 @@
-"""Compute-mode resolution + per-machine config persistence (`exomem.mode`).
+"""Compute-mode resolution + per-machine config persistence (`evermatter.mode`).
 
 Torch-free policy layer: taxonomy/aliases, the env → config-file → legacy-alias →
 default precedence, the derived booleans (preload / release-when-idle / bulk-gpu),
@@ -14,12 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from exomem import mode
+from evermatter import mode
 
 
 def _service_profile(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
 
 
 def test_cloud_service_policy_does_not_inherit_stored_quiet_mode(
@@ -51,28 +51,28 @@ def test_cloud_service_policy_does_not_inherit_performance_caches(
 def test_invalid_cloud_resource_profile_is_rejected_without_echoing_value(
     monkeypatch: pytest.MonkeyPatch, cloud_enabled: bool, selection: str,
 ) -> None:
-    from exomem.cloud_cell import CloudConfigError
+    from evermatter.cloud_cell import CloudConfigError
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1" if cloud_enabled else "0")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", selection)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1" if cloud_enabled else "0")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", selection)
     with pytest.raises(CloudConfigError) as caught:
         mode.resolved()
     assert selection not in str(caught.value)
 
 
 @pytest.mark.parametrize("name,value", [
-    ("EXOMEM_PRELOAD_MODELS", "1"),
-    ("EXOMEM_RELEASE_GPU_WHEN_IDLE", "0"),
-    ("EXOMEM_EMBED_BATCH", "9"),
-    ("EXOMEM_CPU_THREADS", "3"),
-    ("EXOMEM_SYNC_WORKERS", "2"),
-    ("EXOMEM_ALLOW_NATIVE_THREAD_OVERRIDES", "1"),
-    ("EXOMEM_EMBED_DEVICE", "cuda"),
+    ("EVERMATTER_PRELOAD_MODELS", "1"),
+    ("EVERMATTER_RELEASE_GPU_WHEN_IDLE", "0"),
+    ("EVERMATTER_EMBED_BATCH", "9"),
+    ("EVERMATTER_CPU_THREADS", "3"),
+    ("EVERMATTER_SYNC_WORKERS", "2"),
+    ("EVERMATTER_ALLOW_NATIVE_THREAD_OVERRIDES", "1"),
+    ("EVERMATTER_EMBED_DEVICE", "cuda"),
 ])
 def test_cloud_service_profile_rejects_overrides_outside_budget(
     monkeypatch: pytest.MonkeyPatch, name: str, value: str,
 ) -> None:
-    from exomem.cloud_cell import CloudConfigError
+    from evermatter.cloud_cell import CloudConfigError
 
     _service_profile(monkeypatch)
     monkeypatch.setenv(name, value)
@@ -93,11 +93,11 @@ def test_cloud_service_live_mode_change_preserves_core(
 
 
 def test_service_profile_refuses_hosted_runtime_before_initialization(monkeypatch) -> None:
-    from exomem import server_runtime
-    from exomem.cloud_cell import CloudConfigError
+    from evermatter import server_runtime
+    from evermatter.cloud_cell import CloudConfigError
 
     _service_profile(monkeypatch)
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
     with pytest.raises(CloudConfigError):
         server_runtime.initialize_runtime(load_dotenv_func=lambda **kwargs: None)
 
@@ -105,8 +105,8 @@ def test_service_profile_refuses_hosted_runtime_before_initialization(monkeypatc
 @pytest.fixture(autouse=True)
 def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Point the config file at a controllable tmp path and clear ambient mode env."""
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
-    for var in ("EXOMEM_MODE", "EXOMEM_QUIET_MODE", "EXOMEM_RELEASE_GPU_WHEN_IDLE"):
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    for var in ("EVERMATTER_MODE", "EVERMATTER_QUIET_MODE", "EVERMATTER_RELEASE_GPU_WHEN_IDLE"):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -136,12 +136,12 @@ def test_default_is_normal() -> None:
 
 
 def test_env_mode_wins(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     assert mode.resolve_mode() == "quiet"
 
 
 def test_env_mode_accepts_alias(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "turbo")
+    monkeypatch.setenv("EVERMATTER_MODE", "turbo")
     assert mode.resolve_mode() == "performance"
 
 
@@ -152,7 +152,7 @@ def test_config_file_used_when_no_env() -> None:
 
 def test_env_beats_config_file(monkeypatch: pytest.MonkeyPatch) -> None:
     mode.write_mode("performance")
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     assert mode.resolve_mode() == "quiet"
 
 
@@ -169,17 +169,17 @@ def test_env_beats_config_file_and_auto_quiet_state(
         ),
         "utf-8",
     )
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     assert mode.resolve_mode() == "performance"
 
 
 def test_legacy_quiet_alias(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_QUIET_MODE", "1")
+    monkeypatch.setenv("EVERMATTER_QUIET_MODE", "1")
     assert mode.resolve_mode() == "quiet"
 
 
 def test_invalid_env_mode_falls_through_to_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "bogus")
+    monkeypatch.setenv("EVERMATTER_MODE", "bogus")
     assert mode.resolve_mode() == "normal"
 
 
@@ -189,7 +189,7 @@ def test_invalid_env_mode_falls_through_to_default(monkeypatch: pytest.MonkeyPat
     "m, preload", [("quiet", False), ("normal", False), ("performance", True)]
 )
 def test_preload_models(monkeypatch: pytest.MonkeyPatch, m: str, preload: bool) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", m)
+    monkeypatch.setenv("EVERMATTER_MODE", m)
     assert mode.preload_models() is preload
 
 
@@ -197,16 +197,16 @@ def test_preload_models(monkeypatch: pytest.MonkeyPatch, m: str, preload: bool) 
     "m, release", [("quiet", True), ("normal", True), ("performance", True)]
 )
 def test_release_when_idle_by_mode(monkeypatch: pytest.MonkeyPatch, m: str, release: bool) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", m)
+    monkeypatch.setenv("EVERMATTER_MODE", m)
     assert mode.release_when_idle() is release
 
 
 def test_release_when_idle_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "normal")  # default on
-    monkeypatch.setenv("EXOMEM_RELEASE_GPU_WHEN_IDLE", "on")
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")  # default on
+    monkeypatch.setenv("EVERMATTER_RELEASE_GPU_WHEN_IDLE", "on")
     assert mode.release_when_idle() is True
-    monkeypatch.setenv("EXOMEM_MODE", "performance")  # default on
-    monkeypatch.setenv("EXOMEM_RELEASE_GPU_WHEN_IDLE", "off")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")  # default on
+    monkeypatch.setenv("EVERMATTER_RELEASE_GPU_WHEN_IDLE", "off")
     assert mode.release_when_idle() is False
 
 
@@ -214,7 +214,7 @@ def test_release_when_idle_env_override(monkeypatch: pytest.MonkeyPatch) -> None
     "m, bulk", [("quiet", False), ("normal", False), ("performance", True)]
 )
 def test_bulk_gpu_opted(monkeypatch: pytest.MonkeyPatch, m: str, bulk: bool) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", m)
+    monkeypatch.setenv("EVERMATTER_MODE", m)
     assert mode.bulk_gpu_opted() is bulk
 
 
@@ -277,7 +277,7 @@ def test_bulk_gpu_opted(monkeypatch: pytest.MonkeyPatch, m: str, bulk: bool) -> 
 def test_resolved_resource_policy_fields(
     monkeypatch: pytest.MonkeyPatch, m: str, expected: dict
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", m)
+    monkeypatch.setenv("EVERMATTER_MODE", m)
     snap = mode.resolved()
     for key, value in expected.items():
         assert snap[key] == value
@@ -288,8 +288,8 @@ def test_resolved_resource_policy_fields(
 
 
 def test_watcher_live_embed_cap_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
-    monkeypatch.setenv("EXOMEM_WATCHER_MAX_EMBED_FILES", "7")
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
+    monkeypatch.setenv("EVERMATTER_WATCHER_MAX_EMBED_FILES", "7")
 
     assert mode.watcher_policy().max_embed_files_per_batch == 7
 
@@ -348,7 +348,7 @@ def test_write_mode_rejects_unknown() -> None:
 
 
 def test_resolved_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     snap = mode.resolved()
     assert snap == {
         "resource_profile": "legacy",
@@ -375,7 +375,7 @@ def test_resolved_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _patch_runtime(monkeypatch):
     """Stub runtime unload/start hooks; return a call recorder."""
-    from exomem import bm25, embeddings, find, model_reaper
+    from evermatter import bm25, embeddings, find, model_reaper
 
     calls = {"unload": 0, "cache": 0, "broad": 0, "start": 0, "stop": 0}
     monkeypatch.setattr(embeddings, "unload_model", lambda: calls.__setitem__("unload", calls["unload"] + 1) or True)
@@ -394,7 +394,7 @@ def _patch_runtime(monkeypatch):
 
 def test_apply_live_normal_unloads_and_starts_reaper(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _patch_runtime(monkeypatch)
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
     policy = mode.apply_live()
     assert calls["unload"] == 1  # models unloaded so they reload on the new device
     assert calls["start"] == 1 and calls["stop"] == 0
@@ -403,14 +403,14 @@ def test_apply_live_normal_unloads_and_starts_reaper(monkeypatch: pytest.MonkeyP
 
 def test_apply_live_performance_starts_reaper(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _patch_runtime(monkeypatch)
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     mode.apply_live()
     assert calls["start"] == 1 and calls["stop"] == 0
 
 
 def test_apply_live_quiet_unloads_heavy_caches(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _patch_runtime(monkeypatch)
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     policy = mode.apply_live()
     assert policy["mode"] == "quiet"
     assert calls["cache"] == 3
@@ -425,8 +425,8 @@ def test_apply_live_quiet_unloads_heavy_caches(monkeypatch: pytest.MonkeyPatch) 
 def test_config_watch_applies_on_change(monkeypatch: pytest.MonkeyPatch) -> None:
     import time
 
-    monkeypatch.delenv("EXOMEM_DISABLE_MODE_WATCH", raising=False)
-    monkeypatch.delenv("EXOMEM_MODE", raising=False)  # let the config file drive resolution
+    monkeypatch.delenv("EVERMATTER_DISABLE_MODE_WATCH", raising=False)
+    monkeypatch.delenv("EVERMATTER_MODE", raising=False)  # let the config file drive resolution
     applied: list[str] = []
     monkeypatch.setattr(mode, "apply_live", lambda: applied.append(mode.resolve_mode()))
     try:
@@ -458,8 +458,8 @@ def test_restarting_the_watch_leaves_a_watcher_running(monkeypatch: pytest.Monke
     """
     import time
 
-    monkeypatch.delenv("EXOMEM_DISABLE_MODE_WATCH", raising=False)
-    monkeypatch.delenv("EXOMEM_MODE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MODE_WATCH", raising=False)
+    monkeypatch.delenv("EVERMATTER_MODE", raising=False)
     applied: list[str] = []
     monkeypatch.setattr(mode, "apply_live", lambda: applied.append(mode.resolve_mode()))
     try:
@@ -480,25 +480,25 @@ def test_restarting_the_watch_leaves_a_watcher_running(monkeypatch: pytest.Monke
 
 
 def test_config_watch_disabled_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_MODE_WATCH", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MODE_WATCH", "1")
     assert mode.start_config_watch(interval=0.01) is None
 
 
 # ---- exomem mode CLI ----
 
 def test_mode_cli_status_human(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     assert main(["mode"]) == 0
     out = capsys.readouterr().out
     assert "quiet" in out and "source: env" in out
 
 
 def test_mode_cli_status_json(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     assert main(["mode", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["mode"] == "performance"
@@ -507,9 +507,9 @@ def test_mode_cli_status_json(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Ca
 
 
 def test_mode_cli_set_writes_config(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
-    monkeypatch.delenv("EXOMEM_MODE", raising=False)
+    monkeypatch.delenv("EVERMATTER_MODE", raising=False)
     assert main(["mode", "gpu"]) == 0  # alias → performance
     assert mode.read_config().get("mode") == "performance"
     assert "performance" in capsys.readouterr().out
@@ -518,9 +518,9 @@ def test_mode_cli_set_writes_config(monkeypatch: pytest.MonkeyPatch, capsys: pyt
 def test_mode_cli_low_resource_alias_writes_quiet(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
-    monkeypatch.delenv("EXOMEM_MODE", raising=False)
+    monkeypatch.delenv("EVERMATTER_MODE", raising=False)
     assert main(["mode", "low-resource"]) == 0
     assert mode.read_config().get("mode") == "quiet"
     assert "quiet" in capsys.readouterr().out
@@ -529,29 +529,34 @@ def test_mode_cli_low_resource_alias_writes_quiet(
 # ---- config_path: cross-user (service vs CLI) resolution ----
 
 def test_config_path_env_override_wins(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "c.json"))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "c.json"))
     assert mode.config_path() == tmp_path / "c.json"
 
 
-def test_config_path_default_shared_and_machine_wide(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_config_path_default_shared_and_machine_wide(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Default resolves to a machine-wide file (NATIVE platform — patching os.name would
     break pathlib): ProgramData\\exomem on Windows so a LocalSystem service and the user
-    CLI share it (the live-switch fix), ~/.exomem on POSIX."""
-    monkeypatch.delenv("EXOMEM_CONFIG_PATH", raising=False)
+    CLI share it (the live-switch fix), ~/.evermatter on POSIX. A POSIX machine with no
+    product folder yet starts on the new name; the Windows machine-wide folder keeps its name."""
+    monkeypatch.delenv("EVERMATTER_CONFIG_PATH", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "PD"))
     p = mode.config_path()
     assert p.name == "config.json"
     if os.name == "nt":
         assert "exomem" in p.parts       # %PROGRAMDATA%\exomem\config.json
         assert ".exomem" not in p.parts  # NOT the per-user home dotdir
     else:
-        assert ".exomem" in p.parts      # ~/.exomem/config.json
+        assert ".evermatter" in p.parts      # ~/.evermatter/config.json
 
 
 def test_config_path_windows_programdata_fallback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """On Windows, PROGRAMDATA drives the base (native os.name only — no cross-platform patch)."""
     if os.name != "nt":
         pytest.skip("Windows-only path branch")
-    monkeypatch.delenv("EXOMEM_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_CONFIG_PATH", raising=False)
     monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "PD"))
     assert mode.config_path() == tmp_path / "PD" / "exomem" / "config.json"
 
@@ -569,7 +574,7 @@ def test_config_path_windows_programdata_fallback(monkeypatch: pytest.MonkeyPatc
 def test_idle_cpu_cache_release_names_what_the_reaper_does(
     monkeypatch: pytest.MonkeyPatch, m: str, release_env: str | None, expected: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", m)
+    monkeypatch.setenv("EVERMATTER_MODE", m)
     if release_env is not None:
-        monkeypatch.setenv("EXOMEM_RELEASE_GPU_WHEN_IDLE", release_env)
+        monkeypatch.setenv("EVERMATTER_RELEASE_GPU_WHEN_IDLE", release_env)
     assert mode.idle_cpu_cache_release() == expected
