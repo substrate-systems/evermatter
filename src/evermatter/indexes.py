@@ -38,11 +38,12 @@ log = logging.getLogger(__name__)
 
 RECENT_ACTIVITY_CAP = 50
 
-SOURCES_BY_TYPE_HEADER = "## By type"
+BY_TYPE_HEADER = "## By type"
+SOURCES_BY_TYPE_HEADER = BY_TYPE_HEADER
 SOURCES_RECENT_HEADER = "## Recent captures"
 INDEX_RECENT_HEADER = "## Recent activity"
 INDEX_COUNTS_HEADER = "## Counts"
-NOTES_BY_TYPE_HEADER = "## By type"
+NOTES_BY_TYPE_HEADER = BY_TYPE_HEADER
 LOG_SEPARATOR = "\n---\n"
 
 
@@ -924,6 +925,55 @@ _PLAIN_FOLDER_BULLET = re.compile(
 )
 
 
+# Hand-written entity rows drift in spacing and count placement; Notes keeps the canonical shape.
+@cache
+def _entities_plain_row_re(folders: tuple[str, ...]) -> re.Pattern[str]:
+    folder_pattern = "|".join(
+        re.escape(folder) for folder in sorted(folders, key=len, reverse=True)
+    )
+    return re.compile(rf"^- (?P<folder>{folder_pattern})(?P<tail>[^\n]*)$", re.IGNORECASE)
+
+
+def _drop_trailing_count(description: str) -> str:
+    if not description.endswith(")"):
+        return description
+    open_paren = description.rfind("(")
+    if open_paren <= 0 or description[open_paren - 1] not in " \t":
+        return description
+    if not description[open_paren + 1:-1].isdigit():
+        return description
+    return description[:open_paren].rstrip(" \t")
+
+
+def _handwritten_entity_description(tail: str) -> str | None:
+    tail = tail.rstrip(" \t\r")
+    if not tail:
+        return ""
+    if tail[0] not in " \t—(":
+        return None
+    tail = tail.lstrip(" \t")
+
+    count_before = False
+    if tail.startswith("("):
+        close = tail.find(")")
+        if close < 2 or not tail[1:close].isdigit():
+            return None
+        count_before = True
+        tail = tail[close + 1:]
+        if tail and tail[0] not in " \t—":
+            return None
+        tail = tail.lstrip(" \t")
+
+    if not tail:
+        return ""
+    if not tail.startswith("—"):
+        return None
+    description = tail[1:].strip(" \t")
+    if not count_before:
+        description = _drop_trailing_count(description)
+    return description
+
+
 def _is_by_type_title(title: str) -> bool:
     """Whether a level-2 heading opens the index's `By type` section.
 
@@ -931,8 +981,11 @@ def _is_by_type_title(title: str) -> bool:
     a trailing colon (`By type:`) or a qualifier (`By type of entity`). A heading
     that merely starts with the words (`By typeface`) is not the section.
     """
+    by, type_word = markdown_relations.heading_key(
+        BY_TYPE_HEADER.removeprefix("## ")
+    ).split("_")
     words = markdown_relations.heading_key(title).split("_")
-    return len(words) >= 2 and words[0] == "by" and words[1].rstrip(":") == "type"
+    return len(words) >= 2 and words[0] == by and words[1].rstrip(":") == type_word
 
 
 def _count_notes_by_subfolder(
@@ -1141,12 +1194,14 @@ def _refresh_entities_subindex_text(
 ) -> str:
     """Refresh registered entity rows while preserving hand-authored prose."""
     registry = registry or core_registry()
+    folders = tuple(item.folder for item in registry.active_definitions)
     pattern = _entities_bullet_re(
         managed_join(""),
         registry.core_version,
         registry.extension_hash,
-        tuple(item.folder for item in registry.active_definitions),
+        folders,
     )
+    handwritten_row = _entities_plain_row_re(folders)
 
     lines = text.split("\n")
     headings = list(markdown_relations.iter_headings(lines))
@@ -1190,6 +1245,16 @@ def _refresh_entities_subindex_text(
                 present.add(definition.folder.casefold())
                 actual = counts_by_type.get(definition.id, 0)
                 return f"- {definition.folder} ({actual}){plain.group('rest') or ''}"
+
+        handwritten = handwritten_row.match(line)
+        if handwritten is not None:
+            description = _handwritten_entity_description(handwritten.group("tail"))
+            definition = registry.by_folder.get(handwritten.group("folder").casefold())
+            if description is not None and definition is not None:
+                present.add(definition.folder.casefold())
+                actual = counts_by_type.get(definition.id, 0)
+                rest = f" — {description}" if description else ""
+                return f"- {definition.folder} ({actual}){rest}"
         return line
 
     refreshed_lines = [_bullet_line(i, line) for i, line in enumerate(lines)]
