@@ -282,7 +282,7 @@ async def _world(cell_db: CellDatabase, *, link_seconds: int = 24 * 3600, grant_
         await owner.close()
     async with asyncpg.create_pool(cell_db.dsn(role="exomem_executor"), min_size=1, max_size=6) as pool, \
             kube.client() as api:
-        binding = await StorageBindings(StorageBindingJournal(pool), api, lambda _cell: kube.namespace).bind(cell)
+        binding = await StorageBindings(StorageBindingJournal(pool), api, lambda _cell: (kube.namespace,)).bind(cell)
         storage, relayed = Bucket(), []
 
         def record(request: httpx.Request) -> httpx.Response:
@@ -301,7 +301,7 @@ async def _world(cell_db: CellDatabase, *, link_seconds: int = 24 * 3600, grant_
 
         attempts = ExportAttempts(pool)
         routes = ProtectedExports(
-            api=api, audience=EXECUTOR + EXPORT_PATH, cell_namespace=lambda _cell: kube.namespace,
+            api=api, audience=EXECUTOR + EXPORT_PATH, cell_namespaces=lambda _cell: (kube.namespace,),
             grant_env={cloud_grant.GRANT_PUBLIC_KEY_ENV: _pem(signer), cloud_grant.GRANT_NEXT_PUBLIC_KEY_ENV: ""},
             store=attempts, storage=storage,  # type: ignore[arg-type]
             relay=httpx.AsyncClient(transport=httpx.MockTransport(record)), link_seconds=link_seconds,
@@ -363,7 +363,7 @@ async def test_a_source_binding_replaced_after_capture_is_not_published(cell_db)
         current = await journal.current(world.cell)
         async with world.kube.client() as api:
             replacement = await StorageBindings(
-                journal, api, lambda _cell: world.kube.namespace, claim_name="replacement-data",
+                journal, api, lambda _cell: (world.kube.namespace,), claim_name="replacement-data",
             )._volume(world.cell)
         assert await journal.replace(current, uuid4(), replacement) is not None
 

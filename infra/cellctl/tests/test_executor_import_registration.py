@@ -161,7 +161,7 @@ async def _world(cell_db: CellDatabase, *, enrolled: bool = True, store: type[Se
     finally:
         await owner.close()
     async with asyncpg.create_pool(cell_db.dsn(role="exomem_executor"), min_size=1, max_size=6) as pool, kube.client() as api:
-        binding = await StorageBindings(StorageBindingJournal(pool), api, lambda _cell: kube.namespace).bind(cell)
+        binding = await StorageBindings(StorageBindingJournal(pool), api, lambda _cell: (kube.namespace,)).bind(cell)
         if enrolled:
             # The executor alone enrols a cell: the permanent legacy fence, then its retirement, then the binding.
             for column, value in (("legacy_imports_fenced_at", "now()"), ("legacy_import_retirement_evidence_id", "gen_random_uuid()")):
@@ -171,7 +171,7 @@ async def _world(cell_db: CellDatabase, *, enrolled: bool = True, store: type[Se
                 cell, binding.storage_binding_id,
             )
         route = protected_import_registration_route(
-            api=api, audience=AUDIENCE, cell_namespace=lambda _cell: kube.namespace, store=store(pool),
+            api=api, audience=AUDIENCE, cell_namespaces=lambda _cell: (kube.namespace,), store=store(pool),
             concurrency=concurrency, observe=lambda _outcome, _seconds: None,
         )
         yield World(cell, binding.storage_binding_id, kube, pool, owner_dsn, Starlette(routes=[route]))
