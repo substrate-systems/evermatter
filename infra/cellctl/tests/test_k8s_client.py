@@ -774,34 +774,46 @@ class _CoreWithoutVolumes:
 
 
 def test_node_memory_counts_only_live_pods_against_allocatable() -> None:
-    """The image-view fit check reads free memory wrong if terminal or unscheduled pods count."""
+    """The image-view fit check reads free memory wrong if terminal pods count, and it must page."""
     client = ClusterClient.__new__(ClusterClient)
 
-    def pod(node, memory, phase):
+    def pod(name, node, memory, phase, namespace="ns"):
         return NS(
-            metadata=NS(name="p", namespace="ns"),
+            metadata=NS(name=name, namespace=namespace),
             spec=NS(node_name=node, containers=[NS(name="c", resources=NS(requests={"memory": memory}))],
                     init_containers=[], resources=None, overhead=None),
             status=NS(phase=phase, conditions=[], container_statuses=[], init_container_statuses=[]),
         )
 
+    pages = [
+        NS(items=[
+            pod("live", "node-a", "512Mi", "Running"),
+            pod("done", "node-a", "1Gi", "Succeeded"),  # terminal: the scheduler no longer counts it
+        ], metadata=NS(_continue="page-2")),
+        NS(items=[
+            pod("cell", "node-a", "256Mi", "Running", namespace="exo-cell-aaaaaaaaaaaaaaaa"),
+        ], metadata=NS(_continue=None)),
+    ]
+    calls = []
+
+    def list_pods(field_selector, limit, _continue, _request_timeout):
+        calls.append((field_selector, limit, _continue, _request_timeout))
+        assert field_selector == "spec.nodeName=node-a"
+        return pages[0] if _continue is None else pages[1]
+
     client._core = NS(
-        list_node=lambda: NS(items=[
-            NS(metadata=NS(name="node-a"), status=NS(allocatable={"memory": "4Gi"})),
-            NS(metadata=NS(name="node-b"), status=NS(allocatable={"memory": "8Gi"})),
-        ]),
-        list_pod_for_all_namespaces=lambda: NS(items=[
-            pod("node-a", "512Mi", "Running"),
-            pod("node-a", "1Gi", "Succeeded"),  # terminal: the scheduler no longer counts it
-            pod(None, "2Gi", "Pending"),  # unscheduled: no node carries it yet
-            pod("node-b", "256Mi", "Running"),
-        ]),
+        read_node=lambda name, _request_timeout: NS(metadata=NS(name=name), status=NS(allocatable={"memory": "4Gi"})),
+        list_pod_for_all_namespaces=list_pods,
     )
 
-    assert client.node_memory() == {
-        "node-a": (4 * 1024**3, 512 * 1024**2),
-        "node-b": (8 * 1024**3, 256 * 1024**2),
-    }
+    allocatable, reserved, cells = client.node_memory("node-a")
+
+    assert allocatable == 4 * 1024**3
+    assert reserved == (512 + 256) * 1024**2
+    assert cells == {"aaaaaaaaaaaaaaaa": 256 * 1024**2}
+    # Both pages were read, with a timeout on every request.
+    assert len(calls) == 2
+    assert all(call[3] for call in calls)
 
 
 def test_capacity_inputs_read_a_csinode_whose_drivers_are_null() -> None:

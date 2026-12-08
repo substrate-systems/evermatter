@@ -46,7 +46,7 @@ from .capacity import (
     quantity,
 )
 from .cell_readiness import CELL_HEALTH_PORT, CELL_READINESS_PATH, CELL_TRAFFIC_HISTORY_PATH
-from .manifests import (
+from .manifests import (MEDIA_ENGINES_ENV,
     BACKUP_FAMILY_ANNOTATION,
     BACKUP_JOB_NAME,
     BACKUP_OUTCOME_ANNOTATION,
@@ -132,6 +132,7 @@ logger = logging.getLogger(__name__)
 # liveness restarts cellctl and discards its in-memory refusal parks.
 API_REQUEST_TIMEOUT = (5, 30)
 VERIFICATION_REQUEST_SECONDS = 2
+NODE_MEMORY_REQUEST_SECONDS = 30
 VERIFICATION_CENSUS_SECONDS = 5
 VERIFICATION_SLOT_NAME = "exomem-restic-verification-slot"
 VERIFICATION_SLOT_KEY = "reservation.json"
@@ -1011,6 +1012,7 @@ class ClusterClient:
         target_applied_at = restored_snapshot = backup_retry_after = backup_outcome = relocation_volume = None
         backup_family_request = restic_verification = None
         backup_retry_minutes = render_digest = render_digest_applied_at = row_generation = grow_storage_gib = None
+        media_engines_rendered = None
         upgrade_target = upgrade_phase = upgrade_window = upgrade_window_at = candidate_since = None
         started_raw = None
         patched_hold: frozenset[str] = frozenset()
@@ -1018,6 +1020,10 @@ class ClusterClient:
             containers = statefulset.spec.template.spec.containers
             statefulset_image = containers[0].image if containers else None
             statefulset_replicas = statefulset.spec.replicas
+            env_entries = (getattr(containers[0], "env", None) or []) if containers else []
+            media_engines_rendered = next(
+                (entry.value for entry in env_entries if entry.name == MEDIA_ENGINES_ENV), None
+            )
             # D4: status.updateRevision is trusted only once the controller
             # has observed the current spec; until then it names the revision
             # the pods are leaving, and a pod on it would count as Ready.
@@ -1173,6 +1179,7 @@ class ClusterClient:
             statefulset_backup_retry_after=backup_retry_after,
             statefulset_backup_retry_minutes=backup_retry_minutes,
             statefulset_render_digest=render_digest,
+            statefulset_media_engines=media_engines_rendered,
             statefulset_render_digest_applied_at=render_digest_applied_at,
             statefulset_row_generation=row_generation,
             statefulset_upgrade_target=upgrade_target,
@@ -1303,22 +1310,36 @@ class ClusterClient:
 
     # -- capacity (D9): Kubernetes-native, never a Hetzner server id --
 
-    def node_memory(self) -> dict[str, tuple[int, int]]:
-        """Per-node (allocatable memory bytes, reserved memory bytes) for the image-view fit check."""
-        allocatable: dict[str, int] = {}
-        for node in self._core.list_node().items:
-            resources = (node.status.allocatable if node.status else {}) or {}
-            allocatable[node.metadata.name] = int(quantity(resources.get("memory", "0")))
-        reserved = dict.fromkeys(allocatable, 0)
-        for pod in self._core.list_pod_for_all_namespaces().items:
-            if pod.status and pod.status.phase in {"Succeeded", "Failed"}:
-                continue
-            node = pod.spec.node_name
-            if not node:
-                continue
-            _cpu, memory = effective_pod_requests(pod)
-            reserved[node] = reserved.get(node, 0) + int(memory)
-        return {name: (allocatable[name], reserved[name]) for name in allocatable}
+    def node_memory(self, node: str) -> tuple[int, int, dict[str, int]]:
+        """One node's memory: (allocatable bytes, reserved bytes, {cell_id: request bytes}).
+
+        Reserved counts every live pod the scheduler placed on the node. Only this
+        node's pods are listed, paged with a timeout: a fleet-wide census costs the
+        check the fleet's whole pod count. The accounting is `effective_pod_requests`,
+        the same rule the capacity observation publishes.
+        """
+        node_obj = self._core.read_node(node, _request_timeout=NODE_MEMORY_REQUEST_SECONDS)
+        resources = (node_obj.status.allocatable if node_obj.status else {}) or {}
+        allocatable = int(quantity(resources.get("memory", "0")))
+        reserved = 0
+        cells: dict[str, int] = {}
+        continuation = None
+        while True:
+            response = self._core.list_pod_for_all_namespaces(
+                field_selector=f"spec.nodeName={node}", limit=500, _continue=continuation,
+                _request_timeout=NODE_MEMORY_REQUEST_SECONDS)
+            for pod in response.items:
+                if pod.status and pod.status.phase in {"Succeeded", "Failed"}:
+                    continue
+                _cpu, memory = effective_pod_requests(pod)
+                reserved += int(memory)
+                cell_id = cell_id_from_namespace(pod.metadata.namespace)
+                if cell_id:
+                    cells[cell_id] = cells.get(cell_id, 0) + int(memory)
+            continuation = response.metadata._continue if response.metadata else None
+            if not continuation:
+                break
+        return allocatable, reserved, cells
 
     def capacity_inputs(
         self, *, csi_driver: str, shared_policy: SharedWorkerPolicy | None = None
