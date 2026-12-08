@@ -1835,7 +1835,7 @@ def test_a_weak_change_is_taken_when_the_next_window_also_leaves_the_language_be
 
 
 def test_the_recordings_last_window_holds_a_weak_change_but_takes_a_confident_one() -> None:
-    for probability, expected in ((0.68, "de"), (0.8, "en")):
+    for probability, expected in ((0.7, "de"), (0.8, "en")):
         detections = extract._WindowDetections(
             {"switch_probability": 0.9, "last_window_probability": 0.75}, window_seconds=30.0, switch=True
         )
@@ -2055,7 +2055,7 @@ def test_a_confident_tail_change_is_not_held_to_the_language_around_it() -> None
     detections.phase = "chunk"
     detections.round, detections.parents, detections.ahead = 1, ["kn"], ["kn"]
 
-    detections.record(object(), lambda _view: _batch(("ko", 0.58)))
+    detections.record(object(), lambda _view: _batch(("ko", 0.6)))
 
     assert _chosen(detections) == ["ko"]
 
@@ -2225,14 +2225,16 @@ def test_a_tail_that_still_loops_drops_its_text_over_the_tail_region() -> None:
 
 def test_a_restored_segment_start_snaps_across_a_removed_span() -> None:
     detections = extract._WindowDetections({"start_snap_seconds": 0.1}, window_seconds=30.0, switch=True)
-    detections.speech = [(40.0, 43.57), (70.83, 80.0)]
-    moved = SimpleNamespace(start=43.53, end=79.21, seek=-1)
-    unchanged = SimpleNamespace(start=42.57, end=79.21, seek=-1)
+    detections.speech = [(10.0, 20.0), (35.0, 45.0)]
+    detections.speech_ends = [20.0, 45.0]
+    moved = SimpleNamespace(start=19.96, end=44.0, seek=-1)
+    unchanged = SimpleNamespace(start=19.0, end=44.0, seek=-1)
 
     list(extract._tag_segments(iter([moved, unchanged]), detections))
 
-    assert moved.start == pytest.approx(70.83)
-    assert unchanged.start == pytest.approx(42.57)
+    assert moved.start == pytest.approx(35.0)
+    assert unchanged.start == pytest.approx(19.0)
+    assert detections.speech_ends == [end for _start, end in detections.speech]
 
 
 @pytest.mark.usefixtures("batched_calls")

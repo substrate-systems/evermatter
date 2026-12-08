@@ -628,6 +628,7 @@ class _WindowDetections:
         self.lookahead: list | None = None  # the next batch's first window's detection, scored with this batch
         self.forced: str | None = None  # a re-decode in one named language needs no rule and no record
         self.speech: list[tuple[float, float]] = []  # the VAD speech intervals, in original seconds
+        self.speech_ends: list[float] = []  # each speech interval's end, in the same order
 
     def record(self, encoder_output, detect) -> list:
         """Record one `detect_language(encoder_output)` call's result, reordered for the rule.
@@ -886,12 +887,13 @@ def _start_at_first_timestamp(segments: list, timestamp_begin: int | None, offse
             segment["start"] = max(segment.get("start", stamped), min(segment.get("end", stamped), stamped))
 
 
-def _speech_start(start: float, end: float, speech: list[tuple[float, float]], snap: float) -> float:
+def _speech_start(
+    start: float, end: float, speech: list[tuple[float, float]], speech_ends: list[float], snap: float
+) -> float:
     """Move a start that restoration left before a removed span to the next speech interval."""
     if not speech:
         return start
-    ends = [interval_end for _interval_start, interval_end in speech]
-    at = bisect.bisect_left(ends, start)
+    at = bisect.bisect_left(speech_ends, start)
     candidates = sorted({index for index in (at - 1, at) if 0 <= index < len(speech)})
     for index in candidates:
         interval_end = speech[index][1]
@@ -913,7 +915,7 @@ def _tag_segments(segments: Iterable, detections: _WindowDetections | None):
             # the sequential path reads the latest detection at yield time.
             index = detections.by_seek.get(getattr(segment, "seek", -1), detections.last_chunk)
             snap = float(detections.policy.get("start_snap_seconds") or 0.0)
-            segment.start = _speech_start(segment.start, segment.end, detections.speech, snap)
+            segment.start = _speech_start(segment.start, segment.end, detections.speech, detections.speech_ends, snap)
         if index is not None:
             item = detections.items[index]
             segment.language = item["chosen"]
@@ -1123,8 +1125,8 @@ def _per_window_pipeline(
             for meta in chunks_metadata:
                 for clip in meta.get("segments") or ():
                     interval = (clip["start"] / rate, clip["end"] / rate)
-                    if interval not in detections.speech:
-                        detections.speech.append(interval)
+                    detections.speech.append(interval)
+                    detections.speech_ends.append(interval[1])
             try:
                 outputs = super().forward(features, tokenizer, chunks_metadata, options)
                 timestamp_begin = getattr(tokenizer, "timestamp_begin", None)
