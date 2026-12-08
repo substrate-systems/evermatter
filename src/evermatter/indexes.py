@@ -1095,11 +1095,12 @@ def _refresh_notes_subindex_text(
 
     def _bullet_line(line: str, level: int | None) -> str | None:
         nonlocal current_section, skipping
-        if level is None and shown_rows is not None:
-            # In a restricted view only: a line of one to three hashes and a space that CommonMark does not read as
-            # a heading (inside a comment, a code fence or an HTML block, or after the filter dropped a line that
-            # closed one) still starts a section for a reader of the raw text, which is what an agent is. The owner's
-            # write keeps the parser's reading, and a tag such as `#idea` is no heading to either reader.
+        if level is None:
+            # A line of one to three hashes and a space that CommonMark does not read as a heading (inside a comment,
+            # a code fence or an HTML block, or after the filter dropped a line that closed one) still starts a
+            # section for a reader of the raw text, which is what an agent is, and it did before headings came from
+            # the parser. Both views read it so that the owner's counts and the restricted decisions use one section.
+            # A tag such as `#idea` is no heading to either reader.
             level = _raw_heading_level(line)
         if level is not None and level <= 3:
             # A heading ends the section before it; a restricted view drops a withheld section's heading, prose and
@@ -1127,9 +1128,9 @@ def _refresh_notes_subindex_text(
                 # A linked row stays linked unless a counted folder of its own section answers it: a restricted view
                 # decides a link by the pages behind it, and a plain row is decided by its section's folder, so a row
                 # converted under another folder's heading would take that folder's released count. Its own count
-                # is still refreshed from the folder the link names. A restricted view returns the plain row, as
-                # `main` did, so that a link's alias (a folder's old name) never reaches the reader; only the owner's
-                # write keeps the link.
+                # is still refreshed from the folder the link names. A restricted view returns the plain row so that
+                # a link's alias (a folder's old name) never reaches the reader; only the owner's write keeps the
+                # link.
                 if shown_rows is not None:
                     return _plain_row(sub, actual, rest)
                 return f"{legacy.group(1)} ({actual}){_row_tail(rest)}"
@@ -1156,7 +1157,7 @@ def _refresh_notes_subindex_text(
     text = _NOTES_H3_COUNT.sub(_h3, text)
     text = _add_home_sections(text, owners, counts_by_type, _owner_titled, skip_empty=shown_rows is not None)
     lines = text.split("\n")
-    levels = {line: level for line, level, _title in markdown_relations.iter_headings(lines)}
+    levels = {index: level for index, level, _title in markdown_relations.iter_headings(lines)}
     return "\n".join(kept for i, line in enumerate(lines) if (kept := _bullet_line(line, levels.get(i))) is not None)
 
 
@@ -1216,6 +1217,8 @@ def _refresh_entities_subindex_text(
     shown_types: frozenset[str] | None = None,
 ) -> str:
     """Refresh registered entity rows while preserving hand-authored prose.
+
+    A plain row that names a registered type is refreshed wherever it sits on the page, as a linked one always was.
 
     With ``shown_types``, a plain row of any other entity type is left out, and no other type is added as missing."""
     registry = registry or core_registry()

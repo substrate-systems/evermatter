@@ -345,6 +345,13 @@ def test_a_restricted_notes_view_ends_a_section_at_a_heading_that_commonmark_doe
 
         assert "LEAK" not in restricted and "- Alpha (1) — public alpha" in restricted
 
+        # The owner's write reads the same raw heading, so the row takes the count of the folder it sits under.
+        owner = indexes._refresh_notes_subindex_text(
+            text.replace("(1) — LEAK", "(1) — owner"), counts_by_type={"Productions": 1, "Research": 7},
+            counts_by_subfolder={"Productions": {"Alpha": 5}, "Research": {"Alpha": 7}},
+        )
+        assert "- Alpha (7) — owner" in owner and "- Alpha (5) — public alpha" in owner
+
 
 def test_the_owners_counts_keep_refreshing_below_a_tag_line_and_a_restricted_section_skip_does_not_end_at_one() -> None:
     """A line such as `#idea` is no heading to a parser or to a raw reader, so it ends no section for the owner's
@@ -379,7 +386,7 @@ def test_a_linked_notes_row_under_another_folders_heading_stays_linked() -> None
     )
 
     assert refreshed.count(same_name_elsewhere) == 2
-    # The row keeps its link and takes the count of the folder it names, in the owner's view and the restricted one.
+    # The row takes the count of the folder it names: the owner's write keeps its link, the restricted view writes the plain row.
     stale = same_name_elsewhere.replace("(1)", "(5)")
     owner_recount = indexes._refresh_notes_subindex_text(
         f"### Research (1)\n\n{stale}\n", counts_by_type={"Research": 1}, counts_by_subfolder={"Productions": {"Alpha": 6}},
