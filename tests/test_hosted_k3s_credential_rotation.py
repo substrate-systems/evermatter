@@ -394,6 +394,13 @@ def _recorded_argv(fixture: Path) -> str:
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
+def _recorded_stdin(fixture: Path) -> list[dict[str, str]]:
+    path = fixture / "stdin.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
 @pytest.mark.parametrize("update_token,expected_code", [(True, 0), (False, 1)])
 def test_step14_rotates_the_server_token_and_refuses_a_digest_mismatch(
     tmp_path: Path, shm_workdir: Path, update_token: bool, expected_code: int
@@ -432,6 +439,32 @@ def test_step17_requires_old_401_new_200_and_retries_503(tmp_path: Path, shm_wor
         assert sentinel not in output
         assert sentinel not in state
         assert sentinel not in _recorded_argv(fixture)
+
+
+def test_step17_sends_only_the_bare_password_from_a_full_k10_token(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
+    repo = _make_repo(tmp_path)
+    node, fixture = _make_node(tmp_path)
+    escrow = tmp_path / "plain-escrow"
+    escrow.mkdir()
+    full_tokens = {
+        "v1": f"K10{'0' * 64}::server:{OLD_TOKEN}",
+        "v2": f"K10{'1' * 64}::server:{NEW_TOKEN}",
+    }
+    for version, token in full_tokens.items():
+        (escrow / f"k3s-server-token.{version}").write_text(token + "\n", encoding="utf-8")
+
+    result = _invoke(["step", "17-probe-tokens", *_base_args(repo, shm_workdir, node, escrow)], _tool_stubs(tmp_path))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    probe_stdin = [record["stdin"] for record in _recorded_stdin(fixture) if "curl" in record["script"]]
+    assert probe_stdin == [OLD_TOKEN + "\n", NEW_TOKEN + "\n"]
+    output = result.stdout + result.stderr
+    state = (shm_workdir / "rotate-k3s-credentials.state.json").read_text(encoding="utf-8")
+    for token in (*full_tokens.values(), *SENTINELS):
+        assert token not in output
+        assert token not in state
 
 
 def test_step17_fails_unless_the_old_token_is_refused(tmp_path: Path, shm_workdir: Path) -> None:
