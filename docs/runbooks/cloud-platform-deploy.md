@@ -519,7 +519,9 @@ Pod, claim, volume and LogicalVolume from the Kubernetes API with get-only acces
 7. When `cellOperations.allowProtectedExports` is `true`, also create the Secret `protectedExecutor.stagingSecretName`
    in the executor namespace, with the `executor_staging` key's fields `keyId` and `applicationKey`. The Pod mounts it
    only with the switch on. If the Secret is missing, the executor still serves restore and registration while every
-   export step answers `EXPORT_EXECUTOR_STAGING_UNAVAILABLE`; create the Secret and roll the executor again.
+   export step answers `EXPORT_EXECUTOR_STAGING_UNAVAILABLE`; create the Secret and roll the executor again. If object
+   storage answers on a private address, set `protectedExecutor.stagingEgressCidrs` to one `/32` entry for that host,
+   never to a network range.
 8. Render and apply the release. The executor becomes Ready.
 
 A faulty kubelet or storage driver that mounts another volume than the Pod's claim names is outside this design.

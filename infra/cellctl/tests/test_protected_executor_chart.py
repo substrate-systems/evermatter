@@ -169,6 +169,17 @@ def test_import_registration_needs_the_executor_and_names_its_address_and_namesp
 EXPORTS = (*EXECUTOR, *CLOSED_TEMPLATES, "--set", "cellOperations.allowProtectedExports=true")
 
 
+def test_staging_egress_admits_host_addresses_but_refuses_a_network_range() -> None:
+    """A broad private CIDR would turn the executor's object-storage exception into general private-network egress."""
+    wide = _helm_template_result(*EXPORTS, "--set-json", 'protectedExecutor.stagingEgressCidrs=["10.0.0.0/16"]')
+    assert wide.returncode != 0 and "/protectedExecutor/stagingEgressCidrs/0" in wide.stderr
+
+    documents = _helm_template(*EXPORTS, "--set-json", 'protectedExecutor.stagingEgressCidrs=["10.20.30.40/32"]')
+    policy = _find(documents, "NetworkPolicy", "exomem-protected-executor")
+    egress_443 = next(rule for rule in policy["spec"]["egress"] if rule["ports"][0]["port"] == 443)
+    assert {"ipBlock": {"cidr": "10.20.30.40/32"}} in egress_443["to"]
+
+
 def test_protected_exports_need_the_executor_closed_templates_and_a_ttl_that_the_bucket_keeps() -> None:
     """Defect: the switch lifts while no executor holds the staging key, or while open pod templates let any workload
     take the export worker account, or while the bucket hides the object before the owner's link expires."""

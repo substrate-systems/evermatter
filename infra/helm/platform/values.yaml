@@ -428,8 +428,8 @@ protectedExecutor:
   # they are private: the public HTTPS egress rule excludes every private range.
   substrateOrigin: ""
   substrateEgressCidrs: []
-  # Object storage's endpoint addresses when they are private. Production object storage is public;
-  # a rehearsal or private deployment admits only its stated addresses.
+  # Object storage endpoint host addresses when they are private, one /32 per host. Production object
+  # storage is public; never widen this to a network range.
   stagingEgressCidrs: []
   # The namespace of the metrics scraper, which may reach the executor's metrics port. Empty admits none.
   metricsScrapeNamespace: ""
