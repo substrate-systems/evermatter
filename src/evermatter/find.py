@@ -7522,6 +7522,7 @@ def _find_keyword(
 
     hits: list[tuple[str, Hit]] = []
     by_path: dict[str, Hit] = {}
+    excerpt_pages: dict[str, ParsedPage] = {}
     for path in walk:
         if path.name.lower() in _NAVIGATION_BASENAMES:
             continue
@@ -7539,9 +7540,9 @@ def _find_keyword(
             continue
         if eligible_paths is not None and page.rel_path not in eligible_paths:
             continue
-        excerpt = _make_excerpt(page, query_norm)
-        if query_norm and excerpt is None:
+        if not find_results.query_matches(page, query_norm):
             continue
+        excerpt_page = page
         # A scene-frame child groups under its parent video: the parent becomes
         # the hit (carrying the matched frame + timestamp); an orphan frame
         # (parent gone) surfaces standalone. Filters apply to the EMITTED page.
@@ -7586,18 +7587,25 @@ def _find_keyword(
         ):
             continue
         hit = _keyword_hit(
-            vault_root, page, query_norm, excerpt or "",
+            vault_root, page, query_norm, "",
             type_basis=type_basis,
             scene_frame=scene_frame, scene_frame_ts=scene_frame_ts,
             part_match=part_match or _part_match(vault_root, page, page, query_norm),
         )
         if child is not None:
             hit.lend(child)
+        if not hit.excerpt:
+            # No transcript line answered; the excerpt is built only for the hits that are returned.
+            excerpt_pages[page.rel_path] = excerpt_page
         by_path[page.rel_path] = hit
         hits.append((page.updated or "0000-00-00", hit))
 
     hits.sort(key=lambda t: (t[0], t[1].path), reverse=True)
-    return [h for _, h in hits[:limit]]
+    returned = [h for _, h in hits[:limit]]
+    for hit in returned:
+        if (source := excerpt_pages.get(hit.path)) is not None:
+            hit.excerpt = _make_excerpt(source, query_norm) or ""
+    return returned
 
 
 def _find_semantic(
