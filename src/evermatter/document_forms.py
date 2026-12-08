@@ -41,6 +41,9 @@ SPEC = registry.RegistrySpec(
     promotion="auto-register",
 )
 
+#: The form of the record a link-only fetch files; the duplicate check tells it from a Source that holds the content.
+CITATION_RECORD = "citation-record"
+
 
 def holds_work_text(form: object) -> bool:
     """Whether a Source of this form holds the work's text itself, as the shipped pack declares it.

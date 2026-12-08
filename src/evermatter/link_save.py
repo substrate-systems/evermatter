@@ -39,6 +39,7 @@ from . import (
     cli_sign_in,
     client_artifacts,
     client_config,
+    document_forms,
     guards,
     link_providers,
     link_record,
@@ -551,7 +552,7 @@ async def run(
                     "source_kind": link_providers.source_kind(key),
                     "content": text,
                     "url": link,
-                    "document_form": "citation-record",
+                    "document_form": document_forms.CITATION_RECORD,
                     "detail": "full",
                 },
             )
