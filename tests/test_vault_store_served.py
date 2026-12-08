@@ -896,8 +896,9 @@ def test_a_committed_save_releases_its_reply_beside_a_store_unit_that_keeps_the_
 def test_a_committed_save_releases_its_reply_when_its_leaf_returns_inside_the_delivery_reserve(
     stored, monkeypatch
 ):
-    """A leaf that returns inside the delivery reserve leaves the reply's acceptance deadline passed;
-    the open keeps at least the allowance it had before the deadline rolled, so the reply still releases."""
+    """A leaf that returns inside the delivery reserve leaves the reply's acceptance deadline passed, so the
+    reply cannot queue: its open works to the request's deadline, and a reply whose open outlasts the 100 ms
+    allowance still releases."""
     from test_collection_store_s1_gate import _until
 
     from evermatter import call_spans, request_budget, semantic_contract
@@ -910,6 +911,16 @@ def test_a_committed_save_releases_its_reply_when_its_leaf_returns_inside_the_de
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
         server = runtime._SERVERS[stored.resolve()]
+        real_open = server._read_beside
+        held = []
+
+        def slow_open(*args, **kwargs):
+            if not held and isinstance(request_budget.current_checkpoint(), runtime._TerminalSnapshotOpen):
+                # The open's own work outlasts its 100 ms allowance; only the request's deadline may end it.
+                held.append(entered := time.monotonic())
+                _until(lambda: time.monotonic() >= entered + 3 * runtime._TERMINAL_SNAPSHOT_OPEN_SECONDS, seconds=5)
+            return real_open(*args, **kwargs)
+
         terminal = server.read_write_terminal
 
         def after_leaf(work):
@@ -924,8 +935,10 @@ def test_a_committed_save_releases_its_reply_when_its_leaf_returns_inside_the_de
 
         with monkeypatch.context() as reserve:
             reserve.setattr(server, "read_write_terminal", after_leaf)
+            reserve.setattr(server, "_read_beside", slow_open)
             reply = call(stored, "remember", **{**QUOKKA, "slug": slug})
 
+    assert len(held) == 1
     assert "withheld" not in reply and "sync" not in reply, reply
     assert reply["path"].endswith(f"/{slug}.md")
     assert [span for span in spans if span["name"] == "store.terminal_fallback"] == []

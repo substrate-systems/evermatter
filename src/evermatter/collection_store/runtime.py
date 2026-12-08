@@ -2132,12 +2132,18 @@ class StoreServer:
         from ..cli_ops import OpError
         from . import capability
 
-        # The open's own work runs to the reply's acceptance deadline; a wait that outlasts the allowance,
-        # or an open that reaches that deadline, queues the work as before.
+        # The open's own work runs to the reply's acceptance deadline, or past it to the request's;
+        # a wait that outlasts the allowance, or an open that reaches that deadline, queues the work
+        # as before.
         now = time.monotonic()
-        # The open keeps at least the allowance it had before the deadline rolled: a leaf that returns
-        # inside the delivery reserve leaves the acceptance deadline already passed.
-        until = max(self._deadlines(now, None)[2], now + _TERMINAL_SNAPSHOT_OPEN_SECONDS)
+        until = self._deadlines(now, None)[2]
+        if until < now + _TERMINAL_SNAPSHOT_OPEN_SECONDS:
+            # A reply past its acceptance deadline cannot queue, so its open may use the delivery
+            # reserve rather than be cut.
+            budget = request_budget.current()
+            until = (budget.deadline if budget is not None
+                     else now + self.manager._mutation_timeout_seconds)
+        until = max(until, now + _TERMINAL_SNAPSHOT_OPEN_SECONDS)
         allowance = _TerminalSnapshotOpen(until)
 
         def release():
