@@ -291,6 +291,10 @@ fixture = Path(__file__).parent / "node-fixture"
 behavior = json.loads((fixture / "behavior.json").read_text()) if fixture.exists() else {"snapshots": {"items": []}}
 items = behavior["snapshots"].setdefault("items", [])
 if "list-object-versions" in sys.argv:
+    override = fixture / "aws-list-object-versions.json"
+    if override.exists():
+        print(override.read_text())
+        raise SystemExit(0)
     scheduled = "etcd-snapshot-scheduled-test"
     if not any((item.get("metadata") or {}).get("name") == scheduled for item in items):
         items.append({
@@ -851,6 +855,105 @@ def test_step19_requires_the_snapshot_object_not_only_its_metadata(
         "empty",
     )
     assert empty.returncode == 1
+
+
+def _write_snapshot_record(fixture: Path, name: str) -> None:
+    behavior_path = fixture / "behavior.json"
+    behavior = json.loads(behavior_path.read_text(encoding="utf-8"))
+    behavior["snapshots"] = {
+        "items": [
+            {
+                "metadata": {"name": name, "creationTimestamp": "2026-01-02T00:00:00Z"},
+                "spec": {
+                    "snapshotName": name,
+                    "location": f"s3://test-bucket/etcd-snapshot/{name}",
+                },
+                "status": {"readyToUse": True},
+            }
+        ]
+    }
+    behavior_path.write_text(json.dumps(behavior), encoding="utf-8")
+
+
+def _step20_result(
+    tmp_path: Path, shm_workdir: Path, versions: list[dict[str, object]], label: str
+):
+    case = tmp_path / label
+    case.mkdir()
+    repo = _make_repo(case)
+    node, fixture = _make_node(case)
+    escrow = _plain_escrow(case)
+    _write_snapshot_record(fixture, "recorded-snapshot")
+    (fixture / "aws-list-object-versions.json").write_text(
+        json.dumps({"Versions": versions, "DeleteMarkers": []}), encoding="utf-8"
+    )
+    return _invoke(
+        [
+            "step",
+            "20-tamper-check",
+            *_base_args(repo, shm_workdir, node, escrow, state_dir=case / "state"),
+        ],
+        _tool_stubs(case),
+    )
+
+
+def test_step20_accepts_a_recorded_snapshots_metadata_companion(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
+    modified = "2026-01-02T00:00:01Z"
+    correct = _step20_result(
+        tmp_path,
+        shm_workdir,
+        [
+            {"Key": "etcd-snapshot/recorded-snapshot", "LastModified": modified, "Size": 1},
+            {
+                "Key": "etcd-snapshot/.metadata/recorded-snapshot",
+                "LastModified": modified,
+                "Size": 1,
+            },
+        ],
+        "correct",
+    )
+    assert correct.returncode == 0, correct.stdout + correct.stderr
+    assert "step 20-tamper-check: done" in correct.stdout
+
+    extra = _step20_result(
+        tmp_path,
+        shm_workdir,
+        [
+            {"Key": "etcd-snapshot/recorded-snapshot", "LastModified": modified, "Size": 1},
+            {
+                "Key": "etcd-snapshot/.metadata/recorded-snapshot",
+                "LastModified": modified,
+                "Size": 1,
+            },
+            {"Key": "etcd-snapshot/unrecorded-snapshot", "LastModified": modified, "Size": 1},
+        ],
+        "extra-snapshot",
+    )
+    assert extra.returncode == 1
+    assert "1 unrecorded objects" in extra.stdout
+
+    orphan = _step20_result(
+        tmp_path,
+        shm_workdir,
+        [
+            {"Key": "etcd-snapshot/recorded-snapshot", "LastModified": modified, "Size": 1},
+            {
+                "Key": "etcd-snapshot/.metadata/recorded-snapshot",
+                "LastModified": modified,
+                "Size": 1,
+            },
+            {
+                "Key": "etcd-snapshot/.metadata/unrecorded-snapshot",
+                "LastModified": modified,
+                "Size": 1,
+            },
+        ],
+        "orphan-companion",
+    )
+    assert orphan.returncode == 1
+    assert "1 unrecorded objects" in orphan.stdout
 
 
 def test_step17_fails_unless_the_old_token_is_refused(tmp_path: Path, shm_workdir: Path) -> None:

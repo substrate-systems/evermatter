@@ -975,11 +975,21 @@ def _step20(options: Options, state: State) -> str:
         1 for item in records if _object_key_for_snapshot(item) not in object_keys
     )
     record_keys = {_object_key_for_snapshot(item) for item in records}
+    companion_keys = set()
+    for key in record_keys:
+        folder, separator, basename = key.rpartition("/")
+        if separator:
+            companion_keys.add(f"{folder}/.metadata/{basename}")
     unrecorded = 0
     for item in versions:
         modified = _parse_time(str(item.get("LastModified", "")))
         key = str(item.get("Key", ""))
-        if modified >= since and key not in record_keys and not key.endswith("/"):
+        if (
+            modified >= since
+            and key not in record_keys
+            and key not in companion_keys
+            and not key.endswith("/")
+        ):
             unrecorded += 1
     if delete_markers or multiply_versioned or missing_objects or unrecorded:
         raise RotationError(
