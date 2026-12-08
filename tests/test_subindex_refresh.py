@@ -285,6 +285,73 @@ def test_link_refreshes_already_plain_entities_rows(vault: Path) -> None:
     assert refreshed[entities_idx] == raw
 
 
+def _entities_index_with(rows: dict[str, str]) -> str:
+    canonical = {
+        "People": "- People (0)",
+        "Organizations": "- Organizations (0)",
+        "Concepts": "- Concepts (0)",
+        "Libraries": "- Libraries (0)",
+        "Decisions": "- Decisions (0)",
+    }
+    canonical.update(rows)
+    return "# Entities — Index\n\n## By type\n\n" + "\n".join(canonical.values()) + "\n"
+
+
+def _refresh_entities_rows(text: str) -> str:
+    return indexes._refresh_entities_subindex_text(
+        text,
+        counts_by_type={
+            "person": 2,
+            "organization": 5,
+            "concept": 3,
+            "library": 1,
+            "decision": 7,
+        },
+    )
+
+
+def test_entities_refresh_rewrites_handwritten_rows_without_counts() -> None:
+    text = _entities_index_with({
+        "People": "- People — people who matter",
+        "Libraries": "- Libraries",
+    })
+
+    once = _refresh_entities_rows(text)
+
+    assert "- People (2) — people who matter\n" in once, once
+    assert "- Libraries (1)\n" in once, once
+    assert once.count("- People") == 1, once
+    assert once.count("- Libraries") == 1, once
+    assert _refresh_entities_rows(once) == once
+
+
+def test_entities_refresh_rewrites_handwritten_rows_with_odd_spacing() -> None:
+    text = _entities_index_with({
+        "Organizations": "- Organizations  (4) — groups",
+        "Concepts": "- Concepts (1)  — ideas",
+    })
+
+    once = _refresh_entities_rows(text)
+
+    assert "- Organizations (5) — groups\n" in once, once
+    assert "- Concepts (3) — ideas\n" in once, once
+    assert once.count("- Organizations") == 1, once
+    assert once.count("- Concepts") == 1, once
+    assert _refresh_entities_rows(once) == once
+
+
+def test_entities_refresh_rewrites_handwritten_row_with_count_after_description() -> None:
+    text = _entities_index_with({
+        "Decisions": "- Decisions — lightweight ADRs (9)",
+    })
+
+    once = _refresh_entities_rows(text)
+
+    assert "- Decisions (7) — lightweight ADRs\n" in once, once
+    assert once.count("- Decisions") == 1, once
+    assert _refresh_entities_rows(once) == once
+
+
 def _seed_plain_notes_index(vault: Path) -> Path:
     """A Notes index already carrying plain rows; `Health` ends in two spaces."""
     p = vault / "Knowledge Base" / "Notes" / "index.md"
