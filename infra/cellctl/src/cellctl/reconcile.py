@@ -2501,6 +2501,7 @@ async def reconcile_once(
         _export_node(row, observations[row.cell_id]) for row in rows if row.cell_id in packing_cells])
     managed_work: set[str] = set()
     default_backup_retention = DefaultBackupRetention(cluster, qualified=cluster_config.require_qualified_images)
+    await _read_waiting_targets(cluster, observations)
     for row in rows:
         try:
             fast |= await _reconcile_row(
@@ -3341,14 +3342,38 @@ def _local_growth(
     return accepted
 
 
+def _waits_for_target(observation: ClusterObservation) -> bool:
+    """automate-cloud-releases D10: an upgrade whose applied target is not ready yet, with a pod to read."""
+    return (observation.statefulset_hold_kind == "upgrade" and observation.statefulset_target_applied_at is not None
+            and not observation.pod_ready and observation.target_pod_ip is not None)
+
+
+async def _read_waiting_targets(cluster: ClusterGateway, observations: dict[str, ClusterObservation]) -> None:
+    """Read every waiting target's not-ready answer in one concurrent batch and fold the rebuild evidence into
+    its observation. One batch per pass, never a read per row: a catalogue-identity release can leave a target
+    waiting on every node at once, and serial reads would add each one's timeout to the pass. A read that fails
+    leaves the evidence unread, which never extends a deadline."""
+
+    addresses = {cell_id: obs.target_pod_ip for cell_id, obs in observations.items() if _waits_for_target(obs)}
+    if not addresses:
+        return
+    bodies = await asyncio.to_thread(cluster.read_target_readiness, addresses)
+    for cell_id in addresses:
+        body = bodies.get(cell_id)
+        observations[cell_id] = dataclass_replace(
+            observations[cell_id], target_rebuild_evidence=None if body is None else cell_readiness.rebuild_evidence(body))
+
+
 # The holds whose steps _log_upgrade_step records: a release upgrade and the restore that a missed attempt starts.
 _UPGRADE_HOLDS = frozenset({"upgrade", "restore"})
 
 
 def _short_image(image: str | None) -> str | None:
-    """An image's digest prefix, or the reference itself when it carries no digest."""
-    if image is None or "@sha256:" not in image:
-        return image
+    """An image's digest prefix, or a fixed marker for a reference without one, so the log never carries a name."""
+    if image is None:
+        return None
+    if "@sha256:" not in image:
+        return "no-digest"
     return image.rsplit("@sha256:", 1)[1][:12]
 
 
@@ -3374,8 +3399,10 @@ def _log_upgrade_step(cell_id: str, observation: ClusterObservation, decision: D
     if memory.upgrade_steps.get(cell_id) == step:
         return
     memory.upgrade_steps[cell_id] = step
-    # The pass that applies the target carries its time in the decision; later passes read it back from the cluster.
-    applied = decision.target_applied_at or observation.statefulset_target_applied_at
+    # Only the cluster's record counts as applied: this line is written before the pass's own apply, which can be
+    # refused. A pass that applies the target says so with applies_target.
+    applied = observation.statefulset_target_applied_at
+    applies_target = applied is None and decision.target_applied_at is not None
     waited = None if applied is None else int((now - applied).total_seconds())
     if decision.hold_kind is None:
         logger.info("cellctl: cell %s upgrade step: hold ends, replicas=%d image=%s pod_ready=%s error=%s",
@@ -3384,11 +3411,11 @@ def _log_upgrade_step(cell_id: str, observation: ClusterObservation, decision: D
         return
     logger.info(
         "cellctl: cell %s upgrade step: hold=%s phase=%s replicas=%d image=%s target=%s previous=%s "
-        "pod_ready=%s target_applied_at=%s waited_seconds=%s rebuild=%s restarts=%s backup_job=%s restore=%s "
-        "restore_point=%s error=%s",
+        "pod_ready=%s target_applied_at=%s applies_target=%s waited_seconds=%s rebuild=%s restarts=%s backup_job=%s "
+        "restore=%s restore_point=%s error=%s",
         cell_id, decision.hold_kind, decision.upgrade_phase, decision.replicas, _short_image(decision.image),
         _short_image(decision.upgrade_target), _short_image(decision.previous_image), observation.pod_ready,
-        applied.isoformat() if applied else None, waited, observation.target_rebuild_evidence,
+        applied.isoformat() if applied else None, applies_target, waited, observation.target_rebuild_evidence,
         observation.target_pod_restarts, decision.run_backup_job, restore,
         decision.create_snapshot or decision.create_clone or decision.pre_upgrade_snapshot is not None
         or decision.pre_upgrade_volume_snapshot is not None, error)
@@ -3662,14 +3689,6 @@ async def _reconcile_row(
                 await db.write_observed(connection, row.cell_id, updates)
                 row = dataclass_replace(row, **updates)
 
-    if (observation.statefulset_hold_kind == "upgrade" and observation.statefulset_target_applied_at is not None
-            and not observation.pod_ready and observation.target_pod_ip):
-        # automate-cloud-releases D10: a waiting target's not-ready answer shows whether it is rebuilding its
-        # catalogue. A read that fails leaves the evidence unread, which never extends the deadline.
-        bodies = await asyncio.to_thread(cluster.read_target_readiness, {row.cell_id: observation.target_pod_ip})
-        body = bodies.get(row.cell_id)
-        observation = dataclass_replace(
-            observation, target_rebuild_evidence=None if body is None else cell_readiness.rebuild_evidence(body))
     decision = import_decision or export_decision or decide(
         row,
         rollout,

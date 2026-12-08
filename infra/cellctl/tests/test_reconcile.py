@@ -82,6 +82,7 @@ class FakeClusterGateway:
         # automate-cloud-releases D10: each waiting target's not-ready answer, and the cells whose answer was read.
         self.target_readiness: dict[str, bytes] = {}
         self.target_reads: list[str] = []
+        self.target_read_batches: list[list[str]] = []
         self.histories: dict[str, bytes] = {}
         self.history_reads: list[str] = []
         # Server-side apply's field ownership of each StatefulSet's annotations, by namespace:
@@ -253,6 +254,7 @@ class FakeClusterGateway:
 
     def read_target_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]:
         self.target_reads.extend(sorted(addresses))
+        self.target_read_batches.append(sorted(addresses))
         return {cell: body for cell, body in self.target_readiness.items() if cell in addresses}
 
     def read_cell_traffic_history(self, addresses: dict[str, str]) -> dict[str, bytes]:
@@ -2519,18 +2521,20 @@ async def test_a_missed_readiness_deadline_leaves_each_upgrade_step_in_the_log(c
         assert unchanged == waiting
         assert "hold=upgrade" in steps[0] and "replicas=0" in steps[0]
         assert any("backup_job=True" in line for line in steps)
-        assert "pod_ready=False" in waiting[-1] and "target_applied_at=2026-01-01T12:" in waiting[-1]
+        assert "pod_ready=False" in waiting[-1] and "applies_target=True" in waiting[-1]
         assert "hold=restore" in steps[-1] and "error=UPGRADE_READINESS_TIMEOUT" in steps[-1]
+        assert "target_applied_at=2026-01-01T12:00:40" in steps[-1]
         waited = int(steps[-1].split("waited_seconds=")[1].split()[0])
         assert waited > reconcile.DEFAULT_RECONCILE_CONFIG.upgrade_ready_deadline.total_seconds()
     finally:
         await connection.close()
 
 
-def _rebuild_answer(phase: str, result: str | None = None) -> bytes:
+def _rebuild_answer(phase: str, result: str | None = None, *, state: str = "unavailable") -> bytes:
     # The not-ready answer of a cell rebuilding its catalogue, as the cell builds it (tests/test_runtime_readiness.py).
-    return json.dumps({"status": "not_ready", "reasons": ["retrieval_unavailable"],
-                       "retrieval": {"state": "unavailable", "admitted": False,
+    reasons = [f"retrieval_{state}"] if state != "ready" else ["coordinator_unhealthy"]
+    return json.dumps({"status": "not_ready", "reasons": reasons,
+                       "retrieval": {"state": state, "admitted": state == "ready",
                                      "repair": {"phase": phase, "age_seconds": 600.0, "last_result": result}}}).encode()
 
 
@@ -2592,7 +2596,30 @@ async def test_a_target_rebuilding_its_catalogue_keeps_waiting_past_the_readines
         await connection.close()
 
 
-@pytest.mark.parametrize("ending", ["failed-repair", "restart", "quiet", "published-not-ready", "cap"])
+async def test_every_waiting_target_is_read_in_one_batch_per_pass(cell_db: CellDatabase) -> None:
+    # automate-cloud-releases D10: a catalogue-identity release can leave a target waiting on every node at once;
+    # one read per row would add each unreadable target's timeout to the pass.
+    cells = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb")
+    for cell_id in cells:
+        await _seed_cell(cell_db, cell_id, f"tenant-{cell_id[0]}")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        for cell_id in cells:
+            await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+        for cell_id in cells:
+            cluster.observations[cell_id] = _observed_from_applied(
+                cluster, cell_id, statefulset_hold_kind="upgrade", statefulset_target_applied_at=now,
+                pod_ready=False, ready_pod_image=None)
+        cluster.target_read_batches.clear()
+        await _pass(connection, cluster, now + timedelta(minutes=1))
+        assert cluster.target_read_batches == [sorted(cells)]
+    finally:
+        await connection.close()
+
+
+@pytest.mark.parametrize("ending", ["failed-repair", "restart", "quiet", "published-not-ready", "repair-after-publish", "cap"])
 async def test_a_rebuild_wait_ends_on_failure_evidence_or_at_the_cap(cell_db: CellDatabase, ending: str) -> None:
     # automate-cloud-releases D10: only positive evidence ends the wait early; the cap bounds it whatever the answers.
     cell_id = "aaaaaaaaaaaaaaaa"
@@ -2614,12 +2641,15 @@ async def test_a_rebuild_wait_ends_on_failure_evidence_or_at_the_cap(cell_db: Ce
         elif ending == "restart":
             cluster.observations[cell_id] = _observed_from_applied(
                 cluster, cell_id, pod_ready=False, ready_pod_image=None, target_pod_restarts=1)
-        elif ending in ("quiet", "published-not-ready"):
-            # A target whose catalogue published but stays not ready for another reason is a failed release.
+        elif ending in ("quiet", "published-not-ready", "repair-after-publish"):
+            # A target whose catalogue published but stays not ready for another reason is a failed release, even
+            # while a targeted repair runs over its ready catalogue.
             if ending == "quiet":
                 del cluster.target_readiness[cell_id]
-            else:
+            elif ending == "published-not-ready":
                 cluster.target_readiness[cell_id] = _rebuild_answer("idle", "published")
+            else:
+                cluster.target_readiness[cell_id] = _rebuild_answer("targeted", state="ready")
             await _keep_reading(connection, cluster, cell_id, end, end + decide_module.REBUILD_PROGRESS_TOLERANCE)
             end += decide_module.REBUILD_PROGRESS_TOLERANCE + timedelta(minutes=1)
         else:

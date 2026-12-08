@@ -33,6 +33,9 @@ ORIGINALS_MEASURED = "measured"
 # `transient_failure` is left out: the worker retries it, and the tolerance ends a wait that stays there.
 REPAIR_ACTIVE_PHASES = frozenset({"queued", "targeted", "building", "publishing", "promoting"})
 REPAIR_IDLE = "idle"
+# The `retrieval.state` values of a not-ready answer whose catalogue is what holds readiness. Repair activity in an
+# answer with any other state (a ready catalogue, or a ready answer) is not a rebuild of the target's catalogue.
+RETRIEVAL_REBUILDING_STATES = frozenset({"warming", "unavailable"})
 REPAIR_FAILED_RESULTS = frozenset({"error", "fold_failed", "waiting_for_space"})
 REBUILD_PROGRESS = "progress"
 REBUILD_FAILED = "failed"
@@ -100,8 +103,8 @@ def rebuild_evidence(body: bytes) -> str | None:
     repair is under way, REBUILD_FAILED when one ended with a result that retrying does not recover, and
     None for any other or unreadable answer. A ready or published answer is None too: it neither keeps a
     wait alive nor ends it, so a target that published but stays not ready for another reason misses its
-    deadline once the last progress read is older than the tolerance. Only `retrieval.repair.phase` and
-    `retrieval.repair.last_result` are read; the body is never logged."""
+    deadline once the last progress read is older than the tolerance. Only `status`, `retrieval.state`,
+    `retrieval.repair.phase` and `retrieval.repair.last_result` are read; the body is never logged."""
 
     payload = _payload(body)
     retrieval = payload.get("retrieval") if payload is not None else None
@@ -110,7 +113,10 @@ def rebuild_evidence(body: bytes) -> str | None:
         return None
     phase, result = repair.get("phase"), repair.get("last_result")
     if phase in REPAIR_ACTIVE_PHASES:
-        return REBUILD_PROGRESS
+        # Progress only while the catalogue itself holds readiness: a targeted repair after the catalogue
+        # published, in a target that fails readiness for another reason, must not keep its wait alive.
+        rebuilding = payload.get("status") != "ready" and retrieval.get("state") in RETRIEVAL_REBUILDING_STATES
+        return REBUILD_PROGRESS if rebuilding else None
     if phase == REPAIR_IDLE and result in REPAIR_FAILED_RESULTS:
         return REBUILD_FAILED
     return None

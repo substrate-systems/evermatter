@@ -460,10 +460,10 @@ D10 is therefore the backstop that stops a rebuild from pausing the fleet. The w
 
 Decision:
 
-1. **Read.** While a target waits for readiness, cellctl reads the target pod's readiness answer on every pass. It reads at the current revision's pod's IP, whatever its readiness, on the health-only port, with the readiness alerts' timeout and size cap, and keeps a `503` body. `cell_readiness.rebuild_evidence` reads only `retrieval.repair.phase` and `retrieval.repair.last_result`:
-   - **progress:** a repair under way (`queued`, `targeted`, `building`, `publishing` or `promoting`);
+1. **Read.** On every pass, cellctl reads the readiness answers of all waiting targets in one concurrent batch, before it reconciles any cell, so waiting targets never add their timeouts one after another. It reads each at the current revision's pod's IP, whatever its readiness, on the health-only port, with the readiness alerts' timeout and size cap, and keeps a `503` body. `cell_readiness.rebuild_evidence` reads only `status`, `retrieval.state`, `retrieval.repair.phase` and `retrieval.repair.last_result`:
+   - **progress:** a repair under way (`queued`, `targeted`, `building`, `publishing` or `promoting`) in a not-ready answer whose catalogue is what holds readiness (`retrieval.state` `warming` or `unavailable`);
    - **failed:** `idle` with a result that retrying does not recover (`error`, `fold_failed` or `waiting_for_space`);
-   - **nothing:** any other answer, including an unread one, a ready one and `idle` with `published`.
+   - **nothing:** any other answer, including an unread one, a ready one, `idle` with `published`, and repair activity over a ready catalogue.
 
    A ready or published answer neither keeps a wait alive nor ends it. A target that published its catalogue but stays not ready for another reason is a failed release, and it misses once its last progress read is older than the tolerance. The tolerance also covers the seconds between a ready answer and the kubelet marking the pod Ready. `transient_failure` reads as nothing because the worker retries it.
 

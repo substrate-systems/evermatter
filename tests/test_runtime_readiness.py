@@ -944,6 +944,9 @@ def test_cellctl_reads_a_rebuilding_target_from_its_not_ready_answer() -> None:
         assert cell_readiness.rebuild_evidence(answer(phase)) == cell_readiness.REBUILD_PROGRESS, phase
     for result in sorted(cell_readiness.REPAIR_FAILED_RESULTS):
         assert cell_readiness.rebuild_evidence(answer("idle", result)) == cell_readiness.REBUILD_FAILED, result
+    # Repair activity in an answer whose catalogue is ready, such as a targeted repair after publication in a target
+    # that fails readiness for another reason, is not a rebuild.
+    assert cell_readiness.rebuild_evidence(answer("targeted", state="ready")) is None
     # A published or ready answer, a retried failure and warming before any repair show nothing either way.
     assert cell_readiness.rebuild_evidence(answer("idle", "published")) is None
     assert cell_readiness.rebuild_evidence(answer("idle", "published", state="ready")) is None
