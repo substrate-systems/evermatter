@@ -2903,7 +2903,8 @@ class StoreServer:
                     return None
                 try:
                     if borrow:
-                        # A write's reply trusts a fresh grant: its leaf just committed under this token after a check that asked the coordinator.
+                        # A write's reply trusts a fresh grant: its leaf just committed under this token after a
+                        # fence check that asked the coordinator, and its snapshot refuses every store write.
                         with progress_check() if trust_fresh_grant else nullcontext():
                             runtime._admit(token, reads=True)
                     else:
