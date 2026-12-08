@@ -1303,6 +1303,23 @@ class ClusterClient:
 
     # -- capacity (D9): Kubernetes-native, never a Hetzner server id --
 
+    def node_memory(self) -> dict[str, tuple[int, int]]:
+        """Per-node (allocatable memory bytes, reserved memory bytes) for the image-view fit check."""
+        allocatable: dict[str, int] = {}
+        for node in self._core.list_node().items:
+            resources = (node.status.allocatable if node.status else {}) or {}
+            allocatable[node.metadata.name] = int(quantity(resources.get("memory", "0")))
+        reserved = dict.fromkeys(allocatable, 0)
+        for pod in self._core.list_pod_for_all_namespaces().items:
+            if pod.status and pod.status.phase in {"Succeeded", "Failed"}:
+                continue
+            node = pod.spec.node_name
+            if not node:
+                continue
+            _cpu, memory = effective_pod_requests(pod)
+            reserved[node] = reserved.get(node, 0) + int(memory)
+        return {name: (allocatable[name], reserved[name]) for name in allocatable}
+
     def capacity_inputs(
         self, *, csi_driver: str, shared_policy: SharedWorkerPolicy | None = None
     ) -> CapacityObservation:

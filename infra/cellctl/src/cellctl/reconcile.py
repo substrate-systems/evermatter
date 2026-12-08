@@ -91,6 +91,7 @@ from .manifests import (
     CANDIDATE_SINCE_ANNOTATION,
     CLONE_CLAIM_NAME,
     GATEWAY_NAMESPACE,
+    IMAGE_VIEW_MEMORY_MIB,
     JOB_EGRESS_POLICY,
     RENDER_VERSION,
     SNAPSHOT_ID_RE,
@@ -110,6 +111,7 @@ from .manifests import (
     dedicated_placement,
     hold_job_name,
     namespace_name,
+    raise_memory,
     render_backup_family_secret,
     render_backup_job,
     render_cell_manifests,
@@ -599,6 +601,10 @@ class ClusterConfig:
     # here only after it is on in each existing cell through the selection above, so the
     # default changes no existing cell's render. An empty default renders as before.
     media_engine_fleet_default: tuple[str, ...] = ()
+    # Engines a pass refused per cell — e.g. `images` where the cell's node cannot fit
+    # the decode budget's raise. Recomputed each pass; the rendered set is the selection
+    # minus the denial, so a lifted refusal re-renders the cell.
+    media_engine_denials: Mapping[str, frozenset[str]] = field(default_factory=dict)
     # erase-captured-source: identity system -> the cells whose owner enabled erasure for it.
     # A selection with no fleet default, because each cell's enablement is its owner's decision.
     source_erasure_cell_ids: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -718,16 +724,27 @@ class ClusterConfig:
 
     def workload_for_cell(self, cell_id: str) -> tuple[ResourceSettings, dict]:
         if cell_id in self.dedicated_cell_ids:
-            return self.resources, dedicated_placement(cell_id)
-        policy = self.shared_worker
-        if policy and policy.selects(cell_id):
-            return policy.resources, {
-                "nodeSelector": {"exomem.io/shared-profile": policy.profile,
-                                 policy.topology_key: policy.topology_value},
-                "tolerations": [{"key": "exomem.io/shared-profile", "operator": "Equal",
-                                 "value": policy.profile, "effect": "NoSchedule"}],
-            }
-        return self.resources, {}
+            resources, placement = self.resources, dedicated_placement(cell_id)
+        else:
+            policy = self.shared_worker
+            if policy and policy.selects(cell_id):
+                resources, placement = policy.resources, {
+                    "nodeSelector": {"exomem.io/shared-profile": policy.profile,
+                                     policy.topology_key: policy.topology_value},
+                    "tolerations": [{"key": "exomem.io/shared-profile", "operator": "Equal",
+                                     "value": policy.profile, "effect": "NoSchedule"}],
+                }
+            else:
+                resources, placement = self.resources, {}
+        if "images" in self.media_engines_for_cell(cell_id).split(","):
+            # The decode child's budget must be scheduler-visible, or a node could
+            # overcommit the memory the child's VmData limit grants it.
+            resources = dataclass_replace(
+                resources,
+                memory_request=raise_memory(resources.memory_request, IMAGE_VIEW_MEMORY_MIB),
+                memory_limit=raise_memory(resources.memory_limit, IMAGE_VIEW_MEMORY_MIB),
+            )
+        return resources, placement
 
     def artifact_broker_for_cell(self, cell_id: str) -> str:
         selected = self.artifact_broker_all_cells or cell_id in self.artifact_broker_cell_ids
@@ -754,7 +771,8 @@ class ClusterConfig:
         renders the same value however it is spelled and never re-renders a running cell.
         """
         own = {engine for engine, ids in self.media_engine_cell_ids.items() if cell_id in ids}
-        return ",".join(sorted(own | set(self.media_engine_fleet_default)))
+        denied = set(self.media_engine_denials.get(cell_id, ()))
+        return ",".join(sorted((own | set(self.media_engine_fleet_default)) - denied))
 
     def source_erasure_policy_for_cell(self, cell_id: str) -> str:
         """The cell's Source erasure policy as the runtime reads it; "" keeps erasure off."""
@@ -808,6 +826,7 @@ class ClusterGateway:
     def capacity_inputs(
         self, *, csi_driver: str, shared_policy: SharedWorkerPolicy | None = None
     ) -> CapacityObservation: ...  # pragma: no cover
+    def node_memory(self) -> dict[str, tuple[int, int]]: ...  # pragma: no cover
     def local_capacity_inputs(self, local: LocalStorage) -> LocalCapacityObservation: ...  # pragma: no cover
     def list_break_glass_bindings(self, role: str, ttl_label: str) -> list[OpeningBinding]: ...  # pragma: no cover
     def read_secret_value(self, namespace: str, name: str, key: str) -> str: ...  # pragma: no cover
@@ -2032,6 +2051,56 @@ def _media_edge_settled(
     return False
 
 
+async def _refuse_unfittable_image_cells(
+    cluster: ClusterGateway,
+    cluster_config: ClusterConfig,
+    rows: list[CellRow],
+    observations: dict[str, ClusterObservation],
+) -> ClusterConfig:
+    """Refuse `images` where the cell's node cannot fit the decode budget's raise.
+
+    A cell's local volume pins it to its node, so a raised request that node cannot
+    fit would leave the restarted pod Pending — a down cell. The refusal renders the
+    cell without the engine, with a warning naming the reason; a cell with no pinned
+    node yet is left to the scheduler, whose check is the raised request itself.
+    """
+    selected = [
+        row.cell_id for row in rows
+        if row.desired_state != "deleted"
+        and "images" in cluster_config.media_engines_for_cell(row.cell_id).split(",")
+    ]
+    if not selected:
+        return cluster_config
+    try:
+        nodes = await asyncio.to_thread(cluster.node_memory)
+    except Exception as error:  # noqa: BLE001 - a check that cannot run must not quietly admit a raise
+        logger.warning(
+            "cellctl: cannot check node memory; refusing the image-view engine for %s: %s",
+            ", ".join(selected), _describe_error(error),
+        )
+        return dataclass_replace(
+            cluster_config, media_engine_denials={cell: frozenset({"images"}) for cell in selected}
+        )
+    denials: dict[str, frozenset[str]] = {}
+    for cell_id in selected:
+        observation = observations.get(cell_id)
+        node = (observation.pv_node or observation.pod_node) if observation is not None else None
+        if node is None or node not in nodes:
+            continue
+        allocatable, reserved = nodes[node]
+        free_mib = (allocatable - reserved) // (1024 * 1024)
+        if free_mib < IMAGE_VIEW_MEMORY_MIB:
+            denials[cell_id] = frozenset({"images"})
+            logger.warning(
+                "cellctl: cell %s cannot run the image-view engine: node %s has %d MiB free of %d MiB "
+                "allocatable, under the %d MiB decode budget",
+                cell_id, node, free_mib, allocatable // (1024 * 1024), IMAGE_VIEW_MEMORY_MIB,
+            )
+    if not denials:
+        return cluster_config
+    return dataclass_replace(cluster_config, media_engine_denials=denials)
+
+
 async def reconcile_once(
     connection: asyncpg.Connection,
     cluster: ClusterGateway,
@@ -2160,6 +2229,9 @@ async def reconcile_once(
     any_restoring = any(
         _restore_blocks_upgrades(row, observations[row.cell_id], rollout, now, config) for row in non_deleted_rows
     )
+    # The image-view engine's budget raise is scheduler-visible; a cell whose pinned
+    # node cannot fit the raise gets the engine refused rather than a pod stuck Pending.
+    cluster_config = await _refuse_unfittable_image_cells(cluster, cluster_config, rows, observations)
     render_digests = {
         row.cell_id: _compute_render_digest(
             row, cluster_config, secrets_config, _claim_class(cluster_config, observations[row.cell_id]),

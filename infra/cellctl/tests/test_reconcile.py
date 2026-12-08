@@ -184,6 +184,16 @@ class FakeClusterGateway:
     ) -> tuple[dict[str, int | None], dict[str, int], dict[str, int], set[str]]:
         return CapacityObservation()
 
+    # Per-node (allocatable, reserved) memory bytes for the image-view fit check;
+    # an empty map claims no node, a raise on the call a failed API read.
+    node_memory_map: dict[str, tuple[int, int]] | None = None
+    node_memory_fails = False
+
+    def node_memory(self) -> dict[str, tuple[int, int]]:
+        if self.node_memory_fails:
+            raise TimeoutError("the API server did not answer")
+        return self.node_memory_map or {}
+
     def local_capacity_inputs(self, local) -> LocalCapacityObservation:
         return LocalCapacityObservation()
 

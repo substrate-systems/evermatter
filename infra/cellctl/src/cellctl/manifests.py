@@ -313,6 +313,12 @@ class ResourceSettings:
 # it: requests.cpu, requests.memory and limits.cpu still equal the serving pod's
 # values, so a Job next to the serving pod is bounded by those.
 JOB_MEMORY_LIMIT_MIB = 1024
+# The memory request and limit added to a cell pod that selects the `images`
+# engine (show-preserved-images-to-agents D1b): the decode child's whole cap,
+# measured against the image pixel ceiling with margin. It must equal the
+# runtime's image-view budget (media_brakes.IMAGES_VMDATA_MIB): the scheduler
+# sees the same number the child's VmData limit enforces.
+IMAGE_VIEW_MEMORY_MIB = 1024
 # Requests of one backup/restore Job pod.
 JOB_CPU_REQUEST = "100m"
 JOB_MEMORY_REQUEST = "256Mi"
@@ -329,6 +335,11 @@ def _memory_mib(quantity: str) -> int:
 
 def _quota_memory_limit(memory_limit: str, jobs: int) -> str:
     return _memory(_memory_mib(memory_limit) + jobs * JOB_MEMORY_LIMIT_MIB)
+
+
+def raise_memory(quantity: str, mib: int) -> str:
+    """A Gi/Mi quantity raised by `mib` MiB."""
+    return _memory(_memory_mib(quantity) + mib)
 
 
 @dataclass(frozen=True)

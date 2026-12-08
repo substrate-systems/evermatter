@@ -773,6 +773,37 @@ class _CoreWithoutVolumes:
         return NS(items=[])
 
 
+def test_node_memory_counts_only_live_pods_against_allocatable() -> None:
+    """The image-view fit check reads free memory wrong if terminal or unscheduled pods count."""
+    client = ClusterClient.__new__(ClusterClient)
+
+    def pod(node, memory, phase):
+        return NS(
+            metadata=NS(name="p", namespace="ns"),
+            spec=NS(node_name=node, containers=[NS(name="c", resources=NS(requests={"memory": memory}))],
+                    init_containers=[], resources=None, overhead=None),
+            status=NS(phase=phase, conditions=[], container_statuses=[], init_container_statuses=[]),
+        )
+
+    client._core = NS(
+        list_node=lambda: NS(items=[
+            NS(metadata=NS(name="node-a"), status=NS(allocatable={"memory": "4Gi"})),
+            NS(metadata=NS(name="node-b"), status=NS(allocatable={"memory": "8Gi"})),
+        ]),
+        list_pod_for_all_namespaces=lambda: NS(items=[
+            pod("node-a", "512Mi", "Running"),
+            pod("node-a", "1Gi", "Succeeded"),  # terminal: the scheduler no longer counts it
+            pod(None, "2Gi", "Pending"),  # unscheduled: no node carries it yet
+            pod("node-b", "256Mi", "Running"),
+        ]),
+    )
+
+    assert client.node_memory() == {
+        "node-a": (4 * 1024**3, 512 * 1024**2),
+        "node-b": (8 * 1024**3, 256 * 1024**2),
+    }
+
+
 def test_capacity_inputs_read_a_csinode_whose_drivers_are_null() -> None:
     client = ClusterClient.__new__(ClusterClient)
     client._core = _CoreWithoutVolumes()
