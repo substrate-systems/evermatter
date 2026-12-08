@@ -559,8 +559,6 @@ def test_restricted_reader_reads_the_generated_listings_without_withheld_pages(s
 def test_a_restricted_reader_reads_the_entities_listing_without_a_withheld_entity(stored, writer):  # noqa: F811
     """The Entities index lists entity pages, which often name people: a restricted reader reads it without the entry
     of an entity it may not read, and its type row counts the entities it may read only."""
-    from evermatter.kbdir import managed_join
-
     kb = "Knowledge Base"
     restrict_external(stored, 'tags: ["secret"]')
     person = "---\ntype: entity\nentity_type: person\nstatus: active\n{extra}---\n# {name}\n"
@@ -590,7 +588,7 @@ def test_a_restricted_reader_reads_the_entities_listing_without_a_withheld_entit
     assert "Hidden Person" in owner["content"]
     assert "Hidden Person" not in external["content"]
     assert "Open Person" in external["content"]
-    assert f"[[{managed_join('Entities/People/')}|People]] (1)" in external["content"]
+    assert "- People (1)\n" in external["content"]
 
 
 def test_a_restricted_listing_shows_no_count_or_old_name_of_a_withheld_page(stored, writer):  # noqa: F811
@@ -675,6 +673,99 @@ def test_a_restricted_listing_names_no_imported_folder_that_holds_only_withheld_
     assert "Sealed" not in external and "Archive" not in external
     assert "`Sources/Papers/` (imported sources) - copied 1" in external
     assert "Sources/Sealed/" in owner and "Sources/Archive/" in owner
+
+
+def test_a_restricted_listing_omits_a_plain_notes_row_of_a_folder_that_holds_only_withheld_pages(stored, writer):  # noqa: F811
+    """The refresh writes a Notes folder row as plain text, which links no folder for the page filter to decide, so a
+    restricted caller read the name and description of a folder whose pages are all withheld."""
+    kb = "Knowledge Base"
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    index = (
+        "# Notes\n\n## By type\n\n### Research (2)\n\n"
+        "- Acme Merger (1) — merger planning\n"
+        "- Open Project (1) — public work\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Notes/Research/Acme Merger/Plan.md", secret),
+            write.PagePut(f"{kb}/Notes/Research/Open Project/Plan.md", b"# Open plan\n"),
+            write.PagePut(f"{kb}/Notes/index.md", index.encode()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    owner = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")["body"]
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")["body"]
+
+    assert "- Acme Merger (1) — merger planning" in owner
+    assert "Acme Merger" not in external and "merger planning" not in external
+    assert "- Open Project (1) — public work" in external
+
+
+def test_a_restricted_listing_omits_a_plain_notes_row_that_no_released_page_backs(stored, writer):  # noqa: F811
+    """A row of a renamed folder, a row typed in another case and a row under a heading that names no home match no
+    counted folder, so the count rewriters left them with the stored name and description."""
+    kb = "Knowledge Base"
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    index = (
+        "# Notes\n\n## By type\n\n### Research (3)\n\n"
+        "- Old Name (1) — former merger planning\n"
+        "- acme merger (1) — typed by hand\n"
+        "- Open Project (1) — public work\n\n"
+        "### Unlisted (1)\n\n"
+        "- Loose Folder (1) — outside any home\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Notes/Research/Acme Merger/Plan.md", secret),
+            write.PagePut(f"{kb}/Notes/Research/Project Falcon/Plan.md", secret),
+            write.PagePut(f"{kb}/Notes/Research/Open Project/Plan.md", b"# Open plan\n"),
+            write.PagePut(f"{kb}/Notes/index.md", index.encode()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    owner = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")["body"]
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")["body"]
+
+    assert "former merger planning" in owner and "outside any home" in owner
+    for withheld in ("Old Name", "former merger planning", "acme merger", "typed by hand", "Loose Folder"):
+        assert withheld not in external
+    assert "- Open Project (1) — public work" in external
+
+
+def test_a_restricted_listing_omits_a_plain_entity_type_row_whose_entities_are_all_withheld(stored, writer):  # noqa: F811
+    """A plain type row links no folder for the page filter to decide, so a restricted caller read the row of a type
+    whose entities it may not read, with a count of 0."""
+    kb = "Knowledge Base"
+    restrict_external(stored, 'tags: ["secret"]')
+    entity = "---\ntype: entity\nentity_type: {kind}\nstatus: active\n{extra}---\n# {name}\n"
+    index = "# Entities\n\n## By type\n\n- People (1)\n- Organizations (1)\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Entities/People/Hidden Person.md",
+                          entity.format(kind="person", extra="tags: [secret]\n", name="Hidden Person").encode()),
+            write.PagePut(f"{kb}/Entities/Organizations/Open Org.md",
+                          entity.format(kind="organization", extra="", name="Open Org").encode()),
+            write.PagePut(f"{kb}/Entities/index.md", index.encode()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    owner = invoke_command(read_memory, stored, path=f"{kb}/Entities/index.md")["body"]
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored, path=f"{kb}/Entities/index.md")["body"]
+
+    assert "- People (1)" in owner
+    assert "People" not in external
+    assert "- Organizations (1)" in external
 
 
 def test_a_restricted_caller_reads_a_root_vault_listings_without_withheld_pages(stored_root):  # noqa: F811
