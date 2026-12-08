@@ -5,6 +5,54 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.229.0](https://github.com/substrate-systems/evermatter/compare/v0.228.0...v0.229.0) (2026-12-08)
+
+
+### Features
+
+* **cli:** replace a protected Cloud export from the terminal ([#3839](https://github.com/substrate-systems/evermatter/issues/3839)) ([b73b845](https://github.com/substrate-systems/evermatter/commit/b73b8458d46b9d8cb82efa2324056e326954d8b5))
+* **cloud:** hold an hourly backup retention floor that the controller cannot lower ([#3791](https://github.com/substrate-systems/evermatter/issues/3791)) ([6357fd0](https://github.com/substrate-systems/evermatter/commit/6357fd016abf8f84252d3812f7ee01c685eddabb))
+* **cloud:** let the protected executor register a cell's import reply key ([#3818](https://github.com/substrate-systems/evermatter/issues/3818)) ([6c3d0f5](https://github.com/substrate-systems/evermatter/commit/6c3d0f5ae88aac116cbae21f76d78c912cae1d79))
+* **cloud:** publish protected owner exports through the executor, not the cloud controller ([#3838](https://github.com/substrate-systems/evermatter/issues/3838)) ([b6c4b9a](https://github.com/substrate-systems/evermatter/commit/b6c4b9afb867c9cbd3c50ca725d71b1df316e1e6))
+* **cloud:** verify each release's cell image and stop upgrades that Kyverno outages would block ([#3826](https://github.com/substrate-systems/evermatter/issues/3826)) ([287d56f](https://github.com/substrate-systems/evermatter/commit/287d56fafe2766460919058bcfb724a99331e215))
+* **headers:** accept the x-evermatter- spelling of every internal header we read ([#3832](https://github.com/substrate-systems/evermatter/issues/3832)) ([14092cd](https://github.com/substrate-systems/evermatter/commit/14092cd546a7325d3272774e2d943fa17760d9aa))
+* **identity:** write evermatter_id and evermatter:// references ([#3759](https://github.com/substrate-systems/evermatter/issues/3759)) ([7c903a1](https://github.com/substrate-systems/evermatter/commit/7c903a1a7af525cd002116dfae2d2034222b4666))
+* **records:** answer reads under release rules while a job runs ([#3722](https://github.com/substrate-systems/evermatter/issues/3722)) ([99c38da](https://github.com/substrate-systems/evermatter/commit/99c38daf0afe2f13e9a9024eb986de46937c2a73))
+* **state:** add evermatter move-state and let readers fall back to the old names ([#3825](https://github.com/substrate-systems/evermatter/issues/3825)) ([5b0f18b](https://github.com/substrate-systems/evermatter/commit/5b0f18b74cb44f65a3fb4b49abad38acf6f9c35e))
+* **store:** keep one spelling per page and folder name in a store-mode vault ([#3807](https://github.com/substrate-systems/evermatter/issues/3807)) ([0b5be31](https://github.com/substrate-systems/evermatter/commit/0b5be31f97dc8ea702d5a44ee8159d09da751f2f))
+
+
+### Bug Fixes
+
+* **collection-store:** keep view decisions of collections a commit did not write ([#3773](https://github.com/substrate-systems/evermatter/issues/3773)) ([57dce4a](https://github.com/substrate-systems/evermatter/commit/57dce4a42af2bf394444c907617cbf12c9964d05))
+* **entities:** check kind edits against the page's own entity types ([#3798](https://github.com/substrate-systems/evermatter/issues/3798)) ([268678a](https://github.com/substrate-systems/evermatter/commit/268678a1df61ca022b8dae66b56a0049a2181ada))
+* **identity:** close the review follow-ups on the reserved-identity gate and publication holds ([#3784](https://github.com/substrate-systems/evermatter/issues/3784)) ([63d419f](https://github.com/substrate-systems/evermatter/commit/63d419f4d11b1f731c0fe99d69729d34ad901164))
+* **intake:** keep a save when its login check cannot finish in time ([#3800](https://github.com/substrate-systems/evermatter/issues/3800)) ([7db2b75](https://github.com/substrate-systems/evermatter/commit/7db2b75ac61e1ec7b27ad0f22525f9bc08500a20))
+* **intake:** let saves from different logins take turns ([#3822](https://github.com/substrate-systems/evermatter/issues/3822)) ([5b661a0](https://github.com/substrate-systems/evermatter/commit/5b661a05c53d6e1ba2dc848ce48f336432a6abc8))
+* **layout:** refuse page commands on an unreadable layout, and finish the root-layout follow-ups ([#3766](https://github.com/substrate-systems/evermatter/issues/3766)) ([c892ce5](https://github.com/substrate-systems/evermatter/commit/c892ce52049ca8a420143c7dc1feb1e02f81d286))
+* **listing:** show Evermatter only in plugin listings ([#3819](https://github.com/substrate-systems/evermatter/issues/3819)) ([80f49ab](https://github.com/substrate-systems/evermatter/commit/80f49abd4f1627b2ec7d4f3b078d6893a91bbbf2))
+* **main:** bring the populated core under its ceiling and spell the test tombstone as stored ([#3811](https://github.com/substrate-systems/evermatter/issues/3811)) ([7c77204](https://github.com/substrate-systems/evermatter/commit/7c772043e3c6a4c881b4c5a4c7b337b729e2795d))
+* **observe:** link a page named by its memory ref ([#3790](https://github.com/substrate-systems/evermatter/issues/3790)) ([cb8cfc4](https://github.com/substrate-systems/evermatter/commit/cb8cfc4bc91c41a86cca6c11308b2fc40d50adca))
+* **ocr:** fetch the second reader's model with warm, and record OCR acceptance ([#3809](https://github.com/substrate-systems/evermatter/issues/3809)) ([83f8324](https://github.com/substrate-systems/evermatter/commit/83f8324aaefb4dbeec087d98143607dcb69555c4))
+* **records:** draft saved tables in every vault; archive transcript matching ([#3808](https://github.com/substrate-systems/evermatter/issues/3808)) ([4bf577c](https://github.com/substrate-systems/evermatter/commit/4bf577c40593b348f0e21effabbf7c8cf16794c3))
+* **records:** make the repeated-failure alert work on stored records ([#3700](https://github.com/substrate-systems/evermatter/issues/3700)) ([d3bb89f](https://github.com/substrate-systems/evermatter/commit/d3bb89fb71b892c6ccf0386c81bfea15a3d54da0))
+* **records:** refuse imports cleanly during a store rollback and for old nested source paths ([#3856](https://github.com/substrate-systems/evermatter/issues/3856)) ([a7c7091](https://github.com/substrate-systems/evermatter/commit/a7c7091c220046fbf3c0672cf786700139827f51))
+* **semantic:** keep the enrichment memo to its own lineage and steady the import-yield tests ([#3850](https://github.com/substrate-systems/evermatter/issues/3850)) ([0ae1e48](https://github.com/substrate-systems/evermatter/commit/0ae1e48dcd9d9adeeee2df635953c4137f8a8da0))
+* **served-context:** read a retained row whose memory ref names no page now ([#3834](https://github.com/substrate-systems/evermatter/issues/3834)) ([cebc83e](https://github.com/substrate-systems/evermatter/commit/cebc83ebc222e77a133c9c6abf3332f625ab5159))
+* **state:** restore main's guard tests after the state move ([#3857](https://github.com/substrate-systems/evermatter/issues/3857)) ([d8fd523](https://github.com/substrate-systems/evermatter/commit/d8fd5237aedc1af9b375fd1d012c03355b69e118))
+* **store:** keep views windows progressing under steady requests ([#3840](https://github.com/substrate-systems/evermatter/issues/3840)) ([2ad762b](https://github.com/substrate-systems/evermatter/commit/2ad762b7cc5c9499849283ccdea9ccd76c078247))
+* **store:** let background reconcile work yield to requests ([#3833](https://github.com/substrate-systems/evermatter/issues/3833)) ([55e4a19](https://github.com/substrate-systems/evermatter/commit/55e4a1925a9b964ffb9ff7d7604fa3b89b8d55b7))
+* **store:** refuse store mode for a vault with an enrolled governance catalog ([#3758](https://github.com/substrate-systems/evermatter/issues/3758)) ([5d2498b](https://github.com/substrate-systems/evermatter/commit/5d2498b07315ecbde026e3701d34acc7652b3390))
+* **transfer:** answer a stored upload's withheld reply as stored, never 500 ([#3851](https://github.com/substrate-systems/evermatter/issues/3851)) ([8fa16b6](https://github.com/substrate-systems/evermatter/commit/8fa16b621570af5d62e295e5872725c250202f3b))
+* **upgrade:** let a second service upgrade while the default canary fails ([#3799](https://github.com/substrate-systems/evermatter/issues/3799)) ([55c35df](https://github.com/substrate-systems/evermatter/commit/55c35df0f261a330ba20d9b7ae1cf9e1d8fce45c))
+* **views:** keep collection pages publishing, plus review follow-ups ([#3858](https://github.com/substrate-systems/evermatter/issues/3858)) ([1af1dd1](https://github.com/substrate-systems/evermatter/commit/1af1dd111e88755bb00f533b6a32140e4f079446))
+* **warmup:** start the identity inventory at cold start and report a one-worker cutover as not applicable ([#3793](https://github.com/substrate-systems/evermatter/issues/3793)) ([c12e1bb](https://github.com/substrate-systems/evermatter/commit/c12e1bb163ad8b6d0eb6aac887a55afd3f761a98))
+
+
+### Performance
+
+* **semantic:** keep a save's enrichment across store corpus rebuilds ([#3835](https://github.com/substrate-systems/evermatter/issues/3835)) ([67e11c8](https://github.com/substrate-systems/evermatter/commit/67e11c81ea36e2adc0030a4ec033e24e768fc34e))
+
 ## [0.228.0](https://github.com/substrate-systems/evermatter/compare/v0.227.0...v0.228.0) (2026-12-06)
 
 
