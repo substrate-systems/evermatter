@@ -357,6 +357,47 @@ def test_a_parked_save_on_arrival_that_expires_reads_failed(upload_env, tmp_path
 
 
 @needs_shell
+def test_a_session_that_expires_while_committing_reads_unknown(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches an interrupted commit's expiry saying nothing was kept when its save may already have landed."""
+    vault, who, *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+    entered = threading.Event()
+
+    def stop_after_save(*args, **kwargs):
+        entered.set()
+        raise SystemExit("stop the commit after its save")
+
+    monkeypatch.setattr(server_transfer, "_record_send_outcome", stop_after_save)
+    with _listening(receiver) as listener:
+        reply = _ask({"lane": "evidence", "scope": "Case", "category": "Recordings"}, _DATA)
+        steps = {step["step"]: step for step in reply["next"]}
+        opened = _shell(steps["open"]["shell"], listener, token=reply["token"])
+        session = {"location": _header(opened, "location"), "secret": _header(opened, upload_sessions.SECRET_HEADER)}
+        _shell(steps["send"]["shell"], listener, file=str(original), **session)
+        assert entered.wait(30)
+
+    later = time.time() + upload_sessions.TTL_SECONDS + 1
+    monkeypatch.setattr(upload_sessions, "_now", lambda: later)
+    deadline = time.monotonic() + 10
+    while True:
+        upload_sessions.sweep(vault)
+        with principal.request_scope(who):
+            status = commands.op_transfer_artifact(vault, operation="status", status=reply["status"])
+        if status["state"] != "arriving" or time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+
+    assert (status["state"], status["code"]) == ("unknown", "UPLOAD_SESSION_EXPIRED")
+    assert "save may have finished" in status["reason"] and "already kept" in status["reason"]
+    assert "nothing was kept" not in status["reason"]
+    assert preserve.stored_artifact(
+        vault, scope="Case", category="Recordings", filename="recording.bin",
+        sha256=hashlib.sha256(_DATA).hexdigest()) is not None
+
+
+@needs_shell
 def test_an_open_refused_before_any_session_record_restores_its_ticket(upload_env, monkeypatch):  # noqa: F811
     """Catches a quota refusal before any session record that spends a ticket which a later open can still use."""
     vault, who, *_, receiver = upload_env
