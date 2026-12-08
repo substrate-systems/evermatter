@@ -221,18 +221,41 @@ logger = logging.getLogger("cellctl")
 _MEDIA_ENGINE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
+#: The closed names a link-acquisition setting may take: the runtime's provider pack owns them
+#: (`link_providers.COLUMNS`/`ROUTES`), and `test_link_acquisition_setting` asserts this copy
+#: equals it, so a new column or route fails a cellctl test before a fleet value can name it.
+LINK_ACQUISITION_COLUMNS = frozenset({"personal", "hosted", "business"})
+LINK_ACQUISITION_ROUTES = frozenset({"direct-http", "page-capture", "feed-list", "link-only"})
+#: The states an override maps a route or host to, as `acquisition_policy._OVERRIDE_STATES` closes them.
+_LINK_ACQUISITION_OVERRIDE_STATES = frozenset({"off", "link-only"})
+
+
 def _check_link_acquisition_setting(setting: object) -> None:
-    """Check the shape of a link-acquisition setting. The provider pack owns the column and route names, so the runtime
-    rejects an unknown one with the fix; a copy of those names here would drift from the pack."""
+    """Check a link-acquisition setting's shape and names, as the runtime's `setting_from` will."""
     entries_ok = isinstance(setting, Mapping) and all(
         isinstance(setting.get(key, {}), Mapping)
-        and all(isinstance(name, str) and name and isinstance(state, str) and state for name, state in setting.get(key, {}).items())
+        and all(
+            isinstance(name, str) and name and state in _LINK_ACQUISITION_OVERRIDE_STATES
+            for name, state in setting.get(key, {}).items())
         for key in ("routes", "hosts")
     )
-    if not entries_ok or set(setting) - {"column", "routes", "hosts"} or not isinstance(setting.get("column", ""), str):
+    if (
+        not entries_ok
+        or set(setting) - {"column", "routes", "hosts"}
+        or not isinstance(setting.get("column", ""), str)
+    ):
         raise ValueError(
-            "a link acquisition setting takes the keys column, routes and hosts; routes and hosts map a name to a state"
+            "a link acquisition setting takes the keys column, routes and hosts; routes and hosts map a name "
+            "to off or link-only"
         )
+    column = setting.get("column")
+    if column is not None and column not in LINK_ACQUISITION_COLUMNS:
+        raise ValueError(f"a link acquisition column is one of {', '.join(sorted(LINK_ACQUISITION_COLUMNS))}")
+    unknown = set(setting.get("routes", {})) - LINK_ACQUISITION_ROUTES
+    if unknown:
+        raise ValueError(
+            f"a link acquisition route is one of {', '.join(sorted(LINK_ACQUISITION_ROUTES))}; "
+            f"{', '.join(sorted(unknown))} is not one")
 
 # D4 amendment (2026-10-05): a pass follows the last one after the fast
 # interval while anything is in transition, and after the idle interval once
