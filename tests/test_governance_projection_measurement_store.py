@@ -8,15 +8,15 @@ from pathlib import Path
 import pytest
 from governance_projection_support import verified_namespace
 
-from exomem import state_paths
-from exomem.governance import (
+from evermatter import state_paths
+from evermatter.governance import (
     projected_graph,
     projected_retrieval,
     projection_measurement_store,
     projection_store,
     projections,
 )
-from exomem.governance.decisions import Decision
+from evermatter.governance.decisions import Decision
 
 
 def _key() -> projections.ProjectionNamespaceKey:

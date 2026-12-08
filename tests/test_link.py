@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import commands, entity_candidates, provenance
-from exomem import link as link_module
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import commands, entity_candidates, provenance
+from evermatter import link as link_module
+from evermatter.governance.principal import owner_principal, request_scope
 
 TODAY = dt.date(2026, 5, 25)
 
@@ -585,7 +585,7 @@ def _vault_bytes(vault: Path) -> dict[str, bytes]:
 
 
 def test_shared_name_distinct_identity_needs_decision_not_refusal(vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     _write_site_registry(vault)
     organization = link_module.link(
@@ -758,7 +758,7 @@ def test_distinct_decision_refuses_stale_candidate_fingerprint(vault: Path) -> N
 def test_adoption_refuses_a_shared_name_instead_of_recording_no_page(vault: Path) -> None:
     """An adoption carries no distinct decision, so a name other types carry
     refuses the apply rather than reporting success with no page."""
-    from exomem import adoption_proposals
+    from evermatter import adoption_proposals
 
     _write_site_registry(vault)
     link_module.link(

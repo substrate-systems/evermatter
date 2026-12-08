@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import audit as audit_module
-from exomem import note_types
+from evermatter import audit as audit_module
+from evermatter import note_types
 
 _FOLDER_BY_TYPE = {
     "insight": "Knowledge Base/Notes/Insights",

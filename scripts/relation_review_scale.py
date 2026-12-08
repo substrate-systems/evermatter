@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from exomem import (
+from evermatter import (
     corpus_aware,
     embeddings,
     epistemic_graph,

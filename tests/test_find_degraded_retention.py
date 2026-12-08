@@ -1,7 +1,7 @@
 """BM25-only corroboration retention at the hybrid page seam (find.py).
 
 Measured defects: first, with the vector/CLIP lanes producing no candidates
-(EXOMEM_DISABLE_EMBEDDINGS, absent/empty embedding index, warming or failed
+(EVERMATTER_DISABLE_EMBEDDINGS, absent/empty embedding index, warming or failed
 lane), the in-KB retention seam vetoed every BM25-only candidate unless the
 page contained ALL query stems — and interrogative phrasing ("How many…")
 contributes stems that never appear in stored text, so the product returned
@@ -28,9 +28,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import embeddings as embeddings_module
-from exomem import find as find_module
-from exomem.kbdir import kb_dirname
+from evermatter import embeddings as embeddings_module
+from evermatter import find as find_module
+from evermatter.kbdir import kb_dirname
 
 QUERY = "How many points did the drift index measure?"
 
@@ -96,8 +96,8 @@ FUNCTION_WORD_QUERIES = (
 def degraded_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Minimal isolated vault: 4 markdown sources, no embedding index.
 
-    The suite-wide autouse fixture already sets EXOMEM_DISABLE_EMBEDDINGS=1
-    and EXOMEM_DISABLE_CLIP=1, so hybrid find() runs exactly the degraded
+    The suite-wide autouse fixture already sets EVERMATTER_DISABLE_EMBEDDINGS=1
+    and EVERMATTER_DISABLE_CLIP=1, so hybrid find() runs exactly the degraded
     (BM25 + keyword only) profile under test.
     """
     root = tmp_path / "vault"
@@ -109,7 +109,7 @@ def degraded_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             f"---\ntype: source\nupdated: {updated}\n---\n\n# {title}\n\n{body}\n",
             encoding="utf-8",
         )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
     find_module.clear_cache()
     embeddings_module.clear_embedding_indexes()
     return root
@@ -305,7 +305,7 @@ def multilingual_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             f"---\ntype: note\ntitle: {title}\nupdated: 2026-09-01\n---\n\n# {title}\n\n{body}\n",
             encoding="utf-8",
         )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
     find_module.clear_cache()
     embeddings_module.clear_embedding_indexes()
     return root
@@ -354,7 +354,7 @@ def test_cjk_page_passes_the_strict_veto_when_the_vector_lane_is_live(
 
 
 def test_query_word_groups_count_an_unspaced_run_as_one_word() -> None:
-    from exomem import find_policy
+    from evermatter import find_policy
 
     groups = find_policy.query_word_stem_groups(
         "the drift-index 東京タワー Python入門 Zölvarn 抹茶の用意 についてですか"
@@ -379,7 +379,7 @@ def test_query_word_groups_count_an_unspaced_run_as_one_word() -> None:
 
 
 def test_stem_gates_read_cjk_and_folded_query_words(multilingual_vault: Path) -> None:
-    from exomem import find_results
+    from evermatter import find_results
 
     tower = find_module._CACHE.get(
         multilingual_vault / kb_dirname() / "Notes/tower-height.md", multilingual_vault
@@ -428,7 +428,7 @@ def test_typographic_english_query_words_pass_the_stem_gate() -> None:
     exactly as an ASCII apostrophe or hyphen always split."""
     from types import SimpleNamespace
 
-    from exomem import bm25, find_results
+    from evermatter import bm25, find_results
 
     page = SimpleNamespace(
         stem_set=frozenset(bm25.tokenize("What's on the harbor crane schedule? Don't wait."))

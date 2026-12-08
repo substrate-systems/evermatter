@@ -74,17 +74,17 @@ When `upload_files` on a personal server declares `size_bytes` above the ticket'
 
 ### Requirement: A ticket stays within the proxy edge's request limit
 
-A ticket SHALL send in one request at most the smaller of `EXOMEM_UPLOAD_MAX_BYTES` and `EXOMEM_UPLOAD_EDGE_MAX_BYTES`, whose default SHALL be 100 MiB, and SHALL send a larger declared file in parts.
+A ticket SHALL send in one request at most the smaller of `EVERMATTER_UPLOAD_MAX_BYTES` and `EVERMATTER_UPLOAD_EDGE_MAX_BYTES`, whose default SHALL be 100 MiB, and SHALL send a larger declared file in parts.
 
 #### Scenario: A raised single-request setting
 
-- **WHEN** `EXOMEM_UPLOAD_MAX_BYTES` is 1 GiB, the edge setting is unset, and an agent declares a file of 200 MiB
+- **WHEN** `EVERMATTER_UPLOAD_MAX_BYTES` is 1 GiB, the edge setting is unset, and an agent declares a file of 200 MiB
 - **THEN** `upload_files` returns a resumable handoff
 - **AND** with the edge setting also at 1 GiB, it returns a one-request ticket
 
 ### Requirement: One setting bounds a file on the session, request, hold and pull routes
 
-On a standalone server, `EXOMEM_UPLOAD_SESSION_MAX_BYTES` SHALL bound one file in an upload session, a plain `/upload` request on either listener, a held upload and a pulled file handle. Its default SHALL be 10 GiB. No single-request limit SHALL exceed it. The tool SHALL refuse a declared file above it with `TOO_LARGE` and name the file's size, the limit and the setting.
+On a standalone server, `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` SHALL bound one file in an upload session, a plain `/upload` request on either listener, a held upload and a pulled file handle. Its default SHALL be 10 GiB. No single-request limit SHALL exceed it. The tool SHALL refuse a declared file above it with `TOO_LARGE` and name the file's size, the limit and the setting.
 
 #### Scenario: A file above the setting
 
@@ -94,12 +94,12 @@ On a standalone server, `EXOMEM_UPLOAD_SESSION_MAX_BYTES` SHALL bound one file i
 
 #### Scenario: A setting below the single-request limit
 
-- **WHEN** the setting is below `EXOMEM_UPLOAD_MAX_BYTES`
+- **WHEN** the setting is below `EVERMATTER_UPLOAD_MAX_BYTES`
 - **THEN** one request on the public and the loopback listener carries at most the setting
 
 ### Requirement: An import ticket refuses an archive larger than one import unpacks
 
-`upload_files` with lane `import` SHALL refuse a declared `size_bytes` above `EXOMEM_IMPORT_MAX_EXPANDED_BYTES` with `ARCHIVE_TOO_LARGE`, before any byte is sent, and SHALL name the limit and the setting. `imports.file` SHALL keep refusing an archive that unpacks past that setting, and a zip member above 2 GiB.
+`upload_files` with lane `import` SHALL refuse a declared `size_bytes` above `EVERMATTER_IMPORT_MAX_EXPANDED_BYTES` with `ARCHIVE_TOO_LARGE`, before any byte is sent, and SHALL name the limit and the setting. `imports.file` SHALL keep refusing an archive that unpacks past that setting, and a zip member above 2 GiB.
 
 #### Scenario: An archive above the expansion cap
 

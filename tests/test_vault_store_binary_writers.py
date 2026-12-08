@@ -31,7 +31,7 @@ from test_vault_store_migration import (  # noqa: F401
 )
 from test_vault_store_write_path import commits_since, planned, revision, store_rows, tree
 
-from exomem import (
+from evermatter import (
     curation,
     delete_directory,
     delete_file,
@@ -44,13 +44,13 @@ from exomem import (
     reserved_paths,
     scene_frames,
 )
-from exomem import init as init_module
-from exomem import vault as vault_module
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import most_restrictive_principal, request_scope
-from exomem.kbdir import Layout
-from exomem.vault_store import batch, importer, ownership, projector, read, write
+from evermatter import init as init_module
+from evermatter import vault as vault_module
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import most_restrictive_principal, request_scope
+from evermatter.kbdir import Layout
+from evermatter.vault_store import batch, importer, ownership, projector, read, write
 
 # The fixtures of the suites that build this vault, re-exported by assignment: a test that takes one
 # is then no redefinition of an import.

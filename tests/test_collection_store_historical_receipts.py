@@ -16,15 +16,15 @@ from test_collection_store_migration import stop_writer
 from test_collection_store_service import OWNER, call
 from test_episode_records_leaf import COLLECTION, READING, _collection
 
-from exomem import command_surface, commands, episode_workflow, record_formats, records
-from exomem import schema as schema_module
-from exomem import structured_collections as collections
-from exomem.collection_store import governance as canonical_governance
-from exomem.collection_store import runtime
-from exomem.collection_store.preview import bound_writer
-from exomem.governance import egress
-from exomem.governance.principal import RequestPrincipal, request_scope
-from exomem.init import init_vault
+from evermatter import command_surface, commands, episode_workflow, record_formats, records
+from evermatter import schema as schema_module
+from evermatter import structured_collections as collections
+from evermatter.collection_store import governance as canonical_governance
+from evermatter.collection_store import runtime
+from evermatter.collection_store.preview import bound_writer
+from evermatter.governance import egress
+from evermatter.governance.principal import RequestPrincipal, request_scope
+from evermatter.init import init_vault
 
 
 @pytest.mark.parametrize("kind", ["append-record", "update-record"])

@@ -9,7 +9,7 @@ from fastmcp.tools import ToolResult
 from mcp.types import ImageContent
 from test_single_purpose_tools_mcp import _call, _session
 
-from exomem import commands, writer_lease
+from evermatter import commands, writer_lease
 
 build = pilot_mcp.build
 seams = pilot_mcp.seams
@@ -59,7 +59,7 @@ def test_dataset_filters_keep_the_omitted_operator_and_do_not_contact_a_writer(v
 @pytest.mark.parametrize("condition", ["room", "collision", "cap"])
 def test_registry_preview_checks_the_live_overlay_without_replacing_it(vault, build, seams, monkeypatch, condition):
     """A singleton document can validate while its delta fails against existing custom categories."""
-    from exomem import semantic_language_registry
+    from evermatter import semantic_language_registry
 
     count = semantic_language_registry.CATEGORY_SPEC.cap if condition == "cap" else 2
     categories = {
@@ -147,9 +147,9 @@ def test_video_variant_retains_native_image_content(build, monkeypatch):
 
 
 def test_cloud_discovery_keeps_media_status_and_original_file_metadata(build, monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "test-cell")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "x" * 40)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "test-cell")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "x" * 40)
 
     async def scenario(client):
         return {tool.name: tool for tool in await client.list_tools()}

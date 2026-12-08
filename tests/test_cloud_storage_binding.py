@@ -12,8 +12,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from exomem.cloud_restore_executor import PermissionRefused
-from exomem.cloud_storage_binding import (
+from evermatter.cloud_restore_executor import PermissionRefused
+from evermatter.cloud_storage_binding import (
     StorageBindings,
     VolumeIdentity,
     journal_volume,

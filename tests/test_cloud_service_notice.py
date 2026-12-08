@@ -23,7 +23,7 @@ from test_cloud_cell import (
     _teardown_activation,
 )
 
-from exomem import call_ledger, cloud_cell, command_surface, server
+from evermatter import call_ledger, cloud_cell, command_surface, server
 
 MAINTENANCE = {
     "v": 1,
@@ -53,8 +53,8 @@ def encode(notice: object, *, padded: bool = False) -> str:
 @pytest.fixture
 def run_cell(vault, monkeypatch, tmp_path):
     """Run a scenario against a cell (or, with `cloud=False`, a personal service) over HTTP."""
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "machine.json"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "machine.json"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
     call_ledger.reset_chain_cache()
     started = []
 
@@ -63,7 +63,7 @@ def run_cell(vault, monkeypatch, tmp_path):
             mcp, _ = _build_cloud_server(monkeypatch, read_only=read_only)
         else:
             monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-            monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+            monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
             mcp = server.build_server(require_auth=False)
         started.append(mcp)
         app = mcp.http_app(stateless_http=True, json_response=True)

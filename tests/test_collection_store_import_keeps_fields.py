@@ -17,11 +17,11 @@ from test_collection_store_derived import derived as derived
 from test_collection_store_import_exports import SAMPLES
 from test_collection_store_writer import store as store
 
-from exomem import commands, context_refs
-from exomem.collection_store import importer, tokens, typed_storage
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.record_memory import record_memory
+from evermatter import commands, context_refs
+from evermatter.collection_store import importer, tokens, typed_storage
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.record_memory import record_memory
 
 CID = "0b7e3c52-6d1a-4f0e-9b8c-2a4d6e8f1a3c"
 OWNER = owner_principal(surface="mcp")

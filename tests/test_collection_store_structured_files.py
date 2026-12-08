@@ -8,9 +8,9 @@ import pytest
 from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 
-from exomem import mutation_terminal
-from exomem import structured_collections as collections
-from exomem.collection_store import tokens
+from evermatter import mutation_terminal
+from evermatter import structured_collections as collections
+from evermatter.collection_store import tokens
 
 ITEMS = "Knowledge Base/Planning/Work/Items"
 THIRD = "33333333-3333-4333-8333-333333333333"
@@ -185,10 +185,10 @@ def test_maintain_memory_reaches_a_store_collection_instead_of_answering_not_fou
     """The operation inspection names as the drift remedy runs on the store through the real dispatcher."""
     import json as json_module
 
-    from exomem import commands, writer_lease
-    from exomem.collection_store import authority
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands, writer_lease
+    from evermatter.collection_store import authority
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance.principal import owner_principal, request_scope
 
     _drifted(store, [(KEY, "Ship the importer", "")])
     sid = store.connection.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()[0]

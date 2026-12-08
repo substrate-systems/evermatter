@@ -195,7 +195,7 @@ def test_one_cases_review_listing_does_not_reach_the_next_case(tmp_path: Path):
 
 def test_a_records_store_of_another_schema_is_refused(tmp_path: Path):
     """Fails when the suite would serve a Records store whose schema this checkout cannot read."""
-    from exomem.collection_store import connection, schema
+    from evermatter.collection_store import connection, schema
 
     source = tmp_path / "records.sqlite"
     with connection.open_writer(source, lease_check=lambda: True):
@@ -641,9 +641,9 @@ def test_the_prepared_copy_moves_into_store_mode(tmp_path, monkeypatch):
     """Fails when a prepared copy still answers in file mode while the live service serves the store."""
     from membench.outcome.isolation import fresh_vault
 
-    from exomem import epistemic_graph, lexstore, state_migration
-    from exomem.governance.principal import library_scope
-    from exomem.vault_store import mode
+    from evermatter import epistemic_graph, lexstore, state_migration
+    from evermatter.governance.principal import library_scope
+    from evermatter.vault_store import mode
 
     work = tmp_path / "work"
     vault = fresh_vault(work, state.REPO_ROOT)
@@ -661,7 +661,7 @@ def test_the_prepared_copy_moves_into_store_mode(tmp_path, monkeypatch):
             work, state.REPO_ROOT, {**unit.environment(None), OPERATOR_ENV: unit.operator}
         )
         for name, value in env.items():
-            if name.startswith("EXOMEM_") or name == "XDG_STATE_HOME":
+            if name.startswith("EVERMATTER_") or name == "XDG_STATE_HOME":
                 monkeypatch.setenv(name, value)
         with library_scope():
             lexstore.search_bm25(vault, "kettle", 3, scope="kb", repair=True)

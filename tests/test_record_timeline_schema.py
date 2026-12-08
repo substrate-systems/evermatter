@@ -12,9 +12,9 @@ from contextlib import closing
 import pytest
 from test_typed_history_generations import before_timeline_facts
 
-from exomem.collection_store import chain, connection, history, schema, typed_storage
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope
+from evermatter.collection_store import chain, connection, history, schema, typed_storage
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope
 
 LAMPS = "6f1c2a8e-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
 SPARES = "7a2d3b9f-4c5e-4f60-9bac-1d2e3f4a5b6c"

@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import __main__ as main_module
-from exomem.__main__ import _CLI_ONLY_SUBCOMMANDS, main
+from evermatter import __main__ as main_module
+from evermatter.__main__ import _CLI_ONLY_SUBCOMMANDS, main
 
 
 def test_tui_is_registered_as_cli_only():
@@ -45,7 +45,7 @@ def test_tty_with_extra_launches_lazily(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(main_module, "_module_available", lambda name: True)
     calls: dict[str, object] = {}
 
-    import exomem.tui as tui_pkg
+    import evermatter.tui as tui_pkg
 
     def fake_run(*, vault=None, mouse=True):
         calls["vault"] = vault
@@ -79,7 +79,7 @@ def test_importing_tui_package_does_not_import_textual():
         [
             sys.executable,
             "-c",
-            "import sys; import exomem.tui; sys.exit(1 if 'textual' in sys.modules else 0)",
+            "import sys; import evermatter.tui; sys.exit(1 if 'textual' in sys.modules else 0)",
         ],
         capture_output=True,
         text=True,

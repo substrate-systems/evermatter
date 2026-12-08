@@ -15,8 +15,8 @@ from typing import NamedTuple
 
 import pytest
 
-from exomem import semantic_index, semantic_units
-from exomem.vault_store import verify
+from evermatter import semantic_index, semantic_units
+from evermatter.vault_store import verify
 
 ANCHORED = "Knowledge Base/Notes/harbour-tide.md"
 TWINS = "Knowledge Base/Notes/gate-latch.md"
@@ -88,7 +88,7 @@ class Derived(NamedTuple):
 
 @pytest.fixture
 def derived(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Derived:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     for rel, raw in PAGES.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)

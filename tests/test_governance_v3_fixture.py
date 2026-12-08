@@ -17,8 +17,8 @@ from governance_v3_fixtures import (
     install_frozen_v3_fixture,
 )
 
-from exomem import mutation_lock, writer_lease
-from exomem.governance import authorization_custody, policy, schema_v4, store
+from evermatter import mutation_lock, writer_lease
+from evermatter.governance import authorization_custody, policy, schema_v4, store
 
 
 @pytest.fixture(autouse=True)
@@ -47,7 +47,7 @@ def _custody_paths(
         str(external / "authorization-serving-membership.json"),
     )
     monkeypatch.setenv(authorization_custody.REPLICA_ID_ENV, "standalone")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(lease_state))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(lease_state))
     writer_lease.reset_managers_for_tests()
     yield
     writer_lease.reset_managers_for_tests()

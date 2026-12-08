@@ -76,6 +76,10 @@ class ReconcileConfig:
     export_pause_start: timedelta = timedelta(minutes=2)
     export_pause_copy_floor_mib: int = 25
     export_concurrency_per_node: int = 1
+    # The slowest rate, in MiB per second, at which a protected export's pack must read its sealed version back
+    # through the executor; its deadline adds that readback. Production sets it from the relay throughput measured
+    # before enablement (CELLCTL_EXPORT_READBACK_FLOOR_MIB); 8 is the relay's range size, one range a second.
+    export_readback_floor_mib: int = 8
     export_ttl: timedelta = timedelta(hours=24)
     export_link_ttl: timedelta = timedelta(seconds=300)
     backup_deadline: timedelta = timedelta(minutes=15)

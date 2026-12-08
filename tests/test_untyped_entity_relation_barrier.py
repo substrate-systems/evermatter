@@ -16,7 +16,7 @@ import pytest
 from test_relation_endpoints import _entity, _page_path, _save_extension, _served
 from test_relation_generator_options import _accept_requesting, _rebuild
 
-from exomem import (
+from evermatter import (
     curation,
     entity_types,
     epistemic_graph,

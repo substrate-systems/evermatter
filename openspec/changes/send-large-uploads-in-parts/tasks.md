@@ -1,6 +1,6 @@
 ## 1. One setting
 
-- [x] 1.1 Make `EXOMEM_UPLOAD_SESSION_MAX_BYTES` the only per-file limit of a standalone server, with a 10 GiB default. Remove the ticket, preserve and transfer copies. Verify: one test sets it and sees every route take the new limit.
+- [x] 1.1 Make `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` the only per-file limit of a standalone server, with a 10 GiB default. Remove the ticket, preserve and transfer copies. Verify: one test sets it and sees every route take the new limit.
 - [x] 1.2 Clamp the single-request limits on both listeners to it. Verify: the same test.
 - [x] 1.3 Route a ticket by the smaller of the single-request and proxy edge settings. Verify: a raised single-request setting still sends 200 MiB in parts.
 - [x] 1.4 Refuse an import ticket above the import expansion cap. Verify: the refusal names the cap's setting.

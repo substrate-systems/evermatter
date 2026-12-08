@@ -19,12 +19,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 from duplicate_fixtures import index
-from test_agent_upload_handoff import _ASGISyncTransport, _mcp_client, upload_env  # noqa: F401 - the fixture is used by name
+from test_agent_upload_handoff import (  # noqa: F401 - the fixture is used by name
+    _ASGISyncTransport,
+    _mcp_client,
+    upload_env,
+)
 
-from exomem import held_uploads, link_providers, state_paths, upload_sessions
-from exomem.__main__ import _save_main
-from exomem.governance import raw_protection
-from exomem.vault import parse_frontmatter
+from evermatter import held_uploads, link_providers, state_paths, upload_sessions
+from evermatter.__main__ import _save_main
+from evermatter.governance import raw_protection
+from evermatter.vault import parse_frontmatter
 
 # The `link` extra is not in the lean test environment; a job that installs it runs this module.
 av = pytest.importorskip("av")
@@ -187,10 +191,10 @@ def site(monkeypatch, tmp_path):
 @pytest.fixture
 def service(upload_env, monkeypatch, tmp_path):  # noqa: F811
     """The real tool surface and upload routes, with the one-shot limit lowered so the file goes in resumable parts."""
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "1024")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "1024")
     monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 4096)
     monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(1_000_000))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     client = _mcp_client(upload_env, monkeypatch, tmp_path)
     return upload_env[0], client, _ASGISyncTransport(upload_env[-1])
 

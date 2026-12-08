@@ -3538,21 +3538,21 @@ def _reference_key(value: Any) -> str:
 
 def _stored_ref(reference: str) -> str:
     """A reference in the spelling the product stores, so a ref of either scheme compares equal."""
-    from exomem import context_refs
+    from evermatter import context_refs
 
     return context_refs.stored(reference)
 
 
 def _stored_page_ref(identity: str) -> str:
     """A page's memory ref in the stored spelling, the one `_stored_ref` compares against."""
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     return _stored_ref(memory_refs.REF_PREFIX) + identity
 
 
 def _page_id(item: StateItem | None) -> str:
     """The stable id a projected page carries under either identity key, or an empty string."""
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     identity = memory_refs.read_identity(item.raw if item is not None else None)
     return identity.raw.strip() if identity.status in ("valid", "malformed") else ""

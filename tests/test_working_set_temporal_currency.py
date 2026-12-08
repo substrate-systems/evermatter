@@ -18,8 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import context_roles, lexstore, working_set, working_set_currency, working_set_state
-from exomem._hooks import exomem_retrieve_nudge as hook
+from evermatter import context_roles, lexstore, working_set, working_set_currency, working_set_state
+from evermatter._hooks import exomem_retrieve_nudge as hook
 
 PAGE = "Knowledge Base/Notes/relay-trial.md"
 
@@ -346,7 +346,7 @@ def _hub_anchor(neighbourhood, *, kind="entity"):
 
 
 def _patch_units(monkeypatch, hits):
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     seen = []
 
@@ -553,8 +553,8 @@ def test_a_restricted_current_state_page_never_reaches_an_external_packet(
     anchor's neighbourhood must not leak through `current_state[]`."""
     from test_governance_egress import _external
 
-    from exomem import commands
-    from exomem.governance.principal import request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import request_scope
 
     vault = _governed_entity_vault(tmp_path, declared=declared)
     with request_scope(_external()):
@@ -568,8 +568,8 @@ def test_a_restricted_current_state_page_never_reaches_an_external_packet(
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
 def test_the_declared_page_is_served_to_its_owner(tmp_path):
-    from exomem import commands
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     vault = _governed_entity_vault(tmp_path, declared=True)
     with request_scope(RequestPrincipal(audience_id="owner", surface="cli")):
@@ -613,8 +613,8 @@ def test_a_withheld_successors_name_never_reaches_an_external_packet(
     successor's own relation back to the released unit."""
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem.governance import egress
-    from exomem.governance.principal import request_scope
+    from evermatter.governance import egress
+    from evermatter.governance.principal import request_scope
 
     vault = tmp_path / "vault"
     _write(vault, _OPEN, "---\ntype: insight\ntitle: Relay open\n---\n\n# Relay open\n")
@@ -794,7 +794,7 @@ def test_real_unit_lane_keeps_typed_dates_for_currency(tmp_path, monkeypatch):
 def test_cached_anchor_packet_changes_currency_after_midnight(tmp_path, monkeypatch):
     from test_working_set_egress import _prepare_end_to_end_vault
 
-    from exomem import commands, working_set_runtime
+    from evermatter import commands, working_set_runtime
 
     class Clock(date):
         day = 4

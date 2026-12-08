@@ -24,8 +24,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import embedding_index, embeddings, index_paths, recall_policy
-from exomem.kbdir import kb_dirname
+from evermatter import embedding_index, embeddings, index_paths, recall_policy
+from evermatter.kbdir import kb_dirname
 
 
 @pytest.fixture
@@ -57,11 +57,11 @@ def test_a_written_file_is_eligible_through_a_symlinked_root(
 ) -> None:
     """The bug in one assertion: admission counted zero files that exist.
 
-    `eligible_count` is the observable that survives `EXOMEM_DISABLE_EMBEDDINGS`,
+    `eligible_count` is the observable that survives `EVERMATTER_DISABLE_EMBEDDINGS`,
     so this pins the path-admission defect without loading a model.
     """
     _real, linked = symlinked_vault
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     written = _write_note(linked)
 
     status = embeddings.upsert_after_write_status(linked, [written])
@@ -74,7 +74,7 @@ def test_admission_is_identical_through_either_spelling(
 ) -> None:
     """Two names for one directory must not produce two different verdicts."""
     real, linked = symlinked_vault
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _write_note(linked)
 
     through_real = embeddings.upsert_after_write_status(
@@ -92,7 +92,7 @@ def test_a_path_genuinely_outside_the_vault_is_still_rejected(
 ) -> None:
     """Resolving both sides must not turn containment into a rubber stamp."""
     _real, linked = symlinked_vault
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     outsider = tmp_path / "elsewhere.md"
     outsider.write_text("not in the vault\n", encoding="utf-8")
 
@@ -113,7 +113,7 @@ def test_a_symlinked_file_is_still_refused_by_recall_policy_not_by_geometry(
     root was spelled through a link.
     """
     _real, linked = symlinked_vault
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     outsider = tmp_path / "outside.md"
     outsider.write_text("shared notes\n", encoding="utf-8")
     linked_in = linked / kb_dirname() / "Notes" / "shared.md"

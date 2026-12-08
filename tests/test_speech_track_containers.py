@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import extract, onnx_asr_runtime, speech_tracks
+from evermatter import extract, onnx_asr_runtime, speech_tracks
 
 pytestmark = pytest.mark.frame_codecs
 

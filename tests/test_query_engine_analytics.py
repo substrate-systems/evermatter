@@ -20,9 +20,9 @@ from test_collection_store_writer import CID, manifest_path
 from test_collection_store_writer import store as store
 from test_governance_egress import write_rule, write_scope
 
-from exomem import structured_collections as collections
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import runtime
+from evermatter import structured_collections as collections
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime
 
 MIB = 1024 * 1024
 INTERACTIVE = {"timeout_ms": 200, "max_row_visits": 100_000, "max_temp_bytes": 64 * MIB,
@@ -57,7 +57,7 @@ def seed(store, items, *, cid=CID):
     per-test budget; the reduction under test reads only canonical rows. An
     items collection's rows get the view paths their files would have.
     """
-    from exomem.collection_store import (
+    from evermatter.collection_store import (
         governance,
         native_identity,
         tables,
@@ -118,7 +118,7 @@ def test_a_write_scope_refuses_reuse_after_its_transaction_and_with_another_file
     another file's rows would store their instants against this file's epoch."""
     import sqlite3
 
-    from exomem.collection_store import typed_storage
+    from evermatter.collection_store import typed_storage
 
     create(store)
     layout = typed_storage.require_layout(store.connection, CID)
@@ -234,7 +234,7 @@ def _install_analytics_timeout_observer(monkeypatch):
 
     import pytest_timeout
 
-    from exomem.query_engine import reductions
+    from evermatter.query_engine import reductions
 
     original = pytest_timeout.dump_stacks
     main_ident = threading.main_thread().ident
@@ -295,7 +295,7 @@ def _report_analytics_failure(error, started, process_started, thread_started, p
                "process_cpu_s": time.process_time() - process_started,
                "thread_cpu_s": time.thread_time() - thread_started, "partial_reduce": None,
                "preparation": _analytics_preparation_windows(preparation_marks)}
-    from exomem.query_engine import reductions
+    from evermatter.query_engine import reductions
 
     pending, seen = [error], set()
     while pending:

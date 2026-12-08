@@ -16,7 +16,7 @@ import httpx
 import pytest
 from fastmcp import FastMCP
 
-from exomem import (
+from evermatter import (
     auth_sessions,
     commands,
     held_uploads,
@@ -24,7 +24,7 @@ from exomem import (
     server_transfer,
     upload_handoff,
 )
-from exomem.governance import capture_redaction, principal
+from evermatter.governance import capture_redaction, principal
 
 LABEL = b"\x89PNG\r\n\x1a\n invented serial label NW7-2611-0042"
 NOTE = "Knowledge Base/Notes/Insights/autovacuum-thresholds-prevent-table-bloat.md"
@@ -32,11 +32,11 @@ NOTE = "Knowledge Base/Notes/Insights/autovacuum-thresholds-prevent-table-bloat.
 
 @pytest.fixture
 def upload_env(vault, tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://capture.example")
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "42")
-    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "github:42")
-    monkeypatch.delenv("EXOMEM_UPLOAD_TOKEN", raising=False)
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://capture.example")
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "42")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:42")
+    monkeypatch.delenv("EVERMATTER_UPLOAD_TOKEN", raising=False)
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", raising=False)
     authority = auth_sessions.SessionAuthority.local(
         directory=tmp_path / "sessions", signing_root="synthetic-private-signing-key",
         issuer="https://capture.example", audience="https://capture.example/mcp",
@@ -228,8 +228,8 @@ def test_a_card_number_in_a_transcription_or_a_ticket_caption_is_removed(upload_
 
 def test_a_failed_save_on_arrival_keeps_the_hold_for_save_evidence(upload_env, monkeypatch):
     # Failure caught: a refused save on arrival losing the bytes the person already sent.
-    from exomem import client_artifacts, preserve
-    from exomem.cli_ops import OpError
+    from evermatter import client_artifacts, preserve
+    from evermatter.cli_ops import OpError
 
     vault, who, app = upload_env
     with principal.request_scope(who):
@@ -281,7 +281,7 @@ def test_a_labelled_key_in_a_caption_is_removed(upload_env):
 
 def test_a_caption_with_an_archive_is_refused_before_anything_is_stored(upload_env):
     # Failure caught: a caption silently dropped because a members manifest has no original page.
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     vault, who, _app = upload_env
     with principal.request_scope(who), pytest.raises(OpError, match="caption"):

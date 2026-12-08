@@ -16,14 +16,14 @@ from pathlib import Path
 
 import pytest
 
-from exomem import append_to_file as append_module
-from exomem import create_directory as create_directory_module
-from exomem import create_file as create_file_module
-from exomem import mutation_lock
-from exomem.append_to_file import append_to_file
-from exomem.cli_ops import OpError
-from exomem.create_directory import create_directory
-from exomem.create_file import CreateFileError, create_file
+from evermatter import append_to_file as append_module
+from evermatter import create_directory as create_directory_module
+from evermatter import create_file as create_file_module
+from evermatter import mutation_lock
+from evermatter.append_to_file import append_to_file
+from evermatter.cli_ops import OpError
+from evermatter.create_directory import create_directory
+from evermatter.create_file import CreateFileError, create_file
 
 
 def _record_boundary_state(monkeypatch, module, attr="batch_atomic_write"):

@@ -13,22 +13,22 @@ from pathlib import Path
 
 import pytest
 
-from exomem import append_to_file as append_module
-from exomem import commands, relation_review
-from exomem import create_directory as mkdir_module
-from exomem import create_file as create_file_module
-from exomem import delete_directory as rmdir_module
-from exomem import delete_file as delete_module
-from exomem import get_frontmatter as get_fm_module
-from exomem import get_page as get_module
-from exomem import list_directory as list_dir_module
-from exomem import list_inbound_links as inbound_module
-from exomem import list_trash as list_trash_module
-from exomem import move_file as move_module
-from exomem import preserve as preserve_module
-from exomem import recover_from_trash as recover_module
-from exomem import set_frontmatter_field as set_fm_module
-from exomem import vault as vault_module
+from evermatter import append_to_file as append_module
+from evermatter import commands, relation_review
+from evermatter import create_directory as mkdir_module
+from evermatter import create_file as create_file_module
+from evermatter import delete_directory as rmdir_module
+from evermatter import delete_file as delete_module
+from evermatter import get_frontmatter as get_fm_module
+from evermatter import get_page as get_module
+from evermatter import list_directory as list_dir_module
+from evermatter import list_inbound_links as inbound_module
+from evermatter import list_trash as list_trash_module
+from evermatter import move_file as move_module
+from evermatter import preserve as preserve_module
+from evermatter import recover_from_trash as recover_module
+from evermatter import set_frontmatter_field as set_fm_module
+from evermatter import vault as vault_module
 
 TODAY = dt.date(2026, 5, 24)
 
@@ -438,7 +438,7 @@ def test_product_surface_passes_the_promotion_reason_through(vault: Path) -> Non
     the parameter only to the leaf left the promotion unreachable from MCP: the
     router dropped it, so every promotion arrived reasonless and was refused.
     """
-    from exomem import commands
+    from evermatter import commands
 
     result = commands.op_manage_memory_file(
         vault,
@@ -1160,7 +1160,7 @@ def test_list_inbound_links_returns_empty_for_unreferenced(vault: Path) -> None:
     assert result.count == 0
 
 
-# ---------------- Tier 2 registration gating (EXOMEM_DISABLE_TIER2) ----------------
+# ---------------- Tier 2 registration gating (EVERMATTER_DISABLE_TIER2) ----------------
 
 # The grouped commands that only the tier-2 switch registers. The typed tools and the two doors
 # list some of them as operations, so the switch is read on the commands a server registers.
@@ -1173,11 +1173,11 @@ def _server_view(monkeypatch: pytest.MonkeyPatch) -> tuple[set[str], set[str], s
     """Build the FastMCP server; return its listed tools, the door operations, and the registered tier-2 commands.
 
     build_server() calls load_dotenv(override=True); neutralize it so the repo
-    `.env` can't clobber the test's EXOMEM_VAULT_PATH / EXOMEM_DISABLE_TIER2.
+    `.env` can't clobber the test's EVERMATTER_VAULT_PATH / EVERMATTER_DISABLE_TIER2.
     """
     import asyncio
 
-    from exomem import server as server_module
+    from evermatter import server as server_module
 
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
     mcp = server_module.build_server(require_auth=False)
@@ -1199,7 +1199,7 @@ _TIER1_TOOLS = {
 def test_tier2_registered_by_default(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     names, operations, registered = _server_view(monkeypatch)
     # Tier 1 read/write ops are always present...
     assert _TIER1_TOOLS <= names
@@ -1211,7 +1211,7 @@ def test_tier2_registered_by_default(
 def test_tier2_dropped_when_disabled(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_TIER2", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_TIER2", "1")
     names, operations, registered = _server_view(monkeypatch)
     # Tier 1 stays fully registered: only the escape hatches drop.
     assert _TIER1_TOOLS <= names
@@ -1228,7 +1228,7 @@ def test_excluded_frontmatter_fields_are_refused(vault: Path) -> None:
     finding (edit_memory(field='confidence') previously persisted 0.99)."""
     import asyncio
 
-    from exomem import server as server_module
+    from evermatter import server as server_module
 
     mcp = server_module.build_server(require_auth=False)
     note = vault / "Knowledge Base" / "Notes" / "Insights" / "conf.md"
@@ -1257,7 +1257,7 @@ def test_excluded_frontmatter_fields_are_refused(vault: Path) -> None:
 def test_semantic_create_marks_generated_index_and_log_as_derived_auxiliaries(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import semantic_writes
+    from evermatter import semantic_writes
 
     path = "Knowledge Base/Notes/Insights/derived-auxiliaries.md"
     content = "# Derived auxiliaries\n\n## Observations\n\n- [constraint] Keep generated output sealed.\n"

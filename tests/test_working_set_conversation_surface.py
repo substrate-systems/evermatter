@@ -7,10 +7,10 @@ from pathlib import Path
 
 import inspect
 
-from exomem import commands as commands_module
-from exomem import server
+from evermatter import commands as commands_module
+from evermatter import server
 
-SCAFFOLD_SKILL = Path(__file__).resolve().parents[1] / "src/exomem/_scaffold/_Schema/SKILL.md"
+SCAFFOLD_SKILL = Path(__file__).resolve().parents[1] / "src/evermatter/_scaffold/_Schema/SKILL.md"
 SCHEMA_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "mcp_tool_schemas.json"
 
 
