@@ -1937,7 +1937,7 @@ EVERY_ROUTE_ARGS = (
 
 def _cloud_route_matches(documents: list[dict[str, Any]]) -> list[str]:
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
-    assert len(routes) == 8, "the test must cover every route the chart can render"
+    assert len(routes) == 9, "the test must cover every route the chart can render"
     return [route["match"] for route in routes]
 
 
