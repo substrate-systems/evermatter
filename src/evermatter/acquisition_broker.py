@@ -28,9 +28,8 @@ from urllib.parse import urlsplit
 
 import jwt
 
-from . import acquisition_fetch
+from . import acquisition_fetch, link_providers
 from . import acquisition_policy as policy
-from . import link_providers
 from . import client_artifacts as artifacts
 from .cloud_artifact_transport import (
     ACQUIRE_MAX_BYTES,
