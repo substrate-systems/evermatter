@@ -623,6 +623,7 @@ describe("guest transport", () => {
     expect(received).toHaveLength(1)
     expect(received[0].headers.authorization).toBe("Bearer fixture-rest-key")
     expect(received[0].headers["x-exomem-request-id"]).toBe(requestId)
+    expect(received[0].headers["x-evermatter-request-id"]).toBe(requestId)
     expect(received[0].headers["idempotency-key"]).toBe(requestId)
     expect(JSON.parse(received[0].body)).toEqual({ title: "neutral" })
   })
