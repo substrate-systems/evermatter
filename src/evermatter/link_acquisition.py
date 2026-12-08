@@ -64,6 +64,9 @@ _PROMOTE_SECONDS = 60.0
 _HOLD_MARGIN_SECONDS = 120
 
 _SAVE_TEXT = "save the text with content and keep url"
+_LINK_ONLY_FIX = f"keep the item itself on your device: save its file with files, or {_SAVE_TEXT}"
+#: How often the call re-asks the earlier-save check while the index is unready, inside its answer window.
+_EARLIER_SAVE_POLL_SECONDS = 0.25
 
 
 class _Stop(Exception):
@@ -398,14 +401,22 @@ def acquire(
         grant = cloud_grant(address.raw)
     except _Stop as stop:
         return _reply_for(None, {"outcome": stop.outcome, "reason": stop.reason, "fix": stop.fix}, title=title)
+    deadline = time.monotonic() + WAIT_SECONDS
     found = sources_by_url.lookup(vault_root, address.canonical)
-    if found["state"] == "unknown":
-        return _reply_for(None, _busy("the check for an earlier save could not finish"), title=title)
-    holding = next((s for s in found["sources"] if s["holds_content"]), None)
-    if holding is not None:
-        return _reply_for(None, {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}},
-                          title=title)
-    link_only = next((s for s in found["sources"] if not s["holds_content"]), None)
+    # The index is often unready only in the first seconds after a start: the check waits inside the
+    # call's window rather than failing, and defers to the job when the window runs out.
+    while found["state"] == "unknown" and time.monotonic() < deadline:
+        time.sleep(_EARLIER_SAVE_POLL_SECONDS)
+        found = sources_by_url.lookup(vault_root, address.canonical)
+    check_pending = found["state"] == "unknown"
+    link_only = None
+    if not check_pending:
+        holding = next((s for s in found["sources"] if s["holds_content"]), None)
+        if holding is not None:
+            return _reply_for(
+                None, {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}},
+                title=title)
+        link_only = next((s for s in found["sources"] if not s["holds_content"]), None)
     job_id = uuid.uuid4().hex
     record: dict[str, Any] = {
         "version": RECORD_VERSION, "id": job_id, "state": _OPEN, "phase": "queued", "created_at": _now(),
@@ -416,6 +427,7 @@ def acquire(
             "title": title, "given": address.given, "raw": address.raw, "canonical": address.canonical, "fetch": address.fetch,
             "source_kind": source_kind, "domain": domain, "projects": projects, "tags": tags, "why": why,
             "sensitivity": sensitivity, "document_form": document_form,
+            "earlier_save_unknown": check_pending,
             "existing_link_only": {"ref": link_only["ref"], "path": link_only["path"]} if link_only else None,
         },
         "grant": grant,
@@ -426,7 +438,7 @@ def acquire(
     if placed is None:
         return _reply_for(None, _busy("this vault already has five links being fetched"), title=title)
     job_id, _created = placed
-    acquirer.wait(job_id, WAIT_SECONDS)
+    acquirer.wait(job_id, max(0.0, deadline - time.monotonic()))
     return _reply_for(_read(vault_root, job_id), None, title=title)
 
 
@@ -509,7 +521,9 @@ def _summary(outcome: str, result: Mapping[str, Any], title: str) -> str:
                 TEXT_NONE: "this service does not extract its text"}[result["text"]]
         return f"Saved {title}. The original is stored; {text}."
     if outcome == SAVED_LINK_ONLY:
-        return f"Saved the link to {title} without its content: {result.get('reason')}."
+        step = result.get("fix") or _LINK_ONLY_FIX
+        return (f"Only the link to {title} was kept — the item itself is not stored: "
+                f"{result.get('reason')}. {step[:1].upper()}{step[1:]}.")
     if outcome == ALREADY_SAVED:
         return f"Already saved: {(result.get('source') or {}).get('path')} holds this link's content."
     if outcome == STILL_WORKING:
@@ -558,9 +572,12 @@ class _Job:
 
     def run(self) -> dict[str, Any] | None:
         """The job's result, or None when the service is stopping and the record stays open for the next start."""
-        from . import write_intake
+        from . import held_uploads, write_intake
 
-        with write_intake.replay_scope(self.record["principal"]) as principal:
+        with (
+            write_intake.replay_scope(self.record["principal"]) as principal,
+            held_uploads.job_binding(f"link-acquire:{self.record['id']}"),
+        ):
             try:
                 return self._pipeline(principal)
             except _Stop as stop:
@@ -585,6 +602,10 @@ class _Job:
         return result
 
     def _pipeline(self, principal: Any) -> dict[str, Any] | None:
+        if self.request.get("earlier_save_unknown"):
+            earlier = self._earlier_save(principal)
+            if earlier is not None:
+                return earlier
         verdict = self._precheck()
         if verdict is not None:
             raise verdict
@@ -597,6 +618,23 @@ class _Job:
             return self._route(principal, fetched, Path(scratch))
 
     # ----- policy before the fetch
+
+    def _earlier_save(self, principal: Any) -> dict[str, Any] | None:
+        """The call could not finish the earlier-save check; the job retries it once before it fetches."""
+        from . import sources_by_url
+        from .governance import principal as principal_module
+
+        with principal_module.request_scope(principal):
+            found = sources_by_url.lookup(self.vault_root, self.request["canonical"])
+        if found["state"] == "unknown":
+            return None  # the check stays unready: the job continues, and filing's own dedup is the backstop
+        holding = next((s for s in found["sources"] if s["holds_content"]), None)
+        if holding is not None:
+            return {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}}
+        link_only = next((s for s in found["sources"] if not s["holds_content"]), None)
+        if link_only is not None:
+            self.request["existing_link_only"] = {"ref": link_only["ref"], "path": link_only["path"]}
+        return None
 
     def _precheck(self) -> _Stop | None:
         """Stop before any request when the setting leaves no row that could fetch this address."""
@@ -786,7 +824,7 @@ class _Job:
         existing = self.request.get("existing_link_only")
         if existing is not None:
             # A repeat that still gives a link-only result returns the Source that is already here.
-            return {"outcome": SAVED_LINK_ONLY, "reason": reason, "source": existing}
+            return {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": _LINK_ONLY_FIX, "source": existing}
         row = policy.host_row(self.address.host) or policy.fallback_row()
         note = (self.request.get("why") or "").strip()
         arguments: dict[str, Any] = {
@@ -798,7 +836,7 @@ class _Job:
         if outcome.get("queued_write") is not None:
             return {"outcome": STILL_WORKING, "queued_write": outcome["queued_write"],
                     "fix": "read the save again with its queued_write ref"}
-        return {"outcome": SAVED_LINK_ONLY, "reason": reason, "source": outcome["source"]}
+        return {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": _LINK_ONLY_FIX, "source": outcome["source"]}
 
     def _capture(self, principal: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         """File through the normal write path, as the owner who asked. The job's id is the identity, so a crash repeats it once."""

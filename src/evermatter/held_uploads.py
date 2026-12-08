@@ -9,7 +9,10 @@ handle of the same four-field shape a chat client's attachment has. Its
 
 A hold is private machine-local state, never vault content. It is bound to the
 local client session that sent it and to one lane, redeemable once, and gone
-after `HOLD_TTL_SECONDS`. Every reason a handle cannot be redeemed by the
+after `HOLD_TTL_SECONDS`. A service job that stages bytes for the caller who
+asked binds its hold to the job's own identity instead (`job_binding`): a stdio
+or cell principal carries no verified client session at all. Every reason a
+handle cannot be redeemed by the
 caller presenting it -- unknown, malformed, another session's, expired, spent
 -- gets one answer, so a handle leaks nothing about holds its presenter does
 not own. Checks run before the claim, so a refused redemption consumes nothing,
@@ -34,8 +37,9 @@ import secrets
 import shutil
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -107,9 +111,31 @@ def principal_binding(who: principal.RequestPrincipal) -> str | None:
     return "mcp-session:" + hashlib.sha256(encoded.encode()).hexdigest()
 
 
+_JOB_BINDING: ContextVar[str | None] = ContextVar("exomem_held_uploads_job", default=None)
+
+
+@contextmanager
+def job_binding(identity: str) -> Iterator[None]:
+    """Bind holds to a service job's own identity rather than a client session.
+
+    A background job that stages bytes for the caller who asked -- a link acquisition filing its
+    fetched original -- runs under a principal that on some surfaces has no verified client session
+    at all (the stdio owner, a cell). The identity binds the job's holds to the job alone, and the
+    job redeems them inside the same scope.
+    """
+    token = _JOB_BINDING.set(identity)
+    try:
+        yield
+    finally:
+        _JOB_BINDING.reset(token)
+
+
 def _bindings() -> tuple[str, ...]:
-    """The verified session, plus its older local-grant binding when present."""
+    """A service job's own binding when one is scoped, then the verified session, plus its older local-grant binding."""
     bindings = []
+    job = _JOB_BINDING.get()
+    if job is not None:
+        bindings.append(job)
     bound = principal_binding(principal.effective_principal())
     if bound is not None:
         bindings.append(bound)

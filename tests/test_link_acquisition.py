@@ -536,3 +536,96 @@ def test_a_sixth_open_fetch_in_one_vault_is_answered_busy_with_a_retry_hint(uplo
 
     assert [r["outcome"] for r in replies] == ["still_working"] * 5 + ["failed"]
     assert "the service is busy; call again" in replies[5]["reason"] and replies[5]["retry_after_ms"] > 0
+
+
+def test_a_stdio_call_with_no_client_binding_files_the_fetched_original(upload_env, origin, monkeypatch, tmp_path):
+    """A plain stdio server resolves the owner with no client binding; its fetch still files the original."""
+    from evermatter.governance import principal
+
+    origin.serve("/article", ARTICLE)
+    stdio = (upload_env[0], principal.owner_principal(surface="mcp"), *upload_env[2:])
+
+    reply = _save(stdio, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert (reply["outcome"], reply["text"]) == ("saved", "ready")
+    (page,) = _pages(upload_env[0])
+    assert page.with_suffix("").read_bytes() == ARTICLE
+
+
+def _cold_check(monkeypatch, misses: int = 2) -> None:
+    """`sources.by_url` answers `unknown` for the next `misses` lookups, as the cold catalogue does after a start."""
+    from evermatter import sources_by_url
+
+    real_lookup = sources_by_url.lookup
+    calls = {"n": 0}
+
+    def cold(vault_root, url):
+        calls["n"] += 1
+        return {"state": "unknown", "sources": []} if calls["n"] <= misses else real_lookup(vault_root, url)
+
+    monkeypatch.setattr(sources_by_url, "lookup", cold)
+
+
+def _cold_call_check(monkeypatch) -> None:
+    """`unknown` on the calling thread only: the job's own check, on the acquirer thread, gets the real answer."""
+    from evermatter import sources_by_url
+
+    real_lookup = sources_by_url.lookup
+    monkeypatch.setattr(
+        sources_by_url, "lookup",
+        lambda vault_root, url: real_lookup(vault_root, url)
+        if threading.current_thread().name == "exomem-link-acquirer"
+        else {"state": "unknown", "sources": []})
+
+
+def test_a_call_waits_for_the_earlier_save_check_inside_its_answer_window(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", ARTICLE)
+    _cold_check(monkeypatch)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "saved"
+
+
+def test_a_check_still_unknown_at_the_windows_end_answers_still_working_and_the_job_fetches(
+        upload_env, origin, monkeypatch, tmp_path):
+    """The call gives the ref rather than failing; the job continues and files once it can."""
+    origin.serve("/article", ARTICLE)
+    monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 0.4)
+    _cold_call_check(monkeypatch)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+    done = _poll(upload_env, monkeypatch, tmp_path, reply["ref"])
+
+    assert reply["outcome"] == "still_working" and reply["ref"]
+    assert done["outcome"] == "saved" and len(_pages(upload_env[0])) == 1
+
+
+def test_a_job_that_deferred_the_earlier_save_check_still_answers_already_saved(
+        upload_env, origin, monkeypatch, tmp_path):
+    """A check that becomes ready inside the job stops a second save of the same address."""
+    origin.serve("/article", ARTICLE)
+    url = origin.url("/article")
+    first = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": url})
+    requests = len(origin.requests)
+    monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 0.4)
+    _cold_call_check(monkeypatch)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": url})
+    done = _poll(upload_env, monkeypatch, tmp_path, reply["ref"])
+
+    assert reply["outcome"] == "still_working"
+    assert (done["outcome"], done["source"]) == ("already_saved", first["source"])
+    assert len(origin.requests) == requests
+
+
+def test_a_link_only_reply_says_plainly_only_the_link_was_kept_and_names_the_next_step(
+        upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/members", PAID % b'{"isAccessibleForFree": false}')
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Members post", "url": origin.url("/members")})
+
+    assert reply["outcome"] == "saved_link_only"
+    assert reply["user_summary"].startswith("Only the link to Members post was kept")
+    assert "not stored" in reply["user_summary"]
+    assert reply["next_step"]
