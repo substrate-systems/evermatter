@@ -1611,6 +1611,20 @@ def owned_as_page(vault_root: Path, rel: str) -> bool:
     return owned_as_pages(vault_root, (rel,))[rel]
 
 
+def retry_once_on_not_active(store_read: Callable[[], T]) -> T:
+    """Run ``store_read``; when the store answers not active, run it once more.
+
+    ``snapshot`` drops the kept mode answer before it raises, so the rerun reads through the mode
+    that the records now show. A second refusal reaches the caller.
+    """
+    try:
+        return store_read()
+    except connection.CollectionStoreError as error:
+        if error.code != NOT_ACTIVE:
+            raise
+    return store_read()
+
+
 def from_store(vault_root: Path, rel: str, store_read: Callable[[], T]) -> T | None:
     """``store_read()`` when the store serves ``rel``, else None: the disk decides.
 
@@ -1619,14 +1633,7 @@ def from_store(vault_root: Path, rel: str, store_read: Callable[[], T]) -> T | N
     now show, and a second refusal reaches the caller.
     """
     root = _as_path(vault_root)
-    if not serves(root, rel):
-        return None
-    try:
-        return store_read()
-    except connection.CollectionStoreError as error:
-        if error.code != NOT_ACTIVE:
-            raise
-    return store_read() if serves(root, rel) else None
+    return retry_once_on_not_active(lambda: store_read() if serves(root, rel) else None)
 
 
 def prefetch_pages(vault_root: Path, rels: Iterable[str], *, max_bytes_each: int | None = None) -> None:

@@ -817,11 +817,13 @@ def resolve_source(
         try:
             stored = vault.PathGuard.capture_store(root, relative)
         except vault.PathGuardError as error:
-            if error.code != "PATH_GUARD_INVALID":
+            if error.code != vault.PATH_GUARD_INVALID:
                 raise
         else:
             if stored.binds_bytes:
                 return Source(relative, path, stored)
+        # A page the store serves but lacks falls through here on purpose: `PathGuard.capture` makes the same
+        # store check and refuses it, and a shared archive's pooled filing (no file, no page) still resolves below.
         try:
             generation = vault.stat_generation(os.lstat(path))
         except FileNotFoundError:
@@ -872,11 +874,11 @@ def resolve_source(
     try:
         resolved = records.resolve_preserved_source(root, reference, released)
     except connection.CollectionStoreError as error:
-        # A rollback commits the store's file mode while a kept answer still says store: the first
-        # store read in that window refuses the source like a lost binding, not a raw error.
+        # The shared gate already retried once through the current mode; a second refusal means the vault's
+        # storage mode is still changing, which a later start clears. The source itself is not lost.
         if error.code != stored_pages.NOT_ACTIVE:
             raise
-        resolved = None
+        raise records.import_source_unsettled("import_request.source_ref") from error
     if resolved is None:
         _source_not_found()
     return found[0]
