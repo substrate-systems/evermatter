@@ -2105,6 +2105,45 @@ def test_uploads_status_reaches_the_inspect_door_for_the_bound_session(upload_en
     assert reply.get("state") == "not_received"
 
 
+def test_attach_reports_an_unknown_evidence_outcome_with_its_session(capsys):
+    # Catches a retryable Evidence commit that reads as an ordinary failure, so the agent deletes or repeats kept bytes.
+    from evermatter import upload_sessions
+    from evermatter.__main__ import _send_upload_session
+
+    data = b"Evidence bytes that arrive in parts."
+    digest = hashlib.sha256(data).hexdigest()
+    session_id = "ab" * 16
+    secret = "a" * 43
+
+    class Transport(httpx.BaseTransport):
+        def handle_request(self, request):
+            if request.method == "POST" and request.url.path == upload_sessions.SESSIONS_PATH:
+                return httpx.Response(201, headers={
+                    "location": f"{upload_sessions.SESSIONS_PATH}/{session_id}",
+                    upload_sessions.SECRET_HEADER: secret,
+                })
+            if request.method == "PATCH":
+                return httpx.Response(204, headers={"Upload-Offset": str(len(data))})
+            if request.method == "GET":
+                return httpx.Response(200, json={
+                    "state": upload_sessions.RETRYABLE,
+                    "code": "EVIDENCE_OUTCOME_UNKNOWN",
+                    "reason": "the Evidence outcome is unknown",
+                })
+            raise AssertionError(f"unexpected {request.method} {request.url.path}")
+
+    with httpx.Client(transport=Transport(), base_url="http://127.0.0.1:32123") as client:
+        code = _send_upload_session(
+            client, "http://127.0.0.1:32123", "token", BytesIO(data), "label.bin",
+            {"scope": "Case", "category": "Recordings"}, digest, len(data),
+        )
+
+    assert code == 1
+    error = capsys.readouterr().err
+    assert "the bytes are held and the outcome is being re-checked" in error
+    assert f"resume session {session_id}" in error
+
+
 def test_a_resumed_held_upload_ends_as_a_held_file_that_one_save_source_call_stores_with_its_link(
     upload_env, tmp_path, monkeypatch, capsys,
 ):
