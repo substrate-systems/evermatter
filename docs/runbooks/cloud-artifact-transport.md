@@ -204,7 +204,8 @@ links yet; save the text with content and keep url".
    hold fetching off while the signing image lands, set `cellctl.linkAcquisitionFleetDefault` to
    `{"routes": {"page-capture": "off", "direct-http": "off", "feed-list": "off", "link-only": "off"}}`.
    Expect every cell to restart once with `EVERMATTER_LINK_ACQUISITION` rendered, and a link call on
-   one to answer "this kind of link is turned off" before anything is fetched.
+   one to answer `refused` with "the operator of this service turned this kind of link off" before
+   anything is fetched.
 5. To open the fleet, set `cellctl.linkAcquisitionFleetDefault` back to `{}` — or keep a narrow
    override such as `{"routes": {"feed-list": "off"}}` — and restrict one cell with
    `cellctl.linkAcquisitionCellSettings` (`{"<cell id>": {"routes": {"page-capture": "off"}}}`).
@@ -212,8 +213,9 @@ links yet; save the text with content and keep url".
    to `link-only` or `off`, never turn one on. Expect only the cells whose rendered setting changed
    to restart.
 6. Fetch one public article from a cell whose setting fetched, and expect `saved` with a captured
-   copy. On a cell whose routes are off, expect "this kind of link is turned off"; on a cell behind
-   a gateway that signs no `acquire` grant, expect "this service cannot fetch links yet".
+   copy. On a cell whose routes are off, expect "the operator of this service turned this kind of
+   link off"; on a cell behind a gateway that signs no `acquire` grant, expect "this service cannot
+   fetch links yet".
 
 The pools are apart from attachment fetches: a full link pool never delays a
 file grant. A cell waits for a slot until its window ends, then the fetch ends
@@ -229,6 +231,7 @@ before it with "the service restarted; call again", and a fresh call succeeds.
 
 To roll back, set `cellctl.linkAcquisitionFleetDefault` to `{"routes": {"page-capture": "off",
 "direct-http": "off", "feed-list": "off", "link-only": "off"}}` and deploy; expect every cell to
-restart once and answer "this kind of link is turned off" before anything is fetched. To take the
+restart once and answer `refused` with "the operator of this service turned this kind of link off"
+before anything is fetched. To take the
 feature out of service, deploy the gateway image that signs no `acquire` grants; cells then answer
 "this service cannot fetch links yet" and keep every saved Source.

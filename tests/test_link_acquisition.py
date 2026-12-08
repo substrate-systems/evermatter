@@ -828,21 +828,34 @@ def test_main_text_reads_a_legacy_encoding_from_the_raw_bytes():
     assert "un caf\u00e9" in acquisition_policy.main_text(body)
 
 
-def test_a_page_over_the_extraction_budget_files_the_original_with_text_none(
+def test_a_page_over_the_extraction_budget_files_the_original_without_extracting(
         upload_env, origin, monkeypatch, tmp_path):
-    """Extraction runs in the serving process: a page over the budget is filed without the read."""
-    from evermatter import acquisition_policy
+    """Extraction runs in the serving process: a page over the budget is filed without the read, and
+    `text` follows the deployment's stages as for any unextracted original."""
+    from evermatter import acquisition_policy, media_engines, media_types
 
     body = ARTICLE.replace(b"</article>", b"x" * acquisition_policy.MAX_EXTRACT_HTML_BYTES + b"</article>")
     origin.serve("/article", body)
 
     reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
 
-    assert reply["outcome"] == "saved" and reply["text"] == "none"
+    engine = media_engines.engine_for(media_types.media_type_for("notes-on-tides.html"))
+    expected = "pending" if engine is not None and engine in media_engines.enabled_engines() else "none"
+    assert reply["outcome"] == "saved" and reply["text"] == expected
     assert reply["diagnostics"]["main_text"] == "the page is over the extraction budget"
 
 
 # --- round 4: the call's own checks -----------------------------------------------------------------------
+
+
+def test_a_blank_title_is_refused_before_the_fetch(upload_env, origin, monkeypatch, tmp_path):
+    """A `content` save's own refusal, before the job starts: no fetch happens."""
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "   ", "url": origin.url("/article")})
+
+    assert "Title is empty (missing: ['title'])" in reply["error"]["message"]
+    assert origin.requests == []
 
 
 def test_a_bad_sensitivity_label_is_refused_before_the_fetch(
@@ -959,13 +972,27 @@ def test_read_page_follows_a_queued_write_to_its_final_state(
                 "queued_write": {"ref": "wr-1", "status": "queued"},
                 "pending": {"outcome": "saved", "text": "ready"}})
     module._write(vault, record)
-    monkeypatch.setattr(write_intake, "read", lambda *a, **kw: {
-        "queued_write": {"ref": "wr-1", "state": "applied",
-                         "outcome": {"files": [{"page": "Sources/notes-on-tides.md", "ref": "s-1"}]}}})
+    views = {
+        "applied": {"ref": "wr-1", "state": "applied",
+                    "outcome": {"files": [{"page": "Sources/notes-on-tides.md", "ref": "s-1"}]}},
+        "failed": {"ref": "wr-1", "state": "failed", "error": {"message": "the store refused it"}},
+        "kept": {"ref": "wr-1", "state": "kept", "error": {"message": "its input is kept"}},
+        "redeeming": {"ref": "wr-1", "state": "redeeming"},
+        "queued": {"ref": "wr-1", "state": "queued"},
+    }
+    monkeypatch.setattr(write_intake, "read", lambda *a, **kw: {"queued_write": views["applied"]})
     try:
         reply = _read(upload_env, monkeypatch, tmp_path, first["ref"])
     finally:
         origin.hold.set()
 
     assert reply["outcome"] == "saved"
+
+    # Every terminal write state settles the job's reply; every open one leaves it working.
+    for state, expected in (("failed", "failed"), ("kept", "failed"),
+                            ("redeeming", "still_working"), ("queued", "still_working")):
+        monkeypatch.setattr(write_intake, "read",
+                            lambda *a, _view=views[state], **kw: {"queued_write": _view})
+        follow = _read(upload_env, monkeypatch, tmp_path, first["ref"])
+        assert follow["outcome"] == expected, state
     assert reply["source"]["path"] == "Sources/notes-on-tides.md"

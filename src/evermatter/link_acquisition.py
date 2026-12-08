@@ -386,7 +386,7 @@ def acquire(
             "outcome": REFUSED, "reason": "this sign-in cannot start a fetch that runs after the call ends",
             "fix": f"sign in as the owner, or {_SAVE_TEXT}"}, title=title)
     _check_kind(vault_root, source_kind)
-    _check_fields(vault_root, source_kind=source_kind, document_form=document_form,
+    _check_fields(vault_root, title=title, source_kind=source_kind, document_form=document_form,
                   sensitivity=sensitivity, domain=domain)
     try:
         grant = cloud_grant(address.raw)
@@ -463,7 +463,7 @@ def _check_kind(vault_root: Path, supplied: str | None) -> None:
 
 
 def _check_fields(
-    vault_root: Path, *, source_kind: str | None, document_form: object,
+    vault_root: Path, *, title: str | None, source_kind: str | None, document_form: object,
     sensitivity: object, domain: object,
 ) -> None:
     """The capture arguments a fetch call carries, checked before the job starts, with a `content` save's errors.
@@ -473,6 +473,9 @@ def _check_fields(
     checks a `content` save gives; `tags` and `projects` cannot refuse a value. `domain` is
     resolved under the caller's kind when one was supplied, as a `content` save does.
     """
+    if not title or not title.strip():
+        # The same refusal a `content` save gives, before anything is fetched.
+        raise ValueError("INVALID_SOURCE: title is empty (missing: ['title'])")
     if document_form is not None:
         raise ValueError(
             "INVALID_DOCUMENT_FORM: drop document_form for a link fetch; the row that keeps the link picks the "
@@ -541,7 +544,7 @@ def _settled_write(
     vault_root: Path, write_ref: str, principal: Any, pending: Mapping[str, Any],
 ) -> dict[str, Any] | None:
     """The job's final result once its queued write settled, or None while the write is still open."""
-    from . import write_intake
+    from . import write_intake, write_intake_kept
 
     try:
         view = write_intake.read(vault_root, ref=write_ref, principal=principal)["queued_write"]
@@ -556,7 +559,8 @@ def _settled_write(
         except RuntimeError:
             pass
         return result
-    if state in (write_intake.FAILED, "kept"):
+    # `kept` is terminal like `failed`; `queued`, `applying` and `redeeming` are still open.
+    if state in (write_intake.FAILED, write_intake_kept.KEPT):
         error = view.get("error") or {}
         return {"outcome": FAILED,
                 "reason": error.get("message") or error.get("reason") or "the queued save was refused",
@@ -924,8 +928,9 @@ class _Job:
             return self._file_link_only(principal, policy.REASON_PAYWALL)
         if len(html) > policy.MAX_EXTRACT_HTML_BYTES:
             # Extraction runs in the serving process; a page over the budget files its original
-            # without a read that a near-cap page makes costly.
-            result = self._file_original(principal, fetched, supplied=None, text_state=TEXT_NONE)
+            # without a read that a near-cap page makes costly. `text` comes from the deployment's
+            # stages, as for any unextracted original: pending where a stage can still extract it.
+            result = self._file_original(principal, fetched, supplied=None, text_state=self._text_state(fetched.staged))
             result.setdefault("diagnostics", {})["main_text"] = "the page is over the extraction budget"
             return result
         try:

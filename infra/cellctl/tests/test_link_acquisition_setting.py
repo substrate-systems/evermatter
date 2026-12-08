@@ -114,3 +114,24 @@ def test_the_name_sets_are_the_provider_packs() -> None:
 
     assert reconcile.LINK_ACQUISITION_COLUMNS == frozenset(link_providers.COLUMNS)
     assert reconcile.LINK_ACQUISITION_ROUTES == link_providers.ROUTES
+
+
+def test_the_override_states_and_host_rule_are_the_runtime_packs() -> None:
+    """The override states and the host-suffix rule are copies of the runtime's; this pins them equal."""
+    from evermatter import acquisition_policy, link_providers
+
+    assert reconcile._LINK_ACQUISITION_OVERRIDE_STATES == frozenset(acquisition_policy._OVERRIDE_STATES)
+    for name in ("example.com", "sub.example.co.uk", "a-b.example.org", "127.0.0.1"):
+        assert reconcile._is_link_acquisition_host_suffix(name) == link_providers.is_host_suffix(name)
+    for name in ("localhost", ".example.com", "Example.COM", "a..b", "", "not a host"):
+        assert reconcile._is_link_acquisition_host_suffix(name) == link_providers.is_host_suffix(name)
+
+
+@pytest.mark.parametrize("setting", [
+    {"hosts": {"localhost": "off"}},
+    {"hosts": {".example.com": "link-only"}},
+    {"hosts": {"UPPER.example.com": "off"}},
+])
+def test_a_host_override_name_that_is_no_suffix_fails_when_the_settings_load(setting) -> None:
+    with pytest.raises(ValueError, match="link acquisition host override"):
+        dataclasses.replace(_cluster_config(), link_acquisition_fleet_default=setting)

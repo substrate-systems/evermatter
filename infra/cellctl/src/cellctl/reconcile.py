@@ -230,6 +230,13 @@ LINK_ACQUISITION_ROUTES = frozenset({"direct-http", "page-capture", "feed-list",
 _LINK_ACQUISITION_OVERRIDE_STATES = frozenset({"off", "link-only"})
 
 
+def _is_link_acquisition_host_suffix(value: str) -> bool:
+    """A copy of `link_providers.is_host_suffix`: the form a `hosts` override name takes."""
+    return "." in value and value == value.lower() and not value.startswith(".") and all(
+        part and part.replace("-", "").isalnum() for part in value.split(".")
+    )
+
+
 def _check_link_acquisition_setting(setting: object) -> None:
     """Check a link-acquisition setting's shape and names, as the runtime's `setting_from` will."""
     entries_ok = isinstance(setting, Mapping) and all(
@@ -256,6 +263,11 @@ def _check_link_acquisition_setting(setting: object) -> None:
         raise ValueError(
             f"a link acquisition route is one of {', '.join(sorted(LINK_ACQUISITION_ROUTES))}; "
             f"{', '.join(sorted(unknown))} is not one")
+    bad_hosts = [name for name in setting.get("hosts", {}) if not _is_link_acquisition_host_suffix(name)]
+    if bad_hosts:
+        raise ValueError(
+            "a link acquisition host override is a lower-case domain such as example.com; "
+            f"{', '.join(sorted(bad_hosts))} is not one")
 
 # D4 amendment (2026-10-05): a pass follows the last one after the fast
 # interval while anything is in transition, and after the idle interval once
