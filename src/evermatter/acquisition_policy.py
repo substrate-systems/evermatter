@@ -12,11 +12,12 @@ import datetime as dt
 import email.utils
 import json
 import os
-import urllib.robotparser
 from collections.abc import Mapping
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
+
+import protego
 
 from . import client_artifacts as artifacts
 from . import link_providers
@@ -78,6 +79,17 @@ def load_setting(environ: Mapping[str, str] | None = None) -> Setting:
         document = json.loads(raw)
     except ValueError as error:
         raise SettingError(f"{SETTING_ENV} is not JSON: set it to an object such as {{\"column\": \"hosted\"}}") from error
+    return setting_from(document)
+
+
+def setting_from(document: object) -> Setting:
+    """The setting one parsed document gives: the same shape `load_setting` checks. None or `{}` gives the own column.
+
+    The Cloud broker builds the cell's setting from the request body with this, so a request
+    and an environment value mean the same thing to every verdict.
+    """
+    if document is None:
+        return Setting(default_column(), {}, {})
     if not isinstance(document, dict) or set(document) - {"column", "routes", "hosts"}:
         raise SettingError(f"{SETTING_ENV} takes only the keys column, routes and hosts")
     column = document.get("column", default_column())
@@ -201,9 +213,10 @@ def robots_allows(status: int | None, body: bytes | None, url: str) -> str:
         return "unavailable"
     if not 200 <= status < 300:
         return "allowed"
-    parser = urllib.robotparser.RobotFileParser()
-    parser.parse((body or b"").decode("utf-8", errors="replace").splitlines())
-    return "allowed" if parser.can_fetch(AGENT_TOKEN, url) else "disallowed"
+    # protego applies the RFC 9309 most-specific match with `*` and `$`; urllib.robotparser
+    # on Python 3.11/3.12 ignores both and takes the first matching rule.
+    parser = protego.Protego.parse((body or b"").decode("utf-8", errors="replace"))
+    return "allowed" if parser.can_fetch(url, AGENT_TOKEN) else "disallowed"
 
 
 # --- TDMRep -------------------------------------------------------------------------------------------------

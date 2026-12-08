@@ -38,7 +38,7 @@ def policy_file(
     try:
         staged = with_retries(lambda: artifacts.stage_direct_artifact(
             {"file_id": "policy", "download_url": url}, budget, directory=scratch, user_agent=policy.USER_AGENT,
-            allowed_ports=allowed_ports, cancelled=stop), stop=stop)
+            allowed_ports=allowed_ports, cancelled=stop, truncate=True), stop=stop)
     except artifacts.SafeFetchError as error:
         if error.cause == "status":
             return error.status, None

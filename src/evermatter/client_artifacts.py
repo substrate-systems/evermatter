@@ -93,14 +93,15 @@ _RETRIEVAL_WORKERS = threading.BoundedSemaphore(4)
 
 #: The origin headers a fetch failure or a response carries to its caller: the signals that `link-acquisition` maps.
 #: The artifact broker returns exactly these from an origin, so a Cloud cell reads the same signals a server reads.
+# nosemgrep: ep-word-set -- the closed set of protocol header names a fetch forwards as policy signals.
 SIGNAL_HEADERS = (
     "retry-after", "cf-mitigated", "www-authenticate", "tdm-reservation", "tdm-policy", "content-type", "content-length",
 )
 #: The closed set of causes that a `SafeFetchError` may name, set where the fetcher knows the protocol or socket fact.
 # nosemgrep: ep-word-set -- closed set of fetcher fault kinds that `link_acquisition` maps to outcomes, not vocabulary.
 CAUSES = frozenset({
-    "dns", "not_public", "too_large", "redirects", "timeout", "tls", "reset", "status", "robots", "robots_unavailable",
-    "tdm_reserved", "not_expected", "busy", "restarted", "cancelled",
+    "dns", "not_public", "too_large", "redirects", "downgrade", "timeout", "tls", "reset", "status", "robots",
+    "robots_unavailable", "tdm_reserved", "not_expected", "busy", "restarted", "cancelled",
 })
 
 
@@ -341,8 +342,16 @@ def validate_download_url(value: object):
 
 
 def validate_redirect_url(current_url: str, location: str):
-    """Resolve and validate one redirect target under the same hostile-input rules."""
-    return validate_download_url(urljoin(current_url, location))
+    """Resolve and validate one redirect target under the same hostile-input rules.
+
+    A fragment is never sent to an origin, so one on the target is dropped, not refused; a hop
+    from https to plain http is refused under its own cause rather than as a malformed URL.
+    """
+    resolved = urljoin(current_url, location)
+    parts = urlsplit(resolved)
+    if parts.scheme.lower() == "http" and urlsplit(current_url).scheme.lower() == "https":
+        raise SafeFetchError("SAFE_FETCH_FAILED", "the link redirects to a plain http address", cause="downgrade")
+    return validate_download_url(parts._replace(fragment="").geturl())
 
 
 def _bounded_resolve(
@@ -681,14 +690,19 @@ def stage_direct_artifact(
     max_redirects: int = MAX_REDIRECTS,
     final_redirect_limit: Callable[[str | None], int] | None = None,
     gate: Callable[[FetchResponse], int | None] | None = None,
+    redirect_gate: Callable[[FetchResponse], None] | None = None,
+    truncate: bool = False,
 ) -> StagedArtifact:
     """Canonical safe fetch, also used by the isolated artifact broker.
 
-    A link fetch (`link-acquisition`) adds four optional arguments. `user_agent` names the fetcher to the origin.
+    A link fetch (`link-acquisition`) adds six optional arguments. `user_agent` names the fetcher to the origin.
     `max_redirects` is the most redirects the loop follows; `final_redirect_limit` then takes the final response's
     content type and returns how many of them that response may have taken, because a podcast enclosure passes more
     measurement redirects than a page and the type is known only at the end. `gate` sees the final successful
-    response before one body byte is read, and returns a smaller byte cap to enforce while streaming or raises.
+    response before one body byte is read, and returns a byte cap to enforce while streaming — a cap of zero stages
+    an empty artifact and reads no body — or raises. `redirect_gate` sees each hop's target and the redirect
+    response's signals before the hop is requested, and ends the fetch by raising. `truncate` cuts a body at the
+    budget instead of failing, for a reader that takes a prefix, as a crawler takes a cut robots.txt.
     """
     file_id = _file_id(file)
     current_url = str(file.get("download_url") or "")
@@ -755,11 +769,14 @@ def stage_direct_artifact(
             status = response.status
             if status in {301, 302, 303, 307, 308}:
                 location = response.getheader("Location")
+                signals = signal_headers(response)
                 response.close()
                 selected_connection.close()
                 if not location or redirects >= max_redirects:
                     raise SafeFetchError("SAFE_FETCH_FAILED", "download redirected too many times", cause="redirects")
                 parsed_next = validate_redirect_url(current_url, location)
+                if redirect_gate is not None:
+                    redirect_gate(FetchResponse(parsed_next.geturl(), status, signals, redirects + 1))
                 current_url = parsed_next.geturl()
                 redirects += 1
                 continue
@@ -791,7 +808,24 @@ def stage_direct_artifact(
             if cap is not None:
                 budget.max_file_bytes = min(budget.max_file_bytes, cap)
             declared_size: int | None = None
-            if content_length is not None:
+            if cap == 0:
+                # The row the gate picked keeps no body: an empty staged artifact stands for it, and nothing is read.
+                response.close()
+                selected_connection.close()
+                fd, raw_path = tempfile.mkstemp(
+                    prefix="exomem-artifact-", **({} if directory is None else {"dir": directory}))
+                empty = Path(raw_path)
+                try:
+                    os.chmod(empty, 0o600)
+                except OSError:
+                    pass
+                os.close(fd)
+                empty_digest = hashlib.sha256().hexdigest()
+                content_type = response_content_type or _content_type(file.get("mime_type"))
+                filename = str(file.get("file_name") or "").strip() or fallback_filename(
+                    empty_digest, content_type)
+                return StagedArtifact(file_id, empty, 0, empty_digest, content_type, filename)
+            if content_length is not None and not truncate:
                 try:
                     declared_size = int(content_length)
                     budget.validate_content_length(declared_size)
@@ -831,6 +865,13 @@ def stage_direct_artifact(
                             )
                             remaining_retrieval_timeout(deadline)
                             if not block:
+                                break
+                            if truncate and written + len(block) > budget.max_file_bytes:
+                                # A prefix reader takes a cut file: stop at the budget rather than fail.
+                                block = block[: budget.max_file_bytes - written]
+                                written += len(block)
+                                digest.update(block)
+                                sink.write(block)
                                 break
                             written += len(block)
                             budget.validate_content_length(written)
