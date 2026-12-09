@@ -1418,7 +1418,7 @@
           },
           "maxItems": 3,
           "type": "array",
-          "description": "Pages this concerns: evermatter://memory/<id> refs only, as recall_context or search_memory returned them; not project: anchors or map refs."
+          "description": "evermatter://memory/<id> page refs only; not project: anchors or map refs."
         },
         "client": {
           "type": "string"

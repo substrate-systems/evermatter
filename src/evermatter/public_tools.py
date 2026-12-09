@@ -25,6 +25,7 @@ from pydantic_core import PydanticCustomError
 from . import prominence
 from .context_refs import parse_ref
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX
+from .memory_refs import REF_PREFIX
 from .query_compat import public_filter_annotation
 from .speech_tracks import MAX_TRACKS
 
@@ -899,7 +900,7 @@ class SaveEpisode(Wire):
     decided: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was decided, one item per line.")
     open: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was left open.")
     said: list[Annotated[str, Field(max_length=300)]] | None = Field(default=None, max_length=3, description="Up to three facts the person stated.")
-    about: list[str] | None = Field(default=None, max_length=3, description="Pages this concerns: evermatter://memory/<id> refs only, as recall_context or search_memory returned them; not project: anchors or map refs.")
+    about: list[str] | None = Field(default=None, max_length=3, description=f"{REF_PREFIX}<id> page refs only; not project: anchors or map refs.")
     client: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
     detail: Detail | None = _DETAIL
