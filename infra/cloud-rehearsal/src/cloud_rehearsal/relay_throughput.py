@@ -19,7 +19,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from cellctl.manifests import namespace_name
+from cellctl.manifests import _pod_security_fields, namespace_name
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
@@ -96,6 +96,33 @@ def largest_archive_at_deadline(relayed_bytes: int, seconds: float, deadline_sec
     if relayed_bytes <= 0 or seconds <= 0 or deadline_seconds <= 0:
         return 0
     return int(math.floor((relayed_bytes / seconds) * deadline_seconds / block_bytes) * block_bytes)
+
+
+def record_measurement(evidence: dict[str, Any], measured: dict[str, Any], deadline_seconds: float) -> None:
+    """Fold the pod's line into the report evidence. `failed` is a line that carries an error or shows no byte
+    relayed: no rate was measured then, and a rate of 0 would read as a slow relay. `partial` is a clean read
+    that met the deadline before the archive. A failed read keeps what the pod read (bytes, seconds, ranges,
+    error) and drops the rate and projection, so no number in the report passes for a measurement."""
+    evidence.update(measured)
+    if measured.get("error") or not int(measured.get("relayed_bytes") or 0):
+        evidence["status"] = "failed"
+        for key in ("throughput_bytes_per_second", "throughput_mib_per_second",
+                    "largest_archive_bytes_at_deadline", "largest_archive_mib_at_deadline"):
+            evidence.pop(key, None)
+        return
+    evidence["status"] = "measured" if measured.get("completed") else "partial"
+    evidence["largest_archive_bytes_at_deadline"] = largest_archive_at_deadline(
+        int(measured["relayed_bytes"]), float(measured.get("seconds") or 0), deadline_seconds)
+    evidence["largest_archive_mib_at_deadline"] = round(evidence["largest_archive_bytes_at_deadline"] / 1048576, 1)
+
+
+def report_line(evidence: dict[str, Any]) -> str:
+    if evidence["status"] in ("measured", "partial"):
+        return ("[rehearsal] relay throughput: "
+                f"{evidence['throughput_mib_per_second']} MiB/s, largest at deadline "
+                f"{evidence['largest_archive_mib_at_deadline']} MiB ({evidence['status']}; reporting only)")
+    reason = evidence.get("error") or ("no byte was relayed" if evidence["status"] == "failed" else evidence["status"])
+    return f"[rehearsal] relay throughput: not measured ({reason})"
 
 
 def parse_measurement_log(log: str) -> dict[str, Any] | None:
@@ -218,9 +245,10 @@ def measurement_pod(namespace: str, pod_name: str, image: str, export_id: str, a
         "metadata": {"name": pod_name, "namespace": namespace,
                      "labels": {"exomem.io/relay-measurement": export_id, "exomem.io/cell-job": "export-pack"}},
         "spec": {
-            "restartPolicy": "Never", "serviceAccountName": WORKER_ACCOUNT, "automountServiceAccountToken": False,
-            "securityContext": {"runAsNonRoot": True, "runAsUser": 10001, "runAsGroup": 10001,
-                                 "seccompProfile": {"type": "RuntimeDefault"}},
+            "restartPolicy": "Never", "serviceAccountName": WORKER_ACCOUNT,
+            # cellctl's own pack Pod fields, not a copy: the measurement stays pack-shaped by construction. A copy
+            # that dropped fsGroup left the root-owned 0440 export-authority files unreadable to the runtime user.
+            **_pod_security_fields(),
             "containers": [{
                 "name": "export-pack", "image": image, "imagePullPolicy": "IfNotPresent",
                 "command": ["python", "/measurement/relay.py"], "env": env,
@@ -337,19 +365,9 @@ async def run_measurement(ctx: Context, image: str, *, archive_bytes: int = DEFA
         if measured is None:
             evidence.update({"status": "no_measurement_line", "pod_log_tail": log[-1200:]})
         else:
-            seconds = float(measured.get("seconds") or 0)
-            relayed = int(measured.get("relayed_bytes") or 0)
-            evidence.update(measured)
-            evidence["largest_archive_bytes_at_deadline"] = largest_archive_at_deadline(
-                relayed, seconds, deadline_seconds)
-            evidence["largest_archive_mib_at_deadline"] = round(
-                evidence["largest_archive_bytes_at_deadline"] / 1048576, 1)
-            evidence["status"] = "measured" if measured.get("completed") else "partial"
+            record_measurement(evidence, measured, deadline_seconds)
         evidence["harness_seconds"] = round(time.monotonic() - started, 2)
-        print("[rehearsal] relay throughput: "
-              f"{evidence.get('throughput_mib_per_second', 0)} MiB/s, largest at deadline "
-              f"{evidence.get('largest_archive_mib_at_deadline', 0)} MiB "
-              f"({evidence['status']}; reporting only)", flush=True)
+        print(report_line(evidence), flush=True)
         return evidence
     finally:
         ctx.report.stages.setdefault("relay_throughput", {})["evidence"] = evidence
