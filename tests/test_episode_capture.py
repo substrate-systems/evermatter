@@ -205,7 +205,7 @@ def test_a_credential_shaped_subject_or_summary_is_refused() -> None:
     assert _code(summary=f"token {token}") == "EPISODE_CREDENTIAL"
 
 
-def test_about_refs_must_be_canonical_memory_refs_and_are_deduplicated() -> None:
+def test_about_keeps_page_refs_deduplicated_and_sets_aside_what_names_no_page() -> None:
     ref = "exomem://memory/69b2b4d3-d4c3-4361-8714-91b8f1b1c0b1"
     recap = _prepare(about=[ref, ref])
     assert recap.about == (ref,)
@@ -213,7 +213,11 @@ def test_about_refs_must_be_canonical_memory_refs_and_are_deduplicated() -> None
     assert "about" not in recap.frontmatter
     assert ref not in recap.body
     assert recap.digest != _prepare().digest
-    assert _code(about=["Knowledge Base/Notes/x.md"]) == "EPISODE_INVALID"
+    # Clients copied recall's project anchors and map refs into about; the recap must not be lost over them.
+    mixed = _prepare(about=[ref, "project:harbor", "Knowledge Base/Notes/x.md"])
+    assert mixed.about == (ref,)
+    assert mixed.about_refused == ("project:harbor", "Knowledge Base/Notes/x.md")
+    assert mixed.digest == recap.digest
 
 
 def test_an_invalid_client_label_is_dropped_not_refused() -> None:

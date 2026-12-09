@@ -81,6 +81,16 @@ LEDGER_FULL_WARNING = (
     "Record the next recap without `episode` to start a new key."
 )
 
+def about_refused_warning(refused: tuple[str, ...]) -> str:
+    """The warning for `about` entries that name no page, with each one named."""
+    named = ", ".join(repr(ref[:80]) for ref in refused)
+    return (
+        f"This recap committed without `about` {named}: about takes page refs "
+        f"({memory_refs.REF_PREFIX}<id>) from recall_context or search_memory, and a project anchor "
+        "or a map ref names no page."
+    )
+
+
 ABOUT_UNSETTLED_WARNING = (
     "This recap committed without its `about` links because the pending index could not yet "
     "prove those memories' identities. Record the links again once indexing has caught up."
@@ -550,9 +560,11 @@ def record(
             with call_spans.entered("episode.guard_entry", guard):
                 if preparation is not None and not preparation.current(vault_root, diagnostics=diagnostics):
                     continue
-                about_skipped = 0
+                about_skipped = len(recap.about_refused)
                 about_paths: dict[str, str] = {}
-                about_warnings: list[str] = []
+                about_warnings: list[str] = (
+                    [about_refused_warning(recap.about_refused)] if recap.about_refused else []
+                )
                 if recap.about:
                     try:
                         about_paths = egress.visible_memory_ref_paths(
@@ -562,10 +574,10 @@ def record(
                     except RetrievalIndexWarming:
                         # The links are optional; the recap is the durable record, so
                         # unprovable pending identity omits them instead of refusing it.
-                        about_warnings = [ABOUT_UNSETTLED_WARNING]
+                        about_warnings.append(ABOUT_UNSETTLED_WARNING)
                     kept = [ref for ref in recap.about if ref in about_paths]
-                    about_skipped = len(recap.about) - len(kept)
-                    if about_skipped:
+                    if len(kept) < len(recap.about):
+                        about_skipped += len(recap.about) - len(kept)
                         recap = episode_capture.prepare(
                             episode=recap.key, about=kept, when=when, audience=audience, **fields
                         )

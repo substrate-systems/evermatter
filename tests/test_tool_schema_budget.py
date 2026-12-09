@@ -138,7 +138,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The door operations `maintenance.rewrite_identity` and `maintenance.rollback_identity`, the owner's rename of the
 # stored note identity key and its reverse, add 63 B to each of the two door enums, 126 B in all
 # (rename-stored-identifiers-to-evermatter); the merged wire measures 37,128 B and the total rounds it up to 10.
-TOTAL_BUDGET = 37_130
+# save_episode's `about` names the page-ref shape and the refs it refuses, 26 B on 2026-12-09: agents had passed
+# project anchors and map refs there. The merged wire measures 37,154 B and the total rounds it up to 10.
+TOTAL_BUDGET = 37_160
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -176,8 +178,9 @@ TOOL_CEILINGS: dict[str, int] = {
     "read_page": 800,
     "recall_context": 3050,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
-    # description (rename-stored-identifiers-to-evermatter): 1,601 B.
-    "save_episode": 1610,
+    # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
+    # it refuses took it to 1,627 B on 2026-12-09.
+    "save_episode": 1630,
     "save_evidence": 1650,
     "save_source": 1850,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
