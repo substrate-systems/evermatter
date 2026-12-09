@@ -2369,6 +2369,22 @@ class LeaseConfig:
         return config
 
 
+#: The variables that make a process a lease holder or an operator. A child process that must not hold the
+#: lease starts without them: with its parent's replica id it would share the parent's token (equal holders
+#: share one grant), so both would hold. The state directory is a placement, not authority, so it stays.
+_LEASE_AUTHORITY_PREFIXES = ("EVERMATTER_WRITER_LEASE_", "EVERMATTER_LEASE_COORDINATOR_")
+_LEASE_PLACEMENT = "EVERMATTER_WRITER_LEASE_STATE_DIR"
+
+
+def without_lease_authority(env: Mapping[str, str]) -> dict[str, str]:
+    """A copy of ``env`` that holds no writer-lease or coordinator credential, for a child process."""
+    return {
+        name: value
+        for name, value in env.items()
+        if name == _LEASE_PLACEMENT or not name.startswith(_LEASE_AUTHORITY_PREFIXES)
+    }
+
+
 def _positive_float(values: Mapping[str, str], name: str, default: float) -> float:
     raw = values.get(name, "").strip()
     try:

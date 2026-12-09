@@ -98,7 +98,7 @@ from .vault import (
     read_guarded_text,
 )
 from .vault_store import mode as store_mode
-from .writer_lease import TRANSIENT_WRITER_CODES, get_manager
+from .writer_lease import TRANSIENT_WRITER_CODES, get_manager, without_lease_authority
 
 log = logging.getLogger(__name__)
 
@@ -2722,7 +2722,8 @@ class MediaWorker:
         if self._leased_anon_bytes is not None:
             args += ["--leased-anon-bytes", str(self._leased_anon_bytes)]
         log.info("media worker: starting disposable child")
-        env = self._guard_gpu(asr_runtime.cuda_runtime_child_env(os.environ))
+        # The child never holds the parent's writer lease: an inherited replica id would share its token.
+        env = self._guard_gpu(asr_runtime.cuda_runtime_child_env(without_lease_authority(os.environ)))
         if media_brakes.enabled():
             # OpenBLAS reserves data segment for one thread per host CPU when numpy
             # loads (about 40 MiB each), so the child's VmData limit would follow the
