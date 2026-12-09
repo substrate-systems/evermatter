@@ -1,0 +1,465 @@
+"""Pack format 1: read a folder or a zip into a validated, in-memory pack.
+
+A pack is a folder or a zip whose root holds ``pack.yaml``. Reading never writes: it gathers every file under the
+pack bounds, parses ``pack.yaml`` and each part file, and checks symbols. What needs the vault (collisions, the
+reference-target shape of a stored collection, the registries) is the plan's job, not the reader's.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import re
+import stat
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import yaml
+
+from .. import archive_members, knowledge_packs, reserved_paths, vault
+from . import symbols
+from .errors import PackError
+
+FORMAT_VERSION = 1
+PACK_FILE = "pack.yaml"
+README = "README.md"
+
+MAX_PARTS = 64
+MAX_PART_BYTES = 256 * 1024
+MAX_TOTAL_BYTES = 4 * 1024 * 1024
+MAX_ENTRIES = 256
+#: A zip of at most MAX_TOTAL_BYTES of content, stored or deflated, plus its directory.
+MAX_ZIP_BYTES = MAX_TOTAL_BYTES + MAX_ENTRIES * 1024
+
+# The three part kinds are a closed set that pack format 1 fixes; code implements each one (not a vault vocabulary).
+KIND_COLLECTION = "collection"
+KIND_SKILL = "skill"
+KIND_VOCABULARY = "vocabulary"
+KINDS = (KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY)  # nosemgrep: ep-word-set -- the closed part kinds of pack format 1.
+
+#: The one verb a vocabulary part holds; the registry's delta grammar fixes the name.
+UPSERT = "upsert"
+
+# Keys the system writes into a page or a manifest: identity, timestamps and the audit heads. A pack never carries
+# them, because the target vault assigns them. The page and manifest formats fix these names.
+SYSTEM_KEYS = frozenset({"exomem_id", "created", "updated", "record_audit", "plan_audit"})  # nosemgrep: ep-word-set -- system keys fixed by the page format.
+#: The key a collection manifest uses for storage: the target vault decides it, so a pack never declares it.
+STORAGE_KEY = "storage"
+#: Keys only a stored row carries, so a part file that holds one is a row and no manifest. The record format fixes them.
+ROW_KEYS = frozenset({"record_id", "collection_id", "item_version"})  # nosemgrep: ep-word-set -- row keys fixed by the record format.
+SKILL_FILE_NAME = "SKILL.md"
+
+_ROOT_KEYS = frozenset({"pack_format", "id", "version", "title", "description", "parts", "capabilities"})  # nosemgrep: ep-word-set -- the keys of pack format 1.
+_PART_KEYS = frozenset({"id", "kind", "file", "path", "registry"})  # nosemgrep: ep-word-set -- the keys of a part in pack format 1.
+_CAPABILITY_KEYS = frozenset({"id", "description", "optional", "used_by", "without_it"})  # nosemgrep: ep-word-set -- the keys of a capability in pack format 1.
+#: A semantic version (semver.org): the form is the spec's own grammar.
+SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+
+
+@dataclass(frozen=True, slots=True)
+class Capability:
+    id: str
+    description: str
+    optional: bool
+    used_by: tuple[str, ...]
+    without_it: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "description": self.description, "optional": self.optional,
+                "used_by": list(self.used_by), "without_it": self.without_it}
+
+
+@dataclass(frozen=True, slots=True)
+class Part:
+    """One part as authored. ``frontmatter`` and ``body`` are set for a collection or a skill, ``entries`` for vocabulary."""
+
+    id: str
+    kind: str
+    file: str
+    text: str
+    path: str | None = None
+    registry: str | None = None
+    frontmatter: Mapping[str, Any] = field(default_factory=dict)
+    body: str = ""
+    entries: Mapping[str, Any] = field(default_factory=dict)
+    #: The part ids that the part's symbols name: references, the capture method and prose links.
+    references: tuple[str, ...] = ()
+    method: str | None = None
+    links: tuple[str, ...] = ()
+
+    @property
+    def depends_on(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*self.references, *([self.method] if self.method else []), *self.links)))
+
+
+@dataclass(frozen=True, slots=True)
+class Pack:
+    id: str
+    version: str
+    title: str
+    description: str
+    parts: tuple[Part, ...]
+    capabilities: tuple[Capability, ...]
+    files: Mapping[str, bytes]
+    #: A digest of every file's path and bytes, the same for a folder and a zip of the same content.
+    digest: str
+
+    def part(self, part_id: str) -> Part:
+        return next(part for part in self.parts if part.id == part_id)
+
+
+# --- gathering files -------------------------------------------------------------------------------------------------
+
+
+def read_zip(data: bytes) -> Pack:
+    """Read a pack from the bytes of a zip, under the shared archive checks and the pack bounds."""
+    if len(data) > MAX_ZIP_BYTES:
+        raise PackError("PACK_TOO_LARGE", f"the zip is larger than {MAX_ZIP_BYTES:,} bytes.",
+                        "Remove files from the pack so its content stays within 4 MiB.")
+    try:
+        with archive_members.open_zip(io.BytesIO(data), max_entries=MAX_ENTRIES) as archive:
+            entries = archive_members.central_directory(archive, max_entries=MAX_ENTRIES)
+            # The central directory declares every size, so the bounds hold before any byte is read.
+            total = 0
+            for entry in entries:
+                total += entry.info.file_size
+                if entry.info.file_size > MAX_PART_BYTES and entry.path != PACK_FILE:
+                    raise _too_large(entry.path)
+                if total > MAX_TOTAL_BYTES:
+                    raise PackError("PACK_TOO_LARGE", "the pack holds more than 4 MiB.", "Remove files from the pack.")
+            files = {entry.path: b"".join(archive_members.member_chunks(archive, entry)) for entry in entries}
+    except archive_members.ArchiveError as error:
+        raise PackError("PACK_SOURCE_INVALID", f"the zip is refused: {error.reason}.",
+                        "Rebuild the zip from the pack folder with ordinary zip tools, with no links and no absolute paths.",
+                        member=getattr(error, "member", None)) from error
+    return parse(files)
+
+
+def read_folder(folder: Path) -> Pack:
+    """Read a pack from a local folder. A symbolic link or a file beyond the bounds is refused."""
+    root = Path(folder)
+    if not root.is_dir():
+        raise PackError("PACK_SOURCE_INVALID", f"{root.name} is not a folder.", "Pass the pack's folder or a zip of it.")
+    files: dict[str, bytes] = {}
+    total = 0
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        with os.scandir(current) as scan:
+            for entry in sorted(scan, key=lambda item: item.name):
+                relative = PurePosixPath(Path(entry.path).relative_to(root).as_posix())
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode):
+                    raise PackError("PACK_SOURCE_INVALID", f"{relative} is a symbolic link.",
+                                    "Replace the link with a copy of the file.", member=str(relative))
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(Path(entry.path))
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    raise PackError("PACK_SOURCE_INVALID", f"{relative} is not a regular file.",
+                                    "Remove it from the pack folder.", member=str(relative))
+                if info.st_size > MAX_PART_BYTES and str(relative) != PACK_FILE:
+                    raise _too_large(str(relative))
+                total += info.st_size
+                if len(files) >= MAX_ENTRIES or total > MAX_TOTAL_BYTES:
+                    raise PackError("PACK_TOO_LARGE", "the pack holds more than 256 files or 4 MiB.",
+                                    "Remove files from the pack.")
+                files[str(relative)] = Path(entry.path).read_bytes()
+    return parse(files)
+
+
+def _too_large(path: str) -> PackError:
+    return PackError("PACK_TOO_LARGE", f"{path} is larger than 256 KiB.", "Split the file or shorten it.", member=path)
+
+
+# --- parsing ---------------------------------------------------------------------------------------------------------
+
+
+def parse(files: Mapping[str, bytes]) -> Pack:
+    """Validate a pack's files and return the pack. Every refusal names the key or part and what to change."""
+    if PACK_FILE not in files:
+        raise PackError("PACK_MANIFEST_INVALID", f"the pack has no {PACK_FILE} at its root.",
+                        f"Add {PACK_FILE} at the root of the pack folder or zip.")
+    root = _load_yaml(files[PACK_FILE])
+    unknown = sorted(str(key) for key in root if key not in _ROOT_KEYS)
+    if unknown:
+        raise PackError("PACK_MANIFEST_INVALID", f"{PACK_FILE} has the key {unknown[0]!r}, which pack format 1 does not define.",
+                        f"Remove {unknown[0]!r}; the keys are {', '.join(sorted(_ROOT_KEYS))}.", key=unknown[0])
+    for key in ("pack_format", "id", "version", "title", "description", "parts"):
+        if key not in root:
+            raise PackError("PACK_MANIFEST_INVALID", f"{PACK_FILE} lacks the required key {key!r}.", f"Add {key!r} to {PACK_FILE}.", key=key)
+    if root["pack_format"] != FORMAT_VERSION or isinstance(root["pack_format"], bool):
+        raise PackError("PACK_FORMAT_UNSUPPORTED", f"pack_format {root['pack_format']!r} is not readable by this release.",
+                        f"Set pack_format: {FORMAT_VERSION}.", received=str(root["pack_format"]))
+    pack_id = _text(root, "id")
+    if not symbols.SLUG.match(pack_id):
+        raise PackError("PACK_MANIFEST_INVALID", f"the pack id {pack_id!r} is not a lowercase slug.",
+                        "Use lowercase words joined by hyphens, such as reading-list.", key="id")
+    version = _text(root, "version")
+    if not SEMVER.match(version):
+        raise PackError("PACK_MANIFEST_INVALID", f"the version {version!r} is not a semantic version.",
+                        "Use three numbers joined by dots, such as 1.0.0.", key="version")
+    title, description = _text(root, "title"), _text(root, "description")
+    raw_parts = root["parts"]
+    if not isinstance(raw_parts, list) or not raw_parts:
+        raise PackError("PACK_MANIFEST_INVALID", "parts must be a non-empty list.", "List each part as a mapping with id, kind and file.", key="parts")
+    if len(raw_parts) > MAX_PARTS:
+        raise PackError("PACK_TOO_LARGE", f"the pack has {len(raw_parts)} parts; the limit is {MAX_PARTS}.", "Split the pack.", key="parts")
+    headers = [_header(raw, files) for raw in raw_parts]
+    _check_files(files, headers)
+    parts = tuple(_read_part(header, files) for header in headers)
+    parts = _check_symbols(parts)
+    capabilities = _capabilities(root.get("capabilities", []), parts)
+    digest = hashlib.sha256(b"".join(
+        f"{name}\0{hashlib.sha256(content).hexdigest()}\n".encode() for name, content in sorted(files.items())
+    )).hexdigest()
+    return Pack(pack_id, version, title, description, parts, capabilities, dict(files), digest)
+
+
+def _load_yaml(data: bytes) -> dict[str, Any]:
+    try:
+        loaded = vault.yaml_safe_load(data.decode("utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError) as error:
+        raise PackError("PACK_MANIFEST_INVALID", f"{PACK_FILE} is not valid YAML text.", f"Fix the YAML in {PACK_FILE}.") from error
+    if not isinstance(loaded, dict):
+        raise PackError("PACK_MANIFEST_INVALID", f"{PACK_FILE} must be a mapping of keys.", f"Write {PACK_FILE} as key: value lines.")
+    return loaded
+
+
+def _text(mapping: Mapping[str, Any], key: str, *, where: str = PACK_FILE) -> str:
+    value = mapping.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise PackError("PACK_MANIFEST_INVALID", f"{key!r} in {where} must be non-empty text.", f"Give {key!r} a text value.", key=key)
+    return value.strip()
+
+
+@dataclass(frozen=True, slots=True)
+class _Header:
+    id: str
+    kind: str
+    file: str
+    path: str | None
+    registry: str | None
+
+
+def _header(raw: object, files: Mapping[str, bytes]) -> _Header:
+    if not isinstance(raw, dict):
+        raise PackError("PACK_PART_INVALID", "each part must be a mapping.", "Write each part as {id: ..., kind: ..., file: ...}.")
+    part_id = _text(raw, "id", where="a part")
+    unknown = sorted(str(key) for key in raw if key not in _PART_KEYS)
+    if unknown:
+        raise PackError("PACK_PART_INVALID", f"part {part_id!r} has the key {unknown[0]!r}, which pack format 1 does not define.",
+                        f"Remove {unknown[0]!r}; a part has {', '.join(sorted(_PART_KEYS))}.", part=part_id, key=unknown[0])
+    if not symbols.SLUG.match(part_id):
+        raise PackError("PACK_PART_INVALID", f"the part id {part_id!r} is not a lowercase slug.", "Use lowercase words joined by hyphens.", part=part_id)
+    kind = raw.get("kind")
+    if kind not in KINDS:
+        raise PackError("PACK_PART_INVALID", f"part {part_id!r} has the kind {kind!r}, which is not one of {', '.join(KINDS)}.",
+                        f"Set kind to one of {', '.join(KINDS)}.", part=part_id, received=str(kind))
+    file = _text(raw, "file", where=f"part {part_id!r}")
+    if file not in files or file == PACK_FILE:
+        raise PackError("PACK_PART_INVALID", f"part {part_id!r} names the file {file!r}, which the pack does not hold.",
+                        "Name a file inside the pack, relative to its root.", part=part_id, file=file)
+    path = registry = None
+    if kind == KIND_VOCABULARY:
+        registry = _text(raw, "registry", where=f"part {part_id!r}")
+        if "path" in raw:
+            raise PackError("PACK_PART_INVALID", f"vocabulary part {part_id!r} declares a path.",
+                            "Remove path; a vocabulary part names a registry.", part=part_id)
+    else:
+        path = _managed_path(part_id, raw.get("path"))
+        if "registry" in raw:
+            raise PackError("PACK_PART_INVALID", f"{kind} part {part_id!r} declares a registry.",
+                            "Remove registry; only a vocabulary part names one.", part=part_id)
+    return _Header(part_id, kind, file, path, registry)
+
+
+def _managed_path(part_id: str, value: object) -> str:
+    fix = "Name a folder below the managed root, such as Records/Reading/Books; Sources, Evidence and reserved paths are not allowed."
+    if not isinstance(value, str) or not value.strip():
+        raise PackError("PACK_PART_INVALID", f"part {part_id!r} has no path.", fix, part=part_id)
+    path = value.strip()
+    pieces = path.split("/")
+    if (path.startswith("/") or "\\" in path or ":" in path or any(piece in {"", ".", ".."} for piece in pieces)
+            or not all(archive_members.valid_component(piece) for piece in pieces)):
+        raise PackError("PACK_PART_INVALID", f"part {part_id!r} has the path {path!r}, which leaves the managed root.", fix, part=part_id, path=path)
+    from .. import kbdir
+
+    # The pack folder holds the record and the kept sources, so no part may live there.
+    if (vault.in_append_only_tree(path) is not None or pieces[0].casefold() == knowledge_packs.PACK_SELECTION_DIR.casefold()
+            or reserved_paths.classify_logical(kbdir.managed_join(path)).blocked):
+        raise PackError("PACK_PART_INVALID", f"part {part_id!r} has the path {path!r}, which is a protected place.", fix, part=part_id, path=path)
+    return path
+
+
+def _check_files(files: Mapping[str, bytes], headers: list[_Header]) -> None:
+    seen: set[str] = set()
+    named: dict[str, str] = {}
+    for header in headers:
+        if header.id in seen:
+            raise PackError("PACK_PART_INVALID", f"two parts share the id {header.id!r}.", "Give each part its own id.", part=header.id)
+        seen.add(header.id)
+        if header.file in named:
+            raise PackError("PACK_PART_INVALID", f"parts {named[header.file]!r} and {header.id!r} name one file.",
+                            "Give each part its own file.", part=header.id, file=header.file)
+        named[header.file] = header.id
+        if header.kind != KIND_SKILL and header.file.rpartition("/")[2] == SKILL_FILE_NAME:
+            raise PackError("PACK_PART_INVALID", f"{header.file} is a SKILL.md outside a skill part.",
+                            "Declare it as a skill part or rename the file.", part=header.id, file=header.file)
+    for name, content in files.items():
+        if name == PACK_FILE or name in named or name == README:
+            continue
+        if content[:4] in {b"PK\x03\x04", b"PK\x05\x06"} or content[:2] == b"\x1f\x8b":
+            raise PackError("PACK_SOURCE_INVALID", f"{name} is an archive inside the pack.", "Remove it; a pack holds no nested archives.", member=name)
+        if name.rpartition("/")[2] == SKILL_FILE_NAME:
+            raise PackError("PACK_SOURCE_INVALID", f"{name} is a SKILL.md outside a skill part.", "Declare it as a skill part or remove it.", member=name)
+        raise PackError("PACK_SOURCE_INVALID", f"{name} is not named by any part.",
+                        f"Declare it as a part or remove it; only {README} may stand outside the parts.", member=name)
+
+
+def _read_part(header: _Header, files: Mapping[str, bytes]) -> Part:
+    try:
+        text = files[header.file].decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise PackError("PACK_PART_INVALID", f"{header.file} is not UTF-8 text.", "Save the part file as UTF-8 text.", part=header.id) from error
+    if header.kind == KIND_VOCABULARY:
+        return Part(header.id, header.kind, header.file, text, registry=header.registry, entries=_vocabulary_entries(header, text))
+    try:
+        frontmatter, body, block = vault.parse_frontmatter(text, strict=True)
+    except vault.FrontmatterError as error:
+        raise PackError("PACK_PART_INVALID", f"{header.file} has frontmatter that is not valid: {error.reason}.",
+                        "Fix the YAML block between the --- fences.", part=header.id) from error
+    if block is None:
+        raise PackError("PACK_PART_INVALID", f"{header.file} has no frontmatter block.", "Start the file with a --- fenced YAML block.", part=header.id)
+    system = sorted(key for key in frontmatter if key in SYSTEM_KEYS)
+    if system:
+        raise PackError("PACK_PART_INVALID", f"{header.file} carries the system key {system[0]!r}, which the target vault assigns.",
+                        f"Remove {system[0]!r} from the part.", part=header.id, key=system[0])
+    if header.kind == KIND_COLLECTION:
+        _check_manifest(header, frontmatter)
+    elif not (isinstance(frontmatter.get("name"), str) and isinstance(frontmatter.get("description"), str)):
+        raise PackError("PACK_PART_INVALID", f"skill part {header.id!r} lacks a text name or a text description in its frontmatter.",
+                        "Give the skill a name and a description; without both no turn offers it.", part=header.id)
+    return Part(header.id, header.kind, header.file, text, path=header.path, frontmatter=frontmatter, body=body)
+
+
+def _check_manifest(header: _Header, frontmatter: Mapping[str, Any]) -> None:
+    if STORAGE_KEY in frontmatter:
+        raise PackError("PACK_PART_INVALID", f"collection part {header.id!r} declares storage.",
+                        "Remove the storage block; install writes the storage the target vault creates.", part=header.id, key=STORAGE_KEY)
+    rows = sorted(key for key in frontmatter if key in ROW_KEYS)
+    if rows or not isinstance(frontmatter.get("item_schema"), Mapping):
+        raise PackError("PACK_PART_INVALID", f"{header.file} is not a collection manifest: a pack carries manifests without rows.",
+                        "Give the part the collection's manifest with its item_schema and leave every row out.", part=header.id)
+
+
+def _vocabulary_entries(header: _Header, text: str) -> Mapping[str, Any]:
+    delta = _load_yaml(text.encode("utf-8"))
+    verbs = sorted(str(key) for key in delta if key != UPSERT)
+    if verbs:
+        raise PackError("PACK_VOCABULARY_INVALID", f"vocabulary part {header.id!r} holds {verbs[0]!r}: a pack vocabulary part only adds keys.",
+                        f"Remove {verbs[0]!r}; keep only upsert entries for keys the vault lacks.", part=header.id, verb=verbs[0])
+    entries = delta.get(UPSERT)
+    if not isinstance(entries, dict) or not entries or not all(isinstance(key, str) and isinstance(value, dict) for key, value in entries.items()):
+        raise PackError("PACK_VOCABULARY_INVALID", f"vocabulary part {header.id!r} has no upsert entries.",
+                        "Write upsert: as a mapping of key to entry.", part=header.id)
+    return entries
+
+
+# --- symbols and capabilities ----------------------------------------------------------------------------------------
+
+
+def _check_symbols(parts: tuple[Part, ...]) -> tuple[Part, ...]:
+    by_id = {part.id: part for part in parts}
+    paths = {part.path.casefold(): part for part in parts if part.path}
+    checked: list[Part] = []
+    for part in parts:
+        if part.kind == KIND_VOCABULARY:
+            checked.append(part)
+            continue
+        references, method = _typed_symbols(part, by_id)
+        checked.append(replace(part, references=references, method=method, links=_prose_symbols(part, by_id, paths)))
+    return tuple(checked)
+
+
+def _typed_symbols(part: Part, by_id: Mapping[str, Part]) -> tuple[tuple[str, ...], str | None]:
+    references: list[str] = []
+    if part.kind == KIND_COLLECTION:
+        for location, value in symbols.reference_values(part.frontmatter):
+            if not symbols.is_symbol(value):
+                raise PackError("PACK_SYMBOL_INVALID", f"{location} in part {part.id!r} names a collection by {value!r}, not by a symbol.",
+                                "Write the symbol of a collection part of this pack, such as '@books'.", part=part.id, field=location)
+            references.append(_named(part, location, symbols.part_id_of(value), by_id, KIND_COLLECTION))
+    method = symbols.method_value(part.frontmatter) if part.kind == KIND_COLLECTION else None
+    if method is None:
+        return tuple(dict.fromkeys(references)), None
+    if not symbols.is_symbol(method):
+        raise PackError("PACK_SYMBOL_INVALID", f"capture.method in part {part.id!r} names {method!r}, not a symbol.",
+                        "Write the symbol of a skill part of this pack, such as '@reading'.", part=part.id, field="capture.method")
+    return tuple(dict.fromkeys(references)), _named(part, "capture.method", symbols.part_id_of(method), by_id, KIND_SKILL)
+
+
+def _named(part: Part, where: str, target: str, by_id: Mapping[str, Part], kind: str) -> str:
+    named = by_id.get(target)
+    if named is None:
+        raise PackError("PACK_SYMBOL_INVALID", f"{where} in part {part.id!r} names @{target}, and the pack has no part with that id.",
+                        f"Name a {kind} part that the pack declares.", part=part.id, symbol=f"@{target}")
+    if named.kind != kind:
+        raise PackError("PACK_SYMBOL_INVALID", f"{where} in part {part.id!r} names @{target}, which is a {named.kind} part, not a {kind} part.",
+                        f"Name a {kind} part.", part=part.id, symbol=f"@{target}")
+    return target
+
+
+def _prose_symbols(part: Part, by_id: Mapping[str, Part], paths: Mapping[str, Part]) -> tuple[str, ...]:
+    """The parts a part's links name. A literal link to a part's own path is refused: it breaks when the part moves."""
+    named: list[str] = []
+    for page, _span in symbols.prose_targets(part.text):
+        if symbols.is_symbol(page):
+            target = by_id.get(symbols.part_id_of(page))
+            if target is None or target.kind == KIND_VOCABULARY:
+                raise PackError("PACK_SYMBOL_INVALID", f"part {part.id!r} links {page!r}, which names no collection or skill part of the pack.",
+                                "Link a collection or skill part by its symbol, such as [[@books]].", part=part.id, symbol=page)
+            named.append(target.id)
+            continue
+        below = symbols.below_managed_root(page)
+        for candidate in (below, below.removesuffix("/_collection"), below.removesuffix(f"/{SKILL_FILE_NAME.removesuffix('.md')}")):
+            target = paths.get(candidate.casefold())
+            if target is not None:
+                raise PackError("PACK_SYMBOL_INVALID", f"part {part.id!r} links {page!r}, which is the path of part {target.id!r}.",
+                                f"Write [[@{target.id}]] so the link follows the part to where the vault puts it.", part=part.id, link=page)
+    return tuple(dict.fromkeys(named))
+
+
+def _capabilities(raw: object, parts: tuple[Part, ...]) -> tuple[Capability, ...]:
+    if not isinstance(raw, list):
+        raise PackError("PACK_CAPABILITY_INVALID", "capabilities must be a list.", "Write each capability as a mapping.", key="capabilities")
+    skills = {part.id for part in parts if part.kind == KIND_SKILL}
+    found: list[Capability] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise PackError("PACK_CAPABILITY_INVALID", "each capability must be a mapping.", "Give it id, description, optional, used_by and without_it.")
+        cap_id = _text(item, "id", where="a capability")
+        unknown = sorted(str(key) for key in item if key not in _CAPABILITY_KEYS)
+        if unknown:
+            raise PackError("PACK_CAPABILITY_INVALID", f"capability {cap_id!r} has the key {unknown[0]!r}, which pack format 1 does not define.",
+                            f"Remove {unknown[0]!r}.", capability=cap_id, key=unknown[0])
+        missing = [key for key in _CAPABILITY_KEYS if key not in item]
+        if missing:
+            raise PackError("PACK_CAPABILITY_INVALID", f"capability {cap_id!r} lacks {sorted(missing)[0]!r}.",
+                            f"Declare all of {', '.join(sorted(_CAPABILITY_KEYS))}.", capability=cap_id)
+        used_by = item["used_by"]
+        if not isinstance(item["optional"], bool) or not isinstance(used_by, list) or not all(isinstance(entry, str) for entry in used_by):
+            raise PackError("PACK_CAPABILITY_INVALID", f"capability {cap_id!r} needs optional as true or false and used_by as a list of part ids.",
+                            "Fix the two fields.", capability=cap_id)
+        for target in used_by:
+            if target not in skills:
+                raise PackError("PACK_CAPABILITY_INVALID", f"capability {cap_id!r} is used by {target!r}, which is not a skill part of the pack.",
+                                "Name only skill parts in used_by.", capability=cap_id, part=target)
+        found.append(Capability(cap_id, _text(item, "description", where=f"capability {cap_id!r}"), item["optional"],
+                                tuple(used_by), _text(item, "without_it", where=f"capability {cap_id!r}")))
+    if len({cap.id for cap in found}) != len(found):
+        raise PackError("PACK_CAPABILITY_INVALID", "two capabilities share an id.", "Give each capability its own id.")
+    return tuple(found)

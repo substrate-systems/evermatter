@@ -1,0 +1,136 @@
+"""Pack symbols: ``@<part id>`` stands for what the target vault assigns to that part.
+
+A symbol takes two places. A manifest value that the manifest schema types as a collection identity
+(``references.collection``) and ``capture.method`` take only a symbol. In prose, a wiki link to another part is
+written ``[[@<part id>]]``. Resolution replaces each symbol with the identity or path the vault assigned.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+from collections.abc import Iterator, Mapping
+from typing import Any
+
+import yaml
+
+from .. import kbdir, vault
+
+PREFIX = "@"
+#: A part id and a pack id: lowercase words joined by single hyphens. A format check, not a vocabulary.
+SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+#: The manifest keys that carry a symbol; the manifest schema fixes both names.
+_REFERENCE_KEY = "collection"
+_METHOD_KEY = "method"
+
+
+def is_symbol(value: object) -> bool:
+    return isinstance(value, str) and value.startswith(PREFIX) and SLUG.match(value[1:]) is not None
+
+
+def symbol_of(part_id: str) -> str:
+    return f"{PREFIX}{part_id}"
+
+
+def part_id_of(symbol: str) -> str:
+    return symbol[len(PREFIX):]
+
+
+def reference_holders(frontmatter: Mapping[str, Any]) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    """Each field spec that may declare ``references``, with its location in the manifest.
+
+    The slots are those of ``structured_collections.declared_references``: a string field, an array of strings,
+    and a string property of the objects in an array.
+    """
+    schema = frontmatter.get("item_schema")
+    fields = schema.get("fields") if isinstance(schema, Mapping) else None
+    if not isinstance(fields, Mapping):
+        return
+    for name, spec in fields.items():
+        if not isinstance(spec, Mapping):
+            continue
+        yield f"item_schema.fields.{name}", spec
+        items = spec.get("items")
+        properties = items.get("properties") if isinstance(items, Mapping) else None
+        if isinstance(properties, Mapping):
+            for member, child in properties.items():
+                if isinstance(child, Mapping):
+                    yield f"item_schema.fields.{name}.items.properties.{member}", child
+
+
+def reference_values(frontmatter: Mapping[str, Any]) -> list[tuple[str, object]]:
+    """Every declared ``references.collection`` value, with the location of the field that holds it."""
+    found: list[tuple[str, object]] = []
+    for location, spec in reference_holders(frontmatter):
+        declared = spec.get("references")
+        if isinstance(declared, Mapping) and _REFERENCE_KEY in declared:
+            found.append((f"{location}.references.{_REFERENCE_KEY}", declared[_REFERENCE_KEY]))
+    return found
+
+
+def method_value(frontmatter: Mapping[str, Any]) -> object | None:
+    capture = frontmatter.get("capture")
+    return capture.get(_METHOD_KEY) if isinstance(capture, Mapping) else None
+
+
+def below_managed_root(page: str) -> str:
+    """A link target as the managed root's own path: the root's name and a trailing ``.md`` are dropped."""
+    parts = page.strip().strip("/").split("/")
+    below = kbdir.managed_split_parts(parts, key=str.casefold)
+    text = "/".join(parts if below is None else below)
+    return text.removesuffix(".md")
+
+
+def prose_targets(text: str) -> list[tuple[str, tuple[int, int]]]:
+    """The page of each wiki link in ``text`` with the span of the link target, code spans skipped."""
+    found = []
+    for match in vault.find_body_wikilinks(text):
+        page, _anchor = vault.split_wikilink_target(match.group(1))
+        found.append((page, match.span(1)))
+    return found
+
+
+def resolve_prose(text: str, links: Mapping[str, str]) -> str:
+    """``text`` with each ``[[@id]]`` link target replaced by ``links[id]``; the anchor and the alias stay."""
+    for match in reversed(vault.find_body_wikilinks(text)):
+        page, anchor = vault.split_wikilink_target(match.group(1))
+        if is_symbol(page) and part_id_of(page) in links:
+            start, end = match.span(1)
+            text = f"{text[:start]}{links[part_id_of(page)]}{anchor}{text[end:]}"
+    return text
+
+
+def resolve_manifest(
+    frontmatter: Mapping[str, Any], identities: Mapping[str, str], methods: Mapping[str, str],
+    *, leave_out: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """A copy of a manifest's frontmatter with each symbol replaced by what the vault assigned.
+
+    A reference symbol becomes the target collection's identity and a method symbol becomes a wiki link to the skill
+    page. ``leave_out`` names the part ids whose references are dropped, which is how install creates a collection
+    in a reference cycle without the references that close the cycle.
+    """
+    resolved = copy.deepcopy(dict(frontmatter))
+    for _location, spec in reference_holders(resolved):
+        declared = spec.get("references")
+        if not isinstance(declared, dict) or _REFERENCE_KEY not in declared:
+            continue
+        part_id = part_id_of(str(declared[_REFERENCE_KEY]))
+        if part_id in leave_out:
+            del spec["references"]
+        elif part_id in identities:
+            declared[_REFERENCE_KEY] = identities[part_id]
+    capture = resolved.get("capture")
+    if isinstance(capture, dict) and is_symbol(capture.get(_METHOD_KEY)):
+        capture[_METHOD_KEY] = methods.get(part_id_of(capture[_METHOD_KEY]), capture[_METHOD_KEY])
+    return resolved
+
+
+def render_document(frontmatter: Mapping[str, Any], body: str, links: Mapping[str, str]) -> str:
+    """A page's text from its frontmatter and body, with each ``[[@id]]`` link resolved through ``links``.
+
+    The frontmatter is serialised again rather than edited as text: it is YAML, so no pattern can tell a symbol
+    from prose that quotes one.
+    """
+    block = yaml.safe_dump(dict(frontmatter), sort_keys=False, allow_unicode=True, default_flow_style=False).rstrip("\n")
+    return resolve_prose(vault.render_frontmatter_document(block, body, blank_line=True), links)

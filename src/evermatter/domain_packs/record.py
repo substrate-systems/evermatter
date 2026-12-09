@@ -1,0 +1,137 @@
+"""The record of installed domain packs: ``<managed root>/_Packs/installed-packs.json``.
+
+It lives in a file of its own, apart from the guidance-pack selection file, because ``write_selected_packs`` rebuilds that
+file whole on every setup write, so an older release would drop any key it does not know. Every write binds the bytes that
+the caller read, so two pack operations cannot overwrite each other.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+from .. import kbdir, knowledge_packs, vault
+from .errors import PackError
+
+RECORD_FILE = "installed-packs.json"
+SOURCES_DIR = "sources"
+RECORD_VERSION = 1
+
+# The four states of a pack's life that design D4 names: a closed set the record format fixes.
+INSTALLING, INSTALLED, UPGRADING, DISABLED = "installing", "installed", "upgrading", "disabled"
+STATES = (INSTALLING, INSTALLED, UPGRADING, DISABLED)  # nosemgrep: ep-word-set -- the record format's closed pack states.
+# How a part reached the vault: created by the pack, mapped onto an existing part, or skipped by the caller.
+CREATED, MAPPED, SKIPPED = "created", "mapped", "skipped"
+
+
+@dataclass(slots=True)
+class PartRecord:
+    """One part that landed (or was mapped or skipped), with what a later operation compares against."""
+
+    id: str
+    kind: str
+    disposition: str
+    #: A collection identity, a skill's vault path, or a registry name; None for a skipped part.
+    target: str | None = None
+    #: The canonical hash of the pack's part as installed, and the version whose kept source holds that text.
+    base_hash: str | None = None
+    base_version: str | None = None
+    #: A skill's status as its pack file declares it (None: no status), and the status a pack operation last wrote.
+    declared_status: str | None = None
+    written_status: str | None = None
+    #: Vocabulary keys that this pack added, each with its canonical entry hash.
+    keys: dict[str, str] = field(default_factory=dict)
+    #: Why the part awaits review, or None. ``{"reason": ..., "differences": [...], "proposed": {...}}``.
+    held: dict[str, Any] | None = None
+    #: Differences the user accepted for a mapped collection, each ``<field>:<kind>``.
+    accepted_differences: list[str] = field(default_factory=list)
+    in_pack: bool = True
+
+
+@dataclass(slots=True)
+class PackRecord:
+    id: str
+    version: str
+    state: str
+    plan_id: str
+    #: The confirmed plan, as install recorded it before writing anything.
+    plan: dict[str, Any]
+    capabilities: list[dict[str, Any]]
+    #: Vault-relative path of the kept source zip.
+    source: str
+    parts: dict[str, PartRecord] = field(default_factory=dict)
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> PackRecord:
+        names = {item.name for item in fields(PartRecord)}
+        parts = {key: PartRecord(**{name: value for name, value in part.items() if name in names})
+                 for key, part in raw.get("parts", {}).items()}
+        return cls(**{**{key: value for key, value in raw.items() if key != "parts"}, "parts": parts})
+
+
+@dataclass(slots=True)
+class Record:
+    """The whole record as read, with the guard that makes a later write refuse if the bytes changed."""
+
+    packs: dict[str, PackRecord]
+    guard: vault.PathGuard
+    sha256: str | None
+
+    def pack(self, pack_id: str) -> PackRecord | None:
+        return self.packs.get(pack_id)
+
+
+def record_rel() -> str:
+    return kbdir.managed_join(f"{knowledge_packs.PACK_SELECTION_DIR}/{RECORD_FILE}")
+
+
+def source_rel(pack_id: str, version: str) -> str:
+    return kbdir.managed_join(f"{knowledge_packs.PACK_SELECTION_DIR}/{SOURCES_DIR}/{pack_id}-{version}.zip")
+
+
+def read(root: Path) -> Record:
+    path = Path(root) / record_rel()
+    if not path.is_file():
+        return Record({}, vault.PathGuard.capture(Path(root), record_rel(), leaf_policy="absent"), None)
+    data, guard = vault.read_guarded_bytes(Path(root), path)
+    try:
+        raw = json.loads(data.decode("utf-8"))
+        packs = {key: PackRecord.from_dict(value) for key, value in raw["packs"].items()}
+    except (ValueError, KeyError, TypeError) as error:
+        raise PackError("PACK_RECORD_UNREADABLE", "the record of installed packs is not valid.",
+                        f"Restore {record_rel()} from a backup; no pack operation can run until it reads.") from error
+    return Record(packs, guard, guard.expected_content_hash)
+
+
+def render(packs: dict[str, PackRecord]) -> str:
+    document = {"record_version": RECORD_VERSION, "packs": {key: pack.as_dict() for key, pack in sorted(packs.items())}}
+    return json.dumps(document, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+
+
+def planned_write(root: Path, record: Record) -> vault.PlannedWrite:
+    """The write of ``record`` as it now stands, bound to the bytes that ``read`` returned."""
+    return vault.PlannedWrite(Path(root) / record_rel(), render(record.packs), guard=record.guard)
+
+
+def write(root: Path, record: Record) -> Record:
+    """Write the record, or refuse when another operation changed it since ``read``; return the record as written."""
+    try:
+        vault.batch_atomic_write([planned_write(root, record)], vault_root=Path(root))
+    except vault.PathGuardError as error:
+        raise PackError("PACK_RECORD_CHANGED", "another pack operation changed the record of installed packs.",
+                        "Run the operation again; it reads the record afresh.") from error
+    return read(root)
+
+
+def source_write(root: Path, pack_id: str, version: str, data: bytes) -> vault.PlannedWrite:
+    """The kept source zip. A zip is no ``SKILL.md`` page, so a kept source exposes no skill."""
+    path = Path(root) / source_rel(pack_id, version)
+    content = vault.PreparedBinaryContent(io.BytesIO(data), len(data), hashlib.sha256(data).hexdigest())
+    return vault.PlannedWrite(path, content, ensure_directories=(path.parent,))

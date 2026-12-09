@@ -1,0 +1,5 @@
+"""Domain packs: a bundle of collection manifests, workflow skills and vocabulary entries that a vault installs as ordinary content.
+
+A domain pack differs from a guidance pack (``evermatter.packs``): it carries parts that the user owns after install. The
+modules here hold only generic machinery and name no domain.
+"""
