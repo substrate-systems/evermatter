@@ -8,6 +8,7 @@ import base64
 import binascii
 import json
 import re
+import sys
 import unicodedata
 from pathlib import Path
 
@@ -21,6 +22,11 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# The cell id format comes from the key custodian package in the same tree, never from a copy.
+sys.path.insert(0, str(REPO_ROOT / "infra" / "key-custodian" / "src"))
+
+from keycustodian.cells import CELL_ID_RE  # noqa: E402
+
 OUTPUT_PATH = REPO_ROOT / "docs" / "contracts" / "tenant-lock-v1-vectors.json"
 
 CELL_ID = "abcdefghijklmnop"
@@ -104,8 +110,8 @@ PUBLISHED_SIGNIN_SIGNATURE = (
 
 
 def assert_fixed_inputs() -> None:
-    if not re.fullmatch(r"[a-z2-7]{16}", CELL_ID):
-        raise ValueError("the vector cell ID does not match [a-z2-7]{16}")
+    if not CELL_ID_RE.fullmatch(CELL_ID):
+        raise ValueError(f"the vector cell ID does not match {CELL_ID_RE.pattern}")
     for value in (ROOT_KEY, PRF_OUTPUT, PRF_SALT, PASSWORD_CHALLENGE, SIGNIN_CHALLENGE):
         if len(value) != 32:
             raise ValueError("a fixed 32-byte input has the wrong length")
@@ -857,7 +863,7 @@ def render_vectors() -> dict[str, object]:
         "version": 1,
         "deterministic_inputs": {
             "cell_id": CELL_ID,
-            "cell_id_pattern": "[a-z2-7]{16}",
+            "cell_id_pattern": CELL_ID_RE.pattern,
             "root_key_version": ROOT_KEY_VERSION,
             "root_key_hex": ROOT_KEY.hex(),
             "fixed_hkdf_input_hex": ROOT_KEY.hex(),

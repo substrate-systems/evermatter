@@ -242,8 +242,9 @@ async def _current_export(api: httpx2.AsyncClient, base: str) -> dict:
 # cmd.exe and Git Bash, which read a single-quoted literal differently from PowerShell. Where double
 # quotes are not safe it takes a PowerShell single-quoted literal, which is inert; cmd.exe then
 # passes the quotes through, and a path with a drive letter is refused, while a network path names a
-# relative folder. Git Bash reads a doubled apostrophe in that literal as none. These are closed
-# sets fixed by the shells' grammar, not a reading of what the owner meant.
+# relative folder. Git Bash reads a doubled ASCII apostrophe in that literal as none, and a doubled
+# typographic one as two. These are closed sets fixed by the shells' grammar, not a reading of what
+# the owner meant.
 # A backslash is not bare: Git Bash drops an unquoted one, so a Windows path always takes quotes.
 # A network path keeps double quotes, which cmd.exe needs; Git Bash reads its leading `\\` as one
 # backslash, so no one form serves all three shells there, and the Windows shells win.
@@ -275,9 +276,10 @@ def _quote_powershell(token: str) -> str:
         # `!` is unsafe only in Git Bash, which a network path already defeats; cmd.exe needs the double quotes.
         unsafe = unsafe - {"!"}
     if not unsafe & chars:
-        # A final `\` before the closing quote reads as an escaped quote in Git Bash and the C runtime.
-        # Doubled, both read one backslash, and Windows reads PowerShell's literal `\\` as one separator.
-        return f'"{token}\\"' if token.endswith("\\") else f'"{token}"'
+        # Final backslashes before the closing quote escape it in Git Bash and the C runtime. With the whole
+        # run doubled, both read the run as written, and Windows reads doubled separators as one.
+        run = token[len(token.rstrip("\\")):]
+        return '"' + token + run + '"'
     doubled = "".join(char * 2 if char in _POWERSHELL_SINGLE_QUOTES else char for char in token)
     return f"'{doubled}'"
 
@@ -318,6 +320,17 @@ def _given_endpoint_args(actions: list[argparse.Action], args: argparse.Namespac
         if value != action.default:
             endpoint_args += [action.option_strings[0], str(value)]
     return endpoint_args
+
+
+# The Cloud export protocol fixes these display states. A message names only one of them, because the
+# owner may paste the advice that follows it, and the state comes from the Cloud, which this client does not trust.
+_DISPLAY_STATES = frozenset({"none", "packing", "ready", "failed", "expired"})
+
+
+def _shown_state(display: dict) -> str:
+    """The export's state as a message may print it: a protocol state, or a plain unknown."""
+    state = display.get("state")
+    return state if state in _DISPLAY_STATES else "in a state this client does not know"
 
 
 def _replacement_effects(display: dict) -> list[str]:
@@ -367,7 +380,7 @@ def _request_predecessor(display: dict, *, export_id: str, origin: str, out_dir:
                         f"{_command_advice(out_dir, endpoint, prog, '--replace', newest)}.")
     raise CloudExportError(
         "REPLACE_NEEDS_CONFIRMATION",
-        f"Your newest export is {newest} ({state}); nothing was requested.\n"
+        f"Your newest export is {newest} ({_shown_state(display)}); nothing was requested.\n"
         f"{alternatives}\n" + "\n".join(effects))
 
 
@@ -446,7 +459,7 @@ async def _replacement_refused(api: httpx2.AsyncClient, base: str, error: CloudE
         if newest != replaces:
             return CloudExportError(
                 "EXPORT_ALREADY_REPLACED",
-                f"Export {replaces} is no longer your current export; {newest} is {display.get('state')}. "
+                f"Export {replaces} is no longer your current export; {newest} is {_shown_state(display)}. "
                 f"Nothing was replaced. To replace {newest}, run "
                 f"{_command_advice(out_dir, endpoint, prog, '--replace', newest)}.",
                 status=error.status)
