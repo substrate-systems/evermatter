@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -33,10 +34,10 @@ from test_vault_store_migration import (  # noqa: F401
     vault,
 )
 
-from exomem import held_fs, lexstore, server_runtime
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.vault_store import mode, projector, read, write
+from evermatter import held_fs, lexstore, reserved_paths, server_runtime
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.vault_store import mode, projector, read, write
 
 #: The folder-flush trials name each folder through /proc/self/fd, which only Linux has.
 posix_only_spy = pytest.mark.skipif(
@@ -80,7 +81,8 @@ def put(rel, body):
 
 
 def rows(root, sql, *arguments):
-    with closing(connection.open_reader(connection.store_path(root))) as reader:
+    """Rows of the store's tables, read whole: an unguarded reader, which the store guard would deny these tables."""
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
         return reader.execute(sql, arguments).fetchall()
 
 
@@ -224,7 +226,7 @@ def test_a_moved_pages_parts_follow_it_after_the_pass_that_moved_it_met_a_busy_b
     """A projector that completes a move before it moves the page's parts: a busy boundary at the
     parts then leaves them at the old path with nothing queued to move them, and the moved page
     loses its extracted content for good."""
-    from exomem.extraction_parts import folder_for
+    from evermatter.extraction_parts import folder_for
 
     commit(writer, **put(MOVE_FROM, b"# Drifter\n"))
     projecting.run_pass()
@@ -484,15 +486,46 @@ def test_the_service_starts_the_projector_only_for_a_store_mode_vault(vault, mon
     # opens its own.
     with connection.open_writer(path, lease_check=lambda: True) as handle:
         commit(CollectionWriter(vault, handle), **put(NEW, b"# Gamma\n"))
+    # An advance that the change log does not explain, as a scope that failed leaves, makes the
+    # inventory stale.
+    from evermatter import writer_lease
+
+    writer_lease._bump_reserved_identity_generation(
+        writer_lease.active_manager().config.state_dir, vault
+    )
+    assert reserved_paths.identity_catalogue_refusal(vault) is not None
+    release_scan = threading.Event()
+    projection_waited = threading.Event()
+    scan = reserved_paths.IdentityCatalogue.from_vault.__func__
+    projection_wait = reserved_paths.identity_projection_wait
+
+    def blocked_scan(cls, root, **options):
+        assert release_scan.wait(10)
+        return scan(cls, root, **options)
+
+    def measure_wait(root):
+        wait = projection_wait(root)
+        if wait:
+            projection_waited.set()
+        return wait
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(blocked_scan))
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", measure_wait)
+    reserved_paths.schedule_identity_catalogue_warm(vault, defer_projections=True)
     worker = server_runtime._start_vault_projector(vault)
     try:
         assert worker is not None
+        assert projection_waited.wait(5)
+        assert not (vault / NEW).exists()
+        release_scan.set()
         deadline = time.monotonic() + 60
         while not (vault / NEW).exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         assert (vault / NEW).read_bytes() == b"# Gamma\n"
     finally:
-        worker.stop()
+        release_scan.set()
+        if worker is not None:
+            worker.stop()
     assert not worker._thread.is_alive()
 
 
@@ -699,7 +732,7 @@ def test_a_projection_flushes_every_folder_it_changes_before_the_manifest_record
     unlink, or of a folder that the projection made is still only in the page cache."""
     deep = f"{NOTES}/Fresh/Deeper/Page.md"
     flushed = []
-    from exomem import _held_fs_posix
+    from evermatter import _held_fs_posix
 
     flush_directory = _held_fs_posix.PosixHeldFilesystem.flush_directory
 
@@ -740,7 +773,7 @@ def test_a_retry_that_finds_the_file_in_place_flushes_its_folder_and_every_folde
     (stored / deep).parent.mkdir(parents=True)
     (stored / deep).write_bytes(body)  # the first attempt installed it and died before a flush
     flushed = []
-    from exomem import _held_fs_posix
+    from evermatter import _held_fs_posix
 
     flush_directory = _held_fs_posix.PosixHeldFilesystem.flush_directory
 
@@ -834,12 +867,12 @@ def test_a_store_that_the_released_code_created_takes_a_commit_a_pass_and_a_stat
         tar.extractall(released_source, filter="data")
     root = tmp_path / "vault"
     root.mkdir()
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     source = (released_source / "src").resolve()
     subprocess.run(
         [sys.executable, "-c", CREATE_A_STORE_AS_RELEASED, str(source), str(root)],
         cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(source)},
+        env={**os.environ, "PYTHONPATH": str(source), "EXOMEM_STATE_ROOT": str(tmp_path / "state")},  # the released build reads the old name
         check=True,
     )
 
@@ -1011,7 +1044,7 @@ def test_a_killed_projector_drains_on_restart_to_identical_files_and_no_held_row
     assert (stored / replaced).read_bytes() == body_of(replaced, version=2)
     assert not (stored / deleted).exists() and not (stored / BETA).exists()
     assert (stored / ALPHA).read_bytes() == EDITED
-    destination = os.environ.get("EXOMEM_PROJECTOR_TIMINGS")
+    destination = os.environ.get("EVERMATTER_PROJECTOR_TIMINGS")
     if destination:
         with open(destination, "w") as record:
             json.dump(timings, record, indent=2, sort_keys=True)

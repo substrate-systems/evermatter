@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import reserved_paths
+from evermatter import reserved_paths
 
 
 def test_retained_copy_rechecks_bytes_even_with_unchanged_mtime(vault, tmp_path):
@@ -30,8 +30,8 @@ def test_retained_copy_rechecks_bytes_even_with_unchanged_mtime(vault, tmp_path)
 
 
 def test_original_that_appears_after_a_missing_read_needs_a_new_byte_proof(vault, monkeypatch):
-    from exomem import preserve
-    from exomem.governance import companions
+    from evermatter import preserve
+    from evermatter.governance import companions
 
     path = "record.bin"
     raw = b"held original"
@@ -82,16 +82,16 @@ def test_retained_copy_refuses_canonical_alias_changes(vault, tmp_path, alias):
 def test_browser_recovers_preserved_original_after_external_removal(vault, monkeypatch, tmp_path):
     from test_upload_endpoint import _client
 
-    from exomem import artifact_recovery, commands
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import artifact_recovery, commands
+    from evermatter.governance.principal import owner_principal, request_scope
 
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     client = _client(
         vault,
         monkeypatch,
-        EXOMEM_UPLOAD_TOKEN="transport-secret",
-        EXOMEM_JWT_SIGNING_KEY="private-authority",
-        EXOMEM_BASE_URL="https://archive.example",
+        EVERMATTER_UPLOAD_TOKEN="transport-secret",
+        EVERMATTER_JWT_SIGNING_KEY="private-authority",
+        EVERMATTER_BASE_URL="https://archive.example",
     )
     external = tmp_path / "external.wav"
     external.write_bytes(b"RIFF" + b"original audio\x00" * 5000)
@@ -149,15 +149,15 @@ def test_browser_recovers_preserved_original_after_external_removal(vault, monke
 def test_exact_grants_refuse_cross_delivery_expiry_and_path_override(vault, monkeypatch):
     from test_upload_endpoint import _client
 
-    from exomem import commands, upload_tokens
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands, upload_tokens
+    from evermatter.governance.principal import owner_principal, request_scope
 
     client = _client(
         vault,
         monkeypatch,
-        EXOMEM_UPLOAD_TOKEN="transport-secret",
-        EXOMEM_JWT_SIGNING_KEY="private-authority",
-        EXOMEM_BASE_URL="https://archive.example",
+        EVERMATTER_UPLOAD_TOKEN="transport-secret",
+        EVERMATTER_JWT_SIGNING_KEY="private-authority",
+        EVERMATTER_BASE_URL="https://archive.example",
     )
     stored = client.post(
         "/upload",
@@ -200,15 +200,15 @@ def test_native_resource_is_consumed_over_mcp_and_rejects_a_foreign_client(
     from mcp.shared.exceptions import MCPError
     from test_upload_endpoint import _client
 
-    from exomem import artifact_recovery
-    from exomem.governance import principal
+    from evermatter import artifact_recovery
+    from evermatter.governance import principal
 
     http = _client(
         vault,
         monkeypatch,
-        EXOMEM_UPLOAD_TOKEN="transport-secret",
-        EXOMEM_JWT_SIGNING_KEY="private-authority",
-        EXOMEM_BASE_URL="https://archive.example",
+        EVERMATTER_UPLOAD_TOKEN="transport-secret",
+        EVERMATTER_JWT_SIGNING_KEY="private-authority",
+        EVERMATTER_BASE_URL="https://archive.example",
     )
     original = b"%PDF-synthetic original"
     stored = http.post(
@@ -263,10 +263,10 @@ def test_copy_policy_matches_bytes_and_companion_edit_invalidates_warm_decision(
 ):
     import yaml
 
-    from exomem import vault as vault_module
-    from exomem.governance import companions, egress
-    from exomem.governance.principal import RequestPrincipal
-    from exomem.preserve import _render_sidecar
+    from evermatter import vault as vault_module
+    from evermatter.governance import companions, egress
+    from evermatter.governance.principal import RequestPrincipal
+    from evermatter.preserve import _render_sidecar
 
     original_path = "Knowledge Base/Evidence/Archive/record.bin"
     original = b"opaque original\x00"
@@ -326,8 +326,8 @@ def test_copy_policy_matches_bytes_and_companion_edit_invalidates_warm_decision(
 def test_scene_frame_uses_bounded_parent_copy_and_keeps_the_same_binding(
     vault, monkeypatch, tmp_path
 ):
-    from exomem.governance import companions
-    from exomem.preserve import _render_sidecar
+    from evermatter.governance import companions
+    from evermatter.preserve import _render_sidecar
 
     parent = "Knowledge Base/Evidence/Archive/movie.mp4"
     frame = parent + ".frames/scene-000-t1250ms.jpg"
@@ -393,7 +393,7 @@ def test_scene_frame_uses_bounded_parent_copy_and_keeps_the_same_binding(
             companions.classify(vault, frame, artifact_copy=copied)
     import yaml
 
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     companion_path = vault / (frame + ".md")
     metadata, body, _ = vault_module.parse_frontmatter(companion_path.read_text(), strict=True)
@@ -410,7 +410,7 @@ def test_scene_frame_uses_bounded_parent_copy_and_keeps_the_same_binding(
 def test_retained_copy_budget_stops_growth_and_cleans_partial_destination(
     vault, monkeypatch, tmp_path
 ):
-    from exomem import held_fs
+    from evermatter import held_fs
 
     original = vault / "growing.bin"
     original.write_bytes(b"original")
@@ -436,8 +436,8 @@ def test_authority_changed_during_staging_refuses_before_headers(
 
     from test_upload_endpoint import _client
 
-    from exomem import auth_sessions, commands, server_auth, upload_tokens
-    from exomem.governance.principal import (
+    from evermatter import auth_sessions, commands, server_auth, upload_tokens
+    from evermatter.governance.principal import (
         ClientBinding,
         OriginSessionBinding,
         RequestPrincipal,
@@ -447,9 +447,9 @@ def test_authority_changed_during_staging_refuses_before_headers(
     client = _client(
         vault,
         monkeypatch,
-        EXOMEM_UPLOAD_TOKEN="transport-secret",
-        EXOMEM_JWT_SIGNING_KEY="private-authority",
-        EXOMEM_BASE_URL="https://archive.example",
+        EVERMATTER_UPLOAD_TOKEN="transport-secret",
+        EVERMATTER_JWT_SIGNING_KEY="private-authority",
+        EVERMATTER_BASE_URL="https://archive.example",
     )
     stored = client.post(
         "/upload",
@@ -514,7 +514,7 @@ def test_authority_changed_during_staging_refuses_before_headers(
     # Run the route's real staging in a worker, where revoking the real local authority can run its own loop.
     from starlette.concurrency import run_in_threadpool
 
-    from exomem import server_transfer
+    from evermatter import server_transfer
 
     monkeypatch.setattr(server_transfer, "run_in_threadpool", run_in_threadpool)
     monkeypatch.setattr(reserved_paths, "hold_generic_file", invalidate)
@@ -533,10 +533,10 @@ def test_application_logs_remove_encoded_artifact_authority(vault, monkeypatch, 
     from uvicorn.logging import AccessFormatter
     from uvicorn.protocols.utils import get_path_with_query_string
 
-    from exomem import artifact_recovery, upload_tokens
-    from exomem.governance.principal import owner_principal
+    from evermatter import artifact_recovery, upload_tokens
+    from evermatter.governance.principal import owner_principal
 
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "private-authority")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "private-authority")
     descriptor = {"path": "sample.bin", "sha256": "0" * 64, "size": 0,
                   "file_name": "sample.bin", "mime_type": "application/octet-stream",
                   "mime_type_source": "stored"}
@@ -579,10 +579,10 @@ def test_application_logs_remove_encoded_artifact_authority(vault, monkeypatch, 
 def test_raw_release_and_receipt_use_the_computed_copy_digest(vault, monkeypatch, tmp_path):
     from test_governance_egress import _receipt_records
 
-    from exomem import commands
-    from exomem.governance import egress, raw_protection
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands
+    from evermatter.governance import egress, raw_protection
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter.writer_lease import invoke_command
 
     govern = next(
         command for command in commands.PRODUCT_COMMANDS if command.name == "govern_memory"
@@ -646,6 +646,48 @@ def test_raw_release_and_receipt_use_the_computed_copy_digest(vault, monkeypatch
     assert not raw_protection.permits(vault, saved["path"], who, artifact_copy=copied)
 
 
+def test_a_raw_release_still_opens_a_companion_that_another_release_wrote(vault):
+    # A release on either side of the writer flip wrote the companion's identity key and references.
+    from evermatter import commands, context_refs, memory_refs
+    from evermatter.governance import raw_protection
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter.writer_lease import invoke_command
+
+    govern = next(
+        command for command in commands.PRODUCT_COMMANDS if command.name == "govern_memory"
+    )
+    local = owner_principal(surface="library")
+    who = RequestPrincipal("external", surface="mcp", issuer_family="test-issuer")
+    with request_scope(local):
+        saved = commands.op_preserve_evidence(
+            vault, scope="Archive", category="Raw", filename="coordinates.csv",
+            content="timestamp,latitude\n2026-10-01,12.345\n", raw_protection=True,
+        )
+    companion = vault / (saved["path"] + ".md")
+    written = companion.read_text(encoding="utf-8")
+    [other_key] = [key for key in memory_refs.IDENTITY_KEYS if key != memory_refs.ID_FIELD]
+    [other_scheme] = [scheme for scheme in context_refs.SCHEMES if scheme != context_refs.SCHEME]
+    assert f"original_ref: {context_refs.SCHEME}://memory/" in written
+    companion.write_text(
+        written.replace(f"{memory_refs.ID_FIELD}:", f"{other_key}:")
+        .replace(f"{context_refs.SCHEME}://", f"{other_scheme}://"),
+        encoding="utf-8",
+    )
+    with request_scope(local):
+        granted = invoke_command(
+            govern, vault, operation="grant", scope="standing",
+            grant_id="01ARZ3NDEKTSV4RRFFQ69G5FB0", path=saved["path"], audience=who.audience_id,
+            raw_release={
+                "version": 1, "surface": who.surface, "issuer_family": who.issuer_family,
+                "purpose": None, "includes_location": True,
+            },
+        )
+
+    assert granted["diagnostics"]["operational"]["ok"], granted
+    assert f"original_ref: {other_scheme}://memory/" in companion.read_text(encoding="utf-8")
+    assert raw_protection.permits(vault, saved["path"], who)
+
+
 @pytest.mark.parametrize("interruption", ["disconnect", "cancel"])
 def test_held_original_is_released_when_the_stream_is_interrupted(vault, monkeypatch, interruption):
     import asyncio
@@ -654,15 +696,15 @@ def test_held_original_is_released_when_the_stream_is_interrupted(vault, monkeyp
     from starlette.requests import ClientDisconnect
     from test_upload_endpoint import _client
 
-    from exomem import commands, server_transfer
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands, server_transfer
+    from evermatter.governance.principal import owner_principal, request_scope
 
     client = _client(
         vault,
         monkeypatch,
-        EXOMEM_UPLOAD_TOKEN="transport-secret",
-        EXOMEM_JWT_SIGNING_KEY="private-authority",
-        EXOMEM_BASE_URL="https://archive.example",
+        EVERMATTER_UPLOAD_TOKEN="transport-secret",
+        EVERMATTER_JWT_SIGNING_KEY="private-authority",
+        EVERMATTER_BASE_URL="https://archive.example",
     )
     stored = client.post(
         "/upload",
@@ -711,12 +753,12 @@ def test_native_admission_restores_signed_authorization_context_for_the_same_log
 ):
     from dataclasses import replace
 
-    from exomem import artifact_recovery, upload_tokens
-    from exomem.governance.authorization_session_lifecycle import AuthorizationSessionContext
-    from exomem.governance.principal import ClientBinding, OriginSessionBinding, RequestPrincipal
+    from evermatter import artifact_recovery, upload_tokens
+    from evermatter.governance.authorization_session_lifecycle import AuthorizationSessionContext
+    from evermatter.governance.principal import ClientBinding, OriginSessionBinding, RequestPrincipal
 
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "transport-secret")
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "private-authority")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "transport-secret")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "private-authority")
     context = AuthorizationSessionContext(
         "conversation", "external", "test-issuer", "cell", "vault", "keyring", 1, 2_000_000_000
     )
@@ -766,18 +808,18 @@ def test_native_admission_restores_signed_authorization_context_for_the_same_log
 def test_original_selector_refuses_caller_host_locations_and_missing_signer(
     vault, monkeypatch, tmp_path
 ):
-    from exomem import artifact_recovery, commands
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import artifact_recovery, commands
+    from evermatter.governance.principal import owner_principal, request_scope
 
     external = tmp_path / "outside.bin"
     external.write_bytes(b"external bytes")
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "transport-secret")
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "private-authority")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "transport-secret")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "private-authority")
     with request_scope(owner_principal(surface="mcp")):
         for selector in (str(external), "../outside.bin"):
             with pytest.raises(artifact_recovery.RecoveryUnavailable):
                 commands.op_transfer_artifact(vault, operation="download", artifact=selector)
-        monkeypatch.delenv("EXOMEM_JWT_SIGNING_KEY")
+        monkeypatch.delenv("EVERMATTER_JWT_SIGNING_KEY")
         with pytest.raises(ValueError, match="private signing authority is unavailable"):
             commands.op_transfer_artifact(vault, operation="download", artifact="missing.pdf")
     assert external.read_bytes() == b"external bytes"
@@ -794,11 +836,11 @@ def test_in_place_rewrite_during_final_origin_check_releases_no_stale_original(
     from starlette.concurrency import run_in_threadpool
     from test_upload_endpoint import _client
 
-    from exomem import artifact_recovery, auth_sessions, commands, server_transfer
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import artifact_recovery, auth_sessions, commands, server_transfer
+    from evermatter.governance.principal import owner_principal, request_scope
 
-    http = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="transport-secret",
-                   EXOMEM_JWT_SIGNING_KEY="private-authority", EXOMEM_BASE_URL="https://archive.example")
+    http = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="transport-secret",
+                   EVERMATTER_JWT_SIGNING_KEY="private-authority", EVERMATTER_BASE_URL="https://archive.example")
     stored = http.post("/upload", files={"file": ("sample.pdf", b"%PDF-first", "application/pdf")},
                        data={"scope": "Archive", "category": "Records"},
                        headers={"authorization": "Bearer transport-secret"}).json()
@@ -847,8 +889,8 @@ def test_cancelled_stage_entry_returns_handle_and_slot_without_garbage_collectio
     import asyncio
     import threading
 
-    from exomem import artifact_recovery, commands
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import artifact_recovery, commands
+    from evermatter.governance.principal import owner_principal, request_scope
 
     who = owner_principal(surface="mcp")
     with request_scope(who):
@@ -904,12 +946,12 @@ def test_scene_parent_proof_is_reused_off_loop_and_rechecked_before_headers(
     from starlette.concurrency import run_in_threadpool
     from test_upload_endpoint import _client
 
-    from exomem import artifact_recovery, auth_sessions, commands, server_transfer
-    from exomem.governance.principal import RequestPrincipal, request_scope
-    from exomem.preserve import _render_sidecar
+    from evermatter import artifact_recovery, auth_sessions, commands, server_transfer
+    from evermatter.governance.principal import RequestPrincipal, request_scope
+    from evermatter.preserve import _render_sidecar
 
-    http = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="transport-secret",
-                   EXOMEM_JWT_SIGNING_KEY="private-authority", EXOMEM_BASE_URL="https://archive.example")
+    http = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="transport-secret",
+                   EVERMATTER_JWT_SIGNING_KEY="private-authority", EVERMATTER_BASE_URL="https://archive.example")
     parent = "Knowledge Base/Evidence/Archive/movie.mp4"
     frame = parent + ".frames/scene-000-t1250ms.jpg"
     (vault / frame).parent.mkdir(parents=True)
@@ -1003,11 +1045,11 @@ def test_routed_native_read_cannot_return_stale_bytes_after_a_later_origin_await
     from mcp.shared.exceptions import MCPError
     from test_upload_endpoint import _client
 
-    from exomem import artifact_recovery, auth_sessions, commands
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import artifact_recovery, auth_sessions, commands
+    from evermatter.governance.principal import owner_principal, request_scope
 
-    http = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="transport-secret",
-                   EXOMEM_JWT_SIGNING_KEY="private-authority", EXOMEM_BASE_URL="https://archive.example")
+    http = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="transport-secret",
+                   EVERMATTER_JWT_SIGNING_KEY="private-authority", EVERMATTER_BASE_URL="https://archive.example")
     original = b"%PDF-first"
     stored = http.post("/upload", files={"file": ("sample.pdf", original, "application/pdf")},
                        data={"scope": "Archive", "category": "Records"},
@@ -1060,11 +1102,11 @@ def test_routed_native_read_requires_new_leaf_completion_for_each_request(vault,
     from mcp.shared.exceptions import MCPError
     from test_upload_endpoint import _client
 
-    from exomem import artifact_recovery, commands
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import artifact_recovery, commands
+    from evermatter.governance.principal import owner_principal, request_scope
 
-    http = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="transport-secret",
-                   EXOMEM_JWT_SIGNING_KEY="private-authority", EXOMEM_BASE_URL="https://archive.example")
+    http = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="transport-secret",
+                   EVERMATTER_JWT_SIGNING_KEY="private-authority", EVERMATTER_BASE_URL="https://archive.example")
     original = b"%PDF-original"
     stored = http.post("/upload", files={"file": ("sample.pdf", original, "application/pdf")},
                        data={"scope": "Archive", "category": "Records"},
@@ -1078,7 +1120,7 @@ def test_routed_native_read_requires_new_leaf_completion_for_each_request(vault,
             first = await client.read_resource(uri)
             assert base64.b64decode(first[0].blob) == original
             monkeypatch.setattr(artifact_recovery, "complete_native_grant", lambda grant: None)
-            with pytest.raises(MCPError, match="request authority changed"):
+            with pytest.raises(MCPError, match="AUTHORIZATION_CHANGED_BEFORE_RESULT"):
                 await client.read_resource(uri)
 
     asyncio.run(consume())
@@ -1093,11 +1135,11 @@ def test_real_origin_revocation_before_native_leaf_completion_releases_no_blob(
     from mcp.shared.exceptions import MCPError
     from test_upload_endpoint import _client
 
-    from exomem import artifact_recovery, auth_sessions, commands, server_auth
-    from exomem.governance import principal
+    from evermatter import artifact_recovery, auth_sessions, commands, server_auth
+    from evermatter.governance import principal
 
-    http = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="transport-secret",
-                   EXOMEM_JWT_SIGNING_KEY="private-authority", EXOMEM_BASE_URL="https://archive.example")
+    http = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="transport-secret",
+                   EVERMATTER_JWT_SIGNING_KEY="private-authority", EVERMATTER_BASE_URL="https://archive.example")
     stored = http.post("/upload", files={"file": ("sample.pdf", b"%PDF-original", "application/pdf")},
                        data={"scope": "Archive", "category": "Records"},
                        headers={"authorization": "Bearer transport-secret"}).json()
@@ -1146,7 +1188,7 @@ def test_generic_mcp_content_keeps_its_final_origin_check(vault, monkeypatch, su
     from mcp.shared.exceptions import MCPError
     from test_upload_endpoint import _client
 
-    from exomem import auth_sessions
+    from evermatter import auth_sessions
 
     http = _client(vault, monkeypatch)
     mcp = http.app.state.fastmcp_server

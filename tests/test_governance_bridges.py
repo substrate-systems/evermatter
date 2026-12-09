@@ -16,7 +16,7 @@ from urllib.parse import quote, unquote
 
 import pytest
 
-from exomem import (
+from evermatter import (
     attention,
     commands,
     context_pack,
@@ -27,16 +27,16 @@ from exomem import (
     reserved_paths,
     review_state,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.governance import bridges, decisions, egress, membership, policy
-from exomem.governance.principal import (
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.governance import bridges, decisions, egress, membership, policy
+from evermatter.governance.principal import (
     RequestPrincipal,
     library_scope,
     owner_principal,
     request_scope,
 )
-from exomem.writer_lease import invoke_command
+from evermatter.writer_lease import invoke_command
 
 SCOPE_A = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 SCOPE_B = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
@@ -517,7 +517,7 @@ def test_preview_bound_distinguishes_a_large_or_unavailable_approved_dependency(
     with bridges.preview_read_bound(len(raw), unavailable, large), pytest.raises(OverflowError):
         decide()
 
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     read = reserved_paths.read_generic_bytes
 
@@ -1064,6 +1064,7 @@ def test_release_strips_dependency_provenance_from_direct_and_search_outputs(
     hits_wire = json.dumps(hits, sort_keys=True, default=str).casefold()
     for wire in (page_wire, hits_wire):
         assert SOURCE_REF.casefold() not in wire
+        assert SOURCE_REF.replace("exomem://", "evermatter://").casefold() not in wire
         assert SOURCE_PATH.casefold() not in wire
         assert SOURCE_PATH.removesuffix(".md").casefold() not in wire
         assert "private source title" not in wire
@@ -2203,7 +2204,8 @@ def test_normal_remember_review_flow_normalizes_and_binds_bridge_fields(
     )
     raw = (vault / result["path"]).read_text(encoding="utf-8")
 
-    assert SOURCE_REF in raw
+    # A note written now cites its source in the emitted scheme.
+    assert SOURCE_REF.replace("exomem://", "evermatter://") in raw
     assert f"bridge_scope: {kwargs['bridge_scope']}" in raw
     assert f"bridge_review: {kwargs['bridge_review']}" in raw
     assert SOURCE_PATH not in raw
@@ -2248,8 +2250,8 @@ def test_normal_authoring_rejects_partial_or_malformed_bridge_fields(
 def test_release_approval_uses_reviewed_policy_commit_and_durable_causation(
     vault: Path,
 ) -> None:
-    from exomem.governance import receipts
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import receipts
+    from evermatter.governance.tool import op_govern_memory
 
     bridge, source = _write_bridge_fixture(vault, approval=False)
     release = _release_document()
@@ -2381,14 +2383,14 @@ def test_replace_memory_bridge_draft_requires_the_exact_reviewed_metadata(
 def test_bridge_release_recovery_is_exact_and_never_replays_semantics(
     vault: Path, monkeypatch: pytest.MonkeyPatch, crash_at: str, terminal: str
 ) -> None:
-    from exomem.governance import receipts
-    from exomem.governance.tool import (
+    from evermatter.governance import receipts
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
     )
 
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-state"))
     bridge, source = _write_bridge_fixture(vault, approval=False)
     release = _release_document()
     release = release.replace(SHA_A, hashlib.sha256(bridge.read_bytes()).hexdigest(), 1)
@@ -2478,7 +2480,7 @@ def test_bridge_withholding_reaches_public_read_find_pack_graph_and_terminal_sur
 def test_bridge_review_triage_never_authorizes_and_exact_reapproval_clears_stale_cause(
     vault: Path,
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     bridge, source = _write_bridge_fixture(vault, approval=True)
     source.write_text(_bridge_source_text(marker="changed after approval"), encoding="utf-8")

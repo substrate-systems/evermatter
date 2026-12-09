@@ -10,7 +10,7 @@ collection is copied into the vault, so the originals under
     python drive.py --collection C --workdir W --profile personal --python PY --log OUT.json
 
 ``personal`` leaves the media engines at their default (all on). ``cloud-like`` sets
-``EXOMEM_MEDIA_ENGINES=documents,ocr`` (no speech), as the hosted image does.
+``EVERMATTER_MEDIA_ENGINES=documents,ocr`` (no speech), as the hosted image does.
 
 ``--existing-pages SPEC`` imports into a vault that already holds pages: the driver writes
 the pages of SPEC (the ``*.vault-pages.json`` that the raw profiles write beside their key)
@@ -41,14 +41,14 @@ MAX_APPLY_PASSES = 6
 MAX_PAGES = 2000  # follow-the-continuation guard, far above any real collection
 MEDIA_POLL_S = 3.0
 # Probe input only: kind/domain keys that exist in the shipped registry
-# (src/exomem/vocabulary/packs/core), applied to whichever of these folders the collection has.
+# (src/evermatter/vocabulary/packs/core), applied to whichever of these folders the collection has.
 RULE_PROBE = {
     "reading/books": ("book", "media"),
     "reading/papers": ("research-report", "research"),
     "recipes": ("manual-documentation", "food"),
     "areas/travel": ("manual-documentation", "travel"),
 }
-PROFILE_ENV = {"personal": {}, "cloud-like": {"EXOMEM_MEDIA_ENGINES": "documents,ocr"}}
+PROFILE_ENV = {"personal": {}, "cloud-like": {"EVERMATTER_MEDIA_ENGINES": "documents,ocr"}}
 # A hosted cell serves the same journey as ``import_memory`` and ``read_import`` operations. The product's tool
 # schema fixes which of the journey's actions are reads, so this is a closed set, not a vocabulary.
 READ_ACTIONS = frozenset({"status", "work-item"})
@@ -113,11 +113,11 @@ def init_vault(python: Path, env: dict[str, str], vault: Path, state: Path) -> d
     """Scaffold the Knowledge Base through the public CLI: the server refuses to boot without it."""
     started = time.perf_counter()
     done = subprocess.run(
-        [str(python), "-m", "exomem", "init", "--vault", str(vault)],
+        [str(python), "-m", "evermatter", "init", "--vault", str(vault), "--layout", "nested"],
         env=env, cwd=str(state), capture_output=True, text=True, check=False, timeout=600,
     )
     return {
-        "command": "python -m exomem init --vault <vault>",
+        "command": "python -m evermatter init --vault <vault>",
         "exit_code": done.returncode,
         "wall_ms": round((time.perf_counter() - started) * 1000.0, 1),
         "stderr_tail": done.stderr[-300:],
@@ -442,8 +442,8 @@ async def drive(args: argparse.Namespace) -> dict[str, Any]:
         "paths": {"vault": str(vault), "state": str(state), "collection_name": args.collection_name},
         "server_root": str(server_root), "env_extra": extra,
         "include_rules": args.include_rule,
-        "env": {k: v for k, v in env.items() if k.startswith(("EXOMEM_", "HF_"))},
-        "search_mode_note": "EXOMEM_DISABLE_EMBEDDINGS=1: search_memory runs its lexical lane only",
+        "env": {k: v for k, v in env.items() if k.startswith(("EVERMATTER_", "HF_"))},
+        "search_mode_note": "EVERMATTER_DISABLE_EMBEDDINGS=1: search_memory runs its lexical lane only",
         "collection_files_placed": placed, "init": init, "existing_vault": existing,
     }
     total_started = time.perf_counter()
@@ -500,7 +500,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--python", type=Path, default=Path(sys.executable),
                         help="interpreter with the server's dependencies installed")
     parser.add_argument("--server-root", type=Path, default=REPO_ROOT,
-                        help="source tree to serve (must contain src/exomem)")
+                        help="source tree to serve (must contain src/evermatter)")
     parser.add_argument("--collection-name", default="Collection",
                         help="folder name the collection takes inside the vault, also the collection label")
     parser.add_argument("--media-deadline", type=float, default=300.0, help="seconds to wait for extraction")

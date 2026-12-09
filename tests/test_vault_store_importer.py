@@ -28,12 +28,20 @@ from hard_kill import KILLED, kill_self
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, migrate_apply
 from test_vault_store_projector import NOTES, commit, put, rows
 
-from exomem import commands, extraction_parts, file_watcher, held_operation, server_runtime
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, preview
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope, request_scope
-from exomem.vault_store import (
+from evermatter import (
+    commands,
+    extraction_parts,
+    file_watcher,
+    held_operation,
+    lexstore,
+    recall_policy,
+    server_runtime,
+)
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, preview
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope, request_scope
+from evermatter.vault_store import (
     derivation,
     held,
     importer,
@@ -919,7 +927,7 @@ def test_a_file_whose_rows_the_recall_policy_withholds_is_refreshed_once(
 ):
     """An importer that commits a refresh for the same bytes at every event or sweep, so that a
     file that has no rows by policy moves the store's revision without end."""
-    monkeypatch.setattr("exomem.recall_policy.admits_markdown_content", lambda *args: False)
+    monkeypatch.setattr("evermatter.recall_policy.admits_markdown_content", lambda *args: False)
     loose = stored / "Outside" / "Withheld.md"
     loose.parent.mkdir()
     loose.write_bytes(b"# Withheld\n\nA page that recall policy keeps out of the search rows.\n")
@@ -1000,6 +1008,28 @@ def test_a_sweep_refreshes_a_new_markdown_file_that_no_event_named(stored, impor
     assert cold_differences(stored, tmp_path) == ()
     assert swept.corpus_files >= 2 and swept.corpus_seconds > 0, "the walk's cost is reported"
     assert importing.sweep().refreshed == [], "a refreshed file is current: the next sweep is quiet"
+
+
+def test_a_sweep_walks_the_corpus_with_one_read_of_the_pages_that_the_store_holds(stored, importing, monkeypatch):
+    """A corpus walk that asks the store about each stored page on its own, so that a sweep of a large
+    vault opens a store reader per page, or one read that changes which files the walk keeps."""
+    walk = lexstore.corpus_paths
+    expected = sorted(walk(stored))  # each stored page asked on its own
+    asked, walks = [], []
+    stored_page = recall_policy._stored_page
+    monkeypatch.setattr(recall_policy, "_stored_page", lambda root, rel: asked.append(rel) or stored_page(root, rel))
+
+    def counted(root):
+        before = len(asked)
+        members = walk(root)
+        walks.append((sorted(members), asked[before:]))
+        return members
+
+    monkeypatch.setattr(lexstore, "corpus_paths", counted)
+
+    importing.sweep()
+
+    assert expected and walks == [(expected, [])]
 
 
 def test_a_sync_conflict_copy_of_an_unowned_file_gets_no_rows(stored, importing, tmp_path):
@@ -1329,7 +1359,7 @@ def test_the_service_gives_its_watcher_an_importer_only_for_a_store_mode_vault(
 ):
     """A service that sends a file-mode vault's events to the importer, or one that leaves a
     store-mode vault's events to the file-mode machinery."""
-    monkeypatch.delenv("EXOMEM_DISABLE_FILE_WATCHER", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_FILE_WATCHER", raising=False)
     assert server_runtime._create_file_watcher(vault)._importer is None
 
     assert migrate_apply(vault) == 0
@@ -1416,7 +1446,7 @@ def test_a_commit_of_bytes_read_before_a_newer_governed_write_is_skipped(
 
 def test_an_outside_class_on_a_cited_source_reaches_the_note_that_cites_it(stored, writer, projecting, importing):
     """An editor that classifies a Source commits through the same lineage work as a tool write."""
-    from exomem.vault_store import page_lifetimes, page_sensitivity
+    from evermatter.vault_store import page_lifetimes, page_sensitivity
 
     source, note = "Knowledge Base/Sources/Lab.md", f"{NOTES}/Lab summary.md"
     commit(writer, puts=(write.PagePut(source, b"---\ntype: source\n---\n# Lab\n"),))

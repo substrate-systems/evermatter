@@ -23,15 +23,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import readiness
-from exomem import vault as vault_module
-from exomem import writer_lease as writer_lease_module
-from exomem.cli_ops import OpError, error_dict, http_status_for
-from exomem.lease_coordinator import SQLiteLeaseStore
-from exomem.mutation_lock import VaultMutationCoordinator, active_mutation_snapshot
-from exomem.mutation_terminal import committed_terminal
-from exomem.vault import PlannedWrite, batch_atomic_write
-from exomem.writer_lease import (
+from evermatter import readiness
+from evermatter import vault as vault_module
+from evermatter import writer_lease as writer_lease_module
+from evermatter.cli_ops import OpError, error_dict, http_status_for
+from evermatter.lease_coordinator import SQLiteLeaseStore
+from evermatter.mutation_lock import VaultMutationCoordinator, active_mutation_snapshot
+from evermatter.mutation_terminal import committed_terminal
+from evermatter.vault import PlannedWrite, batch_atomic_write
+from evermatter.writer_lease import (
     IdempotencyStore,
     LeaseConfig,
     LeaseManager,
@@ -290,7 +290,7 @@ def test_owner_lock_released_during_hardening_does_not_stop_startup(
 
 
 def _initialize_idempotency_client(database: Path, role: str, legacy: bool, channel) -> None:  # noqa: ANN001
-    from exomem import mutation_lock
+    from evermatter import mutation_lock
 
     notified = False
     real_connect = sqlite3.connect
@@ -498,7 +498,7 @@ def test_concurrent_cold_idempotency_initialization_keeps_both_clients_usable(tm
 def test_concurrent_legacy_idempotency_initialization_preserves_completed_results(tmp_path: Path) -> None:
     database = tmp_path / "state" / "idempotency.sqlite"
     if os.name == "nt":
-        from exomem.mutation_lock import prepare_windows_private_state_root
+        from evermatter.mutation_lock import prepare_windows_private_state_root
 
         prepare_windows_private_state_root(database.parent)
     else:
@@ -752,7 +752,7 @@ def test_legacy_raw_attempt_secret_never_heals_a_dead_execution(tmp_path: Path) 
 
 
 def test_windows_runtime_dacl_parser_rejects_a_broadened_or_unprotected_namespace() -> None:
-    from exomem.mutation_lock import _windows_private_dacl_is_valid
+    from evermatter.mutation_lock import _windows_private_dacl_is_valid
 
     sid = "S-1-5-21-1-2-3-4"
     protected = f"D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
@@ -771,7 +771,7 @@ def test_windows_runtime_dacl_parser_rejects_a_broadened_or_unprotected_namespac
 def test_windows_runtime_validation_closes_every_non_reparse_handle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import mutation_lock
+    from evermatter import mutation_lock
 
     database = tmp_path / "idempotency.sqlite"
     database.write_bytes(b"sqlite")
@@ -796,7 +796,7 @@ def test_windows_runtime_validation_walks_and_closes_every_ancestor_before_sqlit
     tmp_path: Path,
 ) -> None:
     """The Windows path walk is injectable, so this guards it off Windows too."""
-    from exomem import mutation_lock
+    from evermatter import mutation_lock
 
     opened: list[Path] = []
     closed: list[int] = []
@@ -857,16 +857,16 @@ def test_config_is_default_off_and_requires_identities() -> None:
     assert LeaseConfig.from_env({}).topology == "multi-host"
     assert LeaseConfig.from_env({}).schema_version == 4
     with pytest.raises(ValueError, match="WRITER_LEASE_CONFIG"):
-        LeaseConfig.from_env({"EXOMEM_WRITER_LEASE_URL": "https://lease.example"})
+        LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_URL": "https://lease.example"})
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:8766", "https://127.2.3.4/", "http://[::1]:8766"])
 def test_single_host_coordination_accepts_literal_loopback_origins(url: str) -> None:
     config = LeaseConfig.from_env({
-        "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
-        "EXOMEM_WRITER_LEASE_URL": url,
-        "EXOMEM_WRITER_LEASE_VAULT_ID": "main",
-        "EXOMEM_WRITER_LEASE_REPLICA_ID": "local",
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": url,
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID": "local",
     })
     assert config.enabled and config.topology == "single-host"
 
@@ -880,16 +880,16 @@ def test_single_host_coordination_accepts_literal_loopback_origins(url: str) -> 
 def test_single_host_coordination_refuses_origins_that_cannot_prove_locality(url: str) -> None:
     with pytest.raises(ValueError, match="WRITER_LEASE_CONFIG"):
         LeaseConfig.from_env({
-            "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
-            "EXOMEM_WRITER_LEASE_URL": url,
-            "EXOMEM_WRITER_LEASE_VAULT_ID": "main",
-            "EXOMEM_WRITER_LEASE_REPLICA_ID": "local",
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": url,
+            "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
+            "EVERMATTER_WRITER_LEASE_REPLICA_ID": "local",
         })
 
 
 def test_unknown_writer_topology_refuses_even_without_a_coordinator() -> None:
-    with pytest.raises(ValueError, match="EXOMEM_WRITER_LEASE_TOPOLOGY"):
-        LeaseConfig.from_env({"EXOMEM_WRITER_LEASE_TOPOLOGY": "unrecognized"})
+    with pytest.raises(ValueError, match="EVERMATTER_WRITER_LEASE_TOPOLOGY"):
+        LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_TOPOLOGY": "unrecognized"})
 
 
 def test_constructed_single_host_configuration_cannot_bypass_loopback_validation() -> None:
@@ -935,10 +935,10 @@ def test_single_host_coordinator_redirect_cannot_forward_authority_to_another_or
         monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{target.server_port}")
         monkeypatch.setenv("no_proxy", "")
         config = LeaseConfig.from_env({
-            "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
-            "EXOMEM_WRITER_LEASE_URL": f"http://127.0.0.1:{origin.server_port}",
-            "EXOMEM_WRITER_LEASE_VAULT_ID": "main", "EXOMEM_WRITER_LEASE_REPLICA_ID": "local",
-            "EXOMEM_WRITER_LEASE_TOKEN": "writer-secret",
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": f"http://127.0.0.1:{origin.server_port}",
+            "EVERMATTER_WRITER_LEASE_VAULT_ID": "main", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "local",
+            "EVERMATTER_WRITER_LEASE_TOKEN": "writer-secret",
         })
         client = writer_lease_module.LeaseCoordinatorClient(config)
         # A local coordinator never redirects, so any 3xx is refused, whichever origin it names.
@@ -999,10 +999,10 @@ def _loopback_coordinator(*, close_after_answer):
     thread.start()
     try:
         config = LeaseConfig.from_env({
-            "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
-            "EXOMEM_WRITER_LEASE_URL": f"http://127.0.0.1:{server.server_port}",
-            "EXOMEM_WRITER_LEASE_VAULT_ID": "main", "EXOMEM_WRITER_LEASE_REPLICA_ID": "local",
-            "EXOMEM_WRITER_LEASE_TOKEN": "writer-secret",
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": f"http://127.0.0.1:{server.server_port}",
+            "EVERMATTER_WRITER_LEASE_VAULT_ID": "main", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "local",
+            "EVERMATTER_WRITER_LEASE_TOKEN": "writer-secret",
         })
         yield writer_lease_module.LeaseCoordinatorClient(config), connections, requests
     finally:
@@ -1039,7 +1039,7 @@ def test_passive_coordinator_read_stops_while_the_response_is_still_arriving(top
     """A responding socket can keep a regular body read alive after the busy-check decision deadline."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import request_budget
+    from evermatter import request_budget
 
     started = threading.Event()
     finish = threading.Event()
@@ -1091,7 +1091,7 @@ def test_passive_coordinator_read_stops_while_the_response_is_still_arriving(top
 
 def test_readiness_measures_each_status_over_one_kept_coordinator_connection(tmp_path: Path):
     """Fresh readiness threads discarded the client's thread-local connection after every poll."""
-    from exomem import runtime_readiness
+    from evermatter import runtime_readiness
 
     with _loopback_coordinator(close_after_answer=False) as (client, connections, requests):
         def probe(_vault):
@@ -1108,7 +1108,7 @@ def test_readiness_measures_each_status_over_one_kept_coordinator_connection(tmp
 
 
 def test_record_replay_receipt_has_a_noop_terminal(tmp_path: Path) -> None:
-    from exomem.command_surface import Command
+    from evermatter.command_surface import Command
 
     receipt = {
         "_record_receipt": "exomem.records-mutation",
@@ -1134,7 +1134,7 @@ def test_record_replay_receipt_has_a_noop_terminal(tmp_path: Path) -> None:
     )
 
     result = LeaseManager(
-        LeaseConfig.from_env({"EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "state")})
+        LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "state")})
     ).invoke(command, (tmp_path,), {"response_detail": "full"})
 
     operational = result["diagnostics"]["operational"]
@@ -1182,15 +1182,15 @@ def test_mutation_timeout_stays_within_the_edge_budget_and_is_tunable() -> None:
     # The invariant that matters: waiting must leave the majority of the edge
     # budget for the write itself.
     assert default < edge_tool_budget_seconds / 2
-    tuned = LeaseConfig.from_env({"EXOMEM_MUTATION_TIMEOUT": "8"})
+    tuned = LeaseConfig.from_env({"EVERMATTER_MUTATION_TIMEOUT": "8"})
     assert tuned.mutation_timeout_seconds == 8.0
     # Misconfiguration fails loudly rather than silently reverting to a default,
     # matching every other lease timeout. A silently-ignored value here would
     # leave an operator believing they had widened the boundary when they had not.
-    with pytest.raises(ValueError, match="EXOMEM_MUTATION_TIMEOUT"):
-        LeaseConfig.from_env({"EXOMEM_MUTATION_TIMEOUT": "not-a-number"})
-    with pytest.raises(ValueError, match="EXOMEM_MUTATION_TIMEOUT"):
-        LeaseConfig.from_env({"EXOMEM_MUTATION_TIMEOUT": "0"})
+    with pytest.raises(ValueError, match="EVERMATTER_MUTATION_TIMEOUT"):
+        LeaseConfig.from_env({"EVERMATTER_MUTATION_TIMEOUT": "not-a-number"})
+    with pytest.raises(ValueError, match="EVERMATTER_MUTATION_TIMEOUT"):
+        LeaseConfig.from_env({"EVERMATTER_MUTATION_TIMEOUT": "0"})
 
 
 def test_default_manager_uses_configured_mutation_timeout(
@@ -1198,8 +1198,8 @@ def test_default_manager_uses_configured_mutation_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reset_managers_for_tests()
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", "8")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "8")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path))
     try:
         manager = writer_lease_module.get_manager()
         assert manager.config.mutation_timeout_seconds == 8.0
@@ -1225,7 +1225,7 @@ def test_default_manager_hardens_legacy_configured_state_database(
     state.chmod(0o755)
     database.chmod(0o644)
     reset_managers_for_tests()
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(state))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(state))
     try:
         manager = writer_lease_module.get_manager()
         assert manager.idempotency.path == database
@@ -1238,11 +1238,11 @@ def test_default_manager_hardens_legacy_configured_state_database(
 def test_config_loads_without_exposing_token_in_status(tmp_path: Path) -> None:
     config = LeaseConfig.from_env(
         {
-            "EXOMEM_WRITER_LEASE_URL": "https://lease.example/",
-            "EXOMEM_WRITER_LEASE_VAULT_ID": "main",
-            "EXOMEM_WRITER_LEASE_REPLICA_ID": "desktop",
-            "EXOMEM_WRITER_LEASE_TOKEN": "secret",
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path),
+            "EVERMATTER_WRITER_LEASE_URL": "https://lease.example/",
+            "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
+            "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
+            "EVERMATTER_WRITER_LEASE_TOKEN": "secret",
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path),
         }
     )
     manager = LeaseManager(config, client=FakeClient(LeaseRecord("desktop", 99, 7)))
@@ -1292,7 +1292,7 @@ def test_status_records_coordinator_error_instead_of_silently_returning_unhealth
 def test_readiness_stays_ready_while_owner_graph_diagnostics_are_blocked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import graph_sync, runtime_readiness, session_validation_cache
+    from evermatter import graph_sync, runtime_readiness, session_validation_cache
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1304,9 +1304,9 @@ def test_readiness_stays_ready_while_owner_graph_diagnostics_are_blocked(
         config, client=FakeClient(LeaseRecord("replica-a", time.time() + 60, 7))
     )
     monkeypatch.setattr(writer_lease_module, "get_manager", lambda: manager)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", config.url)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", config.replica_id)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", config.url)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", config.replica_id)
     monkeypatch.setattr(
         readiness, "retrieval_admission", lambda _vault=None: {"state": "ready", "admitted": True}
     )
@@ -1380,7 +1380,7 @@ def test_renewer_alive_reflects_a_running_renew_thread(tmp_path: Path) -> None:
 
 
 def test_coordinator_requests_use_cloudflare_compatible_user_agent(monkeypatch) -> None:
-    from exomem.writer_lease import LeaseCoordinatorClient
+    from evermatter.writer_lease import LeaseCoordinatorClient
 
     seen = {}
 
@@ -1408,7 +1408,7 @@ def test_coordinator_requests_use_cloudflare_compatible_user_agent(monkeypatch) 
 
 
 def test_coordinator_acquire_and_renew_attest_the_current_schema(monkeypatch) -> None:
-    from exomem.writer_lease import LeaseCoordinatorClient
+    from evermatter.writer_lease import LeaseCoordinatorClient
 
     bodies: list[dict] = []
 
@@ -1446,7 +1446,7 @@ def test_coordinator_acquire_and_renew_attest_the_current_schema(monkeypatch) ->
 
 
 def test_coordinator_schema_admission_uses_the_external_gate(monkeypatch) -> None:
-    from exomem.writer_lease import LeaseCoordinatorClient
+    from evermatter.writer_lease import LeaseCoordinatorClient
 
     seen: dict[str, object] = {}
 
@@ -1492,8 +1492,8 @@ def test_store_client_round_trips_heads_and_keeps_operator_release_headless(
 
     from starlette.testclient import TestClient
 
-    from exomem.lease_coordinator import create_app
-    from exomem.writer_lease import CollectionStoreHead, LeaseCoordinatorClient
+    from evermatter.lease_coordinator import create_app
+    from evermatter.writer_lease import CollectionStoreHead, LeaseCoordinatorClient
 
     app = create_app(
         database=tmp_path / "coordinator.sqlite", bearer_token="lease", operator_token="operator"
@@ -1567,8 +1567,8 @@ def test_store_client_retires_a_fence_and_re_enrols_at_the_next_generation(
 
     from starlette.testclient import TestClient
 
-    from exomem.lease_coordinator import create_app
-    from exomem.writer_lease import LeaseCoordinatorClient
+    from evermatter.lease_coordinator import create_app
+    from evermatter.writer_lease import LeaseCoordinatorClient
 
     app = create_app(
         database=tmp_path / "coordinator.sqlite", bearer_token="lease", operator_token="operator"
@@ -1621,7 +1621,7 @@ def test_store_client_retires_a_fence_and_re_enrols_at_the_next_generation(
 )
 def test_collection_store_head_rejects_noncanonical_metadata(changed) -> None:
     """Invalid identities, sequences and digests must not become coordination authority."""
-    from exomem.writer_lease import CollectionStoreHead
+    from evermatter.writer_lease import CollectionStoreHead
 
     data = {
         "store_id": "a9d3d366-2509-46ca-bc29-3f318ef9d78d",
@@ -1687,7 +1687,7 @@ def test_store_probe_requires_explicit_consistent_capability(monkeypatch, payloa
     """An old coordinator's ignored fields or generic success is not capability proof."""
     from io import BytesIO
 
-    from exomem.writer_lease import LeaseCoordinatorClient
+    from evermatter.writer_lease import LeaseCoordinatorClient
 
     monkeypatch.setattr(
         "urllib.request.urlopen", lambda request, timeout: BytesIO(json.dumps(payload).encode())
@@ -1703,7 +1703,7 @@ def test_store_probe_requires_explicit_consistent_capability(monkeypatch, payloa
 def test_coordinator_schema_fence_operator_reads_and_advances_exact_generation(
     monkeypatch,
 ) -> None:
-    from exomem.writer_lease import LeaseCoordinatorClient
+    from evermatter.writer_lease import LeaseCoordinatorClient
 
     seen: list[tuple[str, str, object]] = []
     responses = iter(
@@ -1767,24 +1767,24 @@ def test_coordinator_schema_fence_operator_reads_and_advances_exact_generation(
 
 
 def test_configured_schema_fence_operator_requires_a_distinct_protected_token() -> None:
-    from exomem.writer_lease import configured_schema_fence_operator_client
+    from evermatter.writer_lease import configured_schema_fence_operator_client
 
     base = {
-        "EXOMEM_WRITER_LEASE_URL": "https://lease.example",
-        "EXOMEM_WRITER_LEASE_VAULT_ID": "main",
-        "EXOMEM_WRITER_LEASE_REPLICA_ID": "offline-coordinator",
-        "EXOMEM_WRITER_LEASE_TOKEN": "ordinary-secret",
+        "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID": "offline-coordinator",
+        "EVERMATTER_WRITER_LEASE_TOKEN": "ordinary-secret",
     }
 
     with pytest.raises(OpError, match="operator credential"):
         configured_schema_fence_operator_client(base)
     with pytest.raises(OpError, match="distinct"):
         configured_schema_fence_operator_client(
-            {**base, "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN": "ordinary-secret"}
+            {**base, "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN": "ordinary-secret"}
         )
 
     client = configured_schema_fence_operator_client(
-        {**base, "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN": "operator-secret"}
+        {**base, "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN": "operator-secret"}
     )
     assert client is not None
     assert client.config.token == "operator-secret"
@@ -1810,7 +1810,7 @@ def test_coordinator_schema_responses_fail_closed_as_unavailable(
     response: bytes,
     operation: str,
 ) -> None:
-    from exomem.writer_lease import LeaseCoordinatorClient
+    from evermatter.writer_lease import LeaseCoordinatorClient
 
     class Response:
         def __enter__(self):
@@ -1902,7 +1902,7 @@ def _coordinator_answering(monkeypatch, error: Exception):
         raise error
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    from exomem.writer_lease import LeaseCoordinatorClient
+    from evermatter.writer_lease import LeaseCoordinatorClient
 
     return LeaseCoordinatorClient(
         LeaseConfig(url="https://lease.example", vault_id="main", replica_id="desktop")
@@ -2006,7 +2006,7 @@ def test_a_credential_in_the_coordinator_url_is_not_echoed_back(monkeypatch) -> 
         raise urllib.error.HTTPError("https://lease.example", 404, "Not Found", {}, None)
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    from exomem.writer_lease import LeaseCoordinatorClient
+    from evermatter.writer_lease import LeaseCoordinatorClient
 
     client = LeaseCoordinatorClient(
         LeaseConfig(
@@ -2160,7 +2160,7 @@ def test_hosted_reads_never_contact_the_coordinator_or_wait_for_the_boundary(
     supersedes the archived decision at
     openspec/changes/archive/2026-07-20-make-mcp-acknowledgement-replay-safe/design.md:64.
     """
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "true")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "true")
     vault = tmp_path / "vault"
     vault.mkdir()
     state_root = tmp_path / "state"
@@ -2449,11 +2449,11 @@ def test_invoke_routes_writes_through_reusable_mutation_guard(
 
 
 def _unreachable_coordinator(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", "http://127.0.0.1:1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "main")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "desktop")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TIMEOUT", "0.05")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "main")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "desktop")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TIMEOUT", "0.05")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-state"))
 
 
 def _recording_product_command(command, calls: list[dict], result: str):  # noqa: ANN001, ANN201
@@ -2508,7 +2508,7 @@ def test_read_only_product_operations_bypass_unreachable_coordinator(
     command_name: str,
     kwargs: dict,
 ) -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     _unreachable_coordinator(monkeypatch, tmp_path)
     calls: list[dict] = []
@@ -2528,7 +2528,7 @@ def test_read_only_product_operations_bypass_unreachable_coordinator(
 def test_process_media_status_bypasses_writer_but_mutations_fail_closed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     _unreachable_coordinator(monkeypatch, tmp_path)
     command = next(
@@ -2552,8 +2552,8 @@ def test_process_media_status_bypasses_writer_but_mutations_fail_closed(
 def test_explicit_process_media_hash_yields_global_guard_and_replays_idempotently(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from exomem import media_processing
-    from exomem.commands import product_commands_for
+    from evermatter import media_processing
+    from evermatter.commands import product_commands_for
 
     vault = tmp_path / "vault"
     binary = vault / "Knowledge Base" / "Evidence" / "Audio" / "large.m4a"
@@ -2649,8 +2649,8 @@ def test_explicit_process_media_hash_yields_global_guard_and_replays_idempotentl
 def test_pathless_process_media_propagates_per_artifact_mutation_busy(
     operation: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from exomem import media_jobs, media_processing
-    from exomem.commands import product_commands_for
+    from evermatter import media_jobs, media_processing
+    from evermatter.commands import product_commands_for
 
     vault = tmp_path / "vault"
     binary = vault / "Knowledge Base" / "Evidence" / "Audio" / f"{operation}.m4a"
@@ -2708,7 +2708,7 @@ def test_pathless_process_media_propagates_per_artifact_mutation_busy(
 def test_default_connect_and_adopt_calls_run_during_coordinator_outage(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vault: Path
 ) -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     _unreachable_coordinator(monkeypatch, tmp_path)
     commands = {c.name: c for c in product_commands_for("mcp")}
@@ -2744,7 +2744,7 @@ def test_omitted_selector_fails_closed_when_leaf_default_is_not_known_read_only(
     command_name: str,
     selector_default: object,
 ) -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     _unreachable_coordinator(monkeypatch, tmp_path)
     calls: list[dict] = []
@@ -2782,7 +2782,7 @@ def test_unknown_selector_with_local_writer_never_executes_the_leaf(
     tmp_path: Path,
     selector_source: str,
 ) -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     calls: list[dict] = []
     command = next(c for c in product_commands_for("mcp") if c.name == "connect_memory")
@@ -2828,11 +2828,15 @@ def test_unknown_selector_with_local_writer_never_executes_the_leaf(
         pytest.param("adopt_vault", {"mode": ""}, id="adopt-empty"),
         pytest.param("adopt_vault", {"mode": None}, id="adopt-explicit-none"),
         pytest.param("adopt_vault", {"mode": "future-mode"}, id="adopt-future-mode"),
-        pytest.param("observe_memory", {}, id="observe-default-add"),
-        pytest.param("observe_memory", {"operation": "add"}, id="observe-add"),
-        pytest.param("observe_memory", {"operation": "update"}, id="observe-update"),
-        pytest.param("observe_memory", {"operation": "remove"}, id="observe-remove"),
-        pytest.param("observe_memory", {"operation": "future-mode"}, id="observe-future-mode"),
+        # Complete observations: one its own arguments refuse is refused before the coordinator is asked.
+        pytest.param("observe_memory", {"path": "Notes/a.md", "category": "operating_constraint",
+                                        "content": "A claim."}, id="observe-default-add"),
+        pytest.param("observe_memory", {"path": "Notes/a.md", "operation": "add", "category": "operating_constraint",
+                                        "content": "A claim."}, id="observe-add"),
+        pytest.param("observe_memory", {"path": "Notes/a.md", "operation": "update", "unit_ref": "u-1",
+                                        "category": "operating_constraint", "content": "A claim."}, id="observe-update"),
+        pytest.param("observe_memory", {"path": "Notes/a.md", "operation": "remove", "unit_ref": "u-1"},
+                     id="observe-remove"),
         pytest.param("remember", {}, id="generic-write-capable-command"),
     ],
 )
@@ -2842,7 +2846,7 @@ def test_write_and_unknown_product_operations_fail_closed_without_calling_leaf(
     command_name: str,
     kwargs: dict,
 ) -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     _unreachable_coordinator(monkeypatch, tmp_path)
     calls: list[dict] = []
@@ -3331,7 +3335,7 @@ def test_different_identity_busy_is_precommit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A keyed write waits out contention; a short wait keeps its refusal quick.
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.2")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.2")
     leaf_started = threading.Event()
     release_leaf = threading.Event()
     first_calls: list[str] = []
@@ -3429,7 +3433,7 @@ def test_keyed_write_during_warm_waits_and_commits_once(tmp_path: Path) -> None:
 def test_keyed_write_refuses_when_warm_outlasts_the_wait(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path))
     calls: list[str] = []
     command = _command(writes=True, leaf=lambda: calls.append("called"))
@@ -4404,8 +4408,8 @@ def test_cli_curation_preparation_keeps_lease_authority_without_applying_notes(
     renewer saw the loss (`noticed`) or only the coordinator knows it: the grant
     lapsed (`lapsed`) or another writer took it (`unnoticed`) while renewals failed.
     """
-    from exomem import __main__ as cli_main
-    from exomem import curation
+    from evermatter import __main__ as cli_main
+    from evermatter import curation
 
     clock = Clock()
     store = SQLiteLeaseStore(tmp_path / "leases.sqlite", clock=clock)
@@ -4513,8 +4517,8 @@ def test_cli_curation_preparation_keeps_lease_on_a_store_fenced_vault(
     The coordinator refuses a capability-less renew under an enrolled store fence,
     and the refused renew used to drop the CLI's own token mid-preparation.
     """
-    from exomem import __main__ as cli_main
-    from exomem import curation
+    from evermatter import __main__ as cli_main
+    from evermatter import curation
 
     clock = Clock()
     store = SQLiteLeaseStore(tmp_path / "leases.sqlite", clock=clock)
@@ -4782,7 +4786,7 @@ def test_release_allows_immediate_takeover_and_vaults_are_independent(tmp_path: 
 
 
 def test_coordination_status_is_a_read_only_public_command() -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     for surface in ("mcp", "rest", "cli"):
         command = next(c for c in product_commands_for(surface) if c.name == "coordination_status")
@@ -4791,8 +4795,8 @@ def test_coordination_status_is_a_read_only_public_command() -> None:
 
 def test_coordination_status_shows_lock_contention_to_the_owner_only(vault: Path) -> None:
     """Refusal counts and the last holder's operation say when and how the owner writes."""
-    from exomem import commands
-    from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
     with library_scope():
         owner = commands.op_coordination_status(vault)
@@ -4846,7 +4850,7 @@ def test_coordination_status_measures_only_the_requested_vault(tmp_path: Path) -
 def test_public_coordination_command_forwards_its_injected_vault(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands, writer_lease
+    from evermatter import commands, writer_lease
 
     vault = tmp_path / "vault"
     observed: list[Path] = []
@@ -4891,9 +4895,9 @@ def test_idle_release_config_defaults_to_60_seconds() -> None:
     assert LeaseConfig().idle_release_seconds == 60.0
     config = LeaseConfig.from_env(
         {
-            "EXOMEM_WRITER_LEASE_URL": "https://lease.example",
-            "EXOMEM_WRITER_LEASE_VAULT_ID": "main",
-            "EXOMEM_WRITER_LEASE_REPLICA_ID": "desktop",
+            "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
+            "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
+            "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
         }
     )
     assert config.idle_release_seconds == 60.0
@@ -4901,38 +4905,38 @@ def test_idle_release_config_defaults_to_60_seconds() -> None:
 
 def test_single_host_keeps_an_idle_lease_unless_an_idle_period_is_set() -> None:
     single_host = {
-        "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
-        "EXOMEM_WRITER_LEASE_URL": "http://127.0.0.1:8766",
-        "EXOMEM_WRITER_LEASE_VAULT_ID": "main",
-        "EXOMEM_WRITER_LEASE_REPLICA_ID": "local",
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID": "local",
     }
     assert LeaseConfig.from_env(single_host).idle_release_seconds == 0.0
     assert LeaseConfig.from_env(
-        {**single_host, "EXOMEM_WRITER_LEASE_IDLE_SECONDS": "60"}
+        {**single_host, "EVERMATTER_WRITER_LEASE_IDLE_SECONDS": "60"}
     ).idle_release_seconds == 60.0
 
 
 def test_idle_release_config_zero_disables_and_is_valid() -> None:
     config = LeaseConfig.from_env(
         {
-            "EXOMEM_WRITER_LEASE_URL": "https://lease.example",
-            "EXOMEM_WRITER_LEASE_VAULT_ID": "main",
-            "EXOMEM_WRITER_LEASE_REPLICA_ID": "desktop",
-            "EXOMEM_WRITER_LEASE_IDLE_SECONDS": "0",
+            "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
+            "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
+            "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
+            "EVERMATTER_WRITER_LEASE_IDLE_SECONDS": "0",
         }
     )
     assert config.idle_release_seconds == 0.0
 
 
 def test_idle_release_config_rejects_a_value_between_zero_and_ttl() -> None:
-    with pytest.raises(ValueError, match="EXOMEM_WRITER_LEASE_IDLE_SECONDS"):
+    with pytest.raises(ValueError, match="EVERMATTER_WRITER_LEASE_IDLE_SECONDS"):
         LeaseConfig.from_env(
             {
-                "EXOMEM_WRITER_LEASE_URL": "https://lease.example",
-                "EXOMEM_WRITER_LEASE_VAULT_ID": "main",
-                "EXOMEM_WRITER_LEASE_REPLICA_ID": "desktop",
-                "EXOMEM_WRITER_LEASE_TTL": "30",
-                "EXOMEM_WRITER_LEASE_IDLE_SECONDS": "10",
+                "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
+                "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
+                "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
+                "EVERMATTER_WRITER_LEASE_TTL": "30",
+                "EVERMATTER_WRITER_LEASE_IDLE_SECONDS": "10",
             }
         )
 
@@ -4940,11 +4944,11 @@ def test_idle_release_config_rejects_a_value_between_zero_and_ttl() -> None:
 def test_idle_release_config_accepts_a_value_at_or_above_ttl() -> None:
     config = LeaseConfig.from_env(
         {
-            "EXOMEM_WRITER_LEASE_URL": "https://lease.example",
-            "EXOMEM_WRITER_LEASE_VAULT_ID": "main",
-            "EXOMEM_WRITER_LEASE_REPLICA_ID": "desktop",
-            "EXOMEM_WRITER_LEASE_TTL": "30",
-            "EXOMEM_WRITER_LEASE_IDLE_SECONDS": "30",
+            "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
+            "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
+            "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
+            "EVERMATTER_WRITER_LEASE_TTL": "30",
+            "EVERMATTER_WRITER_LEASE_IDLE_SECONDS": "30",
         }
     )
     assert config.idle_release_seconds == 30.0
@@ -5285,9 +5289,9 @@ def test_owner_lock_registration_failure_falls_back_to_ownerless_grace(
     assert pending.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
 
 def test_idle_release_default_tracks_a_raised_ttl() -> None:
-    """Raising EXOMEM_WRITER_LEASE_TTL alone must never brick startup on the
+    """Raising EVERMATTER_WRITER_LEASE_TTL alone must never brick startup on the
     idle>=ttl validation: the unset-idle default tracks the TTL."""
-    config = LeaseConfig.from_env({"EXOMEM_WRITER_LEASE_TTL": "90"})
+    config = LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_TTL": "90"})
     assert config.idle_release_seconds == 90.0
     assert LeaseConfig.from_env({}).idle_release_seconds == 60.0
 
@@ -5330,7 +5334,7 @@ def test_routine_lease_grant_does_not_log_at_info(
     manager.ensure_writer()
     held_token = manager._fencing_token
     caplog.clear()
-    with caplog.at_level(logging.DEBUG, logger="exomem.writer_lease"):
+    with caplog.at_level(logging.DEBUG, logger="evermatter.writer_lease"):
         manager._acquire_writer()
 
     assert manager._fencing_token == held_token
@@ -5352,7 +5356,7 @@ def test_lease_grant_that_changes_the_token_logs_at_info(
         ),
         client=StoreClient(store, "laptop"),
     )
-    with caplog.at_level(logging.DEBUG, logger="exomem.writer_lease"):
+    with caplog.at_level(logging.DEBUG, logger="evermatter.writer_lease"):
         manager.ensure_writer()
 
     grants = [r for r in caplog.records if getattr(r, "event", None) == "lease_acquired"]
@@ -5431,15 +5435,15 @@ def _fast_ack_derived_batch(
     """One governed canonical batch wired to the real fast-acknowledgement seam.
 
     Mirrors `tests/test_fast_write_ack.py::_invoke_batch` -- the derived
-    acknowledgement only runs when `EXOMEM_FAST_DURABLE_ACK=1` and the receipt
+    acknowledgement only runs when `EVERMATTER_FAST_DURABLE_ACK=1` and the receipt
     protocol is installed, so a fault-injection test of the acknowledgement
     ordering has to build the same shape.
     """
     from derived_receipt_fakes import DerivedReceiptProtocolFake
 
-    from exomem import derived_receipts, semantic_index
+    from evermatter import derived_receipts, semantic_index
 
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     fake = DerivedReceiptProtocolFake()
     if seam_failure is not None:
         fake.inject(seam_failure[0], seam_failure[1])
@@ -5562,7 +5566,7 @@ def test_derived_acknowledgement_budget_bounds_observation_not_custody(
     report `pending` for work that was never even attempted. Component reads
     and waits use only the remaining observation budget.
     """
-    from exomem import derived_receipts
+    from evermatter import derived_receipts
 
     manager, command, root, target, calls = _fast_ack_derived_batch(
         tmp_path, monkeypatch, claimed_component="embeddings"
@@ -5611,7 +5615,7 @@ def test_derived_acknowledgement_budget_bounds_observation_not_custody(
 
 def test_the_acknowledgement_deadline_is_the_lease_budget_when_no_request_budget() -> None:
     """Off the connector path nothing changes: the lease keeps its own clock."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     entry = writer_lease_module._fast_ack_monotonic()
 
@@ -5625,7 +5629,7 @@ def test_the_acknowledgement_deadline_is_the_lease_budget_when_no_request_budget
 
 def test_the_acknowledgement_deadline_follows_a_tighter_request_deadline() -> None:
     """20 seconds of request budget leaves the wait 15, not the lease's 55."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     entry = writer_lease_module._fast_ack_monotonic()
     budget = request_budget.RequestBudget(seconds=20.0, entry=entry)
@@ -5643,7 +5647,7 @@ def test_the_acknowledgement_deadline_follows_a_tighter_request_deadline() -> No
 
 def test_a_looser_request_deadline_never_extends_the_lease_budget() -> None:
     """The earlier of the two wins in both directions; a budget cannot relax."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     entry = writer_lease_module._fast_ack_monotonic()
     budget = request_budget.RequestBudget(seconds=600.0, entry=entry)
@@ -5664,7 +5668,7 @@ def test_a_spent_request_budget_still_commits_and_persists_its_terminal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The budget bounds waiting. A commit under way is never interrupted."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     manager, command, root, target, calls = _fast_ack_derived_batch(
         tmp_path, monkeypatch, claimed_component="embeddings"
@@ -5704,9 +5708,9 @@ def test_a_commit_that_registers_no_derived_batch_owes_no_pending(
     -- the delete lanes, trash recovery, a resolved duplicate -- that its derived
     state was not proven current, persisted that, and replayed it forever.
     """
-    from exomem import derived_receipts
+    from evermatter import derived_receipts
 
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     root = tmp_path / "vault"
     (root / "Knowledge Base").mkdir(parents=True)
 
@@ -5878,7 +5882,7 @@ def test_terminal_persistence_failure_precedes_the_derived_acknowledgement(
     safe, so a persistence failure never reaches it and the canonical row stays
     the exact retry anchor.
     """
-    from exomem import derived_receipts
+    from evermatter import derived_receipts
 
     manager, command, root, target, calls = _fast_ack_derived_batch(tmp_path, monkeypatch)
     proofs: list[str] = []
@@ -6058,8 +6062,9 @@ def test_startup_sweep_upgrades_a_released_store_once(tmp_path: Path) -> None:
     with sqlite3.connect(database) as conn:
         migrated = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mutations'").fetchone()
         assert conn.execute(
-            "SELECT refusal_scope, refusal_receipt FROM mutations WHERE key = 'dead:legacy'"
-        ).fetchone() == (None, None)
+            "SELECT refusal_scope, refusal_receipt, arguments, receipt_root "
+            "FROM mutations WHERE key = 'dead:legacy'"
+        ).fetchone() == (None, None, None, None)
     assert _row_state(database, "dead:legacy")[0] == "completed"
 
     IdempotencyStore(database)
@@ -6268,7 +6273,7 @@ def test_a_busy_intake_attempt_can_run_again_after_the_handoff(tmp_path: Path) -
 def test_intake_replans_a_server_auxiliary_after_its_guard_moves(
     tmp_path: Path, acknowledgement_pending: bool,
 ) -> None:
-    from exomem.relation_review import AuxiliaryGuardMoved
+    from evermatter.relation_review import AuxiliaryGuardMoved
 
     store = IdempotencyStore(tmp_path / "idempotency.sqlite")
 
@@ -6321,8 +6326,8 @@ def test_a_failed_refusal_cleanup_does_not_change_the_replayed_outcome(tmp_path,
 def test_a_proved_reference_refusal_waits_for_retry_permission(tmp_path, permission):
     from dataclasses import replace
 
-    from exomem import write_intake
-    from exomem.writer_lease import StoredRefusal
+    from evermatter import write_intake
+    from evermatter.writer_lease import StoredRefusal
 
     store = IdempotencyStore(tmp_path / "idempotency.sqlite")
     claim = write_intake._Claim("receipt", "episode_memory", {}, {}, None, 1, 0, None, None)

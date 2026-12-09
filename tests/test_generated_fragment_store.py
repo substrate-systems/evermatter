@@ -8,11 +8,11 @@ from contextlib import contextmanager
 
 import pytest
 
-from exomem import generated_fragment_store as generated
-from exomem import memory_refs, writer_lease
-from exomem import vault as vault_module
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.source_custody import OwnerLocator, ProducerBirth
+from evermatter import generated_fragment_store as generated
+from evermatter import memory_refs, writer_lease
+from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.source_custody import OwnerLocator, ProducerBirth
 
 
 def reference():
@@ -61,7 +61,7 @@ def test_copy_reservation_survives_partial_metadata_install_and_replica_census(s
     assert any("/copies/" in path for path in seen)
     store.close()
     # A different local state root models canonical replica transfer without the old lookup.
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "replica-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "replica-state"))
     replica = generated.GeneratedFragmentStore(store.root)
     assert replica.reconcile().state == "pending"
     for _ in range(30):
@@ -92,7 +92,8 @@ def test_legacy_horizon_allows_later_birth_but_observed_loss_is_unknown(store):
     assert exact in found.uncertain_images
     assert legacy not in found.uncertain_images
     with store._connect() as conn:
-        assert conn.execute("SELECT 1 FROM members WHERE source_ref=? AND image_id=?", (target, exact)).fetchone()
+        assert conn.execute("SELECT 1 FROM members WHERE source_ref=? AND image_id=?",
+                            (memory_refs.canonical_memory_ref(target), exact)).fetchone()
 
 
 @pytest.mark.parametrize("loss_scope", ("unscoped", "missing-image"))
@@ -103,7 +104,7 @@ def test_direct_uncertainty_summary_survives_cache_loss_and_has_a_finite_global_
     missing_image = uuid.uuid4().hex if loss_scope == "missing-image" else None
     global_loss = store.mark_uncertain(missing_image)
     assert store.head().unknown_through_epoch == global_loss.unknown_through_epoch
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "lost-summary-cache"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "lost-summary-cache"))
     replica = generated.GeneratedFragmentStore(store.root)
     monkeypatch.setattr(replica, "_census_keys", lambda: pytest.fail("direct reads scanned history"))
     with monkeypatch.context() as no_cache:
@@ -122,7 +123,7 @@ def test_legacy_head_without_summary_uses_prior_epoch_once_without_history_scan(
     legacy.pop("unknown_through_epoch", None)
     legacy.pop("summarized_through_epoch", None)
     path.write_text(json.dumps(legacy))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "legacy-summary-cache"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "legacy-summary-cache"))
     replica = generated.GeneratedFragmentStore(store.root)
     monkeypatch.setattr(replica, "_census_keys", lambda: pytest.fail("legacy read scanned history"))
     assert replica.image_header(image_id).unknown_through_epoch == prior_epoch
@@ -447,7 +448,7 @@ def test_owner_copy_selector_survives_replica_and_20000_unrelated_locators(store
     replacement = store.reserve_copy(replacement_image, owner=replacement_owner, origin_ledger=origin,
                                      expected_header=store.image_header(replacement_image).value, expected_root=store.root)
     store.close()
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "replica-selector-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "replica-selector-state"))
     replica = generated.GeneratedFragmentStore(store.root)
     assert replica.owner_copies(owner=old_owner.owner, locator=locator).state == "pending"
     for _ in range(40):
@@ -519,13 +520,15 @@ def test_whole_binary_original_copy_survives_a_cold_index(store, monkeypatch, tm
     binary = b"\x00\xff\xfe\x80sealed binary original\x00"
     digest = hashlib.sha256(binary).hexdigest()
     header = store.begin_whole_image(whole_source_ref=ref, image_sha256=digest, image_size=len(binary))
-    assert header.whole_source_ref == ref and header.opaque_source_refs is None
+    # Image headers keep the stored spelling of their Source references.
+    assert header.whole_source_ref == memory_refs.canonical_memory_ref(ref)
+    assert header.opaque_source_refs is None
     owner = OwnerLocator(owner="binary-original-owner", locator=uuid.uuid4().hex, version=uuid.uuid4().hex)
     copy = store.reserve_copy(header.image_id, owner=owner,
                               origin_ledger=writer_lease.active_manager().idempotency.capture_attempts.ledger_id,
                               expected_header=header, expected_root=store.root)
     store.close()
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "whole-binary-replica"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "whole-binary-replica"))
     replica = generated.GeneratedFragmentStore(store.root)
     assert replica.lookup(ref, birth).state == "pending"
     for _ in range(20):
@@ -535,7 +538,7 @@ def test_whole_binary_original_copy_survives_a_cold_index(store, monkeypatch, tm
     assert found.image_ids == (header.image_id,) and found.copies == (copy,)
     # Canonical reservation stays outstanding until its native owner supplies an acknowledgement.
     assert found.state == "pending" and found.copies[0].outcome == "reserved"
-    assert replica.image_header(header.image_id).value.whole_source_ref == ref
+    assert replica.image_header(header.image_id).value.whole_source_ref == header.whole_source_ref
     replica.close()
 
 
@@ -558,13 +561,13 @@ def test_opaque_multi_source_copy_survives_a_cold_index(store, monkeypatch, tmp_
     header = store.begin_opaque_image(source_refs=(first, second),
         image_sha256=hashlib.sha256(payload).hexdigest(), image_size=len(payload), unknown_through_epoch=0)
     assert header.whole_source_ref is None
-    assert set(header.opaque_source_refs) == {first, second}
+    assert set(header.opaque_source_refs) == set(map(memory_refs.canonical_memory_ref, (first, second)))
     owner = OwnerLocator(owner="capture-result", locator=uuid.uuid4().hex, version=uuid.uuid4().hex)
     copy = store.reserve_copy(header.image_id, owner=owner,
         origin_ledger=writer_lease.active_manager().idempotency.capture_attempts.ledger_id,
         expected_header=header, expected_root=store.root)
     store.close()
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "opaque-result-replica"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "opaque-result-replica"))
     replica = generated.GeneratedFragmentStore(store.root)
     try:
         assert replica.lookup(first, birth).state == "pending"

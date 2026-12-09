@@ -97,7 +97,6 @@ def _find(documents: list[dict], kind: str, name: str) -> dict:
 def test_platform_dependencies_and_first_party_images_are_immutable() -> None:
     chart = yaml.safe_load((PLATFORM / "Chart.yaml").read_text(encoding="utf-8"))
     dependencies = {item["name"]: item for item in chart["dependencies"]}
-    assert dependencies["hcloud-csi"]["version"] == "2.21.1"
     assert dependencies["traefik"]["version"] == "41.0.2"
 
     values = yaml.safe_load((PLATFORM / "values.yaml").read_text(encoding="utf-8"))
@@ -109,11 +108,12 @@ def test_platform_dependencies_and_first_party_images_are_immutable() -> None:
         "^ghcr\\.io/(substrate-systems/evermatter|artexis10/exomem)@sha256:[0-9a-f]{64}$"
     )
     assert "platformJobs" in platform_schema["required"]
-    assert "@sha256:79b979d2fc7b46fdddab19e619c65faa201d0d76080765f0ec4b1969e0abe33f" in json.dumps(
-        values["hcloud-csi"]
-    )
+    controller = values["hcloud-csi"]["controller"]["image"]["hcloudCSIDriver"]
+    node = values["hcloud-csi"]["node"]["image"]["hcloudCSIDriver"]
+    assert node == controller
+    assert node["tag"].startswith(f"v{dependencies['hcloud-csi']['version']}@sha256:")
     provenance = (PLATFORM / "HCLOUD_CSI_PROVENANCE.md").read_text(encoding="utf-8")
-    assert "1dd5776c2810f80f038454c9333a3814a2319b1b" in provenance
+    assert "28d7071bdc4c5f5deba1a09da6aa10bc2af32004" in provenance
     assert "encryption-passphrase" in provenance
     assert "crypto_LUKS" in provenance
 
@@ -565,7 +565,7 @@ def test_cloud_cell_default_resources_agree_with_cellctls_own_defaults() -> None
 def test_cellctl_renders_the_media_engine_switch_under_the_name_the_runtime_reads() -> None:
     """cellctl names the per-cell engine switch itself; renaming it on one side only
     would leave every engine off in every selected cell, with no error anywhere."""
-    from exomem import media_engines
+    from evermatter import env_compat, media_engines
 
     manifests = ast.parse((ROOT / "infra/cellctl/src/cellctl/manifests.py").read_text(encoding="utf-8"))
     [rendered] = [
@@ -574,13 +574,13 @@ def test_cellctl_renders_the_media_engine_switch_under_the_name_the_runtime_read
         if isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name) and target.id == "MEDIA_ENGINES_ENV" for target in node.targets)
     ]
-    assert rendered == media_engines.ENGINES_ENV
+    assert env_compat.emitted_name(rendered) == media_engines.ENGINES_ENV
 
 
 def test_cellctl_renders_the_face_switch_under_the_name_the_runtime_reads() -> None:
     """cellctl names the per-cell face switch itself; renaming it on one side only would leave faces
     unavailable in every listed cell, with no error anywhere."""
-    from exomem import face_store
+    from evermatter import env_compat, face_store
 
     manifests = ast.parse((ROOT / "infra/cellctl/src/cellctl/manifests.py").read_text(encoding="utf-8"))
     [rendered] = [
@@ -589,13 +589,13 @@ def test_cellctl_renders_the_face_switch_under_the_name_the_runtime_reads() -> N
         if isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name) and target.id == "FACES_HOSTED_ENV" for target in node.targets)
     ]
-    assert rendered == face_store.HOSTED_SETTING
+    assert env_compat.emitted_name(rendered) == face_store.HOSTED_SETTING
 
 
 def test_cellctl_mounts_the_spool_where_the_cell_writes_it() -> None:
     """The upload mounts only the export's spool directory by its path on the staging claim. Renaming
     it on one side only would give the upload an empty directory, and every export would fail at its deadline."""
-    from exomem import cloud_export_steps
+    from evermatter import cloud_export_steps
 
     layout = ast.parse((ROOT / "infra/cellctl/src/cellctl/export_layout.py").read_text(encoding="utf-8"))
     [mounted] = [
@@ -610,7 +610,7 @@ def test_cellctl_mounts_the_spool_where_the_cell_writes_it() -> None:
 def test_chart_schema_names_exactly_the_engines_the_runtime_knows() -> None:
     """The schema's engine list is a copy of `media_engines.ENGINES`. A name the runtime does
     not know, in a fleet default, renders into every cell's environment and restarts them all."""
-    from exomem import media_engines
+    from evermatter import media_engines
 
     schema = json.loads((PLATFORM / "values.schema.json").read_text(encoding="utf-8"))
     cellctl = schema["properties"]["cellctl"]["properties"]

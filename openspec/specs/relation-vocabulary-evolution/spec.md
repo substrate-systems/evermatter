@@ -219,16 +219,16 @@ Identical bullets SHALL be refused once.
 
 ### Requirement: The refusal menu ranks admissible relations from registry data and usage
 
-One producer SHALL build the menu of specific relations for every surface that offers one in place of the generic relation.
-A relation SHALL be admissible when it is active, is not generic, is allowed in the page's scope, and fits the pages' declared endpoints where it declares any.
-A relation that declares no endpoints and inherits none SHALL be admissible for every pair.
+One producer SHALL build the menu of specific relations for every surface that offers one instead of the generic relation.
+A relation SHALL be admissible when it is active, not generic, allowed in the page's scope, and fits the pages' declared endpoints; a relation that declares and inherits no endpoints fits every pair.
 Admissible relations SHALL rank by these keys in order:
 1. own endpoints naming both pages, then endpoints admitting them via `entity:*` or a parent;
-2. a relation the vault already authors between pages of the same note types, most used first, not counting generic relations or the plain link;
-3. an extension before a core relation;
-4. the registry's order.
+2. a tie to the subject page's domains (`vocabulary-promotion`);
+3. a relation the vault already authors between pages of the same note types, most used first, not counting generic relations or the plain link;
+4. an extension before a core relation;
+5. the registry's order.
 The menu SHALL hold at most eight relations, stable per edge, a `fallback` one last.
-The usage count SHALL be computed in memory from the corpus the write already holds, counting only facts whose pages the writer may see.
+Usage SHALL be counted in memory from the corpus the write holds, over only the facts whose pages the writer may see.
 
 #### Scenario: A relation the vault already uses for the pair ranks first
 - **WHEN** the vault authors one admissible relation between notes of the two note types more often than another
@@ -241,6 +241,10 @@ The usage count SHALL be computed in memory from the corpus the write already ho
 #### Scenario: An extension ranks before a core relation
 - **WHEN** an extension and a core relation tie on the earlier keys
 - **THEN** the extension is listed first
+
+#### Scenario: A dentistry page sees health relations first
+- **WHEN** an agent writes a relation from a page with `topics: [dentistry]`, whose parent domain is `health`, and `prescribes` and `treats` share the first key while only `prescribes` is tied to `health` and `treats` has more usage
+- **THEN** the menu lists `prescribes` before `treats`
 
 ### Requirement: Generators leave relation choice to the agent
 
@@ -367,11 +371,15 @@ With the generic-relation scope and exemptions, governed live writes SHALL refus
 - **THEN** the barrier does not refuse the write
 
 #### Scenario: A plain link between two people is refused
-- **WHEN** a create or an edit adds `- links_to [[Other Person]]` under `## Relations` of a person entity, and the target is a person entity
+- **WHEN** an edit adds `- links_to [[Other Person]]` under `## Relations` of a person entity, and the target is a person entity
 - **THEN** the write is refused with `UNTYPED_ENTITY_RELATION_REFUSED` and the page is unchanged
 
+#### Scenario: Entity creation leaves the plain link out
+- **WHEN** an entity is created with a `links_to` relation item that names another person entity
+- **THEN** the entity exists without that edge, as markdown-relations "Entity creation leaves out a refused edge" requires
+
 #### Scenario: A plain link between any two entities is refused
-- **WHEN** a write adds a plain link from a person entity to an organization entity, or between two concept entities
+- **WHEN** an edit adds a plain link from a person entity to an organization entity, or between two concept entities
 - **THEN** the write is refused with `UNTYPED_ENTITY_RELATION_REFUSED`, its routes are the specific and propose routes, and its remediation says to leave the edge out when the evidence does not say how the two relate
 
 #### Scenario: A draft and a bulk import stay writable
@@ -402,15 +410,35 @@ The refusal SHALL carry the menu and the specific, propose and preview routes.
 - **WHEN** a write adds a vault extension whose parent is `knows`
 - **THEN** the write commits without review, because the extension names a more specific meaning
 
-### Requirement: Writers without review route a weak relation through a reviewed edit
+### Requirement: A revert may deprecate a root vault relation without a replacement
 
-A writer that takes no `review` (`supersede_note`, the entity writer, and file create, overwrite and append) SHALL refuse a write that adds a fallback relation, naming the route: write without the weak edge, then add it through a reviewed `edit_note`.
-Accepting a queue candidate SHALL review the accepted edge only, through an internal flag that no tool parameter carries.
-The generic and plain-link checks SHALL still apply to it.
+A promotion revert SHALL deprecate a used vault relation that has no parent with no `replaced_by`.
+Its edges SHALL stay readable under its own key, and the menu SHALL stop offering it.
+This rule SHALL apply only to a deprecation that a revert produces.
+Every other deprecation SHALL keep the rule of "Deprecation and replacement provide a migration path": an active replacement, with rename chains allowed.
 
-#### Scenario: An entity with a weak relation is refused with the edit route
+#### Scenario: A reverted root relation keeps its edges readable
+
+- **WHEN** the owner reverts the promoted relation `mentors`, which has no parent and two edges use
+- **THEN** `mentors` is deprecated with no replacement, a filter for `mentors` returns both edges, and no menu offers it
+
+#### Scenario: A deprecation outside a revert still needs a replacement
+
+- **WHEN** an agent deprecates the root vault relation `mentors` with the `deprecate` verb and names no replacement
+- **THEN** the save is refused and names the missing replacement
+
+### Requirement: Writers without review keep a weak edge out of the write
+
+A writer that takes no `review` SHALL NOT commit a fallback relation. `supersede_note` and file create, overwrite and append SHALL refuse the write and name the route: write without the weak edge, then add it through a reviewed `edit_note`. The entity writer SHALL leave the weak edge out and create the entity.
+Accepting a queue candidate SHALL review the accepted edge only, through an internal flag that no tool parameter carries; the generic and plain-link checks SHALL still apply to it.
+
+#### Scenario: An entity with a weak relation is created without it
 - **WHEN** an entity is created with a `knows` relation item
-- **THEN** the creation is refused with `FALLBACK_RELATION_NEEDS_REVIEW` and the reviewed `edit_note` route, and no entity page is written
+- **THEN** the entity exists without that edge, and `next_action` names the reviewed `edit_note` route
+
+#### Scenario: A supersede with a weak relation is refused with the edit route
+- **WHEN** a successor note is written with a `knows` relation
+- **THEN** the write is refused with `FALLBACK_RELATION_NEEDS_REVIEW` and the reviewed `edit_note` route
 
 #### Scenario: Accepting a weak candidate from the queue commits
 - **WHEN** an agent accepts a relation candidate with `knows` as the requested relation

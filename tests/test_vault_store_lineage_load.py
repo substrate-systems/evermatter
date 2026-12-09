@@ -6,7 +6,7 @@ batch path, the in-boundary time of each write, the staging time inside it, the 
 writes while a hub walk holds the preparation slot, unaffected reads, the restricted first read after the
 commit, a write that meets an abandoned slot, and a rename that repairs 300 citers' links. The in-boundary
 time is the batch write's own wall time, which the service's mutation boundary wraps. Results go to
-`EXOMEM_LINEAGE_LOAD_OUT` as JSON when set.
+`EVERMATTER_LINEAGE_LOAD_OUT` as JSON when set.
 """
 
 from __future__ import annotations
@@ -23,11 +23,11 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_write_path import planned, served  # noqa: F401
 
-from exomem import commands, semantic_contract
-from exomem import vault as vault_module
-from exomem.governance import page_admission, policy
-from exomem.governance.principal import library_scope
-from exomem.vault_store import (
+from evermatter import commands, semantic_contract
+from evermatter import vault as vault_module
+from evermatter.governance import page_admission, policy
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import (
     derivation,
     lineage_carry,
     lineage_stage,
@@ -81,7 +81,7 @@ def _quantiles(values):
 def test_class_inheritance_at_the_load_target(served, writer, monkeypatch):  # noqa: F811
     # The service runs with the corpus cache on; the suite turns it off, and each write would then
     # rebuild its link resolver from a walk of every page.
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     rng = random.Random(20261130)
     staging: list[float] = []
     real_stage = lineage_carry.stage
@@ -218,7 +218,7 @@ def test_class_inheritance_at_the_load_target(served, writer, monkeypatch):  # n
     results["unaffected_read"] = {"baseline": _quantiles(baseline_reads), "during_walk": _quantiles(during_reads)}
     results["sourced_write_baseline"] = _quantiles(baseline_writes)
 
-    out = os.environ.get("EXOMEM_LINEAGE_LOAD_OUT")
+    out = os.environ.get("EVERMATTER_LINEAGE_LOAD_OUT")
     if out:
         with open(out, "w", encoding="utf-8") as handle:
             json.dump(results, handle, indent=2, sort_keys=True)

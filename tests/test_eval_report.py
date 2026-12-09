@@ -1,4 +1,4 @@
-"""Fixture-data unit tests for `exomem.eval_report` — model-free and fast.
+"""Fixture-data unit tests for `evermatter.eval_report` — model-free and fast.
 
 These run in the lean (embedding-free) pytest job like any other test: the
 module under test is pure (no torch, no live vault/model access), so the corpus
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from exomem import eval_report
+from evermatter import eval_report
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 GOLDEN = Path(__file__).resolve().parent / "golden" / "queries.yaml"
@@ -76,8 +76,8 @@ def test_count_corpus_stats_against_fixtures() -> None:
 
     The fixture tree currently holds 43 markdown files vault-wide (28 KB notes
     outside `_Schema`, 2 read-only input pages, and 10 Records adapter fixtures)
-    and no media binaries. Rounded DOWN to the nearest 10 that is files=40,
-    notes=20, media=0. We assert the rounding contract and the bucket definitions,
+    and 10 media files. Rounded DOWN to the nearest 10 that is files=40,
+    notes=20, media=10. We assert the rounding contract and the bucket definitions,
     not exact filenames.
     """
     stats = eval_report.count_corpus_stats(FIXTURES)
@@ -88,8 +88,8 @@ def test_count_corpus_stats_against_fixtures() -> None:
         assert value >= 0, key
         assert value % 10 == 0, f"{key} must be rounded to the nearest 10, got {value}"
 
-    # No binary media in the fixture tree.
-    assert stats["media"] == 0
+    # The image, audio, video and PDF samples, a camera raw file among them.
+    assert stats["media"] == 10
     # "files" (whole-vault markdown) is a superset of "notes" (KB-scoped markdown).
     assert stats["files"] >= stats["notes"]
     # Current fixture tree: 43 files / 28 notes -> floor to 40 / 20.

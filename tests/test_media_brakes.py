@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import media_brakes, media_jobs, media_worker
+from evermatter import media_brakes, media_jobs, media_worker
 
 _GIB = 1 << 30
 _MIB = 1 << 20
@@ -81,7 +81,7 @@ def test_an_unexpected_cgroup_on_a_cloud_cell_admits_nothing_and_says_why(
 
     assert not media_brakes.admits(cell, budget, config)
     assert media_brakes.pressure_exceeded(cell, config)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setattr(media_brakes, "read_cell", lambda: cell)
     status = media_brakes.status()
     assert status["state"] == "unavailable" and status["reason"]
@@ -117,10 +117,10 @@ def test_a_child_that_embeds_an_image_budgets_the_clip_tower_only_while_image_se
         binary_path=Path("photo.png"), sidecar_path=Path("photo.png.md"), media_type="image", do_clip=True
     )
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     assert media_worker._budget_for(job, config) == media_brakes.Budget(896 * _MIB, 1536 * _MIB)
 
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     assert media_worker._budget_for(job, config) == media_brakes.Budget(640 * _MIB, 1024 * _MIB)
 
 
@@ -132,6 +132,55 @@ def test_a_child_that_loads_speech_and_the_clip_tower_adds_their_heaps_but_not_t
     job = media_jobs.MediaJob(
         binary_path=Path("talk.mp4"), sidecar_path=Path("talk.mp4.md"), media_type="video", do_clip=True
     )
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
 
     assert media_worker._budget_for(job, config) == media_brakes.Budget(1280 * _MIB, 4096 * _MIB)
+
+
+def test_a_cell_without_images_keeps_its_verdict_context_across_the_release() -> None:
+    """Failure caught: the release adding an `image_reserve` key to every verdict context,
+    lifting every memory-blocked job on cells that never select the engine."""
+    env = {"EVERMATTER_MEDIA_ENGINES": "documents,ocr"}
+    config = media_brakes.settings(env)
+    cell = media_brakes.CellMemory(anon=0, max=3 * _GIB, high=None, pressure_avg10=None)
+    budget = config.default_budget
+
+    head = media_brakes.context(cell, budget, config)
+
+    assert "image_reserve" not in head
+    # The recorded context of a verdict from before the engine existed has no key either,
+    # so it still matches byte for byte and the verdict does not lift.
+    import json
+
+    recorded = json.dumps(
+        {
+            "max": cell.max,
+            "high": None,
+            "fraction": config.admission_fraction,
+            "anon_budget": budget.anon_bytes,
+            "vmdata_budget": budget.vmdata_bytes,
+            "margin": config.margin_bytes,
+        },
+        sort_keys=True,
+    )
+    assert recorded == head
+    assert not media_brakes.verdict_lifted(recorded, current=head, config=config)
+
+
+def test_the_image_reserve_reads_the_deployed_engines_of_the_given_env() -> None:
+    """Failure caught: the reserve answering from the process environment rather than the
+    caller's, or charging a cell that never selected the engine."""
+    config = media_brakes.settings({})
+
+    assert media_brakes.image_reserve_bytes(config, {"EVERMATTER_MEDIA_ENGINES": "documents,ocr"}) == 0
+    reserve = media_brakes.image_reserve_bytes(config, {"EVERMATTER_MEDIA_ENGINES": "images"})
+    assert reserve == media_brakes.IMAGES_VMDATA_MIB * _MIB
+
+
+def test_an_images_budget_override_is_refused_because_cellctl_cannot_track_it() -> None:
+    """Failure caught: an operator override quietly unmooring the decode budget from the
+    scheduler-visible pod raise pinned to the constant."""
+    raw = '{"images": {"anon_mib": 2048, "vmdata_mib": 2048}}'
+    config = media_brakes.settings({"EVERMATTER_MEDIA_BUDGETS": raw})
+
+    assert config.budget_for("images").vmdata_bytes == media_brakes.IMAGES_VMDATA_MIB * _MIB

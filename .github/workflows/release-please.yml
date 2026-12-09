@@ -201,6 +201,17 @@ jobs:
           if git cat-file -e "$source_commit:infra/key-custodian/Dockerfile" 2>/dev/null; then
             image_list+=("key-custodian $image_base-key-custodian:$version -")
           fi
+          # The protected executor image is a target of the root Dockerfile, so a tag cut before the executor
+          # service existed has no such target and no image to publish.
+          # A recovery run for a tag cut before the package rename finds the file under src/exomem.
+          if git cat-file -e "$source_commit:src/evermatter/cloud_executor_service.py" 2>/dev/null \
+              || git cat-file -e "$source_commit:src/exomem/cloud_executor_service.py" 2>/dev/null; then
+            image_list+=("protected-executor $image_base-protected-executor:$version -")
+          fi
+          # The release verifier image is built from its own Dockerfile, so a tag cut before it existed has none to publish.
+          if git cat-file -e "$source_commit:infra/release-verifier/Dockerfile" 2>/dev/null; then
+            image_list+=("release-verifier $image_base-release-verifier:$version -")
+          fi
           images='{}'
           for entry in "${image_list[@]}"; do
             read -r name ref floating <<<"$entry"
@@ -418,7 +429,7 @@ jobs:
               primary = tomllib.load(fh)["project"]["name"]
           [wheel] = glob.glob(f"dist/{primary}-*.whl")
           sys.path.insert(0, wheel)
-          from exomem.tool_surface import contract, sha256
+          from evermatter.tool_surface import contract, sha256
 
           payload = contract()
           assert payload["tool_count"] > 0
@@ -480,7 +491,7 @@ jobs:
             infra/scripts
             scripts/release_notes_asset.py
             scripts/user_notes.py
-            src/exomem/release_notes_format.py
+            src/evermatter/release_notes_format.py
 
       - name: Find the releases that lack their notes file
         id: scan
@@ -674,7 +685,7 @@ jobs:
   # Native builds push only content addresses; the serialized publisher owns aliases.
   build-cloud-images:
     needs: [plan, build-artifacts]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-artifacts.result == 'success' && needs.plan.outputs.publish_images == 'true' && (fromJSON(needs.plan.outputs.images).cloud.publish || fromJSON(needs.plan.outputs.images).cellctl.publish || fromJSON(needs.plan.outputs.images).key-custodian.publish) && (vars.GHCR_PUBLISH_ENABLED == 'true' || needs.plan.outputs.dry_run == 'true') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-artifacts.result == 'success' && needs.plan.outputs.publish_images == 'true' && (fromJSON(needs.plan.outputs.images).cloud.publish || fromJSON(needs.plan.outputs.images).cellctl.publish || fromJSON(needs.plan.outputs.images).key-custodian.publish || fromJSON(needs.plan.outputs.images).protected-executor.publish || fromJSON(needs.plan.outputs.images).release-verifier.publish) && (vars.GHCR_PUBLISH_ENABLED == 'true' || needs.plan.outputs.dry_run == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -712,7 +723,7 @@ jobs:
             infra/scripts
             scripts/image-licences
             scripts/user_notes.py
-            src/exomem/release_notes_format.py
+            src/evermatter/release_notes_format.py
 
       - name: Install distribution filename parser
         run: python3 -m pip install packaging
@@ -772,7 +783,7 @@ jobs:
         run: |
           # The generator applies the note shape rule: markdown-it-py reads the Markdown and PyYAML the front matter, at the exact versions pinned in pyproject.toml and uv.lock.
           python3 -m pip install --disable-pip-version-check "$(grep -o -m1 'markdown-it-py==[0-9.]*' pyproject.toml)" "pyyaml==$(python3 -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('uv.lock', 'rb'))['package'] if p['name'] == 'pyyaml'))")"
-          python3 .release-tools/scripts/user_notes.py generate --version "$VERSION" --output src/exomem/user_release_notes.json
+          python3 .release-tools/scripts/user_notes.py generate --version "$VERSION" --output src/evermatter/user_release_notes.json
 
       # The FFmpeg and PyAV stage rarely changes between releases, so each release keeps
       # its BuildKit cache as a run artifact for the next one. Only a run of this workflow
@@ -889,6 +900,45 @@ jobs:
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
 
+      # The protected executor image: a slim target of the root Dockerfile, built from the
+      # same source as the cloud image (contain-cloud-controller-compromise D4). The plan lists it only for a
+      # tag whose tree has the executor service, so an older tag skips these steps.
+      - name: Build and push native protected executor image
+        id: protected-executor-build
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).protected-executor.publish }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: protected-executor
+          platforms: linux/${{ matrix.arch }}
+          provenance: mode=min,version=v0.2
+          sbom: true
+          outputs: type=image,name=ghcr.io/substrate-systems/evermatter-protected-executor,push-by-digest=true,push=${{ env.DRY_RUN != 'true' }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.meta.outputs.source_commit }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      # The release verifier's own image (contain-cloud-controller-compromise D8). The plan lists it only
+      # for a tag whose tree has its Dockerfile, so an older tag skips these steps.
+      - name: Build and push native release verifier image
+        id: release-verifier-build
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).release-verifier.publish }}
+        uses: docker/build-push-action@v6
+        with:
+          context: infra/release-verifier
+          file: infra/release-verifier/Dockerfile
+          target: release-verifier
+          build-contexts: repository=.
+          platforms: linux/${{ matrix.arch }}
+          provenance: mode=min,version=v0.2
+          sbom: true
+          outputs: type=image,name=ghcr.io/substrate-systems/evermatter-release-verifier,push-by-digest=true,push=${{ env.DRY_RUN != 'true' }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.meta.outputs.source_commit }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
       # An image that fails its licence check keeps no digest, so the publisher
       # cannot join, attest or tag it.
       - name: Check the Python distribution licences of the native cloud image
@@ -918,14 +968,34 @@ jobs:
         # The digest names an index with one platform; trivy reads linux/amd64 unless told otherwise.
         run: .release-tools/scripts/check-image-licences.sh --platform "$PLATFORM" "$IMAGE"
 
+      - name: Check the Python distribution licences of the native protected executor image
+        id: protected-executor-licences
+        if: ${{ !cancelled() && env.DRY_RUN != 'true' && steps.protected-executor-build.outcome == 'success' }}
+        env:
+          IMAGE: ghcr.io/substrate-systems/evermatter-protected-executor@${{ steps.protected-executor-build.outputs.digest }}
+          PLATFORM: linux/${{ matrix.arch }}
+        # The digest names an index with one platform; trivy reads linux/amd64 unless told otherwise.
+        run: .release-tools/scripts/check-image-licences.sh --platform "$PLATFORM" "$IMAGE"
+
+      - name: Check the Python distribution licences of the native release verifier image
+        id: release-verifier-licences
+        if: ${{ !cancelled() && env.DRY_RUN != 'true' && steps.release-verifier-build.outcome == 'success' }}
+        env:
+          IMAGE: ghcr.io/substrate-systems/evermatter-release-verifier@${{ steps.release-verifier-build.outputs.digest }}
+          PLATFORM: linux/${{ matrix.arch }}
+        # The digest names an index with one platform; trivy reads linux/amd64 unless told otherwise.
+        run: .release-tools/scripts/check-image-licences.sh --platform "$PLATFORM" "$IMAGE"
+
       - name: Retain successful native image digests
         id: digests
-        if: ${{ !cancelled() && env.DRY_RUN != 'true' && (steps.cloud-licences.outcome == 'success' || steps.cellctl-licences.outcome == 'success' || steps.key-custodian-licences.outcome == 'success') }}
+        if: ${{ !cancelled() && env.DRY_RUN != 'true' && (steps.cloud-licences.outcome == 'success' || steps.cellctl-licences.outcome == 'success' || steps.key-custodian-licences.outcome == 'success' || steps.protected-executor-licences.outcome == 'success' || steps.release-verifier-licences.outcome == 'success') }}
         env:
           ARCH: ${{ matrix.arch }}
           CLOUD_DIGEST: ${{ steps.cloud-licences.outcome == 'success' && steps.cloud-build.outputs.digest || '' }}
           CELLCTL_DIGEST: ${{ steps.cellctl-licences.outcome == 'success' && steps.cellctl-build.outputs.digest || '' }}
           KEY_CUSTODIAN_DIGEST: ${{ steps.key-custodian-licences.outcome == 'success' && steps.key-custodian-build.outputs.digest || '' }}
+          PROTECTED_EXECUTOR_DIGEST: ${{ steps.protected-executor-licences.outcome == 'success' && steps.protected-executor-build.outputs.digest || '' }}
+          RELEASE_VERIFIER_DIGEST: ${{ steps.release-verifier-licences.outcome == 'success' && steps.release-verifier-build.outputs.digest || '' }}
         run: |
           mkdir -p native-image-digests
           if [[ -n "$CLOUD_DIGEST" ]]; then
@@ -936,6 +1006,12 @@ jobs:
           fi
           if [[ -n "$KEY_CUSTODIAN_DIGEST" ]]; then
             printf '%s\n' "$KEY_CUSTODIAN_DIGEST" > "native-image-digests/key-custodian-$ARCH.digest"
+          fi
+          if [[ -n "$PROTECTED_EXECUTOR_DIGEST" ]]; then
+            printf '%s\n' "$PROTECTED_EXECUTOR_DIGEST" > "native-image-digests/protected-executor-$ARCH.digest"
+          fi
+          if [[ -n "$RELEASE_VERIFIER_DIGEST" ]]; then
+            printf '%s\n' "$RELEASE_VERIFIER_DIGEST" > "native-image-digests/release-verifier-$ARCH.digest"
           fi
 
       - name: Keep native image digests for the serialized publisher
@@ -1153,7 +1229,7 @@ jobs:
           echo "IMAGES=$images" >> "$GITHUB_ENV"
 
       - name: Download this run's native image digests
-        if: ${{ !cancelled() && env.DRY_RUN != 'true' && (fromJSON(env.IMAGES).cloud.publish || fromJSON(env.IMAGES).cellctl.publish || fromJSON(env.IMAGES).key-custodian.publish) }}
+        if: ${{ !cancelled() && env.DRY_RUN != 'true' && (fromJSON(env.IMAGES).cloud.publish || fromJSON(env.IMAGES).cellctl.publish || fromJSON(env.IMAGES).key-custodian.publish || fromJSON(env.IMAGES).protected-executor.publish || fromJSON(env.IMAGES).release-verifier.publish) }}
         uses: actions/download-artifact@v4
         with:
           pattern: release-native-image-digests-*-${{ github.run_id }}
@@ -1384,6 +1460,84 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # The platform chart consumes the protected executor image by digest (protectedExecutor.image) for its
+      # Deployment. That workload is not on the operator deploy identity's list, so the release attestation is the
+      # image's provenance record, checked here and not at admission.
+      - name: Join native protected executor image digests
+        id: protected-executor-build
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).protected-executor.publish && env.DRY_RUN != 'true' }}
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          digest=$(python3 .release-tools/infra/scripts/release_recovery.py join-image --tag "$TAG" --image protected-executor --directory native-image-digests)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the exact Evermatter Cloud protected executor image
+        id: protected-executor-attestation
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).protected-executor.publish && env.DRY_RUN != 'true' && steps.protected-executor-build.outcome == 'success' }}
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        with:
+          subject-name: ghcr.io/substrate-systems/evermatter-protected-executor
+          subject-digest: ${{ steps.protected-executor-build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Retain original protected executor image evidence
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).protected-executor.publish && env.DRY_RUN != 'true' && steps.protected-executor-attestation.outcome == 'success' }}
+        env:
+          BUNDLE: ${{ steps.protected-executor-attestation.outputs.bundle-path }}
+          DIGEST: ${{ steps.protected-executor-build.outputs.digest }}
+          SOURCE_COMMIT: ${{ steps.meta.outputs.source_commit }}
+        run: cp "$BUNDLE" "image-evidence/exomem-image-protected-executor-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
+
+      - name: Keep original protected executor image evidence for recovery
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).protected-executor.publish && env.DRY_RUN != 'true' && steps.protected-executor-attestation.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-image-evidence-protected-executor-${{ github.run_id }}-${{ github.run_attempt }}
+          path: image-evidence/exomem-image-protected-executor-*.sigstore.json
+          if-no-files-found: error
+          retention-days: 30
+
+      # The platform chart consumes the release verifier image by digest (releaseVerifier.image) for its
+      # CronJob. Like the protected executor, it is not on the operator deploy identity's list, so the release
+      # attestation is the image's provenance record, checked here and not at admission.
+      - name: Join native release verifier image digests
+        id: release-verifier-build
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).release-verifier.publish && env.DRY_RUN != 'true' }}
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          digest=$(python3 .release-tools/infra/scripts/release_recovery.py join-image --tag "$TAG" --image release-verifier --directory native-image-digests)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the exact Evermatter Cloud release verifier image
+        id: release-verifier-attestation
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).release-verifier.publish && env.DRY_RUN != 'true' && steps.release-verifier-build.outcome == 'success' }}
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        with:
+          subject-name: ghcr.io/substrate-systems/evermatter-release-verifier
+          subject-digest: ${{ steps.release-verifier-build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Retain original release verifier image evidence
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).release-verifier.publish && env.DRY_RUN != 'true' && steps.release-verifier-attestation.outcome == 'success' }}
+        env:
+          BUNDLE: ${{ steps.release-verifier-attestation.outputs.bundle-path }}
+          DIGEST: ${{ steps.release-verifier-build.outputs.digest }}
+          SOURCE_COMMIT: ${{ steps.meta.outputs.source_commit }}
+        run: cp "$BUNDLE" "image-evidence/exomem-image-release-verifier-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
+
+      - name: Keep original release verifier image evidence for recovery
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).release-verifier.publish && env.DRY_RUN != 'true' && steps.release-verifier-attestation.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-image-evidence-release-verifier-${{ github.run_id }}-${{ github.run_attempt }}
+          path: image-evidence/exomem-image-release-verifier-*.sigstore.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Verify the original cloud index and prepare its family assertion
         id: cloud-family
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && env.DRY_RUN != 'true' }}
@@ -1446,6 +1600,29 @@ jobs:
           subject-digest: ${{ steps.key-custodian-family.outputs.digest }}
           predicate-type: ${{ steps.key-custodian-family.outputs.predicateType }}
           predicate-path: ${{ steps.key-custodian-family.outputs.predicatePath }}
+          push-to-registry: true
+          create-storage-record: false
+
+      # The same family assertion as the key custodian's. An older tag's plan lists no protected executor
+      # image, so its `ref` is empty and this step is skipped.
+      - name: Verify the original protected executor index and prepare its family assertion
+        id: protected-executor-family
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && env.DRY_RUN != 'true' && fromJSON(env.IMAGES).protected-executor.ref }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          result=$(python3 .release-tools/infra/scripts/release_recovery.py image-family --tag "$TAG" --image protected-executor --directory image-evidence)
+          jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"$result" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the verified protected executor image family
+        if: ${{ !cancelled() && steps.protected-executor-family.outcome == 'success' }}
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        with:
+          subject-name: ${{ steps.protected-executor-family.outputs.repository }}
+          subject-digest: ${{ steps.protected-executor-family.outputs.digest }}
+          predicate-type: ${{ steps.protected-executor-family.outputs.predicateType }}
+          predicate-path: ${{ steps.protected-executor-family.outputs.predicatePath }}
           push-to-registry: true
           create-storage-record: false
 

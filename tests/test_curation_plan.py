@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from exomem import commands
-from exomem.vault import content_hash
+from evermatter import commands
+from evermatter.vault import content_hash
 
 
 def _edit_step(**extra: object) -> dict[str, object]:
@@ -40,7 +40,7 @@ def _plan(*steps: dict[str, object], **extra: object) -> dict[str, object]:
 
 
 def test_canonical_plan_json_preserves_unicode_and_derives_exact_identities() -> None:
-    from exomem import curation
+    from evermatter import curation
 
     validated = curation.validate_forward_plan(_plan())
     canonical = curation.canonical_json(validated)
@@ -67,7 +67,7 @@ def test_canonical_plan_json_preserves_unicode_and_derives_exact_identities() ->
 
 
 def test_operation_identity_uses_an_unambiguous_domain_separated_tuple() -> None:
-    from exomem import curation
+    from evermatter import curation
 
     plan_identity = "a" * 64
     assert curation.operation_id(plan_identity, 1, "23") != curation.operation_id(
@@ -102,7 +102,7 @@ def test_operation_identity_uses_an_unambiguous_domain_separated_tuple() -> None
     ],
 )
 def test_plan_and_step_schemas_are_closed(mutate, code: str) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     value = _plan()
     mutate(value)
@@ -113,7 +113,7 @@ def test_plan_and_step_schemas_are_closed(mutate, code: str) -> None:  # noqa: A
 @pytest.mark.parametrize("kind", ["unfold-recap-revisions", "unfold-duplicate"])
 def test_a_fold_inverse_is_admitted_only_by_the_compensation_flag_never_by_the_records_one(kind: str) -> None:
     """The episode recorder seals with the records flag: it must not be able to seal the undo of a fold."""
-    from exomem import curation
+    from evermatter import curation
 
     value = _plan()
     value["steps"][0].update({"kind": kind})
@@ -140,7 +140,7 @@ def test_a_fold_inverse_is_admitted_only_by_the_compensation_flag_never_by_the_r
     ],
 )
 def test_plan_refuses_protected_administrative_and_append_only_targets(path: str) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     value = _plan()
     value["steps"][0]["args"]["path"] = path
@@ -149,7 +149,7 @@ def test_plan_refuses_protected_administrative_and_append_only_targets(path: str
 
 
 def test_plan_caps_steps_and_canonical_bytes() -> None:
-    from exomem import curation
+    from evermatter import curation
 
     too_many = _plan(*[_edit_step(step_id=f"s-{index}") for index in range(65)])
     with pytest.raises(curation.CurationError, match="CURATION_PLAN_TOO_LARGE"):
@@ -162,7 +162,7 @@ def test_plan_caps_steps_and_canonical_bytes() -> None:
 
 
 def test_plan_fingerprint_binds_plan_manifest_and_registry_identities() -> None:
-    from exomem import curation
+    from evermatter import curation
 
     value = curation.validate_forward_plan(_plan())
     manifest = [{"path": "Knowledge Base/Notes/Insights/finnish.md", "before": "a" * 64}]
@@ -205,7 +205,7 @@ def _remember_page(vault, *, title: str, slug: str, sentence: str) -> str:  # no
 def test_work_item_uses_recorded_pages_exact_hashes_and_discloses_truncation(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     path = _remember_page(
         vault,
@@ -238,7 +238,7 @@ def test_work_item_uses_recorded_pages_exact_hashes_and_discloses_truncation(
 
 
 def test_work_item_requires_explicit_bounded_refs_or_paths(vault) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     with pytest.raises(curation.CurationError, match="CURATION_WORK_ITEM_EMPTY"):
         curation.work_item(vault)
@@ -249,7 +249,7 @@ def test_work_item_requires_explicit_bounded_refs_or_paths(vault) -> None:  # no
 def test_proposal_runs_real_preflights_in_order_and_seals_preimages(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     first = _remember_page(
         vault, title="First curation target", slug="first-curation-target", sentence="Keep old one."
@@ -304,7 +304,7 @@ def test_proposal_runs_real_preflights_in_order_and_seals_preimages(
 
 
 def test_proposal_refuses_stale_agent_hash_without_storing_rebound_plan(vault) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     path = _remember_page(
         vault,
@@ -345,7 +345,7 @@ def test_proposal_refuses_stale_agent_hash_without_storing_rebound_plan(vault) -
 
 
 def test_create_proposal_seals_expected_absence_and_preview_detects_collision(vault) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     plan = {
         "version": 1,
@@ -381,7 +381,7 @@ def test_create_proposal_seals_expected_absence_and_preview_detects_collision(va
 
 
 def test_create_note_vocabulary_preparation_is_actionable_and_decision_bound(vault) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     registry = vault / "Knowledge Base/_Schema/source-taxonomy.yaml"
     registry.parent.mkdir(parents=True, exist_ok=True)
@@ -436,7 +436,7 @@ def test_fold_proposal_refuses_a_head_that_is_not_the_single_live_page(vault, ea
     """Only the episode's live page can hold the history, so a superseded page is no head."""
     from test_curation_execution import _fold_step
 
-    from exomem import curation
+    from evermatter import curation
 
     pages = earlier_episode(3)
     step = _fold_step(pages[:-1], vault)  # the second page is the head, the first its only revision
@@ -449,7 +449,7 @@ def test_fold_proposal_refuses_a_page_of_another_episode(vault, earlier_episode)
     """One step folds one episode: a revision of another episode, however superseded, is refused."""
     from test_curation_execution import _fold_step
 
-    from exomem import curation
+    from evermatter import curation
 
     pages = earlier_episode(3)
     other = earlier_episode(2, key="ep-" + "b2" * 16)
@@ -464,7 +464,7 @@ def test_fold_proposal_refuses_revisions_listed_newest_first(vault, earlier_epis
     """The history is written oldest first, so the plan must name the revisions in that order."""
     from test_curation_execution import _fold_step
 
-    from exomem import curation
+    from evermatter import curation
 
     pages = earlier_episode(4)
     step = _fold_step(pages, vault)
@@ -478,7 +478,7 @@ def test_fold_proposal_refuses_the_head_among_its_revisions(vault, earlier_episo
     """The live page is never a revision to retire, whatever its hash says."""
     from test_curation_execution import _fold_step
 
-    from exomem import curation
+    from evermatter import curation
 
     pages = earlier_episode(2)
     step = _fold_step(pages, vault)
@@ -492,8 +492,8 @@ def test_fold_proposal_needs_the_whole_namespace_content_authority(vault, earlie
     """A caller that cannot read the whole namespace cannot prove which revisions a hidden page cites."""
     from test_curation_execution import _fold_step
 
-    from exomem import curation
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import curation
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     pages = earlier_episode(3)
     step = _fold_step(pages, vault)
@@ -520,7 +520,7 @@ def test_duplicate_fold_proposal_refuses_what_could_retire_content_or_rewrite_wh
     from duplicate_fixtures import evidence_filing, source_filing
     from test_curation_execution import _fold_duplicate_step
 
-    from exomem import curation
+    from evermatter import curation
 
     data = b"\x89PNG photo of the notice"
     canonical = evidence_filing(vault, "Case", "letters", "notice.png", data, protected=setup == "a protected canonical page")

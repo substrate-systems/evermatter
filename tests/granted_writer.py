@@ -16,10 +16,10 @@ from pathlib import Path
 import pytest
 from conftest import initialize_vault_state_offline
 
-from exomem import state_migration
-from exomem.activation_manifest import ensure_manifest
-from exomem.governance import connector_boundary, egress, membership, policy
-from exomem.governance.principal import (
+from evermatter import state_migration
+from evermatter.activation_manifest import ensure_manifest
+from evermatter.governance import connector_boundary, egress, membership, policy
+from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     RequestPrincipal,
@@ -111,7 +111,7 @@ def grant_writer(
     if vocabulary:
         # Arming without a vocabulary assignment leaves registry interpretation unavailable, so a class policy
         # cannot prove any page's classes. The shipped overlays stay where they are, as the public instance.
-        from exomem.vocabulary import registry_specs
+        from evermatter.vocabulary import registry_specs
 
         public = {"namespace": "Knowledge Base/_Schema/public", "history": "public", "overrides": {}}
         for spec in registry_specs().values():

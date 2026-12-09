@@ -1,17 +1,31 @@
 {
   "repository": "substrate-systems/substrate",
-  "ref": "3e90a37c01dd754f2c9418c1b30b8d1c8709aea5",
+  "ref": "65c1f75fc44fcd15715259bf022f63e3cdd1a056",
   "migration": "migrations/0071_exomem_cloud_paid_storage.sql",
   "grants": "scripts/exomem-cloud-grants.sql",
   "exports_migration": "migrations/0066_exomem_cloud_home_and_exports.sql",
   "imports_migration": "migrations/0079_exomem_cloud_import_limits.sql",
   "custody_migration": "migrations/0080_exomem_cloud_key_custody.sql",
+  "media_keys_migration": "migrations/0081_exomem_cloud_media_keys.sql",
+  "operation_grants_migration": "migrations/0082_exomem_cloud_operation_grants.sql",
   "access_migration": "migrations/0083_exomem_cloud_access_record.sql",
   "access_grants": "scripts/exomem-cloud-access-grants.sql",
+  "deletion_grants_migration": "migrations/0084_exomem_cloud_deletion_grants.sql",
+  "media_usage_migration": "migrations/0096_exomem_cloud_media_usage.sql",
   "key_expiry_migration": "migrations/0100_exomem_cloud_key_expiry_evidence.sql",
   "artifact_refs": {
-    "access_migration": "8d296fd65d720420b8d268a4e066d0672014342f",
-    "access_grants": "cd2dedd6b02e2fe49f92c5f12a27a9d7d58aa8fe",
-    "key_expiry_migration": "325c7a687565ae574377cf0c7822c8dd9ee7dbc5"
-  }
+    "access_migration": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
+    "access_grants": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
+    "key_expiry_migration": "325c7a687565ae574377cf0c7822c8dd9ee7dbc5",
+    "executor_migrations": "8ae6ec3e187b996cd4757a7c3de7a993177b42ed",
+    "executor_grants": "8ae6ec3e187b996cd4757a7c3de7a993177b42ed"
+  },
+  "executor_migrations": [
+    "migrations/0102_exomem_cloud_encrypted_export_requests.sql",
+    "migrations/0103_exomem_protect_import_recipients.sql",
+    "migrations/0104_exomem_cloud_restore_requests.sql",
+    "migrations/0105_exomem_cloud_writer_fences.sql",
+    "migrations/0115_exomem_cloud_export_attempts.sql"
+  ],
+  "executor_grants": "scripts/exomem-cloud-grants.sql"
 }

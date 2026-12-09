@@ -24,10 +24,22 @@ tests/fixtures/*
 !scripts/
 scripts/*
 !scripts/check-media-samples.py
+!scripts/check-speech-cache.py
 # The cellctl image copies the key custodian package from this context
 # (infra/cellctl/Dockerfile, named context `repository`).
 !infra/
 infra/*
+!infra/tool-versions.env
+!infra/cloud-export-worker/
+infra/cloud-export-worker/*
+!infra/cloud-export-worker/go.mod
+!infra/cloud-export-worker/go.sum
+!infra/cloud-export-worker/*.go
+!infra/cloud-export-worker/cmd/
+infra/cloud-export-worker/cmd/*
+!infra/cloud-export-worker/cmd/export-pack/
+infra/cloud-export-worker/cmd/export-pack/*
+!infra/cloud-export-worker/cmd/export-pack/main.go
 !infra/key-custodian/
 infra/key-custodian/*
 !infra/key-custodian/src/

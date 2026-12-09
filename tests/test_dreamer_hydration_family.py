@@ -14,7 +14,7 @@ from pathlib import Path
 import dreamer_fixture as fx
 import pytest
 
-from exomem import dreamer, dreamer_families, dreamer_store, epistemic_graph, freshness
+from evermatter import context_refs, dreamer, dreamer_families, dreamer_store, epistemic_graph, freshness
 
 
 @pytest.fixture(autouse=True)
@@ -70,7 +70,7 @@ def test_two_independent_newer_unit_links_make_a_candidate(tmp_path: Path) -> No
 
 def test_notes_that_only_name_the_entity_open_no_upkeep(tmp_path: Path) -> None:
     """A derived name mention is no link a page wrote: neither hydration nor profile counts it."""
-    from exomem import relation_registry
+    from evermatter import relation_registry
 
     vault = tmp_path / "vault"
     entity = f"{fx.KB}/Entities/Concepts/orbit-pump.md"
@@ -284,10 +284,8 @@ def test_route_uses_explicit_paths_never_review_ref(tmp_path: Path) -> None:
 def test_a_status_registry_save_and_restore_change_hydration_without_page_rewrites(
     tmp_path: Path,
 ) -> None:
-    from urllib.parse import quote
-
-    from exomem import commands, upkeep
-    from exomem.governance.principal import library_scope
+    from evermatter import commands, upkeep
+    from evermatter.governance.principal import library_scope
 
     vault = fx.build(tmp_path)
     fx.edit(
@@ -316,8 +314,8 @@ def test_a_status_registry_save_and_restore_change_hydration_without_page_rewrit
             return {entry["ref"] for entry in item["evidence"]}
 
         both = {
-            f"exomem://vault/{quote(fx.CAVITATION)}",
-            f"exomem://vault/{quote(fx.SEAL_WEAR)}",
+            context_refs.vault_ref(fx.CAVITATION),
+            context_refs.vault_ref(fx.SEAL_WEAR),
         }
         assert contributors() == both
         inspected = commands.op_schema_memory(vault, subject="statuses", operation="inspect")
@@ -347,12 +345,10 @@ def test_a_status_registry_save_and_restore_change_hydration_without_page_rewrit
 def test_hidden_retired_and_unfamiliar_contributors_do_not_spend_hydration_cap(
     tmp_path: Path,
 ) -> None:
-    from urllib.parse import quote
-
     from test_governance_egress import _external, _reset_caches, write_rule, write_scope
 
-    from exomem import commands, upkeep
-    from exomem.governance.principal import library_scope, request_scope
+    from evermatter import commands, upkeep
+    from evermatter.governance.principal import library_scope, request_scope
 
     vault = fx.build(tmp_path)
     with library_scope():
@@ -391,6 +387,6 @@ def test_hidden_retired_and_unfamiliar_contributors_do_not_spend_hydration_cap(
     assert present["evidence"] == absent["evidence"]
     assert present["fingerprint"] == absent["fingerprint"]
     assert {entry["ref"] for entry in present["evidence"]} == {
-        f"exomem://vault/{quote(fx.CAVITATION)}",
-        f"exomem://vault/{quote(fx.SEAL_WEAR)}",
+        context_refs.vault_ref(fx.CAVITATION),
+        context_refs.vault_ref(fx.SEAL_WEAR),
     }

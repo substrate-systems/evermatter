@@ -14,7 +14,7 @@ from pathlib import Path
 import dreamer_fixture as fx
 import pytest
 
-from exomem import (
+from evermatter import (
     capabilities,
     commands,
     dreamer,
@@ -148,7 +148,7 @@ def test_link_items_triage_through_the_relation_namespace(tmp_path: Path) -> Non
     vault = _settled(tmp_path)
     listed = upkeep.review(vault, categories=["upkeep_link"])["items"]
     link = next(item for item in listed if item["route"]["args"].get("path") == fx.CAVITATION)
-    assert link["ref"].startswith("exomem://review/relation/")
+    assert link["ref"].startswith(f"{review_state.REVIEW_PREFIX}relation/")
     assert link["route"]["args"]["ref"] == link["ref"]
     assert link["context_route"]["args"]["ref"].startswith(upkeep.UPKEEP_PREFIX)
     view = dreamer_store.read_view(vault)

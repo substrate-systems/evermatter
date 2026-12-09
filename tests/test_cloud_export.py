@@ -25,12 +25,13 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from exomem import cloud_containment, cloud_export, cloud_grant, vault_portability
+from evermatter import cloud_containment, cloud_export, cloud_grant, vault_portability
 
 # The export Job runs only on a Linux cell: it measures its volume with statvfs.
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the cell export Job runs only on Linux cells")
 
 CELL = "abcdefghijklmnop"
+EXPORT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 # Shared with cellctl's own test (infra/cellctl/tests/test_exports.py).
 DIGEST_VECTOR = "91124627b9b8d6bffcbbfb35d09b5fb3cea67f87e4e84d341fac87ba0d0586da"
 
@@ -117,12 +118,12 @@ def storage(tmp_path, monkeypatch):
 def _cell_export(vault: Path, tmp_path: Path, storage: dict, *, part_bytes: int, urls: list[str],
                  max_bytes: int = 1024**3) -> tuple[int, dict]:
     staging, log = tmp_path / "staging", tmp_path / "termination-log"
-    args = [sys.executable, "-m", "exomem", "cell-export", "--export-id", str(uuid.uuid4()),
+    args = [sys.executable, "-m", "evermatter", "cell-export", "--export-id", EXPORT_ID,
             "--part-bytes", str(part_bytes), "--max-bytes", str(max_bytes), "--vault", str(vault),
             "--staging", str(staging), "--termination-log", str(log)]
     for url in urls:
         args += ["--part-url", url]
-    env = {**os.environ, "EXOMEM_CLOUD_CELL": "1", "EXOMEM_CLOUD_CELL_ID": CELL, "SSL_CERT_FILE": str(storage["ca"])}
+    env = {**os.environ, "EVERMATTER_CLOUD_CELL": "1", "EVERMATTER_CLOUD_CELL_ID": CELL, "SSL_CERT_FILE": str(storage["ca"])}
     result = subprocess.run(args, env=env, capture_output=True, timeout=300)
     return result.returncode, json.loads(log.read_text(encoding="ascii"))
 
@@ -167,25 +168,32 @@ def test_completed_export_uses_range_reads_and_rejects_corruption_and_expired_ve
     signed_path = "/completed%2Fprivate?versionId=exact&token=encoded%2Fplus%2B%3D"
     PartStore.objects[signed_path] = archive
     verified = cloud_export.verify_remote_export(f"{storage['base']}{signed_path}",
-        cell_id=CELL, archive_bytes=packed["bytes"], archive_sha256=packed["sha256"], max_bytes=1024**3)
+        cell_id=CELL, export_id=EXPORT_ID, archive_bytes=packed["bytes"], archive_sha256=packed["sha256"],
+        max_bytes=1024**3)
     assert verified == {"bytes": len(archive), "sha256": packed["sha256"], "verified": True}
     assert PartStore.ranges and all(end - start < cloud_export.VERIFY_BLOCK_BYTES for start, end in PartStore.ranges)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
-    monkeypatch.setenv("EXOMEM_EXPORT_VERIFY_URL", f"{storage['base']}{signed_path}")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_EXPORT_VERIFY_URL", f"{storage['base']}{signed_path}")
     verification_log = tmp_path / "outcome.json"
-    command = [sys.executable, "-m", "exomem", "cell-export", "--verify", "--export-id", str(uuid.uuid4()),
+    command = [sys.executable, "-m", "evermatter", "cell-export", "--verify", "--export-id", EXPORT_ID,
         "--max-bytes", str(1024**3), "--archive-bytes", str(len(archive)), "--archive-sha256", packed["sha256"],
         "--archive-version-id", "exact", "--termination-log", str(verification_log)]
-    environment = {**os.environ, "EXOMEM_CLOUD_CELL": "1", "EXOMEM_CLOUD_RESOURCE_POLICY": "service-v1"}
+    environment = {**os.environ, "EVERMATTER_CLOUD_CELL": "1", "EVERMATTER_CLOUD_RESOURCE_POLICY": "service-v1"}
     result = subprocess.run(command, env=environment, capture_output=True, timeout=60)
     assert result.returncode == 0, result.stderr.decode()
     assert json.loads(verification_log.read_text()) == {**verified, "version": "exact"}
     assert storage["base"] not in verification_log.read_text()
+    # A correct digest and storage version cannot verify a different request for this cell.
+    command[command.index(EXPORT_ID)] = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    result = subprocess.run(command, env=environment, capture_output=True, timeout=60)
+    assert result.returncode == 1, result.stderr.decode()
+    assert json.loads(verification_log.read_text())["error"] == "EXPORT_FAILED"
     PartStore.objects["/completed?versionId=corrupt"] = archive[:-22] + bytes(22)
     for version in ("corrupt", "expired"):
         with pytest.raises(cloud_export.ExportRefused, match="^EXPORT_FAILED$"):
             cloud_export.verify_remote_export(f"{storage['base']}/completed?versionId={version}",
-                cell_id=CELL, archive_bytes=len(archive), archive_sha256=packed["sha256"], max_bytes=1024**3)
+                cell_id=CELL, export_id=EXPORT_ID, archive_bytes=len(archive), archive_sha256=packed["sha256"],
+                max_bytes=1024**3)
 
 
 def test_a_remote_verification_downloads_the_archive_once(vault, tmp_path, storage, monkeypatch):
@@ -204,7 +212,7 @@ def test_a_remote_verification_downloads_the_archive_once(vault, tmp_path, stora
     PartStore.objects["/completed?versionId=once"] = archive
     PartStore.ranges = []
     verified = cloud_export.verify_remote_export(f"{storage['base']}/completed?versionId=once", cell_id=CELL,
-        archive_bytes=len(archive), archive_sha256=packed["sha256"], max_bytes=1024**3)
+        export_id=EXPORT_ID, archive_bytes=len(archive), archive_sha256=packed["sha256"], max_bytes=1024**3)
     assert verified["verified"] is True
     downloaded = sum(end - start + 1 for start, end in PartStore.ranges)
     # The reads before the entries and after them may fetch a few blocks twice; a second pass fetches them all.
@@ -216,7 +224,7 @@ def test_a_refused_verification_names_its_cause_but_never_the_signed_url(vault, 
     monkeypatch.setenv("SSL_CERT_FILE", str(storage["ca"]))
     url = f"{storage['base']}/absent?versionId=none&token=a%2Fsigned%2Bpart"
     with pytest.raises(cloud_export.ExportRefused) as refused:
-        cloud_export.verify_remote_export(url, cell_id=CELL, archive_bytes=10,
+        cloud_export.verify_remote_export(url, cell_id=CELL, export_id=EXPORT_ID, archive_bytes=10,
                                           archive_sha256="0" * 64, max_bytes=1024**3)
     assert refused.value.code == "EXPORT_FAILED"
     detail = refused.value.detail
@@ -236,7 +244,8 @@ def test_a_refused_verification_names_its_cause_but_never_the_signed_url(vault, 
                         lambda *_args, **_kwargs: (_ for _ in ()).throw(RefusedRead()))
     with pytest.raises(cloud_export.ExportRefused) as refused:
         cloud_export.verify_remote_export(f"{storage['base']}/present?versionId=exact", cell_id=CELL,
-                                          archive_bytes=32, archive_sha256="0" * 64, max_bytes=1024**3)
+                                          export_id=EXPORT_ID, archive_bytes=32, archive_sha256="0" * 64,
+                                          max_bytes=1024**3)
     assert refused.value.detail == {"cause": "RefusedRead", "status": 503}
 
 
@@ -248,7 +257,8 @@ def test_a_digest_mismatch_reports_only_the_mismatch_token(vault, tmp_path, stor
     monkeypatch.setattr(vault_portability, "verify_export_stream", lambda *_args, **_kwargs: verified)
     with pytest.raises(cloud_export.ExportRefused) as refused:
         cloud_export.verify_remote_export(f"{storage['base']}/completed?versionId=exact", cell_id=CELL,
-                                          archive_bytes=64, archive_sha256="0" * 64, max_bytes=1024**3)
+                                          export_id=EXPORT_ID, archive_bytes=64, archive_sha256="0" * 64,
+                                          max_bytes=1024**3)
     assert refused.value.detail == {"mismatch": "sha256"}
 
 
@@ -317,8 +327,8 @@ def test_a_job_failure_reports_its_cause_without_source_paths_or_urls(vault, tmp
     def denied(*_args, **_kwargs):
         raise PermissionError(errno.EACCES, private_message, str(vault / "private-record.md"))
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     monkeypatch.setattr(cloud_export, "run_export", denied)
     log = tmp_path / "termination-log"
     status = cloud_export.main(["--export-id", str(uuid.uuid4()), "--part-url", "https://unused.example/part",
@@ -335,8 +345,8 @@ def test_a_portability_refusal_names_its_check_and_keeps_the_os_error_number(vau
     def vanished(*_args, **_kwargs):
         vault_portability._safe_lstat(tmp_path / "removed-during-export")
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     monkeypatch.setattr(cloud_export, "run_export", vanished)
     log = tmp_path / "termination-log"
     status = cloud_export.main(["--export-id", str(uuid.uuid4()), "--part-url", "https://unused.example/part",
@@ -357,8 +367,8 @@ def test_a_refusal_that_suppresses_its_context_reports_no_errno(vault, tmp_path,
         except OSError:
             raise cloud_export.ExportRefused(cloud_export.EXPORT_FAILED) from None
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     monkeypatch.setattr(cloud_export, "run_export", upload_refused)
     log = tmp_path / "termination-log"
     status = cloud_export.main(["--export-id", str(uuid.uuid4()), "--part-url", "https://unused.example/part",
@@ -376,8 +386,8 @@ def _export_args(vault, log, *extra):
 
 def test_an_export_without_a_grant_still_runs_and_logs_the_missing_grant(vault, tmp_path, monkeypatch, caplog):
     """Report mode: a Job rendered today carries no grant and must keep exporting."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     monkeypatch.setattr(cloud_export, "run_export", lambda *_args, **_kwargs: {"parts": 1})
     caplog.set_level(logging.INFO)
     log = tmp_path / "termination-log"
@@ -389,8 +399,8 @@ def test_an_export_without_a_grant_still_runs_and_logs_the_missing_grant(vault, 
 
 
 def test_enforce_mode_stops_an_export_before_any_part_moves(vault, tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     monkeypatch.setattr(cloud_grant, "authorize_operation", functools.partial(cloud_grant.authorize_operation, enforce=True))
     monkeypatch.setattr(cloud_export, "run_export", lambda *_args, **_kwargs: pytest.fail("a part moved"))
     log = tmp_path / "termination-log"
@@ -399,9 +409,9 @@ def test_enforce_mode_stops_an_export_before_any_part_moves(vault, tmp_path, mon
 
 
 def test_enforce_mode_stops_the_verification_read_before_it_starts(vault, tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
-    monkeypatch.setenv("EXOMEM_EXPORT_VERIFY_URL", "https://unused.example/archive")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_EXPORT_VERIFY_URL", "https://unused.example/archive")
     monkeypatch.setattr(cloud_grant, "authorize_operation", functools.partial(cloud_grant.authorize_operation, enforce=True))
     monkeypatch.setattr(cloud_export, "verify_remote_export", lambda *_args, **_kwargs: pytest.fail("a byte was read"))
     log = tmp_path / "termination-log"

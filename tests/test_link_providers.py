@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from exomem import link_providers
-from exomem.vocabulary import registry
+from evermatter import link_providers
+from evermatter.vocabulary import registry
 
 
 def _row(key: str, **attributes: object) -> registry.Entry:

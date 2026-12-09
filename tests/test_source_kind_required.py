@@ -27,12 +27,12 @@ import yaml
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_connector_boundary import sources_inbox_writer as sources_inbox_writer
 
-from exomem import adopt as adopt_module
-from exomem import commands, mutation_terminal, product_invoke
-from exomem import schema as schema_module
-from exomem.cli_ops import OpError
-from exomem.governance.principal import library_scope
-from exomem.tui.backend import ExomemBackend
+from evermatter import adopt as adopt_module
+from evermatter import commands, mutation_terminal, product_invoke
+from evermatter import schema as schema_module
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import library_scope
+from evermatter.tui.backend import ExomemBackend
 
 KB = "Knowledge Base"
 
@@ -97,8 +97,8 @@ def test_a_restricted_caller_counts_only_the_sources_it_may_see(
     """A count is an aggregate: a withheld source must not show up in it."""
     from test_governance_egress import SCOPE_ID, _external, write_rule
 
-    from exomem.governance import egress, membership, policy
-    from exomem.governance.principal import request_scope
+    from evermatter.governance import egress, membership, policy
+    from evermatter.governance.principal import request_scope
 
     scope = vault / KB / "_Governance" / "scopes" / "withheld.yaml"
     scope.parent.mkdir(parents=True, exist_ok=True)
@@ -124,8 +124,8 @@ def test_owner_connector_source_counts_and_capture_debt_ignore_hidden_sources(
     sources_inbox_writer, vault: Path, tmp_path: Path,
 ) -> None:
     """A limited owner can capture publicly without learning another connector's source debt."""
-    from exomem import state_migration
-    from exomem.governance import principal, raw_protection
+    from evermatter import state_migration
+    from evermatter.governance import principal, raw_protection
 
     _, authenticate = sources_inbox_writer
     clients = {name: authenticate(name) for name in ("limited", "full")}
@@ -204,7 +204,7 @@ def test_a_kindless_file_capture_is_refused_before_any_byte_is_fetched(
     source_schema: schema_module.SourceSchema,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     fetched: list[object] = []
     monkeypatch.setattr(
@@ -276,15 +276,15 @@ def test_a_kindless_out_of_band_upload_is_recorded_as_unclassified(
     """A person may post these bytes from the upload form, with no agent to ask."""
     from starlette.testclient import TestClient
 
-    from exomem import server, upload_tokens
+    from evermatter import server, upload_tokens
 
     secret = "upload-secret"
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "leases"))
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", secret)
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "leases"))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", secret)
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
     client = TestClient(server.build_server(require_auth=False).http_app())
     token = upload_tokens.mint(secret, scope=upload_tokens.upload_scope("source"))
 
@@ -397,8 +397,8 @@ def test_a_restricted_caller_gets_no_debt_count(
     sources_inbox_writer, vault: Path, source_schema: schema_module.SourceSchema
 ) -> None:
     """The debt count covers pages a restricted caller may not see, so it gets none."""
-    from exomem import state_migration
-    from exomem.governance.principal import request_scope
+    from evermatter import state_migration
+    from evermatter.governance.principal import request_scope
 
     _, authenticate = sources_inbox_writer
     _legacy_other_page(vault)
@@ -431,7 +431,7 @@ def test_programmatic_capture_cannot_reuse_the_tui_exception(vault: Path) -> Non
 
 
 def test_hosted_nonowner_gets_no_debt_advisory(vault: Path, source_schema) -> None:
-    from exomem.governance.principal import request_scope, resolve_rest_principal
+    from evermatter.governance.principal import request_scope, resolve_rest_principal
 
     _legacy_other_page(vault)
     with request_scope(resolve_rest_principal("tenant-capture")):

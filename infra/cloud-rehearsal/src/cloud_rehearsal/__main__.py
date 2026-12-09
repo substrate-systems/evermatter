@@ -26,12 +26,13 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import (
     build,
     catalogue_prewarm,
+    cellctl_seccomp,
     drill,
     drill_cluster,
     home_import,
@@ -61,6 +62,30 @@ from .scenarios import (
 from .shell import run, wait_for
 
 
+@dataclass(frozen=True)
+class ObjectStorageShape:
+    """The object-store shape a rehearsal mode's production readback or restore path requires."""
+
+    tls: bool
+    versioned: bool
+
+
+def object_storage_shape(args: argparse.Namespace, *, native_cli: bool) -> ObjectStorageShape:
+    """Keep each mode's HTTPS and versioning requirements in one place, so a new mode cannot split them."""
+
+    tls = native_cli or args.operator_restore_abort or args.owner_export or args.original_fixity or args.relay_throughput
+    return ObjectStorageShape(tls=tls, versioned=native_cli or args.owner_export or args.relay_throughput)
+
+
+def relay_executor_image(run_id: str, workdir: Path, ca_path: Path, *, tls_storage: bool) -> str:
+    """Build the executor for the relay measurement, with the rehearsal CA only in that disposable image."""
+    tag = f"rehearsal.local/exomem-protected-executor:{run_id}"
+    build.build_protected_executor_image(tag, labels=build.docker_labels(run_id, image=True))
+    if tls_storage:
+        return build.trust_rehearsal_ca(tag, ca_path, workdir, run_id=run_id)
+    return tag
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="exomem-cloud-rehearsal", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -84,6 +109,7 @@ def _parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--steps", default=None, help="comma-separated step numbers to run (default: all)")
     run_parser.add_argument("--cloud-import", action="store_true", help="also run the native CLI import journey after provisioning")
     run_parser.add_argument("--owner-export", action="store_true", help="run the owner export workflow after provisioning (partial proof)")
+    run_parser.add_argument("--relay-throughput", action="store_true", help="measure the protected export relay after provisioning (reporting only; never gates)")
     run_parser.add_argument("--operator-restore-abort", action="store_true", help="interrupt the shipped in-place restore after provisioning and prove recovery (partial proof; never gates a node)")
     run_parser.add_argument("--keep", action="store_true", help="leave the stack running for inspection")
     run_parser.add_argument(
@@ -266,6 +292,7 @@ async def _run(args: argparse.Namespace) -> int:
         "local_storage_coexistence": args.local_storage_coexistence,
         "native_cloud_import": args.cloud_import,
         "owner_export": args.owner_export,
+        "relay_throughput": args.relay_throughput,
         "operator_restore_abort": args.operator_restore_abort,
         "large_import": args.large_import,
         "raw_import": args.raw_import,
@@ -304,6 +331,7 @@ async def _run(args: argparse.Namespace) -> int:
             else f"only steps {sorted(only)} were selected")
     # The CLI journey needs the disposable CA in the images and versioned object storage.
     native_cli = args.cloud_import or args.large_import or args.raw_import or args.home_import
+    storage_shape = object_storage_shape(args, native_cli=native_cli)
     # These modes need a dedicated filesystem, not the runner's shared filesystem under a hostPath.
     mailbox_gib = large_import_fixture.MIN_VOLUME_GIB if args.home_import_mailbox else None
     mailbox_deadline = started + home_import.MAILBOX_RUN_BUDGET_SECONDS if args.home_import_mailbox else None
@@ -335,14 +363,15 @@ async def _run(args: argparse.Namespace) -> int:
             catalogue_tags = (build.build_catalogue_target_images(run_id, workdir, v1, len(catalogue_prewarm.RELEASES))
                               if args.catalogue_prewarm else [])
         with stage(report, "infrastructure"):
-            stack = infra.create_stack(run_id, workdir, node_storage=node_storage,
-                                       tls_storage=native_cli or args.operator_restore_abort or args.owner_export)
+            # The restore renderers accept only an HTTPS object store, as production has; the offer Job is one.
+            tls_storage = storage_shape.tls
+            stack = infra.create_stack(run_id, workdir, node_storage=node_storage, tls_storage=tls_storage)
             report.adaptations.extend(stack.adaptations)
             if node is not None:
                 node.container = stack.k3s.container
         pki = stack.pki or tls.make_pki(workdir)
         tls_stage = "import_tls" if native_cli else "owner_export_tls" if args.owner_export else "restore_tls"
-        if native_cli or args.operator_restore_abort or args.owner_export:
+        if tls_storage:
             with stage(report, tls_stage):
                 source_v1 = v1
                 v1, v2, broken = (build.trust_rehearsal_ca(tag, pki.ca_path, workdir, run_id=run_id) for tag in (v1, v2, broken))
@@ -354,7 +383,7 @@ async def _run(args: argparse.Namespace) -> int:
                 if baseline_payload != trusted_payload:
                     raise RuntimeError("the CA layer changed product or model bytes")
                 report.stages[tls_stage]["product_and_model"] = trusted_payload
-                if native_cli or args.owner_export:
+                if storage_shape.versioned:
                     from .native_import import enable_versioning
 
                     if native_cli:
@@ -366,6 +395,9 @@ async def _run(args: argparse.Namespace) -> int:
             with stage(report, "restore_writer_image"):
                 v1 = build_writer_image(stack, v1)
                 report.overlays.append("Cloud v1 image: restic delegates normally except this run's active in-place writer fixture")
+        executor_tag = None
+        if args.relay_throughput:
+            executor_tag = relay_executor_image(run_id, workdir, pki.ca_path, tls_storage=tls_storage)
         with stage(report, "images_into_k3s"):
             built = build.BuiltImages(
                 cell_v1=build.load_into_k3s(stack.k3s.container, v1),
@@ -375,6 +407,7 @@ async def _run(args: argparse.Namespace) -> int:
                 cellctl=build.load_into_k3s(stack.k3s.container, cellctl_tag),
                 gateway_build=args.gateway_build,
                 build_seconds={},
+                protected_executor=(build.load_into_k3s(stack.k3s.container, executor_tag) if executor_tag else None),
             )
             catalogue_images = tuple(build.load_into_k3s(stack.k3s.container, tag) for tag in catalogue_tags)
             run(["docker", "pull", "--quiet", images.TRAEFIK], timeout=900)
@@ -416,7 +449,7 @@ async def _run(args: argparse.Namespace) -> int:
             control = substrate.start(stack, source, pki, build.CELL_REPOSITORY,
                                       exports_enabled=args.owner_export)
             resolver = Resolver(pki.ca_path, {tls.SUBSTRATE_HOST: control.edge_host_port, tls.MCP_HOST: stack.k3s.ingress_host_port})
-            _wait_json(resolver, f"{substrate.PUBLIC_BASE_URL}/.well-known/oauth-authorization-server/api/exomem/oauth", "Substrate")
+            _wait_json(resolver, f"{substrate.PUBLIC_BASE_URL}/.well-known/oauth-authorization-server/api/evermatter/oauth", "Substrate")
             report.stages["substrate"]["egress_sealed"] = substrate.sealed_egress_refused(control)
             if not report.stages["substrate"]["egress_sealed"]:
                 raise RuntimeError("Substrate's network is not sealed: a TEST-NET address did not fail with no route")
@@ -454,6 +487,7 @@ async def _run(args: argparse.Namespace) -> int:
             if local_domain:
                 report.stages["platform"]["storage_node"] = platform.label_storage_node(stack, deployed)
             platform.wait_rollout(stack, platform.CLOUD_NAMESPACE, "cellctl")
+            report.stages["platform"]["cellctl_seccomp"] = cellctl_seccomp.probe(stack, platform.CLOUD_NAMESPACE)
             platform.wait_rollout(stack, platform.CLOUD_NAMESPACE, "exomem-cloud-gateway")
             platform.wait_rollout(stack, platform.EDGE_NAMESPACE, "rehearsal-traefik")
             _wait_json(resolver, f"https://{tls.MCP_HOST}/.well-known/oauth-protected-resource{substrate.MCP_PATH}", "the gateway through ingress")
@@ -462,6 +496,7 @@ async def _run(args: argparse.Namespace) -> int:
                       raw_import=raw_plan,
                       home_import=home_plan,
                       owner_export_image=v1 if args.owner_export else None,
+                      relay_throughput=args.relay_throughput,
                       operator_restore_abort=args.operator_restore_abort, large_import=plan, release_rollout=args.release,
                       original_fixity=original_fixity.FixityPlan(
                           originals=args.original_fixity_originals, mean_bytes=args.original_fixity_mean_kib * 1024,

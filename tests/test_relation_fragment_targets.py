@@ -7,21 +7,24 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     audit,
     commands,
+    context_refs,
     deferred_index,
     dreamer_families,
     epistemic_graph,
     freshness,
+    memory_refs,
     relation_census,
+    semantic_contract,
     semantic_language_registry,
     sensed_model,
     vocabulary_projection,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
 
 KB = "Knowledge Base/Notes/Insights"
 TARGET = f"{KB}/frag-target.md"
@@ -175,6 +178,43 @@ def test_relation_row_fragment_lands_on_the_rich_unit_and_keeps_its_source_ancho
     assert edge["source_anchor"] == "src-rich"
 
 
+def test_graph_context_seeds_from_a_unit_ref_issued_before_the_scheme_change(
+    tmp_path: Path,
+) -> None:
+    """An agent may still hold a unit ref that the earlier release issued in the stored scheme."""
+    root, _index = _built(tmp_path)
+    emitted = f"{memory_refs.memory_ref(TARGET_ID)}#rich-1"
+    with request_scope(owner_principal(surface="mcp")):
+        legacy = epistemic_graph.graph_context(root, unit_ref=context_refs.stored(emitted), depth=1)
+        current = epistemic_graph.graph_context(root, unit_ref=emitted, depth=1)
+    assert legacy["unit_status"] == current["unit_status"] == "found"
+    assert legacy["seeds"] == current["seeds"] != []
+
+
+def test_a_rich_unit_relation_keeps_its_fact_identity_when_the_emitted_scheme_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rich unit's relation keeps one identity across the writer switch (design D0)."""
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
+
+    def identities(directory: Path, scheme: str) -> list[str]:
+        """The relation identities of a vault built and read while the writer emits ``scheme``."""
+        monkeypatch.setattr(context_refs, "SCHEME", scheme)
+        monkeypatch.setattr(memory_refs, "REF_PREFIX", f"{scheme}://{memory_refs.NAMESPACE}")
+        root = _vault(directory)
+        corpus = semantic_contract.build_corpus_context(root)
+        return [
+            fact.identity
+            for fact in semantic_contract.writer_authored_facts(corpus.pages[SOURCE], corpus)
+            if fact.origin == "semantic_relation"
+        ]
+
+    old_scheme, new_scheme = context_refs.SCHEMES
+    before = identities(tmp_path / "before", old_scheme)
+    after = identities(tmp_path / "after", new_scheme)
+    assert before and after == before
+
+
 def test_public_note_rename_preserves_exact_relation_destination(tmp_path: Path) -> None:
     root, _index = _built(tmp_path)
     unit_ref = f"exomem://memory/{TARGET_ID}#rich-1"
@@ -189,13 +229,15 @@ def test_public_note_rename_preserves_exact_relation_destination(tmp_path: Path)
         )
         context = epistemic_graph.graph_context(root, path=SOURCE, depth=1)
     assert current["status"] == "found"
-    assert current["unit"]["unit_ref"] == before["unit"]["unit_ref"] == unit_ref
+    # Read by the stored spelling; the unit the read builds carries the emitted one.
+    emitted = f"{memory_refs.memory_ref(TARGET_ID)}#rich-1"
+    assert current["unit"]["unit_ref"] == before["unit"]["unit_ref"] == emitted
     assert current["unit"]["content"] == before["unit"]["content"]
     assert current["parent"]["path"] == moved
     edge, = [edge for edge in context["edges"] if edge["relation_type"] == "answers"]
     target, = [node for node in context["nodes"] if node["node_key"] == edge["dst_key"]]
     assert target["path"] == moved
-    assert target["metadata"]["unit_ref"] == unit_ref
+    assert target["metadata"]["unit_ref"] == emitted
     assert f"{KB}/renamed-target#rich-1" in (root / SOURCE).read_text(encoding="utf-8")
     assert not (root / TARGET).exists()
 

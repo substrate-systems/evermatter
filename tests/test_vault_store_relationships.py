@@ -7,15 +7,15 @@ import time
 from dataclasses import replace
 
 import pytest
-from test_identity_readers import flip_the_emitted_scheme
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, stored_body, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import (
+from evermatter import (
     commands,
+    context_refs,
     find,
     held_operation,
     memory_refs,
@@ -28,15 +28,15 @@ from exomem import (
     unit_edges,
     vault_portability,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.governance.principal import (
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     library_scope,
     request_scope,
 )
-from exomem.vault_store import (
+from evermatter.vault_store import (
     derivation,
     held,
     importer,
@@ -45,7 +45,7 @@ from exomem.vault_store import (
     relationships,
     write,
 )
-from exomem.vault_store import read as store_read
+from evermatter.vault_store import read as store_read
 
 
 def test_relationship_only_commit_queues_both_pages_without_changing_their_bytes(
@@ -211,7 +211,7 @@ def test_assess_anchors_the_far_end_and_later_changes_only_relationships(
                      "denied_scope_ids": [withheld, residual], "writable_scope_ids": [source_scope]}],
     }
     with monkeypatch.context() as host, request_scope(external_editor):
-        host.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+        host.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
         target_update = {key: value for key, value in update.items() if key != "unit"}
         target_update.update(unit_ref=claim.unit_ref, expected_fingerprint=claim.fingerprint)
         rule = scopes.parent / "rules/secret-external.yaml"
@@ -221,7 +221,7 @@ def test_assess_anchors_the_far_end_and_later_changes_only_relationships(
             profile["clients"][0]["denied_scope_ids"] = [residual] if ceiling == 5 else [withheld, residual]
             config.write_text(json.dumps(profile))
             if ceiling == 5:
-                from exomem.governance import egress
+                from evermatter.governance import egress
 
                 assert egress.release_level_for(served, target_path, record=False) == 5
             with pytest.raises(ValueError, match="RELATIONSHIP_END_NOT_FOUND") as hidden:
@@ -251,7 +251,10 @@ def test_assess_anchors_the_far_end_and_later_changes_only_relationships(
     assert set(rows(served, """
         SELECT alias.old_ref FROM store_unit_aliases AS alias
         JOIN store_relationships AS edge ON alias.unit_id = edge.target_unit_id
-    """)) == {(old.unit_ref,), (f"{old.parent_ref}#unit-{old.fingerprint}",)}
+    """)) == {
+        (context_refs.stored(old.unit_ref),),
+        (context_refs.stored(f"{old.parent_ref}#unit-{old.fingerprint}"),),
+    }
     assert rows(served, "SELECT reason FROM store_relationship_history") == [("Record the support.",)]
     page_revisions = "SELECT path,revision,sha256 FROM store_pages WHERE path IN (?,?) ORDER BY path"
     before = rows(served, page_revisions, source_path, target_path)
@@ -594,9 +597,9 @@ def test_a_save_whose_call_deadline_the_preparation_spent_still_proves_its_relat
 def test_personal_recall_omits_a_claim_replaced_by_a_stored_link(served, writer, monkeypatch):  # noqa: F811
     from test_context_catalogue import _built
 
-    from exomem import lexstore
-    from exomem.collection_store.preview import unbound
-    from exomem.writer_lease import invoke_command
+    from evermatter import lexstore
+    from evermatter.collection_store.preview import unbound
+    from evermatter.writer_lease import invoke_command
 
     predecessor = "Knowledge Base/Notes/Observations/Beacon.md"
     successor = "Knowledge Base/Notes/Observations/Inspection.md"
@@ -628,7 +631,7 @@ def test_personal_recall_omits_a_claim_replaced_by_a_stored_link(served, writer,
         assert receipt["mutated"]
         assert b"supersedes" not in stored_body(served, successor)
         with unbound():
-            monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+            monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
             lexstore.ensure_fresh(served)
             _built(served).close()
             recall = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
@@ -796,6 +799,66 @@ def test_a_relationship_hub_has_bounded_reads_and_a_complete_portable_file(serve
     assert rows(served, "SELECT COUNT(*) FROM store_relationship_history WHERE action='retire'") == [(len(edge_ids),)]
 
 
+def test_a_refused_relations_file_keeps_the_identity_inventory_warm(served, writer, monkeypatch):  # noqa: F811
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the rule.",
+        puts=(write.PagePut(ALPHA, b"# Alpha\n\n- [rule] Check the tide. ^tide\n"),
+              write.PagePut(BETA, b"# Beta\n\n- [rule] Light the lamp. ^lamp\n")),
+        relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide"),
+                        relationships.UnitIdentity("lamp-id", BETA, "lamp")),
+            added=(relationships.Relationship("link-id", "tide-id", "supports", "lamp-id"),),
+        ),
+    ))
+    relations = {relationship_files.path_for(ALPHA), relationship_files.path_for(BETA)}
+    publish = projector._publish
+
+    def locked(filesystem, rel, *args, **kwargs):
+        if rel in relations:
+            raise PermissionError("another program holds the relations file")
+        return publish(filesystem, rel, *args, **kwargs)
+
+    monkeypatch.setattr(projector, "_publish", locked)
+    projection = projector.Projector(served, run=lambda work: work(writer))
+    for _ in range(3):
+        reserved_paths._baseline_identity_catalogue(served, background=True)
+        assert projection.run_pass().deferred
+        # The refusal changed no name, so the inventory stays warm and the next pass walks nothing.
+        assert reserved_paths.identity_catalogue_ready(served)
+    assert not any((served / rel).exists() for rel in relations)
+
+
+def test_a_relations_file_projected_after_a_standby_walk_keeps_the_carried_inventory(served, writer):  # noqa: F811
+    """The outgoing worker projects a relationship after the standby's walk, which advances the token.
+
+    The change log names the new relations files, so the promotion check brings the standby's
+    inventory forward over them instead of discarding it for a new walk.
+    """
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the rules.",
+        puts=(write.PagePut(ALPHA, b"# Alpha\n\n- [rule] Check the tide. ^tide\n"),
+              write.PagePut(BETA, b"# Beta\n\n- [rule] Light the lamp. ^lamp\n")),
+        relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide"),
+                        relationships.UnitIdentity("lamp-id", BETA, "lamp")),
+            added=(relationships.Relationship("link-id", "tide-id", "supports", "lamp-id"),),
+        ),
+    ))
+    reserved_paths.invalidate_identity_catalogue(served)
+    standby = reserved_paths._baseline_identity_catalogue(served)
+    assert not projector.Projector(served, run=lambda work: work(writer)).run_pass().deferred
+    projected = reserved_paths._lstat_identity(served / relationship_files.path_for(ALPHA))
+    assert standby.descriptor_for(projected) is None
+
+    assert reserved_paths.identity_catalogue_refusal(served) is None
+
+    carried = reserved_paths._baseline_identity_catalogue(served)
+    assert carried.generation != standby.generation
+    assert carried.descriptor_for(projected) == reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+
+
 def test_moving_a_target_refreshes_other_pages_relations_files(served, writer):  # noqa: F811
     first = b"# Alpha\n\n- [rule] Check the tide. ^tide\n"
     second = b"# Beta\n\n- [rule] Light the lamp. ^lamp\n"
@@ -815,6 +878,10 @@ def test_moving_a_target_refreshes_other_pages_relations_files(served, writer): 
     alpha = served / relationship_files.path_for(ALPHA)
     beta = served / relationship_files.path_for(BETA)
     assert beta.exists()
+    old_identity = reserved_paths._lstat_identity(beta)
+    assert reserved_paths._published_identity_catalogue(served).descriptor_for(old_identity) == (
+        reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+    )
     with alpha.open("rb") as encoded:
         assert relationship_files.parse(encoded).target_units[0].parent_path == BETA
 
@@ -836,7 +903,13 @@ def test_moving_a_target_refreshes_other_pages_relations_files(served, writer): 
         relations = relationship_files.parse(encoded)
     assert relations.target_units[0].parent_path == moved
     assert relations.target_units[0].id == "lamp-id" and relations.relationships[0].id == "link-id"
-    assert not beta.exists() and (served / relationship_files.path_for(moved)).exists()
+    moved_artifact = served / relationship_files.path_for(moved)
+    assert not beta.exists() and moved_artifact.exists()
+    catalogue = reserved_paths._published_identity_catalogue(served)
+    assert catalogue.descriptor_for(old_identity) is None
+    assert catalogue.descriptor_for(reserved_paths._lstat_identity(moved_artifact)) == (
+        reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+    )
     assert rows(served, "SELECT dst_page_key FROM graph_edges WHERE edge_key='stored:page-target'") == [
         (f"file:{moved}",),
     ]
@@ -907,7 +980,7 @@ def test_moving_a_page_only_target_before_projection_keeps_its_witness_until_ret
 
 
 def test_a_rename_into_a_vacant_path_preserves_both_old_and_current_targets(served, writer):  # noqa: F811
-    from exomem import audit, memory_refs
+    from evermatter import audit, memory_refs
 
     other = "Knowledge Base/Notes/Lantern.md"
     alpha_id = "e8f840b6-3cf8-44cf-ab95-12d05683a194"
@@ -953,16 +1026,60 @@ def test_a_rename_into_a_vacant_path_preserves_both_old_and_current_targets(serv
     assert page.total == 2
     assert {edge.relationship.id for edge in page.edges} == {"new-unit", "new-page"}
     assert {(item.path, item.meta.get("unit_id"), item.meta.get("page_ref"))
-            for item in orphaned} == {(BETA, "old-lamp", None), (BETA, None, beta_ref)}
+            for item in orphaned} == {
+        (BETA, "old-lamp", None),
+        (BETA, None, context_refs.stored(beta_ref)),
+    }
     with (served / relationship_files.path_for(ALPHA)).open("rb") as encoded:
         portable = relationship_files.parse(encoded)
     assert {(end.parent_path, end.anchor, end.parent_ref) for end in portable.target_units} == {
-        (BETA, "lamp", beta_ref), (BETA, "lamp", other_ref),
+        (BETA, "lamp", context_refs.stored(beta_ref)),
+        (BETA, "lamp", context_refs.stored(other_ref)),
     }
 
 
+def test_an_observation_links_a_page_named_by_its_memory_ref_and_a_hidden_ref_reads_as_missing(
+    served, writer,  # noqa: F811
+):
+    """Defect (2026-12-06): an observation that linked a page by the memory ref read_page returns was
+    refused RELATIONSHIP_END_NOT_FOUND although the page existed; the same page named by path saved."""
+    source_path = "Knowledge Base/Notes/Observations/Tide.md"
+    photo_path = "Knowledge Base/Sources/Photograph/Harbour/2026-12-06 tide table.jpg.md"
+    hidden_path = "Knowledge Base/Archive/Chart.md"
+    photo_id = "5f0c6a52-9d3e-4c1b-8a7f-2e6d4b9c1a30"
+    hidden_id = "7a1e2b3c-4d5e-4f60-8a9b-0c1d2e3f4a5b"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the pages.",
+        puts=(
+            write.PagePut(source_path, b"---\ntitle: Tide\ntype: insight\nstatus: active\n---\n\n# Tide\n"),
+            write.PagePut(photo_path, f"---\ntype: source\ntitle: Tide table\nexomem_id: {photo_id}\n---\n\n# Tide table\n".encode()),
+            write.PagePut(hidden_path, f"---\ntype: source\ntitle: Chart\nexomem_id: {hidden_id}\n---\n\n# Chart\n".encode()),
+        ),
+    ))
+    (served / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Archive\n")
+    observe = dict(path=source_path, operation="add", category="finding", content="The table lists two high tides.")
+
+    saved = commands.op_observe_memory(
+        served, **observe, relations=[{"kind": "evidenced_by", "target": f"exomem://memory/{photo_id}"}],
+    )
+
+    assert saved["mutated"]
+    with library_scope():
+        linked = unit_edges.relationship_page(served, source_path, saved["unit"]["anchor"])
+    assert [edge.target_path for edge in linked.edges] == [photo_path]
+    with pytest.raises(ValueError, match="RELATIONSHIP_END_NOT_FOUND") as hidden:
+        commands.op_observe_memory(
+            served, **observe, relations=[{"kind": "evidenced_by", "target": f"exomem://memory/{hidden_id}"}],
+        )
+    with pytest.raises(ValueError, match="RELATIONSHIP_END_NOT_FOUND") as missing:
+        commands.op_observe_memory(served, **observe, relations=[
+            {"kind": "evidenced_by", "target": "exomem://memory/00000000-0000-4000-8000-000000000000"},
+        ])
+    assert str(hidden.value) == str(missing.value)
+
+
 def test_relationships_can_read_endpoints_on_a_read_only_reference(served, writer):  # noqa: F811
-    from exomem import audit
+    from evermatter import audit
 
     manual = "Reference/Manual.md"
     source_path = "Knowledge Base/Notes/Observations/Tide.md"
@@ -1011,8 +1128,8 @@ def test_relationships_can_read_endpoints_on_a_read_only_reference(served, write
     }
 
 
-def test_after_the_scheme_flips_a_linked_unit_keeps_its_stored_identity(
-    served, writer, monkeypatch,  # noqa: F811
+def test_a_unit_linked_before_the_writer_changed_keeps_its_stored_identity(
+    served, writer,  # noqa: F811
 ):
     ids = {ALPHA: memory_refs.new_id(), BETA: memory_refs.new_id()}
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the rules.", puts=(
@@ -1021,13 +1138,13 @@ def test_after_the_scheme_flips_a_linked_unit_keeps_its_stored_identity(
     )))
     vault_module.batch_atomic_write((), vault_root=served, _relationship_change=relationships.Change(
         actor="owner",
-        identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide", memory_refs.memory_ref(ids[ALPHA])),
-                    relationships.UnitIdentity("lamp-id", BETA, "lamp", memory_refs.memory_ref(ids[BETA]))),
+        # The identities an earlier release stored, in the scheme it wrote.
+        identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide", f"exomem://memory/{ids[ALPHA]}"),
+                    relationships.UnitIdentity("lamp-id", BETA, "lamp", f"exomem://memory/{ids[BETA]}")),
         added=(relationships.Relationship("edge-id", "tide-id", "supports", "lamp-id"),),
         reason="Link the two rules.",
     ))
 
-    flip_the_emitted_scheme(monkeypatch)
     plan = unit_edges.plan_change(
         served, source=unit_edges.End(ALPHA, "tide", memory_refs.memory_ref(ids[ALPHA])),
         targets=(("supports", unit_edges.End(BETA, "lamp", memory_refs.memory_ref(ids[BETA]))),),

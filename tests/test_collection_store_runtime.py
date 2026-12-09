@@ -1,23 +1,35 @@
 """Cached preview operations and real replica handoff share one lifetime."""
 
+import hashlib
+import json
 import os
 import shutil
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 
 import pytest
 from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
 
-from exomem import held_fs, state_paths
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import capability, connection, replica, schema, views
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.runtime import CollectionStoreRuntime
-from exomem.vault_store import resident_catalogue
-from exomem.writer_lease import LeaseConfig, LeaseManager, LeaseRecord
+from evermatter import held_fs, reserved_paths, state_paths
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
+    capability,
+    connection,
+    replica,
+    schema,
+    snapshot,
+    takeover,
+    views,
+)
+from evermatter.collection_store import runtime as store_runtime
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.runtime import CollectionStoreRuntime
+from evermatter.vault_store import resident_catalogue
+from evermatter.writer_lease import LeaseConfig, LeaseManager, LeaseRecord
 
 
 class Client:
@@ -57,7 +69,7 @@ def test_idle_release_waits_for_preview_read_borrower(tmp_path, monkeypatch):
         state_dir=tmp_path / "lease", idle_release_seconds=1,
     ), client=client)
     manager.ensure_writer()
-    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
     manager._last_activity_monotonic -= 10
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
         with preview_store(root, handle) as writer, writer.read_snapshot():
@@ -82,17 +94,417 @@ def runtime(tmp_path):
         pass
     runtime = CollectionStoreRuntime(root, manager, authority_check=lambda: True)
     yield runtime
-    if runtime._handle is not None:
-        runtime._handle.close()
+    # A publication that a test left due may still borrow the cached writer. Stop the publisher,
+    # then retire the writer through the runtime, which waits for that borrow to end.
     manager._stop.set()
+    if runtime._handle is not None and not runtime.retire_idle_handle(drain_seconds=5):
+        runtime._handle.close()
 
 
 def _create(runtime):
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     with preview_store(runtime.root, runtime):
         return record_memory(runtime.root, "create", manifest_path=manifest_path(),
                              manifest_text=manifest_text(), why="capture", scaffold=False)
+
+
+@pytest.mark.parametrize("metadata_fault", [
+    None, schema.META_LAST_PUBLISHED_REPLICA_SHA256, schema.META_REPLICA_DIVERGENCE,
+], ids=["no-fault", "watch-fault", "publication-fault"])
+def test_foreign_replica_fences_writes_during_catalogue_warm(runtime, monkeypatch, metadata_fault):
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    path = replica.replica_path(runtime.root)
+    foreign = path.read_bytes() + b"\0"
+    path.write_bytes(foreign)
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: 60.0)
+    monkeypatch.setattr(store_runtime, "WATCH_SECONDS", 0.05)
+    failed = False
+    read_meta = runtime._meta
+
+    def temporarily_locked(*keys):
+        nonlocal failed
+        if not failed and metadata_fault in keys:
+            failed = True
+            raise sqlite3.OperationalError("database is locked")
+        return read_meta(*keys)
+
+    if metadata_fault is not None:
+        monkeypatch.setattr(runtime, "_meta", temporarily_locked)
+
+    runtime.record_admission(token)
+
+    deadline = time.monotonic() + 5
+    while not any(path.parent.glob(".foreign-*")):
+        assert time.monotonic() < deadline, "the publisher did not preserve the foreign replica"
+        time.sleep(0.05)
+    with preview_store(runtime.root, runtime) as writer:
+        with pytest.raises(connection.CollectionStoreError, match="COLLECTION_STORE_DIVERGED"):
+            writer.append_record(CID, item={"title": "Refused"}, item_key=KEY, why="capture")
+    assert [file.read_bytes() for file in path.parent.glob(".foreign-*")] == [foreign]
+    assert failed is (metadata_fault is not None)
+
+
+def test_a_foreign_replica_that_keeps_failing_backs_off_and_logs_once(monkeypatch, caplog):
+    publishers = []
+
+    def refused(self):
+        publishers.append(threading.get_ident())
+        raise connection.CollectionStoreError("COLLECTION_STORE_FLUSH_PENDING", "the gate is held")
+
+    class Stop:
+        """The manager's stop event, which records each pause and ends the loop after eight."""
+
+        def __init__(self):
+            self.pauses, self.done = [], threading.Event()
+
+        def is_set(self):
+            return self.done.is_set()
+
+        def wait(self, seconds):
+            self.pauses.append(seconds)
+            if len(self.pauses) == 8:
+                self.done.set()
+            return self.done.is_set()
+
+    class Manager:
+        _stop = Stop()
+        _store_closed = False
+
+    class Runtime:
+        manager = Manager()
+
+    monkeypatch.setattr(store_runtime._Publisher, "tick", refused)
+    with caplog.at_level("DEBUG", logger=store_runtime.logger.name):
+        publisher = store_runtime._Publisher(Runtime())
+        with publisher.condition:
+            publisher.foreign = True
+            publisher.condition.notify()
+        assert Manager._stop.done.wait(30), "the publisher did not retry eight times"
+
+    # Without the backoff the foreign replica retried and logged a traceback every 50 ms.
+    first = store_runtime.WATCH_SECONDS
+    assert Manager._stop.pauses == [
+        min(store_runtime.PUBLISH_INTERVAL_SECONDS, first * 2 ** attempt) for attempt in range(8)
+    ]
+    ours = [record.levelname for record in caplog.records if record.thread == publishers[0]]
+    assert ours == ["WARNING"] + ["DEBUG"] * 7
+
+
+@pytest.mark.parametrize("topology", ["hard-link", "symlink"])
+def test_replica_link_fences_writes_during_catalogue_warm_without_staging(runtime, monkeypatch, topology):
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    path = replica.replica_path(runtime.root)
+    original = path.read_bytes()
+    before = takeover.replica_signature(runtime.root)
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 20.0)
+    runtime.record_admission(token)
+    runtime._publisher.tick()
+
+    alias = path.with_name("replica-alias")
+    if topology == "hard-link":
+        os.link(path, alias)
+    else:
+        path.rename(alias)
+        try:
+            path.symlink_to(alias.name)
+        except OSError as error:
+            alias.rename(path)
+            pytest.skip(f"symbolic links are unavailable: {error}")
+    assert takeover.replica_signature(runtime.root) == before
+
+    def stage_unexpectedly(*_args, **_kwargs):
+        pytest.fail("topology verification tried to stage a snapshot")
+
+    monkeypatch.setattr(replica.snapshot, "staged_collection_snapshot", stage_unexpectedly)
+    with ThreadPoolExecutor(max_workers=1) as publisher:
+        with manager.reserved_identity_guard(
+            runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
+        ):
+            with pytest.raises(connection.CollectionStoreError, match="replica file has ambiguous identity"):
+                publisher.submit(runtime._publisher.tick).result(timeout=5)
+    with preview_store(runtime.root, runtime) as writer:
+        with pytest.raises(connection.CollectionStoreError, match="COLLECTION_STORE_DIVERGED"):
+            writer.append_record(CID, item={"title": "Refused"}, item_key=KEY, why="capture")
+    assert path.read_bytes() == alias.read_bytes() == original
+    assert os.path.samefile(path, alias)
+    assert path.is_symlink() is (topology == "symlink")
+
+
+@pytest.mark.parametrize("phase", [None, "staging", "ready"])
+def test_replica_verification_fences_foreign_bytes_while_the_inventory_holds_the_gate(runtime, monkeypatch, phase):
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    path = replica.replica_path(runtime.root)
+    original = path.read_bytes()
+    if phase is not None:
+        with (
+            manager._store_publication_window(token, patience=1),
+            runtime._publication_writer(token, borrow_cached=True) as writer,
+        ):
+            publisher = replica._Publisher(runtime.root, writer, lambda: True, time.monotonic() + 10, None)
+            with publisher.bound():
+                pending = publisher.begin()
+                if phase == "ready":
+                    pending.update(phase=phase, sha256="1" * 64, **publisher.identity)
+                    publisher.bookkeeping({schema.META_PENDING_REPLICA_PUBLICATION: json.dumps(pending)})
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    monkeypatch.setattr(store_runtime, "_BUSY_RETRY_SECONDS", 0)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 20.0)
+    runtime.record_admission(token)
+    runtime._publisher.tick()
+    foreign = original + b"\0"
+    path.write_bytes(foreign)
+    handle = runtime._handle
+
+    with ThreadPoolExecutor(max_workers=1) as publisher:
+        with manager.reserved_identity_guard(
+            runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
+        ):
+            with pytest.raises(connection.CollectionStoreError, match="unexpected replica target"):
+                publisher.submit(runtime._publisher.tick).result(timeout=5)
+            assert path.read_bytes() == foreign
+            assert runtime._handle is handle
+            with preview_store(runtime.root, runtime) as writer:
+                with pytest.raises(connection.CollectionStoreError, match="COLLECTION_STORE_DIVERGED"):
+                    writer.append_record(CID, item={"title": "Refused"}, item_key=KEY, why="capture")
+
+    assert path.read_bytes() == foreign
+    assert not list(path.parent.glob(".foreign-*"))
+
+
+def test_an_adopted_replica_waits_out_the_inventory_gate_and_then_settles(runtime, monkeypatch):
+    """Defect, too: each gated tick hashed the whole adopted replica again, once a second."""
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    path = replica.replica_path(runtime.root)
+    adopted = path.read_bytes() + b"\0"
+    path.write_bytes(adopted)
+    # The metadata owner adopt-local records for a replica this store did not publish.
+    with (
+        manager._store_publication_window(token, patience=1),
+        runtime._publication_writer(token, borrow_cached=True) as writer,
+    ):
+        publisher = replica._Publisher(runtime.root, writer, lambda: True, time.monotonic() + 10, None)
+        with publisher.bound():
+            publisher.bookkeeping({
+                schema.META_LAST_PUBLISHED_REPLICA_SHA256: None,
+                schema.META_PUBLISHED_REPLICA_HEAD: None,
+                schema.META_PUBLISHED_REPLICA_EPOCH: None,
+                schema.META_ADOPTED_FOREIGN_REPLICA: hashlib.sha256(adopted).hexdigest(),
+            })
+    pause = [float("inf")]
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: pause[0])
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    monkeypatch.setattr(store_runtime, "WATCH_SECONDS", 0)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 20.0)
+    runtime.record_admission(token)
+
+    digest = replica._Publisher.digest
+    gated_hashes = []
+    monkeypatch.setattr(replica._Publisher, "digest",
+                        lambda self, *args, **kwargs: gated_hashes.append(1) or digest(self, *args, **kwargs))
+
+    with ThreadPoolExecutor(max_workers=1) as publisher:
+        with manager.reserved_identity_guard(
+            runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
+        ):
+            publisher.submit(runtime._publisher.tick).result(timeout=5)
+            runtime._publisher.retry = None
+            publisher.submit(runtime._publisher.tick).result(timeout=5)
+        assert path.read_bytes() == adopted
+        assert gated_hashes == []
+        monkeypatch.setattr(replica._Publisher, "digest", digest)
+        pause[0] = 0
+        publisher.submit(runtime._publisher.tick).result(timeout=5)
+
+    assert [file.read_bytes() for file in path.parent.glob(".foreign-*")] == [adopted]
+    assert runtime.replica_state(takeover.replica_watch_signature(runtime.root)) == "published"
+    with preview_store(runtime.root, runtime) as writer:
+        writer.append_record(CID, item={"title": "Kept"}, item_key=KEY, why="capture")
+
+
+def test_a_replica_open_refused_during_a_swap_is_tried_again(runtime, monkeypatch):
+    """Catches a watch that fails its tick and backs off while Windows refuses the open of a replica being replaced."""
+    from evermatter import vault_portability
+
+    opened = vault_portability._open_regular_source_native
+    calls = []
+
+    def refused_once(path, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            raise PermissionError(13, "Access is denied", str(path))
+        return opened(path, **kwargs)
+
+    monkeypatch.setattr(vault_portability, "_open_regular_source_native", refused_once)
+    monkeypatch.setattr(store_runtime, "_SWAP_OPEN_PAUSE_SECONDS", 0)
+
+    assert runtime.replica_state(takeover.replica_watch_signature(runtime.root)) == "published"
+    assert len(calls) == 2
+
+
+def test_replica_verification_hashes_restored_published_bytes_once_while_the_inventory_holds_the_gate(
+    runtime, monkeypatch,
+):
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    path = replica.replica_path(runtime.root)
+    original = path.read_bytes()
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    monkeypatch.setattr(store_runtime, "WATCH_SECONDS", 0)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 20.0)
+    runtime.record_admission(token)
+    runtime._publisher.tick()
+    # A briefly replaced replica marks the watch foreign; then the published bytes return.
+    path.write_bytes(original + b"\0")
+    runtime._publisher.watch()
+    path.write_bytes(original)
+    hashes = []
+    file_sha256 = snapshot._file_sha256
+    monkeypatch.setattr(snapshot, "_file_sha256", lambda *args: hashes.append(args) or file_sha256(*args))
+
+    with ThreadPoolExecutor(max_workers=1) as publisher:
+        with manager.reserved_identity_guard(
+            runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
+        ):
+            for _ in range(3):
+                publisher.submit(runtime._publisher.tick).result(timeout=5)
+
+    assert len(hashes) == 1
+    assert path.read_bytes() == original
+    assert runtime._meta(schema.META_REPLICA_DIVERGENCE) == [None]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows pins the managed root during verification")
+@pytest.mark.parametrize("boundary", ["digest", "directory", "absence"])
+def test_replica_verification_rejects_a_displaced_managed_root(runtime, monkeypatch, boundary):
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    path = replica.replica_path(runtime.root)
+    original = path.read_bytes()
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
+    runtime.record_admission(token)
+    runtime._publisher.tick()
+    path.write_bytes(original + b"\0")
+    managed_root = path.parent.parent
+    displaced = runtime.root / "displaced"
+    if boundary == "digest":
+        read_digest = replica.snapshot._file_sha256
+
+        def replace_before_digest_acceptance(descriptor, progress):
+            found = read_digest(descriptor, progress)
+            managed_root.rename(displaced)
+            path.parent.mkdir(parents=True)
+            path.write_bytes(original)
+            return found
+
+        monkeypatch.setattr(replica.snapshot, "_file_sha256", replace_before_digest_acceptance)
+    else:
+        with held_fs.acquire(runtime.root).require() as filesystem:
+            filesystem_type = type(filesystem)
+        open_parent = filesystem_type.parent
+        replica_directory = path.parent.relative_to(runtime.root).as_posix()
+
+        def observe_other_tree(filesystem, relative, **options):
+            if relative != replica_directory or options:
+                return open_parent(filesystem, relative, **options)
+            managed_root.rename(displaced)
+            managed_root.mkdir()
+            if boundary == "directory":
+                path.parent.mkdir()
+                path.write_bytes(original + b"\0")
+            try:
+                return open_parent(filesystem, relative, **options)
+            finally:
+                managed_root.rename(runtime.root / "other-tree")
+                displaced.rename(managed_root)
+                path.write_bytes(original)
+
+        monkeypatch.setattr(filesystem_type, "parent", observe_other_tree)
+    with ThreadPoolExecutor(max_workers=1) as publisher:
+        with manager.reserved_identity_guard(
+            runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
+        ):
+            publisher.submit(runtime._publisher.tick).result(timeout=5)
+    assert runtime._meta(schema.META_REPLICA_DIVERGENCE) == [None]
+    assert path.read_bytes() == original
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows pins the replica directory during verification")
+def test_replica_verification_checks_a_ready_aside_in_the_held_replica_directory(runtime, monkeypatch):
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    target = replica.replica_path(runtime.root)
+    predecessor = target.read_bytes()
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
+    runtime.record_admission(token)
+    runtime._publisher.tick()
+    with (
+        manager._store_publication_window(token, patience=1),
+        runtime._publication_writer(token, borrow_cached=True) as writer,
+    ):
+        publisher = replica._Publisher(runtime.root, writer, lambda: True, time.monotonic() + 10, None)
+        with publisher.bound():
+            pending = publisher.begin()
+            pending.update(phase="ready", sha256="1" * 64, **publisher.identity)
+            publisher.bookkeeping({schema.META_PENDING_REPLICA_PUBLICATION: json.dumps(pending)})
+    workspace = target.parent / pending["workspace_leaf"]
+    aside = workspace / f".exomem-collection-replica-aside-{pending['token']}"
+    target.rename(aside)
+    with held_fs.acquire(runtime.root).require() as filesystem:
+        filesystem_type = type(filesystem)
+    open_parent = filesystem_type.parent
+    workspace_relative = workspace.relative_to(runtime.root).as_posix()
+    displaced = target.parent.with_name("displaced-collections")
+
+    def observe_missing_workspace(filesystem, relative, **options):
+        if relative != workspace_relative or options:
+            return open_parent(filesystem, relative, **options)
+        target.parent.rename(displaced)
+        target.parent.mkdir()
+        try:
+            return open_parent(filesystem, relative, **options)
+        finally:
+            target.parent.rmdir()
+            displaced.rename(target.parent)
+
+    monkeypatch.setattr(filesystem_type, "parent", observe_missing_workspace)
+    with ThreadPoolExecutor(max_workers=1) as publisher:
+        with manager.reserved_identity_guard(
+            runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
+        ):
+            publisher.submit(runtime._publisher.tick).result(timeout=5)
+    assert runtime._meta(schema.META_REPLICA_DIVERGENCE) == [None]
+    assert aside.read_bytes() == predecessor
 
 
 def test_a_cached_handle_cannot_bypass_an_older_reader_ceiling_or_leak_a_borrower(runtime, monkeypatch):
@@ -152,8 +564,8 @@ def _pending_item_views(runtime, monkeypatch):
 
 
 def _resume_pending_views(runtime, paths, released):
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance.principal import library_scope
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope
 
     with connection.open_writer(runtime.path, lease_check=lambda: True) as handle, library_scope():
         writer = CollectionWriter(runtime.root, handle)
@@ -234,6 +646,51 @@ def test_cancelled_reconcile_continuation_keeps_the_unfinished_path(runtime, mon
         assert writer.connection.execute("SELECT COUNT(*) FROM txns").fetchone() == (3,)
 
 
+def test_a_window_cut_at_publication_reports_an_unfinished_pass(runtime, monkeypatch):
+    paths = _pending_item_views(runtime, monkeypatch)
+    cut = threading.Event()
+    stage_all = views.PublicationBatch.stage_all
+
+    def cut_at_publication(batch):
+        stage_all(batch)
+        cut.set()
+
+    with runtime.manager.consistency_guard(runtime.root), preview_store(runtime.root, runtime) as writer:
+        with monkeypatch.context() as publication:
+            publication.setattr(views.PublicationBatch, "stage_all", cut_at_publication)
+            result = writer.reconcile_views(pending_only=True, stop=cut.is_set)
+        assert result["next_path"] == "" and "projection_pending" in result["warnings"]
+        assert not any((runtime.root / path).exists() for path in paths)
+        writer.reconcile_views(after=result["next_path"], pending_only=True)
+        writer.reconcile_views(pending_only=True)
+        assert all((runtime.root / path).exists() for path in paths)
+        assert writer.connection.execute(
+            "SELECT COUNT(*) FROM projection_state WHERE state='pending'").fetchone() == (0,)
+
+
+def test_a_one_row_window_cut_at_publication_is_published_by_the_rest_of_the_pass(runtime, monkeypatch):
+    # The serving loop's windows hold one row, so a cut page usually has pending rows after it.
+    paths = _pending_item_views(runtime, monkeypatch)
+    assert len(paths) >= 2
+    cut = threading.Event()
+    stage_all = views.PublicationBatch.stage_all
+
+    def cut_at_publication(batch):
+        stage_all(batch)
+        cut.set()
+
+    with runtime.manager.consistency_guard(runtime.root), preview_store(runtime.root, runtime) as writer:
+        with monkeypatch.context() as publication:
+            publication.setattr(views.PublicationBatch, "stage_all", cut_at_publication)
+            after = writer.reconcile_views(limit=1, pending_only=True, stop=cut.is_set)["next_path"]
+        for _ in range(4 * len(paths)):
+            if after is None:
+                break
+            after = writer.reconcile_views(limit=1, after=after, pending_only=True)["next_path"]
+        assert after is None
+        assert all((runtime.root / path).exists() for path in paths)
+
+
 def test_shutdown_leaves_the_released_head_in_the_store_file_while_another_reader_is_open(runtime, tmp_path):
     """Defect: another process holding the live store open at a clean shutdown keeps the acknowledged
     commits in the WAL only, so a copy of collections.sqlite alone lacks the head the lease was released at."""
@@ -251,8 +708,8 @@ def test_shutdown_leaves_the_released_head_in_the_store_file_while_another_reade
 
 
 def test_warm_operations_reuse_cache_and_retained_bindings_expire(runtime, monkeypatch):
-    from exomem.collection_store.governance import ReleaseCache
-    from exomem.record_memory import record_memory
+    from evermatter.collection_store.governance import ReleaseCache
+    from evermatter.record_memory import record_memory
 
     created = []
     original = ReleaseCache.__init__
@@ -284,8 +741,8 @@ def test_warm_operations_reuse_cache_and_retained_bindings_expire(runtime, monke
 
 
 def test_source_metadata_departure_ends_borrowing_and_expires_resources_without_closing_cached_handle(runtime):
-    from exomem import memory_refs, source_custody
-    from exomem.collection_store.preview import bound_writer, source_metadata_phase
+    from evermatter import memory_refs, source_custody
+    from evermatter.collection_store.preview import bound_writer, source_metadata_phase
 
     _create(runtime)
     with preview_store(runtime.root, runtime) as writer:
@@ -320,7 +777,7 @@ def test_source_metadata_departure_ends_borrowing_and_expires_resources_without_
 
 
 def test_source_metadata_departure_preserves_and_refuses_an_active_read_snapshot(runtime):
-    from exomem.collection_store.preview import source_metadata_phase
+    from evermatter.collection_store.preview import source_metadata_phase
 
     _create(runtime)
     with preview_store(runtime.root, runtime) as writer:
@@ -338,9 +795,9 @@ def test_source_metadata_departure_preserves_and_refuses_an_active_read_snapshot
 def test_source_record_write_releases_checkout_and_preserves_preview_access(runtime):
     from test_origin_bindings import _write
 
-    from exomem import provenance, source_custody
-    from exomem.collection_store.preview import source_metadata_phase
-    from exomem.governance.principal import library_scope
+    from evermatter import provenance, source_custody
+    from evermatter.collection_store.preview import source_metadata_phase
+    from evermatter.governance.principal import library_scope
 
     _create(runtime)
     binding = _write(runtime.root, "Retained observation.\n")
@@ -365,7 +822,7 @@ def test_source_record_write_releases_checkout_and_preserves_preview_access(runt
 
 @pytest.mark.parametrize("leave_checkout", [False, True])
 def test_retained_dump_cannot_pin_the_next_source_metadata_snapshot(runtime, leave_checkout):
-    from exomem.collection_store.preview import source_metadata_phase
+    from evermatter.collection_store.preview import source_metadata_phase
 
     _create(runtime)
     marker = os.urandom(16).hex()
@@ -399,8 +856,8 @@ def test_coalesced_publication_keeps_warm_release_work_bounded(runtime, monkeypa
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import contextmanager
 
-    from exomem.collection_store import governance, snapshot
-    from exomem.record_memory import record_memory
+    from evermatter.collection_store import governance, snapshot
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     with preview_store(runtime.root, runtime):
@@ -453,8 +910,8 @@ def test_external_sql_during_publication_invalidates_warm_data_without_a_head_ch
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import contextmanager
 
-    from exomem.collection_store import snapshot
-    from exomem.record_memory import record_memory
+    from evermatter.collection_store import snapshot
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     with preview_store(runtime.root, runtime):
@@ -497,7 +954,7 @@ def test_failed_publication_transaction_returns_foreground_ownership_and_keeps_r
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import contextmanager
 
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     with preview_store(runtime.root, runtime):
@@ -576,7 +1033,7 @@ def test_cancelled_close_stops_renewal_and_can_retry_handoff(runtime):
 
 
 def test_reports_serialize_sampling_so_an_older_head_cannot_arrive_last(runtime, monkeypatch):
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     sampled, resume = threading.Event(), threading.Event()
@@ -682,8 +1139,8 @@ def test_file_only_release_keeps_legacy_wire_shape(tmp_path):
 def test_head_identity_and_tail_are_sampled_from_one_snapshot(runtime, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.collection_store import legacy_originals
-    from exomem.record_memory import record_memory
+    from evermatter.collection_store import legacy_originals
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     before = runtime.sample_head()
@@ -921,7 +1378,7 @@ def test_authority_grant_acquisition_timeout_does_not_block_close(runtime, monke
 
 
 def test_saved_adapter_cannot_read_after_checkout(runtime):
-    from exomem import record_formats
+    from evermatter import record_formats
 
     _create(runtime)
     with preview_store(runtime.root, runtime) as writer, writer.read_collection(CID) as manifest:
@@ -993,7 +1450,7 @@ def test_unavailable_head_does_not_kill_renewer_or_report_null(runtime, monkeypa
 def test_retained_inspection_provenance_cannot_expose_a_live_connection(runtime):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     _create(runtime)
     with preview_store(runtime.root, runtime) as writer:
@@ -1113,9 +1570,9 @@ def test_warm_read_propagates_coordinator_failure_without_acquisition(runtime, m
 def test_expired_cached_writer_reopens_on_new_owner_thread(runtime):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import structured_collections as collections
-    from exomem.governance import egress
-    from exomem.record_memory import record_memory
+    from evermatter import structured_collections as collections
+    from evermatter.governance import egress
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     with preview_store(runtime.root, runtime) as writer:
@@ -1186,7 +1643,7 @@ def test_standalone_preview_close_drains_without_claiming_or_closing_store(tmp_p
         state_dir=tmp_path / "lease",
     ), client=client)
     manager.ensure_writer()
-    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
         with ThreadPoolExecutor(max_workers=2) as pool:
             with preview_store(root, handle) as writer, writer.read_snapshot():
@@ -1216,7 +1673,7 @@ def test_standalone_close_from_borrower_stays_pending(tmp_path, monkeypatch):
         state_dir=tmp_path / "lease",
     ), client=client)
     manager.ensure_writer()
-    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
         with preview_store(root, handle) as writer, writer.read_snapshot():
             with pytest.raises(OpError, match="COLLECTION_STORE_FLUSH_PENDING"):
@@ -1252,7 +1709,7 @@ class CoordinatorClient:
 
 @pytest.fixture
 def coordinated(tmp_path):
-    from exomem.lease_coordinator import SQLiteLeaseStore
+    from evermatter.lease_coordinator import SQLiteLeaseStore
 
     root = tmp_path / "vault"
     (root / "Knowledge Base").mkdir(parents=True)
@@ -1273,7 +1730,7 @@ def coordinated(tmp_path):
 
 
 def test_a_store_write_inside_the_operations_guard_asks_the_coordinator_for_one_grant(coordinated):
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     runtime, _, client = coordinated
     _create(runtime)
@@ -1287,7 +1744,7 @@ def test_a_store_write_inside_the_operations_guard_asks_the_coordinator_for_one_
 
 
 def test_a_file_effect_nested_in_an_operation_is_refused_once_the_operations_grant_is_revoked(coordinated):
-    from exomem.create_directory import create_directory
+    from evermatter.create_directory import create_directory
 
     runtime, store, _ = coordinated
     with runtime.manager.mutation_guard(runtime.root, operation="outer_operation"):
@@ -1300,7 +1757,7 @@ def test_a_file_effect_nested_in_an_operation_is_refused_once_the_operations_gra
 
 
 def test_a_schema_cut_after_the_operations_grant_fences_the_store_write(coordinated):
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     runtime, store, _ = coordinated
     _create(runtime)
@@ -1337,7 +1794,7 @@ def _read_probe(conn):
 
 def test_a_head_sample_sees_the_commit_made_after_an_earlier_sample_returned_its_reader(runtime):
     """A sample opens a transaction on its reader; returning the reader must not carry that snapshot."""
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     pool = runtime.reader_pool()

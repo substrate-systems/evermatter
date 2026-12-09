@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from record_fixtures import copy_vehicle_maintenance_fixture, copy_x3_fixture
 
-from exomem import graph_sync, record_formats, vault, writer_lease
-from exomem import structured_collections as collections
+from evermatter import graph_sync, record_formats, vault, writer_lease
+from evermatter import structured_collections as collections
 
 
 def _activity_log(root: Path, text: bytes = b"# Activity\n") -> Path:
@@ -23,7 +23,7 @@ def _activity_log(root: Path, text: bytes = b"# Activity\n") -> Path:
 @pytest.fixture(autouse=True)
 def _isolated_writer_lease_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     writer_lease.reset_managers_for_tests()
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-state"))
     yield
     writer_lease.reset_managers_for_tests()
 
@@ -68,7 +68,7 @@ def test_bom_crlf_item_update_caught_prefixes_restore_exact_bytes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: int
 ) -> None:
     """Ordinary replacement denials roll every publication prefix back exactly."""
-    from exomem import records
+    from evermatter import records
 
     fixture, manifest, record, log = _item_update_context(tmp_path)
     source = tmp_path / record.source.path
@@ -110,7 +110,7 @@ def test_bom_crlf_item_update_abrupt_prefixes_report_audit_gap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: int
 ) -> None:
     """Abrupt interrupts are not normalized; only a complete publication is clean."""
-    from exomem import records
+    from evermatter import records
 
     fixture, manifest, record, _log = _item_update_context(tmp_path)
     source = tmp_path / record.source.path
@@ -149,7 +149,7 @@ def test_record_boundaries_are_per_vault_but_serialize_same_vault(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Admission events prove per-vault independence and same-vault serialization."""
-    from exomem import records
+    from evermatter import records
 
     first_root, second_root = tmp_path / "first", tmp_path / "second"
     first_fixture, second_fixture = copy_x3_fixture(first_root), copy_x3_fixture(second_root)
@@ -253,7 +253,7 @@ def test_item_update_rejects_snapshot_races_without_publication(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, race: str
 ) -> None:
     """The commit guards bind item bytes and the entire item candidate census."""
-    from exomem import records
+    from evermatter import records
 
     fixture, manifest, record, log = _item_update_context(tmp_path)
     source = tmp_path / record.source.path
@@ -292,7 +292,7 @@ def test_item_update_rejects_snapshot_races_without_publication(
 def test_nested_item_inventory_race_refuses_before_publication(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, race: str
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture, manifest, record, log = _item_update_context(tmp_path)
     original = tmp_path / record.source.path
@@ -332,7 +332,7 @@ def test_create_rechecks_portable_aliases_at_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: str
 ) -> None:
     """NFC/casefold absence is guarded through commit rather than preflight only."""
-    from exomem import records
+    from evermatter import records
 
     _activity_log(tmp_path)
     records_root = tmp_path / "Knowledge Base/Records"
@@ -380,7 +380,7 @@ item_schema:
 def test_create_rejects_unsafe_paths_before_outside_enumeration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_kind: str
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     _activity_log(tmp_path)
     records_root = tmp_path / "Knowledge Base/Records"
@@ -412,7 +412,7 @@ def test_windows_style_replacement_denials_are_bounded_and_rollback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_kind: str
 ) -> None:
     """Linux injection covers Windows open-file replacement denial for every target."""
-    from exomem import records
+    from evermatter import records
 
     log_text = b"# Activity\n---\n" if target_kind == "archive" else b"# Activity\n"
     fixture, manifest, record, log = _item_update_context(tmp_path)
@@ -462,8 +462,8 @@ def test_windows_style_replacement_denials_are_bounded_and_rollback(
 def test_an_item_update_keeps_a_reverted_sensitivity_class_but_cannot_add_one(tmp_path: Path) -> None:
     """Catches a file-backed update that refuses a row restating the retired class it carries, or that
     lets another row gain it."""
-    from exomem import records, sensitivity_classes
-    from exomem.vocabulary import registry
+    from evermatter import records, sensitivity_classes
+    from evermatter.vocabulary import registry
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)

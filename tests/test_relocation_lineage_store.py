@@ -14,9 +14,9 @@ from test_vault_store_bypass_writers import GAMMA, store_delta, store_gamma
 from test_vault_store_lifecycle_writers import differences_from_a_cold_build
 from test_vault_store_migration import vault  # noqa: F401
 
-from exomem import move_file, page_lineage
-from exomem import vault as vault_module
-from exomem.vault_store import read
+from evermatter import move_file, page_lineage
+from evermatter import vault as vault_module
+from evermatter.vault_store import read
 
 stored, writer, served = read_write.stored, read_write.writer, write_path.served
 

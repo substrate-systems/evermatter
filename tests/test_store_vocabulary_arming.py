@@ -15,10 +15,10 @@ from test_vault_store_read_surface import answer
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import commands, schema
-from exomem.governance import connector_boundary
-from exomem.governance.principal import library_scope, owner_principal, request_scope
-from exomem.vault_store import derivation, write
+from evermatter import commands, schema
+from evermatter.governance import connector_boundary
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.vault_store import derivation, write
 
 PAGE = "Knowledge Base/Notes/Insights/anchor.md"
 _COMMANDS = {command.name: command for command in commands.PRODUCT_COMMANDS}

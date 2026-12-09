@@ -7,8 +7,8 @@ from contextlib import closing
 
 import pytest
 
-from exomem.vault_store import derivation, lineage_pending, lineage_receipts
-from exomem.vault_store.derivation import BATCH_PAGES
+from evermatter.vault_store import derivation, lineage_pending, lineage_receipts
+from evermatter.vault_store.derivation import BATCH_PAGES
 
 
 def test_a_pinned_read_sees_the_canonical_bytes_and_pending_membership_together(tmp_path):

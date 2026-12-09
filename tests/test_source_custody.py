@@ -11,9 +11,10 @@ from test_capture_attempts import attempts, authored, dispatch, reserve  # noqa:
 from test_confined_writers import READABLE_SOURCE, _original, _remember
 from test_confined_writers import citing as citing  # noqa: F401
 
-from exomem import (
+from evermatter import (
     capture_attempts,
     commands,
+    context_refs,
     curation,
     curation_witness,
     memory_refs,
@@ -21,14 +22,14 @@ from exomem import (
     source_custody,
     writer_lease,
 )
-from exomem import vault as vault_module
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 @pytest.fixture
 def registered_custody(monkeypatch):
     assert source_custody.available()
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
 
 
 def test_capture_publishes_canonical_custody_before_a_lost_terminal(vault, attempts, registered_custody, monkeypatch):
@@ -50,14 +51,15 @@ def test_capture_publishes_canonical_custody_before_a_lost_terminal(vault, attem
         manifest, _ = source_custody.read_manifest(vault, target["source_ref"])
     assert manifest.publication == "published"
     assert manifest.allocated_hash == target["source_hash"]
-    assert any(memory_refs.ref_from_markdown(path.read_text()) == target["source_ref"]
-               for path in (vault / "Knowledge Base/Sources").rglob("*.md"))
+    # The settled answer echoes the attempt's custody key, which keeps the stored scheme.
+    assert any(context_refs.stored(memory_refs.ref_from_markdown(path.read_text()))
+               == target["source_ref"] for path in (vault / "Knowledge Base/Sources").rglob("*.md"))
     # The birth is canonical, so a lost terminal cannot leave the copy census unknown.
     assert manifest.generated_birth is not None and manifest.coverage_complete is True
 
 
 def test_failure_after_allocation_keeps_absent_target_and_gc_recovery_link(vault, attempts, registered_custody, monkeypatch):
-    from exomem import add
+    from evermatter import add
 
     manager, call = attempts
     args = authored()
@@ -97,7 +99,7 @@ def test_reused_source_is_observed_without_ownership(vault, attempts, registered
 
 def test_capture_retains_canonical_copy_when_the_native_binding_disappears(vault, attempts, registered_custody):
     """An empty local table cannot turn a published Source payload into completed cleanup."""
-    from exomem import generated_fragment_store, source_native_custody
+    from evermatter import generated_fragment_store, source_native_custody
 
     manager, call = attempts
     args = authored()
@@ -152,7 +154,7 @@ def test_sealed_binary_original_uses_whole_source_custody(vault, source_schema, 
     import hashlib
     import io
 
-    from exomem import add, generated_fragment_store, source_native_custody
+    from evermatter import add, generated_fragment_store, source_native_custody
 
     manager, _ = attempts
     original = b"\x00\xffopaque original bytes"
@@ -179,7 +181,7 @@ def test_sealed_binary_original_uses_whole_source_custody(vault, source_schema, 
                 assert copy.outcome == "present"
                 assert native.observe(copy.owner.version, destination=True).matching is True
                 if image.whole_source_ref is not None:
-                    assert image.whole_source_ref == saved.ref
+                    assert image.whole_source_ref == memory_refs.canonical_memory_ref(saved.ref)
                     whole.append(copy)
                     if image.image_sha256 == hashlib.sha256(original).hexdigest():
                         originals.append(copy)
@@ -192,7 +194,7 @@ def test_sealed_binary_original_uses_whole_source_custody(vault, source_schema, 
 
 def test_capture_rollback_closes_its_exact_source_payload_copies(vault, attempts, registered_custody, monkeypatch):
     """Caught failure after installation removes the fresh Source and closes its retained copy obligations."""
-    from exomem import generated_fragment_store, source_native_custody
+    from evermatter import generated_fragment_store, source_native_custody
 
     manager, call = attempts
     args = authored()
@@ -220,7 +222,7 @@ def test_capture_rollback_closes_its_exact_source_payload_copies(vault, attempts
 
 def test_protected_source_preparation_preserves_input_without_publishing(vault, source_schema, attempts):
     """Private text must stay a preparation, with its original input available for exact replay."""
-    from exomem import add, vocabulary_gate
+    from evermatter import add, vocabulary_gate
 
     class Prepared(Exception):
         def __init__(self, value):
@@ -257,12 +259,13 @@ def test_issued_capture_keeps_custody_when_erasure_policy_becomes_unavailable(va
     _, call = attempts
     args = authored()
     ticket = reserve(call, args)
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", "{")
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", "{")
     captured = call("capture_source", **args, capture_reservation=ticket)
     settled = call("settle_source_capture", reservation=ticket)
     assert settled["custody_state"] == "complete"
     source = (vault / captured["source"]["path"]).read_text()
-    assert settled["owned_targets"][0]["source_ref"] == memory_refs.ref_from_markdown(source)
+    assert settled["owned_targets"][0]["source_ref"] == memory_refs.canonical_memory_ref(
+        memory_refs.ref_from_markdown(source))
 
 
 def test_settlement_closes_and_reports_owned_allocation_without_canonical_readers(vault, attempts, registered_custody, monkeypatch):
@@ -354,7 +357,7 @@ def _primary(root, name):
 
 
 def test_metadata_owner_cannot_publish_source_body(vault, attempts, registered_custody):
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     manager, _ = attempts
     target = vault / "Knowledge Base/Sources/forbidden.md"
@@ -366,8 +369,8 @@ def test_metadata_owner_cannot_publish_source_body(vault, attempts, registered_c
 
 @pytest.mark.parametrize("invalid", ["wrong-reference", "extra-payload", "extra-directory"])
 def test_metadata_scope_rejects_unbound_payload_before_service_authority(vault, attempts, registered_custody, monkeypatch, invalid):
-    from exomem.cli_ops import OpError
-    from exomem.governance import principal
+    from evermatter.cli_ops import OpError
+    from evermatter.governance import principal
 
     manager, _ = attempts
     reference = memory_refs.memory_ref(memory_refs.new_id())
@@ -375,7 +378,9 @@ def test_metadata_scope_rejects_unbound_payload_before_service_authority(vault, 
         write = source_custody.prepare_enrollment(vault, reference=reference, source_hash="1" * 64).writes[0]
         if invalid == "wrong-reference":
             other_ref = memory_refs.memory_ref(memory_refs.new_id())
-            write.content = write.content.replace(reference, other_ref)
+            # The manifest holds the stored spelling of each reference.
+            write.content = write.content.replace(memory_refs.canonical_memory_ref(reference),
+                                                  memory_refs.canonical_memory_ref(other_ref))
         elif invalid == "extra-payload":
             write.content = json.dumps({**json.loads(write.content), "unowned": "bytes"})
         else:
@@ -424,7 +429,7 @@ def test_restricted_semantic_commit_tracks_a_skipped_back_reference(vault, citin
 
 
 def test_semantic_origin_without_sources_field_reserves_its_exact_input_root(vault, registered_custody):
-    from exomem import note, provenance
+    from evermatter import note, provenance
 
     source = _original(vault, READABLE_SOURCE).decode()
     reference = memory_refs.ref_from_markdown(source)
@@ -449,11 +454,12 @@ def test_semantic_origin_without_sources_field_reserves_its_exact_input_root(vau
         manifest, _ = source_custody.read_manifest(vault, reference)
     assert (vault / committed.path).exists()
     assert manifest.dependency.state == "present"
-    assert manifest.reservations["semantic_writes"].source_ref == reference
+    reserved = manifest.reservations["semantic_writes"].source_ref
+    assert reserved == memory_refs.canonical_memory_ref(reference)
 
 
 def test_retirement_fence_rejects_a_prepared_source_closure(vault, attempts, registered_custody):
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     manager, call = attempts
     args = authored()
@@ -476,7 +482,7 @@ def test_retirement_fence_rejects_a_prepared_source_closure(vault, attempts, reg
 
 def test_retirement_fence_rejects_prepared_origin_inputs_while_source_bytes_remain(vault, attempts, registered_custody):
     """An origin-only record must not commit after retirement while canonical deletion is pending."""
-    from exomem import origin_bindings, provenance
+    from evermatter import origin_bindings, provenance
 
     manager, _ = attempts
     source = _original(vault, READABLE_SOURCE).decode()
@@ -641,7 +647,7 @@ def test_collection_work_does_not_grow_with_100k_pinned_predecessors(vault, atte
 
 
 def test_earlier_candidate_without_custody_eligibility_is_not_guessed(attempts):
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     manager, _ = attempts
     with manager.idempotency._connect() as conn:
@@ -654,7 +660,7 @@ def test_earlier_candidate_without_custody_eligibility_is_not_guessed(attempts):
 
 def test_enrolled_capture_stays_off_shared_pages_and_unenrolled_capture_pays_no_page_custody(vault, attempts, registered_custody):
     """An enrolled Source leaves no copy on the shared pages, so a later unenrolled write there needs no custody."""
-    from exomem import generated_fragment_store
+    from evermatter import generated_fragment_store
 
     manager, call = attempts
     pages = [vault / "Knowledge Base" / relative for relative in ("Sources/index.md", "index.md", "log.md")]
@@ -684,9 +690,9 @@ def test_enrolled_capture_stays_off_shared_pages_and_unenrolled_capture_pays_no_
 
 
 def test_fresh_default_off_capture_does_not_initialize_a_generated_catalogue(vault, attempts, monkeypatch):
-    from exomem import generated_fragment_store
+    from evermatter import generated_fragment_store
 
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":[]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":[]}')
     manager, call = attempts
     captured = call("capture_source", **authored())
     assert captured["capture_outcome"] == "created"
@@ -701,7 +707,7 @@ def test_lost_acknowledgement_phase_keeps_the_capture_and_its_copies_as_obligati
     vault, attempts, registered_custody, monkeypatch,
 ):
     """Catalogue work after native bytes is one deferred phase; losing it must not fail or hide the capture."""
-    from exomem import generated_fragment_store
+    from evermatter import generated_fragment_store
 
     manager, call = attempts
     store_type = generated_fragment_store.GeneratedFragmentStore
@@ -734,7 +740,7 @@ def test_lost_acknowledgement_phase_keeps_the_capture_and_its_copies_as_obligati
 
 def test_reserved_capture_issues_a_birth_so_its_copy_lookup_is_definitive(vault, attempts, registered_custody):
     """Without a birth every lookup reads unknown, so no erase of a fresh capture could ever finish."""
-    from exomem import generated_fragment_store
+    from evermatter import generated_fragment_store
 
     manager, call = attempts
     args = authored()
@@ -763,7 +769,7 @@ def test_reserved_capture_issues_a_birth_so_its_copy_lookup_is_definitive(vault,
 
 def test_enrollment_outside_a_result_invocation_claims_no_coverage(vault, source_schema, registered_custody):
     """A capture whose persisted result has no custody hook cannot claim that its copies are all known."""
-    from exomem import add
+    from evermatter import add
 
     manager = writer_lease.active_manager()
     with request_scope(owner_principal(surface="mcp")), manager.mutation_guard(vault):
@@ -778,12 +784,12 @@ def test_call_ledger_withholds_an_enrolled_capture_path(vault, attempts, registe
     """A Source path names its content, so the ledger row of an erasable capture must not keep it."""
     from test_call_ledger import _drive, _rows
 
-    from exomem import call_ledger
+    from evermatter import call_ledger
 
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "logs"))
-    monkeypatch.delenv("EXOMEM_DISABLE_CALL_LEDGER", raising=False)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
-    monkeypatch.delenv("EXOMEM_HOSTED_CELL", raising=False)
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "logs"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
     call_ledger.reset_chain_cache()
     _, call = attempts
     args = authored()
@@ -808,7 +814,7 @@ def _captured(vault, call):
 
 def test_delete_file_refuses_an_enrolled_source_and_names_erase(vault, attempts, registered_custody):
     """A trashed copy sits outside the copy census, so an erase could never prove the Source gone."""
-    from exomem import delete_file
+    from evermatter import delete_file
 
     manager, call = attempts
     path, before = _captured(vault, call)
@@ -821,11 +827,11 @@ def test_delete_file_refuses_an_enrolled_source_and_names_erase(vault, attempts,
 
 def test_a_disabled_cell_refuses_an_enrolled_source_without_naming_erase(vault, attempts, registered_custody, monkeypatch):
     """Pointing at sources.erase where the policy refuses it sends the caller to an operation that cannot run."""
-    from exomem import delete_file
+    from evermatter import delete_file
 
     manager, call = attempts
     path, before = _captured(vault, call)
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":[]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":[]}')
     with request_scope(owner_principal(surface="mcp")), manager.mutation_guard(vault):
         with pytest.raises(delete_file.DeleteFileError) as refused:
             delete_file.delete_file(vault, path=path, confirm=True)
@@ -836,7 +842,7 @@ def test_a_disabled_cell_refuses_an_enrolled_source_without_naming_erase(vault, 
 
 def test_move_file_refuses_an_enrolled_source_inside_its_own_tree(vault, attempts, registered_custody):
     """A move within Sources/ is otherwise allowed, and would strand the copy the native ledger holds."""
-    from exomem import move_file
+    from evermatter import move_file
 
     manager, call = attempts
     path, before = _captured(vault, call)
@@ -850,7 +856,7 @@ def test_move_file_refuses_an_enrolled_source_inside_its_own_tree(vault, attempt
 
 def test_delete_directory_refuses_a_folder_holding_an_enrolled_source(vault, registered_custody):
     """A Source enrolled outside Sources/ has no append-only folder to protect it from a recursive trash."""
-    from exomem import delete_directory
+    from evermatter import delete_directory
 
     folder = "Knowledge Base/Notes/Held"
     page = vault / folder / "captured.md"

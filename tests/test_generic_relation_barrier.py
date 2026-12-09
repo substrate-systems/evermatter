@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from test_relation_endpoints import _entity, _extension, _page_path, _save_extension, _served
 
-from exomem import (
+from evermatter import (
     note,
     relation_barrier,
     relation_registry,
@@ -110,7 +110,8 @@ def test_a_generic_edge_between_two_notes_is_refused_with_a_ranked_menu_and_thre
     )
 
     assert refused["error"]["code"] == CODE
-    assert refused["error"]["message"].endswith("Nothing was saved.")
+    assert refused["error"]["message"].startswith("Not saved:")
+    assert refused["error"]["message"].endswith(f"Your input is kept as {refused['error']['kept']['ref']}.")
     error = refused["diagnostics"]["error"]
     assert 0 < len(error["options"]) <= 8
     assert all(set(option) == {"key", "label", "description", "parent"} for option in error["options"])
@@ -568,19 +569,21 @@ def test_a_plain_link_to_a_withheld_page_reads_as_one_to_an_absent_page(tmp_path
     assert not refused(others=(), may_see_target=False)
 
 
-def test_create_entity_refuses_a_generic_item_and_commits_a_specific_one(
+def test_create_entity_leaves_a_generic_item_out_and_commits_a_specific_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault, call = _served(tmp_path, monkeypatch)
     works = _target(_entity(call, "organization", "Quay Works"))
 
-    refused = _entity(call, "person", "Cy Dock", relations=[{"kind": "relates_to", "target": works}])
-    assert refused["error"]["code"] == CODE
-    assert "member_of" in refused["error"]["candidates"]
-    assert not (vault / "Knowledge Base/Entities/People/Cy Dock.md").exists()
+    saved = _entity(call, "person", "Cy Dock", relations=[{"kind": "relates_to", "target": works}])
+    assert "error" not in saved, saved
+    assert "Quay Works" not in _page(vault, _page_path(saved))
+    assert "saved without its link to Quay Works" in saved["user_summary"]
+    assert "member_of" in saved["next_action"]
 
-    committed = _entity(call, "person", "Cy Dock", relations=[{"kind": "member_of", "target": works}])
+    committed = _entity(call, "person", "Dee Rook", relations=[{"kind": "member_of", "target": works}])
     assert "error" not in committed, committed
+    assert f"- member_of [[{works}]]" in _page(vault, _page_path(committed))
 
 
 def test_create_entity_no_longer_takes_a_reason_for_a_generic_item(
@@ -625,12 +628,13 @@ def test_identical_bullets_to_one_page_count_as_one_refused_edge(
     assert refused["diagnostics"]["error"]["refused_edges"] == 2
 
 
-def _offered(call, source_type: str, target: str) -> list[str]:
-    """The ranked relation keys a refused generic edge from a new `source_type` entity to `target` offers."""
-    refused = _entity(
-        call, source_type, "Cy Dock", relations=[{"kind": "relates_to", "target": target}]
+def _offered(call, source_type: str, target: str, name: str = "Cy Dock") -> list[str]:
+    """The ranked relation keys a left-out generic edge from a new `source_type` entity to `target` offers."""
+    saved = _entity(
+        call, source_type, name, relations=[{"kind": "relates_to", "target": target}]
     )
-    return [option["key"] for option in refused["diagnostics"]["error"]["options"]]
+    [edge] = saved["diagnostics"]["relations_left_out"]
+    return edge["options"]
 
 
 def test_relations_whose_endpoints_name_both_pages_come_before_those_that_name_neither(
@@ -641,7 +645,7 @@ def test_relations_whose_endpoints_name_both_pages_come_before_those_that_name_n
     ben = _target(_entity(call, "person", "Ben Quay"))
 
     person_to_organization = _offered(call, "person", works)
-    person_to_person = _offered(call, "person", ben)
+    person_to_person = _offered(call, "person", ben, name="Dee Rook")
 
     assert person_to_organization[:6] == [
         "member_of", "affiliated_with", "works_at", "founded", "operates", "supplies",

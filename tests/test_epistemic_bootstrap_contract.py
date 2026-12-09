@@ -24,8 +24,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
+    context_refs,
     relation_registry,
     semantic_kinds,
     semantic_labels,
@@ -33,7 +34,7 @@ from exomem import (
     semantic_units,
     workflow_skills,
 )
-from exomem.capabilities import ActiveSurfaceDescriptor, active_surface
+from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
 
 pytestmark = pytest.mark.reads_repository_docs
 
@@ -132,11 +133,14 @@ def test_compact_bootstrap_teaches_the_v1_vocabulary_consideration_loop(vault: P
     }
     assert workflow["context"]["route"] == {
         "tool": "review_item_context",
-        "args": {"ref": "exomem://review/vocabulary/<item>"},
+        "args": {"ref": f"{context_refs.SCHEME}://review/vocabulary/<item>"},
     }
     assert workflow["decision"]["route"] == {
         "tool": "triage_memory",
-        "args": {"action": "decide-vocabulary", "ref": "exomem://review/vocabulary/<item>"},
+        "args": {
+            "action": "decide-vocabulary",
+            "ref": f"{context_refs.SCHEME}://review/vocabulary/<item>",
+        },
     }
     assert workflow["decision"]["fields"] == [
         "item_ref",
@@ -602,7 +606,7 @@ def test_reading_the_contract_exposes_no_vault_content(vault: Path) -> None:
 #: skill-capable client the scaffold -- so a class present in one and missing from
 #: another is a client that silently behaves differently.
 def _capture_carriers(vault: Path) -> dict[str, str]:
-    from exomem import prominence
+    from evermatter import prominence
 
     repo = Path(__file__).resolve().parents[1]
     return {
@@ -610,7 +614,7 @@ def _capture_carriers(vault: Path) -> dict[str, str]:
         "prominence_balanced": prominence.CONTRACTS["balanced"].capture,
         "prominence_maximal": prominence.CONTRACTS["maximal"].capture,
         "scaffold_skill": (
-            repo / "src/exomem/_scaffold/_Schema/SKILL.md"
+            repo / "src/evermatter/_scaffold/_Schema/SKILL.md"
         ).read_text(encoding="utf-8"),
         "pasted_instructions": (repo / "docs/prominence.md").read_text(encoding="utf-8"),
     }
@@ -654,7 +658,7 @@ def test_the_contract_says_being_asked_afterwards_is_the_failure(vault: Path) ->
 
 def test_levels_that_never_self_capture_are_untouched(vault: Path) -> None:
     """Broadening what counts as durable must not make a quiet level write."""
-    from exomem import prominence
+    from evermatter import prominence
 
     for level in ("off", "light"):
         capture = prominence.CONTRACTS[level].capture.lower()
@@ -672,7 +676,7 @@ def _post_write(vault: Path, profile: str) -> dict:
 @pytest.mark.parametrize("profile", ["full", "compact", "diagnostics"])
 def test_destination_rule_reaches_the_pre_write_loop(vault: Path, profile: str) -> None:
     """A hookless writer receives the canonical rule before drafting a note."""
-    from exomem.semantic_authoring import AUTHORING_CONTRACT
+    from evermatter.semantic_authoring import AUTHORING_CONTRACT
 
     authoring = _op(vault, profile=profile)["authoring_contract"]
     clause = AUTHORING_CONTRACT.routes["destination_fitness"]

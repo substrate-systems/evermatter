@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-OUT_DIR = Path(__file__).resolve().parent.parent / "src" / "exomem"
+OUT_DIR = Path(__file__).resolve().parent.parent / "src" / "evermatter"
 
 # --- Geometry (normalized fractions of the square side) ---------------------
 # Tuned to Substrate's favicon: a moderately-rounded black square with a white

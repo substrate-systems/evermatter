@@ -26,7 +26,7 @@ def source_steps(params: dict) -> list[SeedStep]:
     family = fixture["seed_kind"]
     # Seed kinds are the closed fixture mechanisms this source-reference format implements.
     if family == "compiled-note":
-        from exomem.observe_memory import _render_unit
+        from evermatter.observe_memory import _render_unit
 
         frontmatter = fixture["frontmatter"]
         content = fixture["body"]
@@ -85,7 +85,7 @@ def seed_owned_fixture_state(params: dict, vault: Path) -> None:
     fixture = params["fixture"]
     if fixture["seed_kind"] != "media-ledger":
         return
-    from exomem.media_jobs import FAILED, MediaJob, MediaJobStore, status
+    from evermatter.media_jobs import FAILED, MediaJob, MediaJobStore, status
 
     owner = MediaJobStore(vault)
     for job in fixture["jobs"]:
@@ -129,7 +129,7 @@ def source_key(params: dict) -> Key:
         preview = {**preview, "unit": {**unit, "content": preview["proposed_content"]}}
     adoption = state.get("adoption")
     if isinstance(adoption, dict):
-        from exomem.context_refs import source_ref
+        from evermatter.context_refs import source_ref
 
         items = []
         for item in adoption["plan"]["items"]:
@@ -164,6 +164,8 @@ def source_key(params: dict) -> Key:
 
 def admit_fixture(params: dict, state: dict) -> None:
     """Check source-authored facts before admitting a generated fixture to either arm."""
+    from evermatter import memory_refs
+
     from .vault import markdown_facts
 
     if state.get("unknown"):
@@ -174,7 +176,7 @@ def admit_fixture(params: dict, state: dict) -> None:
         file = state["files"].get(fixture["path"], {})
         expected = fixture["frontmatter"]
         # The writer mints identities; all other declared frontmatter facts are independent fixture inputs.
-        fields = tuple(name for name in expected if name != "exomem_id")
+        fields = tuple(name for name in expected if name not in memory_refs.IDENTITY_KEYS)
         if any(file.get("frontmatter", {}).get(name) != expected[name] for name in fields):
             raise ValueError("the product did not materialize the declared page facts")
         if file["frontmatter"].get("status") != "active":

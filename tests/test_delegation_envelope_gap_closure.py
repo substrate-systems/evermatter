@@ -8,20 +8,22 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from exomem import commands, corpus_aware, envelope, review_state
+from evermatter import commands, context_refs, corpus_aware, envelope, review_state
 
 
 @pytest.fixture
 def config(tmp_path, monkeypatch):
     path = tmp_path / "config.json"
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(path))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(path))
     return path
 
 
-def test_triage_routes_the_envelope_before_item_references(config, vault) -> None:
+# An envelope ref that an earlier release emitted spells the stored scheme; it still routes.
+@pytest.mark.parametrize("spell", [str, context_refs.stored], ids=["emitted", "stored"])
+def test_triage_routes_the_envelope_before_item_references(config, vault, spell) -> None:
     result = commands.op_triage_memory(
         vault,
-        ref="exomem://envelope/proactive_capture",
+        ref=spell(envelope.envelope_ref("proactive_capture")),
         action="advisory",
     )
 
@@ -30,14 +32,14 @@ def test_triage_routes_the_envelope_before_item_references(config, vault) -> Non
         "ceiling": "silent-capable",
         "disposition": "advisory",
         "provenance": "override",
-        "ref": "exomem://envelope/proactive_capture",
+        "ref": envelope.envelope_ref("proactive_capture"),
     }
 
 
 def test_triage_envelope_reset_inspects_the_derived_class_and_refuses_irrelevant_fields(
     config, vault
 ) -> None:
-    ref = "exomem://envelope/proactive_capture"
+    ref = envelope.envelope_ref("proactive_capture")
     commands.op_triage_memory(vault, ref=ref, action="advisory")
     reset = commands.op_triage_memory(vault, ref=ref, action="reset")
 
@@ -60,7 +62,9 @@ def test_triage_preserves_the_envelope_refusal_and_config_bytes(
 ) -> None:
     before = config.read_bytes() if config.exists() else b""
     with pytest.raises(ValueError) as via_triage:
-        commands.op_triage_memory(vault, ref=f"exomem://envelope/{action_class}", action=action)
+        commands.op_triage_memory(
+            vault, ref=f"{envelope.ENVELOPE_PREFIX}{action_class}", action=action
+        )
     with pytest.raises(ValueError) as direct:
         envelope.set_disposition(action_class, action)
     assert str(via_triage.value) == str(direct.value)
@@ -155,7 +159,7 @@ def test_the_first_eligible_write_advisory_carries_one_quiet_offer(vault) -> Non
     assert identity.ref in warning
     assert "quiet" in warning.lower()
     assert (
-        "[quiet offer: ref=exomem://review/family/near-duplicate; action=quiet; "
+        f"[quiet offer: ref={review_state.family_ref('near-duplicate')}; action=quiet; "
         "reason required]" in warning
     )
     assert warning.endswith(

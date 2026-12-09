@@ -1,6 +1,6 @@
 """Under fast acknowledgement the deferred advisory IS the inline advisory.
 
-With ``EXOMEM_FAST_DURABLE_ACK=1`` a `remember` or an `edit` no longer sweeps
+With ``EVERMATTER_FAST_DURABLE_ACK=1`` a `remember` or an `edit` no longer sweeps
 for near-duplicates and overlaps on the request thread: the receipt's
 `write_advisory` component runs the sweep in the background and the terminal
 carries an exact `advisory_result_ref`. That hand-off is only honest if the
@@ -36,10 +36,17 @@ import numpy as np
 import pytest
 from conftest import FIXTURE_VAULT, initialize_vault_state_offline
 
-from exomem import derived_drain, derived_receipts, lexstore, pending_recall, writer_lease
-from exomem import edit as edit_module
-from exomem import find as find_module
-from exomem import note as note_module
+from evermatter import (
+    corpus_aware,
+    derived_drain,
+    derived_receipts,
+    lexstore,
+    pending_recall,
+    writer_lease,
+)
+from evermatter import edit as edit_module
+from evermatter import find as find_module
+from evermatter import note as note_module
 
 pytestmark = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="SQLite build lacks FTS5"
@@ -56,7 +63,8 @@ _BASE = " ".join(_W[:12])
 _TWIN = " ".join(_W[12:22])
 _FAIL = " ".join(_W[22:32])
 _OUTSIDE = " ".join(_W[32:])
-_REF = re.compile(r"exomem://review/write-advisory/[0-9A-Za-z_-]+")
+_PREFIX = corpus_aware._WRITE_ADVISORY_REF_PREFIX
+_REF = re.compile(re.escape(_PREFIX) + r"[0-9A-Za-z_-]+")
 _FINGERPRINT = re.compile(r"fingerprint: [0-9a-f]+")
 
 
@@ -69,7 +77,7 @@ def _page(title: str, body: str, *, page_type: str = "insight", status: str = "a
 
 
 def _word_vector(text: str) -> np.ndarray:
-    from exomem import embeddings
+    from evermatter import embeddings
 
     total = np.zeros(embeddings.VECTOR_DIM, dtype=np.float32)
     for word in re.findall(r"[a-z]+", text.lower()):
@@ -83,9 +91,9 @@ def _word_vector(text: str) -> np.ndarray:
 
 @pytest.fixture
 def bag_of_words_encoder(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    from exomem import embeddings, readiness
+    from evermatter import embeddings, readiness
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     model = SimpleNamespace(texts_fit=lambda _texts: True)
     monkeypatch.setattr(embeddings, "_MODEL", model)
@@ -100,13 +108,13 @@ def bag_of_words_encoder(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     monkeypatch.setattr(embeddings, "embed_texts", encode)
     monkeypatch.setattr(embeddings, "_embed_live_chunks", lambda chunks: encode(list(chunks)))
     # A wide overlap band so partial restatements land in it.
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_FLOOR", "0.55")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_FLOOR", "0.55")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     return calls
 
 
 def _seeded_vault(tmp_path: Path, name: str) -> Path:
-    from exomem import embeddings
+    from evermatter import embeddings
 
     root = tmp_path / name
     shutil.copytree(FIXTURE_VAULT, root)
@@ -132,7 +140,7 @@ def _seeded_vault(tmp_path: Path, name: str) -> Path:
     # Index the whole vault, so the vault-scope write has a counterpart outside
     # the knowledge base; knowledge-base sweeps still admit only their scope.
     with pytest.MonkeyPatch.context() as scoped:
-        scoped.setenv("EXOMEM_INDEX_SCOPE", "vault")
+        scoped.setenv("EVERMATTER_INDEX_SCOPE", "vault")
         embeddings.get_embedding_index(root).rebuild_all()
     assert lexstore.get_store(root).rebuild_atomic() is True
     return root
@@ -143,7 +151,7 @@ def _advisory_only(warnings: list[str]) -> list[str]:
     return [
         _FINGERPRINT.sub("fingerprint: <fp>", _REF.sub("<review-ref>", warning))
         for warning in warnings
-        if "exomem://review/write-advisory/" in warning
+        if _PREFIX in warning
     ]
 
 
@@ -176,16 +184,16 @@ def _writes() -> list[tuple[str, str, dict, dict]]:
             "vault-scope",
             "remember",
             {**note, "title": "Parity outside", "content": _OUTSIDE},
-            {"EXOMEM_INDEX_SCOPE": "vault"},
+            {"EVERMATTER_INDEX_SCOPE": "vault"},
         ),
     ]
 
 
 def _run(tmp_path: Path, root: Path, *, fast: bool, monkeypatch) -> list[dict]:
     if fast:
-        monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+        monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     else:
-        monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+        monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
     pending_recall.reset()
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path / f"lease-{root.name}")
@@ -290,7 +298,7 @@ def test_an_edit_that_leaves_the_body_alone_takes_no_advisory_custody(
 ) -> None:
     """Inline, a tags-only edit sweeps nothing; deferred, there is no job."""
     root = _seeded_vault(tmp_path, "tags")
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     terminal = _leased(
         tmp_path,
         root,
@@ -318,10 +326,10 @@ def test_lost_route_inputs_fall_back_to_the_generic_component(
     its generic sweep over the page's published vectors rather than leaving
     the job pending.
     """
-    from exomem import advisory_handoff
+    from evermatter import advisory_handoff
 
     root = _seeded_vault(tmp_path, "lost")
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     terminal = _leased(
         tmp_path,
         root,

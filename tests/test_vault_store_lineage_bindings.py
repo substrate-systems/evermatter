@@ -7,7 +7,7 @@ from contextlib import closing
 
 import pytest
 
-from exomem.vault_store import derivation, lineage_bindings, lineage_pending
+from evermatter.vault_store import derivation, lineage_bindings, lineage_pending
 
 
 def test_an_authorized_binding_change_and_pending_identity_commit_together(tmp_path):

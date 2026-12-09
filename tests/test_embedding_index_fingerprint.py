@@ -25,11 +25,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import claims, embedding_backend, embeddings, index_paths, readiness, recall_space
-from exomem import find as find_module
-from exomem.embedding_index import EmbeddingIndex
-from exomem.kbdir import kb_dirname
-from exomem.reserved_paths import PathDisposition, classify_logical
+from evermatter import claims, embedding_backend, embeddings, index_paths, readiness, recall_space
+from evermatter import find as find_module
+from evermatter.embedding_index import EmbeddingIndex
+from evermatter.kbdir import kb_dirname
+from evermatter.reserved_paths import PathDisposition, classify_logical
 
 M3 = "BAAI/bge-m3"
 BASE = "BAAI/bge-base-en-v1.5"
@@ -48,8 +48,8 @@ def _unit_rows(seed: int, n: int, dim: int) -> np.ndarray:
 def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "vault"
     (root / kb_dirname()).mkdir(parents=True)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     # No encoder is resident unless a test says so: a real one an earlier test
     # loaded would stamp its fingerprint on every record.
     monkeypatch.setattr(embeddings, "_MODEL", None)
@@ -66,7 +66,7 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def backend(request, monkeypatch: pytest.MonkeyPatch) -> str:
     if request.param == "sqlite-vec":
         pytest.importorskip("sqlite_vec")
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", request.param)
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", request.param)
     return request.param
 
 
@@ -223,7 +223,7 @@ def _build_sidecar(vault: Path, encoder: _Encoder) -> None:
 @pytest.fixture
 def pages(vault: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, _Encoder]:
     _write_pages(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "MODEL_NAME", SPACE_A)
     monkeypatch.setattr(embeddings, "_MODEL", None)
@@ -243,7 +243,7 @@ def served(pages: tuple[Path, _Encoder]) -> tuple[Path, _Encoder]:
 
 
 def _explained(vault: Path, query: str) -> dict:
-    from exomem import commands
+    from evermatter import commands
 
     find_module.clear_cache()
     return commands.op_ask_memory(
@@ -374,8 +374,8 @@ def test_the_claims_sidecar_follows_the_recall_space(
 ) -> None:
     page = _write_claim_page(vault)
     rel = f"{kb_dirname()}/{_CLAIM_PAGE}"
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
     monkeypatch.setattr(embeddings, "MODEL_NAME", SPACE_A)
     monkeypatch.setattr(embeddings, "_MODEL", None)
     monkeypatch.setattr(embeddings, "embed_texts", _Encoder())

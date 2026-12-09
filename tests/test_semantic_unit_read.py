@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, page_ids, semantic_index, semantic_unit_read
-from exomem import vault as vault_module
-from exomem.get_page import GetResult
+from evermatter import commands, context_refs, page_ids, semantic_index, semantic_unit_read
+from evermatter import vault as vault_module
+from evermatter.get_page import GetResult
 
 _PARENT_ID = "12345678-1234-5678-1234-567812345678"
 _REL = "Knowledge Base/Notes/Insights/exact-unit-read.md"
@@ -72,7 +72,7 @@ def test_read_memory_resolves_exact_unit_with_parent_citation_and_bounded_contex
     assert out["unit"]["source_hash"]
     assert out["parent"] == {
         "path": _REL,
-        "ref": f"exomem://memory/{_PARENT_ID}",
+        "ref": f"evermatter://memory/{_PARENT_ID}",
         "title": "Exact unit read",
         "type": "insight",
         "status": "active",
@@ -85,6 +85,20 @@ def test_read_memory_resolves_exact_unit_with_parent_citation_and_bounded_contex
     assert len(context["markdown"]) <= 2400
     assert context["truncated_before"] is True
     assert context["truncated_after"] is True
+
+
+def test_read_memory_resolves_a_unit_ref_that_another_release_handed_out(vault: Path) -> None:
+    # A release on either side of the scheme flip handed out the unit ref in the scheme it emits.
+    _write_page(vault, "- [config] Session TTL is 30 minutes ^session-ttl\n")
+    unit_ref = _unit_ref(vault)
+    [other_scheme] = [scheme for scheme in context_refs.SCHEMES if scheme != context_refs.SCHEME]
+    other_ref = f"{other_scheme}://memory/{_PARENT_ID}#session-ttl"
+    assert unit_ref == f"{context_refs.SCHEME}://memory/{_PARENT_ID}#session-ttl"
+
+    out = commands.op_read_memory(vault, path=_REL, unit_ref=other_ref)
+
+    assert out["status"] == "found"
+    assert out["unit"]["unit_ref"] == unit_ref
 
 
 def test_read_memory_reports_stale_anonymous_unit_without_nearest_match(

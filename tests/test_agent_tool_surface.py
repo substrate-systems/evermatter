@@ -15,8 +15,8 @@ import record_fixtures
 from fastmcp import Client
 from lifecycle_fixtures import PLANNING_PATH, planning_manifest
 
-from exomem import call_ledger, markdown_regions, writer_lease
-from exomem import server as server_module
+from evermatter import call_ledger, markdown_regions, writer_lease
+from evermatter import server as server_module
 
 LISTED = {
     "recall_context", "search_memory", "read_page", "read_instructions", "create_note", "add_observation",
@@ -30,10 +30,10 @@ LISTED = {
 @pytest.fixture
 def build(vault, monkeypatch, tmp_path):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     call_ledger.reset_chain_cache()
     yield lambda: server_module.build_server(require_auth=False)
     writer_lease.reset_managers_for_tests()
@@ -69,7 +69,7 @@ def test_a_local_server_lists_exactly_the_agent_tools(build) -> None:
 
 
 def test_an_agent_restricts_a_search_to_images(build, vault) -> None:
-    from exomem import preserve
+    from evermatter import preserve
 
     preserve.preserve_bytes(
         vault, scope="Whiteboard", category="photos", filename="retry-board.jpg",
@@ -88,7 +88,7 @@ def test_an_agent_restricts_a_search_to_images(build, vault) -> None:
 
 
 def test_a_host_on_a_cached_tool_surface_can_still_restrict_a_search_through_options(build, vault) -> None:
-    from exomem import preserve
+    from evermatter import preserve
 
     preserve.preserve_bytes(
         vault, scope="Whiteboard", category="photos", filename="retry-board.jpg",
@@ -341,7 +341,7 @@ def test_a_stale_unit_id_is_refused_and_leaves_the_page_unchanged(build, vault) 
 
 def _seed_relation_candidate(vault: Path) -> Path:
     """Two pages where the first names the second in its body, and a rebuilt graph that suggests the edge."""
-    from exomem import epistemic_graph, find
+    from evermatter import epistemic_graph, find
 
     notes = vault / "Knowledge Base" / "Notes" / "Insights"
     (notes / "acorn.md").write_text(
@@ -362,7 +362,7 @@ async def _acorn_candidate(client):
 
 
 def test_an_agent_accepts_a_suggested_relation_by_review_item_id(build, vault) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     acorn = _seed_relation_candidate(vault)
 
@@ -383,7 +383,7 @@ def test_an_agent_accepts_a_suggested_relation_by_review_item_id(build, vault) -
 
 
 def test_an_agent_holds_two_contradicting_pages_as_competing_alternatives(build, vault) -> None:
-    from exomem import epistemic_graph, find
+    from evermatter import epistemic_graph, find
 
     notes = vault / "Knowledge Base" / "Notes" / "Insights"
     front = "---\ntype: insight\nstatus: active\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n"
@@ -408,7 +408,7 @@ def test_an_agent_holds_two_contradicting_pages_as_competing_alternatives(build,
 
 
 def test_a_review_item_id_read_before_the_page_changed_is_refused(build, vault) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     acorn = _seed_relation_candidate(vault)
 
@@ -431,7 +431,7 @@ def test_a_review_item_id_read_before_the_page_changed_is_refused(build, vault) 
 def test_accept_by_id_retries_when_the_relation_graph_has_a_startup_fence(
     build, vault, monkeypatch,
 ) -> None:
-    from exomem import audit, epistemic_graph, review_state
+    from evermatter import audit, epistemic_graph, review_state
 
     acorn = _seed_relation_candidate(vault)
     graph = epistemic_graph.EpistemicGraphIndex(vault)
@@ -494,7 +494,8 @@ def test_an_agent_adds_queries_and_edits_a_record_by_its_id(build, vault) -> Non
     assert "error" not in created and "error" not in added and "error" not in edited, (created, added, edited)
     assert rows["rows"][0]["slug"] == "quarterly-note" and rows["rows"][0]["id"]
     assert "rendered" not in rows, rows
-    assert {key: value for key, value in export.items() if key != "rendered"} == rows
+    # An export keeps the legacy reply; a flat page names its query by fingerprint instead of echoing it.
+    assert export["rows"] == rows["rows"] and export["snapshot"] == rows["snapshot"]
     assert "quarterly-note" in export["rendered"]
     assert stale.get("error", {}).get("code") == "STALE_ITEM", stale
     items = _item_files(vault, "Knowledge Base/Records/Publications")
@@ -537,7 +538,7 @@ def _named_tools(node, found: set[str] | None = None) -> set[str]:
 
 
 def test_every_tool_the_instructions_list_can_be_read_by_name() -> None:
-    from exomem import commands, public_surface
+    from evermatter import commands, public_surface
 
     served = commands.PRODUCT_COMMANDS
     for name in public_surface.help_for(None, served)["topics"]:
@@ -617,8 +618,8 @@ def test_a_notice_change_through_memory_settings_shows_in_the_read_door(build) -
 def test_upload_files_returns_an_upload_step_and_writes_nothing(build, vault, monkeypatch) -> None:
     # An agent that sent the file without hold stored a second, bare copy of a file the vault already kept: the file
     # name as its title, no url and no duplicate check. The step tells a holder of the file how to send it held.
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "synthetic-upload-secret")
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://capture.example")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "synthetic-upload-secret")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://capture.example")
     before = sorted(path.name for path in (vault / "Knowledge Base" / "Sources").rglob("*"))
 
     async def scenario(client):
@@ -638,8 +639,8 @@ def _evidence_bytes(vault: Path) -> dict[Path, bytes]:
 
 @pytest.mark.parametrize("proof", ["startup", "outside"])
 def test_a_queued_evidence_write_reports_pending_graph_repair(build, vault, monkeypatch, proof):
-    from exomem import deferred_index, epistemic_graph, freshness, graph_sync
-    from exomem.server_runtime import LocalRuntimeActivation
+    from evermatter import deferred_index, epistemic_graph, freshness, graph_sync
+    from evermatter.server_runtime import LocalRuntimeActivation
 
     outside = vault / "Knowledge Base/Notes/Insights/outside.md"
     outside.parent.mkdir(parents=True, exist_ok=True)
@@ -685,8 +686,8 @@ def test_a_queued_evidence_write_reports_pending_graph_repair(build, vault, monk
 
 
 def test_download_files_hands_off_two_originals_by_title_without_changing_the_vault(build, vault, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "synthetic-private-signing-key")
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://capture.example")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "synthetic-private-signing-key")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://capture.example")
 
     async def scenario(client):
         for name in ("first.txt", "second.txt"):
@@ -747,13 +748,13 @@ def test_every_route_a_public_reply_carries_names_a_listed_tool_and_arguments_it
 ) -> None:
     import dreamer_fixture as fx
 
-    from exomem import capabilities, dreamer, dreamer_store, freshness
+    from evermatter import capabilities, dreamer, dreamer_store, freshness
 
     freshness.clear()
     dreamer.reset_for_tests()
     dreamer_store.clear_reader_memo()
     vault = fx.build(tmp_path)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     assert all(result.stop_reason != "error" for result in fx.run_to_quiet(vault))
     # The competing stance of a contradiction pair is the one decision that no write reply carries yet.
     public = capabilities.ActiveSurfaceDescriptor(
@@ -798,7 +799,7 @@ def test_a_review_item_from_the_held_pass_spells_its_call_for_the_surface_that_l
     the public surface does not list."""
     from test_name_drift import _invent
 
-    from exomem import due_state, find, review_pass
+    from evermatter import due_state, find, review_pass
 
     _invent(vault)
     find.clear_cache()

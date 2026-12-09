@@ -51,3 +51,17 @@ variable "staging_import_allowed_origins" {
   type        = list(string)
   default     = []
 }
+
+variable "staging_export_allowed_origins" {
+  description = "Exact HTTPS Home origins allowed to read encrypted exports through signed staging URLs. Empty disables browser reads."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for origin in var.staging_export_allowed_origins :
+      can(regex("^https://([A-Za-z0-9.-]+|\\[[A-Fa-f0-9:.]+\\])(:[0-9]{1,5})?$", origin))
+    ])
+    error_message = "Each export origin must be an exact HTTPS origin without a wildcard or path."
+  }
+}

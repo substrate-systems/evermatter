@@ -32,11 +32,11 @@ from pathlib import Path
 
 import pytest
 
-from exomem import due_state as due_state_module
-from exomem import find as find_module
-from exomem import state_paths
-from exomem.governance import egress as egress_module
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter import due_state as due_state_module
+from evermatter import find as find_module
+from evermatter import review_state, state_paths
+from evermatter.governance import egress as egress_module
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 # These tests count dated obligations; the fixture vault's Source backlog would shift every total.
 pytestmark = pytest.mark.usefixtures("obligations_only")
@@ -92,7 +92,7 @@ def test_batch_advice_counts_union_of_affected_pages(vault: Path) -> None:
 
 
 def test_delivery_records_the_fingerprint_that_was_shown(vault: Path) -> None:
-    from exomem import review_state
+    from evermatter import review_state
 
     affected = _prediction(vault, "affected", check_by="2026-08-01")
     due_state_module.reconcile(vault, today=TODAY)
@@ -205,7 +205,7 @@ def _restrict_patterns(vault: Path, *, ceiling: int = 0) -> None:
 
 
 def _reset_governance_caches() -> None:
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -259,7 +259,7 @@ def test_the_served_block_reports_totals_and_bounded_top_references(vault: Path)
     first = block["top"][0]
     assert set(first) == {"category", "ref", "fingerprint", "due_since"}
     assert first["category"] == "prediction_window"
-    assert first["ref"].startswith("exomem://review/")
+    assert first["ref"].startswith(review_state.REVIEW_PREFIX)
     # Most-overdue first: the older check date leads.
     assert [row["due_since"] for row in block["top"]] == ["2026-07-01", "2026-08-01"]
 
@@ -461,7 +461,7 @@ def test_a_delta_does_not_rerun_the_full_audit(
     rel = _prediction(vault, "one", check_by="2026-08-01")
     due_state_module.reconcile(vault, today=TODAY)
 
-    from exomem import audit as audit_module
+    from evermatter import audit as audit_module
 
     def _forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("the per-write delta ran a full audit pass")
@@ -526,7 +526,7 @@ def test_promotion_needs_no_audit_pass(
     _prediction(vault, "tomorrow", check_by=TOMORROW.isoformat())
     due_state_module.reconcile(vault, today=TODAY)
 
-    from exomem import audit as audit_module
+    from evermatter import audit as audit_module
 
     def _forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("day-boundary re-bucketing ran an audit pass")
@@ -600,8 +600,8 @@ def test_a_vault_that_owes_nothing_never_builds_the_release_filter(
 
     Pinned on the CALL rather than on a duration, so it is not a timing test.
     """
-    from exomem import name_drift as name_drift_module
-    from exomem.governance import egress as egress_module
+    from evermatter import name_drift as name_drift_module
+    from evermatter.governance import egress as egress_module
 
     calls: list[object] = []
     real = egress_module.release_walk_filter
@@ -647,7 +647,7 @@ def test_removing_the_vanished_path_drop_fails_this_module(
 def test_missing_state_warms_once_in_background_without_blocking_a_read(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
     assert not due_state_module.state_path(vault).exists()
 
     started = threading.Event()
@@ -702,7 +702,7 @@ def test_missing_state_warms_once_in_background_without_blocking_a_read(
 def test_unreadable_state_recomputes_rather_than_raising(
     vault: Path, corrupt: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
     _prediction(vault, "one", check_by="2026-08-01")
     path = due_state_module.state_path(vault)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -857,7 +857,7 @@ def _review_surface_item(vault: Path, rel: str, *, today: dt.date = TODAY):
     user triages from. A partitioned item stands alone in it, beside the page's own
     page-level rows, so the row of a due prediction is that prediction's signal.
     """
-    from exomem import attention as attention_module
+    from evermatter import attention as attention_module
 
     report = attention_module.attention(vault, limit=0, state="all", today=today)
     matches = [item for item in report.items if item.path == rel]
@@ -882,7 +882,7 @@ def test_a_dismissal_through_the_review_surface_stops_every_carrier_counting(
     partitioned row now carries its own signal alone, so the surface and the counter
     share one identity, which the shared composer builds.
     """
-    from exomem import commands
+    from evermatter import commands
 
     rel = _prediction(vault, "one", check_by="2026-08-01")
     due_state_module.reconcile(vault, today=TODAY)
@@ -904,7 +904,7 @@ def test_a_dismissal_through_the_review_surface_stops_every_carrier_counting(
 def test_a_snooze_through_the_review_surface_is_quiet_only_until_it_lapses(
     vault: Path,
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     rel = _prediction(vault, "one", check_by="2026-08-01")
     due_state_module.reconcile(vault, today=TODAY)
@@ -922,7 +922,7 @@ def test_a_snooze_through_the_review_surface_is_quiet_only_until_it_lapses(
 
 
 def test_a_reopen_through_the_review_surface_makes_it_count_again(vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     rel = _prediction(vault, "one", check_by="2026-08-01")
     due_state_module.reconcile(vault, today=TODAY)
@@ -942,7 +942,7 @@ def test_a_material_change_resurfaces_a_dismissed_item_under_a_new_fingerprint(
     vault: Path,
 ) -> None:
     """The other half of the contract: quiet is bound to the signal, not the item."""
-    from exomem import commands
+    from evermatter import commands
 
     rel = _prediction(vault, "one", check_by="2026-08-01")
     due_state_module.reconcile(vault, today=TODAY)
@@ -979,7 +979,7 @@ def test_the_projection_composes_its_identity_through_the_shared_composer(
     stops routing through `review_state.component_fingerprint`, the sentinel never
     appears and this goes red.
     """
-    from exomem import review_state as review_state_module
+    from evermatter import review_state as review_state_module
 
     monkeypatch.setattr(
         review_state_module, "component_fingerprint", lambda **kwargs: "SENTINEL"
@@ -1019,7 +1019,7 @@ def test_an_opt_in_categorys_ref_can_be_put_down_through_the_review_surface(
     The ref used here is the one the BLOCK publishes, not one reconstructed from
     attention, because that is the only ref an agent ever sees.
     """
-    from exomem import commands
+    from evermatter import commands
 
     make(vault)
     due_state_module.reconcile(vault, today=TODAY)
@@ -1056,8 +1056,8 @@ def test_removing_the_opt_in_fallback_fails_this_module(
     exception alone would have let the second, quieter case through, which is how
     it survived the first draft of this test.
     """
-    from exomem import attention as attention_module
-    from exomem import commands
+    from evermatter import attention as attention_module
+    from evermatter import commands
 
     monkeypatch.setattr(
         attention_module, "_item_by_ref_fallback", lambda *a, **k: None
@@ -1096,7 +1096,7 @@ def test_the_fallback_does_not_move_a_default_union_items_identity(
     exactly the value #555's callers already round-trip into
     `expected_fingerprint`.
     """
-    from exomem import attention as attention_module
+    from evermatter import attention as attention_module
 
     rel = _prediction(vault, "one", check_by="2026-08-01")
     item = _review_surface_item(vault, rel)
@@ -1127,8 +1127,8 @@ def test_a_bare_due_ref_is_the_item_the_review_surface_lists(vault: Path) -> Non
     `exomem review dismiss <ref>` and the TUI send no fingerprint. A bare ref must give
     the same item the surface lists, so that a dismissal by it leaves that item settled.
     """
-    from exomem import attention as attention_module
-    from exomem import commands
+    from evermatter import attention as attention_module
+    from evermatter import commands
 
     rel = _prediction(vault, "one", check_by="2026-08-01")
     due_state_module.reconcile(vault, today=TODAY)
@@ -1164,8 +1164,8 @@ def test_a_due_row_with_its_fingerprint_is_read_and_put_down_without_an_audit(
     """Resolving one due ref ran attention, then activation, then a wider
     attention pass: whole-vault audits for one item. On the owner's vault that
     outlived every client, so no agent could act on a due item at all."""
-    from exomem import audit as audit_module
-    from exomem import commands
+    from evermatter import audit as audit_module
+    from evermatter import commands
 
     make(vault)
     due_state_module.reconcile(vault, today=TODAY)
@@ -1199,8 +1199,8 @@ def test_a_reopen_with_a_fingerprint_leaves_no_earlier_dismissal_behind(
     that cleared only the sent fingerprint's records kept the dismissal from
     before an edit, so reverting the edit brought the reopened item back
     dismissed."""
-    from exomem import commands
-    from exomem import review_state as review_state_module
+    from evermatter import commands
+    from evermatter import review_state as review_state_module
 
     # An experiment's item id is its page, and its fingerprint is the page's
     # content, so an edit moves the fingerprint and keeps the id.
@@ -1247,8 +1247,8 @@ def test_the_fallback_never_widens_to_every_audit_category(vault: Path) -> None:
     resolving a ref against them would turn one triage call into a full audit and
     make things triageable that were never surfaced as items.
     """
-    from exomem import attention as attention_module
-    from exomem import audit as audit_module
+    from evermatter import attention as attention_module
+    from evermatter import audit as audit_module
 
     triageable = set(attention_module._TRIAGEABLE_CATEGORIES)
     # The unmapped-relationship queue is opt-in and listed by name, so it is the one addition.
@@ -1272,7 +1272,7 @@ def test_the_maintain_memory_reconcile_path_heals_the_projection(vault: Path) ->
     and it belongs there rather than on the write path, because a full recompute
     must never run inside a mutation's critical section.
     """
-    from exomem import commands
+    from evermatter import commands
 
     _prediction(vault, "one", check_by="2026-08-01")
     due_state_module.reconcile(vault, today=TODAY)
@@ -1287,7 +1287,7 @@ def test_the_maintain_memory_reconcile_path_heals_the_projection(vault: Path) ->
 
 
 def test_a_dry_run_reconcile_changes_nothing(vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     _prediction(vault, "one", check_by="2026-08-01")
     due_state_module.reconcile(vault, today=TODAY)
@@ -1340,7 +1340,7 @@ def test_the_projection_module_defines_each_name_once() -> None:
     import ast
     from collections import Counter
 
-    import exomem.due_state as module
+    import evermatter.due_state as module
 
     tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
     names = Counter(

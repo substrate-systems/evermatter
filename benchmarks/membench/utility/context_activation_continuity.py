@@ -424,7 +424,7 @@ def canonical_spellings(root: Path) -> dict[str, str]:
     canonical frontmatter: the path itself and, where the page has one, its
     memory ref."""
 
-    from exomem import memory_refs, vault
+    from evermatter import memory_refs, vault
 
     out: dict[str, str] = {}
     kb = Path(root) / KB_PREFIX.rstrip("/")
@@ -435,9 +435,9 @@ def canonical_spellings(root: Path) -> dict[str, str]:
             frontmatter, _body, _marker = vault.parse_frontmatter(page.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, ValueError):
             continue
-        exomem_id = str((frontmatter or {}).get("exomem_id") or "").strip()
-        if exomem_id:
-            out.setdefault(memory_refs.memory_ref(exomem_id), rel)
+        identity = memory_refs.read_identity(frontmatter).id
+        if identity:
+            out.setdefault(memory_refs.memory_ref(identity), rel)
     return out
 
 
@@ -462,14 +462,14 @@ def _identities(tree: product.Tree, case: ContinuityCase) -> Identities:
 
 @contextlib.contextmanager
 def _vault_env(root: Path) -> Iterator[None]:
-    with mock.patch.dict(os.environ, {"EXOMEM_VAULT_PATH": str(root)}):
+    with mock.patch.dict(os.environ, {"EVERMATTER_VAULT_PATH": str(root)}):
         yield
 
 
 def _perform(root: Path, act: PriorAct, identities: Identities) -> dict[str, Any]:
-    from exomem import commands, writer_lease
-    from exomem import schema as schema_module
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands, writer_lease
+    from evermatter import schema as schema_module
+    from evermatter.governance.principal import owner_principal, request_scope
 
     if act.kind == "pick":
         (target,) = act.targets
@@ -521,7 +521,7 @@ class CaseRun:
 def run_case(workdir: Path, case: ContinuityCase) -> CaseRun:
     """Build a tree, perform the earlier session's acts, then the fresh turn."""
 
-    from exomem import commands, working_set_heat, working_set_runtime
+    from evermatter import commands, working_set_heat, working_set_runtime
 
     working_set_heat.reset_for_tests()
     tree = product.prepare_tree(

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import doctor as doctor_module
+from evermatter import doctor as doctor_module
 
 BASE_URL = "https://kb.example.com"
 LOCAL_MCP_URL = "http://127.0.0.1:8765/mcp"
@@ -30,68 +30,68 @@ PROTECTED_RESOURCE_URL = f"{BASE_URL}/.well-known/oauth-protected-resource"
 
 def _set_remote_env(monkeypatch: pytest.MonkeyPatch, *, base_url: str | None = BASE_URL) -> None:
     if base_url is None:
-        monkeypatch.delenv("EXOMEM_BASE_URL", raising=False)
+        monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
     else:
-        monkeypatch.setenv("EXOMEM_BASE_URL", base_url)
+        monkeypatch.setenv("EVERMATTER_BASE_URL", base_url)
     monkeypatch.setenv("GITHUB_CLIENT_ID", "test-client-id")
     monkeypatch.setenv("GITHUB_CLIENT_SECRET", "test-client-secret")
-    monkeypatch.setenv("EXOMEM_GITHUB_USERNAME", "octocat")
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "1234")
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "test-signing-key")
+    monkeypatch.setenv("EVERMATTER_GITHUB_USERNAME", "octocat")
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "1234")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "test-signing-key")
 
 
 def test_remote_doctor_requires_positive_immutable_github_id(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _set_remote_env(monkeypatch)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "not-numeric")
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "not-numeric")
 
     checks = {
         check.id: check
         for check in doctor_module.doctor(vault=str(vault), profile="remote").checks
     }
 
-    assert checks["env.EXOMEM_GITHUB_USER_ID"].status == "fail"
-    assert "positive" in (checks["env.EXOMEM_GITHUB_USER_ID"].remediation or "")
+    assert checks["env.EVERMATTER_GITHUB_USER_ID"].status == "fail"
+    assert "positive" in (checks["env.EVERMATTER_GITHUB_USER_ID"].remediation or "")
 
 
 def test_remote_ha_mode_requires_shared_session_url_and_namespace_offline(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _set_remote_env(monkeypatch)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", "https://coordinator.example.com")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "desktop")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TOKEN", "secret")
-    monkeypatch.setenv("EXOMEM_LEASE_COORDINATOR_TOKEN", "secret")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "https://coordinator.example.com")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "desktop")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOKEN", "secret")
+    monkeypatch.setenv("EVERMATTER_LEASE_COORDINATOR_TOKEN", "secret")
     monkeypatch.setenv(
-        "EXOMEM_HA_REPLICA_URLS",
+        "EVERMATTER_HA_REPLICA_URLS",
         "https://desktop.example.com,https://laptop.example.com",
     )
-    monkeypatch.delenv("EXOMEM_OAUTH_STORAGE_URL", raising=False)
-    monkeypatch.delenv("EXOMEM_OAUTH_STORAGE_NAMESPACE", raising=False)
-    monkeypatch.setenv("EXOMEM_OAUTH_STORAGE_TOKEN", "secret")
+    monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_NAMESPACE", raising=False)
+    monkeypatch.setenv("EVERMATTER_OAUTH_STORAGE_TOKEN", "secret")
 
     checks = {
         check.id: check
         for check in doctor_module.doctor(vault=str(vault), profile="remote").checks
     }
 
-    assert checks["ha.env.EXOMEM_OAUTH_STORAGE_URL"].status == "fail"
-    assert checks["ha.env.EXOMEM_OAUTH_STORAGE_NAMESPACE"].status == "fail"
+    assert checks["ha.env.EVERMATTER_OAUTH_STORAGE_URL"].status == "fail"
+    assert checks["ha.env.EVERMATTER_OAUTH_STORAGE_NAMESPACE"].status == "fail"
 
 
 def test_remote_ha_probe_runs_even_when_shared_storage_url_is_missing(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _set_remote_env(monkeypatch)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", "https://coordinator.example.com")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "main")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "desktop")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TOKEN", "secret")
-    monkeypatch.setenv("EXOMEM_LEASE_COORDINATOR_TOKEN", "secret")
-    monkeypatch.setenv("EXOMEM_OAUTH_STORAGE_TOKEN", "secret")
-    monkeypatch.delenv("EXOMEM_OAUTH_STORAGE_URL", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "https://coordinator.example.com")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "main")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "desktop")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOKEN", "secret")
+    monkeypatch.setenv("EVERMATTER_LEASE_COORDINATOR_TOKEN", "secret")
+    monkeypatch.setenv("EVERMATTER_OAUTH_STORAGE_TOKEN", "secret")
+    monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_URL", raising=False)
     monkeypatch.setattr(
         doctor_module,
         "_probe_get",
@@ -334,8 +334,8 @@ def test_doctor_probe_protected_resource_mismatch_fails(
 def test_doctor_probe_missing_base_url_does_not_crash(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`EXOMEM_BASE_URL` unset must never crash `--probe`; the two hostname-dependent
-    probes fail (or are skipped) alongside the existing `env.EXOMEM_BASE_URL`
+    """`EVERMATTER_BASE_URL` unset must never crash `--probe`; the two hostname-dependent
+    probes fail (or are skipped) alongside the existing `env.EVERMATTER_BASE_URL`
     failure."""
     _set_remote_env(monkeypatch, base_url=None)
     monkeypatch.setattr(
@@ -349,7 +349,32 @@ def test_doctor_probe_missing_base_url_does_not_crash(
 
     assert isinstance(report, doctor_module.DoctorReport)
     checks = {c.id: c for c in report.checks}
-    assert checks["env.EXOMEM_BASE_URL"].status == "fail"
+    assert checks["env.EVERMATTER_BASE_URL"].status == "fail"
     for probe_id in ("probe.oauth_discovery", "probe.protected_resource"):
         if probe_id in checks:
             assert checks[probe_id].status == "fail"
+
+
+def test_doctor_probe_reports_a_promotion_proof_that_keeps_failing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serving stays ready while the proof fails, so readiness status alone would hide the paused publication."""
+    ready_url = "http://127.0.0.1:8765/health/ready"
+    failing = {
+        "status": "ready",
+        "cutover": {
+            "identity_proof": {
+                "state": "carried-unproved",
+                "walk": {"state": "failed", "last_failure": {"error": "OSError", "failures": 4}},
+            },
+        },
+    }
+    monkeypatch.setattr(doctor_module, "_probe_get", _make_probe_get({ready_url: (200, failing)}), raising=False)
+
+    check = doctor_module._check_probe_identity_proof()
+
+    assert check.status == "fail"
+    assert "4 times" in check.message and "Markdown pages" in check.message
+
+    monkeypatch.setattr(
+        doctor_module, "_probe_get", _make_probe_get({ready_url: (200, {"cutover": {}})}), raising=False
+    )
+    assert doctor_module._check_probe_identity_proof().status == "pass"

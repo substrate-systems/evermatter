@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     find_corpus,
     media_processing,
@@ -31,22 +31,22 @@ from exomem import (
     video_frames,
     writer_lease,
 )
-from exomem import find as find_module
-from exomem.append_to_file import AppendError, append_to_file
-from exomem.create_directory import CreateDirectoryError, create_directory
-from exomem.create_file import CreateFileError, create_file
-from exomem.delete_directory import DeleteDirectoryError, delete_directory
-from exomem.delete_file import DeleteFileError, delete_file
-from exomem.edit import EditError, edit
-from exomem.get_page import GetError, prepare_page_read
-from exomem.list_directory import ListDirectoryError, list_directory
-from exomem.move_file import MoveFileError, move_file
-from exomem.observe_memory import ObserveMemoryError, observe_memory
-from exomem.overview import overview
-from exomem.query_data import QueryDataError, query_data
-from exomem.recover_from_trash import RecoverError, recover_from_trash
-from exomem.replace import ReplaceError
-from exomem.replace import replace as replace_page
+from evermatter import find as find_module
+from evermatter.append_to_file import AppendError, append_to_file
+from evermatter.create_directory import CreateDirectoryError, create_directory
+from evermatter.create_file import CreateFileError, create_file
+from evermatter.delete_directory import DeleteDirectoryError, delete_directory
+from evermatter.delete_file import DeleteFileError, delete_file
+from evermatter.edit import EditError, edit
+from evermatter.get_page import GetError, prepare_page_read
+from evermatter.list_directory import ListDirectoryError, list_directory
+from evermatter.move_file import MoveFileError, move_file
+from evermatter.observe_memory import ObserveMemoryError, observe_memory
+from evermatter.overview import overview
+from evermatter.query_data import QueryDataError, query_data
+from evermatter.recover_from_trash import RecoverError, recover_from_trash
+from evermatter.replace import ReplaceError
+from evermatter.replace import replace as replace_page
 
 
 def test_complete_census_includes_retained_content_and_excludes_private_state(tmp_path: Path) -> None:
@@ -332,7 +332,7 @@ def test_a_descriptor_field_that_the_prefilter_has_no_condition_for_lets_every_p
 
 
 def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> None:
-    from exomem import (
+    from evermatter import (
         brief_watermarks,
         claims,
         compiled_history,
@@ -355,10 +355,10 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         source_imports,
         voice_profiles,
     )
-    from exomem.collection_store import connection as collection_connection
-    from exomem.collection_store import conversion as collection_conversion
-    from exomem.governance import connector_boundary
-    from exomem.governance import policy as governance_policy
+    from evermatter.collection_store import connection as collection_connection
+    from evermatter.collection_store import conversion as collection_conversion
+    from evermatter.governance import connector_boundary
+    from evermatter.governance import policy as governance_policy
 
     expected = {
         "app-update-notices",
@@ -394,6 +394,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "idempotency-store",
         "held-publication",
         "held-probe",
+        "layout-record",
         "lexical-quarantine",
         "lexical-rebuild",
         "lexical-store",
@@ -622,7 +623,7 @@ def test_generic_read_refuses_parent_exchange_after_leaf_acquisition(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import held_fs
+    from evermatter import held_fs
 
     notes = tmp_path / "Knowledge Base" / "Notes"
     notes.mkdir(parents=True)
@@ -848,7 +849,7 @@ def test_owner_identity_domains_are_independent_but_generic_scope_covers_all(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     vault_root = tmp_path / "vault"
     vault_root.mkdir()
@@ -931,14 +932,15 @@ def test_baseline_identity_scan_does_not_hold_every_owner_domain(
     assert scan_entered.wait(2)
 
     try:
-        with reserved_paths._subsystem_authority_scope("epistemic_graph"):
+        # An owner of names in the KB, so its scope moves the generation and the scan repeats.
+        with reserved_paths._subsystem_authority_scope("original_pool"):
             with reserved_paths._identity_coordination_scope(
                 vault_root,
-                descriptor_ids=("graph-store",),
+                descriptor_ids=("original-pool",),
             ):
                 assert reserved_paths._identity_coordination_active(
                     vault_root,
-                    "graph-store",
+                    "original-pool",
                 )
     finally:
         release_scan.set()
@@ -947,6 +949,89 @@ def test_baseline_identity_scan_does_not_hold_every_owner_domain(
     assert not worker.is_alive()
     assert scan_errors == []
     assert scan_count == 2
+
+
+@pytest.mark.parametrize("publication_during_yield", [False, True])
+def test_managed_fallback_yields_the_governance_domain_and_rechecks_its_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, publication_during_yield: bool,
+) -> None:
+    vault_root = tmp_path / "vault"
+    private = vault_root / "Knowledge Base" / "_Governance" / "policy.md"
+    private.parent.mkdir(parents=True)
+    private.write_bytes(b"policy")
+    manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
+    monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
+    requested = True
+
+    def run_governance_owner():
+        nonlocal requested
+        if not requested:
+            return
+        assert not reserved_paths._identity_coordination_active(vault_root)
+        with reserved_paths._owner_authority_scope("govern_memory"):
+            with reserved_paths._identity_coordination_scope(vault_root, identity_may_change=publication_during_yield):
+                if publication_during_yield:
+                    private.with_name("new-policy.md").write_bytes(b"new policy")
+        requested = False
+
+    monkeypatch.setattr(reserved_paths, "_IDENTITY_FALLBACK_HOLD_SECONDS", 0)
+    monkeypatch.setattr(reserved_paths.foreground_priority, "yield_in_bulk", run_governance_owner)
+    vault_key = reserved_paths._vault_identity_key(vault_root)
+
+    if publication_during_yield:
+        with pytest.raises(reserved_paths._IdentityBuildDeferred):
+            reserved_paths._walk_resumable_identity_fallback(vault_root, vault_key)
+        assert not reserved_paths.identity_catalogue_ready(vault_root)
+    else:
+        inventory = reserved_paths._walk_resumable_identity_fallback(vault_root, vault_key)
+        assert inventory.generation is not None
+        assert list(inventory.identities.values()).count("governance-tree") == 2
+    assert requested is False
+
+
+def test_managed_prewarm_defers_a_cold_walk_and_a_coordinated_read_does_not_join_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter import readiness
+    from evermatter.cli_ops import OpError
+
+    vault_root = tmp_path / "vault"
+    (vault_root / "Knowledge Base" / "Notes").mkdir(parents=True)
+    manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
+    monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    scanning = threading.Event()
+    release_scan = threading.Event()
+    prewarm_returned = threading.Event()
+    from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
+
+    def blocked_scan(cls: type[reserved_paths.IdentityCatalogue], root: Path, **options) -> reserved_paths.IdentityCatalogue:
+        scanning.set()
+        assert release_scan.wait(10)
+        return from_vault(cls, root, **options)
+
+    def prewarm() -> None:
+        reserved_paths.warm_identity_catalogue_before_boundary(vault_root)
+        prewarm_returned.set()
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(blocked_scan))
+    caller = threading.Thread(target=prewarm, daemon=True)
+    caller.start()
+    try:
+        assert scanning.wait(5)
+        assert prewarm_returned.wait(5)
+        assert not reserved_paths.identity_catalogue_ready(vault_root)
+        with reserved_paths._identity_coordination_scope(vault_root):
+            with pytest.raises(OpError) as error:
+                with reserved_paths._generic_identity_catalogue_scope(vault_root):
+                    pytest.fail("a read under coordination used an unproved inventory")
+            assert error.value.code == "MUTATION_WARMING"
+            assert error.value.details["warming_component"] == "reserved_identity"
+    finally:
+        release_scan.set()
+        caller.join(5)
+    assert not caller.is_alive()
+    assert reserved_paths.await_identity_catalogue_warm(vault_root, 5)
 
 
 def test_one_owner_coordinates_only_the_exact_descriptor_it_is_opening(
@@ -1399,7 +1484,7 @@ def test_generic_directory_create_refuses_reserved_precreate_spelling(
 def test_generic_directory_create_preserves_nonreserved_invalid_path_errors(
     tmp_path: Path,
 ) -> None:
-    from exomem import create_directory
+    from evermatter import create_directory
 
     with pytest.raises(create_directory.CreateDirectoryError) as error:
         create_directory.create_directory(tmp_path, path="../outside")
@@ -1411,7 +1496,7 @@ def test_generic_directory_create_refuses_symlink_parent_to_private_tree(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     governance = tmp_path / "Knowledge Base" / "_Governance"
     notes = tmp_path / "Knowledge Base" / "Notes"
@@ -1997,7 +2082,7 @@ def test_directory_walk_structurally_omits_private_tree_and_hardlink_alias(
 def test_due_state_projection_and_its_temporaries_are_not_reachable_vault_content(
     tmp_path: Path,
 ) -> None:
-    from exomem import due_state
+    from evermatter import due_state
 
     notes = tmp_path / "Knowledge Base" / "Notes"
     notes.mkdir(parents=True)
@@ -2042,7 +2127,7 @@ def test_due_state_projection_and_its_temporaries_are_not_reachable_vault_conten
 def test_list_trash_treats_private_sidecar_alias_as_physically_absent(
     tmp_path: Path,
 ) -> None:
-    from exomem import list_trash as list_trash_module
+    from evermatter import list_trash as list_trash_module
 
     governance = tmp_path / "Knowledge Base" / "_Governance"
     trash = tmp_path / "Knowledge Base" / "_trash" / "2026-08-21"
@@ -2073,12 +2158,12 @@ def test_list_trash_treats_private_target_alias_as_physically_absent(
     monkeypatch: pytest.MonkeyPatch,
     configured: bool,
 ) -> None:
-    from exomem import list_trash as list_trash_module
+    from evermatter import list_trash as list_trash_module
 
     if configured:
         config = tmp_path / "media.json"
         config.write_text(json.dumps({"vaults": {str(tmp_path): {"store": "test-store"}}}))
-        monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+        monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     governance = tmp_path / "Knowledge Base" / "_Governance"
     trash = tmp_path / "Knowledge Base" / "_trash" / "2026-08-21"
     governance.mkdir(parents=True)
@@ -2244,7 +2329,7 @@ def test_inbound_index_omits_private_hardlink_alias_before_link_counts(
 def test_audit_does_not_resolve_links_through_private_hardlink_alias(
     tmp_path: Path,
 ) -> None:
-    from exomem import audit as audit_module
+    from evermatter import audit as audit_module
 
     governance = tmp_path / "Knowledge Base" / "_Governance"
     notes = tmp_path / "Knowledge Base" / "Notes"
@@ -2275,7 +2360,7 @@ def test_audit_does_not_resolve_links_through_private_hardlink_alias(
 def test_audit_does_not_resolve_attachment_through_private_hardlink_alias(
     tmp_path: Path,
 ) -> None:
-    from exomem import audit as audit_module
+    from evermatter import audit as audit_module
 
     governance = tmp_path / "Knowledge Base" / "_Governance"
     notes = tmp_path / "Knowledge Base" / "Notes"
@@ -2302,8 +2387,8 @@ def test_audit_does_not_resolve_attachment_through_private_hardlink_alias(
 def test_media_sidecar_audit_does_not_follow_private_directory_alias(
     tmp_path: Path,
 ) -> None:
-    from exomem import audit as audit_module
-    from exomem import sidecar_repair
+    from evermatter import audit as audit_module
+    from evermatter import sidecar_repair
 
     governance = tmp_path / "Knowledge Base" / "_Governance"
     evidence = tmp_path / "Knowledge Base" / "Evidence"
@@ -2325,7 +2410,7 @@ def test_media_sidecar_audit_does_not_follow_private_directory_alias(
 
 
 def test_index_drift_audit_ignores_private_hardlink_alias(tmp_path: Path) -> None:
-    from exomem import audit as audit_module
+    from evermatter import audit as audit_module
 
     governance = tmp_path / "Knowledge Base" / "_Governance"
     governance.mkdir(parents=True)
@@ -2502,7 +2587,7 @@ def test_process_media_private_alias_matches_absent_before_existence_probe(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     governance = tmp_path / "Knowledge Base" / "_Governance"
     evidence = tmp_path / "Knowledge Base" / "Evidence"
@@ -2694,7 +2779,7 @@ def test_owner_publication_refuses_parent_exchange_after_precreate_probe(
     descriptor_id: str,
     relative: str,
 ) -> None:
-    from exomem import held_fs
+    from evermatter import held_fs
 
     state_dir = state_paths.ensure_vault_state_dir(tmp_path)
     target = state_dir / Path(relative).relative_to("Knowledge Base")
@@ -2761,7 +2846,7 @@ def test_json_and_graph_private_owners_publish_through_their_named_authority(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import graph_sync, review_state, voice_profiles
+    from evermatter import graph_sync, review_state, voice_profiles
 
     observed: list[tuple[str, str]] = []
 
@@ -2829,7 +2914,7 @@ def test_graph_epoch_restore_uses_exact_handoff_owner_operations(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     published: list[tuple[str, str, bytes]] = []
     removed: list[tuple[str, str, bool]] = []
@@ -2887,7 +2972,7 @@ def test_private_owner_unlink_closes_file_before_return(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An external-state delete closes its delete-pending handle before return."""
-    from exomem import held_fs
+    from evermatter import held_fs
 
     target = state_paths.ensure_vault_state_dir(tmp_path) / ".graph-sync-floor.json"
     target.write_bytes(b"floor")
@@ -2955,7 +3040,7 @@ def test_graph_sidecar_publication_uses_exact_graph_owner_move(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import epistemic_graph, graph_sync
+    from evermatter import epistemic_graph, graph_sync
 
     live = epistemic_graph.sidecar_path(tmp_path)
     live.parent.mkdir(parents=True)
@@ -3010,7 +3095,7 @@ def test_graph_and_lexical_reapers_use_their_exact_owner_removers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import epistemic_graph, graph_sync, lexstore
+    from evermatter import epistemic_graph, graph_sync, lexstore
 
     live = epistemic_graph.sidecar_path(tmp_path)
     live.parent.mkdir(parents=True)
@@ -3068,7 +3153,7 @@ def test_json_and_graph_private_owners_read_through_their_named_authority(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import graph_sync, review_state, voice_profiles
+    from evermatter import graph_sync, review_state, voice_profiles
 
     observed: list[tuple[str, str, int, float | None]] = []
 
@@ -3178,7 +3263,7 @@ def test_owner_child_file_mutations_retain_parent_without_delete_access(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A child mutation must not block unrelated guarded reads of its parent."""
-    from exomem import graph_sync, held_fs
+    from evermatter import graph_sync, held_fs
 
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path / "state")
@@ -3251,7 +3336,7 @@ def test_owner_remove_flushes_the_retained_parent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import held_fs
+    from evermatter import held_fs
 
     target = state_paths.ensure_vault_state_dir(tmp_path) / ".graph-sync.json"
     target.write_bytes(b"checkpoint")
@@ -3290,7 +3375,7 @@ def test_lexical_publication_refuses_parent_exchange_after_destination_probe(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import held_fs
+    from evermatter import held_fs
 
     kb = state_paths.ensure_vault_state_dir(tmp_path)
     token = "8" * 32
@@ -3372,7 +3457,7 @@ def test_lexical_quarantine_lifecycle_uses_exact_owner_file_operations(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     store = lexstore.LexicalStore(tmp_path)
     store.path.parent.mkdir(parents=True)
@@ -3445,7 +3530,7 @@ def test_governance_store_acquires_only_its_named_subsystem_authority(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import store
+    from evermatter.governance import store
 
     real_sidecar_path = store.sidecar_path
 
@@ -3465,7 +3550,7 @@ def test_sqlite_index_connections_acquire_only_their_named_subsystem_authority(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import (
+    from evermatter import (
         claims,
         clip_index,
         deferred_index,
@@ -3534,7 +3619,7 @@ def test_primary_sqlite_connections_retain_their_owner_target_through_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import (
+    from evermatter import (
         claims,
         clip_index,
         deferred_index,
@@ -3544,7 +3629,7 @@ def test_primary_sqlite_connections_retain_their_owner_target_through_open(
         media_jobs,
         memory_refs,
     )
-    from exomem.governance import store as governance_store
+    from evermatter.governance import store as governance_store
 
     observed: list[tuple[str, str, bool]] = []
     published: list[str] = []
@@ -3629,7 +3714,7 @@ def test_live_graph_publishes_identity_before_schema_initialization(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     published = False
     observations: list[tuple[bool, bool]] = []
@@ -3686,7 +3771,7 @@ def test_live_graph_publishes_identity_before_schema_initialization(
 def test_fresh_live_graph_publishes_complete_wal_family_and_refuses_alias(
     tmp_path: Path,
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     graph = epistemic_graph.EpistemicGraphIndex(
         tmp_path,
@@ -3735,7 +3820,7 @@ def test_live_graph_closes_connection_when_retained_target_exit_refuses(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     connections: list[sqlite3.Connection] = []
     connect = epistemic_graph._sqlite_connect_owned
@@ -3784,7 +3869,7 @@ def test_graph_rebuild_backup_releases_identity_lock_after_complete_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path / "state")
@@ -3904,7 +3989,7 @@ def test_contending_graph_writer_does_not_hold_global_identity_coordination(
     publication's lock deadline outlasts the identity wait, so identity can be
     acquired while the worker is still alive only if the wait does not hold it.
     """
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     # Both bounds exist so a regression fails by name instead of hanging. The
     # identity wait must expire before the publication's lock deadline, so a
@@ -4024,7 +4109,7 @@ def test_sqlite_owner_target_scope_retains_identity_without_delete_access(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import held_fs
+    from evermatter import held_fs
 
     database = state_paths.ensure_vault_state_dir(tmp_path) / ".embeddings.sqlite"
     database.write_bytes(b"existing")
@@ -4072,7 +4157,7 @@ def test_external_sqlite_owner_publication_never_acquires_a_vault_catalogue(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import held_fs
+    from evermatter import held_fs
 
     database = state_paths.vault_state_dir(tmp_path) / ".claims.sqlite"
 
@@ -4097,11 +4182,36 @@ def test_external_sqlite_owner_publication_never_acquires_a_vault_catalogue(
             )
 
 
+def test_first_external_owner_publications_keep_the_kb_generation(tmp_path, monkeypatch):
+    from evermatter import index_paths, write_intake
+    from evermatter.governance import store as governance_store
+
+    root = tmp_path / "vault"
+    (root / "Knowledge Base").mkdir(parents=True)
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "external"))
+    manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "coordination"))
+    monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
+    with reserved_paths._identity_coordination_scope(root) as before:
+        pass
+
+    governance_store.open_connection(root).close()
+    with write_intake._store(root, mode="create"):
+        pass
+    index_paths.publish_active_sidecar(root, index_paths.space_sidecar_name("updated space"))
+
+    assert governance_store.sidecar_path(root).is_file()
+    assert write_intake.store_path(root).is_file()
+    assert index_paths.active_sidecar_name(root) == index_paths.space_sidecar_name("updated space")
+    assert not list((root / "Knowledge Base").iterdir())
+    with reserved_paths._identity_coordination_scope(root) as after:
+        assert after == before
+
+
 def test_graph_live_store_uses_wal_but_rebuild_stays_single_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path / "state")
@@ -4132,8 +4242,8 @@ def test_readonly_sqlite_connections_retain_their_owner_target_through_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import deferred_index, media_jobs
-    from exomem.governance import store as governance_store
+    from evermatter import deferred_index, media_jobs
+    from evermatter.governance import store as governance_store
 
     created = (
         governance_store.open_connection(tmp_path),
@@ -4184,7 +4294,7 @@ def test_private_sqlite_read_probes_retain_their_named_owner_targets(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import (
+    from evermatter import (
         claims,
         deferred_index,
         epistemic_graph,
@@ -4193,7 +4303,7 @@ def test_private_sqlite_read_probes_retain_their_named_owner_targets(
         media_jobs,
         memory_refs,
     )
-    from exomem.governance import store as governance_store
+    from evermatter.governance import store as governance_store
 
     references = memory_refs.ReferenceIndex(tmp_path)
     references_connection = references._connect()
@@ -4264,7 +4374,7 @@ def test_reference_drift_reports_a_late_retained_target_refusal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     sidecar = memory_refs.sidecar_path(tmp_path)
     sidecar.parent.mkdir(parents=True)
@@ -4285,7 +4395,7 @@ def test_reference_drift_reports_a_late_retained_target_refusal(
 
 
 def test_private_sqlite_modules_have_one_raw_owned_connection_seam() -> None:
-    from exomem import (
+    from evermatter import (
         claims,
         clip_index,
         deferred_index,
@@ -4344,7 +4454,7 @@ def test_private_sqlite_modules_have_one_raw_owned_connection_seam() -> None:
 def test_private_sqlite_raw_connection_seams_acquire_exact_owner_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import (
+    from evermatter import (
         claims,
         clip_index,
         deferred_index,
@@ -4401,7 +4511,7 @@ def test_owner_identity_is_published_before_wal_temp_index_or_receipt_reachabili
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     observed: list[tuple[str, tuple[str, ...]]] = []
 
@@ -4457,7 +4567,7 @@ def test_claims_owner_publication_skips_vault_identity_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import claims, held_fs
+    from evermatter import claims, held_fs
 
     monkeypatch.setattr(
         held_fs,
@@ -4487,7 +4597,7 @@ def test_primary_sqlite_owners_publish_under_exact_authority_and_coordination(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import (
+    from evermatter import (
         claims,
         clip_index,
         deferred_index,
@@ -4496,7 +4606,7 @@ def test_primary_sqlite_owners_publish_under_exact_authority_and_coordination(
         lexstore,
         memory_refs,
     )
-    from exomem.governance import store as governance_store
+    from evermatter.governance import store as governance_store
 
     observed: list[tuple[str, str]] = []
     publish_owner_family = reserved_paths._publish_sqlite_owner_family
@@ -4507,7 +4617,7 @@ def test_primary_sqlite_owners_publish_under_exact_authority_and_coordination(
         descriptor_id: str,
         connection: object,
     ) -> None:
-        from exomem import state_paths
+        from evermatter import state_paths
 
         assert reserved_paths.owner_authorized(descriptor_id)
         assert reserved_paths._identity_coordination_active(vault_root)
@@ -4558,7 +4668,7 @@ def test_primary_sqlite_owners_publish_under_exact_authority_and_coordination(
 def test_primary_sqlite_owner_publications_are_consumable_by_stable_identity(
     tmp_path: Path,
 ) -> None:
-    from exomem import (
+    from evermatter import (
         claims,
         clip_index,
         deferred_index,
@@ -4568,13 +4678,13 @@ def test_primary_sqlite_owner_publications_are_consumable_by_stable_identity(
         media_jobs,
         memory_refs,
     )
-    from exomem.governance import store as governance_store
+    from evermatter.governance import store as governance_store
 
     graph = epistemic_graph.EpistemicGraphIndex(
         tmp_path,
         mutation_coordinator=SimpleNamespace(),
     )
-    from exomem import index_paths
+    from evermatter import index_paths
 
     cases = (
         (
@@ -4641,8 +4751,8 @@ def test_primary_sqlite_owner_publications_are_consumable_by_stable_identity(
 def test_governance_leaf_refuses_without_dispatcher_owner_authority(
     tmp_path: Path,
 ) -> None:
-    from exomem.governance.principal import owner_principal
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.principal import owner_principal
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     with pytest.raises(GovernanceError) as error:
         op_govern_memory(
@@ -4659,7 +4769,7 @@ def test_reserved_preflight_precedes_invalid_finite_selector_parsing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     command = next(
         item for item in commands.PRODUCT_COMMANDS if item.name == "process_media"
@@ -4715,7 +4825,7 @@ def test_managed_alias_resolution_cannot_reintroduce_reserved_paths(
 def test_reserved_reference_index_row_is_identical_to_missing(
     tmp_path: Path,
 ) -> None:
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     memory_id = "00000000-0000-4000-8000-000000000321"
     index = memory_refs.ReferenceIndex(tmp_path)
@@ -4749,7 +4859,7 @@ def test_reserved_reference_index_row_is_identical_to_missing(
 
 
 def test_every_command_and_finite_selector_has_total_path_role_metadata() -> None:
-    from exomem import commands
+    from evermatter import commands
 
     expected = {
         "fetch": {"id"},

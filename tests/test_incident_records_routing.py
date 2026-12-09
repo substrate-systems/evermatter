@@ -14,20 +14,21 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     audit,
     collection_candidate,
     collection_claims,
     due_state,
+    memory_refs,
     prominence,
     records_disposition,
     semantic_writes,
     vocabulary_fold,
 )
-from exomem import (
+from evermatter import (
     structured_collections as collections,
 )
-from exomem.collection_claims import RoutingTarget, route
+from evermatter.collection_claims import RoutingTarget, route
 
 INCIDENTS = "Knowledge Base/Records/Incidents/_collection.md"
 LEDGER = "Knowledge Base/Records/Ledger/_collection.md"
@@ -149,7 +150,7 @@ def _write_failure_note(
         + "\n",
         encoding="utf-8",
     )
-    return relative, f"exomem://memory/{exomem_id}"
+    return relative, memory_refs.memory_ref(exomem_id)
 
 
 def _target(
@@ -433,7 +434,7 @@ def test_creating_a_collection_backfills_one_grouped_item(tmp_path: Path) -> Non
     assert component["kind"] == "backfill"
     assert component["count"] == 12
     assert len(component["refs"]) == audit.BACKFILL_SAMPLE_REFS
-    assert component["refs"][0] == "exomem://memory/61111111-1111-4111-8111-000000000001"
+    assert component["refs"][0] == memory_refs.memory_ref("61111111-1111-4111-8111-000000000001")
     # No per-page entries for pages outside the discovery lookback.
     assert set(projection["categories"]["unreflected_observations"]) == {INCIDENTS}
     served = due_state.served_entries(tmp_path, now=NOW)
@@ -463,7 +464,7 @@ def test_backfill_signal_is_stable_until_the_claims_change(tmp_path: Path) -> No
 
 
 def test_backfill_is_not_re_raised_after_a_decision(tmp_path: Path) -> None:
-    from exomem import review_state
+    from evermatter import review_state
 
     for index in range(1, 4):
         _write_failure_note(tmp_path, index)
@@ -570,7 +571,7 @@ def test_maximal_files_a_strong_failure_route_with_a_ready_payload(
         "observed_on": "2026-09-27",
         "project": "widget-app",
         "tags": ["widget-app", "failure"],
-        "sources": ["exomem://memory/61111111-1111-4111-8111-000000000007"],
+        "sources": [memory_refs.memory_ref("61111111-1111-4111-8111-000000000007")],
     }
     assert call["why"]
 
@@ -633,7 +634,7 @@ def test_a_recurrence_appends_an_occurrence_to_the_existing_item(
     # The exact identity `record_memory(action="update")` takes.
     assert call["item_key"] == "22222222-2222-4222-8222-222222222227"
     assert call["changes"] == {
-        "sources": ["exomem://memory/61111111-1111-4111-8111-000000000007"]
+        "sources": [memory_refs.memory_ref("61111111-1111-4111-8111-000000000007")]
     }
     assert call["expected_container_hash"] and call["expected_item_version"]
 
@@ -802,7 +803,7 @@ def test_served_candidates_are_capped_per_response(tmp_path: Path) -> None:
 
 
 def _terminal_routing(routing: dict) -> dict | None:
-    from exomem import mutation_terminal
+    from evermatter import mutation_terminal
 
     raw = {
         "path": "Knowledge Base/Notes/Failures/widget-failure-007.md",
@@ -849,7 +850,7 @@ def test_compact_terminal_projects_a_disposition_and_a_predicate_route() -> None
 
 
 def _note_reply(routing: dict) -> dict:
-    from exomem import mutation_terminal
+    from evermatter import mutation_terminal
 
     terminal = mutation_terminal.committed_terminal(
         {"path": "Knowledge Base/Notes/Failures/widget-failure-007.md", "warnings": [], "records_routing": routing},
@@ -907,7 +908,7 @@ def _incident_vault(
     vault: Path, monkeypatch: pytest.MonkeyPatch, level: str, *, claims: str | None = None
 ) -> str:
     """A vault with the incident collection, reconciled; returns an Evidence path."""
-    from exomem import commands
+    from evermatter import commands
 
     monkeypatch.setattr(prominence, "effective_capture_level", lambda *_a, **_k: level)
     commands.op_record_memory(
@@ -941,7 +942,7 @@ def _remember_failure(
     unit_tag: str | None = None,
     note_type: str = "failure",
 ) -> dict:
-    from exomem import commands
+    from evermatter import commands
 
     arguments = {
         "content": f"## Observations\n\n- [{note_type}] {body} #{unit_tag or project} ^{slug}\n",
@@ -979,7 +980,7 @@ def _raw_routing(result: dict) -> dict | None:
 
 
 def _edit_note(vault: Path, path: str, old: str, new: str) -> dict:
-    from exomem import commands
+    from evermatter import commands
 
     arguments = {"path": path, "why": "clarify the symptom", "old_string": old, "new_string": new}
     try:
@@ -999,7 +1000,7 @@ def _edit_note(vault: Path, path: str, old: str, new: str) -> dict:
 
 
 def _sources_of(vault: Path, item_key: str) -> list[str]:
-    from exomem import commands
+    from evermatter import commands
 
     rows = commands.op_record_memory(
         vault, action="query", collection=INCIDENTS, limit=100
@@ -1011,7 +1012,7 @@ def _sources_of(vault: Path, item_key: str) -> list[str]:
 def test_a_failure_note_is_filed_through_the_returned_payload(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     evidence = _incident_vault(vault, monkeypatch, "maximal")
 
@@ -1043,8 +1044,8 @@ def test_a_singular_project_on_a_failure_note_still_routes_and_is_reported(
 ) -> None:
     """An agent passed `project` to a type that stores `projects`; the write dropped it silently and
     the note routed weakly to the wrong collection. The value is applied, routed and reported."""
-    from exomem import commands
-    from exomem.vault import parse_frontmatter
+    from evermatter import commands
+    from evermatter.vault import parse_frontmatter
 
     evidence = _incident_vault(vault, monkeypatch, "maximal")
     arguments = {
@@ -1079,7 +1080,7 @@ def test_a_partly_declared_collection_wins_the_write_over_a_wider_undeclared_one
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The failure note names no project, so the declaration is only partly held."""
-    from exomem import commands
+    from evermatter import commands
 
     evidence = _incident_vault(vault, monkeypatch, "maximal")
     commands.op_record_memory(
@@ -1109,7 +1110,7 @@ def test_a_declared_route_files_whatever_type_it_declares(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The collection's declaration, not the page's type word, decides that it is acted on."""
-    from exomem import commands
+    from evermatter import commands
 
     declares_insights = _INCIDENT_CLAIMS + "  match:\n    type: [insight]\n    project: [widget-app]\n"
     evidence = _incident_vault(vault, monkeypatch, "maximal", claims=declares_insights)
@@ -1142,7 +1143,7 @@ def test_a_routed_failure_note_stays_coverage_visible_under_a_partial_census(
     `match` predicates carry the route; a later claims read that meets ambiguous
     items flips the row's `complete` flag without touching that route.
     """
-    from exomem import commands
+    from evermatter import commands
 
     evidence = _incident_vault(vault, monkeypatch, "maximal", claims=_EXOMEM_CLAIMS)
     written = _remember_failure(
@@ -1191,7 +1192,7 @@ def test_a_routed_failure_note_stays_coverage_visible_under_a_partial_census(
 def test_editing_a_filed_note_at_maximal_neither_files_nor_recurs(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     evidence = _incident_vault(vault, monkeypatch, "maximal")
     written = _remember_failure(
@@ -1215,7 +1216,7 @@ def test_editing_a_filed_note_at_maximal_neither_files_nor_recurs(
 def test_editing_a_filed_note_at_balanced_does_not_ask_again(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     evidence = _incident_vault(vault, monkeypatch, "balanced")
     written = _remember_failure(
@@ -1249,7 +1250,7 @@ def test_editing_a_filed_note_at_balanced_does_not_ask_again(
 
 
 def test_bootstrap_teaches_dispositions_command_free(tmp_path: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     post_write = commands.op_bootstrap(tmp_path, profile="compact", section="all")["authoring_contract"][
         "post_write"
@@ -1446,7 +1447,7 @@ def _write_record(
 
 
 def test_a_dismissed_backfill_stays_dismissed_after_ordinary_appends(tmp_path: Path) -> None:
-    from exomem import review_state
+    from evermatter import review_state
 
     for index in range(1, 4):
         _write_failure_note(tmp_path, index)
@@ -1556,7 +1557,7 @@ def test_only_strong_or_predicate_routes_join_the_backfill(tmp_path: Path) -> No
 
 
 def test_backfill_is_asked_once_at_every_prominence(tmp_path: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     finding = audit.backfill_component(
         {
@@ -1603,7 +1604,7 @@ def _manifest_with(tmp_path: Path, old: str, new: str) -> collections.Collection
 
 
 def test_proposed_item_shapes_sources_and_leaves_page_status_alone(tmp_path: Path) -> None:
-    from exomem import records_disposition
+    from evermatter import records_disposition
 
     manifest = _manifest_with(
         tmp_path,
@@ -1629,7 +1630,7 @@ def test_proposed_item_shapes_sources_and_leaves_page_status_alone(tmp_path: Pat
 def test_an_over_budget_disposition_drops_only_itself(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: str, length: int
 ) -> None:
-    from exomem import records_disposition
+    from evermatter import records_disposition
 
     _write_incidents(tmp_path)
     due_state.reconcile(tmp_path, now=NOW)
@@ -1644,7 +1645,7 @@ def test_an_over_budget_disposition_drops_only_itself(
 
 
 def test_evidence_writes_route_by_their_facets(vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     commands.op_record_memory(
         vault,
@@ -1677,7 +1678,7 @@ def test_evidence_writes_route_by_their_facets(vault: Path) -> None:
 def test_editing_a_dismissed_note_at_maximal_does_not_file(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import review_state
+    from evermatter import review_state
 
     evidence = _incident_vault(vault, monkeypatch, "maximal")
     written = _remember_failure(
@@ -1791,7 +1792,7 @@ def test_open_keys_never_contradict() -> None:
 
 
 def test_evidence_layer_type_is_silence_for_typed_collections(vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     commands.op_record_memory(
         vault,
@@ -1825,7 +1826,9 @@ def test_evidence_layer_type_is_silence_for_typed_collections(vault: Path) -> No
 
 METHOD = "Knowledge Base/Notes/Insights/dock-capture-method.md"
 METHOD_ID = "71111111-1111-4111-8111-111111111111"
-METHOD_REF = f"exomem://memory/{METHOD_ID}"
+METHOD_REF = memory_refs.memory_ref(METHOD_ID)
+#: A manifest written by an earlier release names the method in the stored spelling.
+STORED_METHOD_REF = memory_refs.canonical_memory_ref(METHOD_REF)
 _DECLARES_METHOD = _INCIDENT_CLAIMS + _INCIDENT_MATCH + 'capture:\n  method: "[[Dock capture method]]"\n'
 
 
@@ -1854,14 +1857,15 @@ def _write_method_page(root: Path, *, title: str = "Dock capture method") -> Non
         "[[Dock capture method]]",
         "[[Dock capture method#Steps|how we capture]]",
         METHOD_REF,
+        STORED_METHOD_REF,
         METHOD,
     ],
-    ids=["title", "alias-and-anchor", "ref", "path"],
+    ids=["title", "alias-and-anchor", "ref", "stored-ref", "path"],
 )
 def test_a_capture_method_resolves_to_its_pages_stable_identity(
     vault: Path, reference: str
 ) -> None:
-    from exomem import capture_method
+    from evermatter import capture_method
 
     _write_method_page(vault)
 
@@ -1874,7 +1878,7 @@ def test_a_capture_method_resolves_to_its_pages_stable_identity(
 
 def test_a_method_page_whose_path_exceeds_the_terminals_ref_bound_resolves_to_nothing(vault: Path) -> None:
     """A page that holds no id is named by its path; one too long for the write terminal must not sink the advisory."""
-    from exomem import capture_method
+    from evermatter import capture_method
 
     long_path = "/".join(["d" * 100] * 5) + "/Long method.md"
     page = vault / long_path
@@ -1898,7 +1902,7 @@ def test_a_method_page_whose_path_exceeds_the_terminals_ref_bound_resolves_to_no
 def test_a_capture_method_that_names_no_page_resolves_to_nothing(
     vault: Path, reference: str
 ) -> None:
-    from exomem import capture_method
+    from evermatter import capture_method
 
     _write_method_page(vault)
     (vault.parent / "outside.md").write_text("---\ntitle: Elsewhere\n---\n", encoding="utf-8")
@@ -1911,8 +1915,8 @@ def test_a_withheld_capture_method_resolves_like_a_missing_one(vault: Path) -> N
     from test_governance_egress import _external
     from test_working_set_withheld_twins import _withhold
 
-    from exomem import capture_method
-    from exomem.governance import principal
+    from evermatter import capture_method
+    from evermatter.governance import principal
 
     _write_method_page(vault)
     _withhold(vault, METHOD, ceiling=0)
@@ -1928,7 +1932,7 @@ def test_a_withheld_capture_method_resolves_like_a_missing_one(vault: Path) -> N
 
 
 def test_a_capture_method_title_is_bounded_and_carries_no_link(vault: Path) -> None:
-    from exomem import capture_method
+    from evermatter import capture_method
 
     _write_method_page(vault, title="Capture [[Other page]] " + "dock " * 80)
 
@@ -1970,7 +1974,7 @@ def test_an_unresolved_capture_method_costs_the_route_nothing(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The route and its ready call survive; only the pointer is omitted, and inspection says why."""
-    from exomem import commands
+    from evermatter import commands
 
     evidence = _incident_vault(vault, monkeypatch, "maximal", claims=_DECLARES_METHOD)
 
@@ -1987,7 +1991,7 @@ def test_an_unresolved_capture_method_costs_the_route_nothing(
 def test_a_resolved_capture_method_leaves_inspection_without_a_finding(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     _write_method_page(vault)
     declaration = f'capture:\n  method: "[[{METHOD.removesuffix(".md")}]]"\n'
@@ -2003,7 +2007,7 @@ def test_inspection_returns_the_capture_block_a_manifest_declares(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Inspection is how an agent discovers a collection, so the declared method rides in its contract."""
-    from exomem import commands
+    from evermatter import commands
 
     _write_method_page(vault)
     _incident_vault(vault, monkeypatch, "maximal", claims=_DECLARES_METHOD)

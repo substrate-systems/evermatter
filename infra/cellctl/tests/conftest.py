@@ -55,7 +55,7 @@ async def insert_tenant(connection: asyncpg.Connection, label: str) -> uuid.UUID
     return tenant_id
 
 
-ROLES = ("substrate_owner", "substrate_app", "exomem_cellctl", "exomem_gateway")
+ROLES = ("substrate_owner", "substrate_app", "exomem_cellctl", "exomem_gateway", "exomem_executor")
 
 
 def _default_pg_bin() -> Path:

@@ -25,7 +25,7 @@ scheduler:
       servesCloud: true
 
 observability:
-  contractSha256: 93fa58c5a1de22b5c202e82d302164920705b98451db0d61fde9806eed389db1
+  contractSha256: a9061af1bd2708b8d653a6f3b39d16696fc1131650b0f69c37dbe06253d13130
   alertDeliverySecretName: exomem-hosted-alert-delivery
   alertDeliverySecretKey: url
 
@@ -44,11 +44,13 @@ hcloud-csi:
         key: token
     hcloudVolumeDefaultLocation: fsn1
     image:
-      hcloudCSIDriver:
+      hcloudCSIDriver: &hcloud_csi_driver
         name: docker.io/hetznercloud/hcloud-csi-driver
-        tag: v2.21.1@sha256:79b979d2fc7b46fdddab19e619c65faa201d0d76080765f0ec4b1969e0abe33f
+        tag: v2.24.2@sha256:c231060c9d24d485c8ac25eeb3dd445994ce1abb7417c5a49b88301931a9fe29
         pullPolicy: IfNotPresent
-      # The chart's own sidecar tags, pinned by digest.
+      # Sidecars stay on the 2.21.1 chart's set, pinned by digest: the real-volume
+      # check qualified the 2.24.2 driver with exactly these. Moving to a newer
+      # chart's own sidecars needs its own real-volume check (HCLOUD_CSI_PROVENANCE.md).
       csiAttacher:
         tag: v4.11.0@sha256:b74b05b39501565022883fc128002b4cb857a7bb6c858606bcb3fdedba0b0b80
       csiResizer:
@@ -59,10 +61,7 @@ hcloud-csi:
         tag: v2.18.0@sha256:c4cc074199c045dd73ab85f28897e2a32f4d6f38ffdba4f3b13b8007ccbd3570
   node:
     image:
-      hcloudCSIDriver:
-        name: docker.io/hetznercloud/hcloud-csi-driver
-        tag: v2.21.1@sha256:79b979d2fc7b46fdddab19e619c65faa201d0d76080765f0ec4b1969e0abe33f
-        pullPolicy: IfNotPresent
+      hcloudCSIDriver: *hcloud_csi_driver
       csiNodeDriverRegistrar:
         tag: v2.16.0@sha256:ab482308a4921e28a6df09a16ab99a457e9af9641ff44fb1be1a690d07ce8b70
       livenessProbe:
@@ -174,7 +173,9 @@ cellctl:
   # D7), e.g. {"documents": ["<cell id>"], "ocr": ["<cell id>"]}. A cell no entry
   # names runs none of these engines, unless mediaEngineFleetDefault names them.
   # A change restarts only the cells whose engine set changes. The schema accepts
-  # only the engine names the runtime knows.
+  # only the engine names the runtime knows. `images` also raises the cell pod's
+  # memory request and limit by the image-view decode budget, and cellctl refuses
+  # the selection where the cell's node cannot fit the raise.
   mediaEngineCellIds: {}
   # Engines every cell runs, including a cell created later, e.g. ["documents", "ocr"].
   # Set an engine here only after mediaEngineCellIds already names every existing cell
@@ -271,6 +272,10 @@ cellctl:
   exportPauseCopyFloorMiB: 25
   exportConcurrencyPerNode: 1
   exportTtlHours: 24
+  # A protected export's pack reads the whole ciphertext back through the executor, so its deadline grows by
+  # one second per this many MiB of archive on top of the plain deadline. Measure the relay before raising the
+  # archive size that protected exports accept.
+  exportReadbackFloorMiB: 8
   databaseDsnSecretName: exomem-cellctl-database-dsn
   databaseDsnSecretKey: dsn
   cellTokenKeySecretName: exomem-cloud-cell-token-key
@@ -290,6 +295,11 @@ cellctl:
   # so this selects "the server node" only while the foundation has exactly one.
   nodeSelector:
     node-role.kubernetes.io/control-plane: "true"
+  # RuntimeDefault, or Localhost for the static profile in files/seccomp/cellctl.json. Localhost
+  # adds a node selector for the node label that the k3s role puts on each node holding that exact
+  # file (tag cellctl_seccomp). Install the file on every node before you switch it on; with no
+  # such node, cellctl stays Pending and the cells keep serving. Amd64 nodes only.
+  seccompProfile: RuntimeDefault
   # memoryLimit is 3Gi because the first index build over a large restored vault
   # peaked above 1.2 GiB and was OOM-killed at 1536Mi. The requests are what an
   # idle 0.108+ cell needs: about 226 MiB private memory with the model weights
@@ -319,6 +329,9 @@ cellData:
   backupBucketId: ""
   stagingBucketName: ""
   endpoint: ""
+  # The staging bucket hides an object this many days after it is written (Terraform staging_object_expiry_days).
+  # A protected export's link cannot outlive it, so the chart refuses an export TTL beyond it.
+  stagingObjectExpiryDays: 7
 
 # D9: the key custodian, the one workload that creates object-store keys. It runs its own image
 # from its own namespace and credential, so a compromise of cellctl reaches no key-creating
@@ -367,6 +380,65 @@ lockExtender:
     requests: {cpu: 20m, memory: 64Mi}
     limits: {cpu: 200m, memory: 192Mi}
 
+# contain-cloud-controller-compromise D8: the release verifier, a CronJob that appends each new release's
+# cell image to the qualification record after it checks the release's signed proof. It runs the
+# exomem-release-verifier image under the release-verifier service account of infra/image-admission, so the
+# chart creates neither the namespace nor the account. The repository pairs, the workflow and the image family
+# come from cellctl.cellImageRepositories and operatorDeploy. Off until the operator applies the admission
+# manifests and seeds the record (docs/runbooks/cloud-platform-deploy.md).
+releaseVerifier:
+  enabled: false
+  # ghcr.io/substrate-systems/evermatter-release-verifier@sha256:<digest>, built from
+  # infra/release-verifier/Dockerfile on each release tag (release-please.yml). Always a digest, never a
+  # tag; the schema refuses to render the verifier without one.
+  image: ""
+  namespace: exomem-release-policy
+  # It runs on keyCustodian.nodeSelector, like the other credential holders.
+  resources:
+    requests: {cpu: 20m, memory: 96Mi}
+    limits: {cpu: 500m, memory: 384Mi}
+
+# contain-cloud-controller-compromise D4: the protected executor. It serves the restore permission from its
+# own namespace, with its own database role and no cellctl code, and reads the worker's Pod-to-disk chain from
+# the Kubernetes API. Its image is built from the Dockerfile target protected-executor on each release tag
+# (release-please.yml).
+# Off until the executor's database role, its Secrets and Substrate's signing endpoint exist
+# (docs/runbooks/cloud-platform-deploy.md). cert-manager must be on: it issues the executor's certificates.
+protectedExecutor:
+  enabled: false
+  # ghcr.io/substrate-systems/evermatter-protected-executor@sha256:<digest>. Always a digest, never a tag;
+  # the schema refuses to render the executor without one. It is not on the deploy identity
+  # (operatorDeploy.workloads): the release workflow verifies the image attestation instead.
+  image: ""
+  # The executor's namespace (restricted). It may not match the cell namespace pattern or be cellctl's
+  # namespace, so cellctl's admission scope does not reach it.
+  namespace: exomem-protected-executor
+  # The control database holds the writer-fence journal and the storage bindings; admission allowlists the
+  # K3s server node, so the executor runs there, like cellctl. Its egress uses cellctl.databaseEgressCidrs.
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: "true"
+  # Each Secret holds one value: the DSN of the database role exomem_executor, and the HMAC secret that
+  # Substrate checks on every permission request (32 or more printable ASCII characters, no whitespace).
+  databaseDsnSecretName: exomem-executor-database-dsn
+  databaseDsnSecretKey: dsn
+  restoreSecretName: exomem-restore-executor-secret
+  restoreSecretKey: secret
+  # Protected exports only: the Secret that holds the executor_staging key of the cell-data account, as the
+  # fields keyId and applicationKey. Replacing the key ends every download link that it signed.
+  stagingSecretName: exomem-executor-staging-secret
+  # Substrate's signing endpoint as an https origin without a path, and the addresses it is reached at when
+  # they are private: the public HTTPS egress rule excludes every private range.
+  substrateOrigin: ""
+  substrateEgressCidrs: []
+  # Object storage endpoint host addresses when they are private, one /32 per host. Production object
+  # storage is public; never widen this to a network range.
+  stagingEgressCidrs: []
+  # The namespace of the metrics scraper, which may reach the executor's metrics port. Empty admits none.
+  metricsScrapeNamespace: ""
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 384Mi}
+
 # automate-cell-storage-deletion: the key custodian and the media edge purge a deleted cell's files only on a
 # deletion grant that Substrate signed. Both read these values from a mounted file on each pass, so a change
 # restarts neither (runbook: cloud-cell-deletion.md).
@@ -388,8 +460,15 @@ cellOperations:
   proofPublicKeys: []
   # Activate after the workload rollout proves the new command vectors and supported recovery images.
   enforcePodTemplates: false
-  # Admit the serving registration projection only after the protected executor is qualified.
+  # Admit the serving registration projection only after the protected executor is qualified. The executor serves
+  # the registration route, and a cell registers only after enrolment labels its namespace, so lifting this
+  # changes nothing until enrolment runs.
   allowProtectedImportRegistration: false
+  # Admit the protected export Jobs and the executor's staging access. It needs protectedExecutor.enabled,
+  # closed pod templates and the cell-data endpoint. Only enrolment labels a cell namespace with
+  # exomem.io/protected-exports, after it creates the export worker account and the executor CA ConfigMap, so
+  # lifting this changes nothing until enrolment runs.
+  allowProtectedExports: false
 
 # D9: capacity is observed from the cluster (CSINode allocatable + live
 # VolumeAttachments), never a chart constant or a Hetzner server id. The old
@@ -598,6 +677,12 @@ cloudGateway:
   # sits under, and builds the Home links in tool replies from this origin. Empty
   # renders no setting. The web app must carry the same value.
   siteOrigin: ""
+  # OpenAI's domain proof for the MCP host (OPENAI_APPS_CHALLENGE): OpenAI issues the value
+  # and fetches it from /.well-known/openai-apps-challenge, which the gateway serves as plain
+  # text. The value is public, so it is a plain value, not a Secret. Empty renders neither the
+  # setting nor the ingress route. The schema mirrors the gateway's own check in substrate's
+  # src/lib/openai/apps-challenge.ts: printable ASCII, at most 512 characters.
+  openaiAppsChallenge: ""
   mcpPath: /mcp
   cellProtocolVersion: "1"
   databaseSecretName: exomem-cloud-gateway-database

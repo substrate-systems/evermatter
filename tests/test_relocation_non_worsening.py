@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     commands,
     memory_refs,
@@ -24,7 +24,7 @@ from exomem import (
     semantic_writes,
     writer_lease,
 )
-from exomem.vault import parse_frontmatter
+from evermatter.vault import parse_frontmatter
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
 MAINTAIN = next(c for c in commands.PRODUCT_COMMANDS if c.name == "maintain_memory")
@@ -170,7 +170,7 @@ def test_a_moved_older_page_keeps_its_baseline_after_the_id_backfill(tmp_path: P
     memory_refs.backfill_ids(tmp_path, dry_run=False)
 
     stamped = (tmp_path / moved).read_text(encoding="utf-8")
-    assert "exomem_id:" in stamped
+    assert f"{memory_refs.ID_FIELD}:" in stamped
     edit = semantic_writes.preflight_existing(
         tmp_path, path=moved, operation="edit",
         after_source=stamped.replace("Notes from", "Field notes from"),

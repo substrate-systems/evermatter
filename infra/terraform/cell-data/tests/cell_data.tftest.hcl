@@ -108,6 +108,40 @@ run "staging_import_cors_allows_only_configured_origins" {
   }
 }
 
+run "encrypted_export_cors_allows_only_get_from_the_configured_origins" {
+  command = plan
+
+  variables {
+    staging_import_allowed_origins = ["https://import.example.test"]
+    staging_export_allowed_origins = ["https://home.example.test"]
+  }
+
+  assert {
+    condition = (
+      length(b2_bucket.cell_staging.cors_rules) == 2 &&
+      [for rule in b2_bucket.cell_staging.cors_rules : toset(rule.allowed_origins)
+        if toset(rule.allowed_operations) == toset(["s3_get"])
+      ] == [toset(["https://home.example.test"])] &&
+      [for rule in b2_bucket.cell_staging.cors_rules : toset(rule.allowed_origins)
+        if toset(rule.allowed_operations) == toset(["s3_put"])
+      ] == [toset(["https://import.example.test"])] &&
+      b2_bucket.cell_staging.bucket_type == "allPrivate" &&
+      length(b2_bucket.cell_backups.cors_rules) == 0
+    )
+    error_message = "Each browser origin must have only its configured operation on the private staging bucket."
+  }
+}
+
+run "export_origins_must_be_explicit" {
+  command = plan
+
+  variables {
+    staging_export_allowed_origins = ["https://*.example.test"]
+  }
+
+  expect_failures = [var.staging_export_allowed_origins]
+}
+
 run "key_custodian_creates_keys_and_nothing_else" {
   command = plan
 
@@ -127,8 +161,8 @@ run "cellctl_staging_key_reaches_only_the_staging_bucket" {
 
   assert {
     condition = (
-      b2_application_key.cellctl_staging.bucket_ids == toset(["mock-staging-bucket"]) &&
-      toset(b2_application_key.cellctl_staging.capabilities) == toset([
+      b2_application_key.cellctl_staging_cells.bucket_ids == toset(["mock-staging-bucket"]) &&
+      toset(b2_application_key.cellctl_staging_cells.capabilities) == toset([
         "listBuckets", "listFiles", "readFiles", "writeFiles", "deleteFiles"
       ])
     )
@@ -177,5 +211,63 @@ run "lock_extender_key_extends_locks_and_cannot_shorten_write_or_delete" {
       ])
     )
     error_message = "The lock extender key must be limited to the backup bucket with exactly its five capabilities: no write, delete, bypass or key capability."
+  }
+}
+
+run "controller_staging_key_is_limited_to_cells" {
+  command = plan
+
+  assert {
+    condition = (
+      b2_application_key.cellctl_staging_cells.name_prefix == "cells/" &&
+      b2_application_key.cellctl_staging_cells.bucket_ids == toset(["mock-staging-bucket"])
+    )
+    error_message = "The controller's staging key must be limited to the cells/ prefix of the staging bucket."
+  }
+
+  # The first apply only adds keys: B2 restores no deleted key, and cellctl holds this one until its Secret changes.
+  assert {
+    condition = (
+      b2_application_key.cellctl_staging.key_name == "exomem-cell-data-cellctl-staging" &&
+      b2_application_key.cellctl_staging.name_prefix == null
+    )
+    error_message = "The unscoped staging key must stay unchanged until cellctl runs on the scoped key."
+  }
+}
+
+run "only_the_executor_key_can_write_exports" {
+  command = plan
+
+  # The unscoped cellctl_staging key is left out: the second step of "Scope the staging keys" deletes it.
+  # A key reaches an object under exports/ when it has no name prefix, or its prefix and exports/ share a start.
+  # The key custodian is account-wide and holds no file capability: it can only mint keys, which the key watcher pins.
+  assert {
+    # Only the scope attributes are read: a whole key carries its sensitive secret, which crashes the failure report.
+    condition = toset([
+      for name, key in {
+        cellctl_staging  = { capabilities = b2_application_key.cellctl_staging_cells.capabilities, bucket_ids = b2_application_key.cellctl_staging_cells.bucket_ids, name_prefix = b2_application_key.cellctl_staging_cells.name_prefix }
+        executor_staging = { capabilities = b2_application_key.executor_staging.capabilities, bucket_ids = b2_application_key.executor_staging.bucket_ids, name_prefix = b2_application_key.executor_staging.name_prefix }
+        cellctl_backup   = { capabilities = b2_application_key.cellctl_backup_list.capabilities, bucket_ids = b2_application_key.cellctl_backup_list.bucket_ids, name_prefix = b2_application_key.cellctl_backup_list.name_prefix }
+        watcher_backup   = { capabilities = b2_application_key.key_watcher_backup_list.capabilities, bucket_ids = b2_application_key.key_watcher_backup_list.bucket_ids, name_prefix = b2_application_key.key_watcher_backup_list.name_prefix }
+        lock_extender    = { capabilities = b2_application_key.lock_extender.capabilities, bucket_ids = b2_application_key.lock_extender.bucket_ids, name_prefix = b2_application_key.lock_extender.name_prefix }
+        key_custodian    = { capabilities = b2_application_key.key_custodian.capabilities, bucket_ids = b2_application_key.key_custodian.bucket_ids, name_prefix = b2_application_key.key_custodian.name_prefix }
+      } : name
+      # A key with no bucket list is account-wide, so it reaches the staging bucket too.
+      if length(setintersection(key.capabilities, ["writeFiles", "deleteFiles"])) > 0 &&
+      try(contains(key.bucket_ids, "mock-staging-bucket"), true) &&
+      (key.name_prefix == null || startswith("exports/x", key.name_prefix) || startswith(key.name_prefix, "exports/"))
+    ]) == toset(["executor_staging"])
+    error_message = "Only the executor's key, and the unscoped key until it is deleted, may write or delete under exports/ in the staging bucket."
+  }
+
+  assert {
+    condition = (
+      b2_application_key.executor_staging.name_prefix == "exports/" &&
+      b2_application_key.executor_staging.bucket_ids == toset(["mock-staging-bucket"]) &&
+      toset(b2_application_key.executor_staging.capabilities) == toset([
+        "listBuckets", "listFiles", "readFiles", "writeFiles", "deleteFiles"
+      ])
+    )
+    error_message = "The executor's key must be limited to exports/ in the staging bucket with exactly its five capabilities."
   }
 }

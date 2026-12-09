@@ -1,7 +1,7 @@
 """`search_memory` hits and `recall_context` leads show how many rows and plan items cite each page.
 
 The fixtures give the writer-test vault the Cargo Sled structure the recall tests share, one of its pages
-carrying an `exomem_id`, and the link-values log whose rows cite pages.
+carrying a stable identity, and the link-values log whose rows cite pages.
 """
 
 import contextlib
@@ -17,22 +17,23 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_page_citations import publish
 from test_working_set_index import _seed_structure
 
-from exomem import commands, lexstore, page_citations
-from exomem.collection_store import connection
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import runtime
+from evermatter import commands, context_refs, lexstore, memory_refs, page_citations
+from evermatter.collection_store import connection
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime
 
 OTHER_LOG = "ffffffff-ffff-4fff-8fff-ffffffffffff"
-SLED_REF = f"exomem://memory/{ALPHA}"
+SLED_REF = memory_refs.memory_ref(ALPHA)
 
 
 @pytest.fixture
 def world(store, monkeypatch, corpus_cache_on):
     monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _seed_structure(store.root)
     sled = store.root / CARGO_SLED
-    sled.write_text(sled.read_text().replace("type: note", f"exomem_id: {ALPHA}\ntype: note", 1))
+    identity = f"{memory_refs.ID_FIELD}: {ALPHA}\n"
+    sled.write_text(sled.read_text().replace("type: note", f"{identity}type: note", 1))
     _built(store.root).close()
     lexstore.ensure_fresh(store.root)
     store.create_collection(path("Log"), log_text(), why="declare", scaffold=False)
@@ -60,7 +61,10 @@ def test_a_page_hit_shows_its_citation_count_and_its_first_citations_never_the_c
     assert [item["label"] for item in hit["cited_by"]] == ["c1", "c2", "c3"]
     assert {key: hit["cited_by"][0][key] for key in ("collection_title", "field")} == {
         "collection_title": "Log", "field": "page"}
-    assert not [other for other in hits if str(other.get("ref")).startswith(("exomem://record/", "exomem://plan/"))]
+    derived = tuple(
+        f"{scheme}://{kind}/" for scheme in context_refs.SCHEMES for kind in ("record", "plan")
+    )
+    assert not [other for other in hits if str(other.get("ref")).startswith(derived)]
 
 
 def test_a_warming_index_says_so_on_the_hit_instead_of_a_zero_count(world):

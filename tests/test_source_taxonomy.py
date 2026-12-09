@@ -28,12 +28,12 @@ import jsonschema
 import pytest
 import yaml
 
-from exomem import add as add_module
-from exomem import commands, mutation_terminal
-from exomem import init as init_module
-from exomem import schema as schema_module
-from exomem import source_taxonomy as st
-from exomem.vocabulary import registry as vocabulary_registry
+from evermatter import add as add_module
+from evermatter import commands, memory_refs, mutation_terminal
+from evermatter import init as init_module
+from evermatter import schema as schema_module
+from evermatter import source_taxonomy as st
+from evermatter.vocabulary import registry as vocabulary_registry
 
 TODAY = dt.date(2026, 8, 17)
 KB = "Knowledge Base"
@@ -364,7 +364,7 @@ def test_an_existing_source_is_not_required_to_match_the_projection(
     assert legacy.exists()
     assert legacy.read_text(encoding="utf-8") == before
     index = (vault / KB / "Sources" / "index.md").read_text(encoding="utf-8")
-    assert "Sources/Other/|Other]]" in index
+    assert "\n- Other — " in index
 
     response = commands.op_ask_memory(vault, query="legacy fallback capture", limit=20)
     hits = response["hits"] if isinstance(response, dict) else response
@@ -636,7 +636,7 @@ def test_capture_then_compile_preserves_provenance(
         projects=["california-trip-2026"], title="Airfare investigation",
     )
     front = _frontmatter(vault, result.path)
-    assert front["exomem_id"]
+    assert memory_refs.read_identity(front).id
     assert front["ingested_into"] == []
 
     proposal = commands.op_compile_source(vault, sources=[result.path])
@@ -722,7 +722,7 @@ def test_an_unshipped_kind_appears_in_the_index_with_a_description(
 ) -> None:
     _capture(vault, source_schema, source_type="field-notebook", title="Notebook entry")
     index = (vault / KB / "Sources" / "index.md").read_text(encoding="utf-8")
-    assert "Sources/Field Notebook/|Field Notebook]] — captured material (1)" in index
+    assert "\n- Field Notebook — captured material (1)" in index
 
 
 def test_a_shipped_kind_gets_its_registry_description(
@@ -730,17 +730,17 @@ def test_a_shipped_kind_gets_its_registry_description(
 ) -> None:
     _capture(vault, source_schema, source_type="research-report", title="A report")
     index = (vault / KB / "Sources" / "index.md").read_text(encoding="utf-8")
-    assert "Sources/Reports/|Reports]] — a compiled investigation or research report" in index
+    assert "\n- Reports — a compiled investigation or research report" in index
 
 
 def test_legacy_index_descriptions_are_unchanged(
     vault: Path, source_schema: schema_module.SourceSchema
 ) -> None:
-    """Upgrading must not rewrite an existing index row's text."""
+    """Upgrading must keep an existing index row's description."""
     _capture(vault, source_schema, source_type="research-report", title="A report")
     index = (vault / KB / "Sources" / "index.md").read_text(encoding="utf-8")
-    assert "|Articles]] — captured web/PDF content" in index
-    assert "|Sessions]] — pasted Claude/conversation transcripts" in index
+    assert "\n- Articles — captured web/PDF content" in index
+    assert "\n- Sessions — pasted Claude/conversation transcripts" in index
 
 
 def test_nested_sources_count_under_their_kind(
@@ -752,7 +752,7 @@ def test_nested_sources_count_under_their_kind(
         title="Nested report",
     )
     index = (vault / KB / "Sources" / "index.md").read_text(encoding="utf-8")
-    assert "|Reports]] — a compiled investigation or research report (2)" in index
+    assert "\n- Reports — a compiled investigation or research report (2)" in index
 
 
 # ---------------------------------------------------------------------------
@@ -888,7 +888,7 @@ def test_a_deprecated_key_still_works_and_says_so(
 
 
 def _promoted_keys(vault: Path) -> set[tuple[str, str]]:
-    from exomem import review_state
+    from evermatter import review_state
 
     rows = review_state.ReviewStateStore(vault).load()["promotions"].values()
     return {
@@ -921,7 +921,7 @@ def test_a_capture_does_not_file_under_a_deprecated_key_that_has_no_replacement(
 ) -> None:
     """Catches a writer that keeps selecting a key the owner reverted: the value is recorded as
     unregistered with a finding, and the registry is neither re-registered nor changed."""
-    from exomem import document_forms
+    from evermatter import document_forms
 
     st.registry_path(vault).parent.mkdir(parents=True, exist_ok=True)
     st.registry_path(vault).write_text(
@@ -1113,7 +1113,7 @@ def test_full_profile_carries_the_definitions_and_registry_path(vault: Path) -> 
 # Knowledge packs
 # ---------------------------------------------------------------------------
 def test_every_built_in_pack_suggests_resolvable_generic_labels() -> None:
-    from exomem import knowledge_packs
+    from evermatter import knowledge_packs
 
     taxonomy = st.core_taxonomy()
     for pack in knowledge_packs.list_builtin_packs():
@@ -1127,7 +1127,7 @@ def test_every_built_in_pack_suggests_resolvable_generic_labels() -> None:
 
 def test_pack_labels_resolve_against_the_one_shared_vocabulary() -> None:
     """Packs surface labels; they never define a competing model."""
-    from exomem import knowledge_packs
+    from evermatter import knowledge_packs
 
     for pack in knowledge_packs.list_builtin_packs():
         for key in pack["suggested_source_kinds"]:
@@ -1137,7 +1137,7 @@ def test_pack_labels_resolve_against_the_one_shared_vocabulary() -> None:
 
 
 def test_a_pack_may_not_suggest_an_unusable_label() -> None:
-    from exomem import knowledge_packs
+    from evermatter import knowledge_packs
 
     raw = dict(knowledge_packs.list_builtin_packs()[0])
     raw["suggested_domains"] = ["Not A Slug"]
@@ -1149,7 +1149,7 @@ def test_a_pack_may_not_suggest_an_unusable_label() -> None:
 def test_classification_works_with_no_pack_selected(
     vault: Path, source_schema: schema_module.SourceSchema
 ) -> None:
-    from exomem import knowledge_packs
+    from evermatter import knowledge_packs
 
     assert not (
         vault / KB / knowledge_packs.PACK_SELECTION_DIR
@@ -1163,7 +1163,7 @@ def test_classification_works_with_no_pack_selected(
 
 
 def test_selecting_a_pack_creates_no_taxonomy_entry(vault: Path) -> None:
-    from exomem import knowledge_packs
+    from evermatter import knowledge_packs
 
     knowledge_packs.write_selected_packs(vault, ["technical"], source="test")
     assert not st.registry_path(vault).exists()
@@ -1176,7 +1176,7 @@ def _capture_alias_argv(argv: list[str]) -> list[str]:
     """The core-op argv the `exomem capture` alias builds, without executing it."""
     from unittest import mock
 
-    from exomem import __main__ as cli
+    from evermatter import __main__ as cli
 
     with mock.patch.object(cli, "_core_op_main", return_value=0) as core:
         assert cli._simple_capture_main(argv) == 0

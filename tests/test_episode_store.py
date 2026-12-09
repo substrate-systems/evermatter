@@ -7,12 +7,12 @@ from threading import Barrier
 
 import pytest
 
-from exomem import curation
-from exomem import episode_model as model
+from evermatter import curation
+from evermatter import episode_model as model
 
 
 def _store(vault: Path):
-    from exomem.episode_store import EpisodeStore
+    from evermatter.episode_store import EpisodeStore
 
     return EpisodeStore(vault)
 
@@ -92,7 +92,7 @@ def test_guarded_read_binds_reconstruction_and_invalidates_after_a_revision(vaul
 
 def test_guarded_read_refuses_raw_journal_bytes_above_its_cap(vault: Path, monkeypatch):
     """Trailing JSON whitespace cannot bypass the guarded reader's byte bound."""
-    from exomem import episode_store
+    from evermatter import episode_store
 
     store = _store(vault)
     initial = store.create("bounded-proof", {"excerpt": "Retained original."})
@@ -132,7 +132,7 @@ def test_stale_session_cannot_overwrite_another_revision(vault: Path):
 
 
 def test_uncoordinated_replacement_is_not_overwritten(vault: Path, monkeypatch):
-    from exomem import episode_store
+    from evermatter import episode_store
 
     store = _store(vault)
     first = store.create("episode", {"excerpt": "Original."})
@@ -159,7 +159,7 @@ def test_oversized_input_is_refused_before_creating_history(vault: Path):
 
 def test_operational_history_does_not_trigger_knowledge_index_fanout(vault: Path, monkeypatch):
     monkeypatch.setattr(
-        "exomem.vault.post_commit_batch_fanout",
+        "evermatter.vault.post_commit_batch_fanout",
         lambda *a, **kw: pytest.fail("episode history is not indexed knowledge"),
     )
     store = _store(vault)
@@ -228,7 +228,7 @@ def test_symlinked_episode_storage_cannot_read_or_write_outside(vault: Path, tmp
 
 def test_v2_owner_directory_is_hashed_and_cannot_follow_a_symlink(vault: Path, tmp_path: Path):
     store = _store(vault)
-    from exomem.episode_store import EpisodeStore
+    from evermatter.episode_store import EpisodeStore
 
     owner = "client-a"
     bounded = EpisodeStore(vault, owner_audience_id=owner)
@@ -253,7 +253,7 @@ def test_invalid_storage_identity_refuses(vault: Path, identity):
 
 
 def test_journal_bounds_and_malformed_transition_refuse(vault: Path, monkeypatch):
-    from exomem import episode_store
+    from evermatter import episode_store
 
     store = _store(vault)
     first = store.create("episode", {"excerpt": "Original."})
@@ -356,15 +356,18 @@ def _apply(vault, proposed):
 
 
 def test_restart_after_commit_reuses_receipt_without_executing_again(vault: Path, monkeypatch):
-    from exomem import memory_refs
-    from exomem.episode_recovery import EpisodeInputOwner
-    from exomem.episode_store import EpisodeStore
-    from exomem.get_page import get_page
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import memory_refs
+    from evermatter.episode_recovery import EpisodeInputOwner
+    from evermatter.episode_store import EpisodeStore
+    from evermatter.get_page import get_page
+    from evermatter.governance.principal import owner_principal, request_scope
 
     path = vault / "Knowledge Base/Sources/legacy-episode-input.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    reference = memory_refs.memory_ref("12345678-1234-5678-1234-567812345678")
+    # A record that an earlier release wrote holds the stored spelling and hashes it.
+    reference = memory_refs.canonical_memory_ref(
+        memory_refs.memory_ref("12345678-1234-5678-1234-567812345678")
+    )
     source = "---\ntype: source\nexomem_id: 12345678-1234-5678-1234-567812345678\ningested_into: []\n---\n\nKeep the supported result.\n"
     path.write_text(source, encoding="utf-8")
     legacy = {
@@ -434,7 +437,7 @@ def test_reconciliation_retry_returns_already_accepted_outcome(vault: Path, monk
     _apply(vault, proposed)
     current = _advance(store, current, "reconcile_curation_leaf", candidate=candidate, leaf=leaf)
     monkeypatch.setattr(
-        "exomem.episode_store.reconcile_curation_leaf",
+        "evermatter.episode_store.reconcile_curation_leaf",
         lambda *a, **kw: pytest.fail("already accepted commit should be reused"),
     )
     assert (
@@ -455,7 +458,7 @@ def test_changed_postimage_never_reverses_commit_or_reexecutes_on_read(vault: Pa
     with pytest.raises(model.EpisodeError, match="EPISODE_OUTCOME_UNCERTAIN"):
         _advance(store, current, "attest_postcommit", input_revision=1, leaf_ids=[leaf])
     monkeypatch.setattr(
-        "exomem.episode_store.reconcile_curation_leaf",
+        "evermatter.episode_store.reconcile_curation_leaf",
         lambda *a, **kw: pytest.fail("replay consulted mutable live evidence"),
     )
     recovered = _store(vault).read(current["state"]["episode_id"])
@@ -474,7 +477,7 @@ def test_failed_attempt_record_write_does_not_start_executor(vault: Path, monkey
     def fail(*args, **kwargs):
         raise OSError("disk unavailable")
 
-    monkeypatch.setattr("exomem.episode_store.batch_atomic_write", fail)
+    monkeypatch.setattr("evermatter.episode_store.batch_atomic_write", fail)
     monkeypatch.setattr(curation, "_dispatch_step", lambda *a, **kw: pytest.fail("executed"))
     with pytest.raises(model.EpisodeError, match="EPISODE_STORE_WRITE_FAILED"):
         _advance(store, current, "mark_attempt_started", candidate=candidate, leaf=leaf)
@@ -485,7 +488,7 @@ def test_failed_attempt_record_write_does_not_start_executor(vault: Path, monkey
 
 @pytest.mark.parametrize("cap", ["journal", "state"])
 def test_a_reconcile_always_fits_after_an_accepted_mark(vault: Path, monkeypatch, cap):
-    from exomem import episode_store
+    from evermatter import episode_store
 
     store = _store(vault)
     current, candidate, leaf, proposed = _prepared(store, start_attempt=False)

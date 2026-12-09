@@ -24,7 +24,9 @@ unless a crossed platform barrier is `one-way` or the independent image
 floor is selected), waits for `cellctl` and
 the gateway, proves the scheduler CronJobs unsuspended and the encrypted
 storage class present, records the platform Deployment, and dispatches
-`cloud-deploy`.
+`cloud-deploy`. With the independent image floor it also proves that no
+Kyverno webhook rule names a cell Pod, StatefulSet or Job, so a registry or
+Kyverno outage cannot stop a cell write.
 
 The live release's tag comes from the Helm release description this command
 writes on every upgrade (`platform-v<tag>`); an older platform needs
@@ -47,6 +49,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,6 +74,7 @@ SECRET_CONTRACT_RE = re.compile(
     r"|active-secret-registries/.+\.json)$")
 # kubectl wait's bound for cellctl and the gateway after a successful upgrade.
 VERIFY_TIMEOUT = "180s"
+CSI_NODE = f"daemonset/{RELEASE}-hcloud-csi-node"
 SCHEMA_DSN_ENV = "EXOMEM_CELLCTL_DSN"
 # The scheduler CronJobs the verify step proves unsuspended, and the
 # StorageClass the platform's volumes need.
@@ -79,6 +83,15 @@ SCHEDULER_CRONJOBS = (
     "exomem-hosted-scheduler-exomem-reconcile",
 )
 STORAGE_CLASS = "exomem-cloud-encrypted"
+IMAGE_ADMISSION_PROFILE = "infra/helm/platform/files/image-admission-v1.json"
+# The API group and resource of each object that a cell write reaches. These are Kubernetes' fixed API
+# names, so a webhook rule can be matched against them without a tenant-defined list.
+CELL_WRITE_RESOURCES = (("", "pods"), ("apps", "statefulsets"), ("batch", "jobs"))
+# Kyverno rewrites its webhook rules some seconds after the policies change, so the check polls within this bound.
+WEBHOOK_REWRITE_SECONDS = 120.0
+WEBHOOK_POLL_SECONDS = 5.0
+# The namespace the qualification record and the repository set live in (infra/image-admission).
+RELEASE_POLICY_NAMESPACE = "exomem-release-policy"
 
 
 class Stop(Exception):
@@ -191,6 +204,140 @@ def pod_template(document: dict) -> dict | None:
     return template if isinstance(template, dict) else None
 
 
+def check_csi_manifest(runner: Runner, manifest: str, checkout: Path) -> None:
+    """Run the release's policy on the CSI workloads in the effective render."""
+    objects = manifest_objects(manifest)
+    workloads = []
+    for kind, component in (("Deployment", "controller"), ("DaemonSet", "node")):
+        name = f"{RELEASE}-hcloud-csi-{component}"
+        document = objects.get((kind, PLATFORM_NAMESPACE, name))
+        if document is None:
+            raise Stop("render", f"{kind}/{name} is missing; restore the CSI workload in the Helm values")
+        workloads.append(document)
+    chart = helm_chart(checkout)
+    try:
+        run(runner, "render", [
+            "conftest", "test", "--parser", "yaml", "--no-color", "--show-builtin-errors",
+            "--policy", str(checkout / "infra/policy"),
+            "--data", str(chart / "Chart.yaml"),
+            "--data", str(chart / "values.yaml"), "-",
+        ], stdin=yaml.safe_dump_all(workloads))
+    except FileNotFoundError as error:
+        raise Stop("render", "install the Conftest version in infra/tool-versions.env "
+                   "on the upgrade machine") from error
+
+
+def verify_csi_node_rollout(runner: Runner) -> None:
+    kubectl = ["kubectl", "--namespace", PLATFORM_NAMESPACE]
+    run(runner, "verify", [*kubectl, "rollout", "status", CSI_NODE, "--timeout", VERIFY_TIMEOUT])
+    try:
+        status = json.loads(run(runner, "verify", [*kubectl, "get", CSI_NODE, "-o", "json"]).stdout)["status"]
+        # The API omits a count that is zero, so a missing count reads as zero.
+        desired, updated, ready = (int(status.get(field, 0)) for field in
+                                   ("desiredNumberScheduled", "updatedNumberScheduled", "numberReady"))
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop("verify", "CSI node rollout status is incomplete; read the DaemonSet status again") from error
+    if desired == 0:
+        raise Stop("verify", "CSI node driver has no scheduled pods; check its node selector and affinity")
+    if updated != desired or ready != desired:
+        raise Stop("verify", "CSI node driver is not ready on all scheduled nodes")
+
+
+def webhook_rule_selects(rule: dict, group: str, resource: str) -> bool:
+    """Whether a webhook rule selects `resource` itself in API group `group`, as the API server matches it:
+    `*` covers every resource but no subresource, `*/*` covers both, and a rule such as `policies/*` covers
+    subresources only."""
+    return (any(name in (group, "*") for name in rule.get("apiGroups") or ())
+            and any(name in (resource, "*", "*/*") for name in rule.get("resources") or ()))
+
+
+def cell_write_label_sets(runner: Runner, checkout: Path) -> dict:
+    """The label sets a cell write can carry, rendered by the release's own cellctl (`cell_labels` holds
+    the enumeration of cell writes): every object and pod template's labels, and each cell namespace's
+    labels plus the `kubernetes.io/metadata.name` label the API server matches on during admission."""
+    result = run(runner, "verify",
+                 ["uv", "run", "--frozen", "python", "-m", "cellctl.cell_labels"],
+                 cwd=checkout / "infra/cellctl")
+    try:
+        rendered = json.loads(result.stdout)
+        objects = [entry["labels"] for entry in rendered["objects"]]
+        namespaces = [{**entry["labels"], "kubernetes.io/metadata.name": entry["name"]}
+                      for entry in rendered["namespaces"]]
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop("verify", "the cell label render is incomplete; run the cellctl manifest render again") from error
+    return {"objects": objects, "namespaces": namespaces}
+
+
+def label_selector_matches(selector: dict | None, labels: dict) -> bool:
+    """A `metav1.LabelSelector` as the API server evaluates it on an admission request: `matchLabels` and
+    `matchExpressions` are ANDed, and an absent or empty selector matches every object."""
+    if not selector:
+        return True
+    for key, value in (selector.get("matchLabels") or {}).items():
+        if labels.get(key) != value:
+            return False
+    for expression in selector.get("matchExpressions") or ():
+        key, values = expression.get("key"), expression.get("values") or ()
+        if (expression.get("operator") == "In" and labels.get(key) not in values
+                or expression.get("operator") == "NotIn" and labels.get(key) in values
+                or expression.get("operator") == "Exists" and key not in labels
+                or expression.get("operator") == "DoesNotExist" and key in labels):
+            return False
+    return True
+
+
+def webhook_stops_cell_writes(hook: dict, label_sets: dict) -> bool:
+    """Whether a Kyverno webhook can stop a cell write while Kyverno is down: its failurePolicy is Fail
+    (admissionregistration/v1 reads an absent failurePolicy as Fail, and `Ignore` can never stop a write)
+    and its objectSelector and namespaceSelector each match labels a cell object or namespace carries.
+    matchConditions are CEL and cannot be evaluated here, so a webhook whose selectors match still counts."""
+    if hook.get("failurePolicy") == "Ignore":
+        return False
+    return (any(label_selector_matches(hook.get("objectSelector"), labels)
+                for labels in label_sets["objects"])
+            and any(label_selector_matches(hook.get("namespaceSelector"), labels)
+                    for labels in label_sets["namespaces"]))
+
+
+def cell_write_webhook_rules(runner: Runner, profile: dict, label_sets: dict) -> list[str]:
+    """Each rule of Kyverno's own webhooks (the names in the image admission profile) that can stop a cell write."""
+    listed = run(runner, "verify", ["kubectl", "get", "validatingwebhookconfigurations,mutatingwebhookconfigurations",
+                                    "-o", "json", "--request-timeout=10s"]).stdout
+    own = {(hook["kind"], hook["name"]) for hook in profile["webhooks"]}
+    try:
+        configurations = [item for item in json.loads(listed)["items"]
+                          if (item["kind"], item["metadata"]["name"]) in own]
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop("verify", "the webhook configuration list is incomplete; "
+                             "run `kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations` again") from error
+    return [f"{item['metadata']['name']} webhook {hook.get('name', '?')} selects {group or 'core'}/{resource}"
+            for item in configurations for hook in item.get("webhooks") or ()
+            if webhook_stops_cell_writes(hook, label_sets)
+            for rule in hook.get("rules") or () for group, resource in CELL_WRITE_RESOURCES
+            if webhook_rule_selects(rule, group, resource)]
+
+
+def verify_cell_writes_need_no_verifier(runner: Runner, checkout: Path,
+                                        render_runner: Runner | None = None) -> None:
+    """With the independent image floor the API server's own policies admit a cell write, so no rule of
+    Kyverno's may be able to stop a cell Pod, StatefulSet or Job. A webhook that stays registered fails
+    closed when Kyverno or its registry is down, and then every cell create and upgrade stops.
+
+    `render_runner` runs the cell label render (it needs `uv` in the checkout's cellctl project, which a
+    sandboxed kubectl runner does not have); it defaults to `runner` in production."""
+    profile = json.loads((checkout / IMAGE_ADMISSION_PROFILE).read_text(encoding="utf-8"))
+    label_sets = cell_write_label_sets(render_runner or runner, checkout)
+    deadline = time.monotonic() + WEBHOOK_REWRITE_SECONDS
+    while rules := cell_write_webhook_rules(runner, profile, label_sets):
+        if time.monotonic() >= deadline:
+            raise Stop("verify", "Kyverno still has webhook rules that can stop cell workloads: " + "; ".join(rules) + ". "
+                                 "A Ready Kyverno removes them: wait until deployment/kyverno-admission-controller "
+                                 "is Ready in the namespace that kyverno.namespaceOverride names, then rerun the "
+                                 "upgrade. A rule that stays while Kyverno is Ready is a defect: do not start a "
+                                 "cell create or upgrade until it is fixed.")
+        time.sleep(WEBHOOK_POLL_SECONDS)
+
+
 def diff_manifests(live: str, new: str) -> list[str]:
     """The added, removed and changed objects, and every workload whose pod
     template changed, for the operator's eyes."""
@@ -227,17 +374,54 @@ def _admission_spec(document: dict) -> dict:
     return spec
 
 
-def configured_cell_image_floor(manifest: str) -> str | None:
+def cellctl_env_value(manifest: str, name: str) -> str | None:
     deployment = manifest_objects(manifest).get(("Deployment", CLOUD_NAMESPACE, "cellctl"), {})
     pod = pod_template(deployment) or {}
     return next((item.get("value") for container in pod.get("containers", ()) if container["name"] == "cellctl"
-                 for item in container.get("env", ()) if item["name"] == "CELLCTL_MINIMUM_QUALIFIED_RELEASE"), None)
+                 for item in container.get("env", ()) if item["name"] == name), None)
 
 
-def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str) -> None:
-    step = "cell-image-qualification"
-    directory = checkout / "infra/image-admission"
-    for filename in ("qualification-record.yaml", "workload-qualification.yaml", "workload-qualification-bindings.yaml"):
+def configured_cell_image_floor(manifest: str) -> str | None:
+    return cellctl_env_value(manifest, "CELLCTL_MINIMUM_QUALIFIED_RELEASE")
+
+
+def release_verifier_job(manifest: str) -> dict | None:
+    """The rendered release-verifier CronJob, or None when the release does not render it."""
+    return next((document for (kind, _namespace, name), document in manifest_objects(manifest).items()
+                 if kind == "CronJob" and name == "release-verifier"), None)
+
+
+def review_release_verifier_repositories(runner: Runner, step: str, verifier: dict) -> None:
+    """`cellimagerepositoryset/current` must list every repository the rendered verifier checks. The set is
+    admin-applied like the record: the deploy identity cannot widen it, so the upgrade proves it in place."""
+    pod = pod_template(verifier) or {}
+    args = next((container.get("args") or () for container in pod.get("containers", ())
+                 if container["name"] == "release-verifier"), ())
+    required = [arg.removeprefix("--repository=").partition("=")[0] for arg in args
+                if arg.startswith("--repository=")]
+    remedy = ("apply the repository list as in the runbook's `Start the release verifier` step "
+              "(docs/runbooks/cloud-platform-deploy.md)")
+    listed = runner(["kubectl", "get", "cellimagerepositoryset/current", "-n", RELEASE_POLICY_NAMESPACE,
+                     "-o", "json", "--request-timeout=5s"], None, None)
+    if listed.returncode != 0:
+        if "not found" in listed.stderr.lower():
+            raise Stop(step, f"cellimagerepositoryset/current is missing; {remedy}")
+        # A wrong stop costs one operator rerun; a missed check would let an unlimited verifier
+        # append any image.
+        raise Stop(step, "could not read cellimagerepositoryset/current "
+                         f"({listed.stderr.strip() or listed.stdout.strip()}); fix the cause and rerun the upgrade")
+    try:
+        repositories = json.loads(listed.stdout)["spec"]["repositories"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop(step, "cellimagerepositoryset/current is unreadable; read the object again") from error
+    missing = [repository for repository in required if repository not in repositories]
+    if missing:
+        raise Stop(step, f"cellimagerepositoryset/current does not list {', '.join(missing)}; {remedy}")
+
+
+def review_admission_files(runner: Runner, step: str, directory: Path, filenames: list[str]) -> None:
+    """The live admission policies and bindings named by `filenames` must equal the release's copies."""
+    for filename in filenames:
         for expected in yaml.safe_load_all((directory / filename).read_text(encoding="utf-8")):
             name, kind = expected["metadata"]["name"], expected["kind"]
             if kind not in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"):
@@ -252,15 +436,68 @@ def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str
                 if (status.get("observedGeneration") != actual["metadata"].get("generation")
                         or checking is None or checking.get("expressionWarnings")):
                     raise Stop(step, f"The API server has not accepted the current {name} policy.")
+
+
+def review_release_verifier(runner: Runner, checkout: Path, step: str, verifier: dict) -> None:
+    """The verifier's repository policy and binding are admin-applied by hand, like the record, and its
+    repository set must list every repository it checks — a limit the deploy identity cannot widen."""
+    directory = checkout / "infra/image-admission"
+    review_admission_files(runner, step, directory,
+                           ["release-verifier-policy.yaml", "release-verifier-policy-binding.yaml"])
+    review_release_verifier_repositories(runner, step, verifier)
+
+
+def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str, rendered: str | None = None) -> None:
+    step = "cell-image-qualification"
+    directory = checkout / "infra/image-admission"
+    filenames = ["qualification-record.yaml", "workload-qualification.yaml", "workload-qualification-bindings.yaml"]
+    verifier = release_verifier_job(rendered) if rendered is not None else None
+    review_admission_files(runner, step, directory, filenames)
     record = json.loads(run(runner, step, [
-        "kubectl", "get", "cellimagequalification/current", "-n", "exomem-release-policy",
+        "kubectl", "get", "cellimagequalification/current", "-n", RELEASE_POLICY_NAMESPACE,
         "-o", "json", "--request-timeout=5s",
     ]).stdout)
     floor = parse_release("v" + str(record["spec"].get("floor", "")))
     required = parse_release("v" + minimum)
     if required is None or floor is None or floor < required or not record["spec"].get("images"):
         raise Stop(step, "The installed cell image qualification record does not satisfy the requested floor.")
+    # Under the backup retention floor admission pins a credential holder's command, not its environment or mounts.
+    # Only the chart's closed pod templates contain injected code there, and the chart leaves them off by default,
+    # so a release that renders them off, a forward upgrade or a rollback alike, would reopen that gap.
+    if (rendered is not None and record["spec"].get("backupRetentionFloor")
+            and cellctl_env_value(rendered, "CELLCTL_ENFORCE_POD_TEMPLATES") != "true"):
+        raise Stop(step, "The live record sets the backup retention floor, so the release must render "
+                         "cellOperations.enforcePodTemplates on.")
+    if verifier is not None:
+        review_release_verifier(runner, checkout, step, verifier)
     print(f"review: independent cell image qualification is installed at floor {record['spec']['floor']}")
+
+
+def review_cellctl_seccomp_node(runner: Runner, manifest: str) -> None:
+    """With cellctl on the Localhost profile, a Ready, schedulable node must match the Pod's whole nodeSelector.
+
+    The chart adds the profile's digest label and amd64 to that selector, and the k3s role labels a node once it
+    has installed the file. Without a match the Recreate rollout removes the running cellctl and leaves its
+    replacement Pending. The check reads the selector from the render, so it holds no copy of the chart's rule."""
+    step = "cellctl-seccomp"
+    deployment = manifest_objects(manifest).get(("Deployment", CLOUD_NAMESPACE, "cellctl"), {})
+    template = pod_template(deployment) or {}
+    profile = (template.get("securityContext") or {}).get("seccompProfile") or {}
+    if profile.get("type") != "Localhost":
+        return
+    selector = ",".join(f"{key}={value}" for key, value in sorted((template.get("nodeSelector") or {}).items()))
+    listed = run(runner, step, ["kubectl", "get", "nodes", "-l", selector, "-o", "json", "--request-timeout=5s"]).stdout
+    try:
+        nodes = json.loads(listed)["items"]
+        ready = [node for node in nodes if not (node.get("spec") or {}).get("unschedulable") and any(
+            condition.get("type") == "Ready" and condition.get("status") == "True"
+            for condition in node["status"]["conditions"])]
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop(step, "the node list is incomplete; run `kubectl get nodes` again") from error
+    if not ready:
+        raise Stop(step, f"cellctl.seccompProfile is Localhost but no Ready, schedulable node matches {selector}; "
+                         "run the k3s role with --tags cellctl_seccomp, then rerun the upgrade")
+    print(f"review: {len(ready)} Ready node(s) match cellctl's nodeSelector, its seccomp profile included")
 
 
 def live_release_tag(runner: Runner) -> str | None | bool:
@@ -434,6 +671,7 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
 
     print("review: rendering the release")
     new_manifest = render(runner, "render", settings, checkout, ["--no-hooks"])
+    check_csi_manifest(runner, new_manifest, checkout)
     (settings.upgrade_dir / "new.yaml").write_text(new_manifest, encoding="utf-8")
 
     print("review: diffing against the live release")
@@ -460,9 +698,14 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
 
     minimum = configured_cell_image_floor(new_manifest)
     if minimum:
-        review_cell_image_qualification(runner, checkout, minimum)
+        review_cell_image_qualification(runner, checkout, minimum, new_manifest)
     elif live_exists and configured_cell_image_floor(manifest.stdout):
         raise Stop("cell-image-qualification", "Keep independent cell image qualification in the rendered release.")
+    elif (verifier := release_verifier_job(new_manifest)) is not None:
+        # The verifier's repository limit is admin-applied like the record, so the upgrade proves it
+        # whenever the release renders the CronJob — a floor need not be configured for that.
+        review_release_verifier(runner, checkout, "cell-image-qualification", verifier)
+    review_cellctl_seccomp_node(runner, new_manifest)
     print("review: server-side dry run")
     dry_run = run(runner, "dry-run",
                   ["helm", "upgrade", "--install", *helm_args(settings, checkout),
@@ -550,6 +793,8 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
     print(f"upgrade: {' '.join(upgrade_argv[:3])} ... ({rollback_mode})")
     try:
         run(runner, "upgrade", upgrade_argv)
+        print("verify: waiting for the CSI node driver rollout")
+        verify_csi_node_rollout(runner)
         print("verify: waiting for cellctl and the gateway")
         run(runner, "verify",
             ["kubectl", "--namespace", CLOUD_NAMESPACE, "wait", "--for=condition=Available",
@@ -565,6 +810,9 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
                 line.endswith("suspend=false") for line in lines):
             raise Stop("verify", "a scheduler CronJob is missing or suspended: " + "; ".join(lines))
         run(runner, "verify", ["kubectl", "get", "storageclass", STORAGE_CLASS])
+        if minimum:
+            print("verify: no Kyverno webhook rule selects a cell Pod, StatefulSet or Job")
+            verify_cell_writes_need_no_verifier(runner, checkout)
     except Stop as error:
         print(f"{error.step}: {error.message}")
         try:

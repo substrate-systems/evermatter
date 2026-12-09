@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from exomem import readiness, service_standby
+from evermatter import readiness, service_standby
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +94,7 @@ def test_an_unprovable_snapshot_leaves_the_component_waiting(monkeypatch, tmp_pa
 
 def _stub_corpus(monkeypatch, *, ok=True):
     """Stand in for the semantic corpus build; its read-only-ness is pinned separately."""
-    from exomem import semantic_contract
+    from evermatter import semantic_contract
 
     def _build(_root, *_a, **_kw):
         if not ok:
@@ -104,7 +106,7 @@ def _stub_corpus(monkeypatch, *, ok=True):
 
 def _stub_adoption(monkeypatch, *, adopted=True, residue=(), reason="adopted"):
     """Stand in for the graph adoption; its own proof is covered by the graph suite."""
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     monkeypatch.setattr(
         epistemic_graph.EpistemicGraphIndex,
@@ -204,7 +206,12 @@ def test_readiness_payload_is_absent_outside_standby_and_present_after_promotion
     monkeypatch.setattr(service_standby, "snapshot_token", lambda root: "checkpoint-1")
     _stub_adoption(monkeypatch)
     _stub_corpus(monkeypatch)
-    assert service_standby.readiness_payload()["standby"] is False
+    outside = service_standby.readiness_payload()
+    assert outside["standby"] is False
+    # A one-worker process (a Cloud cell) has no cutover, so it names no component as waiting on one.
+    assert outside["applicable"] is False
+    assert outside["components"] == {}
+    assert outside["cutover_ready"] is False
     service_standby.enter_standby()
     readiness.mark_ready("lexical")
     service_standby.register_activation(_Activation())
@@ -214,6 +221,7 @@ def test_readiness_payload_is_absent_outside_standby_and_present_after_promotion
     service_standby.promote(tmp_path, migrated=False)
     payload = service_standby.readiness_payload()
     assert payload["standby"] is False
+    assert payload["applicable"] is True
     assert payload["cutover_ready"] is True
     # The operator's first look when a cutover is fast but the writes after it
     # are not: what the promoted worker's warm is entitled to skip.
@@ -228,14 +236,14 @@ def test_the_real_standby_warm_never_publishes_index_state(monkeypatch, tmp_path
     publication. Both belong to the worker still serving. This runs the real
     `warm()` and pins that neither is reached and no sidecar byte changes.
     """
-    from exomem import lexstore, state_paths
+    from evermatter import lexstore, state_paths
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base" / "Notes").mkdir(parents=True)
     (vault / "Knowledge Base" / "Notes" / "one.md").write_text(
         "---\ntype: note\n---\n\n# One\n\nBody.\n", encoding="utf-8"
     )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
 
     forbidden: list[str] = []
     monkeypatch.setattr(
@@ -279,15 +287,15 @@ def test_the_standby_primes_the_resolver_even_when_caches_are_not_preloaded(
     does not preload CPU caches -- the personal service's `mode=normal` among
     them -- so on that path the standby proved its snapshot with no resolver.
     """
-    from exomem import find as find_module
-    from exomem import mode
+    from evermatter import find as find_module
+    from evermatter import mode
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base" / "Notes").mkdir(parents=True)
     (vault / "Knowledge Base" / "Notes" / "one.md").write_text(
         "---\ntype: note\n---\n\n# One\n\nBody.\n", encoding="utf-8"
     )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(mode, "preload_cpu_caches", lambda: False, raising=True)
 
     primed_before_proof: list[bool] = []
@@ -324,7 +332,7 @@ def test_an_uncurrent_catalog_leaves_lexical_as_the_waiting_component(
 
 
 def test_the_catalog_proof_never_schedules_a_repair(monkeypatch, tmp_path: Path) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     seen: list[dict] = []
 
@@ -371,7 +379,7 @@ def test_the_standby_owns_its_adoption_so_the_warm_does_not_pay_it_twice(
     monkeypatch, tmp_path: Path
 ) -> None:
     """`warm_caches` adopts for an ordinary worker; a standby adopts itself."""
-    from exomem import warmup
+    from evermatter import warmup
 
     durations: dict[str, float] = {}
     calls: list[str] = []
@@ -441,7 +449,7 @@ def test_carried_corpus_reproves_reference_owners_after_watcher_seed(
     """A new watcher baseline must not leave reads cold or bless unwatched edits."""
     import threading
 
-    from exomem import (
+    from evermatter import (
         capture_inventory,
         file_watcher,
         freshness,
@@ -451,7 +459,7 @@ def test_carried_corpus_reproves_reference_owners_after_watcher_seed(
         warmup,
     )
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.reset_corpus_context_cache()
     freshness.clear()
     notes = tmp_path / "Knowledge Base" / "Notes"
@@ -666,7 +674,7 @@ def test_the_standbys_corpus_build_writes_nothing_under_the_vault_or_the_state_r
 
 def _catalogue_vault(tmp_path: Path, monkeypatch) -> Path:
     """A vault whose serving worker already published its lexical catalogue."""
-    from exomem import freshness, lexstore
+    from evermatter import freshness, lexstore
 
     vault = tmp_path / "vault"
     notes = vault / "Knowledge Base" / "Notes"
@@ -676,8 +684,8 @@ def _catalogue_vault(tmp_path: Path, monkeypatch) -> Path:
             f"---\ntype: note\n---\n\n# Note {index}\n\nBody {index}, see [[Note 0]].\n",
             encoding="utf-8",
         )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
     freshness.clear()
     lexstore.clear_stores()
     lexstore.ensure_fresh(vault)
@@ -689,7 +697,7 @@ def _catalogue_vault(tmp_path: Path, monkeypatch) -> Path:
 def _sqlite_update_meta(vault: Path, key: str, value: str) -> None:
     import sqlite3
 
-    from exomem import lexstore
+    from evermatter import lexstore
 
     connection = sqlite3.connect(lexstore.lexical_path(vault))
     try:
@@ -727,7 +735,7 @@ def test_a_standby_over_an_older_schema_catalogue_is_cutover_ready_without_writi
     stay unchanged. SQLite may update its reader coordination; only the held
     temp receives catalogue construction writes.
     """
-    from exomem import lexstore, state_paths
+    from evermatter import lexstore, state_paths
 
     vault = _catalogue_vault(tmp_path, monkeypatch)
     _sqlite_update_meta(vault, "schema_version", str(lexstore.SCHEMA_VERSION - 1))
@@ -764,7 +772,7 @@ def test_a_same_schema_stale_catalogue_prepares_without_admitting_retrieval(
     tmp_path: Path, monkeypatch
 ) -> None:
     """An unfixed serving owner cannot hold its compatible successor forever."""
-    from exomem import lexstore, state_paths
+    from evermatter import lexstore, state_paths
 
     vault = _catalogue_vault(tmp_path, monkeypatch)
     (vault / "Knowledge Base" / "Notes" / "note-3.md").write_text(
@@ -805,7 +813,7 @@ def test_a_same_schema_stale_catalogue_prepares_without_admitting_retrieval(
 
 def _method_unit_vault(tmp_path: Path, monkeypatch, page_count: int = 3) -> tuple[Path, set[str]]:
     """A vault whose serving worker published a catalogue over `page_count` method-unit pages."""
-    from exomem import freshness, lexstore
+    from evermatter import freshness, lexstore
 
     vault = tmp_path / "vault"
     notes = vault / "Knowledge Base" / "Notes"
@@ -823,9 +831,9 @@ def _method_unit_vault(tmp_path: Path, monkeypatch, page_count: int = 3) -> tupl
             encoding="utf-8",
         )
         pages.add(f"Knowledge Base/Notes/unit-{index}.md")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     freshness.clear()
     lexstore.clear_stores()
     lexstore.ensure_fresh(vault)
@@ -837,8 +845,8 @@ def _method_unit_vault(tmp_path: Path, monkeypatch, page_count: int = 3) -> tupl
 
 def _method_search_result(vault: Path, allowed: set[str]) -> tuple[Any, Any]:
     """The owner's task context's method query: its catalogue result, and what the query measured."""
-    from exomem import bm25, call_spans, lexstore, working_set
-    from exomem.governance import principal
+    from evermatter import bm25, call_spans, lexstore, working_set
+    from evermatter.governance import principal
 
     store = lexstore.get_store(vault)
     published = store.published_recall_checkpoint("kb")
@@ -855,7 +863,7 @@ def _method_search_result(vault: Path, allowed: set[str]) -> tuple[Any, Any]:
 
 def _method_search(vault: Path, allowed: set[str]) -> tuple[int, int]:
     """What the owner's task context measures for one method query: (statistics rebuilt, parents interpreted)."""
-    from exomem import call_spans
+    from evermatter import call_spans
 
     result, measured = _method_search_result(vault, allowed)
     assert result.readiness.complete
@@ -877,7 +885,7 @@ def test_a_standby_warm_builds_the_method_unit_statistics_the_first_request_woul
 
     assert _method_search(vault, pages) == (1, 3), "without the warm the request builds everything"
 
-    from exomem import freshness, lexstore
+    from evermatter import freshness, lexstore
 
     lexstore.clear_stores()
     freshness.clear()
@@ -898,7 +906,7 @@ def test_a_cold_start_warm_builds_the_method_unit_statistics_the_first_request_w
     A restarted service has no standby to warm them: its first activation after a launcher upgrade spent
     25 s in the method lane. The cold start's background warm runs in the serving process.
     """
-    from exomem import freshness, lexstore, warmup
+    from evermatter import freshness, lexstore, warmup
 
     vault, pages = _method_unit_vault(tmp_path, monkeypatch)
     monkeypatch.setattr(warmup, "model_preload_allowed", lambda *a: False)
@@ -915,14 +923,14 @@ def test_the_method_unit_statistics_warm_yields_to_the_disable_switch_and_the_wa
     tmp_path: Path, monkeypatch, limit: str
 ) -> None:
     """An operator who disables warm-up, or a standby past its budget, must not get the optional build."""
-    from exomem.service_manager import STANDBY_WARM_ENV
+    from evermatter.service_manager import STANDBY_WARM_ENV
 
     vault, pages = _method_unit_vault(tmp_path, monkeypatch)
     monkeypatch.setattr(service_standby.warmup, "model_preload_allowed", lambda *a: False)
     monkeypatch.setattr(service_standby, "snapshot_token", lambda root: "checkpoint-1")
     _stub_adoption(monkeypatch)
     if limit == "warm-up disabled":
-        monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
     else:
         monkeypatch.setenv(STANDBY_WARM_ENV, "0.001")
 
@@ -936,7 +944,7 @@ def test_the_method_unit_statistics_warm_runs_while_the_old_worker_still_serves(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Past `finish_warm` the supervisor promotes, and a long build would then run against the new worker."""
-    from exomem import working_set
+    from evermatter import working_set
 
     vault, _pages = _method_unit_vault(tmp_path, monkeypatch)
     monkeypatch.setattr(service_standby.warmup, "model_preload_allowed", lambda *a: False)
@@ -959,7 +967,7 @@ def test_a_standby_whose_graph_proof_declined_skips_the_method_unit_statistics_w
     tmp_path: Path, monkeypatch
 ) -> None:
     """A declined proof is re-proved after the warm; the build must not delay that re-proof."""
-    from exomem import working_set
+    from evermatter import working_set
 
     vault, _pages = _method_unit_vault(tmp_path, monkeypatch)
     monkeypatch.setattr(service_standby.warmup, "model_preload_allowed", lambda *a: False)
@@ -984,7 +992,7 @@ def test_a_method_unit_statistics_build_the_warm_budget_ends_leaves_no_statistic
     """A build that outlives its budget stops at the catalogue query, without raising, and leaves nothing."""
     import time
 
-    from exomem import lexstore
+    from evermatter import lexstore
 
     vault, pages = _method_unit_vault(tmp_path, monkeypatch)
     # The production interval is longer than this three-page build, so check every instruction.
@@ -1022,7 +1030,7 @@ def test_a_method_unit_warm_that_built_nothing_builds_the_statistics_when_the_ca
     """A catalogue that could not answer at the warm, as after a cutover, left the first request to build them."""
     import time
 
-    from exomem import lexstore, request_budget
+    from evermatter import lexstore, request_budget
 
     vault, pages = _method_unit_vault(tmp_path, monkeypatch)
     monkeypatch.setattr(lexstore, "_BUDGET_CHECK_INSTRUCTIONS", 1)
@@ -1053,7 +1061,7 @@ def test_a_failed_method_unit_warm_is_retried_once_and_only_when_the_catalogue_r
     """A retry that ran at once would meet the same catalogue, and one that retried itself would loop on a bad one."""
     import time
 
-    from exomem import working_set
+    from evermatter import working_set
 
     vault, _pages = _method_unit_vault(tmp_path, monkeypatch)
     warms: list[str] = []
@@ -1084,7 +1092,7 @@ def test_a_method_unit_build_the_request_budget_stops_keeps_the_parents_it_inter
     """
     import time
 
-    from exomem import call_spans, lexstore, request_budget
+    from evermatter import call_spans, lexstore, request_budget
 
     vault, pages = _method_unit_vault(tmp_path, monkeypatch)
     # The production interval is longer than this three-page build, so check every instruction.
@@ -1138,7 +1146,7 @@ def test_the_request_budget_stops_a_method_unit_build_at_the_production_check_in
     """
     import time
 
-    from exomem import lexstore, request_budget
+    from evermatter import lexstore, request_budget
 
     page_count = 512
     monkeypatch.setattr(lexstore, "_OCCURRENCE_TRANSPORT_BATCH", 32)
@@ -1172,7 +1180,7 @@ def test_a_standby_warm_of_the_method_unit_statistics_writes_nothing(
     tmp_path: Path, monkeypatch
 ) -> None:
     """The step reads the live catalogue beside the worker that still owns it, so it may change no byte."""
-    from exomem import lexstore, state_paths
+    from evermatter import lexstore, state_paths
 
     vault, _pages = _method_unit_vault(tmp_path, monkeypatch)
     monkeypatch.setattr(service_standby.warmup, "model_preload_allowed", lambda *a: False)
@@ -1202,7 +1210,7 @@ def test_a_standby_never_schedules_a_catalogue_repair(tmp_path: Path, monkeypatc
     The serving worker publishes while the standby warms, so any read here can land on that
     disagreement; a repair is a publication, and the serving worker is the one repair owner.
     """
-    from exomem import lexstore
+    from evermatter import lexstore
 
     vault, _pages = _method_unit_vault(tmp_path, monkeypatch)
     service_standby.enter_standby()
@@ -1214,7 +1222,7 @@ def test_a_standby_never_schedules_a_catalogue_repair(tmp_path: Path, monkeypatc
 
 def _promotion_vault(tmp_path: Path, monkeypatch) -> Path:
     """A standby-shaped promotion: real lease state, ownership and residue stubbed."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     vault_root = tmp_path / "vault"
     (vault_root / "Knowledge Base" / "Notes").mkdir(parents=True)
@@ -1236,44 +1244,173 @@ def _promotion_vault(tmp_path: Path, monkeypatch) -> Path:
     return vault_root
 
 
-def test_promotion_keeps_a_carried_inventory_whose_generation_still_matches(
+def test_promotion_rebuilds_an_equal_generation_without_producer_proof(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """(a) Nothing moved under the standby, so its inventory survives promotion."""
-    from exomem import reserved_paths
+    """An older worker's untracked private publication need not change its generation.
 
-    vault_root = _promotion_vault(tmp_path, monkeypatch)
-    warmed = reserved_paths._baseline_identity_catalogue(vault_root)
-    scheduled: list[Path] = []
-    monkeypatch.setattr(
-        reserved_paths, "schedule_identity_catalogue_warm", scheduled.append
-    )
-
-    record = service_standby.promote(vault_root, migrated=False)
-
-    assert record["identity_catalogue"] == "current"
-    assert "identity_catalogue_cause" not in record
-    assert reserved_paths.identity_catalogue_ready(vault_root) is True
-    assert reserved_paths._baseline_identity_catalogue(vault_root) is warmed
-    assert scheduled == []
-
-
-def test_promotion_drops_a_carried_inventory_whose_generation_moved(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """(b) The outgoing worker published, so the carried inventory is not reusable."""
-    from exomem import reserved_paths
+    The carried inventory serves while the promoted worker proves it again, and the proof finds the name.
+    """
+    from evermatter import reserved_paths
 
     vault_root = _promotion_vault(tmp_path, monkeypatch)
     reserved_paths._baseline_identity_catalogue(vault_root)
-    with reserved_paths._subsystem_authority_scope("embedding_index"):
-        with reserved_paths._identity_coordination_scope(
-            vault_root, descriptor_ids=("embeddings-store",)
+    receipt = vault_root / "Knowledge Base" / "_Governance" / "events" / "receipt.jsonl"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("{}\n", encoding="utf-8")  # The legacy producer did not bump its token.
+    assert reserved_paths.identity_catalogue_refusal(vault_root) is None
+    finish_walk = threading.Event()
+    scan = reserved_paths.IdentityCatalogue.from_vault.__func__
+    store_started = False
+
+    def blocked_scan(cls, root, **options):
+        assert finish_walk.wait(20)
+        return scan(cls, root, **options)
+
+    def start_store():
+        nonlocal store_started
+        assert reserved_paths.identity_projection_wait(vault_root) > 0
+        assert reserved_paths.identity_catalogue_ready(vault_root)
+        store_started = True
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(blocked_scan))
+    monkeypatch.setattr(service_standby, "_acquire_ownership", lambda: start_store)
+    try:
+        record = service_standby.promote(vault_root, migrated=False)
+        assert store_started
+    finally:
+        finish_walk.set()
+
+    deadline = time.monotonic() + 20
+    while reserved_paths.identity_projection_wait(vault_root) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert record["identity_catalogue"] == "carried-until-proved"
+    assert reserved_paths.identity_projection_wait(vault_root) == 0
+    inventory = reserved_paths._baseline_identity_catalogue(vault_root)
+    assert any(
+        ("governance-tree", "Knowledge Base/_Governance/events/receipt.jsonl") in names
+        for names in inventory.published_paths.values()
+    )
+
+
+def test_a_failing_promotion_proof_keeps_retrying_and_names_the_wait(monkeypatch, tmp_path: Path) -> None:
+    """The proof is the only thing that ends the pause, and a carried inventory starts no other walk."""
+    from evermatter import reserved_paths
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    reserved_paths._baseline_identity_catalogue(vault_root)
+    monkeypatch.setattr(reserved_paths, "_WARM_FAILURE_RETRY_SECONDS", 0.01)
+    scan = reserved_paths.IdentityCatalogue.from_vault.__func__
+    failures = 0
+    observed = threading.Event()
+
+    def failing_scan(cls, root, **options):
+        nonlocal failures
+        if failures < 2:
+            failures += 1
+            # A follower that outwaited a long flight raises this, which is neither OSError nor RuntimeError.
+            raise reserved_paths.ReservedPathLeafError("CAPABILITY_UNAVAILABLE")
+        assert observed.wait(20)
+        return scan(cls, root, **options)
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(failing_scan))
+    record = service_standby.promote(vault_root, migrated=False)
+    proof = None
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        proof = service_standby.readiness_payload(vault_root).get("identity_proof")
+        if proof is not None and proof["walk"].get("last_failure", {}).get("failures") == 2:
+            break
+        time.sleep(0.01)
+    observed.set()
+    while reserved_paths.identity_projection_wait(vault_root) and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert record["identity_catalogue"] == "carried-until-proved"
+    assert proof is not None and proof["state"] == reserved_paths.IDENTITY_PROOF_CARRIED
+    assert proof["walk"]["last_failure"]["error"] == "ReservedPathLeafError"
+    assert reserved_paths.identity_projection_wait(vault_root) == 0
+    assert "identity_proof" not in service_standby.readiness_payload(vault_root)
+
+
+def test_a_proof_that_keeps_finding_the_gate_busy_fails_doctor_past_the_bound(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A busy gate is not a walk failure, so without its own record doctor would only warn, forever.
+
+    Doctor also must not call the busy gate a failed walk and send the operator to a log line that a
+    busy gate never writes.
+    """
+    from evermatter import doctor, reserved_paths, writer_lease
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    reserved_paths._baseline_identity_catalogue(vault_root)
+    manager = writer_lease.active_manager()
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 0.2)
+    inside, release = threading.Event(), threading.Event()
+
+    def another_owner() -> None:
+        # Every walk takes all domains, so each attempt waits out its deadline on this one.
+        with manager.reserved_identity_guard(
+            vault_root, domains={"claims-store"}, exclusive=False, advance_generation=False
         ):
-            pass
-    scheduled: list[Path] = []
+            inside.set()
+            release.wait(30)
+
+    owner = threading.Thread(target=another_owner, daemon=True)
+    owner.start()
+    try:
+        assert inside.wait(10)
+        service_standby.promote(vault_root, migrated=False)
+        proof: dict = {}
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            proof = service_standby.readiness_payload(vault_root).get("identity_proof") or {}
+            if proof.get("busy", {}).get("attempts", 0) >= 2:
+                break
+            time.sleep(0.01)
+        readiness = {"cutover": {"identity_proof": proof}}
+
+        assert proof["busy"]["attempts"] >= 2
+        assert "last_failure" not in proof["walk"]
+        assert doctor._check_identity_proof_payload(readiness).status == "warn"
+        monkeypatch.setattr(reserved_paths, "IDENTITY_PROOF_BUSY_FAIL_SECONDS", 0.0)
+        check = doctor._check_identity_proof_payload(readiness)
+        assert check.status == "fail" and "busy" in check.message
+    finally:
+        release.set()
+        owner.join(10)
+
+    while reserved_paths.identity_projection_wait(vault_root) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert reserved_paths.identity_projection_wait(vault_root) == 0
+    assert "identity_proof" not in service_standby.readiness_payload(vault_root)
+
+
+@pytest.mark.parametrize("advance", ["previous-release", "died-in-scope"])
+def test_promotion_drops_a_carried_inventory_whose_generation_moved(
+    monkeypatch, tmp_path: Path, advance: str
+) -> None:
+    """(b) The outgoing worker changed a private name that no logged change explains.
+
+    A previous release advances the token without the change log; a process that died inside its
+    scope advanced it and never logged its names.
+    """
+    from evermatter import reserved_paths, writer_lease
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    reserved_paths._baseline_identity_catalogue(vault_root)
+    state_dir = writer_lease.active_manager().config.state_dir
+    if advance == "previous-release":
+        token = writer_lease._reserved_identity_generation_path(state_dir, vault_root)
+        token.parent.mkdir(parents=True, exist_ok=True)
+        token.write_text("f" * 32, encoding="ascii")
+    else:
+        writer_lease._bump_reserved_identity_generation(state_dir, vault_root)
+    scheduled: list[tuple[Path, bool]] = []
     monkeypatch.setattr(
-        reserved_paths, "schedule_identity_catalogue_warm", scheduled.append
+        reserved_paths, "schedule_identity_catalogue_warm",
+        lambda root, *, defer_projections: scheduled.append((root, defer_projections)),
     )
 
     record = service_standby.promote(vault_root, migrated=False)
@@ -1281,14 +1418,207 @@ def test_promotion_drops_a_carried_inventory_whose_generation_moved(
     assert record["identity_catalogue"] == "rebuild-after-promotion"
     assert record["identity_catalogue_cause"] == "generation-moved"
     assert reserved_paths.identity_catalogue_ready(vault_root) is False
-    assert scheduled == [vault_root]
+    assert scheduled == [(vault_root, True)]
+
+
+def test_a_references_write_before_promotion_keeps_the_carried_inventory(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The outgoing worker keeps writing its external stores while the standby warms.
+
+    Those files live under the state root, which the inventory never walks, so the write leaves the
+    inventory exact and promotion carries it instead of holding the first saves for a new walk.
+    """
+    from evermatter import memory_refs, reserved_paths, writer_lease
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    inventory = reserved_paths._baseline_identity_catalogue(vault_root)
+    note = vault_root / "Knowledge Base" / "Notes" / "note.md"
+    references = memory_refs.ReferenceIndex(vault_root)
+    references.refresh_paths([note])  # Creates the store.
+    references.refresh_paths([note])  # Writes the open store, as every save does.
+    assert references.available()
+    state_dir = writer_lease.active_manager().config.state_dir
+    assert writer_lease._read_reserved_identity_generation(state_dir, vault_root) == inventory.generation
+    proofs: list[Path] = []
+    monkeypatch.setattr(reserved_paths, "prove_carried_identity_catalogue", proofs.append)
+
+    record = service_standby.promote(vault_root, migrated=False)
+
+    assert record["identity_catalogue"] == "carried-until-proved"
+    assert reserved_paths._baseline_identity_catalogue(vault_root) is inventory
+    assert proofs == [vault_root]
+
+
+def test_the_outgoing_workers_replica_publication_keeps_the_carried_inventory(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Release publishes the collection replica after the standby's walk, which advances the token.
+
+    The change log names the replica's new files, so promotion brings the carried inventory forward
+    over them instead of holding the first saves for a new walk.
+    """
+    from contextvars import Context
+
+    from evermatter import reserved_paths, writer_lease
+    from evermatter.collection_store import connection, replica
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    inventory = reserved_paths._baseline_identity_catalogue(vault_root)
+    with connection.open_writer(connection.store_path(vault_root), lease_check=lambda: True) as writer:
+        published = Context().run(
+            replica.publish_replica, vault_root, writer,
+            authority_check=lambda: True, deadline=time.monotonic() + 10,
+        )
+    assert published.status == "published"
+    state_dir = writer_lease.active_manager().config.state_dir
+    current = writer_lease._read_reserved_identity_generation(state_dir, vault_root)
+    assert current != inventory.generation
+    replica_file = reserved_paths._lstat_identity(replica.replica_path(vault_root))
+    assert inventory.descriptor_for(replica_file) is None
+    proofs: list[Path] = []
+    monkeypatch.setattr(reserved_paths, "prove_carried_identity_catalogue", proofs.append)
+
+    record = service_standby.promote(vault_root, migrated=False)
+
+    assert record["identity_catalogue"] == "carried-until-proved"
+    carried = reserved_paths._baseline_identity_catalogue(vault_root)
+    assert carried.generation == current
+    assert carried.descriptor_for(replica_file) == reserved_paths.REPLICA_DESCRIPTOR_ID
+    assert proofs == [vault_root]
+
+
+@pytest.mark.parametrize("left_a_name", [False, True])
+def test_an_owner_that_fails_after_its_advance_keeps_the_carry_only_when_its_names_hold(
+    monkeypatch, tmp_path: Path, left_a_name: bool
+) -> None:
+    """An owner's step that fails after its scope advanced the generation still logs its names.
+
+    An owner name change can fail that way. An owner that shows its names still hold what it
+    registered changed none, so promotion carries the inventory. One that cannot drops its own
+    process's inventory, and promotion walks again.
+    """
+    from evermatter import reserved_paths
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    inventory = reserved_paths._baseline_identity_catalogue(vault_root)
+    relations = vault_root / "Knowledge Base" / "Notes" / f"note.md{reserved_paths.RELATIONS_FILE_SUFFIX}"
+
+    class Refused(Exception):
+        pass
+
+    with pytest.raises(Refused):
+        with reserved_paths._subsystem_authority_scope("vault_store.relationships"):
+            with reserved_paths._owner_name_change(
+                vault_root, reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID, lambda: not relations.exists(),
+            ):
+                if left_a_name:
+                    relations.write_text("{}\n", encoding="utf-8")
+                raise Refused
+    if left_a_name:
+        # The standby is another process: it still holds the inventory this process dropped.
+        with reserved_paths._PUBLISHED_IDENTITY_LOCK:
+            reserved_paths._BASELINE_IDENTITY_CATALOGUES[
+                reserved_paths._vault_identity_key(vault_root)
+            ] = inventory
+    monkeypatch.setattr(reserved_paths, "prove_carried_identity_catalogue", lambda _root: None)
+    monkeypatch.setattr(
+        reserved_paths, "schedule_identity_catalogue_warm", lambda root, *, defer_projections: None,
+    )
+
+    record = service_standby.promote(vault_root, migrated=False)
+
+    if left_a_name:
+        assert record["identity_catalogue"] == "rebuild-after-promotion"
+        assert record["identity_catalogue_cause"] == "generation-moved"
+    else:
+        assert record["identity_catalogue"] == "carried-until-proved"
+
+
+def test_a_publication_that_fails_after_writing_its_file_makes_promotion_walk_again(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The outgoing worker writes a private file, then fails to register it.
+
+    The new name holds a file that no inventory knows, so the standby's inventory must not be carried.
+    """
+    from evermatter import reserved_paths
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    inventory = reserved_paths._baseline_identity_catalogue(vault_root)
+    relations = vault_root / "Knowledge Base" / "Notes" / f"note.md{reserved_paths.RELATIONS_FILE_SUFFIX}"
+
+    def registration_fails(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(reserved_paths, "_publish_owner_identities", registration_fails)
+
+    with pytest.raises(OSError, match="disk full"):
+        with reserved_paths._subsystem_authority_scope("vault_store.relationships"):
+            reserved_paths._publish_owner_bytes(
+                vault_root, relations, reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID, b"{}\n",
+            )
+    assert relations.exists()
+    # The standby is another process: it still holds the inventory from before the write.
+    with reserved_paths._PUBLISHED_IDENTITY_LOCK:
+        reserved_paths._BASELINE_IDENTITY_CATALOGUES[reserved_paths._vault_identity_key(vault_root)] = inventory
+    monkeypatch.setattr(reserved_paths, "prove_carried_identity_catalogue", lambda _root: None)
+    monkeypatch.setattr(
+        reserved_paths, "schedule_identity_catalogue_warm", lambda root, *, defer_projections: None,
+    )
+
+    record = service_standby.promote(vault_root, migrated=False)
+
+    assert record["identity_catalogue"] == "rebuild-after-promotion"
+    assert record["identity_catalogue_cause"] == "generation-moved"
+
+
+def test_an_originals_stage_left_by_a_dead_worker_stays_in_the_carried_inventory(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The outgoing worker creates an original's stage after the standby's walk and dies before it
+    records custody. Promotion carries the inventory over the change log, which must name the stage.
+    """
+    import hashlib
+
+    from evermatter import held_fs, reserved_paths
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    reserved_paths._baseline_identity_catalogue(vault_root)
+    target = vault_root / "Knowledge Base" / reserved_paths.ORIGINAL_POOL_DIRNAME / "original.blob"
+    created: list[held_fs.StableIdentity] = []
+
+    class Died(BaseException):
+        pass
+
+    def die(identity: held_fs.StableIdentity) -> None:
+        created.append(identity)
+        raise Died
+
+    # A dead process cleans nothing up.
+    monkeypatch.setattr(reserved_paths, "_remove_owner_file", lambda *_args, **_options: None)
+    with pytest.raises(Died):
+        with reserved_paths._subsystem_authority_scope(reserved_paths.ORIGINAL_POOL_OWNER):
+            with reserved_paths._stage_owner_chunks(
+                vault_root, target, reserved_paths.ORIGINAL_POOL_DESCRIPTOR_ID,
+                held_fs.Chunks(lambda: iter([b"x"])),
+                expected_sha256=hashlib.sha256(b"x").hexdigest(), expected_size=1, on_created=die,
+            ):
+                pytest.fail("the stage must stop at its custody step")
+    monkeypatch.setattr(reserved_paths, "prove_carried_identity_catalogue", lambda _root: None)
+
+    record = service_standby.promote(vault_root, migrated=False)
+
+    assert record["identity_catalogue"] == "carried-until-proved"
+    carried = reserved_paths._baseline_identity_catalogue(vault_root)
+    assert carried.descriptor_for(created[0]) == reserved_paths.ORIGINAL_POOL_DESCRIPTOR_ID
 
 
 def test_promotion_drops_a_carried_inventory_that_was_never_proved(
     monkeypatch, tmp_path: Path
 ) -> None:
     """(c) An inventory bound to no generation is refused exactly like a stale one."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     vault_root = _promotion_vault(tmp_path, monkeypatch)
     built = reserved_paths._baseline_identity_catalogue(vault_root)
@@ -1297,9 +1627,10 @@ def test_promotion_drops_a_carried_inventory_that_was_never_proved(
         reserved_paths._BASELINE_IDENTITY_CATALOGUES[vault_key] = dataclass_replace(
             built, generation=None
         )
-    scheduled: list[Path] = []
+    scheduled: list[tuple[Path, bool]] = []
     monkeypatch.setattr(
-        reserved_paths, "schedule_identity_catalogue_warm", scheduled.append
+        reserved_paths, "schedule_identity_catalogue_warm",
+        lambda root, *, defer_projections: scheduled.append((root, defer_projections)),
     )
 
     record = service_standby.promote(vault_root, migrated=False)
@@ -1307,21 +1638,22 @@ def test_promotion_drops_a_carried_inventory_that_was_never_proved(
     assert record["identity_catalogue"] == "rebuild-after-promotion"
     assert record["identity_catalogue_cause"] == "unproved"
     assert reserved_paths.identity_catalogue_ready(vault_root) is False
-    assert scheduled == [vault_root]
+    assert scheduled == [(vault_root, True)]
 
 
 def test_promotion_completes_when_the_identity_gate_refuses_revalidation(
     monkeypatch, tmp_path: Path
 ) -> None:
     """A refused coordination scope must not strand a lease-holding process."""
-    from exomem import reserved_paths
-    from exomem.cli_ops import OpError
+    from evermatter import reserved_paths
+    from evermatter.cli_ops import OpError
 
     vault_root = _promotion_vault(tmp_path, monkeypatch)
     reserved_paths._baseline_identity_catalogue(vault_root)
-    scheduled: list[Path] = []
+    scheduled: list[tuple[Path, bool]] = []
     monkeypatch.setattr(
-        reserved_paths, "schedule_identity_catalogue_warm", scheduled.append
+        reserved_paths, "schedule_identity_catalogue_warm",
+        lambda root, *, defer_projections: scheduled.append((root, defer_projections)),
     )
 
     def refused_scope(*_args: object, **_kwargs: object):
@@ -1341,14 +1673,14 @@ def test_promotion_completes_when_the_identity_gate_refuses_revalidation(
     assert record["identity_catalogue_cause"] == "gate-busy"
     assert service_standby.promoted() is True
     assert reserved_paths.identity_catalogue_ready(vault_root) is False
-    assert scheduled == [vault_root]
+    assert scheduled == [(vault_root, True)]
 
 
 def test_promotion_names_an_unreadable_token_as_the_cause(
     monkeypatch, tmp_path: Path
 ) -> None:
     """The fourth refusal: the token exists but cannot be parsed."""
-    from exomem import reserved_paths, writer_lease
+    from evermatter import reserved_paths, writer_lease
 
     vault_root = _promotion_vault(tmp_path, monkeypatch)
     reserved_paths._baseline_identity_catalogue(vault_root)
@@ -1357,9 +1689,10 @@ def test_promotion_names_an_unreadable_token_as_the_cause(
     )
     token.parent.mkdir(parents=True, exist_ok=True)
     token.write_text("not-a-generation", encoding="ascii")
-    scheduled: list[Path] = []
+    scheduled: list[tuple[Path, bool]] = []
     monkeypatch.setattr(
-        reserved_paths, "schedule_identity_catalogue_warm", scheduled.append
+        reserved_paths, "schedule_identity_catalogue_warm",
+        lambda root, *, defer_projections: scheduled.append((root, defer_projections)),
     )
 
     record = service_standby.promote(vault_root, migrated=False)
@@ -1367,7 +1700,7 @@ def test_promotion_names_an_unreadable_token_as_the_cause(
     assert record["identity_catalogue"] == "rebuild-after-promotion"
     assert record["identity_catalogue_cause"] == "token-unreadable"
     assert reserved_paths.identity_catalogue_ready(vault_root) is False
-    assert scheduled == [vault_root]
+    assert scheduled == [(vault_root, True)]
 
 
 def test_the_promote_endpoint_hands_the_supervisors_request_budget_to_the_standby(
@@ -1378,7 +1711,7 @@ def test_the_promote_endpoint_hands_the_supervisors_request_budget_to_the_standb
     from fastmcp import FastMCP
     from starlette.testclient import TestClient
 
-    from exomem import server_assets
+    from evermatter import server_assets
 
     received: list[float | None] = []
 
@@ -1417,7 +1750,7 @@ def test_a_promotion_refused_for_an_arrived_pooled_archive_tells_the_supervisor_
     from fastmcp import FastMCP
     from starlette.testclient import TestClient
 
-    from exomem import artifact_lifecycle, init, original_pool, server_assets, state_migration
+    from evermatter import artifact_lifecycle, init, original_pool, server_assets, state_migration
 
     monkeypatch.setattr(service_standby.warmup, "model_preload_allowed", lambda *a: False)
     monkeypatch.setattr(service_standby, "_acquire_ownership", lambda: None)
@@ -1444,7 +1777,7 @@ def test_promotion_activates_a_new_archives_shared_storage_that_the_standby_coul
 ) -> None:
     """Catches a managed upgrade whose promoted worker never activates a new archive's shared storage: a standby proves
     no launcher support, so promotion is that worker's first capable start."""
-    from exomem import artifact_lifecycle, init, original_pool, state_migration
+    from evermatter import artifact_lifecycle, init, original_pool, state_migration
 
     monkeypatch.setattr(service_standby.warmup, "model_preload_allowed", lambda *a: False)
     monkeypatch.setattr(service_standby, "_acquire_ownership", lambda: None)

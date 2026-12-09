@@ -7,7 +7,7 @@ import test_compiled_history as history_fixtures
 import test_working_set_material as material_fixtures
 from test_relation_fragment_targets import SOURCE, SOURCE_ID, TARGET, _built, _write
 
-from exomem import (
+from evermatter import (
     commands,
     context_pack,
     find,
@@ -28,7 +28,7 @@ owner = history_fixtures.owner
 def test_public_compiler_serves_current_connected_claims_after_guarded_corrections(
     material_vault: Path, owner,
 ) -> None:
-    from exomem import epistemic_graph, graph_sync
+    from evermatter import epistemic_graph, graph_sync
 
     root = material_vault
     parent = "Knowledge Base/Notes/Insights/calibration-account.md"
@@ -108,7 +108,7 @@ def test_public_compiler_serves_current_connected_claims_after_guarded_correctio
     exact = commands.op_read_memory(root, path=counterpart, unit_ref=measured_ref)
     assert measured["provenance"]["source_hash"] == exact["unit"]["source_hash"]
     assert packet["generation"]["correction_context"] == "available"
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     rendered = "\n".join(hook._packet_lines(packet))
     assert "verdict=refuted" in rendered and "check_by=2027-01-15" in rendered
@@ -173,7 +173,7 @@ def test_an_incoming_correction_is_served_when_only_old_claim_was_selected(tmp_p
 
 def test_a_stale_selected_source_cannot_publish_its_outgoing_pointer(tmp_path: Path) -> None:
     """Final source rejection must also remove a pointer admitted through that source."""
-    from exomem import ranking_config, structured_filters
+    from evermatter import ranking_config, structured_filters
 
     root, index = _built(tmp_path)
     _publish(index)
@@ -213,7 +213,7 @@ def test_hidden_corrective_units_spend_no_slots_or_lifecycle_effects(
     from test_governance_egress import _external
     from test_working_set_currency_security import _govern
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     root, index = _built(tmp_path)
     _write(root, "Knowledge Base/Notes/Patterns/withheld-proof.md", "---\ntype: pattern\n---\n\nWithheld evidence.\n")
@@ -242,8 +242,8 @@ def test_hidden_corrective_units_spend_no_slots_or_lifecycle_effects(
     assert "withheld-proof" not in str(pack)
     assert {unit["unit_ref"].split("#")[-1] for group in pack["semantic_units"].values()
             for unit in group["units"]} == {"rich-1", "visible"}
-    monkeypatch.setenv("EXOMEM_PACK_MAX_UNITS", "2")
-    monkeypatch.setenv("EXOMEM_PACK_MAX_UNITS_PER_PAGE", "1")
+    monkeypatch.setenv("EVERMATTER_PACK_MAX_UNITS", "2")
+    monkeypatch.setenv("EVERMATTER_PACK_MAX_UNITS_PER_PAGE", "1")
     wire = _public_deep(root)
     assert "withheld-proof" not in str(wire)
     assert {unit["unit_ref"].split("#")[-1] for group in wire["pack"]["semantic_units"].values()
@@ -258,7 +258,7 @@ def test_hidden_corrective_units_spend_no_slots_or_lifecycle_effects(
 def _publish(index) -> None:
     # Fixture publication warms the existing resolver; optional reads never build it.
     root = index.vault_root
-    from exomem import vault
+    from evermatter import vault
 
     freshness.seed(root, "vault", ((str(path), freshness.stat_signature(path))
                                   for path in vault.walk_vault_md(root)))
@@ -279,7 +279,7 @@ def _target_packet(root: Path, max_chars: int = 4000) -> dict:
 
 
 def test_historical_counterpart_is_labelled_without_replacing_current_claim(tmp_path: Path) -> None:
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     root, index = _built(tmp_path)
     _write(root, SOURCE,
@@ -297,7 +297,7 @@ def test_historical_counterpart_is_labelled_without_replacing_current_claim(tmp_
 
 
 def test_corrective_prose_cannot_bypass_the_packet_budget(tmp_path: Path) -> None:
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     root, index = _built(tmp_path)
     _write(root, TARGET, (root / TARGET).read_text().replace(
@@ -346,7 +346,7 @@ def test_optional_discovery_uses_only_a_current_nonblocking_view(
     import json
     import sqlite3
 
-    from exomem import epistemic_graph, unit_corrections
+    from evermatter import epistemic_graph, unit_corrections
 
     root, index = _built(tmp_path)
     _publish(index)
@@ -402,7 +402,7 @@ def test_discovery_discards_all_tentative_units_when_hydration_loses_its_proof(
 ) -> None:
     import time
 
-    from exomem import unit_corrections
+    from evermatter import unit_corrections
 
     root, index = _built(tmp_path)
     _publish(index)
@@ -428,7 +428,7 @@ def test_discovery_discards_all_tentative_units_when_hydration_loses_its_proof(
 def test_sql_discovery_stops_at_the_shared_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import time
 
-    from exomem import epistemic_graph, unit_corrections
+    from evermatter import epistemic_graph, unit_corrections
 
     root, index = _built(tmp_path)
     _publish(index)
@@ -474,8 +474,8 @@ def test_public_deep_pack_projects_optional_references_before_spending_its_cap(
     _govern(root)
     lexstore.ensure_fresh(root)
     _publish(index)
-    monkeypatch.setenv("EXOMEM_PACK_MAX_UNITS", "2")
-    monkeypatch.setenv("EXOMEM_PACK_MAX_UNITS_PER_PAGE", "1")
+    monkeypatch.setenv("EVERMATTER_PACK_MAX_UNITS", "2")
+    monkeypatch.setenv("EVERMATTER_PACK_MAX_UNITS_PER_PAGE", "1")
     wire = _public_deep(root)
     pack = wire["pack"]
     assert len(wire["hits"]) == 1
@@ -495,8 +495,8 @@ def test_public_deep_pack_projects_optional_references_before_spending_its_cap(
 def _public_deep(root: Path) -> dict:
     from test_governance_egress import _external
 
-    from exomem import writer_lease
-    from exomem.governance.principal import request_scope
+    from evermatter import writer_lease
+    from evermatter.governance.principal import request_scope
 
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "ask_memory")
     with request_scope(_external()):
@@ -518,7 +518,7 @@ def test_public_deep_pack_admits_only_the_clipped_prose(tmp_path: Path, monkeypa
     _govern(root)
     lexstore.ensure_fresh(root)
     _publish(index)
-    monkeypatch.setenv("EXOMEM_PACK_UNIT_CHARS", "80")
+    monkeypatch.setenv("EVERMATTER_PACK_UNIT_CHARS", "80")
     wire = _public_deep(root)
     unit, = wire["pack"]["semantic_units"][SOURCE]["units"]
     assert unit["excerpt"].startswith("The validated value is 45 seconds.")
@@ -531,7 +531,7 @@ def test_public_deep_pack_propagates_unavailable_reference_admission(
 ) -> None:
     from test_working_set_currency_security import _govern
 
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     root, index = _built(tmp_path)
     _write(root, SOURCE,
@@ -615,8 +615,8 @@ def test_corrective_counterparts_share_graph_scope_before_the_cap(
     assert "study.allowed" in meanings and "study.scoped" not in meanings
     packet = _target_packet(root)
     assert {unit["ref"].split("#")[-1] for unit in packet["units"]} == {"rich-1", "admitted"}
-    monkeypatch.setenv("EXOMEM_PACK_MAX_UNITS", "2")
-    monkeypatch.setenv("EXOMEM_PACK_MAX_UNITS_PER_PAGE", "1")
+    monkeypatch.setenv("EVERMATTER_PACK_MAX_UNITS", "2")
+    monkeypatch.setenv("EVERMATTER_PACK_MAX_UNITS_PER_PAGE", "1")
     wire = _public_deep(root)
     assert {unit["unit_ref"].split("#")[-1] for group in wire["pack"]["semantic_units"].values()
             for unit in group["units"]} == {"rich-1", "admitted"}
@@ -626,7 +626,7 @@ def test_corrective_counterparts_share_graph_scope_before_the_cap(
 def test_incoming_supersession_borrows_the_resident_resolver(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str,
 ) -> None:
-    from exomem import vault
+    from evermatter import vault
 
     root, index = _built(tmp_path)
     _write(root, SOURCE,
@@ -663,7 +663,7 @@ def _sibling_items(root: Path, target: str) -> tuple:
 
 
 def test_local_supersession_needs_no_resident_resolver(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import working_set_currency
+    from evermatter import working_set_currency
 
     root, _index = _built(tmp_path)
     items = _sibling_items(root, "#rich-1")
@@ -680,7 +680,7 @@ def test_local_supersession_needs_no_resident_resolver(tmp_path: Path, monkeypat
 def test_currency_cannot_publish_without_current_qualified_resolution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str,
 ) -> None:
-    from exomem import vault
+    from evermatter import vault
 
     root, index = _built(tmp_path)
     items = _sibling_items(root, f"{TARGET}#rich-1")
@@ -711,7 +711,7 @@ def test_withheld_namesake_does_not_change_same_page_currency(tmp_path: Path) ->
     from test_governance_egress import _external
     from test_working_set_currency_security import _govern
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     root, index = _built(tmp_path)
     items = _sibling_items(root, "frag-target#rich-1")

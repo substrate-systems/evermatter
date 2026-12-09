@@ -5,10 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from exomem import retained_inputs
-from exomem.episode_recovery import EpisodeInputOwner
-from exomem.governance import egress
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter import memory_refs, retained_inputs
+from evermatter.episode_recovery import EpisodeInputOwner
+from evermatter.governance import egress
+from evermatter.governance.principal import RequestPrincipal, request_scope
+
+IDENTITY = "12345678-1234-5678-1234-567812345678"
 
 
 def test_retained_read_preserves_logical_path_and_physical_snapshot_guard(vault: Path) -> None:
@@ -35,7 +37,8 @@ def test_retained_read_preserves_logical_path_and_physical_snapshot_guard(vault:
     assert result.guard.expected_content_hash == hashlib.sha256(source).hexdigest()
     assert result.guard.expected_content_size == len(source)
     result.guard.recheck(vault)
-    assert result.unit.unit_ref == reference + "#exact"
+    # The retained ref keeps its stored spelling; the unit the read builds carries the emitted one.
+    assert result.unit.unit_ref == memory_refs.memory_ref(IDENTITY) + "#exact"
     assert result.unit.span.text == "- [finding] Exact α text ^exact"
     assert result.authorization is None
     assert collector.outcomes == []
@@ -88,7 +91,7 @@ def test_final_input_checkpoint_refreshes_verified_session_status(
     """The final checkpoint must not accept a dispatcher context after its session closes."""
     from test_authorization_session_lifecycle import NOW, _custody, _file_connection
 
-    from exomem.governance import authorization_session_lifecycle, store
+    from evermatter.governance import authorization_session_lifecycle, store
 
     database = store.sidecar_path(vault)
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -127,8 +130,8 @@ def test_final_input_checkpoint_refreshes_verified_session_status(
 def test_private_status_blocks_new_binding_but_not_retained_unit_disclosure(vault: Path) -> None:
     from test_governance_egress import _external, _reset_caches, write_rule, write_scope
 
-    from exomem import commands
-    from exomem.governance.principal import library_scope
+    from evermatter import commands
+    from evermatter.governance.principal import library_scope
 
     path = "Knowledge Base/Notes/Insights/retained-harbour.md"
     reference = "exomem://memory/12345678-1234-5678-1234-567812345678#exact"
@@ -141,7 +144,7 @@ def test_private_status_blocks_new_binding_but_not_retained_unit_disclosure(vaul
     page.write_text(original)
     with library_scope():
         prior = retained_inputs.resolve_retained_input(vault, reference, committed_path=path)
-        assert prior.unit.unit_ref == reference
+        assert prior.unit.unit_ref == memory_refs.memory_ref(IDENTITY) + "#exact"
         inspected = commands.op_schema_memory(vault, subject="statuses", operation="inspect")
         commands.op_schema_memory(
             vault,
@@ -162,7 +165,7 @@ def test_private_status_blocks_new_binding_but_not_retained_unit_disclosure(vaul
         disclosed = retained_inputs.resolve_retained_input(
             vault, reference, committed_path=path, disclosure=True
         )
-        assert disclosed.unit.unit_ref == reference
+        assert disclosed.unit.unit_ref == memory_refs.memory_ref(IDENTITY) + "#exact"
         assert disclosed.unit.span.text == "- [finding] The harbour closes at dusk. ^exact"
         retained_inputs.recheck_retained_inputs(
             vault, ((disclosed, "The harbour closes at dusk."),), disclosure=True

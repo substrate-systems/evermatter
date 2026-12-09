@@ -328,7 +328,7 @@ def test_stored_triage_verbs_project_as_standing_review_states() -> None:
         ACTION_TO_REVIEW_STATE,
         _review_state_of,
     )
-    from exomem.review_state import _RECORDING_ACTIONS
+    from evermatter.review_state import _RECORDING_ACTIONS
 
     assert set(ACTION_TO_REVIEW_STATE) == set(_RECORDING_ACTIONS)
     assert "reopen" not in ACTION_TO_REVIEW_STATE

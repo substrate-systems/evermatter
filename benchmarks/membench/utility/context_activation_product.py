@@ -149,7 +149,7 @@ def publish(root: Path) -> Publication:
     names the tree would otherwise serve one tree's catalogue to the other.
     """
 
-    from exomem import (
+    from evermatter import (
         epistemic_graph,
         graph_sync,
         lexstore,
@@ -233,11 +233,11 @@ def trusted_key_to_ref(
 
     A page published as an anchor keeps that anchor's own ref; any other page
     is its canonical path. A memory ref is accepted only when it is exactly
-    the canonical page's own ``exomem_id``, so a stale or foreign index
+    the canonical page's own identity, so a stale or foreign index
     cannot mint a scoring identity.
     """
 
-    from exomem import memory_refs, vault
+    from evermatter import context_refs, memory_refs, vault
 
     by_path = publication.by_path()
     out: dict[str, str] = {}
@@ -249,8 +249,9 @@ def trusted_key_to_ref(
         frontmatter, _body, _marker = vault.parse_frontmatter(
             (Path(root) / path).read_text(encoding="utf-8")
         )
-        exomem_id = str((frontmatter or {}).get("exomem_id") or "").strip()
-        if not exomem_id or memory_refs.memory_ref(exomem_id) != anchor.ref:
+        identity = memory_refs.read_identity(frontmatter).id
+        own_ref = context_refs.stored(memory_refs.memory_ref(identity)) if identity else None
+        if own_ref is None or own_ref != context_refs.stored(anchor.ref):
             raise PrerequisiteError(
                 f"{key}: published ref {anchor.ref!r} is not the page's own identity"
             )
@@ -267,7 +268,7 @@ def unit_parents(root: Path, corpus: CorpusManifest, binding: ReferenceBinding) 
     the fixtures already bind.
     """
 
-    from exomem import memory_refs, vault
+    from evermatter import context_refs, memory_refs, vault
 
     out: dict[str, str] = {}
     for key, ref in binding.key_to_ref:
@@ -277,9 +278,10 @@ def unit_parents(root: Path, corpus: CorpusManifest, binding: ReferenceBinding) 
         frontmatter, _body, _marker = vault.parse_frontmatter(
             (Path(root) / path).read_text(encoding="utf-8")
         )
-        exomem_id = str((frontmatter or {}).get("exomem_id") or "").strip()
-        if exomem_id:
-            out[memory_refs.memory_ref(exomem_id)] = ref
+        identity = memory_refs.read_identity(frontmatter).id
+        if identity:
+            for spelling in context_refs.spellings(memory_refs.memory_ref(identity)):
+                out[spelling] = ref
     return out
 
 
@@ -306,7 +308,7 @@ def audit_topology(corpus: CorpusManifest, publication: Publication) -> tuple[To
     corpus below ``working_set.RETRIEVAL_CARRY_MIN_PAGES`` indexed pages.
     """
 
-    from exomem import working_set
+    from evermatter import working_set
 
     by_path = publication.by_path()
     # A Planning item's anchor is filed under its collection and reports the
@@ -342,7 +344,7 @@ def audit_topology(corpus: CorpusManifest, publication: Publication) -> tuple[To
 
 #: What each removable mechanism takes out of the running compiler.
 MECHANISMS: dict[str, str] = {
-    "working_set": "the whole compiler: the documented EXOMEM_DISABLE_WORKING_SET kill switch",
+    "working_set": "the whole compiler: the documented EVERMATTER_DISABLE_WORKING_SET kill switch",
     "resolver": "anchor resolution: no candidate resolves, so no anchor, lane or current state is served",
     "soundness": "the soundness rule: any one contact kind (a rare term or retrieval alone) resolves",
     "competing_senses": (
@@ -386,10 +388,10 @@ FIXTURE_MECHANISMS: dict[str, str] = {
 def removed(mechanism: str) -> Iterator[None]:
     """Run the enclosed activations with ``mechanism`` taken out."""
 
-    from exomem import working_set_resolve, working_set_state
+    from evermatter import working_set_resolve, working_set_state
 
     if mechanism == "working_set":
-        with mock.patch.dict(os.environ, {"EXOMEM_DISABLE_WORKING_SET": "1"}):
+        with mock.patch.dict(os.environ, {"EVERMATTER_DISABLE_WORKING_SET": "1"}):
             yield
         return
     if mechanism == "resolver":
@@ -427,7 +429,7 @@ def removed(mechanism: str) -> Iterator[None]:
             yield
         return
     if mechanism == "naming_gate":
-        from exomem import lexstore, working_set, working_set_runtime
+        from evermatter import lexstore, working_set, working_set_runtime
 
         def recall_hits(vault_root, turn, **_kwargs):
             result = lexstore.search_bm25_result(
@@ -481,7 +483,7 @@ def removed(mechanism: str) -> Iterator[None]:
 def activate(root: Path, fixture: FixtureCase) -> dict[str, Any]:
     """One real ``activate_context`` call for one fixture turn, cold."""
 
-    from exomem import commands, working_set_runtime
+    from evermatter import commands, working_set_runtime
 
     working_set_runtime.reset_caches_for_tests()
     return commands.op_activate_context(Path(root), turn=fixture.turn, include_timings=True)

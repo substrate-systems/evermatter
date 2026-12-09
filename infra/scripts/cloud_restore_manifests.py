@@ -11,7 +11,9 @@ never prints it.
 
     scratch                restore a snapshot into a new scratch namespace beside the cell
     in-place               restore a snapshot onto the stopped cell's own volume
+    preview                verify the selected backup and read the operator's restore destination
     helper-pod             start a pod on the cell's volume or a scratch volume
+    original-offer-job     offer one original from a snapshot to the serving cell, through a Job that mounts no vault
     idle                   exit 0 only when the cell has no conflicting Job or hold
     running-pods           print the Pods that could still use the cell volume
     outside-backup-window  exit 0 only outside the live cellctl's nightly backup window
@@ -27,10 +29,12 @@ import base64
 import datetime as dt
 import ipaddress
 import json
+import os
 import re
 import secrets
 import subprocess
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -50,24 +54,29 @@ from cellctl.backup_window import (  # noqa: E402
 # pods match what Pod Security and cell admission already admit for its Jobs.
 from cellctl.manifests import (  # noqa: E402
     BACKUP_PATHS,
-    CATALOGUE_BACKUP_EXCLUDES,
     HOLD_ANNOTATION,
     JOB_KIND_LABEL,
+    JOB_KIND_ORIGINAL_OFFER,
     JOB_KIND_RESTIC_VERIFY,
     JOB_KIND_RESTORE,
     OBJECT_STORE_KEY_SECRET,
+    ORIGINAL_OFFER_NAME,
+    ORIGINAL_OFFER_REQUEST_FIELDS,
     RESTIC_VERIFICATION_JOB_NAME_RE,
     SNAPSHOT_ID_RE,
+    STATE_BACKUP_EXCLUDES,
     CellManifestSpec,
     _container_security_context,
     _pod_security_fields,
+    _restic_repo,
     backup_job_store,
     is_restic_verification_pod_spec,
-    namespace_name,
     render_cell_manifests,
+    render_original_offer_job,
     render_restore_job,
 )
 from cellctl.storage_config import parse_storage_config  # noqa: E402
+from keycustodian.cells import namespace_names  # noqa: E402
 
 CELL_ID_RE = re.compile(r"[a-z2-7]{16}")  # shape check: a cell ID is 16 base32 characters
 DIGEST_IMAGE_RE = re.compile(r"@sha256:[a-f0-9]{64}$")
@@ -89,6 +98,9 @@ SCRATCH_DOCUMENTS = {
 FINISHED_PHASES = {"Succeeded", "Failed"}
 WORKLOAD_REQUEST_SECONDS = 10
 WORKLOAD_COMMAND_SECONDS = 12
+SNAPSHOT_CHECK_SECONDS = 30
+# `exomem cell-original-offer` serves the kinds of a stored original that an operator can restore: bytes, not Source text.
+OFFER_KINDS = ("file", "blob")
 
 
 @dataclass(frozen=True)
@@ -101,6 +113,9 @@ class PlatformSettings:
     cell_data_backup_bucket: str
     cell_data_endpoint: str
     job_egress_except: tuple[str, ...]
+    # True when the live cellctl renders closed pod templates. Its Jobs then carry no `sh -c` fallback, and the
+    # restore Jobs must match, because the retention floor admits only the closed commands.
+    enforce_pod_templates: bool = False
 
 
 def _kubectl(
@@ -118,6 +133,13 @@ def _kubectl(
         detail = "" if quiet else ": " + (result.stderr.strip().splitlines() or [""])[-1]
         raise RuntimeError(f"kubectl {' '.join(args)} failed{detail}")
     return result.stdout
+
+
+def _find(kubeconfig: str, kind: str, name: str) -> dict | None:
+    """The cluster-scoped object, or None only when Kubernetes answers NotFound. Any other failure raises."""
+    out = _kubectl(kubeconfig, "get", kind, name, "--ignore-not-found", "-o", "json",
+                   f"--request-timeout={WORKLOAD_REQUEST_SECONDS}s", timeout=WORKLOAD_COMMAND_SECONDS)
+    return json.loads(out) if out.strip() else None
 
 
 def _get(kubeconfig: str, kind: str, name: str, namespace: str | None = None) -> dict:
@@ -188,7 +210,7 @@ def scratch_documents(
         volume_passphrase=credential.get("encryption-passphrase", ""),
         b2_key_id=credential.get("b2-key-id", ""), b2_key_secret=credential.get("b2-key-secret", ""),
         hold_kind="restore", hold_started_at=started_at,
-        job_egress_except=settings.job_egress_except,
+        job_egress_except=settings.job_egress_except, enforce_pod_templates=settings.enforce_pod_templates,
     )
     documents = []
     for document in render_cell_manifests(spec):
@@ -220,8 +242,14 @@ def scratch_documents(
     return [*documents, job]
 
 
+def _validated_cell_namespace(cell_id: str, namespace: str) -> str:
+    if namespace not in namespace_names(cell_id):
+        raise ValueError("the namespace must be one of the cell's names")
+    return namespace
+
+
 def in_place_job(
-    *, cell_id: str, statefulset: dict, snapshot: str, settings: PlatformSettings, started_at: str,
+    *, cell_id: str, namespace: str, statefulset: dict, snapshot: str, settings: PlatformSettings, started_at: str,
     stored_key_id: str = "",
 ) -> dict:
     """The restore Job for the cell's own namespace and volume, placed where
@@ -232,11 +260,15 @@ def in_place_job(
     spec = CellManifestSpec(
         cell_id=cell_id, image=image, replicas=0, read_only=False, placement=placement,
         hold_kind="restore", hold_started_at=started_at, b2_key_id=stored_key_id,
+        enforce_pod_templates=settings.enforce_pod_templates,
     )
-    return render_restore_job(spec, **backup_job_store(settings, stored_key=bool(stored_key_id)), snapshot_id=snapshot)
+    namespace = _validated_cell_namespace(cell_id, namespace)
+    job = render_restore_job(spec, **backup_job_store(settings, stored_key=bool(stored_key_id)), snapshot_id=snapshot)
+    job["metadata"]["namespace"] = namespace
+    return job
 
 
-def helper_pod(*, cell_id: str, statefulset: dict, name: str, scratch: str | None = None) -> dict:
+def helper_pod(*, cell_id: str, namespace: str, statefulset: dict, name: str, scratch: str | None = None) -> dict:
     """A pod that mounts a volume for the restore tools to exec into: the
     cell's own volume, or the scratch volume when `scratch` names it.
 
@@ -248,6 +280,7 @@ def helper_pod(*, cell_id: str, statefulset: dict, name: str, scratch: str | Non
 
     if not POD_NAME_RE.fullmatch(name):
         raise ValueError("not a pod name")
+    namespace = _validated_cell_namespace(cell_id, namespace)
     image, placement = runtime_of(statefulset)
     if scratch is not None:
         _check_scratch(cell_id, scratch)
@@ -257,7 +290,7 @@ def helper_pod(*, cell_id: str, statefulset: dict, name: str, scratch: str | Non
         "kind": "Pod",
         "metadata": {
             "name": name,
-            "namespace": scratch or namespace_name(cell_id),
+            "namespace": scratch or namespace,
             "labels": {"app.kubernetes.io/name": "cloud-restore-helper"},
         },
         "spec": {
@@ -321,14 +354,109 @@ def platform_settings(deployment: dict) -> PlatformSettings:
         object_storage_bucket=founder_bucket, object_storage_endpoint=founder_endpoint,
         cell_data_backup_bucket=cell_data_bucket, cell_data_endpoint=cell_data_endpoint,
         job_egress_except=except_cidrs,
+        enforce_pod_templates=env.get("CELLCTL_ENFORCE_POD_TEMPLATES") == "true",
     )
 
 
+def _read_cell_namespace(kubeconfig: str, cell_id: str) -> tuple[str, dict]:
+    existing: list[tuple[str, dict]] = []
+    for source in namespace_names(cell_id):
+        if (namespace := _find(kubeconfig, "namespace", source)) is not None:
+            existing.append((source, namespace["metadata"]))
+    if len(existing) != 1:
+        names = " or ".join(namespace_names(cell_id))
+        raise ValueError(f"exactly one of {names} must exist; check both namespaces")
+    source, metadata = existing[0]
+    if metadata.get("labels", {}).get("exomem.io/cloud-cell") != cell_id:
+        raise ValueError(f"the cell namespace {source} does not carry exomem.io/cloud-cell={cell_id}")
+    return source, metadata
+
+
 def _check_cell_namespace(kubeconfig: str, cell_id: str) -> str:
-    source = namespace_name(cell_id)
-    if _get(kubeconfig, "namespace", source)["metadata"]["labels"].get("exomem.io/cloud-cell") != cell_id:
-        raise ValueError(f"{source} is not the namespace of cell {cell_id}")
-    return source
+    return _read_cell_namespace(kubeconfig, cell_id)[0]
+
+
+def _cell_data_claim(kubeconfig: str, namespace: str) -> dict:
+    return _get(kubeconfig, "pvc", "cell-data", namespace)
+
+
+def _verify_restore_snapshot(repository: str, snapshot: str) -> None:
+    if os.environ.get("RESTIC_REPOSITORY") != repository or os.environ.get("RESTIC_REPOSITORY_FILE"):
+        raise ValueError("set RESTIC_REPOSITORY to the selected cell's repository under existing backup custody")
+    try:
+        result = subprocess.run(
+            ["restic", "--no-lock", "--no-cache", "cat", "snapshot", snapshot],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=SNAPSHOT_CHECK_SECONDS, check=False,
+        )
+    except FileNotFoundError:
+        raise RuntimeError("install the release's restic binary to check the selected snapshot") from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("repository check timed out, retry with working access to the selected repository") from None
+    if result.returncode:
+        raise ValueError("cannot read the full snapshot ID from the selected repository, check the ID and credentials")
+
+
+def restore_preview(
+    kubeconfig: str, cell_id: str, snapshot: str, endpoint: str, bucket: str, generation: str,
+) -> dict:
+    """Read the selected snapshot and current binding under the operator's existing access."""
+    check_arguments(cell_id, snapshot)
+    try:
+        repository_endpoint = urlparse(endpoint)
+        repository_port = repository_endpoint.port
+    except ValueError:
+        raise ValueError("a backup endpoint must be an HTTPS origin") from None
+    if (repository_endpoint.scheme != "https" or not repository_endpoint.hostname or repository_port == 0
+            or repository_endpoint.username is not None or repository_endpoint.password is not None
+            or repository_endpoint.path not in ("", "/") or repository_endpoint.query or repository_endpoint.fragment):
+        raise ValueError("a backup endpoint must be an HTTPS origin")
+    # S3 bucket names are one URL path segment.
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}", bucket):
+        raise ValueError("a backup bucket name is required")
+    try:
+        repository_generation = generation if generation == "legacy" else int(generation)
+    except ValueError:
+        raise ValueError("the repository generation must be a positive safe integer") from None
+    if isinstance(repository_generation, int) and not 0 < repository_generation <= (1 << 53) - 1:
+        raise ValueError("the repository generation must be a positive safe integer")
+
+    namespace, namespace_metadata = _read_cell_namespace(kubeconfig, cell_id)
+    claim = _cell_data_claim(kubeconfig, namespace)
+    if claim["status"]["phase"] != "Bound":
+        raise ValueError("the target claim is not bound")
+    volume = _get(kubeconfig, "pv", claim["spec"]["volumeName"])
+    claim_metadata, volume_metadata = claim["metadata"], volume["metadata"]
+    if any(item.get("deletionTimestamp") for item in (namespace_metadata, claim_metadata, volume_metadata)):
+        raise ValueError("the target namespace, claim or volume is being removed")
+    binding = volume["spec"]["claimRef"]
+    if (binding["namespace"], binding["name"], binding["uid"]) != (
+        namespace, claim_metadata["name"], claim_metadata["uid"],
+    ):
+        raise ValueError("the volume no longer binds the selected claim")
+    csi = volume["spec"]["csi"]
+    if not csi["driver"] or not csi["volumeHandle"]:
+        raise ValueError("the bound volume has no CSI identity")
+    endpoint = endpoint.rstrip("/")
+    repository = _restic_repo(
+        cell_id, bucket, endpoint, generation=repository_generation if isinstance(repository_generation, int) else None,
+    )
+    _verify_restore_snapshot(repository, snapshot)
+    return {
+        "action": "preview",
+        "cell_id": cell_id,
+        "source": {
+            "endpoint": endpoint, "bucket": bucket, "generation": repository_generation,
+            "snapshot_id": snapshot,
+        },
+        "destination": {
+            "namespace_uid": str(uuid.UUID(namespace_metadata["uid"])),
+            "claim_uid": str(uuid.UUID(claim_metadata["uid"])),
+            "volume_uid": str(uuid.UUID(volume_metadata["uid"])),
+            "csi_driver": csi["driver"],
+            "csi_volume_handle": csi["volumeHandle"],
+        },
+    }
 
 
 def _now() -> str:
@@ -340,7 +468,7 @@ def apply_scratch(kubeconfig: str, cell_id: str, snapshot: str, scratch: str, fi
     if _kubectl(kubeconfig, "get", "namespace", scratch, "--ignore-not-found", "-o", "name").strip():
         raise ValueError(f"{scratch} already exists")
     source = _check_cell_namespace(kubeconfig, cell_id)
-    pvc = _get(kubeconfig, "pvc", "cell-data", source)
+    pvc = _cell_data_claim(kubeconfig, source)
     deployment = _cellctl(kubeconfig)
     # The classes the live cellctl binds cell volumes to; a scratch volume takes the source's.
     storage = parse_storage_config(_cellctl_env(deployment).get("CELLCTL_CELL_STORAGE"))
@@ -387,11 +515,71 @@ def apply_in_place(kubeconfig: str, cell_id: str, snapshot: str, field_manager: 
     data = _get(kubeconfig, "secret", "cell-credentials", source)["data"]
     stored_key_id = base64.b64decode(data["b2-key-id"], validate=True).decode() if "b2-key-id" in data else ""
     job = in_place_job(
-        cell_id=cell_id, statefulset=statefulset, snapshot=snapshot,
+        cell_id=cell_id, namespace=source, statefulset=statefulset, snapshot=snapshot,
         settings=platform_settings(deployment), started_at=_now(), stored_key_id=stored_key_id,
     )
     _apply(kubeconfig, job, field_manager)
     print(job["metadata"]["name"])
+
+
+def offer_request_variables() -> dict[str, str]:
+    """The offer's request, from `OFFER_<FIELD>` environment variables, so the path reaches no argument list."""
+    request = {field: os.environ.get(f"OFFER_{field.upper()}", "") for field in ORIGINAL_OFFER_REQUEST_FIELDS}
+    if not SNAPSHOT_ID_RE.fullmatch(request["snapshot"]):
+        raise ValueError("OFFER_SNAPSHOT must be a restic snapshot ID")
+    if request["kind"] not in OFFER_KINDS:
+        raise ValueError("OFFER_KIND must be file or blob; the operator cannot restore a text original")
+    if not SNAPSHOT_ID_RE.fullmatch(request["sha256"]):  # a SHA-256 and a snapshot ID share one 64-hex shape
+        raise ValueError("OFFER_SHA256 must be a lowercase SHA-256")
+    if not request["path"]:
+        raise ValueError("OFFER_PATH must be the original's vault-relative path")
+    return request
+
+
+def original_offer_documents(
+    *, cell_id: str, namespace: str, statefulset: dict, settings: PlatformSettings, request: dict[str, str],
+    stored_key_id: str = "",
+) -> list[dict]:
+    """The request Secret and the offer Job for the cell's own namespace, in apply order. The Job runs beside the
+    serving pod, on the image of its StatefulSet, and mounts the volume's host root alone."""
+
+    image, placement = runtime_of(statefulset)
+    spec = CellManifestSpec(
+        cell_id=cell_id, image=image, replicas=1, read_only=False, placement=placement, b2_key_id=stored_key_id,
+        enforce_pod_templates=settings.enforce_pod_templates,
+    )
+    secret = {
+        "apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+        "metadata": {"name": ORIGINAL_OFFER_NAME, "namespace": spec.namespace,
+                     "labels": {JOB_KIND_LABEL: JOB_KIND_ORIGINAL_OFFER}},
+        "stringData": request,
+    }
+    job = render_original_offer_job(spec, **backup_job_store(settings, stored_key=bool(stored_key_id)))
+    documents = [secret, job]
+    namespace = _validated_cell_namespace(cell_id, namespace)
+    for document in documents:
+        document["metadata"]["namespace"] = namespace
+    return documents
+
+
+def apply_original_offer(kubeconfig: str, cell_id: str, field_manager: str) -> None:
+    if not CELL_ID_RE.fullmatch(cell_id):
+        raise ValueError("not a cell ID")
+    request = offer_request_variables()
+    source = _check_cell_namespace(kubeconfig, cell_id)
+    # A finished Job that stays would answer the wait below for a request it never served.
+    if _kubectl(kubeconfig, "-n", source, "get", "job", ORIGINAL_OFFER_NAME, "--ignore-not-found", "-o", "name").strip():
+        raise ValueError(f"a previous {ORIGINAL_OFFER_NAME} Job is still in the cell namespace; run the runbook's second block")
+    statefulset = _get(kubeconfig, "statefulset", "cell", source)
+    data = _get(kubeconfig, "secret", "cell-credentials", source)["data"]
+    stored_key_id = base64.b64decode(data["b2-key-id"], validate=True).decode() if "b2-key-id" in data else ""
+    documents = original_offer_documents(
+        cell_id=cell_id, namespace=source, statefulset=statefulset, settings=platform_settings(_cellctl(kubeconfig)),
+        request=request, stored_key_id=stored_key_id,
+    )
+    for document in documents:
+        _apply(kubeconfig, document, field_manager)
+    print(documents[-1]["metadata"]["name"])
 
 
 def apply_helper_pod(kubeconfig: str, cell_id: str, name: str, field_manager: str, scratch: str | None) -> None:
@@ -399,7 +587,8 @@ def apply_helper_pod(kubeconfig: str, cell_id: str, name: str, field_manager: st
         raise ValueError("not a cell ID")
     source = _check_cell_namespace(kubeconfig, cell_id)
     pod = helper_pod(
-        cell_id=cell_id, statefulset=_get(kubeconfig, "statefulset", "cell", source), name=name, scratch=scratch
+        cell_id=cell_id, namespace=source, statefulset=_get(kubeconfig, "statefulset", "cell", source), name=name,
+        scratch=scratch
     )
     _apply(kubeconfig, pod, field_manager)
 
@@ -461,7 +650,7 @@ def print_running_pods(kubeconfig: str, cell_id: str, except_pod: str) -> None:
         raise ValueError("not a cell ID")
     if except_pod and not POD_NAME_RE.fullmatch(except_pod):
         raise ValueError("not a pod name")
-    for name in _running_pods(kubeconfig, namespace_name(cell_id), except_pod=except_pod):
+    for name in _running_pods(kubeconfig, _check_cell_namespace(kubeconfig, cell_id), except_pod=except_pod):
         print(name)
 
 
@@ -509,7 +698,8 @@ def check_outside_backup_window(kubeconfig: str) -> None:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("scratch", "in-place", "helper-pod", "idle", "running-pods", "outside-backup-window"):
+    for name in ("scratch", "in-place", "helper-pod", "original-offer-job", "idle", "running-pods",
+                 "outside-backup-window"):
         command = commands.add_parser(name)
         command.add_argument("--kubeconfig", required=True)
         if name == "outside-backup-window":
@@ -517,7 +707,7 @@ def main(argv: list[str]) -> int:
         command.add_argument("--cell-id", required=True)
         if name in ("scratch", "in-place"):
             command.add_argument("--snapshot", required=True)
-        if name in ("scratch", "in-place", "helper-pod"):
+        if name in ("scratch", "in-place", "helper-pod", "original-offer-job"):
             command.add_argument("--field-manager", required=True)
         if name == "running-pods":
             command.add_argument("--except-pod", default="")
@@ -529,12 +719,30 @@ def main(argv: list[str]) -> int:
     commands.add_parser("backup-paths", help="print what a restore rewrites, one line, space-separated")
     commands.add_parser("exclude-patterns", help="print what a backup excludes, one pattern per line")
     commands.add_parser("restore-job-selector", help="print the label selector of cellctl's restore Jobs")
+    preview = commands.add_parser(
+        "preview",
+        help="verify the operator-selected backup and its target binding",
+        description="Set RESTIC_REPOSITORY and use the selected cell's existing backup credentials before previewing.",
+    )
+    preview.add_argument("--kubeconfig", required=True)
+    preview.add_argument("--cell-id", required=True)
+    preview.add_argument("--snapshot", required=True)
+    preview.add_argument("--backup-endpoint", required=True)
+    preview.add_argument("--backup-bucket", required=True)
+    preview.add_argument("--repository-generation", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "scratch":
             apply_scratch(args.kubeconfig, args.cell_id, args.snapshot, args.scratch, args.field_manager)
         elif args.command == "in-place":
             apply_in_place(args.kubeconfig, args.cell_id, args.snapshot, args.field_manager)
+        elif args.command == "preview":
+            print(json.dumps(restore_preview(
+                args.kubeconfig, args.cell_id, args.snapshot, args.backup_endpoint, args.backup_bucket,
+                args.repository_generation,
+            )))
+        elif args.command == "original-offer-job":
+            apply_original_offer(args.kubeconfig, args.cell_id, args.field_manager)
         elif args.command == "helper-pod":
             apply_helper_pod(args.kubeconfig, args.cell_id, args.name, args.field_manager, args.scratch)
         elif args.command == "idle":
@@ -546,7 +754,7 @@ def main(argv: list[str]) -> int:
         elif args.command == "restore-job-selector":
             print(f"{JOB_KIND_LABEL}={JOB_KIND_RESTORE}")
         elif args.command == "exclude-patterns":
-            for pattern in CATALOGUE_BACKUP_EXCLUDES:
+            for pattern in STATE_BACKUP_EXCLUDES:
                 print(pattern)
         else:
             print(" ".join(BACKUP_PATHS))

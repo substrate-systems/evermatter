@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import knowledge_packs
+from evermatter import knowledge_packs
 
 
 def test_default_entity_types_accept_vault_defined_ids(tmp_path: Path) -> None:

@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import (
+from evermatter import (
     capture_carrier,
     commands,
     freshness,
@@ -35,9 +35,9 @@ from exomem import (
     working_set_runtime,
     working_set_state,
 )
-from exomem import find as find_module
-from exomem import find_types as find_types_module
-from exomem import vault as vault_module
+from evermatter import find as find_module
+from evermatter import find_types as find_types_module
+from evermatter import vault as vault_module
 
 TURN = "I'm planning to tow the Cargo Sled north — what are its constraints?"
 
@@ -135,7 +135,7 @@ def test_no_reported_stage_is_nested_inside_another_reported_stage(
 def test_a_disabled_abstention_still_returns_its_timings(
     activation_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_WORKING_SET", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WORKING_SET", "1")
 
     packet = commands.op_activate_context(activation_vault, turn=TURN, include_timings=True)
 
@@ -509,8 +509,8 @@ def test_relevant_due_advice_respects_the_fixed_request_deadline(
     """Optional advice needs headroom and must withdraw after a late source read."""
     import datetime as dt
 
-    from exomem import due_state
-    from exomem.governance import egress
+    from evermatter import due_state
+    from evermatter.governance import egress
 
     page = "Knowledge Base/Products/Cargo Sled.md"
     target = activation_vault / page
@@ -694,8 +694,8 @@ def test_budget_exhausted_after_freshness_skips_readiness_onward(
 def test_budget_exhausted_after_resolve_skips_roles_onward(
     activation_vault: Path, countdown_budget, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import context_roles
-    from exomem.governance import egress as egress_module
+    from evermatter import context_roles
+    from evermatter.governance import egress as egress_module
 
     role_calls: list[str] = []
     monkeypatch.setattr(
@@ -768,7 +768,7 @@ def test_budget_exhausted_after_resolve_skips_roles_onward(
 def test_budget_exhausted_between_two_role_lanes_discards_the_first_lanes_work(
     activation_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import egress as egress_module
+    from evermatter.governance import egress as egress_module
 
     guard_calls: list[str] = []
     original_guard = egress_module.guard_working_set
@@ -851,7 +851,7 @@ def test_a_budget_skip_inside_compile_packet_logs_info_without_a_traceback(
     `except working_set.BudgetExhausted` logs at INFO with no traceback —
     distinct from the broad `except Exception` handler's WARNING + full
     stack trace for a genuine compilation bug."""
-    caplog.set_level(logging.INFO, logger="exomem.working_set_runtime")
+    caplog.set_level(logging.INFO, logger="evermatter.working_set_runtime")
     working_set_runtime.reset_caches_for_tests()
     countdown_budget(_CALLS_THROUGH_RESOLVE)  # exhausts at "working_set.roles"
 
@@ -861,7 +861,7 @@ def test_a_budget_skip_inside_compile_packet_logs_info_without_a_traceback(
     skip_records = [
         record
         for record in caplog.records
-        if record.name == "exomem.working_set_runtime" and "working_set.roles" in record.getMessage()
+        if record.name == "evermatter.working_set_runtime" and "working_set.roles" in record.getMessage()
     ]
     assert len(skip_records) == 1
     assert skip_records[0].levelname == "INFO"
@@ -869,7 +869,7 @@ def test_a_budget_skip_inside_compile_packet_logs_info_without_a_traceback(
     # And the broad "compilation failed" WARNING was NOT also emitted for
     # this same deliberate, expected skip.
     assert not any(
-        record.name == "exomem.working_set_runtime" and record.levelname == "WARNING"
+        record.name == "evermatter.working_set_runtime" and record.levelname == "WARNING"
         for record in caplog.records
     )
 
@@ -1063,14 +1063,14 @@ def test_managed_activation_selects_around_encoding_and_restores_the_caller_scop
     from test_working_set_carry import CARRY_PAGE, CARRY_TURN
     from test_working_set_index_vectors import _Encoder
 
-    from exomem import embeddings, ranking_config
-    from exomem.governance import egress
+    from evermatter import embeddings, ranking_config
+    from evermatter.governance import egress
 
     warm_managed_cell(carried_vault)
     encoder = _Encoder()
     # Equal zero similarities keep semantic bands from changing the lexical carry route.
     passage_vector, query_vector = np.eye(2, encoder.dim, dtype=np.float32)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "activation_fingerprint", lambda: encoder.fingerprint)
     monkeypatch.setattr(
         embeddings, "embed_activation_passages_if_loaded",
@@ -1188,8 +1188,8 @@ def test_first_activation_after_an_edit_serves_current_units_before_its_own_refr
     """A request's refresh must not withdraw the current units it just compiled."""
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem.governance import egress
-    from exomem.governance.principal import library_scope, request_scope
+    from evermatter.governance import egress
+    from evermatter.governance.principal import library_scope, request_scope
 
     page = "Knowledge Base/Products/Cargo Sled.md"
     hidden = activation_vault / "Knowledge Base/Notes/Patterns/withheld-refresh-unit.md"
@@ -1296,7 +1296,7 @@ def test_an_independent_publication_still_withdraws_compiled_units_without_a_pri
     """Deferral owns only this request's worker; another publisher still invalidates it."""
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem.governance.principal import library_scope, request_scope
+    from evermatter.governance.principal import library_scope, request_scope
 
     page = "Knowledge Base/Products/Cargo Sled.md"
     hidden = activation_vault / "Knowledge Base/Notes/Patterns/withheld-refresh-unit.md"
@@ -1444,7 +1444,7 @@ def test_nested_refresh_deferral_dispatches_once_after_an_exception_and_preserve
 
 def _drop_identity_inventory(root: Path) -> None:
     """Forget this process's private-identity inventory, as a freshly started process has none."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     with reserved_paths._PUBLISHED_IDENTITY_LOCK:
         reserved_paths._BASELINE_IDENTITY_CATALOGUES.pop(reserved_paths._vault_identity_key(root), None)
@@ -1458,15 +1458,15 @@ def test_a_first_turn_waits_for_a_short_identity_warm_instead_of_abstaining(
     """A fresh process has no private-identity inventory until its background walk ends. On a small
     vault that takes about a second, and the first turn used to answer `index_warming` at once and
     leave the agent without its context. It now waits for the walk and serves."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     _seed_live_recall(activation_vault)
     real_build = reserved_paths._build_baseline_identity_catalogue
 
-    def slow_build(root: Path):
+    def slow_build(root: Path, **kwargs):
         time.sleep(0.5)
-        return real_build(root)
+        return real_build(root, **kwargs)
 
     monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", slow_build)
     _drop_identity_inventory(activation_vault)
@@ -1478,21 +1478,52 @@ def test_a_first_turn_waits_for_a_short_identity_warm_instead_of_abstaining(
     assert reserved_paths.identity_catalogue_ready(activation_vault) is True
 
 
+@pytest.mark.usefixtures("anchors_packet")  # the test vault builds no context catalogue for maps
+def test_a_cold_start_warm_builds_the_identity_inventory_before_the_first_recall(
+    activation_vault: Path, monkeypatch: pytest.MonkeyPatch, budget_free
+) -> None:
+    """A managed process built its private-identity inventory only when a request first asked for it, so
+    the first recall after every restart answered `index_warming` on `identity_inventory` while the walk
+    ran. The cold-start warm now starts the walk itself: a recall that waits for nothing serves once
+    the warm has run, with no earlier recall to have started the build."""
+    from evermatter import reserved_paths, semantic_contract, warmup
+
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    # Only the walk under test runs for real; each other stage has its own tests.
+    monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda _root: True)
+    monkeypatch.setattr(warmup, "warm_graph_handoff", lambda _root: {})
+    monkeypatch.setattr(warmup, "warm_caches", lambda *_a, **_k: {})
+    monkeypatch.setattr(semantic_contract, "warm_corpus_context", lambda _root: None)
+    _seed_live_recall(activation_vault)
+    _drop_identity_inventory(activation_vault)
+    try:
+        warmup.warm_all(activation_vault)
+        # `await_identity_catalogue_warm` follows a scheduled build and never starts one.
+        assert reserved_paths.await_identity_catalogue_warm(activation_vault, 10), (
+            "the cold-start warm scheduled no inventory build"
+        )
+        packet = commands._op_activate_context_body(activation_vault, turn=TURN)
+    finally:
+        readiness.reset()
+
+    assert packet["abstained"] is False, packet.get("abstention")
+
+
 def test_a_first_turn_still_abstains_when_the_identity_warm_outlasts_its_wait(
     activation_vault: Path, monkeypatch: pytest.MonkeyPatch, bind_budget
 ) -> None:
     """A mature vault's walk takes tens of seconds. The turn waits at most half its budget for it,
     then answers `index_warming` as before, well inside the budget."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     _seed_live_recall(activation_vault)
     release = threading.Event()
     real_build = reserved_paths._build_baseline_identity_catalogue
 
-    def stalled_build(root: Path):
+    def stalled_build(root: Path, **kwargs):
         release.wait(30)
-        return real_build(root)
+        return real_build(root, **kwargs)
 
     monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", stalled_build)
     _drop_identity_inventory(activation_vault)
@@ -1517,7 +1548,7 @@ def test_a_first_turn_waits_for_a_short_boot_seed_instead_of_abstaining(
 ) -> None:
     """At boot the file watcher seeds the recall registry; until it is live a managed turn abstained
     `index_warming`, even when the seed was a second from done. The turn now waits for the seed."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     reserved_paths._baseline_identity_catalogue(activation_vault)
@@ -1547,15 +1578,15 @@ def test_a_door_turn_with_both_warm_ups_pending_waits_once_inside_a_quarter_of_i
     """The seed and the identity walk both still running: the turn shares one warm-up deadline across
     both waits, so a 6 s door budget waits at most 1.5 s in all and answers warming, where two separate
     waits would each take their own share and spend most of the budget."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     release = threading.Event()
     real_build = reserved_paths._build_baseline_identity_catalogue
 
-    def stalled_build(root: Path):
+    def stalled_build(root: Path, **kwargs):
         release.wait(30)
-        return real_build(root)
+        return real_build(root, **kwargs)
 
     monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", stalled_build)
     _drop_identity_inventory(activation_vault)
@@ -1580,16 +1611,16 @@ def test_a_turn_without_a_request_budget_never_waits_for_the_warm_up(
 ) -> None:
     """The service's boot warm runs activation with no request budget, before the rest of start-up.
     It must abstain at once on a cold inventory rather than hold start-up for the walk."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     _seed_live_recall(activation_vault)
     release = threading.Event()
     real_build = reserved_paths._build_baseline_identity_catalogue
 
-    def stalled_build(root: Path):
+    def stalled_build(root: Path, **kwargs):
         release.wait(30)
-        return real_build(root)
+        return real_build(root, **kwargs)
 
     monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", stalled_build)
     _drop_identity_inventory(activation_vault)
@@ -1604,18 +1635,19 @@ def test_a_turn_without_a_request_budget_never_waits_for_the_warm_up(
     assert packet["abstention"]["reason"] == "index_warming"
     assert elapsed < 1.0, f"a budget-less turn waited {elapsed:.1f} s"
 
+
 def test_a_warming_turn_names_an_inventory_build_that_keeps_failing(
     activation_vault: Path, monkeypatch: pytest.MonkeyPatch, budget_free
 ) -> None:
     """A cell once answered `index_warming` for 13 hours, and nothing in the answer said why. Each cold
     turn retries the inventory build. When every retry fails, the answer now names that build, the
     failure's class and how many times it failed, so the cause can be found without the server's logs."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     _seed_live_recall(activation_vault)
 
-    def failing_build(root: Path):
+    def failing_build(_root: Path, **_kwargs):
         raise RuntimeError("the walk failed")
 
     monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", failing_build)
@@ -1647,7 +1679,7 @@ def test_a_maps_turn_names_a_context_catalogue_that_has_not_built(
 ) -> None:
     """The default maps turn needs the context catalogue, which a background fold builds. A fold that
     never finishes answers warming on every turn; the answer names the catalogue as what it waits on."""
-    from exomem import context_catalogue, reserved_paths
+    from evermatter import context_catalogue, reserved_paths
 
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     _seed_live_recall(activation_vault)

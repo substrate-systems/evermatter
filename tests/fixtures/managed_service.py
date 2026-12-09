@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from exomem.install_info import installed_version
+from evermatter.install_info import installed_version
 
 ISSUER = "https://memory.example"
 SIGNING_ROOT = "managed-upgrade-test-signing-root"
@@ -25,7 +25,7 @@ def event(root, kind, **fields):
 
 
 def authority(root):
-    from exomem.auth_sessions import SessionAuthority
+    from evermatter.auth_sessions import SessionAuthority
 
     return SessionAuthority.local(
         directory=root / "oauth", signing_root=SIGNING_ROOT, issuer=ISSUER, audience=ISSUER + "/mcp"
@@ -33,7 +33,7 @@ def authority(root):
 
 
 async def token(root):
-    from exomem.auth_sessions import SessionIdentity
+    from evermatter.auth_sessions import SessionIdentity
 
     bearer, _ = await authority(root).issue(
         client_id="managed-fixture",
@@ -50,18 +50,18 @@ def worker(root, socket_path, standby=False):
     from starlette.middleware import Middleware
     from starlette.responses import JSONResponse
 
-    from exomem import readiness, service_standby
-    from exomem.server import ExomemFastMCP
-    from exomem.server_transport import PrimeMcpSSEMiddleware
-    from exomem.service_ingress import WORKER_KEEP_ALIVE_SECONDS
-    from exomem.session_oauth import ExomemSessionOAuthProxy
+    from evermatter import readiness, service_standby
+    from evermatter.server import ExomemFastMCP
+    from evermatter.server_transport import PrimeMcpSSEMiddleware
+    from evermatter.service_ingress import WORKER_KEEP_ALIVE_SECONDS
+    from evermatter.session_oauth import ExomemSessionOAuthProxy
 
-    vault_root = Path(os.environ["EXOMEM_VAULT_PATH"])
+    vault_root = Path(os.environ["EVERMATTER_VAULT_PATH"])
     if (root / "fail-start").exists():
         raise SystemExit(2)
     # The shipped worker's startup step: prove the placement the supervisor pinned and offer the
     # stop reservation that a supervisor needs before it stops a worker whose release supports one.
-    from exomem import managed_stop, server_runtime
+    from evermatter import managed_stop, server_runtime
 
     paths = server_runtime.resolve_managed_placement()
     expected = os.environ.pop(managed_stop.EXPECTED_PLACEMENT_ENV, None)
@@ -72,7 +72,7 @@ def worker(root, socket_path, standby=False):
         # tests/test_standby_handoff_writes.py; this fixture owns the supervisor
         # lifecycle, so it supplies the adoption result and exercises the real
         # readiness, budget and promotion paths.
-        from exomem import epistemic_graph
+        from evermatter import epistemic_graph
 
         class _AdoptedIndex:
             def __init__(self, _vault_root):
@@ -87,7 +87,7 @@ def worker(root, socket_path, standby=False):
         service_standby.snapshot_token = lambda _root: "fixture-checkpoint"
         service_standby.enter_standby()
         (root / "standby.pid").write_text(str(os.getpid()))
-        event(root, "standby-start", mark=os.environ.get("EXOMEM_FIXTURE_MARK", ""))
+        event(root, "standby-start", mark=os.environ.get("EVERMATTER_FIXTURE_MARK", ""))
         readiness.mark_ready("lexical")
         if not (root / "standby-stalls").exists():
             service_standby.prove_graph_snapshot(vault_root)
@@ -184,8 +184,8 @@ else:
 
 
 async def daemon(root, port, unit, env_file=None):
-    from exomem.service_ingress import IngressLimits, ServiceIngress
-    from exomem.service_manager import (
+    from evermatter.service_ingress import IngressLimits, ServiceIngress
+    from evermatter.service_manager import (
         Supervisor,
         WorkerRuntime,
         enable_subreaper,
@@ -195,7 +195,7 @@ async def daemon(root, port, unit, env_file=None):
     )
 
     # The schema contract makes the directory a vault, which the placement proof resolves.
-    schema = Path(os.environ["EXOMEM_VAULT_PATH"]) / "Knowledge Base/_Schema"
+    schema = Path(os.environ["EVERMATTER_VAULT_PATH"]) / "Knowledge Base/_Schema"
     schema.mkdir(parents=True, exist_ok=True)
     (schema / "SKILL.md").write_text("# Schema\n")
     directory = private_directory(root / "managed")
@@ -231,13 +231,13 @@ async def daemon(root, port, unit, env_file=None):
     runtime = FixtureRuntime(
         directory / "worker.sock", host="127.0.0.1", port=port, environment_file=env_file
     )
-    event(root, "supervisor-start", mark=os.environ.get("EXOMEM_FIXTURE_MARK", ""))
+    event(root, "supervisor-start", mark=os.environ.get("EVERMATTER_FIXTURE_MARK", ""))
     # A drain held by a real request in seconds, not the production 30 s.
     drain = {
         name: float(os.environ[variable])
         for name, variable in (
-            ("drain_timeout", "EXOMEM_FIXTURE_DRAIN_SECONDS"),
-            ("drain_start_age", "EXOMEM_FIXTURE_DRAIN_START_AGE"),
+            ("drain_timeout", "EVERMATTER_FIXTURE_DRAIN_SECONDS"),
+            ("drain_start_age", "EVERMATTER_FIXTURE_DRAIN_START_AGE"),
         )
         if variable in os.environ
     }

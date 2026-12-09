@@ -34,8 +34,8 @@ from membench.utility.context_activation import (
     validate_manifest,
 )
 
-from exomem import structured_collections, working_set_index
-from exomem import vault as vault_module
+from evermatter import memory_refs, structured_collections, working_set_index
+from evermatter import vault as vault_module
 
 pytestmark = pytest.mark.timeout(180)
 
@@ -64,7 +64,7 @@ def test_corpus_keys_resolve_to_canonical_product_structures(product_corpus) -> 
     ):
         frontmatter = _frontmatter(root, manifest.key_to_path[key])
         assert (frontmatter["type"], frontmatter["entity_type"]) == ("entity", "person")
-        assert frontmatter["exomem_id"]
+        assert memory_refs.read_identity(frontmatter).id
 
     for key in ("c7_hub_feature", "c7_hub_market", "c7_hub_search_ux"):
         frontmatter = _frontmatter(root, manifest.key_to_path[key])
@@ -164,7 +164,7 @@ title: Rowan Ashfield
 def test_resource_fixture_refuses_to_fall_back_when_the_writer_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     def refuse(*_args, **_kwargs):
         raise RuntimeError("writer refused fixture")
@@ -192,7 +192,7 @@ import os
 from pathlib import Path
 
 from epistemic.corpora.context_activation import build_corpus
-from exomem import writer_lease
+from evermatter import writer_lease
 
 
 def snapshot(root):
@@ -223,12 +223,12 @@ print(json.dumps({"corpus_id": manifest.corpus_id, "paths": len(manifest.key_to_
             "PYTHONPATH": f"{repo_root / 'src'}:{repo_root / 'benchmarks'}",
             "CORPUS_TEST_HOSTILE_ROOT": str(hostile),
             "CORPUS_TEST_OUTPUT": str(corpus),
-            "EXOMEM_STATE_ROOT": str(hostile / "state"),
-            "EXOMEM_CONFIG_PATH": str(hostile / "config.json"),
-            "EXOMEM_LOG_DIR": str(hostile / "logs"),
-            "EXOMEM_CALL_LEDGER_DIR": str(hostile / "call-ledger"),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(hostile / "writer-lease"),
-            "EXOMEM_LEASE_COORDINATOR_DB": str(hostile / "lease-coordinator.sqlite"),
+            "EVERMATTER_STATE_ROOT": str(hostile / "state"),
+            "EVERMATTER_CONFIG_PATH": str(hostile / "config.json"),
+            "EVERMATTER_LOG_DIR": str(hostile / "logs"),
+            "EVERMATTER_CALL_LEDGER_DIR": str(hostile / "call-ledger"),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(hostile / "writer-lease"),
+            "EVERMATTER_LEASE_COORDINATOR_DB": str(hostile / "lease-coordinator.sqlite"),
             "XDG_STATE_HOME": str(hostile / "xdg-state"),
         }
     )
@@ -299,7 +299,7 @@ def test_frozen_binding_reads_authored_records_and_profile_state(product_corpus)
 def test_binding_reads_latest_canonical_record_independently_of_state_resolver(
     product_corpus, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import working_set_state
+    from evermatter import working_set_state
 
     root, manifest = product_corpus
     monkeypatch.setattr(
@@ -576,7 +576,7 @@ def test_c1_resolves_its_gold_collection_through_the_door(tmp_path: Path) -> Non
     shared module corpus, because activation writes index state."""
     from epistemic.corpora.context_activation import fixture_by_id
 
-    from exomem import commands, lexstore, working_set_runtime
+    from evermatter import commands, lexstore, working_set_runtime
 
     root = tmp_path / "vault"
     manifest = build_corpus(root, distractor_count=0)

@@ -25,13 +25,13 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import SCOPE_ID, _external, write_rule, write_scope
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from exomem import freshness, page_citations, record_governance, semantic_contract
-from exomem import structured_collections as collections
-from exomem.collection_store import connection
-from exomem.collection_store import governance as collection_governance
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import reference_resolution, runtime
-from exomem.vault import walk_vault_md
+from evermatter import freshness, page_citations, record_governance, semantic_contract
+from evermatter import structured_collections as collections
+from evermatter.collection_store import connection
+from evermatter.collection_store import governance as collection_governance
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import reference_resolution, runtime
+from evermatter.vault import walk_vault_md
 
 OTHER_LOG = "ffffffff-ffff-4fff-8fff-ffffffffffff"
 ALPHA_REF = f"exomem://memory/{ALPHA}"
@@ -72,7 +72,7 @@ def test_a_ready_page_lists_each_citing_row_with_what_a_reader_needs(world):
     assert (reply["state"], reply["count"]) == ("ready", 2)
     [first] = reply["items"]
     assert first == {"profile": "records", "collection": LOG, "collection_title": "Log", "label": "c1",
-                     "ref": f"exomem://record/{LOG}/{K1}", "field": "page", "relation": "cites"}
+                     "ref": collections.record_ref(LOG, K1), "field": "page", "relation": "cites"}
     second = cited(world, limit=1, more=reply["more"])
     assert [item["label"] for item in second["items"]] == ["c2"]
     assert second["count"] == 2 and second["more"] is None

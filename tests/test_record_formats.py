@@ -10,8 +10,8 @@ from record_fixtures import (
     copy_x3_fixture,
 )
 
-from exomem import record_formats
-from exomem import structured_collections as collections
+from evermatter import memory_refs, record_formats
+from evermatter import structured_collections as collections
 
 
 def _manifest(vault: Path, fixture: Path) -> collections.CollectionManifest:
@@ -241,7 +241,8 @@ def test_a_record_item_stamped_with_its_note_identity_stays_readable(tmp_path: P
 
     assert inspected.diagnostics == ()
     assert len(parsed.records) == 3
-    assert all("exomem_id" not in record.values for record in parsed.records)
+    keys = memory_refs.IDENTITY_KEYS
+    assert not any(key in record.values for record in parsed.records for key in keys)
 
 
 def test_markdown_log_inspection_rejects_undeclared_descriptor_default(tmp_path: Path) -> None:
@@ -325,7 +326,7 @@ item_schema:
 
 def test_a_stored_null_natural_key_part_keeps_a_file_collection_readable(tmp_path: Path) -> None:
     # Treating null as an incomplete key on read would refuse every query of a collection that holds one such row.
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     collection = tmp_path / "Knowledge Base/Records/Meters"
     collection.mkdir(parents=True)

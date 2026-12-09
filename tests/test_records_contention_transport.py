@@ -25,11 +25,11 @@ from test_local_ingress_worker import (
     managed,  # noqa: F401 - shared ingress fixture
 )
 
-from exomem import access, auth_sessions, local_ingress, server, server_auth
-from exomem.collection_store import governance, runtime
-from exomem.governance import connector_boundary, lifecycle, receipts
-from exomem.governance.authorization_request import RecordsRelease
-from exomem.query_engine.runtime import current_deadline
+from evermatter import access, auth_sessions, local_ingress, server, server_auth
+from evermatter.collection_store import governance, runtime
+from evermatter.governance import connector_boundary, lifecycle, receipts
+from evermatter.governance.authorization_request import RecordsRelease
+from evermatter.query_engine.runtime import current_deadline
 
 
 @pytest.mark.anyio
@@ -52,14 +52,14 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     schema_refs = "Knowledge Base/_Schema/references"
     shutil.copytree(FIXTURE_VAULT / schema_refs, root / schema_refs)
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.delenv("EXOMEM_OAUTH_STORAGE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_URL", raising=False)
     # This fixture uses a fake multi-host writer coordinator and local OAuth storage.
     monkeypatch.setattr(server_auth, "_shared_storage_settings", lambda: None)
     monkeypatch.setenv("GITHUB_CLIENT_ID", "fixture-client")
     monkeypatch.setenv("GITHUB_CLIENT_SECRET", "fixture-secret")
-    monkeypatch.setenv("EXOMEM_GITHUB_USERNAME", "example-owner")
-    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{OWNER_ID}")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", REST_KEY)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USERNAME", "example-owner")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{OWNER_ID}")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", REST_KEY)
     app = _real_app(tmp_path)
     identity = auth_sessions.SessionIdentity(github_user_id=OWNER_ID, github_login="example-owner")
     local_authority = server_auth.build_local_session_authority()
@@ -171,6 +171,14 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
 
         return real_append(root, **{**event, "on_commit": close_after_commit})
 
+    read_inside_reasons = []
+    note_read_inside = runtime.connection.note_read_inside
+
+    def record_read_inside(reason):
+        read_inside_reasons.append(reason)
+        note_read_inside(reason)
+
+    monkeypatch.setattr(runtime.connection, "note_read_inside", record_read_inside)
     monkeypatch.setattr(auth_sessions, "origin_session_active", live_origin)
     monkeypatch.setattr(receipts, "append_event", append)
     monkeypatch.setattr(receipts, "_receipt_append_target", prepare)
@@ -209,11 +217,12 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
             retired.set()
         if cut == "new-hold" and not retired.is_set():
             # The owner's append that the schema refuses keeps its item as a hold, which changes
-            # what the release decides without moving the audit head.
+            # what the release decides without moving the audit head. A boolean has no exact
+            # conversion to text, so the append stays refused.
             finish.set()
             with ThreadPoolExecutor(max_workers=1) as writer:
                 held = writer.submit(call, root, "record_memory", action="append", collection=CID,
-                                     item={"title": "Held row", "remark": 7},
+                                     item={"title": "Held row", "remark": True},
                                      why="retain the candidate").exception(timeout=5)
             assert held.code == "SCHEMA_FIELD_TYPE" and held.details["held"]["held_id"], held
             retired.set()
@@ -302,8 +311,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     if cut == "queued-oversized-access":
         from pathlib import Path
 
-        from exomem.collection_store.governance import OperationAuthorization
-        from exomem.query_engine.runtime import current_queued_checkpoint
+        from evermatter.collection_store.governance import OperationAuthorization
+        from evermatter.query_engine.runtime import current_queued_checkpoint
 
         policy_path = access.access_config_path(root)
         initialize = OperationAuthorization.__init__
@@ -386,12 +395,15 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 else:
                     assert "Witnessed row" in response.text and len(committed_disclosures) <= 1
             elif cut in {"access-after-store-read", "access-during-origin"}:
-                # The fresh snapshot sees the exclusion and refuses for it, never for the lease
-                # (design D8).
-                assert source_proof_attempts == 1
-                assert "Witnessed row" not in response.text
-                assert "QUERY_RELEASE_CHANGED" in response.text
-                assert not committed_disclosures
+                # The exclusion lands after the page's proof, so the page is withheld. Under the exclusion the
+                # read's one fresh snapshot reads by the ordinary release path, beside the held store thread and
+                # never waiting for the lease (task 4.2, design D8). The exclusion names none of the page's rows, so
+                # only the read's path shows that the fresh try read as the restricted caller.
+                assert read_inside_reasons == ["restricted_release"]
+                assert source_proof_attempts == 1 and not holding.done()
+                assert response.status_code == 200
+                assert "Witnessed row" in response.text and "QUERY_RELEASE_CHANGED" not in response.text
+                assert len(committed_disclosures) == 1
             elif cut == "deadline-in-final-marker-check":
                 assert source_proof_attempts == 1
                 assert "Witnessed row" not in response.text

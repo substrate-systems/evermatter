@@ -1,0 +1,237 @@
+"""The personal review form uses a fresh owner OAuth transaction to confirm a kept save."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import asynccontextmanager
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from starlette.applications import Starlette
+from starlette.testclient import TestClient
+from test_session_oauth import _proxy
+from test_write_intake import _send
+from test_write_intake_files import _OWNER, _after_the_grace
+from test_write_intake_redeem import _kept_remember
+from test_write_intake_settle import _prepare, _row, _unknown_remember
+from test_write_no_loss import _command
+
+from evermatter import write_intake, write_intake_settle, write_intake_sweep
+from evermatter.cli_ops import OpError
+
+BASE_URL = "https://memory.example"
+CONFIRM_PATH = write_intake_settle.CONFIRM_PATH
+
+
+class _Form(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fields: dict[str, str] = {}
+        self.tags: set[str] = set()
+
+    def handle_starttag(self, tag, attrs) -> None:
+        self.tags.add(tag)
+        fields = dict(attrs)
+        if tag == "input" and fields.get("type") == "hidden":
+            self.fields[fields["name"]] = fields["value"]
+
+
+@pytest.fixture()
+def browser(vault, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_BASE_URL", BASE_URL)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "123456")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:123456")
+    proxy = _proxy(
+        cleanup_transport=httpx.MockTransport(lambda request: httpx.Response(204)),
+        review_vault_root=vault,
+    )
+
+    class IdentityProvider:
+        async def fetch_token(self, **params):
+            assert params["code"] == "fresh-github-code"
+            assert params["code_verifier"]
+            return {"access_token": "temporary-github-identity-proof"}
+
+    @asynccontextmanager
+    async def upstream():
+        yield IdentityProvider()
+
+    monkeypatch.setattr(proxy, "_upstream_oauth_client", upstream)
+    return TestClient(Starlette(routes=proxy.get_routes()), base_url=BASE_URL)
+
+
+def _begin(browser, prepared) -> str:
+    response = browser.get(prepared["prepared"]["confirm_url"], follow_redirects=False)
+    assert response.status_code == 302
+    upstream = urlsplit(response.headers["location"])
+    assert upstream.netloc == "github.com"
+    assert response.headers["cache-control"] == "no-store"
+    return parse_qs(upstream.query)["state"][0]
+
+
+def _preview(browser, state: str):
+    return browser.get("/auth/callback", params={"state": state, "code": "fresh-github-code"},
+                       follow_redirects=False)
+
+
+@pytest.mark.parametrize("decision", ["landed", "not_landed", "dismiss"])
+def test_the_owner_confirms_a_kept_save_once_after_a_fresh_sign_in(vault, browser, decision):
+    """The signed-in GET previews the decision and the bound POST alone changes the row."""
+    if decision == "dismiss":
+        ref = _kept_remember(vault, 81)
+        prepared = _prepare(vault, ref, "dismiss")
+    else:
+        ref = _unknown_remember(vault, 81)
+        prepared = _prepare(vault, ref, "settle", outcome=decision)
+    before = _row(vault)
+    state = _begin(browser, prepared)
+    assert _row(vault) == before
+
+    preview = _preview(browser, state)
+
+    assert preview.status_code == 200
+    assert "location" not in preview.headers  # the owner sees a form, no connector grant
+    assert preview.headers["x-frame-options"] == "DENY"
+    assert _row(vault) == before
+    form = _Form()
+    form.feed(preview.text)
+    completed = browser.post(CONFIRM_PATH, data=form.fields)
+
+    assert completed.status_code == 200
+    if decision == "dismiss":
+        assert _row(vault) is None
+    elif decision == "landed":
+        assert _row(vault) == ("applied", None, 0, 1)
+    else:
+        assert _row(vault) == ("failed", write_intake_settle.NOT_LANDED_CODE, 1, 1)
+    after = _row(vault)
+    assert browser.post(CONFIRM_PATH, data=form.fields).status_code >= 400
+    assert _row(vault) == after
+
+
+def test_the_confirming_form_requires_the_signed_in_browser_and_its_csrf_token(vault, browser):
+    """A copied link, posted form or API credential cannot replace the signed-in browser."""
+    prepared = _prepare(vault, _kept_remember(vault, 82), "dismiss")
+    before = _row(vault)
+    state = _begin(browser, prepared)
+    form = _Form()
+    form.feed(_preview(browser, state).text)
+
+    with TestClient(browser.app, base_url=BASE_URL) as other:
+        for headers in ({}, {"Authorization": "Bearer mcp-session"},
+                        {"Authorization": "Bearer rest-key"}):
+            refusal = other.post(CONFIRM_PATH, data=form.fields, headers=headers)
+            assert refusal.status_code >= 400
+            assert _row(vault) == before
+    mismatch = browser.post(CONFIRM_PATH, data={**form.fields, "csrf_token": "wrong-form-token"})
+    assert mismatch.status_code >= 400
+    assert _row(vault) == before
+    assert browser.post(CONFIRM_PATH, data=form.fields).status_code == 200
+
+
+def test_the_oauth_callback_requires_the_browser_that_opened_the_link(vault, browser):
+    prepared = _prepare(vault, _kept_remember(vault, 83), "dismiss")
+    state = _begin(browser, prepared)
+    with TestClient(browser.app, base_url=BASE_URL) as other:
+        refused = _preview(other, state)
+    assert refused.status_code >= 400
+    assert _row(vault)[2] == 1
+    assert _preview(browser, state).status_code == 200
+
+
+def test_an_oauth_login_without_an_active_owner_binding_cannot_preview_the_save(
+    vault, browser, monkeypatch,
+):
+    prepared = _prepare(vault, _kept_remember(vault, 84), "dismiss")
+    state = _begin(browser, prepared)
+    monkeypatch.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT")
+
+    assert _preview(browser, state).status_code >= 400
+    assert _row(vault)[2] == 1
+
+
+@pytest.mark.parametrize("kept_input", [False, True])
+def test_the_confirmation_preview_escapes_values_and_identifies_missing_input(
+    vault, browser, kept_input,
+):
+    ref = _unknown_remember(vault, 85)
+    reason = "<script>reason()</script>"
+    stored = "<script>stored()</script>"
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET arguments = ?", (json.dumps({"title": stored})
+                                                          if kept_input else None,))
+    prepared = _prepare(vault, ref, "settle", outcome="not_landed", why=reason)
+
+    preview = _preview(browser, _begin(browser, prepared))
+
+    assert preview.status_code == 200
+    assert "&lt;script&gt;reason()&lt;/script&gt;" in preview.text
+    form = _Form()
+    form.feed(preview.text)
+    assert "script" not in form.tags
+    if kept_input:
+        assert "&lt;script&gt;stored()&lt;/script&gt;" in preview.text
+    else:
+        assert "input not kept" in preview.text.lower()
+        assert "stored()" not in preview.text
+
+
+def test_a_prepared_decision_that_changes_after_preview_cannot_be_confirmed(vault, browser):
+    ref = _kept_remember(vault, 86)
+    prepared = _prepare(vault, ref, "dismiss")
+    form = _Form()
+    form.feed(_preview(browser, _begin(browser, prepared)).text)
+    _prepare(vault, ref, "dismiss", why="A different prepared decision")
+
+    refusal = browser.post(CONFIRM_PATH, data=form.fields)
+
+    assert refusal.status_code >= 400
+    assert _row(vault)[2] == 1
+
+
+def test_expiry_invalidates_a_confirmation_for_the_old_file_arguments(vault, browser, monkeypatch):
+    """A signed-in form can settle only the input the owner previewed."""
+    link = {"file_id": "attachment", "file_name": "reference.txt",
+            "download_url": "https://files.invalid/original.txt"}
+    with pytest.raises(OpError, match="INVALID_PRESERVE") as refused:
+        _send(_command("preserve_artifacts"), vault, {
+            "scope": "Field", "category": "Reference", "files": [link], "archive": "tar",
+        }, principal=_OWNER)
+    ref = refused.value.kept["ref"]
+    prepared = _prepare(vault, ref, "dismiss")
+    form = _Form()
+    preview = _preview(browser, _begin(browser, prepared))
+    assert preview.status_code == 200
+    assert "https://files.invalid/original.txt" in preview.text
+    form.feed(preview.text)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        (digest,) = conn.execute("SELECT argument_digest FROM intake").fetchone()
+
+    _after_the_grace(monkeypatch)
+    write_intake_sweep.sweep(vault)
+
+    assert browser.post(CONFIRM_PATH, data=form.fields).status_code >= 400
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        stored, current_digest = conn.execute("SELECT arguments, argument_digest FROM intake").fetchone()
+    assert current_digest == digest
+    assert "download_url" not in json.loads(stored)["files"][0]
+    fresh = _prepare(vault, ref, "dismiss", why="Remove the save after its attachment expired")
+    assert _preview(browser, _begin(browser, fresh)).status_code == 200
+
+
+def test_a_stale_expiry_marker_without_a_file_link_leaves_confirmation_valid(vault, browser):
+    """Some older rows could carry a link timer for ordinary input."""
+    ref = _kept_remember(vault, 87)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET links_until = 1")
+    prepared = _prepare(vault, ref, "dismiss")
+    form = _Form()
+    form.feed(_preview(browser, _begin(browser, prepared)).text)
+
+    write_intake_sweep.sweep(vault)
+
+    assert browser.post(CONFIRM_PATH, data=form.fields).status_code == 200
+    assert _row(vault) is None

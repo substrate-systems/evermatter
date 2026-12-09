@@ -358,8 +358,8 @@ def reconcile_operation_inventory(
     declared = manifest["operation_inventory"][contender][surface]
     discovered_set = set(map(str, discovered))
     if contender == "exomem":
-        from exomem.command_surface import resolve_command
-        from exomem.commands import PRODUCT_COMMANDS
+        from evermatter.command_surface import resolve_command
+        from evermatter.commands import PRODUCT_COMMANDS
 
         # The frozen inventory classifies execution identities, independent of discovery spelling.
         discovered_set = {
@@ -462,7 +462,7 @@ def attach_operation_execution(
 
 
 def exomem_registry_inventory() -> dict[str, list[str]]:
-    from exomem import commands
+    from evermatter import commands
 
     return {
         surface: sorted(
@@ -1295,12 +1295,17 @@ def evaluate_local_core_gates(
 
 
 def render_exomem(manifest: dict[str, Any], root: Path) -> RenderedCorpus:
+    from evermatter import init
+    from evermatter.kbdir import Layout
+
     root = Path(root)
-    shutil.copytree(
-        REPO_ROOT / "src" / "exomem" / "_scaffold",
-        root / "Knowledge Base",
-        dirs_exist_ok=True,
-    )
+    scaffold = REPO_ROOT / "src" / "evermatter" / "_scaffold"
+    shutil.copytree(scaffold, root / "Knowledge Base", dirs_exist_ok=True)
+    # The corpus is a `nested` vault, so its scaffold pages hold the links that `init` writes there.
+    for page in scaffold.rglob("*.md"):
+        (root / "Knowledge Base" / page.relative_to(scaffold)).write_text(
+            init.scaffold_markdown(page, Layout.NESTED), encoding="utf-8", newline="\n"
+        )
     notes = {str(note["id"]): note for note in manifest["notes"]}
     id_to_path = {note_id: _exomem_path(note) for note_id, note in notes.items()}
     title_to_id = {str(note["title"]): note_id for note_id, note in notes.items()}
@@ -1439,7 +1444,7 @@ def _canonical_wikilink(path: str) -> str:
 
 def _refresh_exomem_fixture_indexes(root: Path) -> None:
     """Render generated index counts so public maintenance is Markdown-stable."""
-    from exomem import indexes
+    from evermatter import indexes
 
     top_index = Path(root) / "Knowledge Base" / "index.md"
     top_text = top_index.read_text(encoding="utf-8")
@@ -1832,7 +1837,7 @@ def run_exomem_fixture(
     revision: str = "",
     include_relation_lifecycle: bool = False,
 ) -> ContenderRun:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     before = corpus_hash(corpus.root)
     epistemic_graph.EpistemicGraphIndex(corpus.root).rebuild_all()
@@ -1890,7 +1895,7 @@ def _lifecycle_markdown_hash(root: Path) -> str:
 
 
 def _lifecycle_registry_hash(root: Path) -> str:
-    from exomem import relation_registry
+    from evermatter import relation_registry
 
     path = relation_registry.extension_registry_path(root)
     return hashlib.sha256(path.read_bytes() if path.exists() else b"").hexdigest()
@@ -1914,7 +1919,7 @@ def _lifecycle_note(root: Path, slug: str, text: str) -> str:
 
 def _scripted_author_relation(root: Path, source: str, target: str, relation: str) -> None:
     """A deliberately tiny caller decision; resolution never reaches this writer."""
-    from exomem import commands
+    from evermatter import commands
 
     target_link = _canonical_wikilink(target)
     commands.op_edit_memory(
@@ -1931,7 +1936,7 @@ def _scripted_author_relation(root: Path, source: str, target: str, relation: st
 
 def _scripted_author_prose_link(root: Path, source: str, target: str) -> None:
     """The caller's last resort when no relation fits: the link stays in prose in the body."""
-    from exomem import commands
+    from evermatter import commands
 
     commands.op_edit_memory(
         root,
@@ -1948,8 +1953,8 @@ def _scripted_author_prose_link(root: Path, source: str, target: str) -> None:
 def _lifecycle_propose_and_save(
     root: Path, *, label: str, description: str, parent: str = "relates_to"
 ) -> str:
-    from exomem import commands
-    from exomem.governance.principal import library_scope
+    from evermatter import commands
+    from evermatter.governance.principal import library_scope
 
     proposal = commands.op_schema_memory(
         root,
@@ -1977,7 +1982,7 @@ def _lifecycle_propose_and_save(
 
 
 def _lifecycle_rebuild(root: Path) -> None:
-    from exomem import epistemic_graph, graph_sync
+    from evermatter import epistemic_graph, graph_sync
 
     # A governed registry save may already own this rebuild. Fixture setup
     # needs its published outcome, even when that takes more than 450 ms.
@@ -2000,7 +2005,7 @@ def _graph_relation_types(
     trace: list[dict[str, Any]] | None = None,
     connect: Any | None = None,
 ) -> list[dict[str, Any]]:
-    from exomem import commands
+    from evermatter import commands
 
     arguments = {"operation": "graph-context", "path": path, "depth": 1}
     if trace is not None:
@@ -2016,7 +2021,7 @@ def _relation_filter_explanation(
     trace: list[dict[str, Any]] | None = None,
     ask: Any | None = None,
 ) -> list[dict[str, Any]]:
-    from exomem import commands
+    from evermatter import commands
 
     arguments = {
         "query": "",
@@ -2077,8 +2082,8 @@ def _lifecycle_resolution_facts(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _relation_cache_entry(root: Path) -> tuple[str, Any] | None:
     """`(extension_hash, registry)` the process holds for one vault, or None."""
-    from exomem import relation_registry
-    from exomem.vocabulary import registry as vocabulary_registry
+    from evermatter import relation_registry
+    from evermatter.vocabulary import registry as vocabulary_registry
 
     snapshot = vocabulary_registry.cached(relation_registry.SPEC, root)
     return None if snapshot is None else (snapshot.content_hash, snapshot.typed)
@@ -2159,9 +2164,9 @@ def collect_relation_lifecycle_observation(manifest: dict[str, Any], root: Path)
     is recorded before the scripted caller performs a separate write so neither
     resolver ordering nor a candidate's presence can inflate the graph score.
     """
-    from exomem import commands, relation_registry
-    from exomem.cli_ops import OpError
-    from exomem.governance.principal import library_scope
+    from evermatter import commands, relation_registry
+    from evermatter.cli_ops import OpError
+    from evermatter.governance.principal import library_scope
 
     required_cases = {
         "policy-applicability-extension",
@@ -3435,7 +3440,7 @@ def _has_semantic_census(payload: Any) -> bool:
 
 
 def _fresh_fixture_corpus(manifest: dict[str, Any], root: Path, probe_id: str) -> RenderedCorpus:
-    from exomem import freshness, lexstore
+    from evermatter import freshness, lexstore
 
     corpus = render_exomem(manifest, root / "mutating" / _artifact_slug(probe_id))
     freshness.rebaseline(corpus.root)
@@ -3445,8 +3450,8 @@ def _fresh_fixture_corpus(manifest: dict[str, Any], root: Path, probe_id: str) -
 
 def run_exomem_local_core_fixture(manifest: dict[str, Any], root: Path) -> dict[str, ProbeResult]:
     """Fast model-free Evermatter gate. Direct mode repeats agent-facing cases over MCP."""
-    from exomem import commands, freshness, lexstore, memory_refs, semantic_index
-    from exomem import vault as vault_module
+    from evermatter import commands, freshness, lexstore, memory_refs, semantic_index
+    from evermatter import vault as vault_module
 
     root = Path(root)
     base = render_exomem(manifest, root / "base")
@@ -3832,6 +3837,9 @@ def run_exomem_local_core_fixture(manifest: dict[str, Any], root: Path) -> dict[
         )
 
     def durable_refs() -> tuple[dict[str, bool], dict[str, Any]]:
+        from evermatter import context_refs
+
+        prefixes = tuple(f"{scheme}://" for scheme in context_refs.SCHEMES)
         path = base.root / base.id_to_path["structured-active"]
         source = path.read_text(encoding="utf-8")
         parent_ref = memory_refs.ref_from_markdown(source)
@@ -3840,7 +3848,7 @@ def run_exomem_local_core_fixture(manifest: dict[str, Any], root: Path) -> dict[
         context = commands.op_graph_context(base.root, unit_ref=unit.unit_ref, depth=0)
         return (
             {
-                "parent_ref_stable": bool(parent_ref and parent_ref.startswith("exomem://")),
+                "parent_ref_stable": bool(parent_ref and parent_ref.startswith(prefixes)),
                 "unit_ref_stable": bool(unit.unit_ref and "#decision-unit" in unit.unit_ref),
                 "exact_unit_resolves": context.get("unit_status") == "found",
             },
@@ -5259,6 +5267,9 @@ async def run_exomem_direct_probes(
         )
 
     async def durable_refs() -> tuple[dict[str, bool], dict[str, Any]]:
+        from evermatter import context_refs
+
+        prefixes = tuple(f"{scheme}://" for scheme in context_refs.SCHEMES)
         payload = await recorder.call(
             "durable-refs",
             "ask_memory",
@@ -5283,8 +5294,8 @@ async def run_exomem_direct_probes(
         )
         return (
             {
-                "parent_ref_stable": parent_ref.startswith("exomem://"),
-                "unit_ref_stable": unit_ref.startswith("exomem://") and "#" in unit_ref,
+                "parent_ref_stable": parent_ref.startswith(prefixes),
+                "unit_ref_stable": unit_ref.startswith(prefixes) and "#" in unit_ref,
                 "exact_unit_resolves": exact.get("status") == "found",
             },
             {"parent_ref": parent_ref or None, "unit_ref": unit_ref},
@@ -5676,7 +5687,7 @@ async def run_exomem_direct_probes(
     await run("dataset-query", dataset_query)
 
     if profile == "full":
-        from exomem.media_types import PDF_READERS
+        from evermatter.media_types import PDF_READERS
 
         media_requirements = {
             "media-pdf": PDF_READERS,
@@ -6305,10 +6316,10 @@ def _recall_visibility_case(task: dict[str, Any], corpus: RenderedCorpus) -> Cas
     `find()`'s vector lane self-degrades via ImportError when
     sentence-transformers/torch aren't installed — the same soft-fail path
     every other keyword-mode deployment relies on. No env-var toggle is needed
-    (or reliable: EXOMEM_DISABLE_EMBEDDINGS only gates the writer path, not a
+    (or reliable: EVERMATTER_DISABLE_EMBEDDINGS only gates the writer path, not a
     query-time model that's already importable).
     """
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     started = time.perf_counter()
     hits = find_module.find(
@@ -7023,7 +7034,7 @@ def _package_version(name: str) -> str:
 
 
 def _exomem_version() -> str:
-    from exomem import __version__
+    from evermatter import __version__
 
     return str(__version__)
 
@@ -7224,7 +7235,7 @@ async def _run_exomem_mcp(
     from fastmcp import Client
     from fastmcp.client.transports import StdioTransport
 
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     initial_markdown = markdown_hashes(corpus.root)
     before = corpus_hash(corpus.root)
@@ -7237,22 +7248,22 @@ async def _run_exomem_mcp(
     env = _child_env(state)
     env.update(
         {
-            "EXOMEM_VAULT_PATH": str(corpus.root),
-            "EXOMEM_DISABLE_RELEVANCE_CHECK": "1",
-            "EXOMEM_DISABLE_QUERY_LOG": "1",
-            "EXOMEM_DISABLE_RANKING_CONFIG": "1",
-            "EXOMEM_DISABLE_WARMUP": "1",
-            "EXOMEM_DISABLE_FILE_WATCHER": "1",
-            "EXOMEM_DISABLE_MODE_WATCH": "1",
-            "EXOMEM_CONFIG_PATH": str(state / "config.json"),
-            "EXOMEM_LOG_DIR": str(state / "logs"),
-            "EXOMEM_UPLOAD_TOKEN": "benchmark-isolated-transfer-secret",
-            "EXOMEM_BASE_URL": "http://benchmark.invalid",
-            "EXOMEM_EMBED_DEVICE": "cpu",
-            "EXOMEM_CLIP_DEVICE": "cpu",
-            "EXOMEM_ASR_DEVICE": "cpu",
-            "EXOMEM_WHISPER_MODEL": "tiny.en",
-            "EXOMEM_DISABLE_ASR_PREWARM": "1",
+            "EVERMATTER_VAULT_PATH": str(corpus.root),
+            "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
+            "EVERMATTER_DISABLE_QUERY_LOG": "1",
+            "EVERMATTER_DISABLE_RANKING_CONFIG": "1",
+            "EVERMATTER_DISABLE_WARMUP": "1",
+            "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+            "EVERMATTER_DISABLE_MODE_WATCH": "1",
+            "EVERMATTER_CONFIG_PATH": str(state / "config.json"),
+            "EVERMATTER_LOG_DIR": str(state / "logs"),
+            "EVERMATTER_UPLOAD_TOKEN": "benchmark-isolated-transfer-secret",
+            "EVERMATTER_BASE_URL": "http://benchmark.invalid",
+            "EVERMATTER_EMBED_DEVICE": "cpu",
+            "EVERMATTER_CLIP_DEVICE": "cpu",
+            "EVERMATTER_ASR_DEVICE": "cpu",
+            "EVERMATTER_WHISPER_MODEL": "tiny.en",
+            "EVERMATTER_DISABLE_ASR_PREWARM": "1",
             "HF_HOME": str(state / "model-cache" / "huggingface"),
             "TORCH_HOME": str(state / "model-cache" / "torch"),
             "PYTHONPATH": str(REPO_ROOT / "src"),
@@ -7261,12 +7272,12 @@ async def _run_exomem_mcp(
     if profile == "lean":
         env.update(
             {
-                "EXOMEM_DISABLE_EMBEDDINGS": "1",
-                "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-                "EXOMEM_DISABLE_CLIP": "1",
+                "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+                "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+                "EVERMATTER_DISABLE_CLIP": "1",
             }
         )
-    from exomem.media_types import PDF_READERS
+    from evermatter.media_types import PDF_READERS
 
     media_modules = (
         python_module_inventory(
@@ -7290,7 +7301,7 @@ async def _run_exomem_mcp(
     )
     transport = StdioTransport(
         command=str(python),
-        args=["-m", "exomem", "--transport", "stdio"],
+        args=["-m", "evermatter", "--transport", "stdio"],
         env=env,
         cwd=str(REPO_ROOT),
         keep_alive=False,

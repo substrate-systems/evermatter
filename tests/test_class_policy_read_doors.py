@@ -54,7 +54,7 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_rederive import settle_to_the_end
 from test_vault_store_write_path import planned, served  # noqa: F401
 
-from exomem import (
+from evermatter import (
     adoption_run,
     attention,
     capabilities,
@@ -64,10 +64,10 @@ from exomem import (
     server,
     viewer_map,
 )
-from exomem import vault as vault_module
-from exomem.governance import egress, membership, policy, principal
-from exomem.governance.principal import library_scope, owner_principal, request_scope
-from exomem.vault_store import derivation, write
+from evermatter import vault as vault_module
+from evermatter.governance import egress, membership, policy, principal
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.vault_store import derivation, write
 
 pytestmark = pytest.mark.timeout(900)
 

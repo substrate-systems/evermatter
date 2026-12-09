@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import relation_registry, semantic_index
-from exomem.vault_store import page_sensitivity, sensitivity_legacy
-from exomem.vocabulary import instances
+from evermatter import relation_registry, semantic_index
+from evermatter.vault_store import page_sensitivity, sensitivity_legacy
+from evermatter.vocabulary import instances
 
 PAGE = "Knowledge Base/Notes/Sample.md"
 

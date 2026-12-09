@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src" / "exomem"
+SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src" / "evermatter"
 
 
 def _captures_text(call: ast.Call) -> bool:

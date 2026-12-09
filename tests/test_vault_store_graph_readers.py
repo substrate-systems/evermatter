@@ -20,6 +20,7 @@ import threading
 from contextlib import closing
 from functools import cache
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 from test_connector_boundary import SCOPE
@@ -45,7 +46,7 @@ from test_vault_store_rederive import PROFILES, project, settle_to_the_end, stor
 from test_vault_store_write_path import commits_since
 from test_vault_store_write_path import served as served  # noqa: F401
 
-from exomem import (
+from evermatter import (
     access,
     commands,
     delete_directory,
@@ -58,18 +59,21 @@ from exomem import (
     lexstore,
     memory_refs,
     recover_from_trash,
+    request_budget,
     semantic_index,
     semantic_units,
     warmup,
+    working_set,
     writer_lease,
 )
-from exomem import vault as vaults
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, preview
-from exomem.governance import egress, lifecycle, page_admission, scope_sets
-from exomem.governance import policy as policy_module
-from exomem.governance.principal import library_scope, request_scope
-from exomem.vault_store import (
+from evermatter import vault as vaults
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, preview
+from evermatter.governance import egress, lifecycle, page_admission, scope_sets, trusted_views
+from evermatter.governance import policy as policy_module
+from evermatter.governance.principal import library_scope, request_scope
+from evermatter.vault_store import (
+    derivation,
     mode,
     ownership,
     read,
@@ -79,7 +83,7 @@ from exomem.vault_store import (
     targets,
     write,
 )
-from exomem.vocabulary import instances
+from evermatter.vocabulary import instances
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
 CLAIM = f"{INSIGHTS}/Lantern Claim.md"
@@ -354,7 +358,7 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
         if os.name != "nt":
             # The POSIX backend imports `posix`, so a module-level import would stop collection on
             # Windows.
-            from exomem import _held_fs_posix
+            from evermatter import _held_fs_posix
 
             # The held filesystem binds its own native calls, so patching `os` does not reach them.
             # Its `_open` stays: the capability probe requires it in `os.supports_dir_fd`, and on
@@ -434,8 +438,8 @@ def test_a_store_commit_expires_vocabulary_continuations_and_advances_census(vau
     from test_vault_store_migration import DIAGRAM
     from test_vocabulary_projection import fixture_many_edges
 
-    from exomem import relation_census, vocabulary_projection
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter import relation_census, vocabulary_projection
+    from evermatter.collection_store.writer import CollectionWriter
 
     path = fixture_many_edges(vault)
     build_indexes(vault)
@@ -470,15 +474,14 @@ def test_a_graph_read_borrows_the_request_snapshot_and_hands_it_back_unchanged(
     with read.request_snapshot(stored):
         before = read.current_revision(stored)
         outer = index._open_read_snapshot()
-        assert outer.execute(
-            "SELECT COUNT(*) FROM graph_nodes WHERE path = ?", (CLAIM,)
-        ).fetchone()[0] >= 1
+        nodes = trusted_views.source(outer, "graph_nodes")
+        assert outer.execute(f"SELECT COUNT(*) FROM {nodes} WHERE path = ?", (CLAIM,)).fetchone()[0] >= 1
         outer.create_function("exomem_probe", 0, lambda: 1)
         outer.set_progress_handler(lambda: 1, 1)  # a deadline that has passed
         inner = index._open_read_snapshot()
         inner.close()
         with pytest.raises(sqlite3.OperationalError):
-            outer.execute("SELECT exomem_probe() FROM graph_nodes").fetchall()
+            outer.execute(f"SELECT exomem_probe() FROM {nodes}").fetchall()
         with pytest.raises(sqlite3.ProgrammingError):
             outer.rollback()
         with pytest.raises(sqlite3.ProgrammingError):
@@ -487,7 +490,9 @@ def test_a_graph_read_borrows_the_request_snapshot_and_hands_it_back_unchanged(
         write.commit(writer, put(EVIDENCE, PAGES[EVIDENCE].encode()))
         with read.snapshot(stored) as view:
             assert view.revision == before
-            assert view.connection.execute("SELECT COUNT(*) FROM graph_nodes").fetchone()
+            assert view.connection.execute(
+                f"SELECT COUNT(*) FROM {trusted_views.source(view.connection, 'graph_nodes')}"
+            ).fetchone()
             # SQLite keeps the name, but the reader's function and what it holds are gone.
             with pytest.raises(sqlite3.OperationalError, match="user-defined function raised"):
                 view.connection.execute("SELECT exomem_probe()")
@@ -584,13 +589,203 @@ def drop_link_tables(root):
 def link_rows(root):
     with closing(connection.open_reader(connection.store_path(root))) as reader:
         return {
-            table: sorted(reader.execute(f"SELECT * FROM {table}").fetchall())
+            table: sorted(reader.execute(f"SELECT * FROM {trusted_views.source(reader, table)}").fetchall())
             for table in ("inbound_links", "inbound_sources")
         }, sorted(
             name for name, in reader.execute(
                 "SELECT name FROM store_mode_objects WHERE name LIKE 'inbound%'"
             )
         )
+
+
+def test_governed_inbound_keeps_unowned_lines_and_basename_competitors(vault):  # noqa: F811
+    """The store keeps unowned sources and counts only released basename competitors."""
+    target = "Knowledge Base/Notes/Beacon.md"
+    source = "Notes/Guide.md"
+    hidden_source = "Knowledge Base/Notes/Withheld.md"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        target: "---\ntitle: Beacon\n---\nThe light marks a safe landing.\n",
+        "Notes/Beacon.md": "---\ntitle: Beacon\ntags: [secret]\n---\nAn older beacon.\n",
+        source: "# Guide\n\nSee [[Knowledge Base/Notes/Beacon]].\nAlso see [[Beacon]].\n",
+        hidden_source: "---\ntitle: Withheld\ntags: [secret]\n---\nSee [[Knowledge Base/Notes/Beacon]].\n",
+    })
+    build_indexes(vault)
+
+    def replies():
+        with library_scope():
+            owner = inbound(vault, target)
+        with request_scope(EXTERNAL):
+            external = inbound(vault, target)
+        return owner, external
+
+    before = replies()
+    assert migrate_apply(vault) == 0
+    owner, external = replies()
+    assert (owner, external) == before
+    assert {path for path, _line, _context, _target in owner[1]} == {source, hidden_source}
+    assert {raw for _path, _line, _context, raw in external[1]} == {"Knowledge Base/Notes/Beacon", "Beacon"}
+    assert {path for path, _line, _context, _target in external[1]} == {source}
+    assert owner[0] == external[0] == 2
+    with request_scope(EXTERNAL):
+        integrity = targets.inbound_links(vault, [target])[target]
+        assert hidden_source in integrity.bound
+    with closing(connection.open_reader(connection.store_path(vault))) as reader:
+        with pytest.raises(sqlite3.DatabaseError, match="is prohibited"):
+            reader.execute("SELECT source_path FROM inbound_links").fetchall()
+
+
+def test_governed_inbound_omits_waiting_pages_and_recovers_failed_sources(vault):  # noqa: F811
+    target = "Knowledge Base/Notes/Beacon.md"
+    waiting = "Knowledge Base/Notes/Waiting.md"
+    failed = "Knowledge Base/Notes/Failed.md"
+    hidden = "Knowledge Base/Notes/Hidden failure.md"
+    link = f"See [[{target[:-3]}]].\n"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        target: "# Beacon\n",
+        waiting: link,
+        failed: link,
+        hidden: f"---\ntags: [secret]\n---\n{link}",
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    with store_writer(vault) as bound, bound.handle.transaction() as tx:
+        derivation.enqueue(tx, [waiting, failed, hidden], [], 1, "2000-01-01T00:00:00Z")
+        for path in (failed, hidden):
+            tx.execute(
+                "UPDATE store_derivation_queue SET attempts = 1, failed_code = ? WHERE path = ?",
+                (derivation.FAILED, path),
+            )
+            tx.execute("DELETE FROM inbound_links WHERE source_path = ?", (path,))
+
+    with request_scope(EXTERNAL):
+        assert [(row[0], row[3]) for row in inbound(vault, target)[1]] == [(failed, target[:-3])]
+    with library_scope():
+        assert {row[0] for row in inbound(vault, target)[1]} == {waiting, failed, hidden}
+
+
+def test_a_restricted_planner_read_keeps_waiting_pages_and_never_decides_an_owned_source(vault):  # noqa: F811
+    """A move or link rewrite plans from this read. It must still list a visible page whose rows wait for
+    the derivation, or the rewrite misses that page's link. It must reach no withheld source."""
+    target = "Knowledge Base/Notes/Beacon.md"
+    seen = "Knowledge Base/Notes/Seen.md"
+    waiting = "Knowledge Base/Notes/Waiting.md"
+    hidden = "Knowledge Base/Notes/Hidden.md"
+    link = f"See [[{target[:-3]}]].\n"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        target: "# Beacon\n", seen: link, waiting: link, hidden: f"---\ntags: [secret]\n---\n{link}",
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    with store_writer(vault) as bound, bound.handle.transaction() as tx:
+        derivation.enqueue(tx, [waiting], [], 1, "2000-01-01T00:00:00Z")
+
+    with request_scope(EXTERNAL), read.request_snapshot(vault):
+        keep = egress.visible_page_filter(vault)
+        decided: list[str] = []
+
+        def visible(path):
+            decided.append(path)
+            return keep(path)
+
+        governed = vaults.find_inbound_wikilinks_many(vault, [target], visible=visible, governed=True)
+        legacy = vaults.find_inbound_wikilinks_many(vault, [target], visible=keep)
+    assert {hit.path for hit in governed[target]} == {seen, waiting}
+    assert governed == legacy
+    assert set(decided) <= {waiting}
+
+
+def test_a_restricted_move_or_delete_check_counts_its_links_without_deciding_an_owned_source(
+    vault, monkeypatch,  # noqa: F811
+):
+    """A restricted writer's move and delete checks count the links it may see. Filtered link by link, each
+    withheld linking page costs a decision; read through the caller's governed views, it costs none. The
+    commit still binds every linking page, and the owner still counts every link."""
+    target = "Knowledge Base/Notes/Beacon.md"
+    seen = "Knowledge Base/Notes/Seen.md"
+    hidden = tuple(f"Knowledge Base/Notes/Hidden {number}.md" for number in range(3))
+    unowned = "Notes/Outside.md"
+    link = f"See [[{target[:-3]}]].\n"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        target: "# Beacon\n", seen: link, unowned: link,
+        **{path: f"---\ntags: [secret]\n---\n{link}" for path in hidden},
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    decided: list[str] = []
+    release_filter = egress.restricted_release_filter
+
+    def recording(root, *args, **kwargs):
+        keep = release_filter(root, *args, **kwargs)
+        if keep is None:
+            return None
+
+        def visible(path):
+            decided.append(path)
+            return keep(path)
+
+        return visible
+
+    monkeypatch.setattr(egress, "restricted_release_filter", recording)
+    with request_scope(EXTERNAL):
+        checks = targets.inbound_links(vault, [target], governed=True)
+        counted = targets.visible_links(vault, checks)
+    assert {link.path for link in counted[target]} == {seen, unowned}
+    assert checks[target].bound == {seen, unowned, *hidden}
+    assert not set(hidden) & set(decided)
+    with library_scope():
+        owner = targets.visible_links(vault, targets.inbound_links(vault, [target], governed=True))
+    assert {link.path for link in owner[target]} == {seen, unowned, *hidden}
+
+
+def test_governed_recursive_walk_stops_at_a_withheld_intermediary(vault):  # noqa: F811
+    start = "Knowledge Base/Notes/Launch.md"
+    middle = "Knowledge Base/Notes/Midpoint.md"
+    end = "Knowledge Base/Notes/Landing.md"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        start: f"# Launch\n\nSee [[{middle[:-3]}]].\n",
+        middle: f"---\ntags: [secret]\n---\nSee [[{end[:-3]}]].\n",
+        end: "# Landing\n",
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    def reachable():
+        with read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+            return {path for (path,) in snapshot.governed().execute("""
+                WITH RECURSIVE walk(node_key) AS (
+                    SELECT node_key FROM released_nodes WHERE path = ?
+                    UNION
+                    SELECT e.dst_key FROM walk JOIN released_edges AS e ON e.src_key = walk.node_key
+                )
+                SELECT n.path FROM walk JOIN released_nodes AS n ON n.node_key = walk.node_key
+            """, (start,))}
+
+    with library_scope():
+        assert reachable() == {start, middle, end}
+    with request_scope(EXTERNAL):
+        assert reachable() == {start}
+
+
+def test_inbound_target_refusal_does_not_depend_on_the_inbound_index(vault):  # noqa: F811
+    """An unavailable inbound index must affect only a target whose links the caller can see."""
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    drop_link_tables(vault)
+
+    with request_scope(EXTERNAL):
+        hidden = commands.op_list_inbound_links(vault, target=SECRET)
+        missing = commands.op_list_inbound_links(vault, target="Knowledge Base/Notes/Missing.md")
+        assert hidden == missing and hidden["inbound"] == [] and hidden["count"] == 0
+        with pytest.raises(OpError) as unavailable:
+            commands.op_list_inbound_links(vault, target=CLAIM)
+    assert unavailable.value.code == read.DERIVED_BEHIND
 
 
 @pytest.mark.timeout(500)
@@ -621,7 +816,7 @@ def test_a_store_from_an_older_build_refuses_link_reads_until_its_pass_derives_t
 
     path = connection.store_path(vault)
     with connection.open_writer(path, lease_check=lambda: True) as handle:
-        from exomem.collection_store.writer import CollectionWriter
+        from evermatter.collection_store.writer import CollectionWriter
 
         upgrading = CollectionWriter(vault, handle)
         write.commit(upgrading, put(RIVAL, PAGES[RIVAL].encode()))  # a commit before the pass
@@ -652,9 +847,9 @@ def test_a_store_from_an_older_build_refuses_link_reads_until_its_pass_derives_t
 
 
 #: When set, the plan test writes each graph and link statement's ``EXPLAIN QUERY PLAN`` here: the
-#: plans that tasks.md 3.2 records, run with ``EXOMEM_READERS_DRILL_PAGES`` at scale.
-PLAN_REPORT = os.environ.get("EXOMEM_GRAPH_PLAN_REPORT")
-GENERATED = int(os.environ.get("EXOMEM_READERS_DRILL_PAGES", "40"))
+#: plans that tasks.md 3.2 records, run with ``EVERMATTER_READERS_DRILL_PAGES`` at scale.
+PLAN_REPORT = os.environ.get("EVERMATTER_GRAPH_PLAN_REPORT")
+GENERATED = int(os.environ.get("EVERMATTER_READERS_DRILL_PAGES", "40"))
 
 
 def linked_page(index, *, pages=None):
@@ -662,7 +857,7 @@ def linked_page(index, *, pages=None):
     pages = GENERATED if pages is None else pages
     units = "".join(
         f"- [constraint] The keeper logs observation {unit} of lantern {index}. ^observation-{unit}\n"
-        for unit in range(int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")))
+        for unit in range(int(os.environ.get("EVERMATTER_ADMISSION_DRILL_UNITS", "0")))
     )
     return (
         f"Knowledge Base/Notes/Gen/Page-{index:04d}.md",
@@ -711,7 +906,7 @@ GRAPH_CALLS = {
     ),
 }
 #: When set, the plan test writes each call's median cold and warm milliseconds here.
-DRILL_REPORT = os.environ.get("EXOMEM_GRAPH_DRILL_REPORT")
+DRILL_REPORT = os.environ.get("EVERMATTER_GRAPH_DRILL_REPORT")
 
 
 def graph_and_link_reads(root):
@@ -773,41 +968,42 @@ def test_each_graph_and_link_statement_finds_its_rows_through_an_index(
     if DRILL_REPORT:
         Path(DRILL_REPORT).write_text(json.dumps({"pages": GENERATED, **drill_figures(stored)}))
     find.reset_page_and_result_caches()
-    statements = []
+    from test_vault_store_readers import full_reads
+
+    owned = ("graph_", "inbound_", "page_admission")
+    selects: set[str] = set()
+    scans = {}
+    plans = {}
     real = connection.store_reader
 
     @contextlib.contextmanager
     def tracing(*arguments, **keywords):
         with real(*arguments, **keywords) as reader:
+            statements = []
             reader.set_trace_callback(statements.append)
             try:
                 yield reader
             finally:
                 reader.set_trace_callback(None)
+                # A statement may name this connection's trusted views, which exist on no other connection, so its
+                # plan is read here, on the connection that ran it.
+                for sql in {
+                    sql for sql in statements
+                    if sql.lstrip().upper().startswith(("SELECT", "WITH")) and any(t in sql for t in owned)
+                }:
+                    selects.add(sql)
+                    if found := {t for t in full_reads(reader, sql) if t and t.startswith(owned)}:
+                        scans[sql] = found
+                    if PLAN_REPORT:
+                        plans[sql] = [row[-1] for row in reader.execute(f"EXPLAIN QUERY PLAN {sql}")]
 
     with monkeypatch.context() as patch:
         patch.setattr(connection, "store_reader", tracing)
         graph_and_link_reads(stored)
 
-    owned = ("graph_", "inbound_", "page_admission")
-    selects = sorted({
-        sql for sql in statements
-        if sql.lstrip().upper().startswith(("SELECT", "WITH")) and any(t in sql for t in owned)
-    })
     assert any("inbound_links" in sql for sql in selects) and any("graph_edges" in sql for sql in selects)
-    with closing(connection.open_reader(connection.store_path(stored))) as reader:
-        from test_vault_store_readers import full_reads
-
-        if PLAN_REPORT:
-            plans = {
-                sql: [row[-1] for row in reader.execute(f"EXPLAIN QUERY PLAN {sql}")]
-                for sql in selects
-            }
-            Path(PLAN_REPORT).write_text(json.dumps({"pages": GENERATED, "plans": plans}, indent=1))
-        scans = {
-            sql: found for sql in selects
-            if (found := {t for t in full_reads(reader, sql) if t and t.startswith(owned)})
-        }
+    if PLAN_REPORT:
+        Path(PLAN_REPORT).write_text(json.dumps({"pages": GENERATED, "plans": plans}, indent=1))
     assert scans == {}
 
 
@@ -917,6 +1113,305 @@ def test_an_extensioned_target_counts_every_exact_filename_link(stored, writer):
 
 
 @pytest.mark.timeout(500)
+def test_store_unit_parent_seed_filters_owned_twins_before_the_candidate_cap(vault, monkeypatch):  # noqa: F811
+    identity = memory_refs.new_id()
+    visible = "Knowledge Base/Notes/Visible Unit.md"
+    hidden = "Knowledge Base/Notes/Hidden Unit.md"
+    unit_source = (
+        f"---\ntype: insight\nexomem_id: {identity}\n{{tags}}---\n\n"
+        "# Unit\n\n- [finding] An anchored claim. ^witness\n"
+    )
+    write_pages(vault, {
+        visible: unit_source.format(tags=""),
+        hidden: unit_source.format(tags="tags: [secret]\n"),
+    })
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    monkeypatch.setattr(epistemic_graph, "UNIT_PARENT_REF_MAX_CANDIDATES", 1)
+    calls = []
+
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(calls.append)
+        try:
+            answer = commands.op_graph_context(
+                vault, unit_ref=f"{memory_refs.memory_ref(identity)}#witness", depth=0,
+            )
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+    assert answer["unit_status"] == "found"
+    assert {node["path"] for node in answer["seeds"]} == {visible}
+    assert any("FROM released_unit_parents" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
+def test_graph_context_counts_only_released_edges_toward_its_inspection_cap(vault, monkeypatch):  # noqa: F811
+    """A hub's withheld rows spend none of the edge inspection cap that a restricted caller can see
+    the effect of: the cap is the caller's own, and the read takes its rows from the released view."""
+    hub = "Knowledge Base/Notes/Hub.md"
+    visible = "Knowledge Base/Notes/Visible Spoke.md"
+    pages = {
+        hub: "---\ntitle: Hub\ntype: note\n---\n# Hub\n\nThe hub.\n",
+        visible: "---\ntitle: Visible Spoke\ntype: note\n---\n# Visible Spoke\n\nCites [[Hub]].\n",
+        **{
+            f"Knowledge Base/Notes/Hidden/Spoke {number}.md": (
+                f"---\ntitle: Hidden Spoke {number}\ntype: note\ntags: [secret]\n---\n"
+                f"# Hidden Spoke {number}\n\nCites [[Hub]].\n"
+            )
+            for number in range(12)
+        },
+    }
+    write_pages(vault, pages)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    monkeypatch.setattr(epistemic_graph, "EDGE_INSPECTION_MULTIPLIER", 1)
+    calls = []
+
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(calls.append)
+        try:
+            answer = commands.op_graph_context(vault, path=hub, max_nodes=2, max_edges=2)
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+    assert {edge["source_path"] for edge in answer["edges"]} == {visible}
+    assert not any("edge inspection capped" in entry for entry in answer["truncation"])
+    assert any("FROM released_edges" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
+def test_connections_of_a_restricted_store_caller_read_the_released_edges(vault):  # noqa: F811
+    """The connections that activation serves come from the released edges: a hub's withheld
+    spokes are cut in the statement, before the derived read's page, and the visible spoke is served."""
+    hub = "Knowledge Base/Notes/Hub.md"
+    visible = "Knowledge Base/Notes/Visible Spoke.md"
+    pages = {
+        hub: "---\ntitle: Hub\ntype: note\n---\n# Hub\n\nThe hub.\n",
+        visible: "---\ntitle: Visible Spoke\ntype: note\n---\n# Visible Spoke\n\nCites [[Hub]].\n",
+        "Knowledge Base/Notes/Hidden/Spoke.md": (
+            "---\ntitle: Hidden Spoke\ntype: note\ntags: [secret]\n---\n# Hidden Spoke\n\nCites [[Hub]].\n"
+        ),
+    }
+    write_pages(vault, pages)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    calls = []
+
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(calls.append)
+        try:
+            served = working_set.read_connections(
+                vault, [hub], by_path={path: SimpleNamespace(status="active", ref=path, title=path) for path in (hub, visible)},
+                visible=egress.restricted_release_filter(vault), per_seed=5,
+            )
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+    assert {seed: [item.target_path for item in listed] for seed, (listed, _omitted) in served.items()} == {
+        hub: [visible],
+    }
+    assert any("FROM released_edges" in sql for sql in calls)
+
+
+@contextlib.contextmanager
+def traced_sql(vault):  # noqa: F811
+    """The SQL that a restricted caller's read runs on its request's snapshot, in order."""
+    calls = []
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(calls.append)
+        try:
+            yield calls
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+
+@pytest.mark.timeout(500)
+def test_relation_participants_of_a_restricted_store_caller_read_the_released_edges(vault):  # noqa: F811
+    """The relation filter's candidate edges are cut in the statement: the withheld page that supports
+    the claim is no participant, and the read took its rows from the released edges."""
+    write_pages(vault)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    with traced_sql(vault) as calls:
+        hits = find.find(vault, query="", relation_of=CLAIM, mode="keyword", graph=False)
+
+    assert EVIDENCE in {hit.path for hit in hits}
+    assert SECRET not in {hit.path for hit in hits}
+    assert any("FROM released_edges" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
+def test_dimension_edges_of_a_restricted_store_caller_read_the_released_edges(vault):  # noqa: F811
+    """A unit dimension's membership comes from the stored edges that the caller is released, so a
+    withheld page's edges neither give a unit a family nor spend the read."""
+    write_pages(vault, {**PAGES, **UNIT_PAGES})
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    with traced_sql(vault) as calls:
+        answer = dimension_read(vault, "argument")
+
+    assert answer["hits"]
+    assert any("FROM released_edges" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
+def test_each_graph_caller_that_serves_a_restricted_store_caller_reads_the_released_edges(vault):  # noqa: F811
+    """Defect: a caller that reaches the graph through its own call, not a tool's entry, reads the whole
+    edge table and leaves the withheld page's edges to Python. Each one binds the caller's views itself."""
+    from evermatter import context_pack, memory_context, referent_runtime, review_context
+
+    write_pages(vault)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    anchor = SimpleNamespace(status="resolved", path=CLAIM, neighbourhood=())
+    callers = {
+        "context_pack": lambda: context_pack._graph_enrichment(vault, [SimpleNamespace(rel_path=CLAIM)]),
+        "review_context": lambda: review_context._graph_section(
+            vault, path=CLAIM, ref_resolver=review_context._ReferenceResolver(vault), max_nodes=10, max_edges=10,
+        ),
+        "memory_context": lambda: memory_context.assemble_context(vault, path=CLAIM),
+        "working_set": lambda: working_set._neighbourhood_paths(
+            vault, [anchor], visible=egress.restricted_release_filter(vault),
+        ),
+        "find": lambda: find.find(vault, query="lighthouse lantern", limit=15, graph=True),
+        "referent_runtime": lambda: referent_runtime._edge_facts(
+            vault, anchors=[CLAIM], entity_paths=frozenset({EVIDENCE}), graph=True, anchor_cap=5,
+            keep=egress.edge_view(vault, find.caller_admission(vault)),
+            resolver=find.recall_resolver_snapshot(vault),
+        ),
+    }
+
+    reading_the_table = []
+    for name, call in callers.items():
+        with traced_sql(vault) as calls:
+            call()
+        if not any("FROM released_edges" in sql for sql in calls):
+            reading_the_table.append(name)
+
+    assert reading_the_table == []
+
+
+ENTITY = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+
+
+def mention_pages(hidden):
+    """A library Entity, one visible note that names it, and `hidden` withheld notes that sort ahead of it."""
+    return {
+        ENTITY: (
+            "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"
+        ),
+        "Knowledge Base/Notes/Visible use.md": (
+            "---\ntitle: Visible use\ntype: insight\n---\n\nFlint Registry logged the change.\n"
+        ),
+        **{
+            f"Knowledge Base/Notes/Hidden/Use {number:02d}.md": (
+                f"---\ntitle: Hidden use {number}\ntype: insight\ntags: [secret]\n---\n\n"
+                "Flint Registry logged the change.\n"
+            )
+            for number in range(hidden)
+        },
+    }
+
+
+def commit_mentions(writer, stored, *, hidden):  # noqa: F811
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "mentions", puts=tuple(
+        write.PagePut(rel, text.encode()) for rel, text in mention_pages(hidden).items()
+    )))
+    project(writer, stored)
+
+
+@pytest.mark.timeout(500)
+def test_derived_mentions_of_a_restricted_caller_spend_their_page_on_released_rows(stored, writer):  # noqa: F811
+    """A page of derived mentions counts released rows only: twelve withheld mentions that sort ahead of
+    the visible one cost the read no seek past them, so one statement serves a page of one."""
+    commit_mentions(writer, stored, hidden=12)
+    restrict_external(stored, 'tags: ["secret"]')
+
+    with traced_sql(stored) as calls:
+        mentions = commands.op_list_inbound_links(stored, target=ENTITY, limit=1)["derived_mentions"]
+
+    assert [row["path"] for row in mentions["mentions"]] == ["Knowledge Base/Notes/Visible use.md"]
+    pages = [sql for sql in calls if sql.startswith("SELECT source_path, json_extract(metadata, '$.line') FROM")]
+    assert len(pages) == 1 and "FROM released_edges" in pages[0]
+
+
+@pytest.mark.timeout(500)
+def test_each_released_graph_statement_finds_its_rows_through_an_index(vault):  # noqa: F811
+    """A cut that no index serves would make a restricted caller's read scan the whole edge table: the
+    answers stay right, so only the plan shows it. The census reads the whole vault by design and is left out."""
+    from test_vault_store_readers import full_reads
+
+    from evermatter.graph_released import governed_reads
+
+    write_pages(vault, {**PAGES, **UNIT_PAGES, **mention_pages(3)})
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    with traced_sql(vault) as calls:
+        find.find(vault, query="", relation_of=CLAIM, mode="keyword", graph=False)
+        dimension_read(vault, "argument")
+        commands.op_list_inbound_links(vault, target=ENTITY, limit=1)
+        statements = sorted({
+            sql for sql in calls
+            if sql.lstrip().upper().startswith(("SELECT", "WITH")) and "FROM released_" in sql
+        })
+        # A trusted view's name is random for each connection, so the plan is read on the one that ran the
+        # statements: the request's snapshot, which `governed_reads` joins and binds as the readers did.
+        with governed_reads(vault) as governed:
+            assert governed
+            bound = read.lend(vault)
+            try:
+                scans = {
+                    sql: found for sql in statements
+                    if (found := {t for t in full_reads(bound, sql) if t.startswith("graph_")})
+                }
+            finally:
+                bound.close()
+
+    assert len(statements) >= 4
+    assert scans == {}
+
+
+@pytest.mark.timeout(500)
+def test_a_deadline_that_cuts_a_restricted_read_refuses_and_serves_no_page_of_it(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """D10: the deadline stops the derived mentions' seek, and a restricted caller is refused with the retry
+    and the narrowing instead of a page of what the seek reached; the owner's reply is unchanged."""
+    commit_mentions(writer, stored, hidden=12)
+    restrict_external(stored, 'tags: ["secret"]')
+    budget = request_budget.RequestBudget(seconds=30)
+    allowed = epistemic_graph.GraphView.allowed
+
+    def spend_budget(view, path):
+        verdict = allowed(view, path)
+        budget.deadline = 0
+        return verdict
+
+    monkeypatch.setattr(epistemic_graph.GraphView, "allowed", spend_budget)
+
+    with request_budget.checking(request_budget.ReadCheckpoint(budget)), request_scope(EXTERNAL):
+        with pytest.raises(OpError) as refused:
+            commands.op_list_inbound_links(stored, target=ENTITY, limit=1)
+    assert refused.value.code == "GRAPH_READ_DEADLINE_REACHED"
+    assert "Retry once" in refused.value.remediation
+    assert all(word in refused.value.remediation for word in ("limit", "depth", "max_nodes"))
+
+    owner_budget = request_budget.RequestBudget(seconds=30)
+    with request_budget.checking(request_budget.ReadCheckpoint(owner_budget)), library_scope():
+        assert "derived_mentions" in commands.op_list_inbound_links(stored, target=ENTITY, limit=1)
+
+
+@pytest.mark.timeout(500)
 def test_the_correction_context_of_a_unit_reads_the_store_snapshot(vault):  # noqa: F811
     """The correction context of ``activate_context`` and ``context_pack`` asks the file-mode
     freshness registry for its checkpoint: in store mode it has none, so every call answers
@@ -930,7 +1425,7 @@ def test_the_correction_context_of_a_unit_reads_the_store_snapshot(vault):  # no
         _target_text,
     )
 
-    from exomem import freshness, semantic_index, semantic_language_registry, unit_corrections
+    from evermatter import freshness, semantic_index, semantic_language_registry, unit_corrections
 
     registry = semantic_language_registry.registry_path(vault)
     registry.parent.mkdir(parents=True, exist_ok=True)
@@ -1020,7 +1515,7 @@ def test_stored_family_dimensions_fill_the_limit_before_ranking(stored, writer, 
         )
         assert len(nested["hits"]) == 2
         assert all("qualifying source material" in hit["excerpt"] for hit in nested["hits"])
-        from exomem import request_budget
+        from evermatter import request_budget
 
         for expression in (positive, {"$not": positive}):
             token = request_budget.set_current(request_budget.RequestBudget(seconds=0))
@@ -1309,8 +1804,8 @@ def test_a_family_dimension_does_no_graph_work_for_unrelated_pages(stored, write
 
 def test_stored_family_dimensions_keep_the_authors_private_meaning(vault, private_instances):  # noqa: F811
     """The query's same-named extension cannot replace a private author's family."""
-    from exomem import relation_registry, semantic_language_registry
-    from exomem.vocabulary import instances
+    from evermatter import relation_registry, semantic_language_registry
+    from evermatter.vocabulary import instances
 
     dimension = (
         "schema_version: 1\ndimensions:\n  family_view:\n    labels: {en: Family view}\n"
@@ -1406,7 +1901,7 @@ def test_stored_dimension_resolves_an_unreturned_author_without_parsing_its_page
         write.PagePut(target, target_body),
         write.PagePut(twin, b"---\ntitle: Shared survey\ntags: [secret]\n---\n# Hidden survey\n\nA competitor.\n"),
     )))
-    from exomem import call_spans
+    from evermatter import call_spans
 
     parsed, family_parsed = [], []
     phase, prepared = 0, 0
@@ -1451,7 +1946,7 @@ def test_stored_dimension_resolves_an_unreturned_author_without_parsing_its_page
 
 def test_dimension_preparation_reuses_facts_only_inside_the_same_live_snapshot(stored, writer):  # noqa: F811
     """A second borrowed preparation cannot reuse a closed view or a preceding snapshot's positive membership."""
-    from exomem import epistemic_dimensions, relation_registry, semantic_language_registry
+    from evermatter import epistemic_dimensions, relation_registry, semantic_language_registry
 
     source = "Knowledge Base/Notes/Origin.md"
     target = "Knowledge Base/Notes/Stable target.md"
@@ -1483,7 +1978,7 @@ def test_a_retired_collection_alias_cannot_supply_an_ordinary_family_endpoint(se
     """A legacy alias still resolves to its row but cannot qualify a unit through a removed item file."""
     from test_collection_store_migration import WORK
 
-    from exomem.collection_store import aliases, conversion
+    from evermatter.collection_store import aliases, conversion
 
     (retired,) = writer.connection.execute(
         "SELECT i.view_path FROM items i JOIN collections c USING(collection_id) WHERE c.manifest_path = ? LIMIT 1",
@@ -1802,7 +2297,8 @@ def test_a_new_caller_views_first_find_checks_content_floors_only_for_exception_
             restrict_external(stored, f'tags: ["{cohort}"]')
         first = admission_sample(stored, "few withheld", "find")
         warm = admission_sample(stored, "few withheld", "find")
-        assert first["publication_decisions"] > links
+        # A store-mode find takes its admission from the page cut and publishes no verdict (D9).
+        assert first["publication_decisions"] == 0, first
         assert first["content_floor_checks"] == warm["content_floor_checks"], (first, warm)
         assert warm["ownership_classifications"] == warm["distinct_classified"], warm
 
@@ -1912,7 +2408,7 @@ def drill_subprocess_env():
     process, whose warm-up steps would each return at once under that switch.
     """
     path = os.pathsep.join(filter(None, [str(Path(__file__).parent), os.environ.get("PYTHONPATH")]))
-    return {**{key: value for key, value in os.environ.items() if key != "EXOMEM_DISABLE_WARMUP"}, "PYTHONPATH": path}
+    return {**{key: value for key, value in os.environ.items() if key != "EVERMATTER_DISABLE_WARMUP"}, "PYTHONPATH": path}
 
 
 def service_warm_up(root):
@@ -1924,7 +2420,7 @@ def service_warm_up(root):
     import logging
     import time
 
-    from exomem import foreground_priority, readiness, runtime_resources, server_runtime, warmup
+    from evermatter import foreground_priority, readiness, runtime_resources, server_runtime, warmup
 
     done = []
 
@@ -1984,10 +2480,10 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
 
     import yaml
 
-    from exomem import find_corpus, reserved_paths, state_paths, writer_lease
-    from exomem.collection_store import ownership as collection_ownership
-    from exomem.governance import membership, page_admission
-    from exomem.governance.principal import library_scope
+    from evermatter import find_corpus, reserved_paths, state_paths, writer_lease
+    from evermatter.collection_store import ownership as collection_ownership
+    from evermatter.governance import membership, page_admission
+    from evermatter.governance.principal import library_scope
 
     counters = {"scalar_decisions": 0, "page_parses": 0, "yaml_decodes": 0,
                 "ordinary_scalar_decisions": 0, "ordinary_page_parses": 0,
@@ -2072,6 +2568,10 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
                                 resolver=lambda: find.recall_resolver_snapshot(root),
                             )
                         size = len(answer.paths)
+                    elif operation == "unit_find":
+                        # The semantic lane, whose parents come from the page cut; keyword mode, since the drill runs without embeddings.
+                        size = len(find.find(root, query="lantern", mode="keyword", scope="kb-only",
+                                             result_level="unit", limit=15))
                     else:
                         size = len(GRAPH_CALLS["find relation_of"](root))
                     owned.finish()
@@ -2108,8 +2608,8 @@ def store_load_verdicts(report):
     import statistics
     import time
 
-    from exomem import latency_watch
-    from exomem.request_latency_contract import load_contract
+    from evermatter import latency_watch
+    from evermatter.request_latency_contract import load_contract
 
     contract = load_contract()
     scopes = contract.references["store-load-drill"]["cells"]
@@ -2122,9 +2622,10 @@ def store_load_verdicts(report):
             and caller in scopes[bar.id]["callers"] and state in scopes[bar.id]["states"]
         ]
         assert len(covering) <= 1, f"{caller}/{tool}/{state} has two bars: {[bar.id for bar in covering]}"
+        spread = {"min_ms": min(millis), "max_ms": max(millis)}
         if not covering:
             return {"bar": None, "verdict": "unbudgeted", "samples": len(millis),
-                    "p50_ms": statistics.median(millis), "ceiling_ms": None}
+                    "p50_ms": statistics.median(millis), "ceiling_ms": None, **spread}
         [bar] = covering
         samples = [
             latency_watch.make_sample(
@@ -2135,7 +2636,7 @@ def store_load_verdicts(report):
         ]
         [row] = latency_watch.summarize(samples, now=now, contract=contract)
         return {"bar": bar.id, "verdict": row["verdict"], "samples": row["samples"],
-                "p50_ms": row["p50_ms"], "ceiling_ms": row["ceiling_ms"]}
+                "p50_ms": row["p50_ms"], "ceiling_ms": row["ceiling_ms"], **spread}
 
     def worse(row, other):
         return (row["verdict"] != "observed-within-bar", row["p50_ms"]) > (
@@ -2159,7 +2660,7 @@ def assert_store_load_budgets(budgets):
     ``budgets`` is the report's `budgets`: its `target_reached` and the verdicts of its `cells`. A run that
     measured only part of what the contract declares, or below the size it declares, must not pass for it.
     """
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     verdicts = budgets["cells"]
     judged = {name: row for name, row in verdicts.items() if row["bar"]}
@@ -2170,6 +2671,74 @@ def assert_store_load_budgets(budgets):
     assert budgets["target_reached"], "the vault is below the load target, so these verdicts do not speak for it"
 
 
+# A cell fails only when its p50 is both more than 10% and more than 25 ms slower than main's and its samples do not
+# overlap main's (its fastest is slower than main's slowest). The ratio and the floor are assumed; the overlap test
+# uses the two runs' own spread, so a cell whose samples vary as much as the difference is not called a regression.
+REGRESSION_RATIO = 1.10
+REGRESSION_FLOOR_MS = 25
+
+def judge_against_base(budgets, base_budgets):
+    """Judge every cell of this run against main's run of the same drill on the same runner, bar or no bar.
+
+    The workflow runs this branch's drill module on main's code, so both runs time each cell the same way.
+    ``budgets`` and ``base_budgets`` are the `budgets` of this run's report and of the base run's. Each cell keeps
+    its row and gains an `acceptance`:
+    - "regression": slower than main beyond both tolerances, inside its bar, over it or with no bar, and with even its
+      fastest sample slower than main's median, so one fast or slow sample of three does not decide the cell;
+    - "unmeasured": has a bar but its verdict is neither within nor measured over it — insufficient, partial,
+      unavailable or pending — so nothing was judged;
+    - "debt": measured over its bar on both this run and main, and no worse than main;
+    - "over-bar": measured over its bar while main has no cell or was not measured over it, so judged on its bar alone;
+    - "within-bar": inside its bar and no regression;
+    - "unbudgeted": no bar and no regression; `base_p50_ms` is None when main has nothing to compare it with.
+    """
+    judged = {}
+    for name, row in budgets["cells"].items():
+        base = base_budgets["cells"].get(name)
+        slower_by = row["p50_ms"] - base["p50_ms"] if base else 0
+        regressed = (
+            bool(base) and row["p50_ms"] > base["p50_ms"] * REGRESSION_RATIO and slower_by > REGRESSION_FLOOR_MS
+            and row.get("min_ms", row["p50_ms"]) > base["p50_ms"]
+        )
+        if row["bar"] and row["verdict"] not in ("observed-within-bar", "failed"):
+            acceptance = "unmeasured"
+        elif regressed:
+            acceptance = "regression"
+        elif not row["bar"]:
+            acceptance = "unbudgeted"
+        elif row["verdict"] == "observed-within-bar":
+            acceptance = "within-bar"
+        else:
+            acceptance = "debt" if base and base["verdict"] == "failed" else "over-bar"
+        judged[name] = {**row, "acceptance": acceptance, "base_p50_ms": base["p50_ms"] if base else None}
+    return judged
+
+
+def assert_no_regression(budgets, base_budgets):
+    """Fail on a regression against main, a declared cell that was not judged, or a run below the load target.
+
+    A cell measured over its bar on both sides that is no worse than main is latency debt: it is printed so the log
+    records it, and it passes.
+    """
+    from evermatter.request_latency_contract import load_contract
+
+    judged = judge_against_base(budgets, base_budgets)
+    unjudged = [name for name in declared_store_load_cells(load_contract()) if not judged.get(name, {}).get("bar")]
+    assert not unjudged, f"cells that a bar declares were not judged: {unjudged}"
+    unmeasured = {name: row["verdict"] for name, row in judged.items() if row["acceptance"] == "unmeasured"}
+    assert not unmeasured, f"cells that could not be judged against their bar: {unmeasured}"
+    for name, row in judged.items():
+        if row["acceptance"] == "debt":
+            print(f"latency debt: {name} p50 {row['p50_ms']:.0f} ms, base {row['base_p50_ms']:.0f} ms, ceiling {row['ceiling_ms']} ms")
+        elif row["base_p50_ms"] is None:
+            print(f"no main baseline: {name} p50 {row['p50_ms']:.0f} ms, {row['acceptance']}")
+    regressed = {name: row for name, row in judged.items() if row["acceptance"] == "regression"}
+    assert not regressed, f"cells slower than main: {regressed}"
+    over = {name: row for name, row in judged.items() if row["acceptance"] == "over-bar"}
+    assert not over, f"cells outside their budget that main was not also measured outside: {over}"
+    assert budgets["target_reached"], "the vault is below the load target, so these verdicts do not speak for it"
+
+
 def drill_series(milliseconds, count=3, warm_up_seconds=1.0):
     """The samples of one drill cell: each read's milliseconds and the warm-up that preceded it."""
     return [{"ms": milliseconds, "warm_up_seconds": warm_up_seconds} for _ in range(count)]
@@ -2177,7 +2746,7 @@ def drill_series(milliseconds, count=3, warm_up_seconds=1.0):
 
 def test_the_store_load_budgets_fail_a_slow_cell_and_never_pass_a_cell_without_a_bar():
     """A drill that reports medians but judges none of them passes every run, so each verdict is pinned."""
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     contract = load_contract()
     owner_first = contract.bar("store-load-owner-first-read").threshold_ms
@@ -2214,6 +2783,7 @@ def test_the_store_load_budgets_fail_a_slow_cell_and_never_pass_a_cell_without_a
     # The decision sets no budget for an owner's later request, so it is reported and never judged.
     assert verdicts["owner/find/warm"] == {
         "bar": None, "verdict": "unbudgeted", "samples": 3, "p50_ms": owner_first * 100, "ceiling_ms": None,
+        "min_ms": owner_first * 100, "max_ms": owner_first * 100,
     }
     # recall_context is judged by its own activation bars, not by the store-load read bars, so here it is only reported.
     assert verdicts["owner/recall_context/cold service"]["verdict"] == "unbudgeted"
@@ -2221,7 +2791,7 @@ def test_the_store_load_budgets_fail_a_slow_cell_and_never_pass_a_cell_without_a
 
 def test_a_run_that_judged_less_than_the_contract_declares_fails_when_it_asserts():
     """Defect: an asserting run that measured only some declared cells passed for all of them."""
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     contract = load_contract()
     owner_first = contract.bar("store-load-owner-first-read").threshold_ms
@@ -2239,6 +2809,162 @@ def test_a_run_that_judged_less_than_the_contract_declares_fails_when_it_asserts
     assert_store_load_budgets({"target_reached": True, "cells": every_verdict})
     with pytest.raises(AssertionError, match="below the load target"):
         assert_store_load_budgets({"target_reached": False, "cells": every_verdict})
+
+
+def drill_budgets(cells, target_reached=True):
+    """A report's `budgets` for the given cells, each a drill series, judged against the contract's bars."""
+    return {"target_reached": target_reached, "cells": store_load_verdicts({"samples": cells})}
+
+
+def declared_within_bar():
+    """Every declared cell at one millisecond. The warm-up cells come from the cold service cells."""
+    from evermatter.request_latency_contract import load_contract
+
+    return {cell: drill_series(1.0) for cell in declared_store_load_cells(load_contract()) if "/warm_all/" not in cell}
+
+
+def test_a_cell_over_its_bar_that_main_also_misses_at_the_same_p50_passes_as_debt(capsys):
+    from evermatter.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    slow = {"owner/find/cold service": drill_series(owner_first * 2)}
+    budgets = drill_budgets(declared_within_bar() | slow)
+    base = drill_budgets(declared_within_bar() | slow)
+
+    assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "debt"
+    assert_no_regression(budgets, base)
+    assert "latency debt: owner/find/cold service" in capsys.readouterr().out
+
+
+def test_a_cell_within_its_bar_that_is_slower_than_main_beyond_both_tolerances_is_a_regression():
+    from evermatter.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 0.9)})
+    base = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 0.5)})
+
+    row = judge_against_base(budgets, base)["owner/find/cold service"]
+    assert (row["verdict"], row["acceptance"]) == ("observed-within-bar", "regression")
+    with pytest.raises(AssertionError, match="slower than main"):
+        assert_no_regression(budgets, base)
+
+
+def test_a_cell_over_its_bar_and_slower_than_main_is_a_regression():
+    from evermatter.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 3)})
+    base = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 2)})
+
+    assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "regression"
+    with pytest.raises(AssertionError, match="slower than main"):
+        assert_no_regression(budgets, base)
+
+
+def test_noise_inside_the_tolerance_passes():
+    # Slower by more than 10% but by less than the floor: a cell of a few milliseconds.
+    # Slower by more than the floor but by less than 10%: a cell of a second, inside its 2 s bar.
+    cases = (("owner/find/cold service", 1.0, 2.0), ("few withheld/find/cold service", 1000.0, 1050.0))
+    for cell, base_ms, now_ms in cases:
+        budgets = drill_budgets(declared_within_bar() | {cell: drill_series(now_ms)})
+        base = drill_budgets(declared_within_bar() | {cell: drill_series(base_ms)})
+        assert judge_against_base(budgets, base)[cell]["acceptance"] == "within-bar", cell
+        assert_no_regression(budgets, base)
+
+
+def test_a_slower_median_with_a_sample_at_main_median_is_not_a_regression():
+    """One of three samples as fast as main's median: the medians differ by more than the ratio inside the cell's
+    own spread."""
+    cell = "owner/recall_context/warm"
+    base = drill_budgets(declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (4400, 4450, 4500)]})
+    budgets = drill_budgets(
+        declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (4420, 4950, 5000)]}
+    )
+
+    assert judge_against_base(budgets, base)[cell]["acceptance"] == "unbudgeted"
+    assert_no_regression(budgets, base)
+
+
+def test_a_slow_first_sample_of_main_does_not_excuse_a_slower_cell():
+    """Defect: the judge compared this run's fastest sample with main's slowest, so main's cold first sample let a
+    cell half as slow again pass."""
+    cell = "owner/recall_context/first after commit"
+    base = drill_budgets(
+        declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (9000, 4400, 4450)]}
+    )
+    budgets = drill_budgets(
+        declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (9500, 6600, 6700)]}
+    )
+
+    assert judge_against_base(budgets, base)[cell]["acceptance"] == "regression"
+    with pytest.raises(AssertionError, match="slower than main"):
+        assert_no_regression(budgets, base)
+
+
+def test_a_cell_that_main_lacks_fails_when_it_is_over_its_bar():
+    from evermatter.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 2)})
+    base = {"target_reached": True, "cells": {}}
+
+    assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "over-bar"
+    with pytest.raises(AssertionError, match="main was not also measured outside"):
+        assert_no_regression(budgets, base)
+
+
+def test_a_branch_cell_with_too_few_samples_fails_the_comparison():
+    """Defect: a cell below its bar's min_samples became debt against any base, so a run that measured
+    nothing passed."""
+    budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(1.0, count=2)})
+    base = drill_budgets(declared_within_bar())
+
+    row = judge_against_base(budgets, base)["owner/find/cold service"]
+    assert (row["verdict"], row["acceptance"]) == ("insufficient", "unmeasured")
+    with pytest.raises(AssertionError, match="'owner/find/cold service': 'insufficient'"):
+        assert_no_regression(budgets, base)
+
+
+def test_a_cell_over_its_bar_is_debt_only_when_main_was_measured_over_it_too():
+    """Defect: a cell over its bar became debt whenever main had any cell, even one that measured nothing."""
+    from evermatter.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    slow = {"owner/find/cold service": drill_series(owner_first * 2)}
+    budgets = drill_budgets(declared_within_bar() | slow)
+
+    base = drill_budgets(declared_within_bar() | slow)
+    assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "debt"
+    assert_no_regression(budgets, base)
+
+    thin_base = drill_budgets(
+        declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 2, count=2)}
+    )
+    assert judge_against_base(budgets, thin_base)["owner/find/cold service"]["acceptance"] == "over-bar"
+    with pytest.raises(AssertionError, match="main was not also measured outside"):
+        assert_no_regression(budgets, thin_base)
+
+
+def test_a_cell_with_no_bar_that_is_slower_than_main_is_a_regression():
+    """Defect: the judge skipped every cell without a bar, so a slower activation or unit lane passed."""
+    cell = "few withheld/recall_context/warm"
+    budgets = drill_budgets(declared_within_bar() | {cell: drill_series(6000.0)})
+    base = drill_budgets(declared_within_bar() | {cell: drill_series(4000.0)})
+
+    row = judge_against_base(budgets, base)[cell]
+    assert (row["bar"], row["acceptance"]) == (None, "regression")
+    with pytest.raises(AssertionError, match="slower than main"):
+        assert_no_regression(budgets, base)
+
+
+@pytest.mark.skipif(not os.environ.get("EVERMATTER_DRILL_REPORT"), reason="Judges a finished drill report")
+def test_store_load_drill_acceptance():
+    """The workflow's judge: a branch passes when it is no worse than main's merge base, or on its bars for a main dispatch."""
+    budgets = json.loads(Path(os.environ["EVERMATTER_DRILL_REPORT"]).read_text())["budgets"]
+    if base_report := os.environ.get("EVERMATTER_DRILL_BASE_REPORT"):
+        assert_no_regression(budgets, json.loads(Path(base_report).read_text())["budgets"])
+    else:
+        assert_store_load_budgets(budgets)
 
 
 def fitted_slope(samples):
@@ -2265,8 +2991,8 @@ def test_a_fence_moved_during_a_restricted_store_read_refuses_the_read(
 
     from test_managed_collections_migration import OPERATOR_SECRET
 
-    from exomem import writer_lease
-    from exomem.collection_store import ownership as collection_ownership
+    from evermatter import writer_lease
+    from evermatter.collection_store import ownership as collection_ownership
 
     write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
     commit_linked(writer, 20)
@@ -2650,8 +3376,8 @@ def test_a_store_hub_find_gives_every_caller_the_hits_that_ranking_its_whole_poo
     than that window, and the multipliers lift insights from below the window's raw order above
     the superseded notes that fill it. Every caller must get the hits of a pass over the whole
     pool, and never a withheld page, including a withheld insight that would lead the answer."""
-    from exomem import find_candidates
-    from exomem.ranking_config import DEFAULT_RANKING
+    from evermatter import find_candidates
+    from evermatter.ranking_config import DEFAULT_RANKING
 
     limit = 5
     hub = "Knowledge Base/Notes/Hub"
@@ -2738,7 +3464,7 @@ def test_a_store_hub_find_gives_every_caller_the_hits_that_reading_the_whole_cat
     removes and adds pool pages. No answer holds a withheld page or a page outside the pool, and at
     a limit above the pool each caller gets every matching page that it may read. A scene frame
     still answers as its video, which the kept rows name as its parent."""
-    from exomem.ranking_config import DEFAULT_RANKING
+    from evermatter.ranking_config import DEFAULT_RANKING
 
     hub, strays = "Knowledge Base/Notes/Hub", "Knowledge Base/Notes/Stray"
     link = "as [[Lantern Claim]] says."
@@ -2796,6 +3522,8 @@ def test_a_store_hub_find_gives_every_caller_the_hits_that_reading_the_whole_cat
 
     def check(caller, withheld):
         scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {json.dumps(sorted(withheld))}\n")
+        # A scene frame is absent from the graph's released rows until the scope-set pass reaches it (design D4).
+        timed_scope_pass(stored, writer)
         readable = {rel for rel, tag in tags.items() if caller == "owner" or tag not in withheld}
         # A window below the pool, the whole pool, and two words that the lanes combine differently.
         for query, limit in (("harbour", 5), ("harbour", 100), ("harbour keeper", 100)):
@@ -2842,7 +3570,7 @@ def test_a_stores_ordering_rows_equal_its_full_ranking_rows_field_for_field(stor
     must be the full ranking row's, including a status that is not a plain string."""
     import dataclasses
 
-    from exomem import find_types
+    from evermatter import find_types
 
     media = "Knowledge Base/media/lighthouse.mp4"
     pages = {
@@ -2904,20 +3632,20 @@ def test_a_stored_ranking_row_with_a_mistyped_text_field_declines_a_slim_read_as
         assert (result.readiness.complete, result.value) == (False, None), kwargs
 
 
-@pytest.mark.skipif(not os.environ.get("EXOMEM_ADMISSION_DRILL_REPORT"), reason="Explicit load drill")
+@pytest.mark.skipif(not os.environ.get("EVERMATTER_ADMISSION_DRILL_REPORT"), reason="Explicit load drill")
 # A mark overrides `--timeout`, so the dispatched drill at the load target sets its own limit here.
-@pytest.mark.timeout(int(os.environ.get("EXOMEM_ADMISSION_DRILL_TIMEOUT_SECONDS", "1800")))
+@pytest.mark.timeout(int(os.environ.get("EVERMATTER_ADMISSION_DRILL_TIMEOUT_SECONDS", "1800")))
 def test_restricted_admission_drill(stored, writer):  # noqa: F811
     """Measure a realistic hub before and after commits and owner-pass revision bumps."""
     import statistics
     import subprocess
 
-    from exomem.governance import membership
-    from exomem.request_latency_contract import load_contract
+    from evermatter.governance import membership
+    from evermatter.request_latency_contract import load_contract
 
-    links = int(os.environ.get("EXOMEM_ADMISSION_DRILL_LINKS", str(GENERATED)))
+    links = int(os.environ.get("EVERMATTER_ADMISSION_DRILL_LINKS", str(GENERATED)))
     # The degree sweep reads smaller hubs of the same corpus: the first `degree` pages also link to their anchor.
-    degrees = [int(value) for value in os.environ.get("EXOMEM_ADMISSION_DRILL_DEGREES", "").split(",") if value]
+    degrees = [int(value) for value in os.environ.get("EVERMATTER_ADMISSION_DRILL_DEGREES", "").split(",") if value]
     anchors = {degree: CLAIM if degree == links else f"{INSIGHTS}/Sweep {degree}.md" for degree in degrees}
     for rel in (CLAIM, EVIDENCE, RIVAL):
         write.commit(writer, put(rel, PAGES[rel].encode()))
@@ -2929,14 +3657,14 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                   sweep_degrees=tuple(degree for degree, anchor in anchors.items() if anchor != CLAIM))
     restrict_external(stored, 'tags: ["cohort-0"]')
     report = {"pages": GENERATED, "hub_links": links, "host": host_identity(),
-              "units_per_page": int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")), "samples": {}}
-    report_path = Path(os.environ["EXOMEM_ADMISSION_DRILL_REPORT"])
-    repeats = int(os.environ.get("EXOMEM_ADMISSION_DRILL_REPEATS", "3"))
+              "units_per_page": int(os.environ.get("EVERMATTER_ADMISSION_DRILL_UNITS", "0")), "samples": {}}
+    report_path = Path(os.environ["EVERMATTER_ADMISSION_DRILL_REPORT"])
+    repeats = int(os.environ.get("EVERMATTER_ADMISSION_DRILL_REPEATS", "3"))
     # The default callers and states are the ones a bar declares; a profile run names others, such as the cold process.
     declared = [cell.split("/") for cell in declared_store_load_cells(load_contract())]
-    callers = os.environ.get("EXOMEM_ADMISSION_DRILL_CALLERS", ",".join(dict.fromkeys(caller for caller, _, _ in declared))).split(",")
-    operations = os.environ.get("EXOMEM_ADMISSION_DRILL_OPERATIONS", "participants,find").split(",")
-    states = os.environ.get("EXOMEM_ADMISSION_DRILL_STATES", ",".join(dict.fromkeys(state for _, _, state in declared))).split(",")
+    callers = os.environ.get("EVERMATTER_ADMISSION_DRILL_CALLERS", ",".join(dict.fromkeys(caller for caller, _, _ in declared))).split(",")
+    operations = os.environ.get("EVERMATTER_ADMISSION_DRILL_OPERATIONS", "participants,find").split(",")
+    states = os.environ.get("EVERMATTER_ADMISSION_DRILL_STATES", ",".join(dict.fromkeys(state for _, _, state in declared))).split(",")
     for caller in callers:
         scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
         selector = '["cohort-0"]' if caller != "most withheld" else (
@@ -3015,9 +3743,11 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     while rederive.settle(stored, writer) == rederive.ADVANCED:
         pass
     first_pass = timed_scope_pass(stored, writer)
-    with read.snapshot(stored) as snapshot:
-        report["rows"] = {table: snapshot.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    # The drill counts whole tables, which the store guard denies on a request's reader.
+    with closing(connection.open_reader(connection.store_path(stored), governed=False)) as whole:
+        report["rows"] = {table: whole.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                           for table in ("store_pages", "semantic_units", "graph_nodes", "graph_edges")}
+    with read.snapshot(stored) as snapshot:
         if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_scope_set'").fetchone():
             report["scope_sets"] = {
                 **scope_sets.census(snapshot.connection, stored, scope_sets.current_basis(stored).epoch),
@@ -3027,7 +3757,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                 "pass": {"covered": first_pass["covered"], "seconds": first_pass["wall"], "batches": first_pass["batches"]},
             }
         if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_admission'").fetchone():
-            from exomem.governance import page_admission, policy
+            from evermatter.governance import page_admission, policy
 
             facts = snapshot.connection.execute("SELECT path, simple, subject FROM page_admission").fetchall()
             subjects = [page_admission._subject(raw, path) for path, simple, raw in facts if simple]
@@ -3044,7 +3774,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
         # is old and the pass derives them all. The epoch digests `VERSION`, so moving it here stands for a release.
         from unittest import mock
 
-        from exomem.collection_store import runtime
+        from evermatter.collection_store import runtime
 
         with mock.patch.object(scope_sets, "VERSION", scope_sets.VERSION + 1):
             moved = scope_sets.current_basis(stored).epoch
@@ -3070,11 +3800,11 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
             "constants": {"FOREGROUND_GRACE_SECONDS": runtime.FOREGROUND_GRACE_SECONDS,
                           "MAINTENANCE_DEFER_SECONDS": runtime.MAINTENANCE_DEFER_SECONDS},
         }
-    if profile_path := os.environ.get("EXOMEM_ADMISSION_DRILL_PROFILE"):
+    if profile_path := os.environ.get("EVERMATTER_ADMISSION_DRILL_PROFILE"):
         import cProfile
         import pstats
 
-        named = [cell for cell in os.environ.get("EXOMEM_ADMISSION_DRILL_PROFILE_CELLS", "").split(";") if cell]
+        named = [cell for cell in os.environ.get("EVERMATTER_ADMISSION_DRILL_PROFILE_CELLS", "").split(";") if cell]
         slowest = named or sorted(
             report["samples"],
             key=lambda cell: statistics.median(sample["ms"] for sample in report["samples"][cell]),
@@ -3132,5 +3862,5 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
         print(f"{row['verdict']}: {name} median {row['p50_ms']:.0f} ms of {row['samples']} against {row['ceiling_ms']}")
     print(f"target_reached: {report['budgets']['target_reached']}")
     # The workflow sets this; a local profile run reads the verdicts from the report instead.
-    if os.environ.get("EXOMEM_ADMISSION_DRILL_ASSERT_BUDGETS"):
+    if os.environ.get("EVERMATTER_ADMISSION_DRILL_ASSERT_BUDGETS") == "1":
         assert_store_load_budgets(report["budgets"])

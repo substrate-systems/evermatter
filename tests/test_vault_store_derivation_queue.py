@@ -8,6 +8,7 @@ generated vault in store mode, with the store thread's writer bound.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 import threading
@@ -16,7 +17,7 @@ from contextlib import ExitStack, closing, nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from itertools import zip_longest
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 import pytest
 from test_connector_boundary import PUBLIC_SCOPE, configured_boundary  # noqa: F401
@@ -31,7 +32,7 @@ from test_vault_store_write_path import (  # noqa: F401
     store_rows,
 )
 
-from exomem import (
+from evermatter import (
     commands,
     delete_directory,
     delete_file,
@@ -42,12 +43,12 @@ from exomem import (
     mutation_lock,
     writer_lease,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, preview, runtime
-from exomem.governance import egress, page_admission, policy
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault_store import (
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, preview, runtime, schema
+from evermatter.governance import egress, page_admission, policy
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import (
     derivation,
     derive,
     lineage_bindings,
@@ -611,9 +612,9 @@ def test_an_entity_whose_name_candidate_always_fails_lands_its_own_rows_on_its_r
 def test_an_owner_connections_read_that_the_budget_stops_reads_as_truncated_in_store_mode(served, writer, monkeypatch):  # noqa: F811
     """A bound store filters the owner's reads too, so a mark withheld from every filtered read left the
     owner's task leads without `links_truncated` when the read budget stopped the seek of their mentions."""
-    from exomem import request_budget, working_set
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import request_budget, working_set
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
     notes = [f"Knowledge Base/Notes/Registry use {number}.md" for number in range(3)]
@@ -926,8 +927,11 @@ def test_lineage_drain_resumes_overlapping_intents_while_an_older_receipt_stalls
 
     server = SimpleNamespace(
         root=served, runtime=writer.handle, _idle_released=lambda: False, _requests=(), _slice_cut=False,
-        _derivation_tenure=None, _derive_failing=False, _competing_maintenance=nullcontext,
+        _slice_ended=0.0, _derivation_tenure=None, _derive_failing=False,
+        _competing_maintenance=lambda _site, **_marks: nullcontext(),
     )
+    # The thread's own rule; with no queued request it never serves the queue before a slice.
+    server._serves_queue_first = MethodType(runtime.StoreServer._serves_queue_first, server)
     retry_at = derivation._stamp(derivation._now() + timedelta(days=1))
     with monkeypatch.context() as sliced:
         sliced.setattr(derivation, "drain", one_slice)
@@ -1025,7 +1029,7 @@ def test_a_drain_stopped_inside_its_transaction_leaves_its_intents_for_the_next_
 def test_a_write_can_cite_the_source_that_the_write_before_it_created(served, source_schema):  # noqa: F811
     """Two saves back to back, the second citing the first's Source by its reference: the citation
     resolves through identity rows, which the first save derived before it returned."""
-    from exomem import add, commands
+    from evermatter import add, commands
 
     with writer_lease.get_manager().mutation_guard(served):
         source = add.add(
@@ -1421,6 +1425,9 @@ def test_a_failed_batch_that_outlasts_a_slice_still_settles_one_page_of_its_revi
 
     derivation.drain(served.resolve(), writer, deadline=time.monotonic() + derivation.SLICE_SECONDS)
     after_one = store_rows(served, "SELECT path FROM store_derivation_queue")
+    # A retry time has whole-second resolution, so a live clock can make the failure due again within this drain.
+    frozen = derivation._now()
+    monkeypatch.setattr(derivation, "_now", lambda: frozen)
     derivation.drain(served.resolve(), writer, deadline=time.monotonic() + derivation.SLICE_SECONDS)
 
     assert after_one == [(bad,)], "the first drain derived the good page"
@@ -1484,7 +1491,8 @@ def test_a_failed_batch_is_not_taken_whole_again_on_each_turn_of_the_store_threa
 def test_a_check_beside_many_failed_pages_parses_each_of_them_once(served, writer, monkeypatch):  # noqa: F811
     """More pages whose derivation used up its attempts than one check reads, which stay queued for
     good while they fail: each check that reads every pending page parsed all of them again. Each
-    parses at most once for as long as the page is unchanged, and a page that changed is read anew."""
+    parses at most once for as long as the page is unchanged, and a page that changed is read anew.
+    A check by id reads only the pages whose commits recorded a claim to it, and these claim none."""
     save(served, HARBOUR, SMALL_TEXT.replace("Small", "Harbour"))
     failed = [f"Knowledge Base/Notes/Stuck {number}.md" for number in range(derivation.UNDERIVED_CAP + 44)]
     commit_pending_pages(served, writer, monkeypatch, len(failed), "Stuck")
@@ -1499,7 +1507,7 @@ def test_a_check_beside_many_failed_pages_parses_each_of_them_once(served, write
         memory_refs.store_owners_by_prefix(served, "a")
 
     assert sorted(links) == sorted(failed), "a check parsed a failed page's links more than once"
-    assert sorted(identities) == sorted(failed), "a check parsed a failed page's identity more than once"
+    assert identities == [], "a check by id parsed failed pages that claim no id"
 
     # A save to one of them changes its bytes: a check that served the old parse would miss its link.
     with monkeypatch.context() as patch:
@@ -1627,7 +1635,7 @@ def test_a_fenced_owner_reads_about_pending_lineage_without_waiting_or_seeing_la
     monkeypatch.setattr(runtime, "drains", lambda _root: True)
     waited = []
 
-    def observe_wait(still_held_back, _seconds):
+    def observe_wait(still_held_back, _seconds, *, may_progress):
         waited.append(still_held_back())
         return False
 
@@ -1645,15 +1653,15 @@ def test_a_fenced_owner_reads_about_pending_lineage_without_waiting_or_seeing_la
 def test_personal_recall_waits_for_cross_page_replacement_rows(served, writer, monkeypatch):  # noqa: F811
     from test_context_catalogue import _built
 
-    from exomem import commands
-    from exomem.collection_store.preview import unbound
-    from exomem.governance.principal import library_scope
+    from evermatter import commands
+    from evermatter.collection_store.preview import unbound
+    from evermatter.governance.principal import library_scope
 
     save(served, "Knowledge Base/Notes/Observations/Beacon.md", (
         "---\ntype: insight\nstatus: active\nstance: true\n---\n\n"
         "## Claim\n- category: rule\n- id: earlier\n\nThe beacon flashes every eight seconds.\n"
     ))
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     recall = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     with unbound(), library_scope():
         lexstore.ensure_fresh(served)
@@ -1706,7 +1714,8 @@ def test_a_reader_does_not_wait_for_a_write_that_committed_after_it_began(
     def search():
         with read.request_snapshot(served, catch_up=True), read.snapshot(served) as view:
             seen.extend(path for (path,) in view.connection.execute(
-                "SELECT path FROM pages WHERE path IN (?, ?)", (SMALL, later)
+                f"SELECT path FROM {lexstore.lexical_source(view.connection, 'pages')} WHERE path IN (?, ?)",
+                (SMALL, later),
             ))
         answered.set()
 
@@ -1730,3 +1739,41 @@ def test_a_reader_does_not_wait_for_a_write_that_committed_after_it_began(
 
     assert answered_first == [True], "the reader waited for the save that committed after it began"
     assert seen == [SMALL]
+
+
+def test_the_upgrade_records_the_ids_that_the_pages_queued_by_the_earlier_schema_claim(tmp_path, monkeypatch):
+    """Pages that wait for derivation when the store upgrades: the earlier schema recorded no claim
+    for them. A page left with no claim ('') would never show to a read by its id until its rows
+    arrive, so that read could miss it; one left unknown (NULL) makes every such read parse all the
+    waiting pages again. A reader that opens the store before its writer migrates it finds no claims
+    and reads every waiting page, as the earlier release did."""
+    tide = "6f1c8e9a-2b4d-4c3e-9a7f-1d2e3f4a5b6c"
+    pages = {
+        "Knowledge Base/Notes/Tide table.md": f"---\ntitle: Tide table\nexomem_id: {tide}\n---\n# Tide table\n".encode(),
+        "Knowledge Base/Notes/Shopping.md": b"# Shopping\n",
+    }
+    deleted = "Knowledge Base/Notes/Old tide table.md"
+    store = tmp_path / "collections.sqlite"
+    with monkeypatch.context() as earlier:
+        earlier.setattr(schema, "SCHEMA_VERSION", schema.ID_CLAIMS_SCHEMA_VERSION - 1)
+        with connection.open_writer(store, lease_check=lambda: True) as handle, handle.transaction() as tx:
+            for path, body in pages.items():
+                tx.execute(
+                    "INSERT INTO store_pages(path, body, sha256, size, revision) VALUES (?, ?, ?, ?, 1)",
+                    (path, body, hashlib.sha256(body).hexdigest(), len(body)),
+                )
+            tx.executemany(
+                "INSERT INTO store_derivation_queue(path, revision, operation, queued_at) "
+                "VALUES (?, 1, 'derive', '2026-12-05T09:00:00Z')",
+                [(path,) for path in (*pages, deleted)],
+            )
+
+    with closing(sqlite3.connect(store)) as earlier_store:
+        before = derivation.claimants(earlier_store, [tide])
+    with connection.open_writer(store, lease_check=lambda: True) as handle:
+        claims = dict(handle.connection.execute("SELECT path, claim FROM store_derivation_queue"))
+        after = derivation.claimants(handle.connection, [tide])
+
+    assert before is None
+    assert claims == {"Knowledge Base/Notes/Tide table.md": tide, "Knowledge Base/Notes/Shopping.md": "", deleted: ""}
+    assert after == ["Knowledge Base/Notes/Tide table.md"]

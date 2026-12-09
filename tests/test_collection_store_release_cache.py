@@ -9,13 +9,14 @@ from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path,
 from test_collection_store_writer import store as store
 from test_governance_egress import SCOPE_ID, _external, write_rule, write_scope
 
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import governance
-from exomem.collection_store.preview import preview_store
-from exomem.governance import connector_boundary, membership
-from exomem.governance.principal import request_scope
-from exomem.record_memory import record_memory
+from evermatter import context_refs
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import governance
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance import connector_boundary, membership
+from evermatter.governance.principal import request_scope
+from evermatter.record_memory import record_memory
 
 
 def test_warm_nonuniform_writes_classify_only_the_changed_subject_across_bindings(store, tmp_path, monkeypatch):
@@ -49,7 +50,7 @@ def test_warm_nonuniform_writes_classify_only_the_changed_subject_across_binding
     finally:
         store.connection.set_trace_callback(None)
     assert second["outcome"] == "committed"
-    assert classified == [(collections.record_ref(CID, KEY),)]
+    assert classified == [(context_refs.stored(collections.record_ref(CID, KEY)),)]
     assert not any("FROM items WHERE collection_id=" in statement and "item_key" not in statement.partition("WHERE")[2]
                    for statement in statements if statement.startswith("SELECT row_id,item_key"))
     assert store.connection.execute("SELECT row_version FROM items WHERE item_key=?", (KEY,)).fetchone() == (2,)
@@ -182,7 +183,7 @@ def test_unreported_sql_cannot_borrow_or_publish_a_warm_release(store, tmp_path,
     """A sibling change must invalidate both proposed and committed authority."""
     from test_due_state_bulk_carriers import _command
 
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     text = manifest_text().replace("    count:", "    tags: {type: array, items: {type: string}}\n    count:")
     store.create_collection(manifest_path(), text, why="create")
@@ -232,7 +233,7 @@ def test_unreported_sql_cannot_borrow_or_publish_a_warm_release(store, tmp_path,
 
 def test_unexplained_transaction_rollback_does_not_leave_released_subject_metadata(store):
     """Joining trusted SQL must not retain its proposed release after rollback."""
-    from exomem.collection_store import history
+    from evermatter.collection_store import history
 
     text = manifest_text().replace("    count:", "    tags: {type: array, items: {type: string}}\n    count:")
     store.create_collection(manifest_path(), text, why="create")
@@ -265,7 +266,7 @@ def test_unexplained_transaction_rollback_does_not_leave_released_subject_metada
 
 def test_warm_complete_release_rechecks_lifecycle_even_without_a_row_change(store, tmp_path, monkeypatch):
     """A fresh tombstone snapshot must invalidate a previously complete mutation release."""
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     create(store)
     store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
@@ -274,7 +275,9 @@ def test_warm_complete_release_rechecks_lifecycle_even_without_a_row_change(stor
     with request_scope(writer):
         assert store.inspect_collection(CID)["coverage"]["committed"] == 1
         store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
-    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({collections.record_ref(CID, KEY)}))
+    # The tombstone set holds the stored spelling of each reference, as lifecycle builds it.
+    withdrawn = context_refs.stored(collections.record_ref(CID, KEY))
+    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({withdrawn}))
     before = tuple(store.connection.iterdump())
     with request_scope(writer):
         assert store.inspect_collection(CID)["coverage"]["committed"] == 0
@@ -285,7 +288,7 @@ def test_warm_complete_release_rechecks_lifecycle_even_without_a_row_change(stor
 
 def test_warm_inspection_keeps_l0_and_policy_denial_receipts_distinct(store, monkeypatch):
     """A cached L6 policy result cannot override a fresh tombstone's L0 receipt."""
-    from exomem.governance import egress, lifecycle
+    from evermatter.governance import egress, lifecycle
 
     create(store)
     for key in (KEY, OTHER, "33333333-3333-4333-8333-333333333333"):
@@ -299,7 +302,8 @@ def test_warm_inspection_keeps_l0_and_policy_denial_receipts_distinct(store, mon
     who = _external()
     with preview_store(store.root, store.handle), request_scope(who):
         store.inspect_collection(CID)
-        monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({collections.record_ref(CID, KEY)}))
+        withdrawn = context_refs.stored(collections.record_ref(CID, KEY))
+        monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({withdrawn}))
         with egress.disclosure_boundary(store.root, "inspect") as collector:
             result = store.inspect_collection(CID)
             actual = egress._bounded_outcomes(collector.outcomes)
@@ -324,7 +328,7 @@ def test_warm_canonical_release_never_reuses_session_authority(store, monkeypatc
     """Unchanged canonical rows cannot keep a grant whose current authority is gone."""
     from test_collection_store_governance import NOW, inspection_token, redeem, session
 
-    from exomem.governance import store as authority_store
+    from evermatter.governance import store as authority_store
 
     create(store)
     store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
@@ -362,11 +366,11 @@ def test_postcommit_advisory_does_not_reuse_a_revoked_session_grant(store, tmp_p
 
     from test_collection_store_governance import _record_writer, redeem, session
 
-    from exomem import due_state, records
-    from exomem.collection_store.preview import bound_writer
-    from exomem.governance import egress, membership, policy
-    from exomem.governance import store as authority_store
-    from exomem.governance.decisions import decide
+    from evermatter import due_state, records
+    from evermatter.collection_store.preview import bound_writer
+    from evermatter.governance import egress, membership, policy
+    from evermatter.governance import store as authority_store
+    from evermatter.governance.decisions import decide
 
     create(store)
     source = "Knowledge Base/Notes/private.md"
@@ -504,7 +508,7 @@ def test_audience_churn_keeps_fitting_inspection_contributions_incremental(store
     """A narrower audience must not strand a fitting collection on the full-scan path."""
     from test_collection_store_bulk import _evidence, bulk
 
-    from exomem import record_formats
+    from evermatter import record_formats
 
     _create_filename_collection(store)
     _evidence(store.root)
@@ -543,7 +547,7 @@ def test_grant_only_release_change_refreshes_a_warm_filename_group(store, monkey
     """Revoking one row changes an unchanged, still-granted sibling's collision suffix."""
     from test_collection_store_governance import inspection_token, redeem, session
 
-    from exomem.governance import store as authority_store
+    from evermatter.governance import store as authority_store
 
     _create_filename_collection(store)
     store.append_record(CID, item={"title": "Straße", "count": 1}, item_key=KEY, why="seed")
@@ -559,7 +563,7 @@ def test_grant_only_release_change_refreshes_a_warm_filename_group(store, monkey
         conn = authority_store.open_authorization_session_connection(store.root)
         try:
             conn.execute("UPDATE governance_session_grants SET status='revoked' WHERE json_extract(paths,'$[0]')=?",
-                         (collections.record_ref(CID, KEY),))
+                         (context_refs.stored(collections.record_ref(CID, KEY)),))
             conn.commit()
         finally:
             conn.close()

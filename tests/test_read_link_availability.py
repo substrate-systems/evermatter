@@ -5,9 +5,9 @@ from __future__ import annotations
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from exomem import freshness, mode, readiness
-from exomem import vault as vault_module
-from exomem.file_watcher import FileWatcher
+from evermatter import freshness, mode, readiness
+from evermatter import vault as vault_module
+from evermatter.file_watcher import FileWatcher
 
 TARGET = "Knowledge Base/Notes/link-target.md"
 SOURCE = "Knowledge Base/Notes/link-source.md"
@@ -25,7 +25,7 @@ def _seed(vault):
 
 def test_existing_owner_restores_links_without_holding_cold_readers(vault, monkeypatch):
     """A held background scan cannot stop concurrent readers or defeat quiet laziness."""
-    from exomem.link_summary import link_summary
+    from evermatter.link_summary import link_summary
 
     _seed(vault)
     monkeypatch.setattr(mode, "preload_cpu_caches", lambda: False)

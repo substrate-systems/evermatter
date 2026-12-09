@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import threading
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -28,21 +30,23 @@ from test_graph_deferred_queue import _seed_live_freshness
 from test_private_vocabulary_instances import private_instances as private_instances
 from test_working_set_withheld_twins import _withhold
 
-from exomem import (
+from evermatter import (
     commands,
+    context_refs,
     embeddings,
     epistemic_graph,
     freshness,
     index_sync,
     lexstore,
+    memory_refs,
     readiness,
     recall_space,
     request_budget,
     topic_brief,
 )
-from exomem import find as find_module
-from exomem.embedding_index import EmbeddingIndex
-from exomem.governance import egress, principal
+from evermatter import find as find_module
+from evermatter.embedding_index import EmbeddingIndex
+from evermatter.governance import egress, principal
 
 NOTES = "Knowledge Base/Notes/Insights"
 SOURCES = "Knowledge Base/Sources/Articles"
@@ -55,7 +59,8 @@ def _id(name: str) -> str:
 
 
 def _ref(name: str) -> str:
-    return f"exomem://memory/{_id(name)}"
+    """The ref a brief serves for one page, in the emitted spelling."""
+    return memory_refs.memory_ref(_id(name))
 
 
 def _put(vault: Path, rel: str, text: str) -> None:
@@ -90,7 +95,7 @@ def _vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str = "vault")
     vault = tmp_path / name
     vault.mkdir()
     initialize_vault_state_offline(vault, source="topic brief fixture")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     return vault
 
 
@@ -146,7 +151,8 @@ def test_a_hub_brief_serves_conclusions_sources_and_open_questions(tmp_path, mon
 
     brief = _read(vault, f"{NOTES}/hub.md")
 
-    assert brief["ref"] == f"exomem://brief/{_id('hub')}" and brief["state"] == "ready"
+    assert brief["ref"] == f"{context_refs.SCHEME}://brief/{_id('hub')}"
+    assert brief["state"] == "ready"
     assert brief["seed"]["ref"] == _ref("hub")
     conclusions = [item for item in brief["items"] if item["section"] == "conclusions"]
     assert [(item["kind"], item["text"]) for item in conclusions] == [
@@ -288,7 +294,7 @@ def _survey_world(vault: Path) -> list[str]:
 
 def _plant_vectors(vault: Path, monkeypatch: pytest.MonkeyPatch, vectors: dict[str, Any]) -> None:
     """One resident recall chunk per page: the sidecar and the matrix are real, the encoder is out of the loop."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(readiness, "should_defer", lambda component: False)
     monkeypatch.setattr(recall_space, "resident_fingerprint", lambda model: FINGERPRINT)
     recall = embeddings.get_embedding_index(vault)
@@ -567,7 +573,8 @@ def test_changed_since_names_what_this_principal_has_not_read(tmp_path, monkeypa
     assert owner["state"] == "changed"
     assert [item["ref"] for item in owner["new"]] == [_ref("sister-two")]
     assert [(item["ref"], item["updated"]) for item in owner["changed"]] == [(_ref("hub"), "2026-10-01")]
-    assert owner["removed"] == [_ref("sister-one")]
+    # The watermark keeps each member in the stored spelling, and `removed` echoes it as stored.
+    assert owner["removed"] == [context_refs.stored(_ref("sister-one"))]
     assert f"{_ref('hub')}#fresh-claim" in owner["new_units"] and f"{_ref('sister-two')}#lamp" in owner["new_units"]
     # A watermark belongs to its principal: a second principal still has the whole brief to read.
     assert _read(vault, hub, PARTNER)["changed_since"] == {"state": "first_read"}
@@ -597,7 +604,7 @@ def test_two_clients_of_one_owner_with_different_ceilings_keep_separate_watermar
     vault: Path, configured_boundary, monkeypatch
 ) -> None:
     """A client that reads less than another is not told that the other's pages left the brief."""
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _, authenticate = configured_boundary
     limited, full = authenticate("limited"), authenticate("full")
     _note(vault, "public-hub", "See [[private-sister]].\n\n## Claim\n- id: hub-claim\n\nThe hub is open.\n", head="project: public-project\n")
@@ -630,7 +637,7 @@ def test_a_brief_the_terminal_guard_withholds_does_not_advance_the_watermark(tmp
 
 
 def test_a_watermark_cut_at_its_unit_bound_says_so_instead_of_listing_the_rest_as_new(tmp_path, monkeypatch) -> None:
-    from exomem import brief_watermarks
+    from evermatter import brief_watermarks
 
     monkeypatch.setattr(brief_watermarks, "MAX_UNITS", 2)
     vault = _vault(tmp_path, monkeypatch)
@@ -649,9 +656,9 @@ def test_a_private_registry_change_with_no_page_edit_ends_the_cached_brief(
     vault: Path, private_instances, monkeypatch
 ) -> None:
     """A page's own instance can reinterpret its units, so the cache key names the instances' registries too."""
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter.vocabulary import instances, registry_spec
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     full = private_instances("full")
     _note(
         vault, "private-interpretation", "## Container\n\n### Protocol\n- id: local-protocol\n\nPrivate procedure with a stable address.\n",
@@ -770,6 +777,42 @@ def test_a_withheld_spoke_leaves_the_row_bound_where_a_vault_without_it_would(tm
     assert served["missing"] == []
 
 
+def test_an_edge_that_a_withheld_page_authored_cannot_crowd_the_row_bound(tmp_path, monkeypatch) -> None:
+    """A row counts only when its authoring page is released too, even when both its ends are visible."""
+    monkeypatch.setattr(topic_brief, "STEP_ROWS", 6, raising=False)
+    monkeypatch.setattr(topic_brief, "PAGE_ROWS_FLOOR", 1, raising=False)
+
+    def world(name: str, *, withheld_author: bool) -> Path:
+        vault = _vault(tmp_path, monkeypatch, name)
+        _note(vault, "hub", "Spokes: " + " ".join(f"[[spoke-{n}]]" for n in range(5)) + "\n")
+        for n in range(5):
+            _note(vault, f"spoke-{n}", f"Spoke {n} is a short one.\n", updated=f"2026-09-{n + 1:02d}")
+        if withheld_author:
+            _note(vault, "classified", "Links: " + " ".join(f"[[spoke-{n}]]" for n in range(5)) + "\n")
+            _withhold(vault, f"{NOTES}/classified.md", ceiling=0)
+        _index(vault)
+        if withheld_author:
+            # The withheld page's edges are re-pointed to start at the hub: both ends visible, author withheld.
+            with closing(sqlite3.connect(epistemic_graph.sidecar_path(vault))) as conn, conn:
+                (hub,) = conn.execute(
+                    "SELECT DISTINCT src_key FROM graph_edges WHERE source_path = ?", (f"{NOTES}/hub.md",),
+                ).fetchone()
+                moved = conn.execute(
+                    "UPDATE graph_edges SET src_key = ? WHERE source_path = ?", (hub, f"{NOTES}/classified.md"),
+                ).rowcount
+                assert moved == 5
+            topic_brief._CACHE.clear()
+        _reset_caches()
+        return vault
+
+    with_author, without_author = world("with", withheld_author=True), world("without", withheld_author=False)
+
+    served = _read(with_author, f"{NOTES}/hub.md", _external())
+
+    assert served == _read(without_author, f"{NOTES}/hub.md", _external())
+    assert served["missing"] == []
+
+
 def test_a_hub_that_cites_many_sources_still_serves_every_sister_note(tmp_path, monkeypatch) -> None:
     """A step's row bound counts rows by what they can yield, so many cited Sources cannot crowd a linked note out of the walk."""
     monkeypatch.setattr(topic_brief, "STEP_ROWS", 16, raising=False)
@@ -835,7 +878,7 @@ def test_a_cut_source_list_counts_what_it_left_out(tmp_path, monkeypatch) -> Non
 
 def test_brief_reads_and_refusals_are_counted_in_series_of_their_own(tmp_path, monkeypatch) -> None:
     """A brief read is also a `read_page` call, so its series must stay off `exomem_tool_*`, where a sum would count it twice."""
-    from exomem import metrics
+    from evermatter import metrics
 
     vault = _vault(tmp_path, monkeypatch)
     _hub_world(vault)
@@ -900,7 +943,7 @@ def test_a_brief_pages_with_a_signed_continuation_and_refuses_it_once_the_brief_
 def test_the_mcp_surface_serves_the_brief_the_library_serves(vault: Path, monkeypatch) -> None:
     from fastmcp import Client
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _hub_world(vault)
     mcp = _surface_server(monkeypatch)
 
@@ -914,7 +957,7 @@ def test_the_mcp_surface_serves_the_brief_the_library_serves(vault: Path, monkey
     in_process = _read(vault, f"{NOTES}/hub.md")
 
     drop = ("changed_since",)  # the first read advanced the watermark both calls share
-    assert over_mcp["ref"].startswith("exomem://brief/") and over_mcp["items"]
+    assert over_mcp["ref"].startswith(f"{context_refs.SCHEME}://brief/") and over_mcp["items"]
     assert {k: v for k, v in over_mcp.items() if k not in drop} == {k: v for k, v in in_process.items() if k not in drop}
 
 
@@ -925,8 +968,8 @@ def test_the_mcp_surface_serves_the_brief_the_library_serves(vault: Path, monkey
 def test_a_topic_brief_reports_its_deadline_during_a_held_title_lookup(vault: Path, monkeypatch, lock) -> None:
     from fastmcp import Client
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RESOLVER_WARM", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RESOLVER_WARM", "1")
     _hub_world(vault)
     mcp = _surface_server(monkeypatch)
     holding = threading.Event()
@@ -956,7 +999,7 @@ def test_a_topic_brief_reports_its_deadline_during_a_held_title_lookup(vault: Pa
             try:
                 with monkeypatch.context() as patch:
                     patch.setattr(find_module, "shared_resolver", resolve_with_lock_held)
-                    patch.setenv("EXOMEM_MCP_REQUEST_BUDGET_SECONDS", str(seconds))
+                    patch.setenv("EVERMATTER_MCP_REQUEST_BUDGET_SECONDS", str(seconds))
                     started = time.monotonic()
                     cut = await client.call_tool("read_page", {"page": "hub", "part": "brief"})
                     assert time.monotonic() - started < seconds + request_budget.DELIVERY_RESERVE_SECONDS

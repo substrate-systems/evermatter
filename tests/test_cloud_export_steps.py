@@ -20,10 +20,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import cloud_export, cloud_export_steps, media_store, originals, vault_portability
-from exomem.governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
-from exomem.kbdir import kb_dirname
-from exomem.trash_metadata import METADATA_SUFFIX, TRASH_SUBPATH
+from evermatter import cloud_export, cloud_export_steps, media_store, originals, vault_portability
+from evermatter.governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
+from evermatter.kbdir import kb_dirname
+from evermatter.trash_metadata import METADATA_SUFFIX, TRASH_SUBPATH
 from tests.test_cloud_export import CELL, PartStore, storage  # noqa: F401
 from tests.test_media_collection import Cell, cell  # noqa: F401
 from tests.test_media_store import _offload, _stored, selected_store  # noqa: F401
@@ -59,7 +59,7 @@ def _trash_companion(vault: Path, path: Path) -> Path:
 def _start_phase(log: Path, *args: str) -> subprocess.Popen:
     # Each step is its own process, as each is its own Job step on a cell; one shared process would let a step
     # inherit another's state.
-    return subprocess.Popen([sys.executable, "-m", "exomem", "cell-export", *args, "--termination-log", str(log)],
+    return subprocess.Popen([sys.executable, "-m", "evermatter", "cell-export", *args, "--termination-log", str(log)],
                             env=dict(os.environ), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
@@ -74,10 +74,11 @@ def _phase(log: Path, *args: str) -> dict:
     return _finish_phase(_start_phase(log, *args), log)
 
 
-def _verify_remote(url: str, *, archive_bytes: int, archive_sha256: str, max_bytes: int = PLENTY) -> dict:
+def _verify_remote(url: str, *, export_id: str, archive_bytes: int, archive_sha256: str,
+                   max_bytes: int = PLENTY) -> dict:
     # A refusal's detail names the cause; a bare `match=` on the code would drop it.
     try:
-        return cloud_export.verify_remote_export(url, cell_id=CELL, archive_bytes=archive_bytes,
+        return cloud_export.verify_remote_export(url, cell_id=CELL, export_id=export_id, archive_bytes=archive_bytes,
                                                  archive_sha256=archive_sha256, max_bytes=max_bytes)
     except cloud_export.ExportRefused as error:
         pytest.fail(f"{error.code} {error.detail}")
@@ -88,8 +89,8 @@ def test_an_export_carries_every_member_and_each_evicted_original_byte_identical
     """Defect: the archive omits an evicted original, live or in Trash, or a note whose companion header cannot be
     read, or carries what the runtime wrote after the pause."""
     vault = cell.vault
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     cached = cell.original("cached.txt", b"cached bytes")
     _offload(vault, cached)
     evicted = cell.original("evicted.txt", b"evicted bytes")
@@ -188,7 +189,7 @@ def test_a_member_that_the_pack_cannot_reproduce_fails_the_export(vault: Path, s
     spool = staging / cloud_export_steps.EXPORT_DIR / cloud_export_steps.SPOOL_NAME
     assert not (spool / cloud_export_steps.END_NAME).exists()
     with pytest.raises(cloud_export.ExportRefused, match="^EXPORT_FAILED$"):
-        cloud_export_steps.upload(staging, ["https://storage.invalid/part-1"], sleep=pytest.fail)
+        cloud_export_steps.upload(staging, lambda number: "https://storage.invalid/part-1", max_parts=1, sleep=pytest.fail)
 
 
 def test_an_evicted_original_behind_a_companion_that_cannot_be_read_is_archived(vault: Path, selected_store,  # noqa: F811
@@ -350,7 +351,7 @@ def test_an_evicted_original_above_the_librarys_per_file_default_passes_the_plan
     PartStore.objects["/archive?versionId=exact"] = (
         staging / cloud_export_steps.EXPORT_DIR / cloud_export_steps.SPOOL_NAME / "part-00001").read_bytes()
     verified = _verify_remote(f"{storage['base']}/archive?versionId=exact",
-                              archive_bytes=packed["bytes"], archive_sha256=packed["sha256"])
+                              export_id=export_id, archive_bytes=packed["bytes"], archive_sha256=packed["sha256"])
 
     assert (packed["parts"], packed["evicted"], verified["verified"]) == (1, 1, True)
 

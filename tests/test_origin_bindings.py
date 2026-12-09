@@ -6,13 +6,21 @@ from pathlib import Path
 import pytest
 from granted_writer import grant_writer
 
-from exomem import origin_bindings, provenance, semantic_index, source_closure
-from exomem.governance import egress
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.vault import PlannedWrite, batch_atomic_write
+from evermatter import (
+    context_refs,
+    memory_refs,
+    origin_bindings,
+    provenance,
+    semantic_index,
+    source_closure,
+)
+from evermatter.governance import egress
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.vault import PlannedWrite, batch_atomic_write
 
 _ID = "12345678-1234-5678-1234-567812345678"
-_REF = f"exomem://memory/{_ID}"
+# A resolved input's root is a reference this release emits.
+_REF = memory_refs.memory_ref(_ID)
 _PATH = "Knowledge Base/Sources/original.md"
 _SOURCE_SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAA"  # the scope `_write_source_rule` gives Sources/**
 
@@ -39,8 +47,9 @@ def _write(
     page.parent.mkdir(parents=True, exist_ok=True)
     content = f"---\ntype: source\nexomem_id: {identity}\n{metadata}---\n\n{body}"
     page.write_text(content, encoding="utf-8")
+    # The binding as an earlier release wrote it into an origin carrier: the stored spelling.
     return {
-        "reference": f"exomem://memory/{identity}",
+        "reference": context_refs.stored(memory_refs.memory_ref(identity)),
         "version": provenance.evidence_version(content),
     }
 
@@ -261,7 +270,7 @@ def test_source_rewrite_cannot_change_evidence_under_a_backlink_exception(vault:
 
 def test_two_bound_recaps_and_a_unit_still_supply_one_owned_episode_root(vault: Path) -> None:
     """Repeated recorder inputs and selected units share the verified episode, not page IDs."""
-    from exomem.episode_recovery import EpisodeInputOwner
+    from evermatter.episode_recovery import EpisodeInputOwner
 
     metadata = "source_type: episode\nepisode: shared-conversation\n"
     first = _write(vault, "- [finding] First retained observation ^first\n", metadata=metadata)
@@ -308,7 +317,7 @@ def test_recaps_cannot_establish_a_root_from_labels_alone(vault: Path) -> None:
 
 def test_note_authoring_refuses_a_stale_retained_origin_before_publication(vault: Path) -> None:
     """The ordinary writer must not publish new attribution to an old input version."""
-    from exomem import note
+    from evermatter import note
 
     binding = _write(vault, "Original evidence.\n", metadata="ingested_into: []\n")
     content = (
@@ -340,7 +349,7 @@ def test_note_authoring_refuses_a_stale_retained_origin_before_publication(vault
 
 def test_note_commits_backlink_and_edits_preserve_existing_stale_attribution(vault: Path) -> None:
     """A real create succeeds; editing its claim cannot rebind old attribution."""
-    from exomem import edit, note
+    from evermatter import edit, note
 
     binding = _write(vault, "Original evidence.\n", metadata="ingested_into: []\n")
     block = provenance.encode_origin(
@@ -378,7 +387,7 @@ def test_note_commits_backlink_and_edits_preserve_existing_stale_attribution(vau
 
 def test_edit_refuses_new_origin_metadata_bound_to_stale_evidence(vault: Path) -> None:
     """Adding attribution on an existing page uses the same input gate as creation."""
-    from exomem import edit, note
+    from evermatter import edit, note
 
     binding = _write(vault, "Original evidence.\n")
     block = provenance.encode_origin(
@@ -411,8 +420,8 @@ def test_note_rolls_back_if_input_permission_narrows_after_publication(
     """Production creation must wire the final policy gate, not just prepare inputs."""
     from test_episode_recovery import _write_source_rule
 
-    from exomem import note
-    from exomem import vault as vault_module
+    from evermatter import note
+    from evermatter import vault as vault_module
 
     binding = _write(vault, "Original evidence.\n", metadata="ingested_into: []\n")
     before = (vault / _PATH).read_text(encoding="utf-8")
@@ -449,7 +458,7 @@ def test_note_rolls_back_if_input_permission_narrows_after_publication(
 
 def test_note_fills_the_exact_output_fingerprint_but_edits_never_rebind_it(vault: Path) -> None:
     """Public authoring binds one unit; later edits preserve rather than refresh its proof."""
-    from exomem import edit, note
+    from evermatter import edit, note
 
     binding = _write(vault, "Original evidence.\n")
     authored = {
@@ -503,7 +512,7 @@ def test_note_fills_the_exact_output_fingerprint_but_edits_never_rebind_it(vault
 
 def test_note_refuses_an_authored_wrong_output_fingerprint(vault: Path) -> None:
     """Supplying a fingerprint must not be treated like requesting an omitted one."""
-    from exomem import note
+    from evermatter import note
 
     binding = _write(vault, "Original evidence.\n")
     block = provenance.encode_origin(
@@ -536,7 +545,7 @@ def test_reviewed_note_commit_reproduces_the_normalized_origin_effect(
     vault: Path, layout: str
 ) -> None:
     """Omitted fingerprints must seal the same effect in validation and commitment."""
-    from exomem import note
+    from evermatter import note
 
     binding = _write(vault, "Original evidence.\n")
     block = provenance.encode_origin(
@@ -585,7 +594,7 @@ def test_reviewed_note_commit_reproduces_the_normalized_origin_effect(
 
 def test_unrelated_crlf_append_preserves_existing_multiline_origin_metadata(vault: Path) -> None:
     """Raw CRLF carry-through must not become new attribution after LF semantic parsing."""
-    from exomem import append_to_file, note
+    from evermatter import append_to_file, note
 
     binding = _write(vault, "Original evidence.\n")
     payload = {"inputs": {"original": binding}, "assessments": [], "bindings": []}
@@ -618,7 +627,7 @@ def test_unrelated_crlf_append_preserves_existing_multiline_origin_metadata(vaul
 def _parent_with_origin(vault: Path, *, configured: bool) -> tuple[object, str]:
     from test_episode_recovery import _write_source_rule
 
-    from exomem import note
+    from evermatter import note
 
     binding = _write(vault, "Original evidence.\n")
     if configured:
@@ -674,7 +683,7 @@ def test_public_parent_read_removes_the_whole_unreleased_origin_payload(
     """An unreleased or unavailable input hides its whole carrier, never the released claim."""
     from test_episode_recovery import _write_source_rule
 
-    from exomem import commands
+    from evermatter import commands
 
     created, rationale = _parent_with_origin(vault, configured=True)
     parent = vault / created.path
@@ -705,7 +714,7 @@ def test_an_unclosed_fence_above_an_unreleased_carrier_never_discloses_it(vault:
     """Code context decides what a writer may author, never what a restricted reader sees."""
     from test_episode_recovery import _write_source_rule
 
-    from exomem import commands
+    from evermatter import commands
 
     created, rationale = _parent_with_origin(vault, configured=True)
     _hand_edit_above_carrier(vault / created.path, "```\n")
@@ -722,7 +731,7 @@ def test_stale_or_unconfigured_origin_stays_readable_as_written(
     vault: Path, input_change: str
 ) -> None:
     """Staleness is accounting state; with no file policy, nothing is projected at all."""
-    from exomem import commands
+    from evermatter import commands
 
     created, rationale = _parent_with_origin(vault, configured=input_change == "stale")
     _write(vault, "Changed original evidence.\n")
@@ -744,7 +753,7 @@ def test_search_never_matches_text_that_lives_only_in_an_origin_carrier(
     Every audience searches the same fields, so a hand edit that pushes the
     carrier into code must not turn its payload into searchable text.
     """
-    from exomem import commands
+    from evermatter import commands
 
     created, rationale = _parent_with_origin(vault, configured=True)
     _hand_edit_above_carrier(vault / created.path, prefix)
@@ -761,7 +770,7 @@ def test_search_never_matches_text_that_lives_only_in_an_origin_carrier(
 
 def test_a_restricted_pack_never_ledes_with_a_carrier_pushed_into_code(vault: Path) -> None:
     """A packed page's lede is prose for every audience, never an indented carrier."""
-    from exomem import commands
+    from evermatter import commands
 
     created, rationale = _parent_with_origin(vault, configured=True)
     _hand_edit_above_carrier(vault / created.path, "    ")
@@ -778,7 +787,7 @@ def test_the_owner_reads_a_fenced_carrier_example_as_written_in_a_configured_vau
     """Nothing is withheld from the owner, so a documented example stays literal."""
     from test_episode_recovery import _write_source_rule
 
-    from exomem import commands, note
+    from evermatter import commands, note
 
     _write_source_rule(vault, ceiling=6)
     example = "```\n<!-- exomem-origin:v1 {\"example\":true} -->\n```\n"
@@ -797,8 +806,8 @@ def test_the_owner_reads_a_fenced_carrier_example_as_written_in_a_configured_vau
 
 def test_an_excerpt_never_starts_with_released_origin_metadata(vault: Path) -> None:
     """An excerpt-level reader gets prose, even when the carrier's inputs are released."""
-    from exomem import commands
-    from exomem.governance import membership, policy
+    from evermatter import commands
+    from evermatter.governance import membership, policy
 
     created, rationale = _parent_with_origin(vault, configured=True)
     root = vault / "Knowledge Base" / "_Governance"
@@ -826,7 +835,7 @@ def test_unassessed_parent_payload_is_hidden_but_raw_capture_is_uninterpreted(va
     """Legacy unsupported attribution cannot leak; the same captured bytes remain evidence."""
     from test_episode_recovery import _write_source_rule
 
-    from exomem import commands
+    from evermatter import commands
 
     _write_source_rule(vault, ceiling=6)
     carrier = "<!-- exomem-origin:v2 unavailable attribution details -->"
@@ -854,7 +863,7 @@ def test_public_origin_read_checks_earlier_inputs_after_later_resolution(
     """A later input read cannot preserve attribution after an earlier input changes."""
     from test_episode_recovery import _write_source_rule
 
-    from exomem import commands, note
+    from evermatter import commands, note
 
     first = _write(vault, "First original evidence.\n")
     second = _write(
@@ -888,7 +897,7 @@ def test_public_origin_read_checks_earlier_inputs_after_later_resolution(
     ) -> origin_bindings.OriginInputProof:
         nonlocal changed
         proof = resolve(root, binding, **kwargs)
-        if proof.retained.canonical == second["reference"] and not changed:
+        if context_refs.stored(proof.retained.canonical) == second["reference"] and not changed:
             changed = True
             if change == "bytes":
                 _write(root, "Replacement evidence.\n")
@@ -948,7 +957,7 @@ def _carrier_with_reason(vault: Path, reason: str) -> str:
 
 def test_link_normalization_leaves_a_carrier_reason_byte_identical(vault: Path) -> None:
     """A carrier is recorded data: the writer normalizes the prose link, never the reason's."""
-    from exomem import note
+    from evermatter import note
 
     reason = "Raised in the [[Linked page]] review."
     block = _carrier_with_reason(vault, reason)
@@ -971,7 +980,7 @@ def test_link_normalization_leaves_a_carrier_reason_byte_identical(vault: Path) 
 
 def test_a_move_rewrites_the_prose_link_but_never_the_carrier(vault: Path) -> None:
     """Moving a page updates links to it in prose; a carrier keeps the bytes it recorded."""
-    from exomem import move_file
+    from evermatter import move_file
 
     target = "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode-fragmentation"
     block = _carrier_with_reason(vault, f"Raised in [[{target}]].")
@@ -996,7 +1005,7 @@ _DOC_TARGET = "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode
 
 def _doc_note(vault: Path) -> Path:
     """A page documenting the carrier format: an opener in inline code, no carrier."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     doc = vault / "Knowledge Base" / "Notes" / "Insights" / "carrier-format-notes.md"
     doc.write_text(
@@ -1010,7 +1019,7 @@ def _doc_note(vault: Path) -> Path:
 
 
 def test_the_owner_finds_prose_after_a_documented_opener(vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     doc = _doc_note(vault)
 
@@ -1021,8 +1030,8 @@ def test_the_owner_finds_prose_after_a_documented_opener(vault: Path) -> None:
 
 
 def test_a_link_after_a_documented_opener_stays_inbound(vault: Path) -> None:
-    from exomem import commands, freshness
-    from exomem import vault as vault_module
+    from evermatter import commands, freshness
+    from evermatter import vault as vault_module
 
     _doc_note(vault)
     freshness.seed(vault, "vault", [
@@ -1038,7 +1047,7 @@ def test_a_link_after_a_documented_opener_stays_inbound(vault: Path) -> None:
 
 
 def test_a_move_retargets_a_link_after_a_documented_opener(vault: Path) -> None:
-    from exomem import move_file
+    from evermatter import move_file
 
     doc = _doc_note(vault)
 
@@ -1051,7 +1060,7 @@ def test_a_move_retargets_a_link_after_a_documented_opener(vault: Path) -> None:
 
 def test_original_proof_is_independent_of_the_reading_and_rechecks_actual_bytes(vault, monkeypatch):
     """A reading edit must not stale exact original support or turn byte proof into text proof."""
-    from exomem import commands
+    from evermatter import commands
 
     with request_scope(owner_principal(surface="mcp")):
         captured = commands.op_preserve_evidence(vault, scope="study", category="accounts", filename="original.bin", content="Retained byte account.")

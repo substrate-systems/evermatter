@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import relation_registry, semantic_contract, semantic_language_registry
-from exomem.provenance import OriginError, match_origin_scope
-from exomem.semantic_units import parse_semantic_units
+from evermatter import context_refs, relation_registry, semantic_contract, semantic_language_registry
+from evermatter.provenance import OriginError, match_origin_scope
+from evermatter.semantic_units import parse_semantic_units
 
 _REF = "exomem://memory/00000000-0000-0000-0000-000000000001"
 _PEER = "exomem://memory/00000000-0000-0000-0000-000000000002"
@@ -229,6 +229,29 @@ def test_relation_binding_uses_the_exact_directed_tuple_not_line_numbers(tmp_pat
     assert match_origin_scope(changed_peer, owner_ref=_REF, relations=retargeted).status == "stale"
     inbound = {**bound.scope, "direction": "inbound", "peer": _REF}
     assert match_origin_scope(inbound, owner_ref=_PEER, relations=relations).status == "found"
+
+
+@pytest.mark.parametrize("scheme", context_refs.SCHEMES)
+def test_a_relation_peer_named_in_either_scheme_binds_the_same_occurrence(
+    tmp_path: Path, scheme: str
+) -> None:
+    """An agent may hold the peer and owner references in either scheme; both name one relation."""
+    def spell(ref: str) -> str:
+        return ref.replace(f"{context_refs.STORED_SCHEME}://", f"{scheme}://", 1)
+
+    relations = _relations(tmp_path)
+    request = {
+        "kind": "relation", "relation": "supports", "direction": "outbound", "peer": spell(_PEER)
+    }
+    bound = match_origin_scope(
+        request, owner_ref=spell(_REF), relations=relations, authoring=True
+    )
+    stored = match_origin_scope(
+        {**request, "peer": _PEER}, owner_ref=_REF, relations=relations, authoring=True
+    )
+    assert bound.status == "found"
+    fingerprint = "occurrence_fingerprint"
+    assert bound.scope[fingerprint] == stored.scope[fingerprint]
 
 
 def test_relation_occurrences_are_selected_exactly_and_invalid_endpoints_abstain(

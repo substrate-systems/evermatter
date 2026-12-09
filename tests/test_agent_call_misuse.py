@@ -18,9 +18,9 @@ from test_collection_store_service import _store_thread_held_with_intake_on, ser
 from test_collection_store_writer import CID
 from test_records_receipt_names_the_row import _tool, served  # noqa: F401
 
-from exomem import server as server_module
-from exomem import write_intake
-from exomem.public_tools import TOOLS
+from evermatter import server as server_module
+from evermatter import write_intake
+from evermatter.public_tools import TOOLS
 
 
 def _required(tool) -> list[str]:
@@ -45,7 +45,9 @@ def test_a_call_missing_everything_gets_one_refusal_naming_every_required_field(
         assert error["code"] == "MISSING_ARGUMENT", (name, error)
         assert all(f"`{field}`" in error["message"] for field in required), (name, required, error)
         assert "retry" not in error, (name, error)
-        assert "Nothing was saved" in error["message"], (name, error)
+        # A refused save whose input is kept leads with "Not saved:" and names its kept reference.
+        lead = "Not saved:" if "kept" in error else "Nothing was saved"
+        assert lead in error["message"], (name, error)
 
 
 def test_an_unknown_field_and_the_missing_ones_come_back_in_one_refusal(build) -> None:  # noqa: F811
@@ -161,6 +163,7 @@ def test_a_record_key_is_refused_before_queueing_while_the_store_is_busy(served,
     edit_record = {"collection": CID, "why": "Count it", "changes": {"count": 3}}
     edit_item = {"collection": "Delivery plan", "why": "Done", "status": "done"}
     # Another form that the commit binds (a JSON text naming the record and its version) is no key.
+    # Its version is not the row's, so the served snapshot refuses it as stale before it queues.
     json_text = json.dumps({"record_id": ROW, "item_version": "7mna"})
 
     async def run():
@@ -169,7 +172,7 @@ def test_a_record_key_is_refused_before_queueing_while_the_store_is_busy(served,
                 return {
                     "record key": await _tool(client, "edit_record", {**edit_record, "record": ROW}),
                     "plan item key": await _tool(client, "edit_plan_item", {**edit_item, "plan_item": ROW}),
-                    # A well-formed id of a row that an earlier queued save will create still queues.
+                    # A well-formed id of a row the snapshot lacks; no open save adds it.
                     "well-formed": await _tool(client, "edit_record", {**edit_record, "record": "abcdefg.abcd"}),
                     "json text": await _tool(client, "edit_record", {**edit_record, "record": json_text}),
                 }
@@ -189,8 +192,10 @@ def test_a_record_key_is_refused_before_queueing_while_the_store_is_busy(served,
         assert "nothing was saved" in error["message"], (case, error)
         assert ROW not in error["message"], "the caller's value is not echoed"
         assert "queued_write" not in replies[case], case
-    assert replies["well-formed"]["state"] == "queued", replies["well-formed"]
-    assert replies["json text"]["state"] == "queued", replies["json text"]
+    for case, code in (("well-formed", "ITEM_NOT_FOUND"), ("json text", "STALE_ITEM")):
+        error = replies[case]["error"]
+        assert error["code"] == code, (case, error)
+        assert "Your input is kept as" in error["message"], (case, error)
 
 
 def test_a_store_row_is_edited_by_the_id_its_add_reply_returned(served) -> None:  # noqa: F811

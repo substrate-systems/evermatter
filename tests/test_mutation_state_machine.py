@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from exomem import mutation_terminal as mt
+from evermatter import mutation_terminal as mt
 
 DRAFT = "01JAAAAAAAAAAAAAAAAAAAAAAA"
 

@@ -11,10 +11,11 @@ from pathlib import Path
 import pytest
 from canonical_snapshot import canonical_bytes
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     commands,
     index_sync,
+    memory_refs,
     memory_schema,
     relation_review,
     semantic_contract,
@@ -22,37 +23,37 @@ from exomem import (
     temporal,
     vault,
 )
-from exomem import (
+from evermatter import (
     append_to_file as append_module,
 )
-from exomem import (
+from evermatter import (
     create_file as create_file_module,
 )
-from exomem import (
+from evermatter import (
     delete_directory as delete_directory_module,
 )
-from exomem import (
+from evermatter import (
     delete_file as delete_file_module,
 )
-from exomem import (
+from evermatter import (
     edit as edit_module,
 )
-from exomem import (
+from evermatter import (
     move_file as move_module,
 )
-from exomem import (
+from evermatter import (
     multi_edit as multi_edit_module,
 )
-from exomem import (
+from evermatter import (
     note as note_module,
 )
-from exomem import (
+from evermatter import (
     recover_from_trash as recover_module,
 )
-from exomem import (
+from evermatter import (
     set_frontmatter_field as set_frontmatter_module,
 )
-from exomem import (
+from evermatter import (
     set_take as set_take_module,
 )
 
@@ -955,7 +956,7 @@ def test_recursive_trash_registers_sorted_markdown_once_and_returns_cleanup(
     watcher_calls: list[list[str]] = []
     cleanup_calls: list[list[str]] = []
 
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     monkeypatch.setattr(
         file_watcher,
@@ -986,7 +987,7 @@ def test_recursive_trash_registers_sorted_markdown_once_and_returns_cleanup(
 def test_non_markdown_trash_does_not_register_markdown_self_delete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     path = "Knowledge Base/Notes/Insights/raw.txt"
     _write(tmp_path, path, "raw")
@@ -1784,7 +1785,7 @@ def test_recovery_review_token_cannot_replay_at_another_destination(
 def test_recovery_attempts_index_when_watcher_suppression_degrades(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     anchor = "Knowledge Base/Notes/Insights/fanout-anchor.md"
     source = _source("Recover me").replace(
@@ -2471,7 +2472,7 @@ def test_a_decision_made_through_an_edit_stays_in_force_on_later_edits(tmp_path:
         relation_review_reason="Nothing in the vault fits the second page",
     )
     first_source = (tmp_path / first.path).read_text(encoding="utf-8")
-    identity = first_source.split("exomem_id: ", 1)[1].splitlines()[0]
+    identity = memory_refs.read_identity(vault.parse_frontmatter(first_source)[0]).id
 
     with pytest.raises(edit_module.EditError) as refused:
         edit_module.edit(
@@ -4886,7 +4887,7 @@ def test_restricted_writes_use_stored_manifest_without_hidden_lifecycle_cache_fa
     from granted_writer import grant_writer
     from test_governance_egress import SCOPE_ID, _reset_caches, write_rule, write_scope
 
-    from exomem.governance.principal import library_scope, request_scope
+    from evermatter.governance.principal import library_scope, request_scope
 
     initialize_vault_state_offline(tmp_path, source="semantic lifecycle writers")  # arming needs ready state
     before = _source(_semantic_body("Keep retries bounded."))
@@ -4955,9 +4956,9 @@ def test_a_denied_writer_cannot_tell_how_the_owner_classed_a_recorded_label(
 ) -> None:
     from test_governance_egress import _external, _reset_caches, write_rule, write_scope
 
-    from exomem import find as find_module
-    from exomem import lifecycle_statuses
-    from exomem.governance.principal import library_scope, request_scope
+    from evermatter import find as find_module
+    from evermatter import lifecycle_statuses
+    from evermatter.governance.principal import library_scope, request_scope
 
     # Spec: denied absent and denied present overlays are indistinguishable. The
     # page carries `in-review` when the owner prepares the manifest, the owner then
@@ -5027,3 +5028,22 @@ def test_a_denied_writer_cannot_tell_how_the_owner_classed_a_recorded_label(
         None: (True, ()),
         "live": (True, ()),
     }
+
+
+def test_a_move_preview_refuses_what_its_commit_refuses(tmp_path: Path) -> None:
+    """A compiled page moved out of Notes is refused at the preview, as at the commit."""
+    page = _write(tmp_path, _PAGE, _source("A compiled insight."))
+    destination = "Knowledge Base/Entities/People/lifecycle.md"
+
+    refusals = []
+    for preview in (True, False):
+        with pytest.raises(move_module.MoveFileError) as refused:
+            move_module.move_file(
+                tmp_path, old_path=_PAGE, new_path=destination, preview=preview
+            )
+        refusals.append((refused.value.code, refused.value.reason))
+
+    assert refusals[0] == refusals[1]
+    assert "COMPILED_DESTINATION_MISMATCH" in " ".join(refusals[0])
+    assert page.read_text(encoding="utf-8") == _source("A compiled insight.")
+    assert not (tmp_path / destination).exists()

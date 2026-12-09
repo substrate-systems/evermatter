@@ -7,7 +7,7 @@ so three callers generate a byte-identical corpus from ONE place:
 - `tests/test_latency_gate.py`    — the per-lane latency ceiling gate at scale.
 - `scripts/latency_curve.py`      — the latency-vs-corpus-size curve harness.
 
-The generator is pure stdlib (`random` + `pathlib`) — it does NOT import exomem
+The generator is pure stdlib (`random` + `pathlib`) — it does NOT import evermatter
 or torch — so importing it is cheap and side-effect-free from both tests and
 scripts. `gen_dense_vault` is deterministic for a fixed `(n, links_per_note,
 seed)`: same names, same folders, same link topology every run, so a benchmark
@@ -175,9 +175,9 @@ def gen_reference_vault(root: Path, profile: dict, words: list[str]) -> list[str
     """
     import json
 
-    from exomem import note_types, semantic_language_registry
-    from exomem.governance import egress
-    from exomem.vocabulary import load
+    from evermatter import note_types, semantic_language_registry
+    from evermatter.governance import egress
+    from evermatter.vocabulary import load
 
     types = [
         entry for entry in load(note_types.SPEC, root).active
@@ -310,8 +310,8 @@ def _planning_item(title: str, kind: str, governed: list[str], values: dict[str,
     Status, commitment and horizon constrain each other, so independent draws are often refused.
     The shipped validator is the oracle; the generator holds no copy of its rules.
     """
-    from exomem import planning
-    from exomem.structured_collections import CollectionError
+    from evermatter import planning
+    from evermatter.structured_collections import CollectionError
 
     for _ in range(tries):
         item = {"title": title, "kind": kind, **{name: rng.choice(values[name]) for name in governed}}
@@ -384,7 +384,7 @@ def gen_collection_fixture(profile: dict) -> dict:
     class are used, so every row stays in the default query view. Planning items form
     the hierarchy the registry's kind `parents` rules require.
     """
-    from exomem.planning_values import PlanningValues
+    from evermatter.planning_values import PlanningValues
 
     rng = random.Random(f"{profile['seed']}:collections")
     registry = PlanningValues(None)
@@ -496,7 +496,7 @@ def gen_note_cases(root: Path, rels: list[str], profile: dict, fixture: dict) ->
     The read case pins the exact page; the search case requires a non-empty ranked answer, and the
     recall case requires source-bound collection material from the default map.
     """
-    from exomem import vault
+    from evermatter import context_refs, vault
 
     spec = profile["cases"]
     size = spec["per_group"]
@@ -522,12 +522,14 @@ def gen_note_cases(root: Path, rels: list[str], profile: dict, fixture: dict) ->
                                 "title": {"const": collection["title"]},
                                 "description": {"const": collection["description"]}}}
                 for collection in collections]
+    # The served map keeps the scheme of the release that serves it, so either spelling passes.
+    map_refs = [f"{scheme}://map" for scheme in context_refs.SCHEMES]
     recall_schema = {
         "type": "object", "required": ["abstained", "map"],
         "properties": {
             "abstained": {"const": False},
             "map": {"type": "object", "required": ["ref", "state", "items"],
-                    "properties": {"ref": {"const": "exomem://map"}, "state": {"const": "ready"},
+                    "properties": {"ref": {"enum": map_refs}, "state": {"const": "ready"},
                                    "items": {"type": "array", "contains": {"anyOf": material}}}},
         },
     }

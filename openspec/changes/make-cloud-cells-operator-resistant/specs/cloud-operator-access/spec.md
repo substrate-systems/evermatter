@@ -176,7 +176,7 @@ Once the per-cell key hierarchy, its content-scratch rule, the access record, th
 - the cell's data is encrypted under keys for that cell alone;
 - deleting the cell destroys the live copies of those keys; the date shown is when the platform backups taken before then expire, and the status says the copies expired only once the platform has also confirmed that none of the cell's encrypted data remains.
 
-For a cell in tenant-locked mode, this becomes claimable from `lock_complete_at`: stored data and backups cannot be decrypted without the tenant's key.
+For a cell in tenant-locked mode, the active volume and its backups use the tenant's key. Once the tenant lock runs in production for the cell, the descriptions MAY claim: "Your stored memory, backups and exports are encrypted with keys only you hold. While unlocked, our servers process it and could read it." The word "exports" SHALL stay out of that claim until owner exports are encrypted to the tenant; until then, owner exports retain the disclosure below. For a converted cell, the claim SHALL wait until the old platform-readable copies are reported expired, after `lock_complete_at` and the retirement checks in `cloud-cell-key-custody`.
 
 The descriptions SHALL also disclose that:
 - the edge and the gateway see requests and responses in transit;
@@ -184,7 +184,14 @@ The descriptions SHALL also disclose that:
 - root on a node can suppress or forge events before they leave it, so the record shows what it received, not everything that happened;
 - the provider account owner can regain control of a server through the provider console;
 - in tenant-locked mode, while the cell is unlocked, a deliberate attack on the node that runs it can still reach its content;
-- in tenant-locked mode, losing both the recovery code and every passkey loses the vault;
+- in tenant-locked mode, losing every unlock method, the recovery code and any contact code while the cell is locked loses the vault;
+- in tenant-locked mode, anyone with a code and access to the tenant's email can sign in as the tenant and read the vault;
+- anyone with access to the tenant's email alone, when the tenant has set up no passkey and no authenticator app, can sign in as the tenant and read the vault while the cell is unlocked;
+- in tenant-locked mode, the operator, and anyone who holds a control-database backup, holds an unlock password's wrap and check public key and could guess the password offline, while anyone else guesses online within a daily failure budget;
+- in tenant-locked mode, a holder of an owner session can keep password unlock paused day after day, while passkeys and codes still unlock;
+- in tenant-locked mode, the operator serves the unlock page and issues the node agent's identity, so a deliberate operator could force a lock and capture the key at the next unlock;
+- in tenant-locked mode, anyone who holds an owner session can read the cell while it is unlocked, and so can the operator, because the cell takes the owner's identity from the gateway;
+- in tenant-locked mode, a re-key or leaving the lock moves the vault to a new cell, and the old cell's backup history is lost;
 - code merged to the repository can reach a release, so anyone with merge rights could ship code that reads content, through a path that is public and permanent;
 - leftover bytes of a deleted cell's wrapped keys can sit in platform backups taken after deletion until their space is reused; they open nothing once the cell's encrypted data is gone, and the date does not bound them;
 - an owner export's archive sits in platform storage, readable by the operator, until the export expires (its configured retention, 24 hours by default) or a newer export replaces it.
@@ -198,6 +205,11 @@ They SHALL NOT claim:
 - **WHEN** Cloud privacy copy is published or changed
 - **THEN** every claim maps to a property in force for the cells it describes, and every disclosure for those cells' modes is present
 - **AND** no claim says that the operator cannot access tenant data, or that the record holds every access
+
+#### Scenario: Tenant-locked claim before encrypted exports
+
+- **WHEN** copy for a tenant-locked cell says that exports are encrypted with keys only the tenant holds, while owner exports are not yet encrypted to the tenant
+- **THEN** the copy review rejects the claim
 
 #### Scenario: Claim made before its mechanism ships
 
@@ -243,7 +255,8 @@ Entries SHALL appear within ten minutes of receipt. The log SHALL list:
 - every received node session on the node that hosted the cell at that time;
 - every break-glass credential issued while the cell ran;
 - every image or configuration change to the component that derives the log;
-- every gap in the record.
+- every gap in the record;
+- every owner export and grant that the control plane issued for the cell, an entry that catches mistakes, not a compromised control plane.
 
 Each entry SHALL give time, identity tier (routine, deploy, admin, or service for a credential that a running service holds), action and target.
 It SHALL show a stated reason only where a content-free structured source supplies one; otherwise the reason SHALL be unavailable.

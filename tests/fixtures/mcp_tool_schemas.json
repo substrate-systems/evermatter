@@ -167,7 +167,8 @@
           "type": "boolean"
         },
         "held": {
-          "type": "string"
+          "type": "string",
+          "description": "Full held id from inspect_memory records.inspect, never a prefix."
         },
         "effective_at": {
           "type": "string",
@@ -264,7 +265,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Titles of the pages this draws from."
+          "description": "Page titles, or the path a save_source reply gave."
         },
         "tags": {
           "items": {
@@ -340,11 +341,11 @@
     }
   },
   "decide_review_item": {
-    "description": "Record the person's decision on one review item. accept applies to a relation suggestion.",
+    "description": "Record the person's review decision.",
     "inputSchema": {
       "properties": {
         "review_item": {
-          "description": "A list_review_items id, or an advisory ref.",
+          "description": "A list_review_items id, advisory ref or kept-save ref.",
           "type": "string"
         },
         "decision": {
@@ -353,28 +354,37 @@
             "dismiss",
             "snooze",
             "reopen",
-            "competing"
+            "competing",
+            "settle"
           ],
           "type": "string"
         },
+        "outcome": {
+          "enum": [
+            "landed",
+            "not_landed"
+          ],
+          "type": "string",
+          "description": "For settle, whether the person found the save."
+        },
         "until": {
           "type": "string",
-          "description": "For snooze: the date it comes back."
+          "description": "Date the snooze ends."
         },
         "why": {
           "type": "string"
         },
         "relation": {
           "type": "string",
-          "description": "accept: the relation to record, if several are offered."
+          "description": "For accept, choose if several are offered."
         },
         "vocabulary_ref": {
           "type": "string",
-          "description": "For accept: the decision that names a new relation."
+          "description": "The new relation's decision ref."
         },
         "vocabulary_fingerprint": {
           "type": "string",
-          "description": "For accept: that decision's fingerprint, to check it is the one you saw."
+          "description": "Fingerprint of that decision."
         },
         "detail": {
           "enum": [
@@ -780,20 +790,23 @@
             "schema.resolve_entity_type",
             "schema.propose_relation",
             "schema.census",
+            "schema.preview_binding",
             "governance.list",
             "governance.explain",
             "governance.simulate",
             "governance.vocabulary_request",
             "governance.vocabulary_status",
             "maintenance.audit",
-            "maintenance.collections",
             "maintenance.cutover",
             "maintenance.fix",
             "maintenance.backfill_ids",
+            "maintenance.rewrite_identity",
+            "maintenance.rollback_identity",
             "maintenance.capture_metadata",
             "maintenance.convert_originals",
             "maintenance.markdown_originals",
             "maintenance.reconcile",
+            "maintenance.collections",
             "maintenance.path_variants",
             "maintenance.job",
             "maintenance.structured_files",
@@ -853,7 +866,7 @@
     }
   },
   "manage_memory": {
-    "description": "Change what no other tool covers, such as files, schema, sharing rules, imports, repairs, connections, media and the structure of collections and plans. Run the inspect_memory read of the same name first to see what will change.",
+    "description": "Change files, schema, sharing, imports, repairs, connections, media, or collection and plan structure when no other tool fits. Preview with the matching inspect_memory operation.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -890,6 +903,7 @@
             "media.attach_speech",
             "media.rename_speakers",
             "review.decide_vocabulary",
+            "review.redeem_save",
             "review.question",
             "connections.create_entity",
             "observations.insert",
@@ -921,6 +935,8 @@
             "schema.save_conventions",
             "schema.save_relations",
             "schema.save_entity_types",
+            "schema.bind_project",
+            "schema.unbind_project",
             "governance.propose",
             "governance.commit",
             "governance.grant_standing",
@@ -939,10 +955,13 @@
             "session.close",
             "maintenance.fix",
             "maintenance.backfill_ids",
+            "maintenance.rewrite_identity",
+            "maintenance.rollback_identity",
             "maintenance.capture_metadata",
             "maintenance.convert_originals",
             "maintenance.markdown_originals",
             "maintenance.reconcile",
+            "maintenance.collections",
             "maintenance.path_variants",
             "maintenance.cancel_job",
             "maintenance.held_resolve",
@@ -1149,7 +1168,7 @@
         },
         "more": {
           "type": "string",
-          "description": "Continuation token."
+          "description": "Continuation token. Resend the same query with it."
         },
         "timeline": {
           "type": "object",
@@ -1157,7 +1176,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Options: aggregate, date_from, date_to, view, output_format, query (typed v1)."
+          "description": "Options: detail (\"full\"), aggregate, date_from, date_to, view, output_format, query (typed v1)."
         }
       },
       "type": "object"
@@ -1260,7 +1279,7 @@
         },
         "workspace": {
           "type": "string",
-          "description": "Project, if any."
+          "description": "Project; a registered project key serves that project's profiles."
         },
         "conversation": {
           "additionalProperties": false,
@@ -1344,6 +1363,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "repository": {
+          "type": "string",
+          "description": "Your repository's git remote, or its key."
         }
       },
       "type": "object"
@@ -1409,7 +1432,7 @@
           },
           "maxItems": 3,
           "type": "array",
-          "description": "Pages this concerns, by their exomem:// ref."
+          "description": "Pages this concerns, by their evermatter:// ref."
         },
         "client": {
           "type": "string"
@@ -1539,7 +1562,7 @@
         },
         "content": {
           "type": "string",
-          "description": "The original text; attached files go in `files`."
+          "description": "The original text. Send it or files, not both."
         },
         "url": {
           "type": "string"
@@ -1879,6 +1902,34 @@
           },
           "type": "array",
           "description": "Attached files, up to eight."
+        },
+        "uploads": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "filename": {
+                "type": "string"
+              },
+              "size_bytes": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expected_sha256": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "filename",
+              "size_bytes"
+            ],
+            "type": "object"
+          },
+          "maxItems": 8,
+          "type": "array",
+          "description": "Several files on disk, up to eight, each with filename, size_bytes and expected_sha256, instead of those three above. Lane, scope and category apply to all."
         },
         "detail": {
           "enum": [

@@ -28,10 +28,10 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_records_bulk_upsert import EVIDENCE, _evidence  # noqa: F401
 from test_typed_history_generations import before_source_dependencies
 
-from exomem import structured_collections as collections
-from exomem.collection_store import connection, reference_index, schema, snapshot
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import route, runtime
+from evermatter import structured_collections as collections
+from evermatter.collection_store import connection, reference_index, schema, snapshot
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import route, runtime
 
 K1 = "00000000-0000-4000-8000-0000000000c1"
 K2 = "00000000-0000-4000-8000-0000000000c2"
@@ -69,7 +69,7 @@ def _indexed(store, cid=DIARY, field="skills.skill_id"):
 
 def _implied(store, cid=DIARY):
     """The (collection, field, match, row) set the current items imply, computed without the index."""
-    from exomem.collection_store import typed_storage
+    from evermatter.collection_store import typed_storage
 
     _, diary, _ = store._collection(cid)
     declaration = next(d for d in collections.declared_references(diary.schema) if d.dotted == "skills.skill_id")
@@ -119,25 +119,25 @@ def test_rebuild_from_items_matches_an_independent_computation(world):
 # --- 2. replica warms instead of reading a copied index --------------------------------
 
 
-def test_a_collection_snapshot_holds_no_index_rows_and_a_restore_warms(world, tmp_path):
+def test_a_collection_snapshot_holds_no_index_rows_and_a_restore_warms(world, tmp_path, monkeypatch):
     """A copied index could read as complete on a restore; the copy carries none and warms."""
     store_ = ready(world)
     assert _indexed(store_)
     stage = tmp_path / "stage"
     stage.mkdir()
-    with snapshot._staged_copy(
-            snapshot._collection_fill(store_.handle.path), directory=stage,
-            deadline=_time.monotonic() + 10, attaches_source=True) as artifact:
-        copy = sqlite3.connect(artifact.path)
-        try:
-            assert copy.execute("SELECT count(*) FROM item_references").fetchone()[0] == 0
-            states = copy.execute(
-                "SELECT built_through, ready FROM item_reference_state").fetchall()
-            assert states and all(row == (0, 0) for row in states)
-            # The restored store's serving loop finds its warming collections through due().
-            assert DIARY in reference_index.due(copy)
-        finally:
-            copy.close()
+    with monkeypatch.context() as staging:
+        staging.setattr(connection, "store_path", lambda _root: store_.handle.path)
+        with snapshot.staged_collection_snapshot(store_.root, directory=stage, deadline=_time.monotonic() + 10) as artifact:
+            copy = sqlite3.connect(artifact.path)
+            try:
+                assert copy.execute("SELECT count(*) FROM item_references").fetchone()[0] == 0
+                states = copy.execute(
+                    "SELECT built_through, ready FROM item_reference_state").fetchall()
+                assert states and all(row == (0, 0) for row in states)
+                # The restored store's serving loop finds its warming collections through due().
+                assert DIARY in reference_index.due(copy)
+            finally:
+                copy.close()
     world.rebuild_references(DIARY)
     stale = run(world, {"related": [INVERSE], "select": ["slug"]})
     assert stale["rows"][0]["related"][f"inverse:{DIARY}:skills.skill_id"] == {"state": "warming"}
@@ -293,8 +293,8 @@ def test_candidate_visits_charge_against_the_visit_bound(world, monkeypatch):
 
 def test_a_schema_16_store_gains_warming_state_rows_and_backfills(tmp_path, monkeypatch):
     """A store that already declared references must index nothing until the backfill runs."""
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance.principal import library_scope
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope
 
     root = tmp_path / "mig-vault"
     (root / "Knowledge Base").mkdir(parents=True)
@@ -337,8 +337,8 @@ def test_a_view_with_an_inverse_entry_goes_stale_when_the_source_drops_its_decla
     """A view living on the target sees a removed source declaration as stale, not malformed."""
     from test_collection_store_importer import preview_store
 
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
     block = ("\nviews:\n  v-back:\n    query:\n      version: 1\n"
              "      related: [{inverse: {collection: " + DIARY + ", field: skills.skill_id}}]\n")
     text = skills_text().replace("\n---\n", block + "---\n")
@@ -363,7 +363,7 @@ def test_a_view_with_an_inverse_entry_goes_stale_when_the_source_drops_its_decla
 
 def test_backfill_due_lists_projection_rollup_and_reference_index(world):
     """One due row must carry all three flags so no kind of build waits on another."""
-    from exomem.collection_store import index_migrations
+    from evermatter.collection_store import index_migrations
 
     ready(world)
     world.rebuild_references(DIARY)
@@ -536,7 +536,7 @@ def test_inbound_lists_at_most_64_declarations_with_total(world):
     ready(world)
     entries = [{"collection": f"00000000-0000-4000-8000-{i:012x}", "field": "site",
                 "state": "ready"} for i in range(65)]
-    from exomem.record_governance import inspection_inbound
+    from evermatter.record_governance import inspection_inbound
     shaped = inspection_inbound({"declarations": entries[:64], "truncated": True, "total": 65})
     assert shaped == {"declarations": entries[:64], "truncated": True, "total": 65}
     assert inspection_inbound({"declarations": entries, "truncated": True, "total": 65}) is None
@@ -599,8 +599,8 @@ def test_inbound_is_empty_when_the_inspected_key_is_withheld(store):
 
 def test_migration_seeds_only_the_current_manifest_versions(tmp_path, monkeypatch):
     """Historical versions must not seed state rows: duplicates refuse and stale ones spin."""
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance.principal import library_scope
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope
 
     root = tmp_path / "rev-vault"
     (root / "Knowledge Base").mkdir(parents=True)

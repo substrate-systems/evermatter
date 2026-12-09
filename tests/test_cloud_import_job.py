@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import archive_members, cloud_grant, cloud_import_envelope, cloud_import_job
+from evermatter import archive_members, cloud_grant, cloud_import_envelope, cloud_import_job
 
 pytestmark = pytest.mark.skipif(not shutil.which("age") or not shutil.which("age-keygen"), reason="real age executables required")
 
@@ -39,9 +39,9 @@ def _encrypted(tmp_path, recipient, content):
 
 
 def test_protected_import_recovers_receipt_and_never_exposes_zip(vault, tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL_TOKEN", raising=False)
     import_id = str(uuid.uuid4())
     recipient = cloud_import_job.prepare(vault.parent, import_id, CELL)
     archive = io.BytesIO()
@@ -54,7 +54,7 @@ def test_protected_import_recovers_receipt_and_never_exposes_zip(vault, tmp_path
         ciphertext_bytes=len(ciphertext), ciphertext_sha256=hashlib.sha256(ciphertext).hexdigest(),
     )
     result = cloud_import_job.run_import(
-        request, vault, lambda: io.BytesIO(ciphertext)
+        request, vault, lambda: io.BytesIO(ciphertext), protected_recipient=recipient,
     )
     assert result == {"ok": True, "files": 2, "bytes": request.declared_bytes}
     assert not (vault / "_Imports").exists()
@@ -67,19 +67,39 @@ def test_protected_import_recovers_receipt_and_never_exposes_zip(vault, tmp_path
     assert gzip.decompress(blob.read_bytes()) == b'{"value":23}'
     receipts[0].unlink()  # process died after RAW commit, before durable receipt
     assert cloud_import_job.run_import(
-        request, vault, lambda: io.BytesIO(ciphertext)
+        request, vault, lambda: io.BytesIO(ciphertext), protected_recipient=recipient,
     ) == result
     assert len(list(cloud_import_job.receipt_directory(vault).glob("*.json"))) == 1
     cloud_import_job.discard(vault, import_id)
     cloud_import_job.discard(vault, import_id)  # Retry after cleanup completed before its controller journal.
     assert blob.exists() and archive_members.read_manifest(vault, receipt["manifest"])
     assert not (vault.parent / ".import-keys" / import_id).exists()
-    assert cloud_import_job.run_import(request, vault, lambda: pytest.fail("completed replay fetched ciphertext")) == result
+    assert cloud_import_job.run_import(
+        request, vault, lambda: pytest.fail("completed replay fetched ciphertext"), protected_recipient=recipient,
+    ) == result
+
+
+def test_a_protected_import_refuses_a_mismatched_recipient_before_fetching(vault, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
+    import_id = str(uuid.uuid4())
+    cloud_import_job.prepare(vault.parent, import_id, CELL)
+    other_recipient = cloud_import_job.prepare(vault.parent, str(uuid.uuid4()), CELL)
+    request = cloud_import_job.CloudImportRequest(
+        import_id=import_id, cell_id=CELL, kind="adopt", declared_bytes=10, declared_files=2,
+        ciphertext_bytes=20, ciphertext_sha256=hashlib.sha256(b"ciphertext").hexdigest(),
+    )
+    with pytest.raises(cloud_import_job.ArchiveRefused) as refused:
+        cloud_import_job.run_import(
+            request, vault, lambda: pytest.fail("the mismatched import fetched ciphertext"),
+            protected_recipient=other_recipient,
+        )
+    assert refused.value.code == "IMPORT_KEY_UNAVAILABLE"
 
 
 def test_enforce_mode_stops_an_import_before_it_fetches_the_ciphertext(vault, tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     monkeypatch.setattr(cloud_grant, "authorize_operation", functools.partial(cloud_grant.authorize_operation, enforce=True))
     monkeypatch.setattr(cloud_import_job, "urlopen", lambda *_args, **_kwargs: pytest.fail("the ciphertext was fetched"))
     import_id = str(uuid.uuid4())
@@ -95,8 +115,8 @@ def test_enforce_mode_stops_an_import_before_it_fetches_the_ciphertext(vault, tm
 def test_an_unexpected_failure_names_its_class_and_function_but_never_its_message(vault, tmp_path, monkeypatch):
     """Defect: every unexpected failure read the same IMPORT_FAILED, so a full disk and a bug looked alike once
     the Job was gone; the exception text can hold a member name or a signed URL and must stay out."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
 
     def unwritable_member(*_args, **_kwargs):
         raise PermissionError(13, "canary-member-name.md https://storage.example/canary-signature")
@@ -117,9 +137,9 @@ def test_an_unexpected_failure_names_its_class_and_function_but_never_its_messag
 
 @pytest.mark.parametrize("failure", ["substitute", "truncated", "wrong-cell"])
 def test_refused_import_leaves_canonical_content(vault, tmp_path, monkeypatch, failure):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL_TOKEN", raising=False)
     import_id = str(uuid.uuid4())
     recipient = cloud_import_job.prepare(vault.parent, import_id, CELL)
     ciphertext = _encrypted(tmp_path, recipient, b"not a zip")
@@ -131,7 +151,7 @@ def test_refused_import_leaves_canonical_content(vault, tmp_path, monkeypatch, f
         ciphertext_bytes=len(ciphertext),
     )
     if failure == "wrong-cell":
-        monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "ponmlkjihgfedcba")
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "ponmlkjihgfedcba")
     # A bit flip always changes ciphertext; a fixed replacement byte can already match.
     substituted = ciphertext[:-1] + bytes([ciphertext[-1] ^ 1])
     reads = iter([ciphertext, substituted] if failure == "substitute" else [ciphertext] * 2)
@@ -158,7 +178,7 @@ def test_envelope_refuses_hidden_authority_missing_version_and_duplicate_keys(tm
 
 
 def test_cell_init_refuses_empty_vault_during_restore_swap(tmp_path):
-    from exomem.cell_init import CellInitError, _ensure_vault
+    from evermatter.cell_init import CellInitError, _ensure_vault
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -170,10 +190,10 @@ def test_cell_init_refuses_empty_vault_during_restore_swap(tmp_path):
 
 @pytest.mark.parametrize("interrupted_move", [1, 2, 3])
 def test_restore_resumes_each_swap_boundary_and_keeps_prior_state(vault, tmp_path, monkeypatch, interrupted_move):
-    from exomem import init, state_paths
+    from evermatter import init, state_paths
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     source = tmp_path / "replacement"
     init.init_vault(source, initialize_state=False)
     (source / "restored.txt").write_text("replacement")
@@ -221,8 +241,8 @@ def test_restore_resumes_each_swap_boundary_and_keeps_prior_state(vault, tmp_pat
 
 
 def test_command_wrong_key_reports_only_a_content_free_error(vault, tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     import_id, other_id = str(uuid.uuid4()), str(uuid.uuid4())
     message = tmp_path / "termination.json"
     assert cloud_import_job.main(["prepare", "--vault", str(vault), "--import-id", import_id,
@@ -246,8 +266,8 @@ def test_command_wrong_key_reports_only_a_content_free_error(vault, tmp_path, mo
 def test_commands_keep_identity_private_and_discard_only_the_named_import(vault, tmp_path, monkeypatch, capsys, caplog):
     """A leaked identity or an overbroad discard would expose or erase another import."""
     caplog.set_level("DEBUG")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     import_id, other_id = str(uuid.uuid4()), str(uuid.uuid4())
     message = tmp_path / "termination.json"
     command = ["--vault", str(vault), "--import-id", import_id, "--termination-log", str(message)]
@@ -311,8 +331,8 @@ def test_commands_keep_identity_private_and_discard_only_the_named_import(vault,
 def test_command_refuses_digest_or_late_decryptor_failure_without_committing(vault, tmp_path, monkeypatch, capsys, caplog, failure, code):
     """A complete tar must not commit when its ciphertext or final age chunk is invalid."""
     caplog.set_level("DEBUG")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     import_id = str(uuid.uuid4())
     recipient = cloud_import_job.prepare(vault.parent, import_id, CELL)
     archive = io.BytesIO()
@@ -359,8 +379,8 @@ def test_a_wrong_key_reads_as_undecryptable_however_slowly_age_exits(vault, tmp_
     slow.write_text(f'#!/bin/sh\n"{real_age}" "$@"\ncode=$?\nexec 1>&-\nsleep 1\nexit $code\n')
     slow.chmod(0o755)
     monkeypatch.setenv("PATH", f"{slow.parent}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     import_id, other_id = str(uuid.uuid4()), str(uuid.uuid4())
     cloud_import_job.prepare(vault.parent, import_id, CELL)
     ciphertext = _encrypted(tmp_path, cloud_import_job.prepare(vault.parent, other_id, CELL), b"member")
@@ -374,13 +394,13 @@ def test_a_wrong_key_reads_as_undecryptable_however_slowly_age_exits(vault, tmp_
 
 @pytest.mark.parametrize("member_limit", [None, "1"])
 def test_job_environment_member_limit_refuses_before_vault_write(vault, tmp_path, monkeypatch, member_limit):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
-    monkeypatch.delenv("EXOMEM_IMPORT_RESERVE_BYTES", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
+    monkeypatch.delenv("EVERMATTER_IMPORT_RESERVE_BYTES", raising=False)
     if member_limit is None:
-        monkeypatch.delenv("EXOMEM_IMPORT_MAX_MEMBERS", raising=False)
+        monkeypatch.delenv("EVERMATTER_IMPORT_MAX_MEMBERS", raising=False)
     else:
-        monkeypatch.setenv("EXOMEM_IMPORT_MAX_MEMBERS", member_limit)
+        monkeypatch.setenv("EVERMATTER_IMPORT_MAX_MEMBERS", member_limit)
     import_id = str(uuid.uuid4())
     recipient = cloud_import_job.prepare(vault.parent, import_id, CELL)
     content = b"example"
@@ -404,8 +424,8 @@ def test_job_environment_member_limit_refuses_before_vault_write(vault, tmp_path
 
 def _adopt_request(vault, monkeypatch, files):
     """The request and ciphertext of a real adopt import of `files` ({member path: bytes}); nothing is run."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     import_id = str(uuid.uuid4())
     recipient = cloud_import_job.prepare(vault.parent, import_id, CELL)
     archive = io.BytesIO()

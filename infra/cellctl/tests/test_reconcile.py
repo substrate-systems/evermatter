@@ -14,12 +14,14 @@ from datetime import UTC, datetime, timedelta
 
 import asyncpg
 import pytest
+import urllib3.exceptions
 
 from cellctl import alerts, db, reconcile
 from cellctl.capacity import CapacityObservation, LocalCapacityObservation
+from cellctl.decide import _identity_conflict
 from cellctl.exports import ExportJob
 from cellctl.imports import StagedObjects
-from cellctl.manifests import STORAGE_CLASS, ResourceSettings, namespace_name
+from cellctl.manifests import STORAGE_CLASS, ResourceSettings, memory_mib, namespace_name
 from cellctl.reconcile import _augment_deletion_observation
 from cellctl.secrets import wrap_secret
 from cellctl.state import CellRow, ClusterObservation, RolloutRow
@@ -81,9 +83,28 @@ class FakeClusterGateway:
         # Server-side apply's field ownership of each StatefulSet's annotations, by namespace:
         # the keys a patch (an Update entry) owns, which an apply that omits them keeps.
         self.patch_owned: dict[str, set[str]] = {}
+        # The qualification record's backupRetentionFloor (None while unset); a read that is set to fail raises as
+        # the real client does on an unreachable API.
+        self.retention_floor: str | None = None
+        self.retention_floor_read_fails = False
+        self.retention_floor_reads = 0
+
+    def backup_retention_floor(self) -> str | None:
+        self.retention_floor_reads += 1
+        if self.retention_floor_read_fails:
+            raise TimeoutError("the API server did not answer")
+        return self.retention_floor
 
     def observe(self, cell_id: str, namespace: str) -> ClusterObservation:
-        return self.observations.get(cell_id, ClusterObservation())
+        observation = self.observations.get(cell_id, ClusterObservation())
+        manifest = self.applied.get((namespace, "StatefulSet", "cell"))
+        if manifest is not None:
+            containers = manifest.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
+            env = {entry.get("name"): entry.get("value") for entry in (containers[0].get("env") or [])} if containers else {}
+            engines = env.get("EXOMEM_MEDIA_ENGINES")
+            if engines != observation.statefulset_media_engines:
+                observation = dataclasses.replace(observation, statefulset_media_engines=engines)
+        return observation
 
     def observe_cells(self, cells: dict[str, str]) -> dict[str, ClusterObservation | Exception]:
         results: dict[str, ClusterObservation | Exception] = {}
@@ -109,6 +130,9 @@ class FakeClusterGateway:
             self.applied[key] = manifest
             if manifest["kind"] == "StatefulSet":
                 self.events.append(("apply_statefulset", key[0], manifest["spec"]["replicas"]))
+
+    def probe_image_admission(self, namespace: str, image: str) -> None:
+        self.events.append(("probe_image_admission", namespace, image))
 
     def delete_namespace(self, name: str) -> None:
         self.deleted_namespaces.add(name)
@@ -153,11 +177,8 @@ class FakeClusterGateway:
     def run_job(self, manifest: dict) -> None:
         self.jobs.append(manifest)
 
-    def namespace_absent(self, name: str) -> bool:
-        return name in self.deleted_namespaces
-
-    def pv_absent_for_namespace(self, namespace: str) -> bool:
-        return namespace not in self.pv_claims
+    def cell_volumes_absent(self, cell_id: str) -> bool:
+        return all(name not in self.pv_claims for name in (f"exo-cell-{cell_id}", f"evm-cell-{cell_id}"))
 
     def admission_policy_present(
         self, policy_name: str, binding_name: str, *, param_name: str | None = None, param_selects_all: bool = False
@@ -172,6 +193,44 @@ class FakeClusterGateway:
         self, *, csi_driver: str
     ) -> tuple[dict[str, int | None], dict[str, int], dict[str, int], set[str]]:
         return CapacityObservation()
+
+    # Per-node (allocatable, reserved) memory bytes for the image-view fit check;
+    # an empty map claims no node, a raise on the call a failed API read.
+    node_memory_map: dict[str, tuple[int, int]] | None = None
+    node_memory_fails = False
+
+    def node_memory(self) -> dict[str, tuple[int, int, dict[str, int]]]:
+        """The real read's shape: the map supplies other pods' pressure, and each cell pod
+
+        pinned to a node reserves what its applied StatefulSet requests, as the scheduler
+        accounts it. `node_memory_job_pods` adds (cell_id, node, mib) rows that count in
+        reserved but never in the cell's own request, as a Job's pod reads.
+        """
+        if self.node_memory_fails:
+            raise TimeoutError("the API server did not answer")
+        out: dict[str, tuple[int, int, dict[str, int]]] = {}
+        nodes = set(self.node_memory_map or {})
+        nodes |= {node for _cell, node, _mib in getattr(self, "node_memory_job_pods", [])}
+        for node in sorted(nodes):
+            allocatable, reserved = (self.node_memory_map or {}).get(node, (0, 0))
+            cells: dict[str, int] = {}
+            for cell_id, observation in self.observations.items():
+                if (observation.pv_node or observation.pod_node) != node:
+                    continue
+                manifest = self.applied.get(("exo-cell-" + cell_id, "StatefulSet", "cell"))
+                if manifest is None:
+                    continue
+                containers = manifest.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
+                request = (containers[0].get("resources", {}).get("requests", {}) or {}).get("memory") if containers else None
+                if not request:
+                    continue
+                cells[cell_id] = memory_mib(request) * 1024 * 1024
+                reserved += cells[cell_id]
+            for _cell_id, pod_node, mib in getattr(self, "node_memory_job_pods", []):
+                if pod_node == node:
+                    reserved += mib * 1024 * 1024
+            out[node] = (allocatable, reserved, cells)
+        return out
 
     def local_capacity_inputs(self, local) -> LocalCapacityObservation:
         return LocalCapacityObservation()
@@ -386,6 +445,81 @@ async def test_an_old_cells_backup_job_keeps_its_stored_key_and_the_founder_buck
         await connection.close()
 
 
+def _job_retention(job: dict) -> str:
+    container = job["spec"]["template"]["spec"]["containers"][0]
+    command = container["command"] + container.get("args", [])
+    return command[command.index("--retention") + 1]
+
+
+async def _two_passes_of_one_backup_hold(connection, cluster: FakeClusterGateway, change_between_passes) -> list[str]:
+    """Run a qualified fleet's nightly backup hold through two passes that render the backup Job, and return the
+    retention of each. Between them the second pass observes the Job the first one created, as ClusterClient does."""
+
+    config = dataclasses.replace(_cluster_config(), require_qualified_images=True)
+    window = datetime(2026, 1, 1, 2, tzinfo=UTC)
+    cell_id = "aaaaaaaaaaaaaaaa"
+    hetzner = FakeHetznerVolumeProvider()
+    stopped = {"pod_exists": False, "pod_uses_volume": False, "pod_ready": False}
+    for now in (window - timedelta(hours=3),) * 3 + (window, window + timedelta(minutes=1)):
+        await reconcile.reconcile_once(connection, cluster, hetzner, _secrets_config(), config, now=now)
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, **(stopped if now >= window else {}))
+    first = _job_retention(cluster.jobs[-1])
+    change_between_passes()
+    cluster.observations[cell_id] = _observed_from_applied(
+        cluster, cell_id, backup_job_running=True, backup_job_retention=first, **stopped)
+    await reconcile.reconcile_once(
+        connection, cluster, hetzner, _secrets_config(), config, now=window + timedelta(minutes=2))
+    return [first, _job_retention(cluster.jobs[-1])]
+
+
+async def test_a_qualified_fleet_backs_up_hourly_once_the_record_sets_the_floor(cell_db: CellDatabase) -> None:
+    # The floor reaches the Job cellctl creates: admission refuses a daily backup under it, so a Job that
+    # still said daily would be refused and the cell would never back up.
+    await _seed_cell(cell_db, "aaaaaaaaaaaaaaaa", "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    cluster.retention_floor = "hourly"
+    try:
+        assert await _two_passes_of_one_backup_hold(connection, cluster, lambda: None) == ["hourly", "hourly"]
+        assert cluster.retention_floor_reads == 1
+    finally:
+        await connection.close()
+
+
+async def test_a_backup_hold_keeps_hourly_when_a_failed_read_clears_on_the_next_pass(cell_db: CellDatabase) -> None:
+    # A failed read renders hourly. A later pass that read daily would change the Job's immutable template,
+    # and the apiserver's 422 would park the cell for the rest of the hold.
+    await _seed_cell(cell_db, "aaaaaaaaaaaaaaaa", "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    cluster.retention_floor_read_fails = True
+
+    def the_read_recovers_with_no_floor() -> None:
+        cluster.retention_floor_read_fails = False
+
+    try:
+        assert await _two_passes_of_one_backup_hold(
+            connection, cluster, the_read_recovers_with_no_floor) == ["hourly", "hourly"]
+    finally:
+        await connection.close()
+
+
+async def test_a_backup_hold_keeps_daily_when_the_operator_sets_the_floor_during_it(cell_db: CellDatabase) -> None:
+    # The Job that already runs keeps the retention it started with; the floor applies from the next hold.
+    await _seed_cell(cell_db, "aaaaaaaaaaaaaaaa", "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+
+    def the_operator_sets_the_floor() -> None:
+        cluster.retention_floor = "hourly"
+
+    try:
+        assert await _two_passes_of_one_backup_hold(
+            connection, cluster, the_operator_sets_the_floor) == ["daily", "daily"]
+    finally:
+        await connection.close()
+
+
 async def _converged_cell(connection, cluster: FakeClusterGateway, now: datetime) -> None:
     hetzner = FakeHetznerVolumeProvider()
     await reconcile.reconcile_once(connection, cluster, hetzner, _secrets_config(), _cluster_config(), now=now)
@@ -571,7 +705,7 @@ async def test_namespace_deletion_does_not_wait_for_later_absence_checks(
     def unavailable(*args: object) -> bool:
         raise RuntimeError("later deletion service unavailable")
 
-    monkeypatch.setattr(cluster, "pv_absent_for_namespace", unavailable)
+    monkeypatch.setattr(cluster, "cell_volumes_absent", unavailable)
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
     try:
         await reconcile.reconcile_once(
@@ -618,6 +752,26 @@ def test_deletion_proofs_stop_at_first_remaining_resource(
     assert observation.namespace_absent_confirmed is True
     assert observation.pv_absent_confirmed is (remaining_storage == "staging")
     assert observation.staging_objects_absent_confirmed is False
+
+
+def test_namespace_absence_requires_both_cell_namespace_names() -> None:
+    cluster = FakeClusterGateway()
+    row = _row(volume_id=None)
+
+    for remaining in (ClusterObservation(namespace_exists=True), ClusterObservation(namespace_twin_exists=True)):
+        observation = _augment_deletion_observation(remaining, row, cluster, FakeHetznerVolumeProvider())
+        assert observation.namespace_absent_confirmed is False, remaining
+        assert observation.pv_absent_confirmed is False, remaining
+    assert _augment_deletion_observation(
+        ClusterObservation(), row, cluster, FakeHetznerVolumeProvider()
+    ).namespace_absent_confirmed is True
+
+
+def test_a_twin_namespace_is_an_identity_conflict() -> None:
+    row = _row()
+    observation = ClusterObservation(namespace_exists=True, namespace_cell_label=row.cell_id, namespace_twin_exists=True)
+
+    assert _identity_conflict(row, observation, _cluster_config().storage) is True
 
 
 def test_pv_absence_check_blocks_on_a_pv_still_claimed_by_the_namespace() -> None:
@@ -1480,8 +1634,11 @@ async def test_import_registration_reapplies_the_selected_serving_cell_only(cell
         await _seed_cell(cell_db, cell_id, f"tenant-{cell_id[0]}")
     cluster = FakeClusterGateway()
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
-    url = "https://exomem-protected-executor.exomem-cloud.svc:8770/internal/v1/import-recipient/register"
-    configuration = dataclasses.replace(_cluster_config(), enforce_pod_templates=True, import_registration_url=url)
+    url = "https://exomem-protected-executor.exomem-protected-executor.svc:8770/internal/v1/import-recipient/register"
+    configuration = dataclasses.replace(
+        _cluster_config(), enforce_pod_templates=True, import_registration_url=url,
+        protected_executor_namespace="exomem-protected-executor",
+    )
     now = _NOW_DIGEST
 
     async def reconcile_cells() -> None:
@@ -1509,6 +1666,10 @@ async def test_import_registration_reapplies_the_selected_serving_cell_only(cell
                             if e["name"] == "EXOMEM_CLOUD_IMPORT_REGISTRATION_URL")
         assert registration == url
         route = cluster.applied[(namespace_name(selected), "NetworkPolicy", "import-registration")]
+        executor_peer = route["spec"]["egress"][0]["to"][0]
+        assert executor_peer["namespaceSelector"]["matchLabels"] == {
+            "kubernetes.io/metadata.name": "exomem-protected-executor",
+        }
         assert IMPORT_REGISTRATION_LABEL not in cluster.applied[("", "Namespace", namespace_name(selected))]["metadata"]["labels"]
         assert serving(ordinary)["metadata"]["annotations"][RENDER_DIGEST_ANNOTATION] == previous[ordinary]
         assert (namespace_name(ordinary), "NetworkPolicy", "import-registration") not in cluster.applied
@@ -3534,5 +3695,159 @@ async def test_a_prepare_job_the_apiserver_fails_to_answer_stops_the_pass_creati
         assert cluster.prepare_attempts == 1
         rows = {row.cell_id: row for row in await db.select_all_rows(connection)}
         assert rows[first].hold_kind == "upgrade"  # the pass went on to start the owner's upgrade
+    finally:
+        await connection.close()
+
+
+class _ProbeErrorsGateway(FakeClusterGateway):
+    """The probe answers with the error scripted for a namespace, or admission otherwise."""
+
+    def __init__(self, errors: dict[str, BaseException]) -> None:
+        super().__init__()
+        self.errors = errors
+        self.probed: list[str] = []
+
+    def probe_image_admission(self, namespace: str, image: str) -> None:
+        self.probed.append(namespace)
+        if namespace in self.errors:
+            raise self.errors[namespace]
+        super().probe_image_admission(namespace, image)
+
+
+async def test_the_probe_pass_stops_after_the_first_error_that_is_not_a_refusal() -> None:
+    first, second = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    rows = [_clean_row(first), _clean_row(second)]
+    cluster = _ProbeErrorsGateway({
+        namespace_name(first): ApiException(status=500, reason="the image policy webhook is unavailable"),
+    })
+
+    probed = await reconcile._probe_upgrade_candidates(cluster, rows, {first, second}, IMAGE_B)
+
+    assert probed == set()
+    assert cluster.probed == [namespace_name(first)]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib3.exceptions.MaxRetryError(None, "https://cluster.invalid", None),
+        urllib3.exceptions.ReadTimeoutError(None, "/", "read timed out"),
+    ],
+    ids=["connection", "timeout"],
+)
+async def test_a_probe_transport_error_defers_the_candidate_instead_of_raising(error) -> None:
+    cell_id = "aaaaaaaaaaaaaaaa"
+    cluster = _ProbeErrorsGateway({namespace_name(cell_id): error})
+
+    probed = await reconcile._probe_upgrade_candidates(cluster, [_clean_row(cell_id)], {cell_id}, IMAGE_B)
+
+    assert probed == set()
+    assert cluster.probed == [namespace_name(cell_id)]
+
+
+async def test_a_refused_probe_logs_its_cell_status_and_reason(caplog) -> None:
+    cell_id = "aaaaaaaaaaaaaaaa"
+    cluster = _ProbeErrorsGateway({
+        namespace_name(cell_id): ApiException(status=403, reason="refused by the test"),
+    })
+
+    with caplog.at_level(logging.ERROR, logger="cellctl"):
+        probed = await reconcile._probe_upgrade_candidates(cluster, [_clean_row(cell_id)], {cell_id}, IMAGE_B)
+
+    assert probed == {cell_id}
+    assert [record.getMessage() for record in caplog.records] == [
+        "cellctl: the image admission probe of cell aaaaaaaaaaaaaaaa was refused: "
+        "status=403 reason=refused by the test"
+    ]
+    assert [record.levelno for record in caplog.records] == [logging.ERROR]
+
+
+class _ImageProbeOutageGateway(FakeClusterGateway):
+    """The StatefulSet image admission webhook cannot answer until `admission_answers` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.probe_attempts = 0
+        self.admission_answers = False
+
+    def probe_image_admission(self, namespace: str, image: str) -> None:
+        self.probe_attempts += 1
+        if not self.admission_answers:
+            raise ApiException(status=500, reason="the image policy webhook is unavailable")
+        super().probe_image_admission(namespace, image)
+
+
+async def test_a_candidate_whose_image_probe_does_not_answer_starts_no_upgrade_until_it_answers(
+    cell_db: CellDatabase,
+) -> None:
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = _ImageProbeOutageGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+        owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+        try:
+            await owner.execute("UPDATE exomem_cloud_cells SET last_backup_at = $1 WHERE cell_id = $2", now, cell_id)
+        finally:
+            await owner.close()
+        await _set_cell_image(cell_db, IMAGE_B)
+
+        await _pass(connection, cluster, now)
+
+        row = (await db.select_all_rows(connection))[0]
+        statefulset = cluster.applied[(namespace_name(cell_id), "StatefulSet", "cell")]
+        assert cluster.probe_attempts == 1
+        assert row.hold_kind is None
+        assert statefulset["spec"]["replicas"] == 1
+        assert statefulset["spec"]["template"]["spec"]["containers"][0]["image"] == IMAGE_A
+        assert ("apply_statefulset", namespace_name(cell_id), 0) not in cluster.events
+
+        cluster.admission_answers = True
+        await _pass(connection, cluster, now + timedelta(seconds=5))
+
+        row = (await db.select_all_rows(connection))[0]
+        assert cluster.probe_attempts == 2
+        assert row.hold_kind == "upgrade"
+    finally:
+        await connection.close()
+
+
+class _AdmissionRefusingGateway(_RefusingGateway):
+    """Both the probe and the real target apply refuse the image, as the deploy tier does for an unsigned one."""
+
+    def __init__(self, cell_id: str) -> None:
+        super().__init__(cell_id, 403, only_image=IMAGE_B)
+        self.probe_attempts = 0
+
+    def probe_image_admission(self, namespace: str, image: str) -> None:
+        self.probe_attempts += 1
+        raise ApiException(status=403, reason="refused by the test")
+
+
+async def test_a_refused_image_probe_still_reaches_the_existing_target_rejected_path(
+    cell_db: CellDatabase,
+) -> None:
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = _AdmissionRefusingGateway(cell_id)
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+        await _set_cell_image(cell_db, IMAGE_B)
+        now = await _drive_to_first_target_apply(connection, cluster, cell_id, now)
+        assert cluster.probe_attempts == 1
+
+        cluster.armed = True
+        await _pass(connection, cluster, now)
+
+        rollout = await db.read_rollout(connection)
+        row = (await db.select_all_rows(connection))[0]
+        assert (rollout.paused, rollout.error_code, row.last_error_code) == (True, "TARGET_REJECTED", "TARGET_REJECTED")
+        statefulset = cluster.applied[(namespace_name(cell_id), "StatefulSet", "cell")]
+        assert statefulset["spec"]["template"]["spec"]["containers"][0]["image"] == IMAGE_A
+        assert statefulset["spec"]["replicas"] == 1
     finally:
         await connection.close()

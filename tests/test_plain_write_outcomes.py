@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from _public_call import public_call
 
-from exomem import (
+from evermatter import (
     command_surface,
     commands,
     mutation_terminal,
@@ -18,8 +18,8 @@ from exomem import (
     relation_review,
     writer_lease,
 )
-from exomem import server as server_module
-from exomem.governance import principal as principal_module
+from evermatter import server as server_module
+from evermatter.governance import principal as principal_module
 
 REASON = "No honest relation exists for this fixture."
 IGNORED_WARNING = (
@@ -205,8 +205,8 @@ def test_an_entity_page_edit_ignores_the_review_fields_and_records_no_decision(v
 
 def _mcp(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     return server_module.build_server(require_auth=False)
 
 
@@ -248,7 +248,8 @@ def test_a_review_error_through_the_tool_names_the_field_and_never_an_empty_list
     assert refused["error"]["code"] == "INVALID_RELATION_REVIEW"
     assert "relation_review_hash" in refused["error"]["message"]
     assert "(missing: [])" not in refused["error"]["message"]
-    assert refused["error"]["message"].endswith("Nothing was saved.")
+    assert refused["error"]["message"].startswith("Not saved:")
+    assert refused["error"]["message"].endswith(f"Your input is kept as {refused['error']['kept']['ref']}.")
 
 
 def test_the_public_tool_asks_for_a_reason_when_a_page_stands_alone(
@@ -336,7 +337,7 @@ def _preserve_batch(
     """Run one real `preserve_artifacts` call. A file mapped to `None` fails at its fetch."""
     import hashlib
 
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     def stage_artifact(file, _budget, **_kwargs):  # noqa: ANN001, ANN202
         name = file["file_id"]
@@ -551,7 +552,7 @@ def test_the_summary_names_the_store_that_took_the_write(monkeypatch: pytest.Mon
     )
 
     personal = mutation_terminal.project_terminal(terminal, outcome_verb="saved")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     cloud = mutation_terminal.project_terminal(terminal, outcome_verb="saved")
 
     assert personal["user_summary"] == "Saved -> Sources/a.md (personal Evermatter)"
@@ -566,7 +567,7 @@ def test_the_narration_rule_reaches_the_bootstrap_and_the_skill(vault: Path) -> 
     rule = mutation_terminal.NARRATION_RULE
     loop = commands.op_bootstrap(vault, profile="compact")["write"]["canonical_loop"]
     skill_text = (
-        Path(__file__).parents[1] / "src/exomem/_scaffold/_Schema/SKILL.md"
+        Path(__file__).parents[1] / "src/evermatter/_scaffold/_Schema/SKILL.md"
     ).read_text(encoding="utf-8")
     skill = " ".join(skill_text.split())
 

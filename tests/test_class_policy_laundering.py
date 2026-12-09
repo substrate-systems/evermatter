@@ -19,10 +19,10 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_rederive import settle_to_the_end
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import commands, schema
-from exomem.governance import egress, membership, sensitivity_writes
-from exomem.governance.principal import library_scope, owner_principal, request_scope
-from exomem.vault_store import derivation, page_lifetimes, page_sensitivity, read, write
+from evermatter import commands, schema
+from evermatter.governance import egress, membership, sensitivity_writes
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.vault_store import derivation, page_lifetimes, page_sensitivity, read, write
 
 pytestmark = pytest.mark.timeout(900)
 
@@ -133,7 +133,7 @@ def test_the_owner_edits_a_note_while_a_policy_selects_by_class(served, writer):
 def test_the_owner_reads_collection_history_while_a_policy_selects_by_class(
     served, writer, monkeypatch,  # noqa: F811
 ):
-    from exomem.vault_store import row_sensitivity
+    from evermatter.vault_store import row_sensitivity
 
     _health_policy(served)
     with library_scope():
@@ -221,8 +221,8 @@ def test_a_session_recap_carries_the_class_of_a_page_it_is_about(
 def test_a_recap_saved_while_the_index_warms_still_carries_its_subjects_class(
     served, writer, tmp_path, monkeypatch,  # noqa: F811
 ):
-    from exomem.find import RetrievalIndexWarming
-    from exomem.governance import egress as egress_module
+    from evermatter.find import RetrievalIndexWarming
+    from evermatter.governance import egress as egress_module
 
     _health_policy(served)
     write.commit(writer, put("Knowledge Base/Sources/Thyroid Panel.md",

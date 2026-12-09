@@ -20,7 +20,10 @@
          and k3s_agent_shared_profile is match('^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'))
     fail_msg: A shared profile requires a non-dedicated agent and a DNS label.
 
+# Both facts are tagged always: a run limited to a tag (cellctl_seccomp) still needs the server
+# that applies a node label.
 - name: Resolve the one K3s server in the inventory
+  tags: [always]
   ansible.builtin.set_fact:
     k3s_server_hosts: >-
       {{ groups['hosted_nodes'] | default([]) | difference(groups['k3s_agents'] | default([])) }}
@@ -36,7 +39,9 @@
       - k3s_etcd_s3_region | length > 0
       - k3s_etcd_s3_bucket | length > 0
       - k3s_etcd_s3_access_key | length > 0
+      - k3s_etcd_s3_access_key is match('^[A-Za-z0-9/+=_-]+$')
       - k3s_etcd_s3_secret_key | length > 0
+      - k3s_etcd_s3_secret_key is match('^[A-Za-z0-9/+=_-]+$')
       # Agents in the inventory make the dedicated agent token mandatory.
       - groups['k3s_agents'] | default([]) | length == 0 or k3s_agent_token | length >= 32
       - k3s_agent_token | length == 0 or (k3s_agent_token | length >= 32 and k3s_agent_token != k3s_server_token)
@@ -45,6 +50,64 @@
       encrypted snapshot credentials, and a distinct agent token of at least 32
       characters whenever agents exist are required.
   no_log: true
+  when: k3s_node_role == 'server'
+
+# Prevents: a stale selection changing the server token in the configuration;
+# the server would then fail to decrypt its bootstrap data at its next start.
+# Fires wrongly: never for the token the server runs. A first install has no
+# state file and passes. The one restore input is not a general override: it
+# accepts a mismatch only while K3s's reset flag says a cluster-reset restore
+# is waiting for the server's first start.
+- name: Read the digest of the server token K3s runs on
+  ansible.builtin.shell: |
+    set -euo pipefail
+    if [ ! -s {{ k3s_server_token_state_file }} ]; then
+      printf '%s\n' absent
+      exit 0
+    fi
+    t="$(cat {{ k3s_server_token_state_file }})"
+    case "$t" in
+      *::server:*) t="${t##*::server:}";;
+    esac
+    printf '%s' "$t" | sha256sum | cut -d' ' -f1
+  args:
+    executable: /bin/bash
+  register: k3s_running_server_token_digest
+  changed_when: false
+  check_mode: false
+  when: k3s_node_role == 'server'
+
+- name: Check for a pending cluster-reset restore
+  ansible.builtin.stat:
+    path: "{{ k3s_etcd_reset_flag_file }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: k3s_etcd_reset_flag
+  check_mode: false
+  when: k3s_node_role == 'server'
+
+- name: Hash the selected server token
+  ansible.builtin.set_fact:
+    k3s_selected_server_token_digest: "{{ (k3s_server_token.split('::server:') | last) | hash('sha256') }}"
+  no_log: true
+  when: k3s_node_role == 'server'
+
+- name: Refuse a server token change outside a rotation
+  ansible.builtin.assert:
+    that:
+      - >-
+        k3s_running_server_token_digest.stdout == 'absent' or
+        k3s_running_server_token_digest.stdout == k3s_selected_server_token_digest or
+        (k3s_etcd_restore | bool and k3s_etcd_reset_flag.stat.exists)
+    fail_msg: >-
+      The selected k3s_server_token is not the token the server runs; applying
+      it would stop the server at its next start. Select the version the server
+      runs in infra/contracts/active-ansible-selection-v1.json, or rotate first
+      with infra/scripts/rotate_k3s_credentials.py. After a cluster-reset
+      restore, pass --k3s-etcd-restore to ansible_with_sops.sh on the converge that follows the
+      reset, as docs/runbooks/cloud-node-loss.md describes. The input has effect
+      only until the server's first start after the reset.
   when: k3s_node_role == 'server'
 
 - name: Validate K3s agent join inputs
@@ -126,6 +189,8 @@
     get_attributes: false
   register: k3s_removed_marker
   when: k3s_node_role == 'agent'
+  # A tagged run, such as --tags cellctl_seccomp, must still skip a removed agent.
+  tags: [always]
 
 - name: Report that a removed agent is not rejoined
   ansible.builtin.debug:
@@ -135,16 +200,19 @@
   when:
     - k3s_node_role == 'agent'
     - k3s_removed_marker.stat.exists
+  tags: [always]
 
 - name: Never rejoin an agent that remove-agent.yml removed
   ansible.builtin.meta: end_host
   when:
     - k3s_node_role == 'agent'
     - k3s_removed_marker.stat.exists
+  tags: [always]
 
 # Recorded on every node: Ansible templates delegate_to before it evaluates
 # `when`, so even skipped agent tasks on the server need these defined.
 - name: Record the one K3s server
+  tags: [always]
   ansible.builtin.set_fact:
     k3s_server_host: "{{ k3s_server_hosts[0] }}"
     k3s_server_private_ip: "{{ hostvars[k3s_server_hosts[0]]['private_node_ip'] }}"

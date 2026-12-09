@@ -147,7 +147,7 @@ def is_structured_write(tool: str, arguments: dict | None) -> bool:
     is: a ``preview`` call is no write there, and none here.
     """
 
-    from exomem._hooks.exomem_capture_nudge import _successful_kb_write
+    from evermatter._hooks.exomem_capture_nudge import _successful_kb_write
 
     return tool in STRUCTURED_WRITE_TOOLS and _successful_kb_write(
         {"name": tool, "input": arguments or {}}
@@ -328,7 +328,7 @@ def environment_delta(
 
     Reported in full because a filtered delta is what hid the ``HOME`` override
     that made every live turn answer "Not logged in": the round-0 dry run printed
-    the ``EXOMEM_*`` keys it was proud of and nothing else.
+    the ``EVERMATTER_*`` keys it was proud of and nothing else.
     """
 
     removed = tuple(sorted(key for key in parent if key not in child))
@@ -348,7 +348,7 @@ def arm_environment(
 ) -> dict[str, str]:
     """The floor with every product variable pinned under the arm's own workdir.
 
-    Inherited ``EXOMEM_*`` variables are dropped wholesale rather than
+    Inherited ``EVERMATTER_*`` variables are dropped wholesale rather than
     overridden one by one: the hooked arm's hooks are child processes of the CLI
     and read this environment, so a stray inherited variable would point them at
     a real vault.
@@ -359,24 +359,24 @@ def arm_environment(
     that is a harness fault dressed as a product one. ``CLAUDE_CONFIG_DIR`` moves
     the credentials too, so it is not the alternative, and copying credentials
     into a benchmark directory is forbidden. Isolation here is
-    ``--setting-sources project``, an out-of-tree cwd, the ``EXOMEM_*`` pins and
-    ``EXOMEM_HOOK_HOME`` — not the credential store. One consequence is stated
+    ``--setting-sources project``, an out-of-tree cwd, the ``EVERMATTER_*`` pins and
+    ``EVERMATTER_HOOK_HOME`` — not the credential store. One consequence is stated
     rather than hidden: the operator's real ``~/.claude/projects/<cwd>/`` gains a
     transcript directory for the benchmark cwd.
     """
 
-    env = {key: value for key, value in floor.items() if not key.startswith("EXOMEM_")}
+    env = {key: value for key, value in floor.items() if not key.startswith("EVERMATTER_")}
     env.update(
         {
-            "EXOMEM_VAULT_PATH": str(vault),
-            "EXOMEM_CONFIG_PATH": str(workdir / "exomem-config.json"),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(workdir / "leases"),
-            "EXOMEM_LOG_DIR": str(workdir / "logs"),
-            "EXOMEM_DISABLE_EMBEDDINGS": "1",
+            "EVERMATTER_VAULT_PATH": str(vault),
+            "EVERMATTER_CONFIG_PATH": str(workdir / "exomem-config.json"),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(workdir / "leases"),
+            "EVERMATTER_LOG_DIR": str(workdir / "logs"),
+            "EVERMATTER_DISABLE_EMBEDDINGS": "1",
         }
     )
     if arm.uses_plugin:
-        env["EXOMEM_HOOK_HOME"] = str(workdir / "hook-home")
+        env["EVERMATTER_HOOK_HOME"] = str(workdir / "hook-home")
     return env
 
 
@@ -449,6 +449,40 @@ def custom_instructions_block(level: str, repo_root: Path = REPO_ROOT) -> tuple[
     )
 
 
+def actor_surface_flags(
+    *,
+    mcp_config: Path,
+    allowed_tools: str,
+    tools: str,
+    plugin_dir: Path | None = None,
+    append_system_prompt_file: Path | None = None,
+) -> list[str]:
+    """The CLI flags that put exactly one arm's surface in front of an agent, and nothing of the operator's.
+
+    Only the arm's MCP config, project settings only (the operator's own user settings would put a
+    different surface in front of each arm on each machine), the hook events in the stream, the arm's
+    tools, and its plugin and instruction block when it has them. Every driver that measures an arm
+    builds its flags here, so a hardening reaches all of them.
+    """
+    flags = [
+        "--strict-mcp-config",
+        "--mcp-config",
+        str(mcp_config),
+        "--setting-sources",
+        "project",
+        "--include-hook-events",
+        "--allowedTools",
+        allowed_tools,
+        "--tools",
+        tools,
+    ]
+    if plugin_dir is not None:
+        flags.extend(["--plugin-dir", str(plugin_dir)])
+    if append_system_prompt_file is not None:
+        flags.extend(["--append-system-prompt-file", str(append_system_prompt_file)])
+    return flags
+
+
 def build_turn_argv(
     *,
     executable: Path,
@@ -489,23 +523,14 @@ def build_turn_argv(
         raise JourneySetupError("a turn without a session id cannot resume a session")
     argv = [str(executable), "-p"]
     argv.extend(["--input-format", "stream-json"] if prompt is None else [prompt])
-    argv += [
-        "--strict-mcp-config",
-        "--mcp-config",
-        str(mcp_config),
-        # Project settings only: the operator's own user settings would put a
-        # different surface in front of each arm on each machine.
-        "--setting-sources",
-        "project",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-hook-events",
-        "--allowedTools",
-        arm.allowed_tools,
-        "--tools",
-        arm.tools,
-    ]
+    argv += actor_surface_flags(
+        mcp_config=mcp_config,
+        allowed_tools=arm.allowed_tools,
+        tools=arm.tools,
+        plugin_dir=plugin_dir,
+        append_system_prompt_file=append_system_prompt_file,
+    )
+    argv += ["--output-format", "stream-json", "--verbose"]
     if max_turns is not None:
         argv.extend(["--max-turns", str(max_turns)])
     argv.extend(["--model", model])
@@ -515,10 +540,6 @@ def build_turn_argv(
         argv.extend(["--session-id", session_id] if first else ["--resume", session_id])
     if settings_file is not None:
         argv.extend(["--settings", str(settings_file)])
-    if plugin_dir is not None:
-        argv.extend(["--plugin-dir", str(plugin_dir)])
-    if append_system_prompt_file is not None:
-        argv.extend(["--append-system-prompt-file", str(append_system_prompt_file)])
     return argv
 
 
@@ -564,7 +585,7 @@ def _write_prominence(arm: Arm, env: Mapping[str, str]) -> str:
     """Set the arm's prominence through the product's own command."""
 
     completed = subprocess.run(  # noqa: S603 - fixed argv, interpreter-resolved
-        [sys.executable, "-m", "exomem", "prominence", arm.prominence],
+        [sys.executable, "-m", "evermatter", "prominence", arm.prominence],
         env=dict(env),
         capture_output=True,
         text=True,
@@ -641,7 +662,7 @@ def _capture_nudge_prefix() -> str:
     one that never nudged at all.
     """
 
-    from exomem._hooks.exomem_capture_nudge import REMINDER_SHORT
+    from evermatter._hooks.exomem_capture_nudge import REMINDER_SHORT
 
     return REMINDER_SHORT.split("]", 1)[0] + "]"
 
@@ -858,8 +879,8 @@ def _dry_run_lines(
     removed, added, changed = environment_delta(parent, ctx.env)
     lines = [
         f"arm {arm.arm_id}",
-        f"  prominence it would set: {arm.prominence} (via `python -m exomem prominence "
-        f"{arm.prominence}` against {ctx.env['EXOMEM_CONFIG_PATH']})",
+        f"  prominence it would set: {arm.prominence} (via `python -m evermatter prominence "
+        f"{arm.prominence}` against {ctx.env['EVERMATTER_CONFIG_PATH']})",
         f"  cwd it would run from:   {ctx.workdir}",
         f"  vault it would seed:     {ctx.vault}",
         f"  env removed: {', '.join(removed) or 'nothing'}",
@@ -1158,7 +1179,7 @@ def report_payload(result: JourneyResult) -> dict:
 def manifest_payload(result: JourneyResult) -> dict:
     """What this run was, and what it is not allowed to be cited as."""
 
-    from exomem import __version__ as exomem_version
+    from evermatter import __version__ as exomem_version
 
     return {
         "journey": "f27-lifecycle-routing-replay",

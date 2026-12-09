@@ -33,8 +33,8 @@ from test_vault_store_rederive import POLICY, PROFILES, commit_policy, project, 
 from test_vault_store_served import call
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import __main__ as cli
-from exomem import (
+from evermatter import __main__ as cli
+from evermatter import (
     activation_conventions,
     attention,
     bm25,
@@ -55,22 +55,22 @@ from exomem import (
     working_set,
     working_set_runtime,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.audit import AuditFinding, AuditReport
-from exomem.collection_store import connection, preview
-from exomem.collection_store.writer import CollectionWriter
-from exomem.find_types import FindTimings, Hit
-from exomem.governance import egress
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.kbdir import managed_join
-from exomem.vault_store import importer, ownership, read, write
-from exomem.vault_store import mode as vault_store_mode
-from exomem.vocabulary import registry
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.audit import AuditFinding, AuditReport
+from evermatter.collection_store import connection, preview
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.find_types import FindTimings, Hit
+from evermatter.governance import egress
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.kbdir import managed_join
+from evermatter.vault_store import importer, ownership, read, write
+from evermatter.vault_store import mode as vault_store_mode
+from evermatter.vocabulary import registry
 
 SENTINEL = b"POISONED PROJECTION: a reader served this file instead of the store\n"
 #: How many pages only the store holds; the drill at scale sets it from the environment.
-GENERATED = int(os.environ.get("EXOMEM_READERS_DRILL_PAGES", "40"))
+GENERATED = int(os.environ.get("EVERMATTER_READERS_DRILL_PAGES", "40"))
 
 
 def generated_page(index):
@@ -129,7 +129,7 @@ def test_filter_preserves_served_refusal_and_offline_oracle(
     vault, monkeypatch, warm_managed_cell, managed,  # noqa: F811
 ):
     """An unsupported filter must not send a served store request through the scan oracle."""
-    from exomem import structured_filters
+    from evermatter import structured_filters
 
     build_indexes(vault)
     if managed:
@@ -392,7 +392,7 @@ def test_a_store_vault_reads_the_store_corpus_for_its_lexical_lanes_with_the_cat
     for index in range(GENERATED):
         write.commit(writer, put(*generated_page(index)))
     if catalogue_off == "the python backend":
-        monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+        monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     else:
         monkeypatch.setattr(lexstore, "fts5_available", lambda: False)
     find_module.clear_cache()
@@ -470,9 +470,9 @@ def test_a_recall_tool_call_reads_one_store_snapshot_however_many_pages_it_reads
 
 
 #: When set, the no-scan test writes each recall reader's median cold and warm milliseconds to this
-#: file: the drill that tasks.md 3.2 records, run with ``EXOMEM_READERS_DRILL_PAGES`` at scale.
-DRILL_REPORT = os.environ.get("EXOMEM_READERS_DRILL_REPORT")
-DRILL_REPEATS = int(os.environ.get("EXOMEM_READERS_DRILL_REPEATS", "5"))
+#: file: the drill that tasks.md 3.2 records, run with ``EVERMATTER_READERS_DRILL_PAGES`` at scale.
+DRILL_REPORT = os.environ.get("EVERMATTER_READERS_DRILL_REPORT")
+DRILL_REPEATS = int(os.environ.get("EVERMATTER_READERS_DRILL_REPEATS", "5"))
 
 #: The recall calls that the drill times, at the tool entry, as an agent makes them.
 RECALL_CALLS = {
@@ -574,8 +574,8 @@ def test_a_store_mode_recall_call_parses_its_hits_and_lists_no_corpus(
 IDENTIFIED = "Knowledge Base/Notes/Gen/Identified.md"
 IDENTITY = "0f5c3a52-7d1e-4b8a-9c1f-2a6e4d8b0c11"
 #: When set, the index test writes each statement's ``EXPLAIN QUERY PLAN`` to this file: the plans
-#: that tasks.md 3.2 records, run with ``EXOMEM_READERS_DRILL_PAGES`` at scale.
-PLAN_REPORT = os.environ.get("EXOMEM_READERS_PLAN_REPORT")
+#: that tasks.md 3.2 records, run with ``EVERMATTER_READERS_DRILL_PAGES`` at scale.
+PLAN_REPORT = os.environ.get("EVERMATTER_READERS_PLAN_REPORT")
 #: The tables whose rows do not grow with the vault. The settings tables hold one row per setting,
 #: never one per page, so reading all of them costs the same at any vault size. The derivation
 #: queue holds only the intents that still lag, which the store thread drains before each request:
@@ -729,6 +729,37 @@ def task_leads(root):
     return {lead["source_ref"] for lead in packet["task_context"]["candidates"]}
 
 
+def test_managed_recall_serves_stored_evidence_while_promotion_checks_file_identities(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    from evermatter import readiness
+
+    path, body = generated_page(0)
+    write.commit(writer, put(path, body))
+    project(writer, stored)
+    assert path in task_leads(stored)
+
+    started = threading.Event()
+    release = threading.Event()
+    real_build = reserved_paths._build_baseline_identity_catalogue
+
+    def held_build(root, **kwargs):
+        started.set()
+        assert release.wait(30)
+        return real_build(root, **kwargs)
+
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", held_build)
+    reserved_paths.schedule_identity_catalogue_warm(stored, defer_projections=True)
+    assert started.wait(10)
+    try:
+        assert path in task_leads(stored)
+        assert not reserved_paths.identity_catalogue_ready(stored)
+    finally:
+        release.set()
+        reserved_paths.await_identity_catalogue_warm(stored, 10)
+
+
 def note_pages(root):
     """The pages that a find with a type filter and no query serves: it ranks the recall rows that
     the catalogue proves, without a per-page access check."""
@@ -739,7 +770,7 @@ def guild_lane_pages(root):
     """The paths that recall_context's role lanes serve for a turn that names the guild, read from
     the anchors packet, which runs those lanes on the turn."""
     with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
+        patch.setenv("EVERMATTER_ACTIVATION_PACKET", "anchors")
         packet = _activate(
             root, turn="the Lantern Guild and the lantern at the lighthouse harbour", max_chars=8000
         )
@@ -787,9 +818,9 @@ RECORD_ID = "6b1d2e48-3c7a-4f59-8e20-9a4c5d7f1b36"
 ONE_SHOT = """
 import json, sys
 from pathlib import Path
-from exomem import find, memory_refs
-from exomem.find_types import FindTimings
-from exomem.governance.principal import library_scope
+from evermatter import find, memory_refs
+from evermatter.find_types import FindTimings
+from evermatter.governance.principal import library_scope
 
 root, record = Path(sys.argv[1]), sys.argv[2]
 timings = FindTimings()
@@ -1104,22 +1135,31 @@ def test_a_spelling_that_two_pages_share_once_case_is_folded_is_released_only_wh
 ):
     """The terminal filter decided a case-folded spelling against one matching page, the first in
     the directory's order on disk and in name order in the store. With `secret/Ledger.md` withheld
-    and `Secret/Ledger.md` released, the store released the entry that file mode withheld.
-    Path selectors ignore case, so a tag withholds one page of each pair."""
+    and `Secret/Ledger.md` released, the store released the entry that file mode withheld."""
     notes = "Knowledge Base/Notes"
     # The first pair is created withheld first, the second released first; each pair withholds
     # the other letter case, so no listing order can pick the released page for both.
     created = ("secret", "Secret", "vault", "Vault")
-    withheld = {"secret", "Vault"}
-    for folder in created:
-        tags = "tags: [secret]\n" if folder in withheld else ""
-        page = f"---\ntitle: Ledger\ntype: note\n{tags}---\n# Ledger\n\nFigures.\n".encode()
-        (vault / notes / folder).mkdir(parents=True, exist_ok=True)
-        (vault / notes / folder / "Ledger.md").write_bytes(page)
-    restrict_external(vault, 'tags: ["secret"]')
+    page = b"---\ntitle: Ledger\ntype: note\n---\n# Ledger\n\nFigures.\n"
+
+    def place(folders):
+        for folder in folders:
+            (vault / notes / folder).mkdir(parents=True, exist_ok=True)
+            (vault / notes / folder / "Ledger.md").write_bytes(page)
+
+    # The store-mode migration refuses a vault with case twins, so in the store the second spelling
+    # of each pair arrives after the switch as an outside edit, which the importer keeps as spelled.
+    place(created[::2] if store else created)
+    restrict_external(vault, f'paths: ["{notes}/secret/**", "{notes}/Vault/**"]')
     if store:
         build_indexes(vault)
         assert migrate_apply(vault) == 0
+        place(created[1::2])
+        twins = tuple(write.PagePut(f"{notes}/{folder}/Ledger.md", page) for folder in created[1::2])
+        with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+            write.commit(CollectionWriter(vault, handle), write.StoreChange(
+                write.Origin.OUTSIDE_EDITOR, "test", puts=twins,
+            ))
     exact = {folder: f"{notes}/{folder}/Ledger.md" for folder in created}
     folded = (f"{notes}/SECRET/LEDGER.MD", f"{notes}/vault/ledger.md".upper())
 
@@ -1503,7 +1543,7 @@ def test_a_note_type_overlay_that_only_the_store_holds_reaches_the_registry_load
     """The shared registry loader, which keys its cache on the overlay file: it serves the shipped
     pack for an overlay that the store holds and no file does, and keeps serving it after a
     commit."""
-    from exomem import note_types
+    from evermatter import note_types
 
     rel = "Knowledge Base/_Schema/note-types.yaml"
     assert not (stored / rel).exists()
@@ -1529,7 +1569,7 @@ def test_the_terminal_ui_counts_the_stored_notes_and_starts_no_file_warm_up(
     """A session that starts the file warm-up in a store-mode vault builds its catalogue and drain
     queues from files that the vault does not have, and its home screen counts a note that only the
     store holds as none."""
-    from exomem.tui.backend import ExomemBackend
+    from evermatter.tui.backend import ExomemBackend
 
     started = []
     monkeypatch.setattr(warmup, "start_background", lambda root: started.append(root))
@@ -1596,7 +1636,7 @@ def test_a_broken_state_root_leaves_a_file_vault_a_vault_and_a_bare_folder_not_o
 ):
     """A vault probe that asks the store before the disk: a broken state root then fails every
     start of a vault whose sentinel is on disk, or raises for a directory that is no vault."""
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     manifest = state_migration._manifest_path(state_paths.vault_state_dir(stored))
     manifest.write_bytes(b"not a manifest")

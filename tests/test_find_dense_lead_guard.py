@@ -27,10 +27,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import embeddings as embeddings_module
-from exomem import find as find_module
-from exomem.governance.principal import library_scope
-from exomem.kbdir import kb_dirname
+from evermatter import embeddings as embeddings_module
+from evermatter import find as find_module
+from evermatter.governance.principal import library_scope
+from evermatter.kbdir import kb_dirname
 
 _GOLD = "Notes/Patterns/retry-with-backoff.md"
 _POISON = "Notes/Languages/de/wiederholungspruefung.md"
@@ -84,9 +84,9 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             f"---\ntype: note\ntitle: {title}\nupdated: 2026-09-01\n---\n\n# {title}\n\n{body}\n",
             encoding="utf-8",
         )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     find_module.clear_cache()
     embeddings_module.clear_embedding_indexes()
     return root
@@ -192,7 +192,7 @@ def test_an_english_partial_match_under_an_english_lead_keeps_its_votes(
 
 
 def _explained(vault: Path, query: str) -> dict:
-    from exomem import commands
+    from evermatter import commands
 
     return commands.op_ask_memory(
         vault,
@@ -253,9 +253,9 @@ def test_the_guard_reads_only_candidates_that_can_reach_the_fused_window(
     # that), and the dense lead holds neither. The guard reads only candidates
     # that can still reach the fused window, and its work is reported as its
     # own timing stage.
-    from exomem import lexstore
-    from exomem.find_types import FindTimings, ParsedPage
-    from exomem.ranking_config import DEFAULT_RANKING
+    from evermatter import lexstore
+    from evermatter.find_types import FindTimings, ParsedPage
+    from evermatter.ranking_config import DEFAULT_RANKING
 
     root = tmp_path / "vault"
     notes = root / kb_dirname() / "Notes" / "Insights"
@@ -270,9 +270,9 @@ def test_the_guard_reads_only_candidates_that_can_reach_the_fused_window(
             f"# Note {index}\n\nThe needle number {index} is kept in the drawer.\n",
             encoding="utf-8",
         )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     find_module.clear_cache()
     embeddings_module.clear_embedding_indexes()
     lexstore.reset_memo()

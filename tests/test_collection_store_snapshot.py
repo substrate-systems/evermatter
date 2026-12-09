@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import held_fs, reserved_paths
-from exomem.collection_store import authority, connection, schema, snapshot, tokens
+from evermatter import held_fs, reserved_paths
+from evermatter.collection_store import authority, connection, schema, snapshot, tokens
 
 COLLECTION_ID = "00000000-0000-4000-8000-000000000001"
 H = "a" * 64
@@ -201,9 +201,9 @@ def test_indexed_native_snapshot_retains_exact_current_values_and_correction_his
     """Copied native indexes must validate before import recovery can publish their store."""
     from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
 
-    from exomem.collection_store import typed_storage
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance.principal import library_scope
+    from evermatter.collection_store import typed_storage
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope
 
     root, stage, writer = genesis
     (root / "Knowledge Base").mkdir()
@@ -420,6 +420,104 @@ def test_copy_cancellation_releases_pinned_source_and_owned_scratch(genesis, mon
     assert list(stage.iterdir()) == []
     _commit(writer)
     assert writer.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0)
+
+
+@pytest.fixture
+def replica_workspace(genesis):
+    from evermatter.collection_store import replica
+
+    root, _, _ = genesis
+    token = "b" * 32
+    stage = replica.replica_path(root).parent / f".exomem-collection-replica-work-{token}"
+    stage.mkdir(mode=0o700, parents=True)
+    with held_fs.acquire(root).require() as fs, fs.parent(stage.relative_to(root).as_posix()).require() as parent:
+        identity = parent.identity
+    return root, token, stage, identity
+
+
+@pytest.mark.parametrize("obstruction", [
+    None,
+    "companion",
+    pytest.param("replacement", marks=pytest.mark.skipif(os.name != "posix", reason="requires POSIX replacement")),
+    "busy gate",
+])
+def test_replica_cancellation_retires_only_the_proven_allocation(replica_workspace, monkeypatch, obstruction):
+    from evermatter.writer_lease import active_manager
+
+    root, token, stage, identity = replica_workspace
+    path = stage / f"{snapshot._PREFIX}{token}.sqlite"
+    companion = path.with_name(path.name + "-shm")
+    moved = stage / "old-copy.sqlite"
+    copy = snapshot._collection_fill(connection.store_path(root))
+    cancelled = False
+    holder = None
+    held, release = threading.Event(), threading.Event()
+    manager = active_manager()
+
+    def hold_gate():
+        with manager.reserved_identity_guard(root, domains={reserved_paths.REPLICA_DESCRIPTOR_ID}, exclusive=True):
+            held.set()
+            release.wait(10)
+
+    def cancel_after_copy(destination, check, paced_check):
+        nonlocal cancelled, holder
+        copy(destination, check, paced_check)
+        assert path.stat().st_size > 0
+        if obstruction == "companion":
+            companion.write_bytes(b"foreign companion")
+        elif obstruction == "replacement":
+            path.rename(moved)
+            path.write_bytes(b"foreign replacement")
+        elif obstruction == "busy gate":
+            holder = threading.Thread(target=hold_gate)
+            holder.start()
+            assert held.wait(5)
+        cancelled = True
+
+    monkeypatch.setattr(snapshot, "_collection_fill", lambda _source: cancel_after_copy)
+    try:
+        with pytest.raises(connection.CollectionStoreError, match="COLLECTION_SNAPSHOT_CANCELLED"):
+            with snapshot.staged_collection_snapshot(
+                root, directory=stage, deadline=time.monotonic() + 15, cancelled=lambda: cancelled,
+                scratch_token=token, workspace_identity=identity, cleanup=False,
+            ):
+                pytest.fail("cancelled copy was yielded")
+        if obstruction == "busy gate":
+            assert holder.is_alive()
+    finally:
+        release.set()
+        if holder is not None:
+            holder.join(10)
+            assert not holder.is_alive()
+    assert stage.is_dir()
+    assert path.is_file() == (obstruction is not None)
+    if obstruction == "companion":
+        assert companion.read_bytes() == b"foreign companion"
+    elif obstruction == "replacement":
+        assert path.read_bytes() == b"foreign replacement" and moved.is_file()
+    elif obstruction == "busy gate":
+        # Once the gate frees, this process still proves the allocation that it holds open.
+        with (
+            held_fs.acquire(root).require() as filesystem,
+            filesystem.parent(stage.relative_to(root).as_posix(), access="mutate").require() as parent,
+        ):
+            assert snapshot.retire_held_stage(root, filesystem, parent, path.name, lambda: None)
+        assert not path.exists()
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+def test_a_failed_consumer_leaves_the_stage_only_after_publication_claimed_it(replica_workspace, claimed):
+    root, token, stage, identity = replica_workspace
+    with pytest.raises(RuntimeError, match="publication interrupted"):
+        with snapshot.staged_collection_snapshot(
+            root, directory=stage, deadline=time.monotonic() + 10, scratch_token=token,
+            workspace_identity=identity, cleanup=False, claimed=lambda: claimed,
+        ) as artifact:
+            raise RuntimeError("publication interrupted")
+    if claimed:
+        assert hashlib.sha256(artifact.path.read_bytes()).hexdigest() == artifact.file_sha256
+    else:
+        assert not artifact.path.exists() and stage.is_dir()
 
 
 def test_validation_cancellation_is_reported_as_cancellation(genesis, monkeypatch) -> None:

@@ -15,6 +15,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -724,8 +725,8 @@ def test_several_turns_are_one_session_and_the_follow_up_is_a_new_one(
     assert session and option(second, "--resume") == session and "--session-id" not in second
     assert session not in later and "--resume" not in later and "--no-session-persistence" in later
     # The follow-up starts from the hook's initial state, not the main session's cooldowns.
-    assert fake.runs[2]["env"]["EXOMEM_HOOK_HOME"] != fake.runs[0]["env"]["EXOMEM_HOOK_HOME"]
-    assert fake.runs[1]["env"]["EXOMEM_HOOK_HOME"] == fake.runs[0]["env"]["EXOMEM_HOOK_HOME"]
+    assert fake.runs[2]["env"]["EVERMATTER_HOOK_HOME"] != fake.runs[0]["env"]["EVERMATTER_HOOK_HOME"]
+    assert fake.runs[1]["env"]["EVERMATTER_HOOK_HOME"] == fake.runs[0]["env"]["EVERMATTER_HOOK_HOME"]
     assert played["answers"] == ["a1", "a2"] and played["answer"] == "a2"
     assert [c["name"] for c in played["calls"]] == ["recall_context"]
     assert played["follow_up"]["answer"] == "a3" and played["follow_up"]["tools"] == [
@@ -914,7 +915,11 @@ STORE_CASE = {
 
 
 async def add_row_to(server: dict, collection: str, item: dict) -> dict:
-    """One ``add_record`` call to the unit's loopback server, as an agent's client sends it."""
+    """One ``add_record`` call to the unit's loopback server, as an agent's client sends it.
+
+    A fresh server queues a store write that arrives while its private path check still warms.
+    The client then follows the reply's route until the save applies, and returns the applied outcome.
+    """
     from fastmcp import Client
 
     async with Client({"mcpServers": {"exomem": server}}) as client:
@@ -923,7 +928,16 @@ async def add_row_to(server: dict, collection: str, item: dict) -> dict:
             {"collection": collection, "item": item, "why": "test"},
             raise_on_error=False,
         )
-    return json.loads(reply.content[0].text)
+        written = json.loads(reply.content[0].text)
+        deadline = time.monotonic() + 60
+        while written.get("state") == "queued" and time.monotonic() < deadline:
+            await asyncio.sleep(0.25)
+            route = written["route"]
+            receipt = await client.call_tool(route["tool"], route["args"], raise_on_error=False)
+            queued = json.loads(receipt.content[0].text).get("queued_write", {})
+            if queued.get("state") == "applied":
+                return queued["outcome"]
+    return written
 
 
 def test_a_store_unit_enrols_the_vault_and_its_server_commits_a_write_to_the_store(
@@ -962,7 +976,7 @@ import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import arm_side
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter.governance.principal import owner_principal, request_scope
 vault, path, text, names = Path(sys.argv[2]), sys.argv[3], sys.argv[4], json.loads(sys.argv[5])
 with arm_side.served_store(), request_scope(owner_principal(surface="mcp")):
     arm_side.record_memory(vault, action="create", manifest_path=path, manifest_text=text, why="test")

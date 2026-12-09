@@ -24,10 +24,9 @@ The everyday operator identity has no exec and no Secret reads. But reaching it 
 - Let a tenant opt in to a lock that leaves no platform-held copy of their keys, once platform backup retention has passed.
 - Make a deleted cell's keys expire everywhere by a stated date.
 - Add no material infrastructure cost on the current hosting.
-- Record the hardware step, and the condition that starts it.
 
 **Non-Goals**
-- Operator-blind cells now. Without hardware memory encryption, root on an unlocked cell's node can still read it.
+- Operator-blind cells. Without hardware memory encryption, root on an unlocked cell's node can still read it. Confidential cells are out of scope (D8).
 - A complete, tamper-proof record of what root does on a node. Root controls the record's sources (D4).
 - End-to-end encryption.
 - Protection against the AI client the tenant connects. It receives whatever recall returns.
@@ -47,21 +46,20 @@ Already handled elsewhere: other tenants (namespace, volume and network isolatio
 Out of scope, and stated as limits:
 - the tenant's own devices;
 - the AI client;
-- a malicious release that passes review and is published, because it is public and permanent;
-- hardware attacks on a future TEE.
+- a malicious release that passes review and is published, because it is public and permanent.
 
 What each mechanism stops:
 
 | Mechanism | Stops | Does not stop |
 |---|---|---|
 | Per-cell keys (D1) | One leaked content key exposing every cell; a deleted cell's keys surviving past platform backup retention (D2) | Anyone holding the platform master key in standard mode |
-| Tenant lock (D3) | Reading a locked, stopped or deleted cell; decrypting its backups or stored media offline, once earlier platform copies have expired; compelled disclosure of stored data | Root on the node while the cell is unlocked, through the decrypted mount, a memory read, or code that captures the key |
+| Tenant lock (D3) | Reading a locked, stopped or deleted cell; decrypting its backups or stored media offline, once earlier platform copies have expired; compelled disclosure of stored data | Root on the node while the cell is unlocked, through the decrypted mount, a memory read, or code that captures the key; the operator forcing a lock and capturing the key at the next unlock; reading an unlocked cell through the gateway |
 | Access record (D4) | Erasing events after the record received them; an unnoticed shipper outage | Root on a node omitting, altering or forging events before they leave it while heartbeats continue; reads inside a session that the record shows only as a session |
 | Tenant access log (D5) | Access that the record received but the tenant never hears about | Events the record never received |
 | Access tiers and presence check (D6) | Adversary 1 reaching any content path or admin credential; a deploy of an image that the release workflow did not build from a source that `main` contains | Adversary 1 merging code to `main` through a pull request and the required checks, then releasing it. That path is public and permanent, but on this repository no second person reviews it. Also adversary 2 |
 | Truthful claims (D7) | Users trusting a property that is not in force | — |
 
-**Core truth.** Without hardware memory encryption, whoever controls the node that runs an unlocked cell can read it. This change keeps automation and routine credentials away from that path. It makes the act need the operator's presence, records what passes through the cluster API and node logins, and ends stored platform copies of a locked cell's keys. Only a confidential cell (D8) removes the live path.
+**Core truth.** Without hardware memory encryption, whoever controls the node that runs an unlocked cell can read it. This change keeps automation and routine credentials away from that path. It makes the act need the operator's presence, records what passes through the cluster API and node logins, and ends stored platform copies of a locked cell's keys. No mechanism in this change removes the live path. Confidential cells could remove it, and they are out of scope (D8).
 
 ## Decisions
 
@@ -69,20 +67,21 @@ What each mechanism stops:
 
 A **content key** is a key that decrypts the cell's content without any other tenant-held key. A per-cell **infrastructure key** decrypts only the ciphertext of a tenant-held inner layer, so it alone opens no content. Only a tenant-locked cell has an infrastructure key (D3).
 
-cellctl mints a 256-bit cell root key for each cell. Every content key is derived from it or wrapped by it:
+cellctl mints a 256-bit cell root key in standard mode. In tenant-locked mode the tenant's client mints the root as D3 specifies. Every content key is derived from the active root or wrapped by it:
 
 - the volume passphrase, in standard mode;
 - the inner-layer key, in tenant-locked mode;
-- the restic repository password;
 - the media key bundle of `add-cloud-media-store`;
 - any later key that decrypts content.
+
+The restic repository password is outside this hierarchy: each cell generates its own in both modes and keeps it out of controller custody (`contain-cloud-controller-compromise` D5).
 
 Wrapping uses AES-256-GCM, with the cell ID, purpose and version as additional data. This is the shape that backup keys already use. A tenant-locked cell's outer volume passphrase is an infrastructure key; cellctl keeps it per cell, wrapped under the platform master key, as in standard mode.
 
 **Standard mode.** cellctl stores the cell root key wrapped under the platform master key in the control database. The operator can therefore unwrap it, and the privacy copy says so (D7). Per-cell keys still bring three gains:
 - one leaked volume passphrase or restic password exposes one cell;
 - deletion expires a key that only one cell used (D2);
-- the tenant lock (D3) and a later TEE (D8) re-root one key per cell, not every content key.
+- the tenant lock (D3) re-roots one key per cell, not every content key.
 
 **Hetzner volumes.** The StorageClass names the volume Secret through the external provisioner's templated node-publish parameters, so each cell's volume reads a Secret in its own namespace. The pinned hcloud CSI driver reads `encryption-passphrase` from the NodePublish Secret (`infra/helm/platform/HCLOUD_CSI_PROVENANCE.md`). A real-volume create, mount and remount drill must pass before any cell moves, as that file requires.
 
@@ -111,7 +110,7 @@ The downtime is one backup plus one restore, measured per size class in task 1.4
 #### Batch A implementation decisions
 
 The additive C1 contract stores the wrapped root and its platform master version together.
-`cellctl` locks the row while it creates the root and rewraps the existing restic password.
+`cellctl` locks the row while it creates the root and rewraps the existing restic password, a transitional step that ends when the cell-held password of `contain-cloud-controller-compromise` D5 replaces it.
 It rechecks deletion under that lock and refuses partial key state.
 Root presence selects the content wrapping protocol; legacy reads exist only before conversion.
 HKDF derives the volume child with the cell, purpose and protocol version bound in its context.
@@ -230,16 +229,13 @@ A shorter window needs master-key epoch rotation: re-wrap every live root key un
 
 The CSI node-publish Secret therefore cannot carry a content key. A Secret deleted right after the mount still reaches datastore history and snapshots. The outer volume passphrase is an infrastructure key: it stays in the node-publish Secret as in standard mode, because it alone yields only the inner layer's ciphertext. The cell's content scratch lives inside the inner layer or in memory (D1, "Content scratch").
 
-**The key channel** is chosen by task 5.1 from two candidates. Both keep the outer CSI LUKS layer under the cell's per-cell infrastructure key, and add an inner layer under a content key that only the tenant's wrap releases:
+**Decision (2026-12-02, unlock methods amended 2026-12-06).** Use a node-local unlock agent with an inner LUKS2 layer. The tenant unlocks with a PRF passkey or an unlock password, and keeps a mandatory recovery code. Passkeys launch with the lock, behind no flag. "Customer-held keys" below sets the unlock methods, recovery and re-key.
 
-1. A **node-local unlock agent** receives the key wrapped to its own ephemeral key, over a channel outside the Kubernetes API. It opens an inner LUKS2 layer on the cell's volume and keeps the key only in kernel dm-crypt state and its own memory, until the open completes.
-2. An **in-pod FUSE encryption layer** (for example, gocryptfs) holds the key in the runtime's memory.
-
-The criteria are the privileges each needs, the SQLite write latency measured on a real cell, and maintenance cost. cellctl does not connect to cells (the `cloud-cell` contract), so the key reaches a cell through the gateway's existing cell route or through the node agent. Backups and media jobs of an unlocked tenant-locked cell get their content keys through the same channel, never a Secret; task 5.1 covers that path too.
+The agent opens the inner layer on the existing per-cell CSI infrastructure volume. It holds the unwrapped keys in memory and passes the volume key to dm-crypt. The stock CSI node plugin handles the outer layer. The cell, backup and media pods stay in restricted namespaces and get only the filesystem or the purpose key they use.
 
 #### Early check 5.1 measurements (2026-11-06)
 
-The channel decision is still open. This section records the evidence for it.
+This section records the original comparison with in-pod FUSE, which requires device and mount privileges in each cell pod.
 
 **SQLite write latency.** The measurement ran on the cell storage stack from the 1.1 drill: a Hetzner CSI volume (LUKS1, ext4) on a cx23 server with AES-NI. It is a synthetic workload with the collection store's settings (`journal_mode=WAL`, `synchronous=FULL`), not a running cell. Each round made 1,000 single-row commits of 4 KiB, one 20,000-row bulk transaction of 1 KiB rows, and 5,000 point reads after a cache drop. Rounds rotated the layer order. The ranges below span three rounds per layer, and the baseline spans six.
 
@@ -278,41 +274,205 @@ These are descriptive single-host results, without confidence intervals. The blo
 | Cross-device (hybrid) | Partial: Apple fixed mismatched hybrid output in iOS 18.4 and macOS 15.4; earlier output differs from local output | <https://developer.apple.com/forums/thread/764730> |
 | Proton Pass, Chrome profile authenticator on desktop, in-app WebViews | Unknown: no primary source | none |
 
-The main risk is a provider that reports PRF as enabled and returns no output or a different output, not missing support. A passkey wrap therefore needs an enrolment round trip that unlocks twice, a key-check value, `userVerification: required`, and a per-credential salt. It never replaces a working wrap and is never the only one. The recovery code remains mandatory.
+The main risk is a provider that reports PRF as enabled and returns no output or a different output, not missing support. A passkey wrap therefore needs an enrolment round trip that unlocks twice, a key-check value, `userVerification: required`, and a per-credential salt. It never replaces a working wrap before the double unlock passes and is never the only one. The recovery code remains mandatory.
 
-**Recommendation for the decision.** Use the node-local unlock agent with the inner LUKS2 layer at the block layer, and confirm raw-block encryption with the pinned driver first. Ship the recovery code first. Add the passkey wrap after it, behind a default-off flag, until a real-device pass covers iCloud Keychain, Google Password Manager, current Windows 11 and 1Password.
+**Raw-block attachment (2026-12-02).** The disposable provider test reproduced a stale mapper after physical detach with the previous driver. The official chart and driver release with the upstream fix reopened the same inner LUKS2 volume after physical reattach. The outer infrastructure key exposed only inner-layer ciphertext. The same release passed standard-mode filesystem create, mount and remount. The tenant lock requires the platform to pin and verify hcloud-csi chart and driver v2.24.2; the earlier 2.21.1 pin that D1 describes is not enough. Task 5.1 also tests a reattach with an inner mapping still in use. A busy prior mapping must prevent publication until it closes. [Upstream CSI release](https://github.com/hetznercloud/csi-driver/releases/tag/v2.24.2) · [Busy mapper handling](https://github.com/hetznercloud/csi-driver/pull/1364)
+
+#### Node-local unlock boundary
+
+- **Placement.** Keep the raw claim and its per-cell device consumer in a platform namespace. Give the node agent the outer raw device through Kubernetes `volumeDevices`. Validate the claim UID, volume and node against the cell's current storage binding before opening it. The tenant pod has no volume, claim or host path that names the plaintext filesystem, no access to the raw claim, and no mount privileges.
+- **Filesystem publication.** Every new content reader needs a fresh Pod UID and a one-use publication grant before its first process starts.
+  - *Local PV prototype (2026-12-02, failed).* On disposable K3s v1.35.6+k3s1, a node-bound local PV with a prebound claim and container restart policy `Never` stopped the ordinary restart. A supported in-place image update of the same Pod then created a fresh container in the same Pod UID, and its first read returned the held canary. Kubernetes 1.35 lets a Pod update change a container image, and the kubelet then restarts that container whatever its restart policy. It also re-creates a container whose runtime record is lost. A volume that kubelet mounts for the Pod therefore cannot carry a one-use grant. [Kubernetes 1.35 Pod updates](https://v1-35.docs.kubernetes.io/docs/concepts/workloads/pods/#pod-update-and-replacement)
+  - *Mechanism.* An NRI plugin in the unlock agent's process adds the plaintext bind mount when the runtime creates a container, before its first process exists. The agent owns the grant state in the same process and writes the consumer's container ID before the plugin returns the adjustment. The plugin acts only on containers of Pods that carry the reader annotation and a live grant; it changes no other Pod's containers except to remove a mount under the dedicated root (below). For such a Pod it matches the Pod UID, namespace, container name and current placement against an unused grant, records the container ID and adds the mount. Any later creation in that Pod, such as a restart, a retry after lost runtime state or an image update, gets no mount and fails. In a Pod whose PID namespace is shared, the plugin also fails every other container's creation while the grant is live, so a reader Pod runs only the reader, plus init containers that finish before it, and never shares its PID namespace; the shared-PID rule only guards against a misconfiguration. [NRI adjustment API](https://github.com/containerd/nri/blob/v0.12.0/pkg/api/adjustment.go)
+  - *Host mounts.* The agent mounts the plaintext filesystem in the host mount namespace, through a host-namespace mount helper and not through a `Bidirectional` volume. Each publication sits under a dedicated root, which is a private, unbindable mount. A later recursive bind of a parent path therefore omits the plaintext, and a mount under the root never propagates to a running container. Pod Security and the D6 admission rules keep privileged and host-path Pods out of cell and reader namespaces. The plugin also removes a mount whose source lies under the dedicated root; that is an extra check, not the guarantee, because it runs only while the plugin is connected.
+  - *Scope.* The check covers containers that the kubelet creates through CRI. `ctr`, another NRI plugin, `setns` and any privileged process already act as root on the node, which D3's stated limit leaves outside the lock. So does a host-path Pod in a platform namespace that permits host paths, which is admin-tier. The node role disables the kubelet's container checkpoint API, which could otherwise write a reader's memory to node disk.
+  - *Order.* cellctl creates each reader Pod with a scheduling gate. The agent issues the grant for that Pod's UID, then cellctl removes the gate. A reader container therefore never starts before its grant exists, and no kubelet back-off adds to unlock time.
+  - *Failure direction.* containerd creates a container without a plugin's adjustment when the plugin is absent, times out or disconnects. Because only the plugin adds the plaintext mount, each of those failures starts the reader without content. Before it opens any store, the reader checks that its data path is a mount of the expected filesystem, by a marker inside the inner layer, and exits otherwise. It never creates a new store in an empty directory. Reader Pods also carry containerd's required-plugin annotation, with the default validator enabled, so an absent plugin fails creation; the validator does not cover a timeout on the same call, so the reader check stays required. NRI stays enabled through K3s's containerd defaults; the node role pins that state and the platform reports a node without it as unable to host a locked cell.
+  - *Grants.* A cell holds at most one live grant per purpose. While the cell is unlocked and its runtime is live, the agent may issue a new one-use grant for a new Pod of a declared job purpose, such as a backup, indexing or media job. A failed job fails only that job and revokes its grant. Job Pods use `restartPolicy: Never`, so the Job controller retries in a fresh Pod under a new grant. Within a planned stop, one handover grant authorises the sequence of one-use publication grants that "Planned stops" lists, and the end of one consumer moves the handover to the next authorised consumer. Any other end of the runtime consumer, including a runtime that started without content, ends the unlock, so a replacement needs a fresh authorised unlock.
+  - *Revocation.* On an unplanned end of the runtime consumer (see Grants), the agent acts at once. The agent revokes the grant, stops the remaining consumers through the runtime, detaches the plaintext from every mount namespace that holds it, found by device number in each `/proc/<pid>/mountinfo` and in namespaces pinned by nsfs mounts, closes the inner mapping with `cryptsetup close` and zeroes its copy of the key. The cell reports `locking` until the mapping is closed, then `locked`. While `locking`, the gateway answers `CELL_LOCKED`, the unlock route answers busy with a retry hint, and the owner status shows that locking is in progress. A consumer that will not stop keeps the cell `locking` and alerts the operator; it never returns the cell to `locked` with the mapping open. A failed job only stops its own container and revokes its own grant.
+  - *Agent restart.* The grant table, the key and the plugin live in the agent's process, so a restart ends every unlock on the node. On start, before it registers the plugin, the new agent lists the mappings and mounts under the dedicated root, stops their consumers, and closes the mappings as Revocation does. Each affected cell reports `locking`, then `locked`, and the tenant unlocks again.
+  - *Proof before product code.* Run on disposable K3s at the pinned release; record `k3s --version`, the effective NRI configuration and the reader image, which is the real cell runtime. Each same-Pod path needs positive evidence: the plugin's refusal log with the Pod UID and new container ID, and the kubelet's creation error. The paths are an image update, a forced container kill, a lost runtime record (`crictl rm`, then the kubelet's retry) and a `crictl create` into the same sandbox with the same container name. Also run: a plugin timeout on the consuming call; a plugin and agent restart while the consumer runs; a containerd restart; a creation that fails after the adjustment; old and new Pods at once; an already running container with a `HostToContainer` mount of `/`; a container created after publication with a parent host path; a sibling in a shared PID namespace; and an ephemeral container. Each must read nothing, and the revocation paths must show the closed mapping in `dmsetup` and in every process's `mountinfo`. Add a namespaced unit started after publication (`systemd-run -p PrivateTmp=yes`) and show that `cryptsetup close` still succeeds, and an agent restart that leaves every affected cell `locked` with its mapping closed. For `crictl create`, the `crictl` error stands in for the kubelet's. An unresolved outcome counts as a failure.
+  - *Why NRI.* Injecting a mount into a running container (`open_tree`, `setns`, `move_mount`) acts only after the first process starts, so the reader races its own mount. A runtime-class hook would fail closed and touch only reader Pods, but it needs a separate hook binary on every node that reaches the agent's grant state over a socket; NRI keeps the decision in the process that holds the key. NRI's costs: it sits in every container creation on the node with a two-second timeout, it depends on containerd configuration, and an agent upgrade locks every locked cell on the node.
+- **Routing.** The control plane checks a fresh owner session for enrolment, unlock and leaving the lock. The cached session path for ordinary requests cannot authorise those operations. The gateway derives the cell from the authenticated account-to-cell mapping. It verifies the agent's platform-issued node identity and the current placement before it returns an ephemeral public key. cellctl assigns placement and publishes readiness and lock state. It has no client for the content-key channel. The Kubernetes API receives placement and state metadata.
+- **Key transfer.** Use a maintained HPKE implementation and one versioned suite across clients. Bind the envelope to cell ID, operation, attempt, recipient instance, placement generation and expiry. The addressed agent accepts an attempt once and discards it on agent or placement replacement. The browser and the agent hold the unwrapped root key. The gateway forwards the envelope without logging its body. [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180.html)
+- **Consumers.** The agent checks the workload's authenticated identity and the current cell, Pod UID, container instance and purpose. A job receives only its purpose key and holds it in memory. On an unplanned stop, revocation runs as the publication rules above set it out, before any new unlock.
+
+The NRI plugin reuses the runtime's creation path, so every container that the kubelet creates through CRI passes the same check. It runs inside the agent, which is already privileged. Cryptsetup and dm-crypt own disk encryption. The agent owns the binding from the authorised key envelope to a live volume and consumer.
+
+The unlock path uses one indexed cell lookup per request, one active attempt per cell and a configured node-wide cap on concurrent unlocks. Return busy with a retry hint when the cap is reached. Qualify against the node's published cell-slot limit in the [plain-cell capacity design](../adopt-exomem-cloud-plain-cells/design.md). Fill a serving cell to the largest supported plan's data allowance. Record that size and compare SQLite write p95 against the same cell in standard mode. Budget at most 20% overhead. Time unlock separately and record its full elapsed time through ready. Ordinary gateway requests keep their existing route.
 
 **Enabling the lock**
-- The tenant's client generates a recovery code. A passkey adds a second wrap where the platform supports the WebAuthn PRF extension. Each derives a key-encryption key through HKDF, and the cell root key is wrapped under each.
-- The tenant confirms that they saved the recovery code. Only then does cellctl destroy the platform-wrapped copy.
-- The recovery code is mandatory, because PRF support across browsers and password managers is uneven (task 5.1).
-- A new cell can start tenant-locked.
+- The tenant's client generates 128 random bits with a cryptographic generator and encodes them as unpadded RFC 4648 Base32. The client derives the recovery wrap key with HKDF. It verifies an unwrap from the saved code before enrolment can proceed. Each unlock method adds an independent wrap and cannot replace the recovery wrap. The lock turns on only after the tenant enrols at least one unlock method and confirms the saved recovery code. [HKDF entropy requirements](https://www.rfc-editor.org/rfc/rfc5869.html#section-4)
+- The client generates the final tenant root. The platform stores only the tenant wraps for that root. A new locked cell waits for the saved-code check before the platform provisions it. Conversion leaves the old keys in force until the new storage verifies and the owner has confirmed the code.
+- Substrate signs the first tenant-locked mode statement for a cell only after the client registers the ceremony public key, with a signature by that key over a one-use challenge, and registers each code's sign-in public key. That is the server-side gate behind the saved-code check.
+- **Enabling the lock on an existing standard cell** needs, in the same flow, a fresh proof of mailbox control through an emailed code, and a TOTP check when TOTP is enrolled. The platform emails the owner a notice. An attacker who holds both the owner session and the mailbox can still lock the owner out.
 - **An existing cell converts with new keys.** It gets a new cell root key, new content keys and a new infrastructure key. Its data moves into the new inner layer through the restore path, a new backup repository starts, and stored media is re-encrypted under the new media key. The old repository and old media objects are deleted after the new ones verify.
 
-  Earlier keys still sit in platform backups (D2). So does the platform-wrapped copy that every cell holds until its tenant confirms the recovery code, a new cell included. Status therefore shows `lock_complete_at` for every tenant-locked cell: the time the last platform copy was destroyed, plus the longest platform backup retention. The privacy copy for that cell states the date.
+  Earlier keys can still open old data in backups, retained rollback volumes or other retired stores. The final tenant root was never wrapped for the platform. Calculate `lock_complete_at` for the old data from D2's observed store and provider windows. Keep it unknown while required retirement evidence is missing. Report old copies expired only after the date and D2's absence checks. The existing disclosure for readable owner exports also applies.
 
-**Unlocking.** The control plane serves the tenant's client the wrapped cell root key. The client unwraps it locally and wraps it to the chosen channel's ephemeral key. That ephemeral key is bound to the cell, the operation, a one-use attempt ID and an expiry. Because TLS ends on the operator's node, this flow protects the key against storage, logs and automation. It does not protect against root on that node, and the threat model says so.
+**Unlocking.** The control plane serves the tenant's client the wrap for the unlock method that the tenant uses, and the password wrap only after a password check ("Customer-held keys"). The client unwraps it locally and encrypts it to the node agent as described above. Root on the node can still inspect an unlocked cell.
 
-**Planned restarts** (upgrade, rollout, a hold that stops the cell) hand the key from the running instance to its replacement through the same channel. A handover:
+**Planned stops.** Before stopping the runtime, the node agent creates one in-memory grant for the current cell and exact hold. The grant binds the authorised sequence of consumers including the fresh backup Job, the candidate runtime and, if it fails, the restore Job and the prior runtime. Each receives only the purpose it needs. Each publication uses a fresh authenticated consumer identity. The grant:
 - is one per cell at a time;
 - expires within a configured bound;
-- is bound to the replacement instance's ephemeral key;
+- binds each transfer to that consumer's ephemeral key;
 - is never written to durable state.
 
-A handover that expires or fails leaves the cell locked, not unlocked.
+A grant that expires, loses its agent or crosses an unplanned placement change ends the handover and locks the cell. Keep a verified restore point. The next tenant unlock authorises a fresh recovery sequence. No step resumes from a stale grant.
 
 **Unplanned stops:** a crash, an eviction or a node failure locks the cell. While a cell is locked:
 - the gateway answers its requests from cellctl's recorded state, which works with no runtime, with a coded `CELL_LOCKED` state that names the unlock route. `CELL_LOCKED` is distinct from the retryable `CELL_WAKING` of `add-cloud-cell-sleep`;
 - backups, indexing and media jobs do not run, and report `locked`, not `failed`;
 - content-free health, resource and lifecycle status keep working;
 - a restore or relocation waits for the tenant's unlock;
-- a lost recovery code and a lost passkey mean lost data, and the product says so before the tenant enables the lock.
+- losing every unlock method, the recovery code and any contact code loses access, and the product says so before the tenant enables the lock.
 
 **Sleep.** A tenant-locked cell never sleeps. Sleep drops the in-memory key, and the sleep contract promises automatic wakes, backups of sleeping cells and upgrades while asleep, none of which a locked cell can honour. Whichever change becomes canonical first, `add-cloud-cell-sleep` treats tenant-locked cells as set never to sleep (task 5.4). Each tenant-locked cell therefore holds its idle memory permanently, and capacity counts it as awake.
 
-**Leaving the lock.** While unlocked, the tenant may return to standard mode. cellctl then stores the platform-wrapped copy again.
+**Leaving the lock.** While unlocked, the owner may return to standard mode, after a fresh owner session and the unwrap ceremony ("Customer-held keys"). Leaving reuses the re-key move: the vault moves to a new standard-mode cell under a new root that cellctl mints and wraps, and the old locked cell is deleted. The platform never receives the locked-period root, which would open the old volume's free blocks, clones and retained copies. The old cell's backup history is lost, and Home says so before the owner confirms. Subscription state never blocks leaving the lock, an owner export or deletion.
 
 The unlock user interface lives in the control plane, in a separate repository. This repository owns the cellctl, gateway and runtime halves and the wire contract.
+
+#### Customer-held keys (2026-12-06)
+
+This subsection sets the unlock methods, recovery and re-key of the tenant lock. It replaces the earlier plan to ship the recovery code first and to hold passkeys behind a default-off flag. The key channel, the node unlock agent, its NRI publication plugin, revocation and mount handling stay as the subsections above set them.
+
+**What the lock protects.** The platform stores no content key that it can open. Stored data, backups, stored media and seized disks are therefore ciphertext to the operator, to a compromised controller and to anyone who compels stored data. Owner exports join that list once they are encrypted to the tenant (`contain-cloud-controller-compromise` task 4.3). A converted cell gets this only once its old platform copies expire ("Enabling the lock").
+
+**What the lock does not stop.** A serving cell holds plaintext and keys in memory. The operator issues the node agent's identity and serves Home, the control plane's web client, which sees every unwrap secret in the browser. A deliberate operator can therefore force a lock and capture the cell root key at the next unlock. The cell takes the owner's identity from gateway-signed proofs, so anyone who holds an owner session can read an unlocked cell through the gateway, and so can the operator. D7 discloses each of these.
+
+**Key derivations.** Every key that the client derives uses HKDF-SHA-256 with its own label. The info field holds the label, the cell ID and the key version, so no output serves two purposes or two cells. A code's sign-in key is the one exception: its info field holds the account ID and that code's own code-key version instead, and each code has its own key ID, because a code recovers the account, which can exist without a cell. Sign-in returns the account ID and the code-key version to the client only after the mailbox proof. No derivation takes a TOTP seed or a TOTP code as input.
+
+| Input | Label | Output | Platform stores |
+|---|---|---|---|
+| PRF output of a passkey | `evermatter/lock/v1/wrap/prf` | AES-256-GCM wrap key | The wrap and its per-credential salt |
+| Argon2id output of the unlock password | `evermatter/lock/v1/wrap/password` | AES-256-GCM wrap key | The wrap, its salt and its Argon2id parameters |
+| Argon2id output of the unlock password | `evermatter/lock/v1/check/password` | Ed25519 key pair, the password check key pair | Only the public key |
+| Recovery code or contact code | `evermatter/lock/v1/wrap/code` | AES-256-GCM wrap key | The wrap |
+| Recovery code or contact code, with the account ID and code-key version in the info field | `evermatter/lock/v1/signin/code` | Ed25519 key pair | Only the public key, in the sign-in capability |
+| Cell root key | `evermatter/lock/v1/ceremony` | Ed25519 key pair | Only the public key |
+| Cell root key | `evermatter/lock/v1/escrow` | X25519 age identity | Only the age recipient (`contain-cloud-controller-compromise` D5) |
+| Cell root key | `evermatter/lock/v1/kcv` | Key-check value: the first 16 bytes of the output | The value, once for each root, beside the root's wraps |
+| Cell root key | `evermatter/lock/v1/content/<purpose>` | The D1 content keys, such as the inner-layer key and the media key bundle's wrap key | Nothing |
+
+**Version 1 byte formats.** Two implementers, the browser and the node agent, must derive the same bytes, so the formats are fixed here. The HKDF salt, info layout, output length and big-endian version follow the encoding that the sign-in code key ships (`add-sign-in-passkeys` decision 6); the PRF input, the envelope, the additional data and the check record are new in this change.
+
+| Item | Bytes, in order |
+|---|---|
+| HKDF salt | 32 zero bytes |
+| HKDF info for every cell-bound label | UTF-8 label, `00`, the cell ID as its 16 ASCII bytes (`[a-z2-7]{16}`, never normalised), the key version as an unsigned 32-bit big-endian integer |
+| HKDF output | 32 bytes |
+| PRF `eval.first` | the UTF-8 label `evermatter/lock/v1/prf-eval`, `00`, the 32-byte per-credential salt (60 bytes) |
+| Wrap envelope | format byte `01`, a 12-byte random nonce, the 32-byte ciphertext of the root, the 16-byte GCM tag (61 bytes) |
+| Wrap additional data | the UTF-8 label `evermatter/lock/v1/wrap-aad`, `00`, the format byte `01`, the purpose in ASCII (`prf_passkey`, `password`, `recovery_code` or `contact_code`), `00`, the cell ID as 16 ASCII bytes, the key version as an unsigned 32-bit big-endian integer |
+| Password check record | the 32-byte Ed25519 public key of the check key pair |
+| Password check message | the UTF-8 label `evermatter/lock/v1/password-check`, `00`, the challenge's 32 random bytes, the cell ID as 16 ASCII bytes, the ASCII operation `password_unlock`. The platform stores the challenge with the tenant, the session, the cell, the operation and an expiry, and verifies a signature only against a row that matches the requesting session and cell, once |
+| Ed25519 and age keys | the 32-byte HKDF output is the RFC 8032 private seed; an age identity takes the 32 bytes as its X25519 scalar, written as an `AGE-SECRET-KEY-1` string by the age rules |
+| Content key labels | exactly `evermatter/lock/v1/content/inner-layer` and `evermatter/lock/v1/content/media-bundle` in version 1; the backup repository password has no label, because each cell generates its own in both modes (`contain-cloud-controller-compromise` D5); a new purpose needs a design change and new vectors |
+| Content key use | the inner-layer key is the 64 lowercase hex characters of the output, used as a passphrase with no trailing newline; the media bundle key is the 32 bytes used as an AES-256-GCM key; the inner layer's cipher and key size come from task 5.2's rehearsal and do not change these bytes |
+
+- *Key version.* The root key version is the root's generation within its cell: an unsigned 32-bit integer that starts at 1 and is stored beside the key-check value as `root_key_version`. It is not the mode statement's generation counter, which Substrate raises when it signs a new statement. Every wrap, the key-check value, the ceremony key and the derived content keys of one root use the same value. It is 1 in version 1, because a re-key moves the vault to a new cell with a new root. The label's `v1` and the envelope's format byte carry the format, so this number never does. The node agent takes the version from the client inside the unlock channel's encrypted envelope, never from controller state. The HPKE suite, the envelope's plaintext layout and the context bytes that bind the cell, operation, attempt and expiry belong to the unlock channel, not to this wrap contract: task 5.2 fixes them, and they join the vectors of task 5.21 before any node agent is built.
+- *Test vectors.* A reference implementation that is independent of both the browser module and the node agent produces the vectors for every label, the envelope, the PRF input and the password path, and they live in the Evermatter repository as `docs/contracts/tenant-lock-v1-vectors.json`. Task 5.21 writes them. The browser module and the node agent each pass them in their own test suites. Task 5.8's evidence requires this.
+- *PRF wrap key.* The input key material is `prf.results.first`. The client refuses an output that is not 32 bytes. HKDF takes no per-credential salt of its own and runs extraction with the RFC's default all-zero salt (RFC 5869 section 2.2), because the input is already a uniform key and the sign-in code key uses the same salt. The client takes the cell ID from the cell it is unlocking, as the route that the session is authorised for names it, never from the stored wrap. A new locked cell gets its ID before any wrap exists: the platform reserves the ID, the client binds every new wrap, code and ceremony key to it, and the ceremony challenge's argument hash covers it. Tenant-held wraps for a re-key therefore bind the new cell's ID, not the old one.
+- *Envelope.* The client refuses any wrap that is not 61 bytes long or whose format byte is not `01`, and decrypts with AES-256-GCM through WebCrypto. A wrap for one cell or purpose fails authentication for another, because its key and its additional data bind both, and the key-check value catches what is left. The platform stores the envelope as bytes and sends it as unpadded base64url.
+- *Double unlock.* "The second output differs" in task 5.8 means two separate authentication ceremonies for the same credential with the same input. Ceremony 1 wraps the root locally and submits nothing. Ceremony 2 uses a fresh challenge, unwraps ceremony 1's wrap, checks the key-check value, and only then submits the wrap. Both assertions need the same credential and the user-verified flag. Version 1 never sends `second`, and a wrap of a credential that already has one gets a new salt. Two ceremonies on one device do not show that synced devices agree; task 5.7 covers that.
+- *Several passkey wraps.* A credential holds at most one wrap on a cell; a wrap for an enrolled credential replaces its old wrap only through an unwrap ceremony, after the double unlock passes, in the same operation. An unlock sends `allowCredentials` for every credential that has a wrap on the cell and the sign-in capability has not revoked, with the input of each in `evalByCredential`, and picks the wrap by the returned credential ID. The platform serves a passkey wrap only after it verifies a user-verified assertion from such a credential.
+- *Password.* The password is normalised with NFKC and encoded as UTF-8, without trimming. Argon2id uses a 16-byte random salt, m = 65536 KiB, t = 3, p = 4, version `0x13` and a 32-byte output. The wrap key and the check key are separate HKDF outputs of that one output, under their own labels, so one Argon2id run serves both and neither gives the other. The platform stores the wrap, the salt, the parameters and the check public key. To unlock, the client asks for a one-use challenge that binds the cell, the operation and an expiry, signs it with the check key, and the platform verifies the signature and serves the wrap only on success. No reusable password-equivalent leaves the client: a signature binds one challenge, so seeing one gives no access. Version 1 has no Argon2 secret and no associated data. At unlock the client accepts stored parameters only when m is from 65536 to 262144 KiB, t from 3 to 8 and p from 4 to 8 (each field on its own), with version `0x13`, a 16-byte salt and a 32-byte output. It refuses any other row before it derives anything, so a tampered row can neither weaken the check key's Argon2id run nor demand more work than the bounds allow. Task 5.9's measurement chooses the enrolment value inside the bounds. Enrolment and re-wrapping write the version 1 values or a higher setting inside the same bounds. A tenant's unlock needs one Argon2id run of at least these parameters; if task 5.9 shows that the weakest supported phone cannot run them, the answer is a faster implementation, not smaller parameters.
+- *Failure budget.* The daily failure budget uses a window of 24 hours that starts at the first failed check after the previous window ended. Each check takes one unit of the window's budget before it verifies, in one statement, so parallel requests cannot spend more than the budget; a valid signature returns its unit. Once the failures reach the budget (the 10th failure, with the default), password unlock pauses until the window ends, and the reply carries that time. During the pause the platform refuses before it verifies anything, so a reply never shows whether a guess was right. The owner gets one notice for the window when it first pauses, and a valid signature does not reset the window. Every older mention of "until the next day" in this change means the end of this window. The check public key alone lets its holder test guesses offline, and so does one observed signature with its challenge, because a guessed password yields the public key that verifies the signature. The platform therefore never sends the check public key to a client, and no log line or error carries a signature or a challenge. D7's "online" guessing holds while neither is seen.
+- *Codes.* The wrap key derives from the code's 16 bytes, which the keys side gets through the same normalisation and decoding (`decodeCode`) as the sign-in key (`add-sign-in-passkeys` decision 6, steps 1 and 2), under `evermatter/lock/v1/wrap/code`, with the cell ID and key version as above. The sign-in key of the same code uses a different label and the account ID, so one cannot be mistaken for the other, and a 128-bit code needs no stretching. A code file is UTF-8 text with LF line endings, named `evermatter-recovery-code.txt` or `evermatter-contact-code.txt`. Its lines are the title, `Account: <email>`, `Code: <the code in groups as minted>`, `Created: <date> (UTC)` and the disclosure sentence about a code plus mailbox access. Printing shows the same lines. A file upload reads only the value of the `Code:` line.
+- *Saved-code check.* The check unwraps the exact recovery-wrap bytes that are about to be stored, using the typed or uploaded code, and compares the key-check value. It also derives the code's sign-in public key, with the account ID and code-key version that will be registered, and compares it with that key. A string comparison of the typed code with the minted code does not meet the requirement.
+
+**Key-check value.** After every unwrap, the client derives the key-check value from the unwrapped root and compares it with the stored one. A mismatch means a wrong root, so the client stops before any key reaches the node agent. Enrolment's double unlock uses the same check.
+
+**Backups of a locked cell.** A locked cell's backups die with it. Deleting the cell destroys its live wraps. Control-database backups keep copies of the wraps for about 31 days ("Deletion"), and until those expire, only the tenant's secrets open the cell's backups. After that, nobody can open them, and they expire under retention. A re-key and leaving the lock therefore lose the old cell's backup history. While the cell lives, a restore receives the backup password on the tenant-lock key channel, and no locked-period password ever goes into a cluster Secret.
+
+**Unlock methods.** The tenant chooses how to unlock. Each method adds one independent AES-256-GCM wrap of the cell root key, with the cell ID, purpose and version as additional data. A tenant-locked cell always has at least one unlock method and the recovery-code wrap. The platform refuses to remove the last unlock method.
+- *PRF passkey.* Any passkey whose authenticator supports the WebAuthn PRF extension: a phone, Windows Hello, a security key, or a password manager that supports PRF. The unlock uses the same passkey credential as sign-in, under the sign-in relying party ID `evermatter.ai`. Home evaluates PRF only in the unlock ceremony and the unwrap ceremony, both only from Home's origin, and never at sign-in; passkey registration requests the PRF capability with no evaluation input, as the sign-in design does, and records whether the authenticator reported it. Each ceremony uses a per-credential random salt that the wrap stores, and user verification is required. One PRF passkey is enough, because one unlock opens the whole cell and the unlocked cell serves every assistant. Home suggests a second passkey from another provider. An unlock and an unwrap ceremony each refuse a passkey wrap whose credential the sign-in capability has revoked; the wrap stays inert until an unwrap ceremony removes it.
+- *Relying party scope.* Any origin under `evermatter.ai` can request an assertion, and with it a PRF output, from that credential. Only Home's origin may serve code that runs the unlock ceremony or the unwrap ceremony. No other subdomain serves code that requests PRF.
+- *Unlock password.* For a tenant without a PRF passkey. Argon2id derives the wrap key's input from the password with m = 64 MiB, t = 3 and p = 4, the second recommended option of RFC 9106, and a 128-bit random salt for each wrap. The wrap records its parameters, so a later re-wrap can raise them. Task 5.9 measures unlock time on the weakest supported phone. A PRF output and a 128-bit code are random; a password is not. The client also derives a password check key pair from the Argon2id output under its own label, and the platform stores only its public key. The platform serves the password wrap only after the client signs a one-use challenge with the check key. Failed checks count against a failure budget for each account: a configuration value of 10 a day by default, bounded between 3 and 50. Past the budget, password unlock pauses until the failure window ends, and the owner gets a notice. A holder of an owner session without the operator's database therefore guesses online, within the budget. Such a holder can also keep password unlock paused day after day; passkeys and codes still unlock. The operator, and anyone who holds a control-database backup, holds the wrap and the check public key and can still guess offline. Home therefore applies a strength floor in the client and says why when the tenant picks a password. The floor is a configuration value with a hard minimum of an estimated 10^10 guesses, the top score of a maintained zxcvbn estimator. A tenant may hold a passkey wrap and a password wrap together. Home offers the passkey first. Home cannot prove that a tenant has no PRF passkey, so the choice stays the tenant's.
+
+[Argon2id, RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html)
+
+**Tested providers.** Enrolment accepts any PRF authenticator that passes the double enrolment unlock and the key-check value, unless the deny list matches it. The tenant's choice of authenticator stands. The tested list marks providers that passed qualification. It is deployment configuration that holds authenticator AAGUIDs, never a code constant. Each entry records the AAGUID, the provider, whether it is a security key, and the browsers it was tested with. Testing is per provider and browser, on real devices, as task 5.7 records it. A synced provider is also tested with a second-device unlock, because no primary source confirms that each device returns the same PRF output. An authenticator that is not on the tested list gets a warning that it is untested and that the recovery code is the backup. An AAGUID is self-reported without attestation, so the marker informs the tenant and proves nothing. Depending on the browser, "none" attestation can report the all-zero AAGUID, and such an authenticator shows as untested. Which browsers zero it is unverified until task 5.7 measures it. An untested security key, over `usb`, `nfc` or `ble`, is accepted with the untested warning.
+
+**Deny list.** A second configuration list refuses known-bad cases at enrolment. An entry matches an AAGUID, an attachment, a transport set, a browser or a combination of them. WebAuthn `getTransports()` lists what an authenticator supports, not what this ceremony used, and a synced passkey created on the device itself often lists `hybrid`. The default entry therefore refuses a registration only when its `authenticatorAttachment` is `cross-platform` and its transports either include `hybrid` or include none of `usb`, `nfc` and `ble`. That keeps hybrid (QR code) PRF out until hybrid qualifies. A passkey created on the phone or computer itself reports `platform` and is accepted, and a security key lists `usb`, `nfc` or `ble` and is accepted. A provider and browser combination found to return different outputs joins the list, and so can the all-zero AAGUID if a measured case needs it. Each browser's reported attachment and transports are unverified until task 5.7 records them.
+
+**Cross-device passkeys.** Hybrid (QR code) PRF is largely untested. Before iOS 18.4 and macOS 15.4, it returned a different output from the local one. The browser dialog cannot exclude hybrid, so the deny list refuses a cross-platform registration that may be hybrid until hybrid qualifies. An unlock through hybrid may return the enrolled output, because outputs match on current Apple releases. If the output differs, the AES-GCM unwrap fails and no wrap changes, and the reply tells the tenant to unlock on the device that holds the passkey. A tenant whose computer has no PRF enrols and unlocks on the phone, in the phone's own browser, or with a security key.
+
+**Authenticator apps.** TOTP is optional and recommended. Home recommends it at sign-up and when the tenant turns on the lock, and the tenant can skip it. Home names the reason: without a passkey or TOTP, access to the email alone signs in. TOTP protects sign-in. For a tenant who enrolled TOTP, a TOTP check also gates every unlock ceremony and every unwrap ceremony. That check stops an attacker who holds a stolen session but not the TOTP device; it does not stop the operator. TOTP holds no key, and no derivation takes it as input, because the server keeps the TOTP seed. The sign-in capability provides TOTP enrolment.
+
+**Recovery code.** Every tenant-locked cell has one. The client generates 128 random bits ("Enabling the lock"). The tenant saves the code in two formats, a downloaded file and a printed or copied text, and confirms it before the lock turns on. The recovery code is the one secret that survives the loss of every unlock method.
+
+**Contact code.** Optional. The contact code is a second copy of the recovery power that a trusted person holds for the tenant and gives back when the tenant needs it. It follows the recovery code's generation and wrap rules and has the same power. Like the recovery code, it recovers the sign-in account only together with control of the tenant's mailbox, and it unlocks only inside a signed-in owner session.
+
+**Account recovery (decided).** The sign-in capability recovers an account with the recovery code or the contact code, together with proof of control of the account's email. Recovery needs neither the lost passkey nor any operator-held key. After the mailbox proof, sign-in returns the account ID and the code's key ID and code-key version. The client derives the code's sign-in key pair from them (see "Key derivations") and signs a one-use sign-in challenge. Sign-in holds no value derived from a recovery or contact code except that code's public key. Sign-in still keeps the TOTP seeds, and the hash of the emailed six-digit code: its hash can be guessed offline at any time, but a guess is useful only within its 15 minutes. Recovery revokes every sign-in passkey, removes any enrolled TOTP, and ends every session of the account. It removes no wrap; only an unwrap ceremony removes a wrap. TOTP is not needed for recovery. From a recovery until the tenant enrols a new sign-in passkey or TOTP, the account is pending enrolment: no session of the account reaches a cell, including a later session from an emailed code alone. After that enrolment, the tenant unlocks. The platform accepts a code for an unlock or a custody change only inside a signed-in owner session. Home tells the tenant plainly: anyone with a code and access to your email can sign in as you and read your memory.
+
+**Emailed-code sign-in (decided).** An emailed code alone gives an owner session only when the account has no passkey and no TOTP. Once either exists, sign-in also needs the passkey or a TOTP check. A tenant who lost that factor uses account recovery, which needs a code and the mailbox.
+
+**Takeover paths.** An attacker can act as the owner through a stolen session, a stolen sign-in passkey, a code together with the owner's mailbox, or access to the owner's email alone, when the owner has set up no passkey and no authenticator app. A stolen sign-in passkey that supports PRF also unlocks, because the unlock uses the same credential. The other paths give an owner session without a secret.
+
+**Unwrap ceremony.** A custody change needs proof that the client holds the cell root key, not only a fresh owner session. The client unwraps the root with a passkey, the unlock password or a code. It then signs a platform challenge with the ceremony key pair (see "Key derivations"). The challenge is for one use, expires within minutes, and binds the cell ID, the session, the operation and a hash of the operation's arguments. The platform stores only the public key and verifies the signature. These operations need the ceremony:
+- leaving the lock;
+- enrolling a new wrap;
+- removing a wrap;
+- replacing or removing a code;
+- an owner export of a tenant-locked cell;
+- deleting a tenant-locked cell;
+- re-keying.
+
+An attacker with an owner session but no secret therefore cannot downgrade the cell, add or remove a wrap, take an export, delete the cell or re-key it. Such a session gets no password wrap without a valid password signature, so it cannot take the password offline. The one exception is the notified wait below, for an owner with no secret left. Each ceremony operation takes effect at once and sends the owner the same notice as the wait, by email, in Home and in the cell's replies to assistants. That notice is the owner's signal that someone used a stolen passkey. The platform never removes the last recovery-code wrap or the last unlock method.
+
+**Codes are replaced, not reused.** Replacing a code mints the new code and revokes the old code's sign-in public key in the same operation. Removing the contact code revokes its sign-in public key in the same operation. A re-key mints a new recovery code, and a new contact code if one existed, and the old codes' sign-in public keys are revoked with the old cell. Removing a wrap leaves copies in control-database backups for about 31 days (D2), which only the operator can reach. A code that the tenant believes is stolen therefore leads to a re-key.
+
+**Re-key (stage 2).** After a stolen passkey, password or code, the tenant re-keys with the unwrap ceremony. Stage 2 re-keys by moving the vault to a new cell:
+1. The platform reserves the new cell's ID by inserting its cell row in a state that cellctl does not provision, and returns the ID to the client. The old cell becomes `read_only` with a re-key marker that names that ID. A reservation that the client does not finish within a configured window expires: one transaction deletes the reserved row and clears the marker, as for a failed import. While the marker is set, its read-only refusal says that a re-key is running and when to retry, so no save is lost silently.
+2. The client mints a new cell root key and new codes, and binds every wrap, code and ceremony key to the reserved ID. The tenant saves the codes, and the new root gets at least one unlock method. Only after the wraps and codes are stored does the platform move the reserved row to provisioning under that root, and the client unlocks it. A new locked cell for a tenant without a cell follows the same reservation.
+3. The old cell exports, encrypted to the new cell's verified import recipient (`contain-cloud-controller-compromise` D4), so staging holds only ciphertext. The move looks that recipient up by the new cell's ID, not through the account-to-cell mapping, which still names the old cell until cutover. The new cell imports the archive, cell to cell inside the platform, and the import is verified. The browser carries no content, only the new root's wraps and the new codes.
+4. At cutover, one database transaction marks the old cell `deleted`, which moves the gateway's account-to-cell mapping to the new cell. Deletion destroys the old wraps and starts the old keys' expiry (D2).
+
+If the import fails verification, one transaction deletes the new cell and clears the marker. The old cell returns to the state that the marker recorded, so a cell that was `read_only` stays `read_only`.
+
+Leaving the lock runs the same move. Its new cell is a standard-mode cell, whose root cellctl mints and wraps, and the archive is encrypted to that cell's import recipient in the same way.
+
+The re-key reuses cellctl's `read_only` state, which already serves reads and refuses writes, and adds a nullable re-key marker column instead of a new state. The one-cell-per-tenant rule (`adopt-exomem-cloud-plain-cells` C1) is a partial unique index on `tenant_id` where `desired_state <> 'deleted'`. That index also excludes rows that carry the marker, so the new cell can exist beside the old one. A second partial unique index on `tenant_id`, over non-deleted rows that carry the marker, allows at most one re-key cell per tenant. The gateway routes by the account-to-cell mapping, not by tenant uniqueness, so it does not fail closed while a tenant briefly has two cells. The mapping names the old cell until the cutover transaction moves it (task 5.19).
+
+**Methods after a re-key.** A re-key keeps only the passkey or method that performed its unwrap ceremony, and the client wraps the new root with it. The re-key revokes every other passkey through the sign-in capability's revoke operation, and wraps none of them for the new cell. The owner then enrols again the devices that they still hold. A re-key done with a code keeps no old method: the client wraps the new root only with the unlock method that the owner enrols during the re-key, plus the new codes. A re-key without a secret revokes every passkey.
+
+This path needs no new node agent work. It loses backup history: the new cell starts a new backup repository, and the old repository dies with the old cell ("Backups of a locked cell"). Home says so before the tenant confirms. How long a re-key takes is unmeasured. An in-place re-key, with an agent that holds the old and new roots and a re-key consumer, is an optional later task that depends on the unlock-agent programme (task 5.15).
+
+**No secret left.** A tenant who lost every unlock method, the recovery code and any contact code can keep the vault only while the cell is still unlocked. One request starts a waiting period, 7 days by default, which is a configuration value with a hard minimum of 3 days. The platform notifies the owner at the start and at the end of the wait:
+- by email;
+- in Home;
+- in the cell's replies to assistants.
+
+An unwrap ceremony during the wait cancels the request, whichever method it uses. After the wait, the re-key runs as above: the running cell provides the export, and the owner's client mints the new root, saves the new codes and enrols a new unlock method. The same wait also guards an owner export or a deletion requested without a secret. If the cell locks before the export completes, the request ends and the vault is lost.
+
+**What the wait gains.** The wait turns an instant custody takeover into a 7-day window with notice in three channels. An owner who still holds a passkey, the unlock password or a code cancels it with one ceremony. The wait does not stop an attacker reading the unlocked cell through an owner session during those days. It does not help an owner who misses every notice, or who has no secret left either.
+
+**Locked saves.** While the cell is `locking` or `locked`, the gateway refuses a save and never queues it in plaintext. The reply leads with a sentence that the assistant can repeat to the owner: memory is locked, the save was not kept, and here is the unlock link. The control plane emails the owner, without content, when the cell locks and again after 24 hours locked.
+
+**Deletion.** Deletion destroys the live wraps (D2). Control-database backups keep wrap copies for about 31 days, and the backup escrow copy of `contain-cloud-controller-compromise` D5 stays in the locked bucket until its retention ends. The operator alone opens neither. The tenant's passkey, password or code with a wrap copy would.
+
+**Agent upgrades.** A restart or upgrade of the node unlock agent locks every locked cell on its node ("Agent restart"). A key handover across planned agent upgrades belongs to the node unlock agent's work, and it needs attested agent releases first. Until it ships, the lock-out risk below stands.
+
+**Controls.**
+
+| Control | Prevents | Wrong firing costs | Who pays |
+|---|---|---|---|
+| Lock on unplanned stop | A replacement process reading without the tenant | A crash, OOM kill or node failure stops recall and refuses saves until the owner returns | The tenant |
+| No platform escrow | Operator or compelled decryption of stored data | Losing every unlock method and code while locked loses the vault | The tenant, totally |
+| Password check and failure budget | Online guessing of the password by a session holder | Password unlock pauses until the failure window ends after the budget, 10 failures by default; a session holder can renew the pause daily | The tenant, who still unlocks with a passkey or code |
+| Password strength floor | Offline guessing of the password by the operator or a control-database backup holder, who hold the wrap and the check public key | A longer password | The tenant, seconds |
+| Deny list | A wrap from hybrid PRF, whose output may differ | A tenant enrols on another device or picks another method | The tenant, minutes |
+| Unwrap ceremony for custody changes, exports and deletion | An owner session without a secret that downgrades, exports, deletes or re-keys the cell | A tenant who lost every secret waits 7 days | The tenant |
+| Wait without a secret | An owner session without a secret that takes custody at once | The tenant waits 7 days, and loses the vault if the cell locks meanwhile | The tenant |
+
+**Cost.** Lock events per cell-month are unmeasured. Crashes, OOM kills, node failures, reboots and agent restarts each lock a cell, and a locked cell gets no crash auto-recovery, no sleep, no catalogue prewarm, no saves, no restores and no support inspection. Task 5.6 counts unplanned cell pod restarts over 30 days before stage 2 is built.
+
+**Stages.**
+1. In flight: per-cell keys and scratch (tasks 1.2 to 1.4 and 1.7), and backup custody and encrypted exports (`contain-cloud-controller-compromise` tasks 6.1, 6.2 and 4.3).
+2. Tenant lock: tasks 5.6 to 5.14, 5.19 and 5.20, with the proofs of task 5.1 and tasks 5.2 and 5.3, then `contain-cloud-controller-compromise` tasks 6.3 and 6.4, then the copy (task 6.1).
+3. Optional: an in-place re-key, a sealed inbox for locked saves, hybrid unlock once it qualifies, and providers that gain PRF (tasks 5.15 to 5.18).
 
 ### D4. The access record retains what its sources submit
 
@@ -342,7 +502,8 @@ cellctl derives each cell's access log from the record into the control database
 - a node session on the node that hosted the cell at that time, from cellctl's placement history;
 - a break-glass credential issued while the cell ran;
 - an image or configuration change to cellctl, which derives this log;
-- a gap in the heartbeat.
+- a gap in the heartbeat;
+- an owner export or a grant that the control plane issued for the cell, from the control database. This entry catches mistakes, not a compromised control plane.
 
 Entries appear within ten minutes of receipt. An entry shows time, identity tier (routine, deploy, admin, or service for a credential that a running service holds, such as cellctl's or the CSI driver's), action and target. It shows a stated reason only where a content-free structured source supplies one. It shows no content, and renders every field as text. The view states the D4 limit: it lists what the record received.
 
@@ -567,13 +728,22 @@ The claim about deploy credentials waits on the requirement "Deploys cannot reac
 - your cell's data is encrypted under keys for your cell alone;
 - deleting your cell destroys the live copies of those keys; the date shown is when the platform backups taken before then expire, and the status says your copies expired only once the platform has also confirmed that none of your cell's encrypted data remains.
 
-**Tenant-locked mode** adds, from `lock_complete_at`: stored data and backups cannot be decrypted without your key.
+**Tenant-locked mode**, once the tenant lock runs in production for the cell, may claim: "Your stored memory, backups and exports are encrypted with keys only you hold. While unlocked, our servers process it and could read it."
+- The word "exports" stays out of the claim until owner exports are encrypted to the tenant (`contain-cloud-controller-compromise` task 4.3). Until then, the export disclosure below applies.
+- For a converted cell, the claim waits until the old platform-readable copies are reported expired, after `lock_complete_at` and the verified retirement checks.
 
 Disclosures, beside the claims:
 - In standard mode, the operator holds your cell's keys on the serving infrastructure and could deliberately read content.
 - Root on a node can suppress or forge events before they leave it, so the record shows what it received, not everything that happened.
 - In tenant-locked mode, while your cell is unlocked, a deliberate attack on the node that runs it can still reach content.
-- A lost recovery code and passkey means lost data.
+- In tenant-locked mode, losing every unlock method, the recovery code and any contact code while the cell is locked loses the vault, and the operator cannot recover it.
+- In tenant-locked mode, anyone with a code and access to your email can sign in as you and read your memory.
+- Anyone with access to your email alone, when you have set up no passkey and no authenticator app can sign in as you and read your memory while your cell is unlocked.
+- In tenant-locked mode, the operator, and anyone who holds a control-database backup, holds an unlock password's wrap and check public key and could guess the password offline. Anyone else guesses online, within a daily failure budget. The strength floor limits both.
+- In tenant-locked mode, someone who holds a session signed in as you can keep password unlock paused day after day; your passkeys and codes still unlock.
+- In tenant-locked mode, the operator serves the unlock page and issues the node agent's identity, so a deliberate operator could force a lock and capture your key at your next unlock.
+- In tenant-locked mode, anyone who holds a session signed in as you can read your cell while it is unlocked, and so can the operator, because the cell takes your identity from the gateway.
+- In tenant-locked mode, a re-key or leaving the lock moves your memory to a new cell, and the backup history of the old cell is lost.
 - The edge and gateway see requests and responses in transit.
 - Code merged to the repository can reach a release, so an agent or attacker with merge rights could ship code that reads content; that path is public and permanent.
 - Leftover bytes of your cell's wrapped keys can sit in platform backups taken after deletion, until their space is reused. They open nothing once your cell's encrypted data is gone, and the date does not bound them.
@@ -581,64 +751,9 @@ Disclosures, beside the claims:
 
 No copy claims that the operator is technically unable to access tenant data while cells run without hardware memory encryption and attestation.
 
-### D8. Confidential cells are parked, with a trigger
+### D8. Confidential cells are out of scope
 
-**Direction.**
-- Each cell runs in its own SEV-SNP confidential VM, either Kata Confidential Containers or a per-cell VM.
-- The image is measured and reproducible, with no shell and no exec into the guest.
-- The cell root key is released only after an attestation report matches a published measurement, at or above a minimum TCB. The key is then sealed to that measurement for restarts.
-- TLS terminates inside the VM.
-- The tenant lock carries over. With attestation verified by the tenant's client, the operator then holds no live path either.
-
-**Open questions for the follow-up change:**
-- the gateway's role once TLS passes through to the cell;
-- key handover across image upgrades, which change the measurement;
-- whether the tenant's client or an operator-run broker verifies attestation;
-- per-cell memory, because confidential VMs cannot share model weights.
-
-**Availability, read from provider pages on 2026-10-26** (sources below):
-
-| Option | What the provider states | Price excl. VAT |
-|---|---|---|
-| Hetzner dedicated (EPYC 9454P: AX162; Dell DX182 with iDRAC9 Enterprise) | No SEV-SNP or TDX statement. Customer iDRAC on Dell models; a KVM console on others. Whether SNP can be enabled is unverified. | AX162 €614/mo + €304 setup; DX182 €514–724/mo + €359 setup |
-| Hetzner Cloud | No SEV-SNP or TDX found | — |
-| Scaleway Elastic Metal | SEV-SNP "supported on … All new AMD-based Elastic Metal offers" (docs reviewed 2026-09-11); no customer BIOS changes | EM-I120E (EPYC 8024P, 64 GB) €134.99/mo or €0.37/h |
-| IONOS Confidential VM | SEV-SNP on EPYC Turin, Frankfurt; customer-run attestation | €0.047 per core-hour + €0.005 per GB-hour |
-| OVHcloud Scale 2026 | "supports AMD SEV technology"; SNP not named | not stated |
-| GCP, Azure, AWS | SNP in EU regions (GCP N2D, Azure DCasv5, AWS eu-west-1 shared or Dedicated Hosts) | Azure DC4as_v5 West Europe $0.208/h; others not read |
-
-**Cost estimate, not measured.** A confidential VM per cell at about 3 GiB puts about 20 cells on a 64 GB host. On the EM-I120E that is about €7 per cell per month. For comparison, the repository's Terraform prices the CX33 server type at €8.99 a month (`infra/terraform/foundation/outputs.tf`). That excludes volumes and object storage, so it is not a full per-cell cost.
-
-**Limits to state:**
-- A software-only malicious host breaks SEV-SNP on unpatched firmware (Fabricked, USENIX Security 2026; AMD-SB-3034). Key release must therefore require a minimum TCB. Whether AMD's fix raises the attested TCB is unverified.
-- A low-cost memory interposer with host control breaks TDX and weakens SEV-SNP integrity (DDRop, CCS 2026). It needs physical access.
-
-**Trigger.** A follow-up change specifies confidential cells when either condition holds:
-- a confidential host costs no more per cell than the standard fleet at the cell count then served;
-- a provider offers SEV-SNP or TDX at a comparable per-cell price.
-
-Task 7 checks the Scaleway row on a rented host. The other rows stay as read, with their dates.
-
-**Sources (read 2026-10-26):**
-- Hetzner:
-  - <https://www.hetzner.com/dedicated-rootserver/ax162/>
-  - <https://www.hetzner.com/dedicated-rootserver/dx182/>
-  - <https://www.hetzner.com/dedicated-rootserver/matrix-dell/>
-  - <https://docs.hetzner.com/robot/dedicated-server/server-lines/dx-server/>
-  - <https://docs.hetzner.com/robot/dedicated-server/maintainance/kvm-console/>
-- Scaleway:
-  - <https://www.scaleway.com/en/docs/elastic-metal/reference-content/elastic-metal-security-features/>
-  - <https://www.scaleway.com/en/pricing/elastic-metal/>
-- IONOS:
-  - <https://cloud.ionos.de/compute/confidential-compute>
-  - <https://docs.ionos.com/cloud/release-notes/september-2026>
-- OVHcloud: <https://corporate.ovhcloud.com/en/newsroom/news/ovhcloud-bare-metal-2026-amd/>
-- GCP: <https://docs.cloud.google.com/confidential-computing/confidential-vm/docs/supported-configurations>
-- AWS: <https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/sev-snp.html>
-- Azure: the Retail Prices API, `prices.azure.com`, for `Standard_DC4as_v5` in `westeurope`
-- Fabricked: <https://www.shwetashinde.org/publications/fabricked_usenix26.pdf>
-- DDRop: <https://research.google/pubs/ddrop-generic-memory-interposer-attacks-on-confidential-vms-by-dropping-ddr5-writes/>
-- B2 Object Lock: <https://www.backblaze.com/docs/cloud-storage-object-lock>
+Decided 2026-12-06: this change does not plan confidential cells, per-cell SEV-SNP or TDX virtual machines with attestation. Without them, no mechanism removes the live path to an unlocked cell (D3, "What the lock does not stop"), and D7 discloses it. Task 7.1 is withdrawn. The provider availability read on 2026-10-26 stays in this file's history for any later change.
 
 ## Reuse
 
@@ -650,16 +765,17 @@ Task 7 checks the Scaleway row on a rented host. The other rows stay as read, wi
 | Presence check | OpenSSH `-sk` keys; a FIDO2 age plugin for escrowed admin credentials | None |
 | Image provenance | GitHub artifact attestations from the existing release workflow; Sigstore policy-controller or Kyverno | The admission policy |
 | Image-only deploys | ValidatingAdmissionPolicy with CEL | The rule itself |
-| Tenant lock | WebAuthn PRF, HKDF, AES-GCM; LUKS2 or gocryptfs for the inner layer | The unlock and handover channel, because no maintained component binds a user-held key to a volume without the Kubernetes API |
+| Tenant lock | HPKE, WebAuthn PRF, HKDF, Argon2id, AES-GCM, TOTP, LUKS2 and containerd NRI | The unlock and handover channel, and the NRI publication plugin in the unlock agent, bind a user-held key to a live volume and its authorised consumers |
 | Access log | — | Its derivation from the record, which is cell-specific |
-| Confidential cells (parked) | Kata Confidential Containers, snphost and snpguest, the AMD key distribution service | Deferred |
 
 ## Risks / Trade-offs
 
-- **Lock-out.** A tenant-locked cell stops serving after a crash until its tenant returns. Mitigation: the lock is opt-in, the warning comes first, planned restarts hand over, and the gateway answers with a coded route.
-- **Lost keys.** A lost recovery code and passkey lose the vault. Mitigation: the recovery code is mandatory, and the client verifies that it was saved before the platform copy is destroyed.
+- **Lock-out.** A tenant-locked cell stops serving after a crash, and after every restart or upgrade of its node's unlock agent, until its tenant returns. The enable warning says so. Mitigation: the lock is opt-in, the warning comes first, planned restarts hand over, and the gateway answers with a coded route.
+- **Lost keys.** Losing every unlock method, the recovery code and any contact code while the cell is locked loses the vault. The client verifies the saved recovery code before provisioning or converting a locked cell. While the cell is unlocked, a tenant with no secret left can still export and re-key after the 7-day notified wait.
+- **Account takeover.** A stolen session, a stolen sign-in passkey, a code together with the owner's mailbox, or access to the owner's email alone when the owner has set up no passkey and no authenticator app gives an owner session. Mitigation for the last: Home recommends a passkey and TOTP and names this reason. Without a secret, such a session reads an unlocked cell but changes custody, exports or deletes only after the 7-day notified wait, which any unwrap ceremony cancels. A stolen PRF passkey is a secret. Every ceremony sends a notice in three channels, and a re-key that another method performs revokes the stolen passkey at sign-in and wraps nothing for it on the new cell. An attacker who holds both the session and the mailbox can still turn on the lock for a standard cell and lock the owner out; the emailed code and the notice make that visible, not impossible.
+- **A code in the wrong hands.** A code together with the owner's mailbox signs in as the tenant, and the code opens the vault. Mitigation: the contact code is optional, Home says so plainly, and a re-key mints new codes and revokes the old ones.
 - **Locked cells cost density.** A tenant-locked cell never sleeps, so it holds its idle memory permanently.
-- **Retention windows.** Deletion and lock conversion complete only after platform backup retention. Mitigation: the date is shown; master-key epoch rotation can shorten it later.
+- **Retention windows.** Old copies can outlast the live keys. Status reports the date from observed retirement evidence and confirms expiry after the absence checks in D2.
 - **Shipper outage.** The record shows a gap that is not an attack. Mitigation: a gap is labelled as a gap, never as an access, and an operator alert fires on a missing heartbeat. A late upload never blocks service.
 - **Presence friction.** Full chart upgrades, break-glass, Terraform runs and escrow decryption need the operator. Mitigation: attested image rollouts are touch-free, and routine checks need no node login.
 - **Migration downtime.** Each existing cell stops for one backup and one restore. Mitigation: one cell at a time, owner first, with the old volume kept until the soak ends.
@@ -681,5 +797,5 @@ Task 7 checks the Scaleway row on a rented host. The other rows stay as read, wi
 ## Open Questions
 
 - Which FIDO2 authenticator works from the operator's workstation, and whether SOPS accepts a FIDO2 age plugin identity (tasks 4.2 and 4.5).
-- Which key channel the tenant lock uses: a node-local unlock agent or an in-pod FUSE layer (task 5.1). D3 records the measurements and a recommendation; the decision is open.
-- Whether AMD's Fabricked fix raises the attested TCB (task 7).
+- Whether the NRI publication plugin passes D3's proof list (task 5.1). The local PV prototype failed it.
+- How many lock events a cell has per month (task 5.6).

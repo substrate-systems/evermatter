@@ -30,22 +30,22 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_record_timeline_schema import LAMPS, equipment_manifest
 from test_records_receipt_names_the_row import served as served  # noqa: F401
 
-from exomem import semantic_contract
-from exomem import server as server_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter import context_refs, memory_refs, semantic_contract
+from evermatter import server as server_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     connection,
     snapshot,
     timeline_index,
     timeline_query,
     typed_storage,
 )
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope, owner_principal, request_scope
-from exomem.query_engine import runtime as query_runtime
-from exomem.query_engine import validation
-from exomem.record_memory import record_memory
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.query_engine import runtime as query_runtime
+from evermatter.query_engine import validation
+from evermatter.record_memory import record_memory
 
 LAMPS_PATH = "Knowledge Base/Records/Lamps/_collection.md"
 SOURCE = "Knowledge Base/Sources/inventory.md"
@@ -455,7 +455,9 @@ def manual_lamps(request, tmp_path):
 def test_a_link_to_a_page_the_caller_may_not_read_reads_as_absent_in_past_and_current_spans(manual_lamps):
     """A span that named a withheld manual, long past or current, would leak a page the caller cannot open."""
     writer = manual_lamps
-    open_ref, restricted_ref = f"exomem://memory/{PUBLIC_MANUAL}", f"exomem://memory/{RESTRICTED_MANUAL}"
+    # A title resolves to a new reference, so a span names the page in the emitted spelling.
+    open_ref = memory_refs.memory_ref(PUBLIC_MANUAL)
+    restricted_ref = memory_refs.memory_ref(RESTRICTED_MANUAL)
     key = add(writer, {"asset_tag": "L-20", "manual": "Restricted Guide"}, "2026-03-02")
     edit(writer, key, {"manual": "Open Guide"}, effective_at="2026-03-05")
     edit(writer, key, {"manual": "Restricted Guide"}, effective_at="2026-03-08")
@@ -473,11 +475,29 @@ def test_a_link_to_a_page_the_caller_may_not_read_reads_as_absent_in_past_and_cu
     assert not [trace for trace in (RESTRICTED_MANUAL, "Restricted Guide", "Withheld") if trace in str(guest)]
 
 
+@pytest.mark.parametrize("scheme", context_refs.SCHEMES)
+def test_a_timeline_that_names_a_page_in_either_scheme_reads_the_spans_that_link_it(manual_lamps, scheme):
+    """A span shows a link in the current scheme, so a page named in the old one, as older notes keep it, matched
+    no span and no row."""
+    writer = manual_lamps
+    key = add(writer, {"asset_tag": "L-20", "manual": "Open Guide"}, "2026-03-02")
+    edit(writer, key, {"manual": "Restricted Guide"}, effective_at="2026-03-05")
+    open_page, restricted_page = (f"{scheme}://memory/{identity}" for identity in (PUBLIC_MANUAL, RESTRICTED_MANUAL))
+
+    named = query(writer, timeline={"field": "manual", "value": {"op": "eq", "value": open_page}})
+    linked = query(writer, filters=[{"column": "manual", "op": "eq", "value": restricted_page}],
+                   timeline={"field": "manual"})
+
+    assert [(span.get("value"), span["effective_from"]) for span in named["spans"]] == [
+        (memory_refs.memory_ref(PUBLIC_MANUAL), "2026-03-02")]
+    assert [span["effective_from"] for span in linked["spans"]] == ["2026-03-02", "2026-03-05"]
+
+
 def test_back_to_back_hidden_links_read_as_one_span_to_a_reader_who_may_not_see_them(manual_lamps, monkeypatch):
     """Two absent spans in a row would tell a guest that one withheld manual replaced another, and when."""
     writer = manual_lamps
     withheld_second_manual(writer)
-    open_ref = f"exomem://memory/{PUBLIC_MANUAL}"
+    open_ref = memory_refs.memory_ref(PUBLIC_MANUAL)
     key = add(writer, {"asset_tag": "L-20", "manual": "Open Guide"}, "2026-03-02")
     edit(writer, key, {"manual": "Restricted Guide"}, effective_at="2026-03-05")
     edit(writer, key, {"manual": "Second Guide"}, effective_at="2026-03-08")
@@ -581,7 +601,8 @@ def test_a_hidden_run_that_ends_at_a_window_start_does_not_answer_it(manual_lamp
     replies += [per_lamp(window, query, filters=pair) for window in windows]
 
     for found in replies:
-        assert found["L-20"] == found["L-21"] == [(f"exomem://memory/{PUBLIC_MANUAL}", "2026-03-05", None)]
+        manual = memory_refs.memory_ref(PUBLIC_MANUAL)
+        assert found["L-20"] == found["L-21"] == [(manual, "2026-03-05", None)]
 
 
 def test_a_merged_hidden_span_keeps_its_place_whatever_hidden_change_the_window_passes(manual_lamps, monkeypatch):
@@ -1074,9 +1095,10 @@ def test_a_restored_copy_warms_rather_than_read_a_copied_index(lamps, monkeypatc
     build(lamps)
     stage = tmp_path / "stage"
     stage.mkdir()
-    with snapshot._staged_copy(snapshot._collection_fill(lamps.handle.path), directory=stage,
-                               deadline=time.monotonic() + 10, attaches_source=True) as artifact:
-        shutil.copy(artifact.path, tmp_path / "restored.sqlite")
+    with monkeypatch.context() as staging:
+        staging.setattr(connection, "store_path", lambda _root: lamps.handle.path)
+        with snapshot.staged_collection_snapshot(lamps.root, directory=stage, deadline=time.monotonic() + 10) as artifact:
+            shutil.copy(artifact.path, tmp_path / "restored.sqlite")
     copy = sqlite3.connect(tmp_path / "restored.sqlite")
     try:
         assert copy.execute("SELECT (SELECT count(*) FROM field_spans),(SELECT count(*) FROM field_span_state)"

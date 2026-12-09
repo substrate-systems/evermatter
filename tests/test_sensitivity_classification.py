@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastmcp import Client
 
-from exomem import (
+from evermatter import (
     call_ledger,
     classify_page,
     commands,
@@ -23,10 +23,10 @@ from exomem import (
     source_taxonomy,
     writer_lease,
 )
-from exomem import server as server_module
-from exomem.governance import sensitivity_writes
-from exomem.vault import parse_frontmatter
-from exomem.vocabulary import registry
+from evermatter import server as server_module
+from evermatter.governance import sensitivity_writes
+from evermatter.vault import parse_frontmatter
+from evermatter.vocabulary import registry
 
 SOURCE = "Knowledge Base/Sources/Articles/2026-05-04-best-egcg-supplements.md"
 
@@ -61,7 +61,7 @@ def test_a_page_keeps_a_reverted_class_through_a_replacement_and_cannot_gain_one
     lets a write add the class it just retired."""
     from test_replace import TODAY, _compact_content, _fm, _make_insight
 
-    from exomem import replace as replace_module
+    from evermatter import replace as replace_module
 
     _overlay(vault, "schema_version: 1\nentries:\n  legal-hold:\n    label: Legal hold\n")
     labelled = _make_insight(vault, "Held insight")
@@ -110,9 +110,9 @@ def test_a_plain_edit_of_a_note_takes_only_registered_classes_as_a_list(vault: P
 def connector(vault: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """A call to one public tool of a local server, as a connected agent makes it."""
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
     call_ledger.reset_chain_cache()
     mcp = server_module.build_server(require_auth=False)
 
@@ -310,7 +310,7 @@ def test_under_a_class_policy_only_the_owner_removes_an_own_class(vault: Path, m
     """A permitted writer declassifying a page that a class policy restricts."""
     from test_governance_egress import SCOPE_ID
 
-    from exomem.governance import policy
+    from evermatter.governance import policy
 
     classify_page.classify(vault, path=SOURCE, sensitivity=["health"], reason="a lab result")
     rule = f"governance_version: 1\nid: {SCOPE_ID}\nsensitivity: [health]\n"
@@ -344,7 +344,7 @@ def test_a_read_that_releases_a_classified_page_asks_the_next_write_to_name_it(v
 def test_a_page_outside_the_graph_takes_no_new_class_and_keeps_the_one_it_has(vault: Path) -> None:
     """A class on a page no dependent can inherit from, which reads as protected lineage that does not exist;
     or a refusal that stops every later edit of a page that was classified before the rule."""
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     archived = vault / "Knowledge Base/_archive/Old visit.md"
     archived.parent.mkdir(parents=True, exist_ok=True)

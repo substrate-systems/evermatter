@@ -16,10 +16,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     attention,
     capabilities,
     commands,
+    context_refs,
     curation,
     due_state,
     mutation_terminal,
@@ -32,10 +33,10 @@ from exomem import (
     semantic_authoring,
     writer_lease,
 )
-from exomem import audit as audit_module
-from exomem.cli_ops import OpError
-from exomem.governance.principal import request_scope
-from exomem.vault import content_hash, parse_frontmatter
+from evermatter import audit as audit_module
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import request_scope
+from evermatter.vault import content_hash, parse_frontmatter
 from tests.page_opens import pages_opened
 from tests.test_consolidated_tools import _build, _call, _tool
 from tests.test_derived_identifier_egress import _govern, _reset
@@ -198,7 +199,7 @@ def test_a_page_created_in_a_project_asks_the_ownership_question(
     assert suggestion is not None
     assert set(suggestion) == {"kind", "ref", "fingerprint", "id", "question"}
     assert suggestion["kind"] == "ownership"
-    assert suggestion["ref"].startswith("exomem://review/")
+    assert suggestion["ref"].startswith(review_state.REVIEW_PREFIX)
     assert suggestion["question"].startswith(
         semantic_authoring.AUTHORING_CONTRACT.routes["ownership_question"]
     )
@@ -644,7 +645,7 @@ def test_a_quiet_family_withholds_the_question_and_leaves_the_item_open(vault: P
 def test_the_structural_suggestions_class_withholds_the_question(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import envelope
+    from evermatter import envelope
 
     _put(vault, PAGE, _text())
     _ask(vault, PAGE)
@@ -1078,11 +1079,11 @@ def test_serving_due_state_runs_the_days_rotation_and_reports_what_is_left(
 
 _VALID = {
     "kind": "ownership",
-    "ref": "exomem://review/0123456789abcdef01234567",
+    "ref": f"{review_state.REVIEW_PREFIX}0123456789abcdef01234567",
     "fingerprint": "0123456789abcdef01234567",
     "id": review_ids.item_id(
         {
-            "ref": "exomem://review/0123456789abcdef01234567",
+            "ref": f"{review_state.REVIEW_PREFIX}0123456789abcdef01234567",
             "fingerprint": "0123456789abcdef01234567",
         }
     ),
@@ -1100,6 +1101,14 @@ def _compact(suggestion: dict) -> dict:
 
 def test_the_response_layer_forwards_a_valid_question_unchanged() -> None:
     assert _compact(_VALID)["structure_suggestion"] == _VALID
+
+
+def test_a_question_replayed_in_the_old_scheme_names_its_item_in_the_new_one() -> None:
+    """A result kept before the writer switch is served with the new scheme and the same item id."""
+    old_ref = context_refs.stored(_VALID["ref"])
+    assert old_ref != _VALID["ref"]
+
+    assert _compact({**_VALID, "ref": old_ref})["structure_suggestion"] == _VALID
 
 
 @pytest.mark.parametrize(

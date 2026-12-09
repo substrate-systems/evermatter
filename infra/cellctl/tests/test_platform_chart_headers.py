@@ -14,6 +14,7 @@ thing, or its rate limiting would silently key on nothing useful.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -534,6 +535,25 @@ def test_cellctl_is_a_single_nonroot_read_only_recreate_deployment() -> None:
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_cellctl_seccomp_profile_is_opt_in_and_names_the_committed_file() -> None:
+    """Defect: the Pod names a profile file no node holds (a digest copied by hand, not taken from the file),
+    or the default render changes without anyone opting in."""
+    selector = {"node-role.kubernetes.io/control-plane": "true"}
+    default = _find(_helm_template(), "Deployment", "cellctl")["spec"]["template"]["spec"]
+    assert default["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+    assert default["nodeSelector"] == selector
+
+    digest = hashlib.sha256((PLATFORM_CHART / "files/seccomp/cellctl.json").read_bytes()).hexdigest()[:12]
+    pinned = _find(_helm_template("--set", "cellctl.seccompProfile=Localhost"), "Deployment", "cellctl")
+    pod = pinned["spec"]["template"]["spec"]
+    assert pod["securityContext"]["seccompProfile"] == {
+        "type": "Localhost", "localhostProfile": f"exomem/cellctl-{digest}.json"}
+    assert pod["nodeSelector"] == {
+        **selector, "kubernetes.io/arch": "amd64",
+        f"node-restriction.kubernetes.io/exomem-seccomp-cellctl-{digest}": "installed"}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_cloud_workload_images_and_cell_admission_are_digest_pinned() -> None:
     import json
     import re
@@ -1042,6 +1062,8 @@ def test_the_cloud_route_objects_render_in_the_edge_namespace() -> None:
     # credential holder can verify its cell.
     assert any(rule["match"] == "Host(`mcp.example.test`) && Path(`/.well-known/exomem-cell`) && Method(`GET`)"
                for rule in route["spec"]["routes"])
+    assert any(rule["match"] == "Host(`mcp.example.test`) && Path(`/.well-known/evermatter-cell`) && Method(`GET`)"
+               for rule in route["spec"]["routes"])
 
     # The edge namespace holds no Secret but the certificate cert-manager
     # writes there at runtime: the chart itself renders none, and no issuer.
@@ -1245,15 +1267,15 @@ def test_connect_subresources_in_cell_namespaces_are_admitted_only_for_break_gla
     # namespaces (exo-scratch-<cell id>-<8 hex>), which hold a restored
     # plaintext vault.
     scope = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
-    assert "matches('^exo-cell-[a-z2-7]{16}$')" in " ".join(v["expression"] for v in scope["spec"]["validations"])
-    guarded = "^exo-(cell-[a-z2-7]{16}|scratch-[a-z2-7]{16}-[0-9a-f]{8})$"
+    assert "matches('^(exo-cell-|evm-cell-)[a-z2-7]{16}$')" in " ".join(v["expression"] for v in scope["spec"]["validations"])
+    guarded = "^((exo|evm)-cell-[a-z2-7]{16}|exo-scratch-[a-z2-7]{16}-[0-9a-f]{8})$"
     assert f"request.namespace.matches('{guarded}')" in expression
     import re
 
     pattern = re.compile(guarded)
-    for name in ("exo-cell-" + "a" * 16, "exo-scratch-" + "a" * 16 + "-0123abcd"):
+    for name in ("exo-cell-" + "a" * 16, "evm-cell-" + "a" * 16, "exo-scratch-" + "a" * 16 + "-0123abcd"):
         assert pattern.fullmatch(name), name
-    for name in ("exo-cell-" + "a" * 15, "exo-scratch-" + "a" * 16, "exo-scratch-" + "a" * 8, "exomem-cloud", "exo-cell-" + "A" * 16):
+    for name in ("exo-cell-" + "a" * 15, "exo-scratch-" + "a" * 16, "exo-scratch-" + "a" * 8, "exomem-cloud", "exo-cell-" + "A" * 16, "evm-scratch-" + "a" * 16 + "-0123abcd"):
         assert not pattern.fullmatch(name), name
     binding = _find(documents, "ValidatingAdmissionPolicyBinding", "exomem-cell-connect-guard")["spec"]
     assert binding == {"policyName": "exomem-cell-connect-guard", "validationActions": ["Deny"]}
@@ -1364,12 +1386,15 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
     assert env["CELLCTL_ARTIFACT_BROKER_URL"] == "http://10.43.0.25:8767"
     assert env["CELLCTL_ARTIFACT_BROKER_CELL_IDS"] == '["aaaaaaaaaaaaaaaa"]'
     policies = _find(documents, "NetworkPolicy", "exomem-artifact-broker")["spec"]
-    peer, = policies["ingress"][0]["from"]
+    legacy_peer, new_peer = policies["ingress"][0]["from"]
     assert policies["ingress"][0]["ports"] == [{"protocol": "TCP", "port": 8767}]
-    assert _selects(peer["namespaceSelector"], {"exomem.io/cloud-cell": "aaaaaaaaaaaaaaaa", "kubernetes.io/metadata.name": "exo-cell-aaaaaaaaaaaaaaaa"})
-    assert not _selects(peer["namespaceSelector"], {"exomem.io/cloud-cell": "bbbbbbbbbbbbbbbb", "kubernetes.io/metadata.name": "exo-cell-bbbbbbbbbbbbbbbb"})
-    assert _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa"})
-    assert not _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa", "exomem.io/cell-job": "backup"})
+    assert _selects(legacy_peer["namespaceSelector"], {"exomem.io/cloud-cell": "aaaaaaaaaaaaaaaa", "kubernetes.io/metadata.name": "exo-cell-aaaaaaaaaaaaaaaa"})
+    assert not _selects(legacy_peer["namespaceSelector"], {"exomem.io/cloud-cell": "aaaaaaaaaaaaaaaa", "kubernetes.io/metadata.name": "evm-cell-aaaaaaaaaaaaaaaa"})
+    assert _selects(new_peer["namespaceSelector"], {"exomem.io/cloud-cell": "aaaaaaaaaaaaaaaa", "kubernetes.io/metadata.name": "evm-cell-aaaaaaaaaaaaaaaa"})
+    assert not _selects(new_peer["namespaceSelector"], {"exomem.io/cloud-cell": "bbbbbbbbbbbbbbbb", "kubernetes.io/metadata.name": "evm-cell-bbbbbbbbbbbbbbbb"})
+    for peer in (legacy_peer, new_peer):
+        assert _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa"})
+        assert not _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa", "exomem.io/cell-job": "backup"})
     https, dns = policies["egress"]
     assert https["ports"] == [{"protocol": "TCP", "port": 443}]
     values = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text())
@@ -1648,6 +1673,181 @@ def test_closed_workloads_drop_every_clip_alias_that_cellctl_drops() -> None:
     assert variable["expression"].count("_DISABLE_CLIP'") == len(expected), variable["expression"]
 
 
+def test_the_chart_copy_of_the_model_environment_set_equals_cellctls() -> None:
+    """The failure: cellctl gains or drops a model setting and the chart's copy keeps the old set, so the chart
+    refuses a name cellctl accepts or renders one that cellctl refuses when it starts."""
+    from cellctl.manifests import MODEL_ENV_KEYS
+    from cellctl.setting_alias import ALIAS_PREFIXES, CANONICAL_PREFIX
+
+    copy = json.loads((PLATFORM_CHART / "files/cell-model-environment-v1.json").read_text(encoding="utf-8"))
+    assert set(copy["names"]) == MODEL_ENV_KEYS and len(copy["names"]) == len(MODEL_ENV_KEYS)
+    assert copy["canonicalPrefix"] == CANONICAL_PREFIX
+    assert tuple(copy["aliasPrefixes"]) == ALIAS_PREFIXES
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_chart_renders_every_model_environment_name_cellctl_accepts() -> None:
+    from cellctl.manifests import MODEL_ENV_KEYS, check_model_env
+    from cellctl.setting_alias import ALIAS_PREFIXES, CANONICAL_PREFIX
+
+    # Each setting appears once, under each accepted prefix in turn: a repeat under an alias is refused elsewhere.
+    prefixes = (CANONICAL_PREFIX, *ALIAS_PREFIXES)
+    model_env = {prefixes[index % len(prefixes)] + name.removeprefix(CANONICAL_PREFIX): "1"
+                 for index, name in enumerate(sorted(MODEL_ENV_KEYS))}
+    assert {prefix for name in model_env for prefix in prefixes if name.startswith(prefix)} == set(prefixes)
+    check_model_env(model_env)
+    documents = _helm_template("--set-json", f"cellctl.modelEnvironment={json.dumps(model_env)}")
+    assert json.loads(_cellctl_env(documents)["CELLCTL_CELL_MODEL_ENV"]) == model_env
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("name", ["EXOMEM_UNKNOWN_SETTING", "KB_MCP_UNKNOWN_SETTING", "EXOMEM_CLOUD_CELL", "exomem_whisper_model"])
+def test_the_chart_refuses_a_model_environment_name_cellctl_would_not_start_on(name: str) -> None:
+    from cellctl.manifests import check_model_env
+
+    with pytest.raises(ValueError, match="model environment"):
+        check_model_env({name: "1"})
+    result = _helm_template_result("--set-json", f"cellctl.modelEnvironment={json.dumps({name: '1'})}")
+    assert result.returncode != 0
+    assert f"cellctl.modelEnvironment may not set {name}." in result.stderr, result.stderr
+    assert "EXOMEM_WHISPER_MODEL" in result.stderr, "the message must name the names to use"
+
+
+# The cell Job roles that closed pod templates admit whatever the values are: the controller's manifest contract.
+ALWAYS_ADMITTED_JOB_ROLES = {
+    "backup", "restore", "restic-verify", "prepare", "import", "export", "export-pause", "export-pack",
+}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("prewarm", [True, False])
+def test_closed_workloads_admit_a_job_role_only_with_the_rules_that_pin_its_environment_and_volumes(
+    prewarm: bool,
+) -> None:
+    """The failure: a role joins the role rule with no rule that pins its environment and mounts, so a compromised
+    controller could run that Job with a forged variable or a Secret beside the writable vault."""
+    documents = _helm_template(
+        *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set", f"cellctl.cataloguePrewarm={str(prewarm).lower()}",
+    )
+    spec = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")["spec"]
+    variables = {variable["name"]: variable["expression"] for variable in spec["variables"]}
+    # No CEL parser is available here. The role rule is the one that compares the Job label with the container
+    # name, and its role list is a closed literal of plain names.
+    (role_rule,) = [rule["expression"] for rule in spec["validations"]
+                    if "variables.labels['exomem.io/cell-job'] == variables.servingContainer.name" in rule["expression"]]
+    admitted = set(re.search(r"variables\.servingContainer\.name in \[([^\]]*)\]", role_rule)[1].replace("'", "").split(", "))
+    assert admitted == ALWAYS_ADMITTED_JOB_ROLES | ({"catalogue-build"} if prewarm else set())
+
+    roles = ALWAYS_ADMITTED_JOB_ROLES | {"catalogue-build"}
+
+    @functools.cache
+    def named_by_variable(name: str) -> frozenset[str]:
+        return named(variables[name])
+
+    def named(expression: str) -> frozenset[str]:
+        """The roles that an expression names, directly or through a variable it reads."""
+        found = {role for role in roles if f"'{role}'" in expression}
+        for name in re.findall(r"variables\.(\w+)", expression):
+            if name in variables:
+                found |= named_by_variable(name)
+        return frozenset(found)
+
+    pin_rules = [(named(rule["expression"]), rule["expression"]) for rule in spec["validations"]
+                 if rule["expression"] != role_rule]
+    for role in sorted(roles):
+        pins_environment = any(role in found and re.search(r"\.\??env\b", rule) for found, rule in pin_rules)
+        pins_volumes = any(role in found and re.search(r"volumeMounts|\.volumes\b", rule) for found, rule in pin_rules)
+        assert (pins_environment and pins_volumes) == (role in admitted), (role, pins_environment, pins_volumes)
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_clone_restore_alone_drops_the_bucket_key_from_the_closed_restic_environment() -> None:
+    """The failure: cloneRestore stops meaning the fixed --from-clone command, or a duplicate variable shadows it,
+    and admission either refuses the real clone restore or admits any other restore with an empty repository."""
+    documents = _helm_template(
+        *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+    )
+    spec = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")["spec"]
+    names = [variable["name"] for variable in spec["variables"]]
+    assert len(names) == len(set(names))
+    variables = {variable["name"]: "".join(variable["expression"].split()) for variable in spec["variables"]}
+    assert "variables.servingContainer.name=='restore'&&'--from-clone'invariables.jobCommand" in variables["cloneRestore"]
+    assert "(variables.cloneRestore?[]:['AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY'])+" in variables["resticEnvironment"]
+    credential_rule = "".join(next(
+        rule["expression"] for rule in spec["validations"]
+        if "pair its own configured repository" in rule["message"]
+    ).split())
+    assert ("variables.cloneRestore?variables.servingContainer.env.all(e,"
+            "!(e.namein['AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY'])") in credential_rule
+    assert "e.?value.orValue('')==''" in credential_rule
+
+
+def _cel_vectors(expression: str) -> list[list[str]]:
+    """The JSON list literals of a CEL expression, as data. The chart writes `&` as `\\u0026`; decoding removes the difference."""
+    decoder, vectors, index = json.JSONDecoder(), [], 0
+    while (index := expression.find('["', index)) != -1:
+        vector, index = decoder.raw_decode(expression, index)
+        vectors.append(vector)
+    return vectors
+
+
+def _cel_patterns(expression: str) -> set[str]:
+    # No CEL parser is installed here, and `.matches('<pattern>')` is the one call whose literal both copies share.
+    return set(re.findall(r"\.matches\('((?:[^'\\]|\\.)*)'\)", expression))
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_admission_floor_vectors_equal_the_chart_literals() -> None:
+    """The failure: the chart's backup, restore or verification command, or cellctl's original-offer command, changes
+    and the copy in infra/image-admission keeps the old one. Under the floor, admission then refuses every legitimate Job."""
+    from cellctl.manifests import CellManifestSpec, render_original_offer_job
+
+    documents = _helm_template(
+        *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+    )
+    chart_rules = [_admission_expression(documents, message)
+                   for message in ("A backup Job must", "A restore Job must", "A backup verification Job must")]
+    workload = next(doc for doc in yaml.safe_load_all((REPO_ROOT / "infra/image-admission/workload-qualification.yaml")
+                                                       .read_text(encoding="utf-8")))
+    (floor_rule,) = [rule["expression"] for rule in workload["spec"]["validations"]
+                     if rule["message"].startswith("Under the backup retention floor, a container")]
+    offer = render_original_offer_job(
+        CellManifestSpec(cell_id="aaaaaaaaaaaaaaaa", image="registry.example/cell@sha256:" + "a" * 64,
+                         replicas=1, read_only=False, enforce_pod_templates=True),
+        bucket_name="bucket", endpoint="https://object-storage.example")
+    (offer_command,) = [container["command"] for container in offer["spec"]["template"]["spec"]["containers"]]
+
+    floor_vectors = _cel_vectors(floor_rule)
+    chart_vectors = [vector for rule in chart_rules for vector in _cel_vectors(rule)]
+    assert chart_vectors and all(vector in floor_vectors for vector in chart_vectors)
+    assert [vector for vector in floor_vectors if vector not in chart_vectors] == [offer_command]
+    # The chart adds the slice and deadline checks, which the credential holder's vector does not need.
+    assert set().union(*(_cel_patterns(rule) for rule in chart_rules)) <= _cel_patterns(floor_rule)
+    assert "['hourly', 'none']" in floor_rule and "daily" not in floor_rule
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_closed_workloads_receive_both_slots_of_their_keys() -> None:
     proof, next_proof, grant, next_grant = (_public_key_pem() for _ in range(4))
@@ -1721,16 +1921,30 @@ def test_the_download_route_reaches_the_gateway_for_selected_cells() -> None:
     assert download["services"] == [CLOUD_GATEWAY_SERVICE]
 
 
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_import_recipient_lookup_uses_the_trusted_gateway_without_upload_enrolment() -> None:
+    routes = _find(_helm_template(), "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    (recipient,) = [route for route in routes if "/import-recipient" in route["match"]]
+    assert recipient["match"] == "Host(`mcp.example.test`) && Path(`/import-recipient`) && Method(`GET`)"
+    assert recipient["middlewares"] == [{"name": "exomem-cloud-trusted-ingress"}]
+    assert recipient["services"] == [CLOUD_GATEWAY_SERVICE]
+
+
 # --- Additional hostnames: the gateway serves and accepts a second host while the first keeps working ---
 
 OLD_HOST, NEW_HOST = "mcp.example.test", "mcp.new.example.test"
-# Uploads and the functional health route are optional routes; turn both on so every route renders.
-EVERY_ROUTE_ARGS = (*UPLOAD_ARGS, "--set", "cloudIngress.functionalHealthEnabled=true")
+# Uploads, the functional health route and the OpenAI domain challenge are optional routes;
+# turn all three on so every route renders.
+EVERY_ROUTE_ARGS = (
+    *UPLOAD_ARGS,
+    "--set", "cloudIngress.functionalHealthEnabled=true",
+    "--set-string", "cloudGateway.openaiAppsChallenge=domain-proof-test",
+)
 
 
 def _cloud_route_matches(documents: list[dict[str, Any]]) -> list[str]:
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
-    assert len(routes) == 6, "the test must cover every route the chart can render"
+    assert len(routes) == 9, "the test must cover every route the chart can render"
     return [route["match"] for route in routes]
 
 
@@ -1769,6 +1983,27 @@ def test_the_site_origin_reaches_the_gateway_only_when_set_and_must_be_an_https_
     result = _helm_template_result("--set-string", "cloudGateway.siteOrigin=https://new.example.test/")
     assert result.returncode != 0
     assert "siteOrigin" in result.stderr, result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_openai_challenge_reaches_the_gateway_and_its_route_only_when_set() -> None:
+    # OpenAI fetches the token from the MCP host, so the gateway needs both the value and the route.
+    plain = _helm_template()
+    assert "OPENAI_APPS_CHALLENGE" not in _container_env(plain, "exomem-cloud-gateway")
+    routes = _find(plain, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    assert not any("openai-apps-challenge" in rule["match"] for rule in routes)
+    documents = _helm_template("--set-string", "cloudGateway.openaiAppsChallenge=domain-proof-test")
+    env = _container_env(documents, "exomem-cloud-gateway")
+    assert env["OPENAI_APPS_CHALLENGE"]["value"] == "domain-proof-test"
+    routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    assert any(
+        rule["match"]
+        == "Host(`mcp.example.test`) && Path(`/.well-known/openai-apps-challenge`) && (Method(`GET`) || Method(`HEAD`))"
+        for rule in routes
+    )
+    result = _helm_template_result("--set-string", "cloudGateway.openaiAppsChallenge=two words")
+    assert result.returncode != 0
+    assert "openaiAppsChallenge" in result.stderr, result.stderr
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
@@ -2344,12 +2579,15 @@ def test_media_slot_lease_holds_no_secret_reaches_nothing_and_admits_only_cell_r
     assert service["ports"] == [{"name": "http", "port": 8768, "targetPort": "http", "protocol": "TCP"}]
     policy = _find(documents, "NetworkPolicy", "exomem-media-slot-lease")["spec"]
     assert policy["policyTypes"] == ["Ingress", "Egress"] and "egress" not in policy
-    peer, = policy["ingress"][0]["from"]
+    legacy_peer, new_peer = policy["ingress"][0]["from"]
     assert policy["ingress"][0]["ports"] == [{"protocol": "TCP", "port": 8768}]
     runtime = {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa"}
-    assert _selects(peer["podSelector"], runtime)
-    assert not _selects(peer["podSelector"], {**runtime, "exomem.io/cell-job": "backup"})
-    assert not _selects(peer["podSelector"], {**runtime, "exomem.io/cell": "bbbbbbbbbbbbbbbb"})
+    assert _selects(legacy_peer["namespaceSelector"], {"exomem.io/cloud-cell": "aaaaaaaaaaaaaaaa", "kubernetes.io/metadata.name": "exo-cell-aaaaaaaaaaaaaaaa"})
+    assert _selects(new_peer["namespaceSelector"], {"exomem.io/cloud-cell": "aaaaaaaaaaaaaaaa", "kubernetes.io/metadata.name": "evm-cell-aaaaaaaaaaaaaaaa"})
+    for peer in (legacy_peer, new_peer):
+        assert _selects(peer["podSelector"], runtime)
+        assert not _selects(peer["podSelector"], {**runtime, "exomem.io/cell-job": "backup"})
+        assert not _selects(peer["podSelector"], {**runtime, "exomem.io/cell": "bbbbbbbbbbbbbbbb"})
     controller = _find(documents, "Deployment", "cellctl")["spec"]["template"]["spec"]["containers"][0]
     env = {e["name"]: e.get("value") for e in controller["env"]}
     assert env["CELLCTL_MEDIA_SLOT_URL"] == "http://10.43.0.26:8768"

@@ -1,0 +1,435 @@
+{{- if .Values.protectedExecutor.enabled }}
+{{- /*
+contain-cloud-controller-compromise D4: the protected executor serves the restore permission. A restore worker
+sends its Kubernetes credential and the name of its operation; the executor checks the writer-fence journal,
+reads the worker's Pod, claim, volume and LogicalVolume from the Kubernetes API, has Substrate sign the
+permission and consumes it once. It runs its own image, in its own namespace, with its own database role, so
+that a compromise of cellctl reaches no part of that exchange. cellctl's admission scope (cellctl.yaml, rule 1)
+confines it to cell namespaces and its own, so it cannot write this namespace.
+
+Its callers trust the CA that cert-manager mints here, and its own listener serves a certificate from that CA.
+Secrets enter by reference only.
+*/ -}}
+{{- include "exomem.requirePrivateRangesDenied" (dict "root" . "feature" "protectedExecutor") }}
+{{- $executor := .Values.protectedExecutor }}
+{{- $name := include "exomem.protectedExecutorName" . }}
+{{- $port := include "exomem.protectedExecutorPort" . }}
+{{- $metricsPort := 9090 }}
+{{- $cellPattern := include "exomem.cellNamespacePattern" . }}
+{{- if not (index .Values "cert-manager").enabled }}
+{{- fail "protectedExecutor.enabled requires cert-manager.enabled, which issues the executor's certificates" }}
+{{- end }}
+{{- if or (regexMatch $cellPattern $executor.namespace) (eq $executor.namespace .Values.cellctl.namespace) }}
+{{- fail (printf "protectedExecutor namespace %s must be neither a cell namespace nor cellctl.namespace" $executor.namespace) }}
+{{- end }}
+{{- /* namespaces.yaml already refuses an empty edge.apiServerCidrs. */ -}}
+{{- $apiServerCidrs := .Values.edge.apiServerCidrs }}
+{{- $tlsDir := "/run/exomem/tls" }}
+{{- $contractAlerts := (.Files.Get "files/observability-v1.json" | fromJson).alerts }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $executor.namespace }}
+  labels:
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: exomem-cloud
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.35
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: v1.35
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v1.35
+  annotations:
+    helm.sh/resource-policy: keep
+---
+# Default-deny, like every platform namespace: the policies below allow the executor's own traffic.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: {{ $executor.namespace }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $executor.namespace }}
+automountServiceAccountToken: true
+---
+# The executor reviews each worker's token and reads, by name, the worker's Pod and the chain from its claim to
+# the disk: the cell's namespace, the claim, the volume and, for TopoLVM, the LogicalVolume. It writes nothing
+# and holds no other cluster-wide access.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+rules:
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["namespaces", "pods", "persistentvolumeclaims", "persistentvolumes"]
+    verbs: ["get"]
+  - apiGroups: ["topolvm.io"]
+    resources: ["logicalvolumes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $executor.namespace }}
+---
+# One private CA for the executor. Its serving certificate carries the server auth usage only.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $name }}-bootstrap
+  namespace: {{ $executor.namespace }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-ca
+  namespace: {{ $executor.namespace }}
+spec:
+  isCA: true
+  commonName: {{ $name }}-ca
+  secretName: {{ $name }}-ca
+  duration: 43800h
+  renewBefore: 8760h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: {{ $name }}-bootstrap
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $name }}-ca
+  namespace: {{ $executor.namespace }}
+spec:
+  ca:
+    secretName: {{ $name }}-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-serving
+  namespace: {{ $executor.namespace }}
+spec:
+  secretName: {{ $name }}-serving
+  duration: 720h
+  renewBefore: 240h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  usages: [digital signature, server auth]
+  dnsNames:
+    - {{ $name }}
+    - {{ $name }}.{{ $executor.namespace }}
+    - {{ $name }}.{{ $executor.namespace }}.svc
+    - {{ $name }}.{{ $executor.namespace }}.svc.cluster.local
+  issuerRef:
+    name: {{ $name }}-ca
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ $executor.namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/part-of: exomem-cloud
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/path: /metrics
+    prometheus.io/port: {{ $metricsPort | quote }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+    - name: api
+      port: {{ $port }}
+      targetPort: api
+      protocol: TCP
+    - name: metrics
+      port: {{ $metricsPort }}
+      targetPort: metrics
+      protocol: TCP
+{{- if .Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule" }}
+---
+# The executor's Prometheus alerts. Their thresholds come from the observability contract, as the cell and rollout
+# alerts do; the receiver outside the platform decides delivery. The error alert counts only dependency and defect
+# outcomes, never refusals; latency uses the route histograms the process already exports.
+# The rule renders only when the API exists: a missing CRD would fail the whole platform release.
+{{- $alertWindow := $contractAlerts.executor_alert_window_seconds | int64 }}
+{{- $errorRatio := $contractAlerts.executor_route_error_ratio }}
+{{- $latencyP95 := $contractAlerts.executor_route_latency_p95_seconds }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $name }}
+  namespace: {{ $executor.namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/part-of: exomem-cloud
+spec:
+  groups:
+    - name: exomem-protected-executor
+      rules:
+        - alert: ExomemExecutorRouteErrors
+          expr: >-
+            (
+              sum(rate(exomem_executor_restore_permission_total{outcome=~"unavailable|failed"}[{{ $alertWindow }}s]))
+                / sum(rate(exomem_executor_restore_permission_total[{{ $alertWindow }}s])) > {{ $errorRatio }}
+              or
+              sum(rate(exomem_executor_import_registration_total{outcome="unavailable"}[{{ $alertWindow }}s]))
+                / sum(rate(exomem_executor_import_registration_total[{{ $alertWindow }}s])) > {{ $errorRatio }}
+              or
+              sum(rate(exomem_executor_export_total{outcome="unavailable"}[{{ $alertWindow }}s]))
+                / sum(rate(exomem_executor_export_total[{{ $alertWindow }}s])) > {{ $errorRatio }}
+            )
+          annotations:
+            summary: Protected executor route errors are elevated
+            runbook: docs/runbooks/cloud-platform-deploy.md#respond-to-a-protected-executor-alert
+        - alert: ExomemExecutorRouteLatency
+          expr: >-
+            (
+              histogram_quantile(0.95, sum(rate(exomem_executor_restore_permission_seconds_bucket[{{ $alertWindow }}s])) by (le)) > {{ $latencyP95 }}
+              or
+              histogram_quantile(0.95, sum(rate(exomem_executor_import_registration_seconds_bucket[{{ $alertWindow }}s])) by (le)) > {{ $latencyP95 }}
+              or
+              max(histogram_quantile(0.95, sum(rate(exomem_executor_export_seconds_bucket[{{ $alertWindow }}s])) by (le, step))) > {{ $latencyP95 }}
+            )
+          annotations:
+            summary: Protected executor route latency is elevated
+            runbook: docs/runbooks/cloud-platform-deploy.md#respond-to-a-protected-executor-alert
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $executor.namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/part-of: exomem-cloud
+spec:
+  # The journal in Postgres serialises every decision, so a second replica adds capacity, not a second authority.
+  # One replica meets the restore rate of a small fleet; raise it with the load target.
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/part-of: exomem-cloud
+    spec:
+      serviceAccountName: {{ $name }}
+      # The executor calls the Kubernetes API with this token.
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 30
+      {{- with $executor.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: executor
+          image: {{ $executor.image | quote }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: EXOMEM_EXECUTOR_URL
+              value: {{ include "exomem.protectedExecutorUrl" . | quote }}
+            - name: EXOMEM_EXECUTOR_DATABASE_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $executor.databaseDsnSecretName }}
+                  key: {{ $executor.databaseDsnSecretKey }}
+            - name: EXOMEM_EXECUTOR_SUBSTRATE_ORIGIN
+              value: {{ $executor.substrateOrigin | quote }}
+            - name: EXOMEM_CLOUD_RESTORE_EXECUTOR_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $executor.restoreSecretName }}
+                  key: {{ $executor.restoreSecretKey }}
+            - name: EXOMEM_CLOUD_GRANT_PUBLIC_KEY
+              value: {{ first .Values.cellOperations.grantPublicKeys | quote }}
+            {{- if eq (len .Values.cellOperations.grantPublicKeys) 2 }}
+            - name: EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY
+              value: {{ last .Values.cellOperations.grantPublicKeys | quote }}
+            {{- end }}
+            - name: EXOMEM_EXECUTOR_CELL_NAMESPACE_PREFIX
+              value: {{ include "exomem.cellNamespacePrefix" . | quote }}
+            - name: EXOMEM_EXECUTOR_NEW_CELL_NAMESPACE_PREFIX
+              value: {{ include "exomem.newCellNamespacePrefix" . | quote }}
+            - name: EXOMEM_EXECUTOR_TLS_DIR
+              value: {{ $tlsDir }}
+            {{- if .Values.cellOperations.allowProtectedExports }}
+            # Owner exports: only this executor holds the staging key. The key fields follow the cellctl staging Secret's names.
+            - name: EXOMEM_EXECUTOR_STAGING_ENDPOINT
+              value: {{ .Values.cellData.endpoint | quote }}
+            - name: EXOMEM_EXECUTOR_STAGING_BUCKET
+              value: {{ .Values.cellData.stagingBucketName | quote }}
+            - name: EXOMEM_EXECUTOR_STAGING_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $executor.stagingSecretName }}
+                  key: keyId
+                  optional: true
+            - name: EXOMEM_EXECUTOR_STAGING_APPLICATION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $executor.stagingSecretName }}
+                  key: applicationKey
+                  optional: true
+            # One value feeds this and cellctl's own setting, so a link never outlives the cellctl export row.
+            - name: EXOMEM_EXPORT_TTL_HOURS
+              value: {{ .Values.cellctl.exportTtlHours | quote }}
+            {{- end }}
+          ports:
+            - name: api
+              containerPort: {{ $port }}
+            - name: metrics
+              containerPort: {{ $metricsPort }}
+          # /healthz calls no dependency, so a database or API outage never restarts the executor.
+          readinessProbe:
+            httpGet:
+              scheme: HTTPS
+              path: /healthz
+              port: api
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              scheme: HTTPS
+              path: /healthz
+              port: api
+            periodSeconds: 30
+            failureThreshold: 3
+            initialDelaySeconds: 30
+          resources:
+            {{- $executor.resources | toYaml | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: serving
+              mountPath: {{ $tlsDir }}
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: serving
+          secret:
+            secretName: {{ $name }}-serving
+---
+# Ingress: the restore workers, and the serving Pods that register an import, in cell namespaces (every one
+# carries exomem.io/cloud-cell); the metrics port only from the named scraper namespace. Egress: the control
+# database, the API server at its own address on 6443 (kube-router evaluates egress after DNAT, so the Service
+# IP does not match), cluster DNS, and Substrate and object storage over public HTTPS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ $executor.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - key: exomem.io/cloud-cell
+                operator: Exists
+      ports:
+        - protocol: TCP
+          port: {{ $port }}
+    {{- with $executor.metricsScrapeNamespace }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+      ports:
+        - protocol: TCP
+          port: {{ $metricsPort }}
+    {{- end }}
+  egress:
+    - to:
+        {{- range .Values.cellctl.databaseEgressCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        {{- range $apiServerCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 6443
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- .Values.cells.jobEgressExcept | toYaml | nindent 14 }}
+        {{- range $executor.substrateEgressCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+        {{- range $executor.stagingEgressCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 443
+{{- end }}

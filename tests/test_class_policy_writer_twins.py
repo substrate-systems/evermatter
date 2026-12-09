@@ -20,10 +20,10 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_rederive import settle_to_the_end
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import commands, schema
-from exomem.governance import egress, membership
-from exomem.governance.principal import library_scope, request_scope
-from exomem.vault_store import derivation, page_lifetimes, page_sensitivity, read, write
+from evermatter import commands, schema
+from evermatter.governance import egress, membership
+from evermatter.governance.principal import library_scope, request_scope
+from evermatter.vault_store import derivation, page_lifetimes, page_sensitivity, read, write
 
 CLASS_SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
 WITHHELD = "Knowledge Base/Sources/Clinic Panel.md"

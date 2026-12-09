@@ -1,6 +1,6 @@
 """The measured sessions' MCP server: the shipped stdio server, held until recall is warm.
 
-The tap starts this module in place of ``python -m exomem --transport stdio``.
+The tap starts this module in place of ``python -m evermatter --transport stdio``.
 It runs that same server in this process, and holds the client's first
 ``tools/list`` or ``tools/call`` until the server's own warm-up is over.
 
@@ -83,7 +83,7 @@ class _Warm:
     def observe_activation(self) -> None:
         # Before the product's entry point runs its native-thread bootstrap; this
         # module imports no native runtime, so that bootstrap still comes first.
-        from exomem import server_runtime
+        from evermatter import server_runtime
 
         activate = server_runtime.LocalRuntimeActivation._activate
 
@@ -101,7 +101,7 @@ class _Warm:
         try:
             if not self.activated.wait(max(0.0, self.deadline - time.monotonic())):
                 return
-            from exomem import commands, server_runtime, working_set
+            from evermatter import commands, server_runtime, working_set
 
             while True:
                 self.probes += 1
@@ -205,6 +205,6 @@ def main(argv: list[str] | None = None) -> int:
         name="ready-server-relay",
         daemon=True,
     ).start()
-    from exomem.__main__ import main as serve
+    from evermatter.__main__ import main as serve
 
     return serve(["--transport", "stdio"])

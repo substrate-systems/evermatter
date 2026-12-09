@@ -5,8 +5,8 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 
-from exomem.vault_store import lineage_receipts
-from exomem.vault_store.derivation import BATCH_PAGES
+from evermatter.vault_store import lineage_receipts
+from evermatter.vault_store.derivation import BATCH_PAGES
 
 
 def test_superseded_receipt_waits_for_all_transferred_work_after_reopen(tmp_path):

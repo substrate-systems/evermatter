@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
 # shellcheck source-path=SCRIPTDIR
 # Upgrade the installed exomem service to the current release, in one command.
 # macOS -> launchd agent (com.exomem);  Linux -> systemd --user service (exomem).
@@ -142,6 +143,24 @@ if [[ "$CLI_SYNC" == "auto" ]] && ! exomem_unit_is_default "$UNIT_FILE"; then
     CLI_SYNC="never"
 fi
 
+# The independent recall canary runs from its own environment, which a worker upgrade never touches.
+# Once a release serves, build the canary an environment at that release and move its unit there.
+# A host with no canary skips this. A failure only warns: the upgrade stands and the old canary stays.
+refresh_recall_canary() {
+    local python="$1" release="$2"
+    [[ -f "$UNIT_DIR/exomem-recall-canary.service" ]] || return 0
+    # The host has one canary, and it observes the default service, whichever port it calls.
+    if ! exomem_unit_is_default "$UNIT_FILE"; then
+        echo "Recall canary: $UNIT_FILE is not the default unit; leaving the recall canary alone."
+        return 0
+    fi
+    echo "Recall canary: moving it to $release in its own environment..."
+    if [[ -x "$python" ]] && (cd "$REPO_ROOT" && "$python" -I -m exomem.canary_systemd upgrade); then
+        return 0
+    fi
+    echo "upgrade: the recall canary was not moved to $release; retry with: cd $(printf '%q' "$REPO_ROOT") && $(printf '%q' "$python") -I -m exomem.canary_systemd upgrade (the doctor's recall.canary check names the observer's release and the serving release)" >&2
+}
+
 # The steps a managed switch owes the installation once a release serves: the
 # managed-install manifest, the uv-tool CLI, the handoff line and the diarizer
 # sidecar. A handoff and a resume both end here, so neither leaves them behind.
@@ -165,16 +184,17 @@ managed_post_switch() {
         || echo "Handoff: this supervisor predates the standby sequence"
     # The diarizer sidecar venv is keyed by the active release's sidecar lock; building it is a
     # no-op when the lock is unchanged. The switch already succeeded, so a failure here is reported.
-    # The build runs with the unit's EXOMEM_STATE_ROOT, so it lands where the service looks.
+    # The build runs with the unit's EVERMATTER_STATE_ROOT, so it lands where the service looks.
     # The subshell forces both names through exomem_export_setting, so the build never inherits an alias beside them.
     { active_python="$(printf '%s' "$result" | "$VENV_PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["active"]["python"])')" \
-        && (UNIT_DIARIZE="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_DIARIZE "$VENV_PYTHON")" \
-            && UNIT_STATE_ROOT="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_STATE_ROOT "$VENV_PYTHON")" \
-            && exomem_export_setting EXOMEM_DIARIZE "$UNIT_DIARIZE" \
-            && exomem_export_setting EXOMEM_STATE_ROOT "$UNIT_STATE_ROOT" \
+        && (UNIT_DIARIZE="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_DIARIZE "$VENV_PYTHON")" \
+            && UNIT_STATE_ROOT="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_STATE_ROOT "$VENV_PYTHON")" \
+            && exomem_export_setting EVERMATTER_DIARIZE "$UNIT_DIARIZE" \
+            && exomem_export_setting EVERMATTER_STATE_ROOT "$UNIT_STATE_ROOT" \
             && exec "$active_python" -m exomem.diarizer_sidecar --if-enabled); } \
         || echo "Diarizer sidecar: build failed for $served; transcripts carry no speakers until it is rebuilt" >&2
     echo "Managed serving version: $served"
+    refresh_recall_canary "$active_python" "$served"
 }
 
 # The options of this run that a follow-up command repeats to reach the same unit, profile and CLI mode.
@@ -327,7 +347,7 @@ if exomem_service_is_managed "$UNIT_FILE"; then
     fi
     if [[ "$UNATTENDED" == 1 || "$REFRESH_LAUNCHER" == 1 ]]; then
         [[ "$RESUME_STOPPED_TRANSITION" == 1 ]] || unattended_refuse_after_stop
-        [[ "${EXOMEM_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit "${ORIGINAL_ARGS[@]}"
+        [[ "${EVERMATTER_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit "${ORIGINAL_ARGS[@]}"
         unattended_run
         [[ "$UNATT_STOP_SUPERSEDED" == 0 ]] || exit 0
         # `--refresh-launcher` alone refreshes and stages nothing: after a worker rollback, a handoff here would
@@ -382,17 +402,17 @@ echo "  repo:      $(exomem_repo_version "$REPO_ROOT")"
 # The unit's own environment names its vault. The checkout's .env and the
 # shell describe the default service, so a second service never falls back to
 # them: that would migrate and doctor the wrong vault.
-[[ -z "$VAULT" ]] && VAULT="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_VAULT_PATH "$VENV_PYTHON")"
+[[ -z "$VAULT" ]] && VAULT="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_PATH "$VENV_PYTHON")"
 if [[ -z "$VAULT" ]]; then
     exomem_unit_is_default "$UNIT_FILE" \
         || die "no vault in $UNIT_FILE or its EnvironmentFile; pass --vault for a service that is not the default unit"
-    VAULT="$(exomem_dotenv_value "$REPO_ROOT" EXOMEM_VAULT_PATH)"
+    VAULT="$(exomem_dotenv_value "$REPO_ROOT" EVERMATTER_VAULT_PATH)"
 fi
-[[ -z "$VAULT" ]] && VAULT="$(exomem_process_setting EXOMEM_VAULT_PATH)"
+[[ -z "$VAULT" ]] && VAULT="$(exomem_process_setting EVERMATTER_VAULT_PATH)"
 [[ -n "$VAULT" ]] || die "no vault resolved; pass --vault or set EVERMATTER_VAULT_PATH"
 
-DOTENV_STATE_ROOT="$(exomem_dotenv_value "$REPO_ROOT" EXOMEM_STATE_ROOT)"
-PROCESS_STATE_ROOT="$(exomem_process_setting EXOMEM_STATE_ROOT)"
+DOTENV_STATE_ROOT="$(exomem_dotenv_value "$REPO_ROOT" EVERMATTER_STATE_ROOT)"
+PROCESS_STATE_ROOT="$(exomem_process_setting EVERMATTER_STATE_ROOT)"
 exomem_refuse_hosted_state_root_conflicts "$REPO_ROOT/.env"
 PREFERRED_STATE_ROOT="${PROCESS_STATE_ROOT:-${DOTENV_STATE_ROOT:-$(exomem_platform_state_root)}}"
 MANAGED_STATE_ROOT="$(exomem_select_service_state_root \
@@ -476,7 +496,7 @@ exomem_update_transition_receipt \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" stopped
 MANAGED_STATE_ROOT="$(exomem_bind_service_state_root \
     "$UNIT_FILE" "$VENV_PYTHON" "$MANAGED_STATE_ROOT")"
-exomem_export_setting EXOMEM_STATE_ROOT "$MANAGED_STATE_ROOT"
+exomem_export_setting EVERMATTER_STATE_ROOT "$MANAGED_STATE_ROOT"
 exomem_update_transition_receipt \
     "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" bound
@@ -488,7 +508,7 @@ case "$PROFILE" in
     lean)     EXTRAS="" ;;
     hybrid)   EXTRAS="embeddings" ;;
     standard) EXTRAS="embeddings,media" ;;
-    media)    EXTRAS="embeddings,media,vision,diarization" ;;
+    media)    EXTRAS="embeddings,media,vision,diarization,ocr-second-reader" ;;
 esac
 if [[ "$OS" == "Darwin" && "$ARCH" == "arm64" && -n "$EXTRAS" && "$PROFILE" != "hybrid" ]]; then
     EXTRAS="$EXTRAS,media-mlx"
@@ -532,7 +552,16 @@ exomem_update_transition_receipt \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" migrated
 
 echo "Preflight: evermatter doctor --profile $PROFILE..."
-if ! "$VENV_PYTHON" -m exomem doctor --profile "$PROFILE" --vault "$VAULT"; then
+DOCTOR_EXTRA=()
+# The host's one recall canary observes only the default unit; its failure is not this unit's.
+# A pinned older target predates the option, and its doctor refuses an unknown one.
+if ! exomem_unit_is_default "$UNIT_FILE"; then
+    DOCTOR_HELP="$("$VENV_PYTHON" -m exomem doctor --help 2>/dev/null || true)"
+    [[ "$DOCTOR_HELP" != *--canary-observes-another-service* ]] \
+        || DOCTOR_EXTRA+=(--canary-observes-another-service)
+fi
+# The ${a[@]+...} form keeps an empty array valid under set -u in macOS bash 3.2.
+if ! "$VENV_PYTHON" -m exomem doctor --profile "$PROFILE" --vault "$VAULT" ${DOCTOR_EXTRA[@]+"${DOCTOR_EXTRA[@]}"}; then
     die "doctor preflight failed for profile '$PROFILE'; the target is installed and the service remains stopped"
 fi
 exomem_update_transition_receipt \
@@ -600,3 +629,4 @@ exomem_clear_transition_receipt \
     "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT"
 TRANSITION_SUCCEEDED=1
+refresh_recall_canary "$VENV_PYTHON" "$SERVED"

@@ -18,6 +18,7 @@ The process prints one JSON line: the graph state it saw and the seconds it took
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import subprocess
@@ -36,17 +37,19 @@ READY_INTERVAL = 2.0
 
 
 def main(seed: Path, vault: Path, product_root: Path, ready_graph: bool = False) -> dict | None:
-    import exomem
+    import evermatter
 
-    if not Path(exomem.__file__).resolve().is_relative_to(product_root / "src"):
-        raise SystemExit(f"imported exomem from {exomem.__file__}, not from {product_root}/src")
-    from exomem.init import init_vault
-    from exomem.kbdir import kb_dirname
+    if not Path(evermatter.__file__).resolve().is_relative_to(product_root / "src"):
+        raise SystemExit(f"imported exomem from {evermatter.__file__}, not from {product_root}/src")
+    from evermatter.init import init_vault
+    from evermatter.kbdir import kb_dirname
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from membench.outcome.incidents.arm_side import lay_seed_dir
 
-    init_vault(vault)
+    # The case seeds are trees of a `nested` vault. An arm from before the `root` layout takes no layout and makes `nested`.
+    layout = {"vault_layout": "nested"} if "vault_layout" in inspect.signature(init_vault).parameters else {}
+    init_vault(vault, **layout)
     lay_seed_dir(seed, vault / kb_dirname())
     if not ready_graph:
         return None
@@ -64,7 +67,7 @@ def warm_catalogue(vault: Path) -> str:
     `index_warming` while its background pass builds the catalogue, and serves no context or skills catalogue.
     This process is unmanaged, so `ensure` builds both inline and the actor's server opens them warm.
     """
-    from exomem import context_catalogue
+    from evermatter import context_catalogue
 
     state, _catalogue, _stale = context_catalogue.ensure(vault)
     return state
@@ -76,7 +79,7 @@ def reconcile() -> None:
     It runs before any server of this process is built, and returns once the arm has finished its derived-state work.
     """
     done = subprocess.run(  # noqa: S603
-        [sys.executable, "-m", "exomem", "maintain", "--reconcile", "--json"],
+        [sys.executable, "-m", "evermatter", "maintain", "--reconcile", "--json"],
         env=os.environ.copy(),
         capture_output=True,
         text=True,
@@ -95,9 +98,9 @@ def open_server(vault: Path) -> Callable[[str, dict], dict]:
     """The arm's own tool server, built in this process on the pinned vault; returns `call(tool, arguments)`."""
     import asyncio
 
-    from exomem import server as server_module
-    from exomem import state_migration
-    from exomem.governance import principal as principal_module
+    from evermatter import server as server_module
+    from evermatter import state_migration
+    from evermatter.governance import principal as principal_module
 
     state_migration.reset_state_resolution_cache_for_tests()
     state_migration.require_vault_state_ready(vault)
@@ -119,8 +122,8 @@ def prepare_recall(vault: Path) -> None:
     This prepares required read state without optional model or CPU warm-up.
     Incomplete fixture state fails preparation instead of producing a product score.
     """
-    from exomem import find, freshness, warmup
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter import find, freshness, warmup
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     projection = freshness.rebaseline(vault)
     if not all(projection.values()):
@@ -150,8 +153,8 @@ def wait_for_graph(
     availability: Callable[[], str] | None = None,
 ) -> str:
     """Prove the arm's graph available, independently of packet shape; stop naming the state last seen."""
-    from exomem.context_catalogue import EDGES_AVAILABLE
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.context_catalogue import EDGES_AVAILABLE
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     if availability is None:
         availability = partial(EpistemicGraphIndex(vault).availability_state, prove=True)

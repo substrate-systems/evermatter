@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from membench.utility import context_activation_continuity as continuity
 
-from exomem.public_artifact_privacy import assert_public_artifacts_clean
+from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 # These recorded runs assert anchors-packet outcomes; maps is the default since Amendment 12.
 pytestmark = [
@@ -25,9 +25,10 @@ pytestmark = [
     pytest.mark.usefixtures("anchors_packet"),
 ]
 
-#: Re-pinned when corpus v5 relabelled the corpus (the digest covers `corpus_id`);
-#: the cases, checks and scorer source are unchanged.
-CONTINUITY_SHA256 = "f5c3ce85e042bdf908c1737530dbb7500fc542256174fa5893e01bbf6e6cb72b"
+#: Re-pinned when corpus v5 relabelled the corpus (the digest covers `corpus_id`), and
+#: again when the scorer read page identities through `memory_refs.read_identity`;
+#: the cases and checks are unchanged.
+CONTINUITY_SHA256 = "a59b742bb0a452728d366ad405669ea23ab0cc27ff6a0570c8aac73b8617130d"
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 #: v1 (digest ``de5e7900…``, scorer too lenient per the integrity review),

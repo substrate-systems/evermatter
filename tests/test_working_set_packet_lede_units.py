@@ -17,7 +17,14 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, lexstore, working_set, working_set_index, working_set_runtime
+from evermatter import (
+    commands,
+    lexstore,
+    memory_refs,
+    working_set,
+    working_set_index,
+    working_set_runtime,
+)
 
 KILN = "Knowledge Base/Systems/Glaze kiln.md"
 OTHER = "Knowledge Base/Notes/Studio/firing-log.md"
@@ -153,7 +160,7 @@ def test_activation_keeps_a_repeated_claims_verdict_and_own_date(vault: Path) ->
     lexstore.ensure_fresh(vault)
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(vault).rebuild()
-    reference = "exomem://memory/11111111-1111-4111-8111-111111111111#capacity"
+    reference = memory_refs.memory_ref("11111111-1111-4111-8111-111111111111") + "#capacity"
     exact = commands.op_read_memory(vault, path=KILN, unit_ref=reference)
 
     packet = commands.op_activate_context(
@@ -167,7 +174,7 @@ def test_activation_keeps_a_repeated_claims_verdict_and_own_date(vault: Path) ->
     assert claim["updated"] == "2026-09-03"
     assert claim["lifecycle"] == "active"
     assert packet["budget"]["used_chars"] <= 4000
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     rendered = "\n".join(hook._packet_lines(packet))
     assert "verdict=refuted check_by=2027-01-15" in rendered

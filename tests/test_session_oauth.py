@@ -8,6 +8,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from importlib.metadata import version
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -28,13 +29,13 @@ from pydantic import AnyUrl
 from starlette.applications import Starlette
 from starlette.requests import Request
 
-from exomem.auth_sessions import (
+from evermatter.auth_sessions import (
     ACCESS_TOKEN_TTL_SECONDS,
     RefreshGrant,
     SessionIdentity,
     SessionStoreUnavailable,
 )
-from exomem.session_oauth import ExomemSessionOAuthProxy
+from evermatter.session_oauth import ExomemSessionOAuthProxy
 
 
 def test_fastmcp_private_adapter_contract_is_pinned() -> None:
@@ -305,6 +306,7 @@ def _proxy(
     verifier: StubVerifier | None = None,
     cleanup_transport: httpx.AsyncBaseTransport | None = None,
     require_consent: bool = False,
+    review_vault_root: Path | None = None,
 ) -> ExomemSessionOAuthProxy:
     return ExomemSessionOAuthProxy(
         session_authority=authority or FakeAuthority(),
@@ -320,6 +322,7 @@ def _proxy(
         client_storage=MemoryStore(),
         jwt_signing_key="stable-signing-root",
         require_authorization_consent=require_consent,
+        review_vault_root=review_vault_root,
     )
 
 
@@ -705,7 +708,7 @@ async def test_cleanup_already_happened_when_redirect_handling_fails(
     def fail_redirect(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("redirect construction failed")
 
-    monkeypatch.setattr("exomem.session_oauth.RedirectResponse", fail_redirect)
+    monkeypatch.setattr("evermatter.session_oauth.RedirectResponse", fail_redirect)
 
     response = await proxy._handle_idp_callback(_callback_request())
 
@@ -1270,7 +1273,7 @@ async def test_a_rejected_credential_is_distinguishable_from_none_presented(
     proxy = _proxy()
     bogus = "exo_a2.notarealsession000000.x"
 
-    with caplog.at_level("INFO", logger="exomem.session_oauth"):
+    with caplog.at_level("INFO", logger="evermatter.session_oauth"):
         assert await proxy.load_access_token(bogus) is None
 
     messages = [

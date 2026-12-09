@@ -30,7 +30,7 @@ from test_vault_store_migration import (  # noqa: F401
     vault,
 )
 
-from exomem import (
+from evermatter import (
     commands,
     epistemic_graph,
     reserved_paths,
@@ -38,11 +38,12 @@ from exomem import (
     state_migration,
     working_set,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.vault_store import (
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import trusted_views
+from evermatter.vault_store import (
     lineage_bindings,
     lineage_pending,
     ownership,
@@ -78,7 +79,8 @@ def put(rel, body, **keywords):
 
 
 def rows(root, sql, *arguments):
-    with closing(connection.open_reader(connection.store_path(root))) as reader:
+    """Rows of the store's tables, read whole: an unguarded reader, which the store guard would deny these tables."""
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
         return reader.execute(sql, arguments).fetchall()
 
 
@@ -89,7 +91,7 @@ def stored_body(root, rel):
 def test_an_authored_record_stores_the_exact_source_incarnation_and_class_floor(stored, writer):  # noqa: F811
     from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
 
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     collection_id = "e8494be0-04b0-4fd8-8bdd-9b7daa2bc366"
     manifest = manifest_text().replace(CID, collection_id).replace("Work", "Findings")
@@ -135,10 +137,10 @@ def test_records_admission_excludes_a_pending_source_before_counting_or_decoding
     from test_governance_egress import SCOPE_ID, _external
     from test_query_engine_runtime import values
 
-    from exomem.governance import policy
-    from exomem.governance.principal import library_scope, owner_principal, request_scope
-    from exomem.query_engine import legacy, runtime, sqlite
-    from exomem.vault_store import derivation, page_sensitivity
+    from evermatter.governance import policy
+    from evermatter.governance.principal import library_scope, owner_principal, request_scope
+    from evermatter.query_engine import legacy, runtime, sqlite
+    from evermatter.vault_store import derivation, page_sensitivity
 
     cid = "e8494be0-04b0-4fd8-8bdd-9b7daa2bc366"
     manifest = manifest_text().replace(CID, cid).replace("Work", "Findings")
@@ -210,8 +212,8 @@ def test_class_withheld_row_does_not_change_summary_snapshot_or_inspection(store
     from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
     from test_governance_egress import SCOPE_ID, _external
 
-    from exomem.governance import policy
-    from exomem.governance.principal import library_scope, request_scope
+    from evermatter.governance import policy
+    from evermatter.governance.principal import library_scope, request_scope
 
     cid = "e8494be0-04b0-4fd8-8bdd-9b7daa2bc366"
     manifest = summary_text(manifest_text()).replace(CID, cid).replace("Work", "Findings")
@@ -263,9 +265,9 @@ def test_fenced_owner_reads_a_released_summary_instead_of_the_persisted_rollup(s
     from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
     from test_governance_egress import SCOPE_ID
 
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance import egress, policy
-    from exomem.governance.principal import (
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance import egress, policy
+    from evermatter.governance.principal import (
         ClientBinding,
         OriginSessionBinding,
         RequestPrincipal,
@@ -298,7 +300,7 @@ def test_fenced_owner_reads_a_released_summary_instead_of_the_persisted_rollup(s
     def observe():
         persisted = (stored / summary_path).read_bytes()
         with request_scope(fenced), monkeypatch.context() as fixture, preview_store(stored, writer.handle) as bound:
-            fixture.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+            fixture.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
             fixture.setattr(policy, "load", lambda _root: compiled)
             assert egress.caller_restricted(stored, principal=fenced)
             with bound.read_snapshot():
@@ -327,9 +329,9 @@ def test_under_a_class_policy_a_row_correction_cannot_drop_an_own_class_without_
     from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
     from test_governance_egress import SCOPE_ID
 
-    from exomem import structured_collections as collections
-    from exomem.governance import policy, sensitivity_writes
-    from exomem.governance.principal import library_scope
+    from evermatter import structured_collections as collections
+    from evermatter.governance import policy, sensitivity_writes
+    from evermatter.governance.principal import library_scope
 
     cid = "5b0c7f0e-2a51-4c7e-9a43-1f6f3c2b8d10"
     manifest = manifest_text().replace(CID, cid).replace("Work", "Visits").replace(
@@ -356,8 +358,8 @@ def test_under_a_class_policy_a_row_correction_cannot_drop_an_own_class_without_
 
 @pytest.mark.parametrize("store_rows", ["old_schema", "pending_derivation"])
 def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored, writer, monkeypatch, store_rows):
-    from exomem import deferred_index, freshness, index_sync, lexstore, readiness
-    from exomem.vault_store import derivation
+    from evermatter import deferred_index, freshness, index_sync, lexstore, readiness
+    from evermatter.vault_store import derivation
 
     if store_rows == "old_schema":
         with writer.handle.transaction() as tx:
@@ -383,7 +385,7 @@ def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored, writ
     assert lexstore.store_rows_serve(stored)
     assert deferred_index.add_full(stored, [ALPHA]) == 1
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stored))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
     freshness.reset_custody_telemetry()
     readiness.reset()
     try:
@@ -403,7 +405,7 @@ def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored, writ
 def test_replaying_a_suppressed_record_keeps_the_file_catalogue_idle(stored, monkeypatch, backend):
     from test_records_recall_index_sync import _records_manifest
 
-    from exomem import deferred_index, index_sync, lexstore, readiness, recall_policy, warmup
+    from evermatter import deferred_index, index_sync, lexstore, readiness, recall_policy, warmup
 
     raw = stored / "Knowledge Base" / "Records" / "Example" / "items" / "entry.md"
     raw.parent.mkdir(parents=True)
@@ -422,8 +424,8 @@ def test_replaying_a_suppressed_record_keeps_the_file_catalogue_idle(stored, mon
         old.execute("DROP TABLE semantic_units")
     assert deferred_index.add_full(stored, [rel]) == 1
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stored))
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", backend)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", backend)
     readiness.reset()
     try:
         readiness.manage_runtime()
@@ -447,7 +449,7 @@ def test_replaying_a_suppressed_record_keeps_the_file_catalogue_idle(stored, mon
 def test_lexical_write_reports_incomplete_when_it_cannot_read_the_store_mode(
     vault, monkeypatch,  # noqa: F811
 ):
-    from exomem import find_corpus, lexstore
+    from evermatter import find_corpus, lexstore
 
     def unavailable(_vault):
         raise OSError("temporary mode read failure")
@@ -478,7 +480,7 @@ def test_store_drain_derives_a_labelled_mention_from_canonical_entity_metadata(s
 
 
 def test_store_drain_relinks_earlier_prose_as_entity_names_change(stored, writer, tmp_path: Path, monkeypatch):
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     original = "Knowledge Base/Entities/Libraries/Amber Registry.md"
     other = "Knowledge Base/Entities/Libraries/Quartz Archive.md"
     notes = (
@@ -674,8 +676,8 @@ def test_creation_guards_an_unguarded_stored_auxiliary(stored, writer, projectio
     """Creation must bind canonical auxiliary bytes with either a missing or stale projection."""
     from test_relation_review import _ID_B, _PAGE_B, _source
 
-    from exomem import relation_review
-    from exomem.collection_store import preview
+    from evermatter import relation_review
+    from evermatter.collection_store import preview
 
     auxiliary = "Knowledge Base/nav.md"
     write.commit(writer, put(auxiliary, b"# Earlier navigation\n"))
@@ -1210,9 +1212,11 @@ def test_a_refresh_of_a_page_path_the_store_holds_no_row_for_derives_the_files_r
     )
     assert rows(stored, "SELECT path FROM store_pages WHERE path = ?", loose) == []
     assert rows(stored, "SELECT path FROM pages WHERE path = ?", loose) != []
-    assert rows(
-        stored, "SELECT raw_target FROM inbound_links WHERE source_path = ?", loose
-    ) == [("Alpha",)]
+    with read.snapshot(stored) as snapshot:
+        links = trusted_views.source(snapshot.connection, "inbound_links")
+        assert snapshot.connection.execute(
+            f"SELECT raw_target FROM {links} WHERE source_path = ?", (loose,),
+        ).fetchall() == [("Alpha",)]
 
     write.commit(writer, put(loose, b"# Loose\n\nOwned now, citing nobody.\n"))
     with pytest.raises(OpError, match=write.NOT_OWNED):

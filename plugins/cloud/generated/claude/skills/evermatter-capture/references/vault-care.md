@@ -1,7 +1,7 @@
 # Vault care
 
 Care covers three jobs: learn an unfamiliar vault, review it with the audit, and restructure it through curation
-or a maintenance operation. Only `Knowledge Base/` is governed and writable. Every folder beside it is read-only
+or a maintenance operation. Only the managed root is governed and writable. Every folder beside it is read-only
 input ([write scope](write-scope.md)). Each call below lists its fields in `read_instructions(topic="<operation>")`.
 
 ## Assessing or adopting a vault you did not build
@@ -10,7 +10,7 @@ Make this your first move in any unfamiliar vault.
 
 - **Import or adoption question.** Start with `inspect_memory(operation="imports.scan")`. It runs a bounded,
   read-only scan, suggests likely knowledge packs, reports a semantic census and lists safe next actions. A scan
-  never rewrites an original. The write operations stay under `Knowledge Base/`:
+  never rewrites an original. The write operations stay under the managed root:
   `manage_memory(operation="imports.save_manifest")` saves the manifest, and `imports.copy_as_sources` copies
   chosen legacy text files as Sources with their original path and hash.
   `imports.compile_selected` returns a proposal, not a compiled note. Review the proposal, then call
@@ -20,11 +20,11 @@ Make this your first move in any unfamiliar vault.
   layout before you write. Call `inspect_memory(operation="files.overview", arguments={"path": "<folder>"})`. It
   returns one bounded report of folder structure, counts, frontmatter coverage, naming patterns and junk
   candidates, such as zero-byte files and sync-conflict duplicates. It works on any folder under the vault root,
-  also outside `Knowledge Base/`, and on a vault with no Knowledge Base.
+  also outside the managed root, and on a vault with no managed root.
 
 Drill down from the report with `files.overview` on the folders of interest, `search_memory(query=...,
 options={"scope": "vault"})` for content, and `read_page` for single files. Link to a folder outside
-`Knowledge Base/`, and never write it. Use the adoption output to decide whether to save a manifest, copy
+the managed root, and never write it. Use the adoption output to decide whether to save a manifest, copy
 selected originals into Sources, or compile selected material into governed notes. Do not rewrite the old vault
 by default. Never read a vault file by file to answer a structural question: the report answers in one call what
 hundreds of reads would cost.
@@ -56,6 +56,20 @@ rewrite content go through `maintenance.fix` and the other maintenance operation
 `maintenance.capture_metadata` and `maintenance.convert_originals` repair media pages and original storage.
 `maintenance.markdown_originals` gives a Markdown file that an earlier release stored as `.md.bin` its
 searchable text, and its preview lists the pages it would repair.
+`maintenance.rewrite_identity` renames the stored `exomem_id` key of each older page to `evermatter_id`, and
+`maintenance.rollback_identity` renames it back in the pages that rewrite wrote and nobody has edited since.
+A page that holds both keys with one value loses the old one, and a page whose two keys differ stays as it is
+and is listed. Each preview also lists the pages whose body names the key, such as a saved query or a dashboard
+anywhere in the vault, which the job never edits.
+Before a rewrite starts, every computer that shares the vault must run the Evermatter release that writes
+`evermatter_id`, or a later one: an older computer does not read the new key. On a Cloud vault Evermatter runs
+the rewrite itself after a notice to the vault's users: the vault's own tools refuse to start it, and its
+preview says so.
+Pages that share one id are listed and left alone by both jobs; the owner fixes the duplicate first.
+A rollback undoes only what the rewrite recorded on this computer for this vault folder. Every page that holds
+only `evermatter_id` and has no record line comes back as `not_recorded`, with its count and reason: another
+computer rewrote it, the vault folder moved, the state folder was reset, or a writer created it with the new
+key. The rollback leaves those pages on the new key, so tell the user which pages stay.
 Each of these previews first: pass `dry_run=true` through `inspect_memory`, and write through `manage_memory`.
 `maintenance.reconcile` heals index-count and sidecar drift from out-of-band edits. It is idempotent and
 non-destructive, and it writes unless `dry_run=true` asks for a preview. The local CLI runs these writes in one
@@ -63,8 +77,8 @@ call. A remote client runs the whole curation workflow and the maintenance write
 
 ### Remote maintenance jobs
 
-A remote write of `maintenance.fix`, `backfill_ids`, `capture_metadata`, `markdown_originals`, `reconcile` or
-`convert_originals` runs as a background job, preview and write alike. Only the vault owner can start, read or
+A remote write of `maintenance.fix`, `backfill_ids`, `rewrite_identity`, `rollback_identity`, `capture_metadata`,
+`markdown_originals`, `reconcile` or `convert_originals` runs as a background job, preview and write alike. Only the vault owner can start, read or
 cancel one, and one job runs per vault.
 
 1. Preview with `inspect_memory`, passing `dry_run=true`. The owner gets a `run_id` at once, because a preview of
@@ -174,7 +188,7 @@ Evidence, Records, Planning and other owned trees stay untouched. Preview again 
 This operation reports whether each file Records and Planning collection would move into the collection store
 cleanly. It takes only an inventory `cursor`, is owner-only and writes nothing. Each collection reports its rows,
 legacy audit status, round-trip proof, stamped items and any blocker. A stamped item carries the vault's note
-identity (`exomem_id`), which the move sets aside. A blocker names its code and, for a failed proof, the check
+identity (`evermatter_id`, or `exomem_id` on an older page), which the move sets aside. A blocker names its code and, for a failed proof, the check
 letter. Datasets are skipped, and every copy of a duplicated collection identity is blocked.
 
 The inventory lists every collection, in the store and in files, one page at a time: pass `next_cursor` as

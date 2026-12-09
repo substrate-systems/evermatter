@@ -15,16 +15,16 @@ from pathlib import Path
 
 import pytest
 
-from exomem import adoption_run, find, server
+from evermatter import adoption_run, context_refs, find, server
 
 
 def _build(monkeypatch: pytest.MonkeyPatch, vault: Path):
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     return server.build_server(require_auth=False)
 
 
@@ -85,8 +85,9 @@ def test_continue_adoption_skips_done_and_cancelled_runs(
     assert "No open Evermatter adoption run" in text
 
 
+@pytest.mark.parametrize("scheme", context_refs.SCHEMES)
 def test_adoption_runs_resource_lists_open_runs(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+    vault: Path, monkeypatch: pytest.MonkeyPatch, scheme: str
 ) -> None:
     old = vault / "Old Notes"
     old.mkdir(parents=True, exist_ok=True)
@@ -99,17 +100,18 @@ def test_adoption_runs_resource_lists_open_runs(
     mcp = _build(monkeypatch, vault)
     resources = asyncio.run(mcp.list_resources())
     uris = {str(r.uri) for r in resources}
-    assert "exomem://adoption/runs" in uris
+    assert f"{scheme}://adoption/runs" in uris
 
-    result = asyncio.run(mcp.read_resource("exomem://adoption/runs"))
+    result = asyncio.run(mcp.read_resource(f"{scheme}://adoption/runs"))
     import json
 
     payload = json.loads(result.contents[0].content)
     assert any(row["run_id"] == run_id for row in payload["runs"])
 
 
+@pytest.mark.parametrize("scheme", context_refs.SCHEMES)
 def test_adoption_run_resource_reads_one_run_by_id(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+    vault: Path, monkeypatch: pytest.MonkeyPatch, scheme: str
 ) -> None:
     old = vault / "Old Notes"
     old.mkdir(parents=True, exist_ok=True)
@@ -121,9 +123,9 @@ def test_adoption_run_resource_reads_one_run_by_id(
 
     mcp = _build(monkeypatch, vault)
     templates = asyncio.run(mcp.list_resource_templates())
-    assert any(t.uri_template == "exomem://adoption/run/{run_id}" for t in templates)
+    assert any(t.uri_template == f"{scheme}://adoption/run/{{run_id}}" for t in templates)
 
-    result = asyncio.run(mcp.read_resource(f"exomem://adoption/run/{run_id}"))
+    result = asyncio.run(mcp.read_resource(f"{scheme}://adoption/run/{run_id}"))
     import json
 
     payload = json.loads(result.contents[0].content)

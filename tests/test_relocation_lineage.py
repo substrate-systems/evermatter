@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit, create_file, memory_refs, move_file, page_lineage
-from exomem import vault as vault_module
+from evermatter import audit, create_file, memory_refs, move_file, page_lineage
+from evermatter import vault as vault_module
 
 TODAY = dt.date(2026, 11, 16)
 #: A compiled note of the fixture vault, which a governed move accepts as it stands.
@@ -131,7 +131,7 @@ def test_a_page_with_an_empty_frontmatter_block_moves_with_lineage(vault: Path) 
 
 def test_a_relayout_old_path_resolves_after_a_later_move_and_a_rebuild(vault: Path) -> None:
     """A relayout row the refill ignores, or a reverted relayout that still claims its paths."""
-    from exomem import relayout_record
+    from evermatter import relayout_record
 
     relaid = "Knowledge Base/Notes/Insights/Relaid/autovacuum-tuning.md"
     old = "Knowledge Base/Postgres/autovacuum-tuning.md"
@@ -224,7 +224,7 @@ def test_a_conflict_that_names_a_withheld_claimant_is_absent_from_a_restricted_a
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An audit that names every claimant of a prior path to a caller that may not see one."""
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     left = "Knowledge Base/Notes/left.md"
     hidden = "Knowledge Base/Notes/Withheld/right.md"
@@ -244,7 +244,7 @@ def test_an_identified_page_at_a_prior_path_is_reported_to_the_owner_only(
     path, which takes the old links with no finding, or whose finding pairs two pages' histories
     for a caller whose view is partial. A bound store gives the owner a release filter too, so
     an audit that reads restriction from that filter hides the finding from the owner."""
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     _write(moved, A, _note("Harbour ledger", exomem_id=str(uuid.uuid4())))
     memory_refs.ReferenceIndex(moved).rebuild_all()
@@ -262,7 +262,7 @@ def test_an_entity_created_again_under_its_moved_and_retitled_name_refuses(vault
     """An entity create that skips the reservation, so a new page under a moved and retitled
     entity's old name takes every link written to the entity before the move; or a refusal that
     asks the caller for the name it already sent."""
-    from exomem import link as link_module
+    from evermatter import link as link_module
 
     created = link_module.link(
         vault, entity_type="concept", name="Tidal Ledger", summary="A ledger of tide readings.",
@@ -391,7 +391,7 @@ def test_a_move_judges_and_indexes_a_link_to_the_old_path_as_a_link_to_the_new_o
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A move judged before its lineage is indexed, so the page loses the facts linking to it."""
-    from exomem import epistemic_graph, semantic_writes
+    from evermatter import epistemic_graph, semantic_writes
 
     linker = "Knowledge Base/Notes/Insights/harbour-log.md"
     _with_identity(vault, A)
@@ -422,7 +422,7 @@ def test_a_move_judges_and_indexes_a_link_to_the_old_path_as_a_link_to_the_new_o
 
 def _dispatch(vault: Path, name: str, **arguments):
     """Run the product command `name` through the one dispatcher, as every surface does."""
-    from exomem import commands, writer_lease
+    from evermatter import commands, writer_lease
 
     command = next(c for c in commands.PRODUCT_COMMANDS if c.name == name)
     return writer_lease.invoke_command(command, vault, **arguments)
@@ -433,7 +433,7 @@ def test_reading_a_moved_page_by_a_path_it_left_finds_it_and_a_hidden_one_reads_
 ) -> None:
     """A read of an old path that answers NOT_FOUND while a link to the same path finds the page,
     or that finds a page the caller may not see and so tells them it exists."""
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     assert _dispatch(moved, "read_memory", path=A)["path"] == C
     assert _dispatch(moved, "read_memory", path=A.removesuffix(".md"))["path"] == C
@@ -459,7 +459,7 @@ def test_reading_a_moved_page_by_its_old_stem_finds_it(moved: Path) -> None:
 def test_reading_an_old_stem_that_two_pages_claim_picks_neither(vault: Path) -> None:
     """A read by an old stem that picks one of two pages that claim it, while a link by the same
     stem stays unresolved."""
-    from exomem import page_names
+    from evermatter import page_names
 
     _write(
         vault,
@@ -495,7 +495,7 @@ def test_a_read_by_an_old_name_two_pages_claim_says_which_name_they_share(
 ) -> None:
     """A refusal of a read by an old path or file name that says the pages share a title, so the
     reader looks for a title clash that is not there."""
-    from exomem import page_names
+    from evermatter import page_names
 
     old = "Knowledge Base/Notes/Insights/retired-page.md"
     _write(vault, "Knowledge Base/Notes/first-claimant.md", _claiming(old, "First"))
@@ -559,7 +559,7 @@ def test_a_link_to_a_path_a_page_left_is_no_forward_reference_unless_the_page_is
     """An audit that calls a link to a moved page's old path a link to a page not yet written,
     while the resolver follows it; or that drops the finding for a caller who may not see the page,
     and so tells them a hidden page exists."""
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     linker = "Knowledge Base/Notes/Insights/linker.md"
     _write(moved, linker, _note("Linker", body=f"See [[{A.removesuffix('.md')}]].\n"))
@@ -600,8 +600,8 @@ HIDDEN = "Knowledge Base/Notes/Withheld/claimant.md"
 
 def _shown_to_restricted_reader(vault: Path, value: str) -> bool:
     """Whether a reader who may not see HIDDEN sees a row's link `value`, or has it withheld."""
-    from exomem import record_governance
-    from exomem import structured_collections as collections
+    from evermatter import record_governance
+    from evermatter import structured_collections as collections
 
     memory_refs.ReferenceIndex(vault).rebuild_all()
     manifest = collections.load_manifest(vault, vault / LINKS_COLLECTION)
@@ -643,7 +643,7 @@ def test_a_page_a_reader_cannot_see_takes_no_link_value_from_a_file_they_can(vau
     """A hidden page that claims the path of a visible file without an id, counted before the
     visibility filter, takes the link from that file and withholds it from the reader."""
     _write(vault, LINKS_COLLECTION, LINKS_MANIFEST)
-    assert "exomem_id" not in _frontmatter(vault, A)
+    assert not memory_refs.read_identity(_frontmatter(vault, A)).present
     without_hidden = _shown_to_restricted_reader(vault, A)
 
     _write(vault, HIDDEN, _claiming(A, "Hidden"))
@@ -675,8 +675,8 @@ def test_a_page_a_reader_cannot_see_hides_no_relationship_by_an_old_path_from_th
     """A hidden page that claims the same old path as a visible one, counted before the reader's
     filter, drops the relationship from their item presentation and tells them a hidden page
     exists."""
-    from exomem import record_formats
-    from exomem import structured_collections as collections
+    from evermatter import record_formats
+    from evermatter import structured_collections as collections
 
     old = "Knowledge Base/Notes/Insights/retired-page.md"
     _write(
@@ -724,10 +724,10 @@ def test_inspecting_a_relationship_by_an_old_path_records_only_its_target_in_the
     """Counting the claimants of an old path through the receipt-writing check, so an inspection
     writes a withheld row for a hidden claimant into the owner's disclosure ledger and claims rows
     for pages it never released."""
-    from exomem import record_formats, record_governance
-    from exomem import structured_collections as collections
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import record_formats, record_governance
+    from evermatter import structured_collections as collections
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     old = "Knowledge Base/Notes/Insights/retired-page.md"
     visible = "Knowledge Base/Notes/visible-claimant.md"

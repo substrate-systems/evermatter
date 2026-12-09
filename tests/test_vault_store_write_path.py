@@ -12,16 +12,18 @@ import io
 import os
 import sqlite3
 import sys
-from contextlib import closing
+import time
+from contextlib import closing, contextmanager
 
 import pytest
+from test_artifact_census_publication import _gate, _withhold_from_external
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_media_store import selected_store as selected_store
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_workflow_contracts import _proposal as workflow_contract_proposal
 
-from exomem import (
+from evermatter import (
     bm25,
     commands,
     curation,
@@ -29,16 +31,17 @@ from exomem import (
     deferred_index,
     mode,
     note,
+    request_budget,
     workflow_contracts,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, preview, runtime
-from exomem.curation import CurationError
-from exomem.governance import artifact_census
-from exomem.vault_store import availability, derivation, projection, read, verify, write
-from exomem.vault_store import batch as store_batch
-from exomem.vault_store import mode as store_mode
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, preview, runtime
+from evermatter.curation import CurationError
+from evermatter.governance import artifact_census
+from evermatter.vault_store import availability, derivation, projection, read, verify, write
+from evermatter.vault_store import batch as store_batch
+from evermatter.vault_store import mode as store_mode
 
 GAMMA = "Knowledge Base/Notes/Gamma.md"
 OUTSIDE = "Outside/Loose.md"
@@ -67,7 +70,8 @@ def tree(root):
 
 
 def store_rows(root, sql, *arguments):
-    with closing(connection.open_reader(connection.store_path(root))) as reader:
+    """Rows of the store's tables, read whole: an unguarded reader, which the store guard would deny these tables."""
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
         return reader.execute(sql, arguments).fetchall()
 
 
@@ -110,7 +114,7 @@ def planned(root, rel, text, **keywords):
 
 
 def test_source_metadata_between_request_checkouts_uses_canonical_store_without_a_projection(served, writer):  # noqa: F811
-    from exomem import memory_refs, source_custody, writer_lease
+    from evermatter import memory_refs, source_custody, writer_lease
 
     reference = memory_refs.memory_ref(memory_refs.new_id())
     manager = writer_lease.active_manager()
@@ -138,9 +142,9 @@ def test_source_capture_stores_sealed_original_declarations_without_manifest_fil
         served, writer, source_schema, selected_store, monkeypatch):  # noqa: F811
     from test_media_store import _offload
 
-    from exomem import add, media_bindings, media_store, source_custody, writer_lease
+    from evermatter import add, media_bindings, media_store, source_custody, writer_lease
 
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     original = b"Sealed transcript retained by the canonical store.\n"
     manager = writer_lease.active_manager()
     with manager.mutation_guard(served):
@@ -180,9 +184,9 @@ def test_unenrolled_original_hydration_preserves_a_callers_sql_transaction(
         served, writer, source_schema, selected_store, monkeypatch):  # noqa: F811
     from test_media_store import _offload
 
-    from exomem import add, media_bindings, media_store, source_custody, writer_lease
+    from evermatter import add, media_bindings, media_store, source_custody, writer_lease
 
-    monkeypatch.delenv("EXOMEM_SOURCE_ERASURE_POLICY", raising=False)
+    monkeypatch.delenv("EVERMATTER_SOURCE_ERASURE_POLICY", raising=False)
     original = b"Ordinary original with Source custody disabled.\n"
     with writer_lease.active_manager().mutation_guard(served):
         saved = add.add(served, source_schema, title="Ordinary attachment", content="", source_type="session",
@@ -213,7 +217,7 @@ def test_create_note_is_searchable_and_linked_when_it_returns_and_writes_no_mark
     """A write acknowledged before its rows are: the note returns and a search misses it."""
     # Under the service profile a write once queued a semantic receipt that no turn reads.
     monkeypatch.setattr(mode, "service_profile_enabled", lambda: True)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     before = tree(served)
     receipts = deferred_index.snapshot(served)
     result = commands.op_remember(
@@ -231,6 +235,115 @@ def test_create_note_is_searchable_and_linked_when_it_returns_and_writes_no_mark
     assert tree(served) == before, "a store-mode write must change no Markdown byte on disk"
     assert not (served / created).exists()
     assert deferred_index.snapshot(served) == receipts, "the drain follows audit rows, not receipts"
+
+
+def test_census_refresh_keeps_withheld_names_of_pages_still_awaiting_projection(served):
+    _withhold_from_external(served, "Notes/**")
+    assert artifact_census.rebuild_published(served, eager=True)
+    created = commands.op_remember(
+        served,
+        title="Quokka transit schedule",
+        status="draft",
+        content="## Observations\n\n- [finding] The quokka visits the depot before sunrise.\n",
+        summary="A synthetic finding for the field test.",
+    )["path"]
+    text = f"See {os.path.basename(created)}."
+    assert not (served / created).exists()
+    assert _gate(served, text) == "See [withheld]."
+
+    assert artifact_census.rebuild_published(served, eager=True)
+    assert _gate(served, text) == "See [withheld]."
+
+    artifact_census.withdraw(served)
+    assert _gate(served, text) == "See [withheld]."
+    assert artifact_census.rebuild_published(served, eager=True)
+    assert _gate(served, text) == "See [withheld]."
+
+
+def test_census_withholds_a_page_recreated_after_the_rebuild_walk(served, writer, monkeypatch):  # noqa: F811
+    _withhold_from_external(served, "Notes/**")
+    path = served / GAMMA
+    text = f"See {path.name}."
+
+    def create():
+        vault_module.batch_atomic_write(
+            [planned(served, GAMMA, GAMMA_TEXT, create_only=True)],
+            vault_root=served,
+            post_commit_fanout=False,
+        )
+
+    create()
+    assert artifact_census.rebuild_published(served, eager=True)
+    assert _gate(served, text) == "See [withheld]."
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", deletes=(write.PageDelete(GAMMA),),
+    ))
+    walk = artifact_census._walk_census
+
+    def recreate_after_walk(root, **options):
+        census = walk(root, **options)
+        assert GAMMA not in census.by_path.get(GAMMA.casefold(), ())
+        create()
+        assert not path.exists()
+        return census
+
+    with monkeypatch.context() as patch:
+        patch.setattr(artifact_census, "_walk_census", recreate_after_walk)
+        assert artifact_census.rebuild_published(served, eager=True)
+
+    assert _gate(served, text) == "See [withheld]."
+
+
+def test_a_busy_store_census_returns_a_typed_release_outcome_within_the_allowance(stored, monkeypatch):  # noqa: F811
+    _withhold_from_external(stored, "Notes/**")
+    artifact_census.withdraw(stored)
+    original = read.snapshot
+    budget = request_budget.RequestBudget(seconds=30.0)
+    entered = []
+
+    @contextmanager
+    def hold_during_census(root, **options):
+        if options.get("holder") != "artifact-census":
+            with original(root, **options) as view:
+                yield view
+            return
+        with closing(sqlite3.connect(connection.store_path(root), timeout=0)) as locker:
+            locker.execute("PRAGMA locking_mode=EXCLUSIVE")
+            locker.execute("BEGIN EXCLUSIVE")
+            entered.append(time.monotonic())
+            budget.deadline = entered[0] + 0.1
+            with original(root, **options) as view:
+                yield view
+
+    with monkeypatch.context() as patch:
+        patch.setattr(read, "snapshot", hold_during_census)
+        with request_budget.checking(request_budget.ReadCheckpoint(budget)):
+            with pytest.raises((request_budget.ReadBudgetExhausted, OpError)) as held:
+                _gate(stored, "See Alpha.md.")
+    assert entered and time.monotonic() - entered[0] < 1.0
+    if isinstance(held.value, OpError):
+        assert held.value.code == "COLLECTION_STORE_BUSY"
+    assert _gate(stored, "See Alpha.md.") == "See [withheld]."
+
+
+def test_a_busy_cold_store_mode_check_respects_the_census_allowance(stored):  # noqa: F811
+    _withhold_from_external(stored, "Notes/**")
+    artifact_census.withdraw(stored)
+    store_mode.forget_read_mode(stored)
+
+    with closing(sqlite3.connect(connection.store_path(stored), timeout=0)) as locker:
+        locker.execute("PRAGMA locking_mode=EXCLUSIVE")
+        locker.execute("BEGIN EXCLUSIVE")
+        started = time.monotonic()
+        check = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=0.1, entry=started))
+        with request_budget.checking(check):
+            with pytest.raises((request_budget.ReadBudgetExhausted, OpError)) as held:
+                artifact_census.request_census(stored)
+        assert time.monotonic() - started < 1.0
+        if isinstance(held.value, OpError):
+            assert held.value.code == "COLLECTION_STORE_BUSY"
+
+    assert _gate(stored, "See Alpha.md.") == "See [withheld]."
 
 
 def test_a_batch_that_fails_after_its_commit_point_reports_each_stored_note_as_written(
@@ -479,7 +592,7 @@ def test_a_failure_while_deriving_keeps_the_page_and_reports_it_failed(served, w
         raise RuntimeError("derivation failed")
 
     with monkeypatch.context() as patch:
-        patch.setattr("exomem.lexstore.write_page_rows", fail)
+        patch.setattr("evermatter.lexstore.write_page_rows", fail)
         write.commit(
             writer,
             write.StoreChange(
@@ -628,7 +741,7 @@ def test_a_fan_out_that_a_caller_runs_after_its_own_batch_refreshes_no_sidecar_i
     """File-mode rows written beside the store's, by a caller that fans out after its own batch."""
     refreshed = []
     monkeypatch.setattr(
-        "exomem.index_sync.upsert_after_write", lambda *arguments, **keywords: refreshed.append(1)
+        "evermatter.index_sync.upsert_after_write", lambda *arguments, **keywords: refreshed.append(1)
     )
     assert vault_module.post_commit_batch_fanout(served, [served / ALPHA], None, None) is True
     assert refreshed == []
@@ -1001,9 +1114,9 @@ def test_a_page_written_into_a_split_lands_in_the_fuller_stored_spelling(served)
 
 
 @pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
-def test_a_stored_split_is_merged_into_its_canonical_spelling(served):
+def test_a_stored_split_is_merged_into_its_canonical_spelling(served, writer):  # noqa: F811
     """Defect: the merge reads only the disk and misses pages that only the store holds."""
-    from exomem import path_variants
+    from evermatter import path_variants
 
     for stem in ("Gamma", "Delta"):
         vault_module.batch_atomic_write(
@@ -1011,10 +1124,14 @@ def test_a_stored_split_is_merged_into_its_canonical_spelling(served):
             vault_root=served,
             post_commit_fanout=False,
         )
-    vault_module.batch_atomic_write(
-        [planned(served, "Knowledge Base/Notes/stored only/Epsilon.md", GAMMA_TEXT, create_only=True)],
-        vault_root=served,
-        post_commit_fanout=False,
+    # A governed write refuses a second spelling, so the split arrives as an outside edit leaves it.
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR,
+            "an outside edit that splits a folder",
+            puts=(write.PagePut("Knowledge Base/Notes/stored only/Epsilon.md", GAMMA_TEXT.encode()),),
+        ),
     )
 
     preview = path_variants.preview(served)
@@ -1072,7 +1189,7 @@ def test_a_stored_group_never_gains_a_third_spelling(served):
 
 def test_a_stored_separator_pair_is_merged_into_its_canonical_spelling(served):
     """Defect: the merge groups stored folders by case only, so a stored pair that differs by a hyphen stays two."""
-    from exomem import path_variants
+    from evermatter import path_variants
 
     _store_pages(served, "Knowledge Base/Notes/Stored-Only", ["Gamma", "Delta"])
     _store_pages(served, "Knowledge Base/Notes/stored only", ["Epsilon"])
@@ -1134,7 +1251,7 @@ def test_under_a_class_policy_a_plain_edit_cannot_drop_an_own_class_without_the_
     """A permitted writer declassifying a stored page through an ordinary edit instead of classify."""
     from test_governance_egress import SCOPE_ID
 
-    from exomem.governance import policy, sensitivity_writes
+    from evermatter.governance import policy, sensitivity_writes
 
     classified = "---\ntype: note\nsensitivity: [health]\n---\n# Gamma\n\nA lab result.\n"
     vault_module.batch_atomic_write([planned(served, GAMMA, classified)], vault_root=served, post_commit_fanout=False)
@@ -1160,7 +1277,7 @@ def test_a_record_names_its_sources_through_the_command_and_keeps_their_class(se
     """A `sources` argument that the tool layer accepts and then drops, so the row never inherits a class."""
     from test_collection_store_writer import CID, manifest_path, manifest_text
 
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     cid = "3f9e1d2c-7b6a-4e5d-8c4b-2a1f0e9d8c7b"
     source = "Knowledge Base/Sources/Lab.md"
@@ -1180,8 +1297,8 @@ def test_a_record_names_its_sources_through_the_command_and_keeps_their_class(se
 def test_a_note_citing_a_classified_source_carries_and_then_inherits_its_classes(served, writer):  # noqa: F811
     """The batch path adds a cited Source's classes to the note's floor and binds the citation, so a later
     class on the Source reaches the note without rewriting it."""
-    from exomem.governance.principal import library_scope
-    from exomem.vault_store import page_lifetimes, page_sensitivity
+    from evermatter.governance.principal import library_scope
+    from evermatter.vault_store import page_lifetimes, page_sensitivity
 
     source, note_path = "Knowledge Base/Sources/Lab.md", "Knowledge Base/Notes/Lab summary.md"
     with library_scope():
@@ -1205,7 +1322,7 @@ def test_a_note_citing_a_classified_source_carries_and_then_inherits_its_classes
     assert "inherited_sensitivity: [health]" in body or "inherited_sensitivity:\n- health" in body, body
     assert effective == frozenset({"health"})
 
-    from exomem.vault_store import lineage_carry
+    from evermatter.vault_store import lineage_carry
 
     with library_scope():
         # A raise that outruns the staging budget answers with the retry error; a caller retries after the
@@ -1240,8 +1357,8 @@ def test_a_note_citing_a_classified_source_carries_and_then_inherits_its_classes
 
 def test_a_rename_that_repairs_its_citers_links_keeps_them_bound(served, writer):  # noqa: F811
     """The link repair re-keys the binding instead of dropping it, so a later class still reaches the citer."""
-    from exomem.governance.principal import library_scope
-    from exomem.vault_store import page_lifetimes, page_sensitivity
+    from evermatter.governance.principal import library_scope
+    from evermatter.vault_store import page_lifetimes, page_sensitivity
 
     cited, renamed = "Knowledge Base/Notes/Assay.md", "Knowledge Base/Notes/Assay results.md"
     citer = "Knowledge Base/Notes/Assay summary.md"
@@ -1279,7 +1396,7 @@ def test_a_class_on_a_page_the_graph_does_not_index_is_refused(served, writer): 
     """No dependent could inherit it, so the write says where to save the page instead."""
     import pytest
 
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     outside = "Knowledge Base/_trash/Loose.md"
     with library_scope(), pytest.raises(Exception, match="SENSITIVITY_PAGE_UNTRACKED"):
@@ -1290,7 +1407,7 @@ def test_a_class_on_a_page_the_graph_does_not_index_is_refused(served, writer): 
         assert view.page(outside) is None
 
     # A page classified before the rule, as an older writer left it: the release check names it.
-    from exomem import doctor
+    from evermatter import doctor
 
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "older writer", lineage_planned=True, puts=(
         write.PagePut(outside, b"---\ntype: note\nsensitivity: [health]\n---\n# Loose\n"),)))
@@ -1300,8 +1417,8 @@ def test_a_class_on_a_page_the_graph_does_not_index_is_refused(served, writer): 
 
 def test_a_source_recovered_from_the_trash_passes_its_live_classes_on_again(served, writer):  # noqa: F811
     """While trashed, the Source's tombstone keeps its classes on the note; once back, the live page does."""
-    from exomem.governance.principal import library_scope
-    from exomem.vault_store import page_lifetimes, page_sensitivity
+    from evermatter.governance.principal import library_scope
+    from evermatter.vault_store import page_lifetimes, page_sensitivity
 
     source, trashed = "Knowledge Base/Sources/Panel.md", "Knowledge Base/_trash/Panel.md"
     note_path = "Knowledge Base/Notes/Panel summary.md"
@@ -1342,8 +1459,8 @@ def test_a_source_recovered_from_the_trash_passes_its_live_classes_on_again(serv
 
 def test_a_note_bound_to_a_deleted_unresolved_source_resolves_once_its_claim_is_dropped(served, writer):  # noqa: F811
     """An unresolved tombstone withholds its dependents, and an authored write that drops the claim frees them."""
-    from exomem.governance.principal import library_scope
-    from exomem.vault_store import page_lifetimes, page_sensitivity
+    from evermatter.governance.principal import library_scope
+    from evermatter.vault_store import page_lifetimes, page_sensitivity
 
     source, note_path = "Knowledge Base/Sources/Scan.md", "Knowledge Base/Notes/Scan summary.md"
     cited = "---\ntype: note\nsources: ['[[Scan]]']\n---\n# Scan summary\n"
@@ -1354,7 +1471,7 @@ def test_a_note_bound_to_a_deleted_unresolved_source_resolves_once_its_claim_is_
         derivation.drain(served, writer)
         vault_module.batch_atomic_write([planned(served, note_path, cited)], vault_root=served, post_commit_fanout=False)
         derivation.drain(served, writer)
-    from exomem import doctor
+    from evermatter import doctor
 
     # The release check names the legacy Source, which a class policy withholds until the owner re-saves it.
     assert source in doctor._check_sensitivity_lineage(served).details["unresolved_paths"]
@@ -1385,9 +1502,9 @@ def test_a_note_bound_to_a_deleted_unresolved_source_resolves_once_its_claim_is_
 def test_a_note_created_through_the_file_door_inherits_the_class_of_the_source_it_cites(served, writer):  # noqa: F811
     """Defect: the create door hands the lineage plan a cached page state, whose frontmatter lists are tuples,
     and the plan read only lists, so the note bound no claim and inherited nothing from the Source it cited."""
-    from exomem import writer_lease
-    from exomem.governance.principal import library_scope
-    from exomem.vault_store import page_lifetimes, page_sensitivity
+    from evermatter import writer_lease
+    from evermatter.governance.principal import library_scope
+    from evermatter.vault_store import page_lifetimes, page_sensitivity
 
     source, note_path = "Knowledge Base/Sources/Panel.md", "Knowledge Base/Notes/Panel summary.md"
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "source", puts=(
@@ -1407,8 +1524,8 @@ def test_a_note_created_through_the_file_door_inherits_the_class_of_the_source_i
 
 
 def test_the_release_check_lists_a_page_waiting_for_its_classes_and_a_re_save_clears_it(served, writer):  # noqa: F811
-    from exomem import doctor
-    from exomem.governance.principal import library_scope
+    from evermatter import doctor
+    from evermatter.governance.principal import library_scope
 
     page = "Knowledge Base/Notes/Waiting.md"
     with library_scope():
@@ -1434,8 +1551,8 @@ def test_the_release_check_lists_a_page_waiting_for_its_classes_and_a_re_save_cl
 
 def test_a_file_capture_finds_its_duplicate_without_walking_the_vault(served, tmp_path, monkeypatch):
     """Each file of a batch commits under the mutation guard; a whole-catalogue reconcile there grows with the vault."""
-    from exomem import client_artifacts, lexstore, schema
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import client_artifacts, lexstore, schema
+    from evermatter.governance.principal import owner_principal, request_scope
 
     def walk(self):
         raise AssertionError("a store-mode capture reconciled the whole catalogue under the mutation guard")

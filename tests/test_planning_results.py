@@ -25,18 +25,27 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_page_citations import publish
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from exomem import page_citations, planning, query_data, record_memory
-from exomem import structured_collections as collections
-from exomem.collection_store import connection
-from exomem.collection_store.governance import OperationAuthorization
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.types import CollectionTypeError
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import (
+    context_refs,
+    memory_refs,
+    page_citations,
+    planning,
+    query_data,
+    record_history,
+    record_memory,
+)
+from evermatter import structured_collections as collections
+from evermatter.collection_store import connection, link_values
+from evermatter.collection_store.governance import OperationAuthorization
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.types import CollectionTypeError
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import route
 
-ALPHA_REF = f"exomem://memory/{ALPHA}"
-ROW_REF = f"exomem://record/{LOG}/{K1}"
-PLAN_REF = f"exomem://plan/{PLAN}/{KEY}"
+ALPHA_REF = memory_refs.memory_ref(ALPHA)
+ROW_REF = collections.record_ref(LOG, K1)
+PLAN_REF = collections.plan_ref(PLAN, KEY)
 THIRD = "33333333-3333-4333-8333-333333333333"
 
 
@@ -185,6 +194,59 @@ def test_a_planning_query_decides_each_linked_row_when_they_cannot_be_decided_to
     assert result["rows"][0]["results"] == [ALPHA_REF, ROW_REF]
 
 
+# An area names an area item, and a parent names the outcome an initiative serves.
+HIERARCHY = pytest.mark.parametrize(("field", "target", "child"), [("area", "area", "outcome"),
+                                                                    ("parent", "outcome", "initiative")])
+
+
+@HIERARCHY
+def test_items_that_name_one_item_in_either_scheme_read_as_naming_one_item(world, monkeypatch, field, target, child):
+    """An item written before the scheme switch names its area or parent in the old scheme, and one written after it
+    in the new one. A filter in either spelling found only one of the two, and a grouping split the named item."""
+    world.append_record(PLAN, item={"title": "Named", "kind": target}, item_key=KEY, why="plan")
+    written = {key: world.append_record(PLAN, item={"title": title, "kind": child, field: spell(PLAN_REF)},
+                                        item_key=key, why="plan")
+               for key, spell, title in ((OTHER, context_refs.stored, "Written before"), (THIRD, str, "Written after"))}
+    # A release between the scheme switch and this fix kept a new-scheme ref as the caller wrote it.
+    kept = "44444444-4444-4444-8444-444444444444"
+    with monkeypatch.context() as released:
+        released.setattr(link_values, "reference_fields", lambda manifest: frozenset(), raising=False)
+        world.append_record(PLAN, item={"title": "Kept as written", "kind": child, field: str(PLAN_REF)},
+                            item_key=kept, why="plan")
+    raw = {key: json.loads(world._item(PLAN, key)["values_json"])[field] for key in (OTHER, THIRD, kept)}
+    assert raw == {OTHER: context_refs.stored(PLAN_REF), THIRD: context_refs.stored(PLAN_REF), kept: str(PLAN_REF)}
+    naming = sorted([OTHER, THIRD, kept])
+
+    with request_scope(owner_principal()), preview_store(world.root, world.handle):
+        for spell in (str, context_refs.stored):
+            rows = planning.query(world.root, PLAN, filters=[{"column": field, "op": "eq", "value": spell(PLAN_REF)}],
+                                  columns=["plan_id", field])["rows"]
+            assert sorted(row["plan_id"] for row in rows) == naming
+            assert {row[field] for row in rows} == {str(PLAN_REF)}
+        grouped = planning.query(world.root, PLAN, aggregate=f"group:{field}")["aggregate"]["groups"]
+    assert [group for group in grouped if group["value"] is not None] == [{"value": str(PLAN_REF), "count": 3}]
+
+    with request_scope(owner_principal()):
+        for spell in (str, context_refs.stored):
+            rows = route.run(world, PLAN, {"version": 1, "select": ["item_key", field],
+                                           "where": {"field": field, "op": "eq", "value": spell(PLAN_REF)}},
+                             facade_profile="planning")["rows"]
+            assert sorted(row["item_key"] for row in rows) == naming
+            assert {row[field] for row in rows} == {str(PLAN_REF)}
+        grouped = route.run(world, PLAN, {"version": 1, "group_by": [{"field": field}],
+                                          "aggregates": {"n": {"op": "count"}}}, facade_profile="planning")["groups"]
+    assert [group for group in grouped if field in group] == [{field: str(PLAN_REF), "n": 3}]
+
+    guards = world.inspect_collection(PLAN)["lifecycle_guards"]
+    with request_scope(owner_principal()):
+        world.update_record(PLAN, item_key=OTHER, changes={"title": "Renamed"}, why="rename",
+                            expected_item_version=written[OTHER]["after_item_hash"],
+                            expected_container_hash=guards["expected_container_hash"])
+        with preview_store(world.root, world.handle):
+            [revision] = record_history.read(world.root, PLAN, item_key=OTHER, semantic_profile="planning")["revisions"]
+    assert revision["prior"]["values"][field] == str(PLAN_REF)
+
+
 def statements_of_a_planning_query(store, who):
     """The statements of a second query in a row, so caches that the writes before it dropped are warm again."""
     statements = []
@@ -198,18 +260,25 @@ def statements_of_a_planning_query(store, who):
     return len(statements)
 
 
-def test_a_planning_query_looks_up_the_rows_its_results_name_together(world):
+# A ref that an earlier release stored spells the stored scheme; it reads like an emitted one.
+SPELLINGS = pytest.mark.parametrize("spell", [str, context_refs.stored], ids=["emitted", "stored"])
+
+
+@SPELLINGS
+def test_a_planning_query_looks_up_the_rows_its_results_name_together(world, spell):
     """The columns were inferred one row at a time, so each ref that named no row the reader may read cost a lookup."""
-    withhold_row(world, ROW_REF)
-    missing = [f"exomem://record/{LOG}/00000000-0000-4000-8000-0000000000d{n}" for n in range(3)]
-    added = {KEY: plan_item(world, results=[ROW_REF, missing[0]])}
+    row_ref = spell(ROW_REF)
+    withhold_row(world, row_ref)
+    missing = [spell(collections.record_ref(LOG, f"00000000-0000-4000-8000-0000000000d{n}"))
+               for n in range(3)]
+    added = {KEY: plan_item(world, results=[row_ref, missing[0]])}
     for key in (OTHER, THIRD):
         added[key] = world.append_record(PLAN, item={"title": f"Ship {key[:2]}", "kind": "outcome"}, item_key=key,
                                          why="plan")
     one = statements_of_a_planning_query(world, _external())
     for key, ref in zip((OTHER, THIRD), missing[1:], strict=True):
         guards = world.inspect_collection(PLAN)["lifecycle_guards"]
-        world.update_record(PLAN, item_key=key, changes={"results": [ROW_REF, ref]},
+        world.update_record(PLAN, item_key=key, changes={"results": [row_ref, ref]},
                             expected_item_version=added[key]["after_item_hash"],
                             expected_container_hash=guards["expected_container_hash"], why="link")
     assert statements_of_a_planning_query(world, _external()) == one
@@ -231,7 +300,7 @@ def test_a_hierarchy_node_gives_a_restricted_reader_no_link_to_a_page_withheld_f
     publish(world.root)
     write_scope(world.root, paths="Private/**")
     write_rule(world.root, ceiling=0)
-    result = ancestors_of_a_child(world, _external(), results=[f"exomem://memory/{HIDDEN}", "Alpha"])
+    result = ancestors_of_a_child(world, _external(), results=[memory_refs.memory_ref(HIDDEN), "Alpha"])
     nodes = {node["plan_id"]: node for node in result["hierarchy"]["nodes"]}
     assert nodes[KEY]["results"] == [ALPHA_REF]
     assert HIDDEN not in json.dumps(result)
@@ -247,7 +316,8 @@ def test_a_hierarchy_node_lists_to_the_owner_a_result_that_names_no_page(world):
 
 def test_results_are_stored_as_refs_and_the_outcome_lists_the_plan_item(world):
     plan_item(world, results=["Alpha", ROW_REF])
-    assert stored_results(world) == [ALPHA_REF, ROW_REF]
+    # The row holds each ref in the stored spelling; a read emits it in the current scheme.
+    assert stored_results(world) == context_refs.stored_values([ALPHA_REF, ROW_REF])
     _ready_both(world)
     expected = {"profile": "planning", "collection": PLAN, "collection_title": "Work", "label": "Ship it",
                 "ref": PLAN_REF, "field": "results"}
@@ -256,7 +326,7 @@ def test_results_are_stored_as_refs_and_the_outcome_lists_the_plan_item(world):
 
 
 def test_more_than_sixteen_results_are_refused_before_anything_is_stored(world):
-    refs = [f"exomem://memory/00000000-0000-4000-8000-{index:012d}" for index in range(17)]
+    refs = [memory_refs.memory_ref(f"00000000-0000-4000-8000-{index:012d}") for index in range(17)]
     with pytest.raises(collections.CollectionError, match="INVALID_PLAN.*16"):
         plan_item(world, results=refs)
     assert world._item(PLAN, KEY) is None
@@ -293,9 +363,10 @@ def test_motivation_declared_with_link_items_stays_memory_refs_only_and_is_cited
     assert (cited["ref"], cited["field"]) == (PLAN_REF, "motivation")
 
 
-def test_an_update_that_names_the_stored_result_by_its_title_is_refused_as_no_change(world):
+@SPELLINGS
+def test_an_update_that_names_the_stored_result_by_its_title_is_refused_as_no_change(world, spell):
     """The title becomes the ref already stored, so committing it would add a version that changes nothing."""
-    added = plan_item(world, results=[ALPHA_REF])
+    added = plan_item(world, results=[spell(ALPHA_REF)])
     guards = world.inspect_collection(PLAN)["lifecycle_guards"]
     with pytest.raises(collections.CollectionError, match="does not change authored state"):
         world.update_record(

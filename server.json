@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.substrate-systems/evermatter",
   "title": "Evermatter",
-  "description": "Local Markdown/Obsidian knowledge substrate for MCP agents with governed memory and hybrid search.",
-  "version": "0.225.0",
+  "description": "Long-term memory for AI assistants: Evermatter Cloud, or your own local Markdown vault.",
+  "version": "0.231.0",
   "websiteUrl": "https://evermatter.ai",
   "repository": {
     "url": "https://github.com/substrate-systems/evermatter",
@@ -13,10 +13,16 @@
     {
       "registryType": "pypi",
       "identifier": "evermatter",
-      "version": "0.225.0",
+      "version": "0.231.0",
       "transport": {
         "type": "stdio"
       }
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.evermatter.ai/mcp"
     }
   ]
 }

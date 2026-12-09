@@ -19,15 +19,15 @@ from pathlib import Path
 import pytest
 from _public_call import public_call
 
-from exomem import commands, review_state, semantic_index
-from exomem import server as server_module
+from evermatter import commands, review_state, semantic_index
+from evermatter import server as server_module
 
 
 def _build(monkeypatch: pytest.MonkeyPatch):
     """Build the server against the fixture vault, embeddings off for speed."""
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     return server_module.build_server(require_auth=False)
 
 
@@ -450,7 +450,7 @@ def test_review_memory_activation_mode_surfaces_corpus_coverage(vault: Path, mon
     assert out["coverage"]["eligible_pages"] > 0
     item = next(item for item in out["items"] if item["path"] == rel)
     assert item["categories"] == ["typed_relation_debt"]
-    assert item["ref"].startswith("exomem://review/")
+    assert item["ref"].startswith(review_state.REVIEW_PREFIX)
     assert item["reasons"][0]["meta"]["next_actions"]
 
 

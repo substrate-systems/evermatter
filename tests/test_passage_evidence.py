@@ -20,7 +20,7 @@ import pytest
 from fastmcp import Client
 from test_vault_store_embeddings import install_encoder
 
-from exomem import (
+from evermatter import (
     cli_ops,
     commands,
     embeddings,
@@ -40,8 +40,8 @@ from exomem import (
     server,
     server_runtime,
 )
-from exomem import vault as vault_module
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
 
 # `install_encoder` replaces the encoder seam; a test of which model turn the query takes runs this one.
 REAL_EMBED_TEXTS = embeddings.embed_texts
@@ -74,8 +74,8 @@ def publish_reference(vault):
 
 @pytest.fixture
 def passage_tools(vault, monkeypatch):
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
-    # CI's core tier sets the legacy alias; the server would promote it back to EXOMEM_DISABLE_EMBEDDINGS.
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    # CI's core tier sets the legacy alias; the server would promote it back to EVERMATTER_DISABLE_EMBEDDINGS.
     monkeypatch.delenv("KB_MCP_DISABLE_EMBEDDINGS", raising=False)
     encoder = install_encoder(monkeypatch)
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
@@ -122,10 +122,10 @@ def test_two_records_of_one_source_rank_with_verifiable_hashes_and_spans(
     assert "error" not in captured, captured
     embeddings.index_incremental(vault)
     publish_reference(vault)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setenv("EXOMEM_PASSAGE_MATRIX_BYTES", str(1024 * 1024) if scoring_mode == "resident" else "0")
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_PASSAGE_MATRIX_BYTES", str(1024 * 1024) if scoring_mode == "resident" else "0")
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     server_runtime._warm_embedding_matrix(vault)
     if scoring_mode == "resident":
         assert embeddings.get_embedding_index(vault)._cache is not None
@@ -492,7 +492,7 @@ def test_a_restricted_caller_after_an_owner_search_sees_only_its_admitted_passag
     vault, passage_tools
 ):
     """A set answered for the owner must not stand in for a narrower caller's admission."""
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     call, _encoder = passage_tools
     for key in ("shared", "withheld"):
@@ -522,7 +522,7 @@ def test_a_restricted_caller_after_an_owner_search_sees_only_its_admitted_passag
 def test_an_eligible_set_read_before_an_erasure_cutoff_is_not_served_after_it(vault, monkeypatch):
     """An erasure removes catalogue rows before it advances the cutoff, so the corpus checkpoint
     alone cannot prove that a set read earlier still holds."""
-    from exomem import source_custody, structured_filters, writer_lease
+    from evermatter import source_custody, structured_filters, writer_lease
 
     publish_reference(vault)
     current = {"paths": {"Sources/erased.md", "Sources/kept.md"}}
@@ -549,7 +549,7 @@ def test_an_eligible_set_read_before_an_erasure_cutoff_is_not_served_after_it(va
 def test_a_unit_filter_is_resolved_for_every_passage_search(vault, monkeypatch):
     """A unit filter's matches follow the selected interpretation, which no part of the cache's
     proof names, so a reused set could keep a unit that no longer matches."""
-    from exomem import structured_filters
+    from evermatter import structured_filters
 
     publish_reference(vault)
     current = {"paths": {"Sources/first.md"}}
@@ -574,10 +574,10 @@ def test_relation_scope_uses_its_index_without_reading_the_source_anchor(
     vault, passage_tools, monkeypatch, anchor_state
 ):
     """An unselected Source anchor must not add a canonical read to the result limit."""
-    from exomem import epistemic_graph, source_capture
-    from exomem.governance import lifecycle
+    from evermatter import epistemic_graph, source_capture
+    from evermatter.governance import lifecycle
 
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     call, encoder = passage_tools
     target = commands.op_capture_source(
         vault, schema.load_source_schema(vault), title="Related record", source_kind="session",
@@ -825,7 +825,7 @@ def test_frontmatter_size_is_independent_of_declaration_and_capture_text_is_exac
     vault, passage_tools, monkeypatch
 ):
     """Keys in metadata slow unrelated readers; keys after Capture corrupt existing text readers."""
-    from exomem import temporal
+    from evermatter import temporal
 
     instant = temporal.now()
     monkeypatch.setattr(temporal, "now", lambda: instant)
@@ -844,12 +844,12 @@ def test_frontmatter_size_is_independent_of_declaration_and_capture_text_is_exac
         assert "error" not in saved, saved
         page = find_corpus.CACHE.get(vault / saved["source"]["path"], vault)
         fields = dict(page.frontmatter)
-        fields.pop("exomem_id")  # Each capture has its own immutable identity.
+        fields.pop(memory_refs.ID_FIELD)  # Each capture has its own immutable identity.
         assert fields.pop("declared_passages") == count
         assert "passage_keys" not in fields
         frontmatters.append(fields)
         assert page.body.split("## Capture\n\n", 1)[1] == "\n\n".join(texts) + "\n"
-        from exomem.passage_evidence import declared_chunks
+        from evermatter.passage_evidence import declared_chunks
 
         assert [chunk.key for chunk in declared_chunks(page)] == keys
     assert frontmatters[0] == frontmatters[1]
@@ -857,8 +857,8 @@ def test_frontmatter_size_is_independent_of_declaration_and_capture_text_is_exac
 
 def test_spaced_passage_cuts_skip_the_per_character_script_scan(vault, passage_tools, monkeypatch):
     """Classifying each character of each long spaced passage made every passage search re-pay seconds."""
-    from exomem import text_scripts
-    from exomem.passage_evidence import declared_chunks
+    from evermatter import text_scripts
+    from evermatter.passage_evidence import declared_chunks
 
     over_cap = " ".join(f"lantern{number}" for number in range(embeddings.MAX_WORDS_PER_CHUNK + 1))
     at_cap = " ".join(f"harbour{number}" for number in range(embeddings.MAX_WORDS_PER_CHUNK))
@@ -899,7 +899,7 @@ def _mixed_passages(prefix):
 
 def test_passage_search_reads_the_published_cut_instead_of_cutting_the_source(vault, passage_tools, monkeypatch):
     """Cutting every selected Source again on each search was a fixed cost that four callers queued behind."""
-    from exomem import file_watcher, passage_evidence
+    from evermatter import file_watcher, passage_evidence
 
     call, _encoder = passage_tools
     passages = _mixed_passages("r")
@@ -931,7 +931,7 @@ def test_passage_search_reads_the_published_cut_instead_of_cutting_the_source(va
 
 def test_a_published_cut_is_never_applied_to_other_source_bytes(vault, passage_tools):
     """A cut read for bytes it was not made from reports wrong spans, keys and passage hashes."""
-    from exomem import capture_inventory, page_names, passage_evidence
+    from evermatter import capture_inventory, page_names, passage_evidence
 
     call, _encoder = passage_tools
     pages = []
@@ -956,7 +956,7 @@ def test_source_bytes_edited_after_publication_are_read_again_not_served_from_me
     """Reading and hashing every selected Source on each search was a third of a search's work; a
     memory of verified passages that outlived an edit would attest the old text instead."""
     # The capture starts a background graph rebuild that can unpublish the corpus after the edit.
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     call, _encoder = passage_tools
     saved = commands.op_capture_source(
         vault, schema.load_source_schema(vault), title="Harbour log", source_kind="session",
@@ -996,7 +996,7 @@ def test_an_erased_source_is_not_served_from_memory_while_the_index_still_select
 ):
     """An erasure advances the retirement generation once its derived rows are gone. A memory kept
     past that would serve the erased passage to an index that still selects it, as a lagging one can."""
-    from exomem import source_custody, writer_lease
+    from evermatter import source_custody, writer_lease
 
     call, _encoder = passage_tools
     saved = commands.op_capture_source(
@@ -1121,7 +1121,7 @@ def test_releasing_the_page_cache_releases_the_memory_of_verified_passages(monke
 def test_a_source_identity_holding_a_yaml_set_stays_within_the_memory_bound(vault, passage_tools, monkeypatch):
     """`source_identity` is frontmatter, and YAML parses `!!set` there. Weighing skipped a set's
     members, so a few such Sources held many times the memory's bound in a pod without swap."""
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     memory = passage_evidence._VerifiedSources(max_entries=10, max_bytes=4096)
     monkeypatch.setattr(passage_evidence, "_VERIFIED_SOURCES", memory)
     call, _encoder = passage_tools
@@ -1149,7 +1149,7 @@ def test_a_source_identity_holding_a_yaml_set_stays_within_the_memory_bound(vaul
 def test_changing_a_returned_source_identity_does_not_change_a_later_answer(vault, passage_tools, monkeypatch):
     """An in-process caller that edits a reply in place, as one merging results may, changed the
     identity that the memory of verified passages gave every later request."""
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     call, _encoder = passage_tools
     identity = {"system": "archive", "record_id": "ledger", "revision": "one"}
     saved = call("save_source", {"title": "Harbour log", "source_kind": "session", "detail": "full",
@@ -1173,7 +1173,7 @@ def test_an_unpublished_key_edit_is_never_answered_from_memory_or_from_a_fresh_r
 ):
     """A passage answer attests the bytes the corpus published. An edit that no file event reported
     was withheld while the memory held the Source, but a fresh read answered it as evidence."""
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     call, _encoder = passage_tools
     saved = commands.op_capture_source(
         vault, schema.load_source_schema(vault), title="Harbour log", source_kind="session",
@@ -1202,7 +1202,7 @@ def test_a_declared_capture_encodes_each_passage_chunk_once(vault, passage_tools
     reuse, so every passage of a capture was encoded twice."""
     from collections import Counter
 
-    from exomem import corpus_aware, page_names, passage_evidence
+    from evermatter import corpus_aware, page_names, passage_evidence
 
     call, encoder = passage_tools
     earlier = call("save_source", {"title": "Earlier record", "source_kind": "session", "detail": "full",
@@ -1241,11 +1241,11 @@ def test_a_source_of_hundreds_of_declared_passages_is_indexed_within_the_prepara
     vault, passage_tools, monkeypatch
 ):
     """Sources of 159 or more passages were refused before chunking and never indexed."""
-    from exomem import page_names
+    from evermatter import page_names
 
     call, encoder = passage_tools
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     passages = [{"key": f"g/{n:03d}", "text": " ".join(f"w{n}r{w}" for w in range(200))} for n in range(450)]
     saved = call("save_source", {"title": "Large record", "source_kind": "session", "detail": "full",
                                  "options": {"source_identity": {"system": "archive", "record_id": "large",
@@ -1263,7 +1263,7 @@ def test_a_source_of_hundreds_of_declared_passages_is_indexed_within_the_prepara
 
 def test_same_heading_in_an_ordinary_note_stays_searchable(vault):
     """A format-based global strip would erase authored text in an ordinary note."""
-    from exomem.find_types import ParsedPage
+    from evermatter.find_types import ParsedPage
 
     body = (
         '# Authored\n\n## Passage keys\n\n```json\n["visible-marker"]\n```\n\n## Capture\n\nwords\n'
@@ -1279,7 +1279,7 @@ def test_inconsistent_declaration_is_withheld_and_counted(vault, passage_tools, 
     """A count or body mismatch must not bind an indexed vector to the wrong caller record."""
     # The capture starts a background graph rebuild whose vault walk can land after the rewrite
     # below; that unpublishes the corpus, and the search is refused before it reads the declaration.
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     call, _encoder = passage_tools
     saved = commands.op_capture_source(
         vault,
@@ -1324,7 +1324,7 @@ def test_passage_request_reads_only_selected_sources_and_observes_new_capture(
     assert "error" not in saved, saved
     first = vault / saved["source"]["path"]
     template = first.read_text()
-    identity = vault_module.parse_frontmatter(template)[0]["exomem_id"]
+    identity = memory_refs.read_identity(vault_module.parse_frontmatter(template)[0]).id
     for number in range(1, 200):
         (first.parent / f"reference-{number}.md").write_text(
             template.replace(identity, str(uuid4()))
@@ -1591,8 +1591,8 @@ def test_abandoned_passage_search_leaves_its_model_turn_queue_at_once(vault, pas
     monkeypatch.setattr(embeddings, "embed_texts", REAL_EMBED_TEXTS)
     with monkeypatch.context() as service:
         # Cells run the service profile, whose turn queue is the one a waiter can leave.
-        service.setenv("EXOMEM_CLOUD_CELL", "1")
-        service.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+        service.setenv("EVERMATTER_CLOUD_CELL", "1")
+        service.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
         gate = runtime_resources.ModelAdmissionGate(2)
     monkeypatch.setattr(runtime_resources, "_process_gate", lambda: gate)
     holding, release = threading.Event(), threading.Event()
@@ -1641,7 +1641,7 @@ def test_non_owner_cannot_bypass_passage_authority_with_an_admission_predicate(
     vault, passage_tools, monkeypatch
 ):
     """A caller-supplied allow-all predicate must not expose hidden Source metadata."""
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     _call, encoder = passage_tools
     saved = commands.op_capture_source(

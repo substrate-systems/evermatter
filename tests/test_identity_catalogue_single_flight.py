@@ -19,7 +19,16 @@ from pathlib import Path
 
 import pytest
 
-from exomem import call_spans, foreground_priority, request_budget, reserved_paths, writer_lease
+from evermatter import (
+    call_spans,
+    commands,
+    foreground_priority,
+    readiness,
+    request_budget,
+    reserved_paths,
+    writer_lease,
+)
+from evermatter.cli_ops import OpError
 
 CALLERS = 8
 
@@ -58,12 +67,12 @@ def _current_token(
 
 
 def _bump_generation(vault_root: Path) -> None:
-    """Advance the shared token the way an exact owner does before publishing."""
+    """Advance the shared token the way an exact owner of in-vault names does before publishing."""
 
-    with reserved_paths._subsystem_authority_scope("embedding_index"):
+    with reserved_paths._subsystem_authority_scope("original_pool"):
         with reserved_paths._identity_coordination_scope(
             vault_root,
-            descriptor_ids=("embeddings-store",),
+            descriptor_ids=("original-pool",),
         ):
             pass
 
@@ -198,7 +207,8 @@ def test_c2_generation_bump_rejects_the_stale_catalogue_and_rebuild_catches_the_
     alias_identity = reserved_paths._lstat_identity(alias)
     assert stale.descriptor_for(alias_identity) is None
 
-    _bump_generation(vault_root)
+    # Another process's owner advances the token: this process sees only the token move.
+    writer_lease._bump_reserved_identity_generation(manager.config.state_dir, vault_root)
     current = _current_token(manager, vault_root)
     assert current != proved
 
@@ -243,7 +253,7 @@ def test_cold_read_handles_a_name_retired_during_identity_enumeration(
 ) -> None:
     """Owner churn recovers; unproved scan failures and private aliases refuse."""
 
-    from exomem import _held_fs_posix
+    from evermatter import _held_fs_posix
 
     vault_root = _vault(tmp_path)
     _manager(tmp_path, monkeypatch)
@@ -264,9 +274,9 @@ def test_cold_read_handles_a_name_retired_during_identity_enumeration(
             parent.st_dev, parent.st_ino
         ):
             if coordinated:
-                with reserved_paths._subsystem_authority_scope("embedding_index"):
+                with reserved_paths._subsystem_authority_scope("original_pool"):
                     with reserved_paths._identity_coordination_scope(
-                        vault_root, descriptor_ids=("embeddings-store",)
+                        vault_root, descriptor_ids=("original-pool",)
                     ):
                         transient.unlink()
             else:
@@ -642,14 +652,14 @@ def test_warm_scheduler_builds_off_the_calling_thread_and_returns_first(
     original_from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
 
     def parked_from_vault(
-        cls: type[reserved_paths.IdentityCatalogue], root: Path
+        cls: type[reserved_paths.IdentityCatalogue], root: Path, **options
     ) -> reserved_paths.IdentityCatalogue:
         nonlocal builds
         builds += 1
         build_threads.append(threading.current_thread().name)
         build_entered.set()
         assert release_build.wait(20)
-        return original_from_vault(cls, root)
+        return original_from_vault(cls, root, **options)
 
     monkeypatch.setattr(
         reserved_paths.IdentityCatalogue,
@@ -659,19 +669,62 @@ def test_warm_scheduler_builds_off_the_calling_thread_and_returns_first(
 
     caller = threading.current_thread().name
     assert reserved_paths.schedule_identity_catalogue_warm(vault_root) is None
-    # The caller is back while the walk is still parked: it did not pay for it.
-    assert build_entered.wait(20)
-    assert reserved_paths.identity_catalogue_ready(vault_root) is False
-
-    release_build.set()
     thread = _warm_thread()
     assert thread is not None
-    thread.join(20)
+    try:
+        # The caller is back while the walk is still parked: it did not pay for it.
+        assert build_entered.wait(20)
+        assert reserved_paths.identity_catalogue_ready(vault_root) is False
+    finally:
+        release_build.set()
+        thread.join(20)
 
     assert build_threads == ["exomem-identity-catalogue-warm"]
     assert caller not in build_threads
     assert builds == 1
     assert reserved_paths.identity_catalogue_ready(vault_root) is True
+
+
+def test_promotion_waits_for_a_walk_whose_first_sample_follows_the_pause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault_root = _vault(tmp_path)
+    _manager(tmp_path, monkeypatch)
+    standby_sampled, finish_standby = threading.Event(), threading.Event()
+    serving_sampled, finish_serving = threading.Event(), threading.Event()
+    original_from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
+    walks: list[threading.Thread] = []
+
+    def parked_from_vault(cls, root, **options):
+        walks.append(threading.current_thread())
+        if len(walks) == 1:
+            standby_sampled.set()
+            assert finish_standby.wait(20)
+        else:
+            serving_sampled.set()
+            assert finish_serving.wait(20)
+        return original_from_vault(cls, root, **options)
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(parked_from_vault))
+    reserved_paths.schedule_identity_catalogue_warm(vault_root)
+    warm = _warm_thread()
+    assert warm is not None
+    try:
+        assert standby_sampled.wait(20)
+        reserved_paths.schedule_identity_catalogue_warm(vault_root, defer_projections=True)
+        assert reserved_paths.identity_projection_wait(vault_root) > 0
+        finish_standby.set()
+        assert serving_sampled.wait(20)
+        assert not reserved_paths.identity_catalogue_ready(vault_root)
+        assert reserved_paths.identity_projection_wait(vault_root) > 0
+    finally:
+        finish_standby.set()
+        finish_serving.set()
+        warm.join(20)
+
+    assert walks == [warm, warm]
+    assert reserved_paths.identity_catalogue_ready(vault_root)
+    assert reserved_paths.identity_projection_wait(vault_root) == 0
 
 
 def test_the_warm_waits_for_a_request_and_a_request_joining_it_does_not_wait_out_the_floor(
@@ -717,13 +770,13 @@ def test_warm_scheduler_starts_nothing_when_warm_or_already_in_flight(
     original_from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
 
     def parked_from_vault(
-        cls: type[reserved_paths.IdentityCatalogue], root: Path
+        cls: type[reserved_paths.IdentityCatalogue], root: Path, **options
     ) -> reserved_paths.IdentityCatalogue:
         nonlocal builds
         builds += 1
         build_entered.set()
         assert release_build.wait(20)
-        return original_from_vault(cls, root)
+        return original_from_vault(cls, root, **options)
 
     monkeypatch.setattr(
         reserved_paths.IdentityCatalogue,
@@ -753,27 +806,32 @@ def test_warm_scheduler_starts_nothing_when_warm_or_already_in_flight(
     assert builds == 1
 
 
-def test_warm_scheduler_releases_the_flight_and_logs_only_the_failure_class(
+@pytest.mark.parametrize("lock_unavailable", [False, True], ids=["walk-failure", "lock-unavailable"])
+def test_promotion_retries_a_failed_walk_without_releasing_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    lock_unavailable: bool,
 ) -> None:
-    """A background failure never raises, never leaks detail, never wedges the flight."""
-
     vault_root = _vault(tmp_path)
     _manager(tmp_path, monkeypatch)
 
     builds = 0
+    retry_started, finish_retry = threading.Event(), threading.Event()
     original_from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
 
     def failing_from_vault(
-        cls: type[reserved_paths.IdentityCatalogue], root: Path
+        cls: type[reserved_paths.IdentityCatalogue], root: Path, **options
     ) -> reserved_paths.IdentityCatalogue:
         nonlocal builds
         builds += 1
         if builds == 1:
+            if lock_unavailable:
+                raise OpError("MUTATION_LOCK_UNAVAILABLE", "private-detail-that-must-not-be-logged")
             raise RuntimeError("private-detail-that-must-not-be-logged")
-        return original_from_vault(cls, root)
+        retry_started.set()
+        assert finish_retry.wait(20)
+        return original_from_vault(cls, root, **options)
 
     monkeypatch.setattr(
         reserved_paths.IdentityCatalogue,
@@ -781,20 +839,113 @@ def test_warm_scheduler_releases_the_flight_and_logs_only_the_failure_class(
         classmethod(failing_from_vault),
     )
 
-    with caplog.at_level("WARNING", logger="exomem.reserved_paths"):
-        reserved_paths.schedule_identity_catalogue_warm(vault_root)
+    with caplog.at_level("WARNING", logger="evermatter.reserved_paths"):
+        reserved_paths.schedule_identity_catalogue_warm(vault_root, defer_projections=True)
         thread = _warm_thread()
         assert thread is not None
-        thread.join(20)
+        try:
+            assert retry_started.wait(20)
+            assert ("MUTATION_LOCK_UNAVAILABLE" if lock_unavailable else "RuntimeError") in caplog.text
+            assert "private-detail-that-must-not-be-logged" not in caplog.text
+            assert not reserved_paths.identity_catalogue_ready(vault_root)
+            assert reserved_paths.identity_projection_wait(vault_root) == float("inf")
+        finally:
+            finish_retry.set()
+            thread.join(20)
 
-    assert "RuntimeError" in caplog.text
-    assert "private-detail-that-must-not-be-logged" not in caplog.text
-    assert reserved_paths.identity_catalogue_ready(vault_root) is False
-
-    # The flight was released, so the next caller builds rather than hanging.
-    retried = reserved_paths._baseline_identity_catalogue(vault_root)
-    assert retried.generation is not None
+    assert reserved_paths.identity_catalogue_ready(vault_root)
+    assert reserved_paths.identity_projection_wait(vault_root) == 0
     assert builds == 2
+
+
+def test_directory_create_reports_cold_identity_as_retryable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    vault_root = _vault(tmp_path)
+    _manager(tmp_path, monkeypatch)
+    path = "Reference/Reading room"
+    scheduled = []
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", scheduled.append)
+
+    with pytest.raises(OpError) as error:
+        commands.op_create_file(vault_root, path, kind="dir")
+
+    assert error.value.code == "MUTATION_WARMING"
+    assert error.value.details["warming_component"] == "reserved_identity"
+    assert scheduled == [vault_root]
+    assert not (vault_root / path).exists()
+
+    reserved_paths._baseline_identity_catalogue(vault_root, background=True)
+    assert commands.op_create_file(vault_root, path, kind="dir")["created"]
+    assert (vault_root / path).is_dir()
+
+
+def test_a_managed_caller_without_a_request_budget_follows_the_warm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # A REST route or a reconcile has no request budget and holds no boundary: it waits as a follower did.
+    vault_root = _vault(tmp_path)
+    _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    walking, release = threading.Event(), threading.Event()
+    original_from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
+
+    def parked_from_vault(cls, root, **options):
+        walking.set()
+        assert release.wait(20)
+        return original_from_vault(cls, root, **options)
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(parked_from_vault))
+    served, refused = [], []
+
+    def call() -> None:
+        try:
+            served.append(reserved_paths._baseline_identity_catalogue(vault_root))
+        except OpError as error:
+            refused.append(error.code)
+
+    caller = threading.Thread(target=call)
+    caller.start()
+    try:
+        assert walking.wait(20)
+        caller.join(0.5)
+        assert caller.is_alive() and refused == []
+    finally:
+        release.set()
+        caller.join(20)
+    assert refused == [] and served[0].generation is not None
+
+
+def test_a_promotion_proof_keeps_retrying_after_a_programming_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault_root = _vault(tmp_path)
+    _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(reserved_paths, "_WARM_FAILURE_RETRY_SECONDS", 0.01)
+    walk = reserved_paths.IdentityCatalogue.from_vault
+    first_walk = threading.Event()
+    walks = []
+
+    def broken_twice(cls, root, **options):
+        walks.append(root)
+        if len(walks) == 1:
+            assert first_walk.wait(20)
+        if len(walks) <= 2:
+            raise TypeError("incompatible catalogue walk signature")
+        return walk(root, **options)
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(broken_twice))
+    reserved_paths.schedule_identity_catalogue_warm(vault_root, defer_projections=True)
+    warm = _warm_thread()
+    assert warm is not None
+    # Promotion discarded the inventory, so saves answer warming until the proof installs.
+    assert reserved_paths.identity_proof_state(vault_root)["state"] == reserved_paths.IDENTITY_PROOF_REBUILDING
+    first_walk.set()
+
+    # No reader reschedules the walk: the one owner retries until it installs.
+    warm.join(20)
+    assert not warm.is_alive()
+    assert len(walks) == 3
+    assert reserved_paths.identity_projection_wait(vault_root) == 0
+    assert reserved_paths.identity_catalogue_ready(vault_root)
+    assert reserved_paths.identity_proof_state(vault_root) is None
 
 
 def test_f1_an_unreadable_generation_refuses_the_inventory_instead_of_raising(
@@ -953,7 +1104,7 @@ def test_f1b_a_refused_coordination_scope_refuses_the_inventory_instead_of_raisi
     had already taken the writer lease, exactly as an unreadable token would.
     """
 
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     vault_root = _vault(tmp_path)
     _manager(tmp_path, monkeypatch)
@@ -991,7 +1142,7 @@ def test_r1_revalidation_imports_nothing_at_call_time(
     reserved_paths._baseline_identity_catalogue(vault_root)
 
     # Anything this function still imports at call time now fails to resolve.
-    monkeypatch.setitem(sys.modules, "exomem.cli_ops", None)
+    monkeypatch.setitem(sys.modules, "evermatter.cli_ops", None)
 
     assert reserved_paths.revalidate_identity_catalogue_generation(vault_root) is True
     assert reserved_paths.identity_catalogue_ready(vault_root) is True

@@ -7,7 +7,7 @@ Three mechanical guarantees back the judge policy:
   ``random`` module (interpreter/wall-clock entropy would break run
   reproducibility).
 - :func:`normalize_for_judge` rewrites provider-identifying shapes —
-  ``exomem://…`` refs, ``[ref:SRC-…]`` sentinels, bare sentinel source ids,
+  ``exomem://…`` and ``evermatter://…`` refs, ``[ref:SRC-…]`` sentinels, bare sentinel source ids,
   vault-path shapes (``Knowledge Base/...``, ``*.md`` paths), and product
   names — into neutral tokens. Source-like shapes become ``[ctx:N]`` with
   stable per-source numbering within one request (share one
@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TypeVar
 
+from evermatter import context_refs
 from membench.ids import SENTINEL_RE
 
 _T = TypeVar("_T")
@@ -39,7 +40,9 @@ _T = TypeVar("_T")
 #: get one fixed neutral token rather than a numbered context token.
 NEUTRAL_SYSTEM_TOKEN = "[system]"
 
-_EXOMEM_URI_RE = re.compile(r"exomem://[^\s\"'\)\]>]+", re.IGNORECASE)
+# Either scheme a product reference may carry.
+_SCHEMES = "|".join(map(re.escape, context_refs.SCHEMES))
+_EXOMEM_URI_RE = re.compile(rf"(?:{_SCHEMES})://[^\s\"'\)\]>]+", re.IGNORECASE)
 _BARE_SOURCE_ID_RE = re.compile(r"\bSRC-[A-Z0-9][A-Z0-9-]*\b")
 _VAULT_PATH_RE = re.compile(r"Knowledge[ _-]Base/[^\s\"'\)\]>,;]*", re.IGNORECASE)
 _MD_PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\\/-]*\.md\b")
@@ -52,7 +55,7 @@ _PRODUCT_RES: tuple[re.Pattern[str], ...] = (
 
 # leakage_scan patterns: broader than the rewriter on purpose (fail closed).
 _LEAK_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("exomem_uri", re.compile(r"exomem://", re.IGNORECASE)),
+    ("exomem_uri", re.compile(rf"(?:{_SCHEMES})://", re.IGNORECASE)),
     ("sentinel", re.compile(r"\[ref:", re.IGNORECASE)),
     ("source_id", _BARE_SOURCE_ID_RE),
     ("vault_path", re.compile(r"Knowledge[ _-]Base/", re.IGNORECASE)),
@@ -149,7 +152,7 @@ class SourceNumbering:
 
 
 def tokenize_exomem_refs(text: str, numbering: SourceNumbering) -> str:
-    """Replace every ``exomem://`` ref in ``text`` with its ``[ctx:N]`` token.
+    """Replace every ``exomem://`` or ``evermatter://`` ref in ``text`` with its ``[ctx:N]`` token.
 
     The one rewrite a judge view needs when the rest of the text must reach the
     judge unchanged; :func:`normalize_for_judge` applies it first.

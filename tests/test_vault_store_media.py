@@ -29,7 +29,7 @@ from test_vault_store_importer import StoreThread, rows, sha, wait_for
 from test_vault_store_migration import build_indexes, migrate_apply
 from test_vault_store_projector import NOTES
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     delete_directory,
     delete_file,
@@ -41,18 +41,19 @@ from exomem import (
     media_processing,
     media_store,
     media_worker,
+    memory_refs,
     move_file,
     original_pool,
     preserve,
     recover_from_trash,
     reserved_paths,
 )
-from exomem.collection_store import preview, runtime
-from exomem.collection_store.source_dependencies import StoreUnitOutcome
-from exomem.governance.principal import library_scope
-from exomem.init import init_vault
-from exomem.vault_store import batch, derivation, importer, projector, read, write
-from exomem.vault_store import media as store_media
+from evermatter.collection_store import preview, runtime
+from evermatter.collection_store.source_dependencies import StoreUnitOutcome
+from evermatter.governance.principal import library_scope
+from evermatter.init import init_vault
+from evermatter.vault_store import batch, derivation, importer, projector, read, write
+from evermatter.vault_store import media as store_media
 
 # The generated vault is the importer suite's fixture; the media store's key is the sibling's.
 coordinator_url = importer_suite.coordinator_url
@@ -112,7 +113,7 @@ def stored_sidecar(root, rel):
     return read.owned_bytes(root, sidecar_of(rel))
 
 
-VOLATILE = (b"exomem_id:", b"binary_mtime_ns:", b"binary_ctime_ns:")
+VOLATILE = (f"{memory_refs.ID_FIELD}:".encode(), b"binary_mtime_ns:", b"binary_ctime_ns:")
 
 
 def without_volatile(page):
@@ -248,6 +249,35 @@ def original_thread(vault, stored_original, monkeypatch):
     serve_through(monkeypatch, thread)
     yield thread
     thread.close()
+
+
+def test_an_offloaded_original_gains_its_reader_under_the_sweeps_guard(vault, selected_store, monkeypatch):
+    """A reader declared while the caller holds the boundary, which a store-mode commit refuses:
+    the page then stays undeclared and the original is never read."""
+    from evermatter import media_types
+
+    with monkeypatch.context() as earlier, library_scope():
+        earlier.delitem(media_types._KIND_BY_EXT, ".srt")
+        captured = preserve.preserve(vault, scope="Test", category="samples", filename="walk.srt",
+                                     content="1\n00:00:01,000 --> 00:00:02,000\nWater the beans\n",
+                                     description="A walk around the beds")
+        path = vault / captured.path
+        _offload(vault, path)
+        assert media_store.evict(vault, path)
+        stop_writer()
+        build_indexes(vault)
+        assert migrate_apply(vault) == 0
+    thread = StoreThread(vault)
+    serve_through(monkeypatch, thread)
+    try:
+        result = media_processing.reconcile_media(
+            vault, path, explicit=False, commit_guard=lambda: file_watcher._media_mutation_guard(vault)
+        )
+    finally:
+        thread.close()
+
+    assert result.state == "pending" and result.job_id is not None
+    assert b"media_type: subtitles" in stored_sidecar(vault, captured.path)
 
 
 def media_state(root, rel):
@@ -558,8 +588,8 @@ def test_trash_retirement_tracks_the_authoritative_companion_before_markdown_pro
     """Disk-only retirement validation loses a stored companion or rejects a legitimate stored edit."""
     import json
 
-    from exomem import delete_file, originals, trash_metadata
-    from exomem.vault import PlannedWrite
+    from evermatter import delete_file, originals, trash_metadata
+    from evermatter.vault import PlannedWrite
 
     settling = importer.Importer(stored, run=store_thread.run)
     (stored / PICTURE).write_bytes(PICTURE_BYTES)
@@ -645,7 +675,7 @@ def test_a_running_watcher_derives_the_rows_of_a_media_file_that_a_person_adds(
 ):
     """A watcher that calls media processing from its own thread, which the store refuses: the log
     shows a traceback for every binary a person adds and the file never gets its sidecar page."""
-    caplog.set_level(logging.INFO, logger="exomem.file_watcher")
+    caplog.set_level(logging.INFO, logger="evermatter.file_watcher")
     watching = file_watcher.FileWatcher(
         stored, debounce_seconds=0.2, importer=importer.Importer(stored, run=store_thread.run)
     )
@@ -809,3 +839,79 @@ def test_a_commit_on_the_stores_own_thread_never_hops_to_its_own_queue(stored, m
     monkeypatch.setitem(runtime._SERVERS, stored.resolve(), server)
 
     assert not store_media.off_store_thread(stored)
+
+
+@pytest.mark.parametrize(
+    "recording_first",
+    [
+        pytest.param(True, id="recording-first"),
+        pytest.param(False, id="subtitles-first", marks=pytest.mark.frame_codecs),
+    ],
+)
+def test_a_recording_and_its_subtitles_link_in_store_mode_and_the_link_comes_undone(
+    stored, store_thread, monkeypatch, recording_first
+):
+    """Store mode commits a page only on its store thread: the supplied text and its link arrive in one
+    commit there, the link that a later transcript adds too, and removing the link transcribes the recording."""
+    if not recording_first:
+        pytest.importorskip("av")  # subtitles supply the text only after PyAV decodes the recording's samples
+    import test_transcript_links as matching
+
+    from evermatter import set_frontmatter_field, transcript_links
+
+    talk = matching.invented_talk(1)
+    transcribed: list[str] = []
+
+    def transcribe_whole(path, **kwargs):
+        transcribed.append(os.path.basename(path))
+        text = matching.semantic_segments.render_timed_lines(
+            [(at * matching.CUE_SECONDS, at * matching.CUE_SECONDS + matching.CUE_SECONDS, line, None) for at, line in enumerate(talk)]
+        )
+        return extract.ExtractResult(text=text, media_type=kwargs.get("media_type"), engine="scripted-engine")
+
+    real_extract = extract.extract_text
+    monkeypatch.setattr(extract, "extract_text", lambda path, **kw: transcribe_whole(path, **kw) if kw.get("media_type") in {"audio", "video"} else real_extract(path, **kw))
+    monkeypatch.setattr(extract, "get_transcriber", lambda: matching.ScriptedEngine(talk, []))
+    filing = importer.Importer(stored, run=store_thread.run)
+    recording, subtitles = f"{NOTES}/talk.wav", f"{NOTES}/talk.srt"
+
+    def file(rel, data):
+        (stored / rel).write_bytes(data)
+        filing.import_paths([rel])
+
+    def run_worker():
+        ledger = media_jobs.MediaJobStore(stored)
+        for _ in range(6):
+            assert media_worker.run_child(stored, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+            worker = media_worker.MediaWorker(stored, execution_mode="process")
+            worker._drain_parent_results()
+            worker._start_handoff()
+            if worker._handoff_thread is not None:
+                worker._handoff_thread.join(60)
+            if not ledger.pending_result_count() and not [job for job in ledger.pending_jobs() if job.state == "pending"]:
+                return
+
+    def fields():
+        return preserve.parse_frontmatter(stored_sidecar(stored, recording).decode("utf-8"))[0]
+
+    first, then = ((recording, matching.wav()), (subtitles, matching.srt(talk).encode()))
+    if not recording_first:
+        first, then = then, first
+    file(*first)
+    run_worker()
+    file(*then)
+    run_worker()
+
+    link = transcript_links.link_to(sidecar_of(subtitles))
+    assert fields()["transcripts"] == [link]
+    if recording_first:
+        assert transcribed == ["talk.wav"] and "text_from" not in fields()
+        return
+    assert transcribed == [] and fields()["text_from"] == link
+
+    store_thread.run(lambda _writer: set_frontmatter_field.set_pointer_field(
+        stored, path=sidecar_of(recording), field="transcripts", value=[], why="not this talk", expected_hash=None,
+    ))
+    run_worker()
+    assert transcribed == ["talk.wav"]
+    assert fields()["transcripts"] == [] and "text_from" not in fields()

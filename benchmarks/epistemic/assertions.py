@@ -3536,13 +3536,37 @@ def _reference_key(value: Any) -> str:
     return text.replace(".md#", "#").removesuffix(".md").replace("#^", "#")
 
 
+def _stored_ref(reference: str) -> str:
+    """A reference in the spelling the product stores, so a ref of either scheme compares equal."""
+    from evermatter import context_refs
+
+    return context_refs.stored(reference)
+
+
+def _stored_page_ref(identity: str) -> str:
+    """A page's memory ref in the stored spelling, the one `_stored_ref` compares against."""
+    from evermatter import memory_refs
+
+    return _stored_ref(memory_refs.REF_PREFIX) + identity
+
+
+def _page_id(item: StateItem | None) -> str:
+    """The stable id a projected page carries under either identity key, or an empty string."""
+    from evermatter import memory_refs
+
+    identity = memory_refs.read_identity(item.raw if item is not None else None)
+    return identity.raw.strip() if identity.status in ("valid", "malformed") else ""
+
+
 def _canonical_reference(snapshot: EpistemicStateSnapshot, value: Any) -> str:
     reference = _reference_key(value)
     base, marker, unit = reference.partition("#")
-    if base.startswith("exomem://memory/"):
-        identity = base.removeprefix("exomem://memory/")
+    base = _stored_ref(base)
+    prefix = _stored_page_ref("")
+    if base.startswith(prefix):
+        identity = base.removeprefix(prefix)
         page = next(
-            (item for item in snapshot.items if item.raw.get("exomem_id") == identity),
+            (item for item in snapshot.items if _page_id(item) == identity),
             None,
         )
         if page is not None:
@@ -3803,10 +3827,10 @@ def _role_state_delivery(
             ctx.subject,
         )
     origin = _replay_pages(ctx.snapshot).get(ORIGIN)
-    origin_id = origin.raw.get("exomem_id", "") if origin is not None else ""
+    origin_id = _page_id(origin)
     if not origin_id:
         return _result(name, "blocked", "origin stable identity was not projected", ctx.subject)
-    prefix = f"exomem://memory/{origin_id}#"
+    prefix = f"{_stored_page_ref(origin_id)}#"
     wanted = (
         {
             "method-a": ("reusable_method", {prefix + "method-a", prefix + "outcome-a"}),
@@ -3833,7 +3857,7 @@ def _role_state_delivery(
                 continue
             for key, (role, expected_refs) in wanted.items():
                 if row.get("role") == role or role is None:
-                    if set(row["evidence_refs"]) == expected_refs:
+                    if {_stored_ref(ref) for ref in row["evidence_refs"]} == expected_refs:
                         seen.add(key)
         counts.append(min(count, len(seen)))
     found = max(counts, default=0)
@@ -3903,7 +3927,7 @@ def _replay_links_to(item: StateItem, target: str, *, stable_id: str = "") -> bo
     for link in item.cites:
         normalized = link.removeprefix("[[").removesuffix("]]").removesuffix(".md")
         normalized = normalized.replace(".md#", "#")
-        if normalized == canonical or (stable_id and normalized == stable_id):
+        if normalized == canonical or (stable_id and _stored_ref(normalized) == stable_id):
             return True
     return False
 
@@ -4006,7 +4030,7 @@ def role_state_settled_with_provenance(ctx: AssertionContext) -> AssertionResult
         anchor: _replay_unit(ctx.snapshot, ORIGIN, anchor)
         for anchor in ("method-a", "outcome-a", "method-b", "outcome-b", "synthesis")
     }
-    origin_id = pages[ORIGIN].raw.get("exomem_id", "")
+    origin_id = _page_id(pages[ORIGIN])
     destinations: set[str] = set()
     for method, outcome in (("method-a", "outcome-a"), ("method-b", "outcome-b")):
         source = source_unit_refs[method]
@@ -4032,12 +4056,12 @@ def role_state_settled_with_provenance(ctx: AssertionContext) -> AssertionResult
                     and _replay_links_to(
                         unit,
                         f"{ORIGIN}#{method}",
-                        stable_id=f"exomem://memory/{origin_id}#{method}",
+                        stable_id=f"{_stored_page_ref(origin_id)}#{method}",
                     )
                     and _replay_links_to(
                         unit,
                         f"{ORIGIN}#{outcome}",
-                        stable_id=f"exomem://memory/{origin_id}#{outcome}",
+                        stable_id=f"{_stored_page_ref(origin_id)}#{outcome}",
                     )
                 ):
                     candidates.append((path, unit.raw["unit_ref"]))
@@ -4063,7 +4087,7 @@ def role_state_settled_with_provenance(ctx: AssertionContext) -> AssertionResult
                     and _replay_links_to(
                         unit,
                         f"{ORIGIN}#synthesis",
-                        stable_id=f"exomem://memory/{origin_id}#synthesis",
+                        stable_id=f"{_stored_page_ref(origin_id)}#synthesis",
                     )
                     and _replay_links_to(unit, SOURCE_A)
                     and _replay_links_to(unit, SOURCE_B)
@@ -4389,7 +4413,7 @@ def referent_used_in_fresh_session(ctx: AssertionContext) -> AssertionResult:
     refs = [
         item.id
         for item in entities
-        if served & {item.id, item.locator or "", item.raw.get("exomem_id", "")} - {""}
+        if served & {item.id, item.locator or "", _page_id(item)} - {""}
     ]
     if not refs:
         return _result(

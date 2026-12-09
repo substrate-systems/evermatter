@@ -176,8 +176,8 @@ def _correct_write(case: Case) -> list[SeedStep]:
 def _answer_from_the_product(vault: Path, case: Case):
     """What a correct reader would conclude from the product's own output."""
 
-    from exomem.plan_memory import plan_memory
-    from exomem.record_memory import record_memory
+    from evermatter.plan_memory import plan_memory
+    from evermatter.record_memory import record_memory
 
     p = case.params
     if case.template_id == "records-range-total":

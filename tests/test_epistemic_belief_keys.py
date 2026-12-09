@@ -11,10 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     capabilities,
     commands,
     lexstore,
+    memory_refs,
     public_surface,
     relation_registry,
     semantic_index,
@@ -22,9 +23,9 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem import semantic_language_registry as language_registry
-from exomem import vault as vault_module
-from exomem._hooks import exomem_retrieve_nudge as hook
+from evermatter import semantic_language_registry as language_registry
+from evermatter import vault as vault_module
+from evermatter._hooks import exomem_retrieve_nudge as hook
 
 PATH = "Knowledge Base/Notes/Release outlook.md"
 
@@ -506,7 +507,7 @@ def test_a_row_on_a_kind_that_does_not_take_it_is_refused_and_projects_nothing(
 
 POLICY = "Knowledge Base/Systems/Deploy policy.md"
 POLICY_ID = "22222222-2222-4222-8222-222222222222"
-POLICY_REF = f"exomem://memory/{POLICY_ID}"
+POLICY_REF = memory_refs.memory_ref(POLICY_ID)
 
 
 def _activate(vault: Path, page: str) -> dict:

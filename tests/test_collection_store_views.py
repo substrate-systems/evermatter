@@ -9,10 +9,10 @@ import pytest
 from test_collection_store_writer import CID, KEY, create
 from test_collection_store_writer import store as store
 
-from exomem import get_page, held_fs
-from exomem import structured_collections as collections
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
+from evermatter import get_page, held_fs
+from evermatter import structured_collections as collections
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
 
 
 def update(store, receipt, title):
@@ -51,7 +51,7 @@ def test_failed_commit_does_not_publish_proposed_view(store):
 
 
 def test_preparation_rolls_back_foreign_input_recovery(store):
-    from exomem import vault
+    from evermatter import vault
 
     create(store)
     first = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="Observe.")
@@ -88,7 +88,7 @@ def test_successive_installs_accept_previous_pending_view(store):
 def test_blocked_install_warns_without_changing_canonical_receipt(store, monkeypatch):
     # Filesystem failure after COMMIT is an advisory, with durable retry data.
     create(store)
-    from exomem._held_fs_posix import PosixHeldFilesystem
+    from evermatter._held_fs_posix import PosixHeldFilesystem
 
     original = PosixHeldFilesystem.link
 
@@ -164,7 +164,7 @@ def test_destination_created_in_install_gap_is_preserved(store, monkeypatch, col
     store.reconcile_views()
     path = store.root / first["affected_paths"][0]
     human = b"human bytes created in the gap\n"
-    from exomem import _held_fs_posix as backend
+    from evermatter import _held_fs_posix as backend
 
     inserted = False
 
@@ -235,7 +235,7 @@ def test_reconcile_defers_valid_current_edit_but_holds_invalid_values(store):
 )
 def test_reconcile_stamp_precedence(store, field, value, code):
     # Foreign identity, tampered digest, and malformed version have distinct outcomes.
-    from exomem import vault
+    from evermatter import vault
 
     create(store)
     receipt = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="observe")
@@ -269,8 +269,8 @@ def test_held_retirement_removes_the_view_after_commit(store):
 
 def test_publication_scratch_is_private_on_egress(store, monkeypatch):
     # A preserved human aside must not be exposed as a regular vault page.
-    from exomem import reserved_paths
-    from exomem.list_directory import list_directory
+    from evermatter import reserved_paths
+    from evermatter.list_directory import list_directory
 
     create(store)
     first = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="observe")
@@ -303,7 +303,7 @@ def test_restart_recovers_committed_stage_and_preserves_unknown_orphan_bytes(
     store, monkeypatch, interruption
 ):
     # Both a pre-install crash and an interrupted own link pair recover without deleting unknown bytes.
-    from exomem.collection_store import views
+    from evermatter.collection_store import views
 
     create(store)
     receipt = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="observe")
@@ -320,7 +320,7 @@ def test_restart_recovers_committed_stage_and_preserves_unknown_orphan_bytes(
     else:
         if os.name == "nt":
             pytest.skip("POSIX interrupted stage unlink probe")
-        from exomem._held_fs_posix import PosixHeldFilesystem
+        from evermatter._held_fs_posix import PosixHeldFilesystem
 
         original = PosixHeldFilesystem.unlink
 
@@ -371,7 +371,7 @@ def test_repeated_install_contention_preserves_every_displaced_sequence(store, m
     first = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="observe")
     store.reconcile_views()
     path = store.root / first["affected_paths"][0]
-    from exomem._held_fs_posix import PosixHeldFilesystem
+    from evermatter._held_fs_posix import PosixHeldFilesystem
 
     original = PosixHeldFilesystem.link
     sequences = [b"first late edit\n", b"second late edit\n"]
@@ -451,9 +451,9 @@ def test_retired_held_displacement_retains_restricted_candidate_policy(store):
     from test_collection_store_writer import manifest_path, manifest_text
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.record_memory import record_memory
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.record_memory import record_memory
 
     text = manifest_text().replace(
         "    count:", "    tags: {type: array, items: {type: string}}\n    count:"
@@ -491,9 +491,9 @@ def test_manifest_revision_preserves_restricted_view_correction_policy(store):
     from test_collection_store_writer import manifest_path, manifest_text
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.record_memory import record_memory
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.record_memory import record_memory
 
     text = manifest_text().replace("title: Work", "title: Work\nprojects: [Alpha]").replace(
         "    count:",
@@ -615,10 +615,10 @@ def test_failed_rehold_cannot_downgrade_displaced_held_policy(store):
     from test_collection_store_writer import manifest_path, manifest_text
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem.cli_ops import OpError
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.record_memory import record_memory
 
     text = manifest_text().replace(
         "    count:", "    tags: {type: array, items: {type: string}}\n    count:"
@@ -658,9 +658,9 @@ def test_displaced_render_keeps_policy_before_item_or_manifest_revision(store, k
     from test_collection_store_writer import manifest_path, manifest_text
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.record_memory import record_memory
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.record_memory import record_memory
 
     text = manifest_text().replace(
         "    count:", "    tags: {type: array, items: {type: string}}\n    count:"
@@ -701,11 +701,11 @@ def test_displaced_render_keeps_policy_before_item_or_manifest_revision(store, k
 @pytest.mark.skipif(os.name == "nt", reason="POSIX late foreign input probe")
 def test_foreign_preflight_commits_recovery_without_requested_update(store, monkeypatch):
     # A foreign view arriving during publication cannot ride the next business transaction.
-    from exomem import vault
-    from exomem._held_fs_posix import PosixHeldFilesystem
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.record_memory import record_memory
+    from evermatter import vault
+    from evermatter._held_fs_posix import PosixHeldFilesystem
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.record_memory import record_memory
 
     create(store)
     first = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="observe")
@@ -759,7 +759,7 @@ def test_public_alias_read_waits_for_staging_identity_publication(store, monkeyp
     entered, release, reading, finished = (threading.Event() for _ in range(4))
     outcomes = []
     stage_path = []
-    from exomem._held_fs_posix import PosixHeldFilesystem
+    from evermatter._held_fs_posix import PosixHeldFilesystem
 
     original = PosixHeldFilesystem.write
 
@@ -825,7 +825,7 @@ def imported_log(store, tmp_path, rewrite=lambda data: data):
     from record_fixtures import copy_x3_fixture
     from test_collection_store_legacy_import import CONTEXT
 
-    from exomem.collection_store import legacy, legacy_import
+    from evermatter.collection_store import legacy, legacy_import
 
     manifest = copy_x3_fixture(store.root) / "_collection.md"
     source = manifest.parent / "Training Log.md"
@@ -870,8 +870,8 @@ def test_a_published_log_keeps_its_imported_newline_style(store, tmp_path):
 @pytest.mark.parametrize("empty", [False, True])
 def test_an_imported_log_at_eof_keeps_no_final_newline_through_append_and_export(store, tmp_path, monkeypatch, empty):
     """An EOF log must keep its final-newline state and separate an empty heading from its first block."""
-    from exomem import record_formats
-    from exomem.collection_store import export, log_view
+    from evermatter import record_formats
+    from evermatter.collection_store import export, log_view
 
     def at_eof(data):
         headings = record_formats._headings_outside_fences(data)
@@ -897,7 +897,7 @@ def test_an_imported_log_at_eof_keeps_no_final_newline_through_append_and_export
     assert unstamped == exported
     from test_collection_store_edit_back import passes
 
-    from exomem.collection_store import capability
+    from evermatter.collection_store import capability
 
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.COLLECTION_VIEWS_V1})
     source.write_bytes(view.replace(b"Deadlift | grey | 22", b"Deadlift | grey | 23"))
@@ -915,8 +915,8 @@ def test_a_manifest_view_follows_its_text_and_its_stamp_on_every_call():
     """
     from test_collection_store_writer import manifest_text
 
-    from exomem import vault
-    from exomem.collection_store import views
+    from evermatter import vault
+    from evermatter.collection_store import views
 
     text = manifest_text()
     stamp = {"s": "11111111-1111-4111-8111-111111111111", "i": "22222222-2222-4222-8222-222222222222", "v": 1,

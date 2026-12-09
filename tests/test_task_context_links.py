@@ -13,9 +13,9 @@ from test_activate_context_maps import _activate
 from test_context_catalogue import _built, _page
 from test_governance_egress import write_rule, write_scope
 
-from exomem import context_task, epistemic_graph, find, lexstore
-from exomem._hooks import exomem_retrieve_nudge as hook
-from exomem.governance import egress
+from evermatter import context_task, epistemic_graph, find, lexstore, memory_refs
+from evermatter._hooks import exomem_retrieve_nudge as hook
+from evermatter.governance import egress
 
 TURN = "Inspect the optical alignment before the workshop"
 LEAD_BODY = "Optical alignment workshop: the calibration appointment remains undecided.\n"
@@ -28,9 +28,9 @@ def _linked(vault: Path, name: str, *, frontmatter: str = "") -> str:
 
 
 def _discover_packet(vault: Path, monkeypatch: pytest.MonkeyPatch, *, max_chars: int = 8000, turn_slice: str = "off") -> dict:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     # The turn slice drops a lead it already carries; with it off, the task context shows discovery itself.
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", turn_slice)
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", turn_slice)
     _built(vault).close()
     lexstore.ensure_fresh(vault)
     return _activate(vault, turn=TURN, max_chars=max_chars)
@@ -65,7 +65,7 @@ def test_a_lead_lists_typed_links_first_and_adds_no_neighbour_as_a_lead(vault: P
         (link["relation"], link["direction"], link["target_ref"], link["title"], link["tier"])
         for link in links
     ] == [
-        ("evidenced_by", "outbound", f"exomem://memory/{REPORT_ID}", "calibration-report", 1),
+        ("evidenced_by", "outbound", memory_refs.memory_ref(REPORT_ID), "calibration-report", 1),
         ("links_to", "outbound", plain, "site-notes", 3),
         ("links_to", "inbound", "Knowledge Base/Notes/Insights/inbound-note.md", "inbound-note", 3),
     ]
@@ -170,7 +170,7 @@ def test_a_link_to_a_page_the_caller_may_not_see_is_not_listed(vault: Path, monk
 def test_source_access_narrowed_after_task_compilation_withholds_the_old_packet(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
     target = _linked(vault, "calibration-report")
     lead = _page(vault, "alignment-visit", body=f"{LEAD_BODY}\n- [[{target.removesuffix('.md')}]]\n")
     pin = context_task.pin
@@ -226,7 +226,7 @@ def test_the_hook_renders_the_links_of_a_served_lead_under_its_lead_line(vault: 
     lines = hook._format_map_with_slice(packet, 8000, "")[0].splitlines()
     position = next(index for index, line in enumerate(lines) if line.startswith("- task lead:") and lead in line)
     assert lines[position + 1] == (
-        f'  links: "calibration-report" [exomem://memory/{REPORT_ID}]: evidenced_by (outbound): {UNRELATED.strip()}; '
+        f'  links: "calibration-report" [{memory_refs.memory_ref(REPORT_ID)}]: evidenced_by (outbound): {UNRELATED.strip()}; '
         f'"site-notes" [{plain}]: links_to (outbound): {UNRELATED.strip()}'
     )
     # One advice line is served once for a block that lists any link.

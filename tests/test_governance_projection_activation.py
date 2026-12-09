@@ -9,15 +9,15 @@ from types import SimpleNamespace
 import pytest
 from governance_projection_support import verified_namespace
 
-from exomem.governance import (
+from evermatter.governance import (
     authorization_custody,
     projection_runtime,
     projection_store,
     projections,
     schema_v4,
 )
-from exomem.governance.decisions import Decision
-from exomem.governance.policy import Policy, Scope
+from evermatter.governance.decisions import Decision
+from evermatter.governance.policy import Policy, Scope
 
 
 def _active_runtime(*, projector_schema_version=projections.PROJECTOR_SCHEMA_VERSION):
@@ -116,9 +116,9 @@ def test_startup_preactivates_one_digest_and_serves_only_that_revalidated_runtim
 
     monkeypatch.setenv(authorization_custody.KEYRING_FILE_ENV, str(tmp_path / "keyring"))
     monkeypatch.setenv(authorization_custody.CONTROL_FILE_ENV, str(tmp_path / "control"))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     monkeypatch.setattr(
         authorization_custody,
         "load_authorization_custody",
@@ -189,7 +189,7 @@ def test_startup_preactivates_one_digest_and_serves_only_that_revalidated_runtim
     assert projection_runtime.load_active_projection_runtime(tmp_path) is activated
 
     # Projected rows freeze class-derived scope membership at publication: a class policy never serves them.
-    from exomem.governance import policy as policy_module
+    from evermatter.governance import policy as policy_module
 
     with monkeypatch.context() as classed:
         classed.setattr(policy_module, "load", lambda _root: SimpleNamespace(sensitivity_scopes=("scope",)))
@@ -302,9 +302,9 @@ def test_runtime_stabilization_finishes_collection_before_publication(
 @pytest.mark.parametrize(
     "enabled_model_variable",
     [
-        "EXOMEM_DISABLE_EMBEDDINGS",
-        "EXOMEM_DISABLE_CLIP",
-        "EXOMEM_DISABLE_RANKING",
+        "EVERMATTER_DISABLE_EMBEDDINGS",
+        "EVERMATTER_DISABLE_CLIP",
+        "EVERMATTER_DISABLE_RANKING",
     ],
 )
 def test_release_fence_refuses_every_uncertified_model_enabled_profile(
@@ -313,9 +313,9 @@ def test_release_fence_refuses_every_uncertified_model_enabled_profile(
 ) -> None:
     runtime, _items = _active_runtime()
     for name in (
-        "EXOMEM_DISABLE_EMBEDDINGS",
-        "EXOMEM_DISABLE_CLIP",
-        "EXOMEM_DISABLE_RANKING",
+        "EVERMATTER_DISABLE_EMBEDDINGS",
+        "EVERMATTER_DISABLE_CLIP",
+        "EVERMATTER_DISABLE_RANKING",
     ):
         monkeypatch.setenv(name, "1")
     monkeypatch.delenv(enabled_model_variable)

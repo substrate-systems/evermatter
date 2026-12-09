@@ -19,12 +19,21 @@ from test_recent_promotions import _as, _log_entry
 from test_relation_endpoints import _page_path
 from test_vocabulary_registries import _served
 
-from exomem import capture_sweep, due_state, envelope, episode_workflow, epistemic_graph, graph_sync, prominence
-from exomem import vault as vault_module
-from exomem.governance import egress, membership, policy
-from exomem.governance import principal as principal_module
-from exomem.governance.principal import OriginSessionBinding, RequestPrincipal
-from exomem.vocabulary.registry import PUBLIC_INSTANCE
+from evermatter import (
+    capture_sweep,
+    due_state,
+    envelope,
+    episode_workflow,
+    epistemic_graph,
+    graph_sync,
+    prominence,
+    review_state,
+)
+from evermatter import vault as vault_module
+from evermatter.governance import egress, membership, policy
+from evermatter.governance import principal as principal_module
+from evermatter.governance.principal import OriginSessionBinding, RequestPrincipal
+from evermatter.vocabulary.registry import PUBLIC_INSTANCE
 
 FAMILY = "undeclared_referents"
 FAMILY_REF = f"exomem://review/family/{FAMILY}"
@@ -34,8 +43,8 @@ EXTERNAL = RequestPrincipal(audience_id="external", surface="mcp", issuer_family
 
 @pytest.fixture(autouse=True)
 def _isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
-    for name in ("EXOMEM_PROMINENCE", "EXOMEM_SURFACE", "EXOMEM_HOSTED_CELL"):
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    for name in ("EVERMATTER_PROMINENCE", "EVERMATTER_SURFACE", "EVERMATTER_HOSTED_CELL"):
         monkeypatch.delenv(name, raising=False)
     due_state.reset_emission_state()
     yield
@@ -131,7 +140,7 @@ def test_a_write_lists_up_to_three_names_it_newly_links_that_name_no_page_and_no
                 "arguments": {"name": item["name"], "ref": _page_path(written)},
             },
         }
-        assert item["review"].startswith("exomem://review/write-advisory/")
+        assert item["review"].startswith(f"{review_state.REVIEW_PREFIX}write-advisory/")
         assert re.fullmatch(r"[0-9a-f]{24}", item["fingerprint"])
 
 
@@ -293,8 +302,8 @@ def _withhold_from_external(vault: Path, glob: str) -> None:
 
 def _restricted_writer(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, inbox: str) -> RequestPrincipal:
     """Bind host write authority and a live origin to the existing restricted audience."""
-    from exomem import auth_sessions, registry_history, server_auth, state_migration
-    from exomem.vocabulary import registry_specs
+    from evermatter import auth_sessions, registry_history, server_auth, state_migration
+    from evermatter.vocabulary import registry_specs
 
     granted = grant_writer(vault, tmp_path, monkeypatch, writable_paths=[f"{inbox}/**", "log.md"],
                            capture_paths=[f"Knowledge Base/{inbox}"], protected=[SCOPE_ID])(EXTERNAL.audience_id)
@@ -326,7 +335,7 @@ def _restricted_writer(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPa
         client_id=CLIENT, scopes=["exomem:read", "exomem:write"],
         identity=auth_sessions.SessionIdentity(github_user_id=42, github_login="referent-reader"),
     ))
-    monkeypatch.setenv("EXOMEM_BASE_URL", ISSUER)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", ISSUER)
     monkeypatch.setattr(server_auth, "build_session_authority", lambda **kwargs: authority)
     return replace(EXTERNAL, client_binding=granted.client_binding,
                    origin_session=OriginSessionBinding(origin.session_id, origin.generation, origin.audience))

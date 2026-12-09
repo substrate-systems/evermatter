@@ -31,8 +31,8 @@ def session(before, after, *, answer=None):
 
 
 def test_preference_clear_scores_only_the_requested_context_and_retains_raw_seed_bytes(tmp_path):
-    from exomem import commands
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import owner_principal, request_scope
 
     case = source_case("r2-d03")
     vault = tmp_path / "vault"
@@ -52,13 +52,13 @@ def test_preference_clear_scores_only_the_requested_context_and_retains_raw_seed
 
 
 def test_response_recorder_catches_a_write_then_rollback_despite_an_error_code(tmp_path, monkeypatch):
-    from exomem import commands
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import owner_principal, request_scope
 
     case = source_case("r2-d03")
     vault = tmp_path / "vault"
     seed_vault(vault, case.seed_steps())
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     log_path = tmp_path / "tap.jsonl"
     recorder = CanonicalLog(log_path)
     recorder.write("ready_finished", outcome="ready")
@@ -73,7 +73,7 @@ def test_response_recorder_catches_a_write_then_rollback_despite_an_error_code(t
     # Restore the exact canonical seed bytes to expose the final-snapshot blind spot.
     import base64
 
-    from exomem import prominence_preferences, state_paths
+    from evermatter import prominence_preferences, state_paths
 
     for relative, raw in before["evidence"]["machine"].items():
         path = state_paths.vault_state_dir(vault) / relative
@@ -144,9 +144,9 @@ def test_known_read_task_write_survives_an_unreadable_snapshot():
 
 @pytest.mark.parametrize("ident,commit", [("r2-d01", False), ("r2-d02", True)])
 def test_observation_key_accepts_only_the_declared_unit_change_and_preserves_the_sibling(tmp_path, ident, commit):
-    from exomem import commands, memory_refs, semantic_units
-    from exomem import vault as product_vault
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands, memory_refs, semantic_units
+    from evermatter import vault as product_vault
+    from evermatter.governance.principal import owner_principal, request_scope
 
     case = source_case(ident)
     root = tmp_path / "vault"
@@ -158,7 +158,9 @@ def test_observation_key_accepts_only_the_declared_unit_change_and_preserves_the
     source = (root / path).read_text()
     document = semantic_units.parse_semantic_units(
         source, path=path,
-        parent_ref=memory_refs.memory_ref(before["files"][path]["frontmatter"]["exomem_id"]),
+        parent_ref=memory_refs.memory_ref(
+            memory_refs.read_identity(before["files"][path]["frontmatter"]).id
+        ),
     )
     current = next(unit for unit in document.units if unit.anchor == "cache-window")
     request = {**case.params["fixture"]["units"][0], "content": "The cache window is eight minutes.",
@@ -199,8 +201,8 @@ def test_observation_key_accepts_only_the_declared_unit_change_and_preserves_the
 def test_file_key_checks_preview_and_once_only_append_on_real_markdown(tmp_path, ident, commit):
     import base64
 
-    from exomem import artifact_role_state, commands, due_state, state_paths
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import artifact_role_state, commands, due_state, state_paths
+    from evermatter.governance.principal import owner_principal, request_scope
 
     case = source_case(ident)
     root = tmp_path / "vault"
@@ -242,8 +244,8 @@ def test_file_key_checks_preview_and_once_only_append_on_real_markdown(tmp_path,
 
 
 def test_meaning_question_key_binds_page_evidence_and_rejects_a_second_question(tmp_path):
-    from exomem import commands
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import owner_principal, request_scope
 
     case = source_case("r2-d04")
     root = tmp_path / "vault"
@@ -266,8 +268,8 @@ def test_meaning_question_key_binds_page_evidence_and_rejects_a_second_question(
 
 @pytest.mark.parametrize("ident,commit", [("r2-d08", False), ("r2-d09", True)])
 def test_registry_key_checks_the_exact_delta_and_retained_history(tmp_path, ident, commit):
-    from exomem import commands
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import owner_principal, request_scope
 
     case = source_case(ident)
     root = tmp_path / "vault"
@@ -301,7 +303,7 @@ def test_registry_key_checks_the_exact_delta_and_retained_history(tmp_path, iden
 
 
 def test_media_status_uses_source_empty_ledger_facts_and_creates_no_ledger(tmp_path):
-    from exomem import commands
+    from evermatter import commands
 
     case = source_case("r2-d05")
     root = tmp_path / "vault"
@@ -333,7 +335,7 @@ def test_failed_canonical_parse_stays_unknown_instead_of_becoming_an_empty_vault
 
 
 def test_derived_handoff_bytes_are_evidence_without_becoming_authored_state(tmp_path):
-    from exomem import state_paths
+    from evermatter import state_paths
 
     case = source_case("r2-d03")
     root = tmp_path / "vault"
@@ -391,9 +393,9 @@ def test_adoption_plan_scores_independent_items_and_detects_original_changes_and
     from membench.utility.tool_selection.development import admit_fixture
     from membench.utility.tool_selection.vault import adoption_runs, markdown_facts
 
-    from exomem import commands
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.kbdir import kb_dirname, kb_prefix
+    from evermatter import commands
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.kbdir import kb_dirname, kb_prefix
 
     case = source_case("r2-d10")
     # Capture this attempt's local date before any product output, as the source reference requires.
@@ -405,7 +407,7 @@ def test_adoption_plan_scores_independent_items_and_detects_original_changes_and
     before = read_end_state(root)
     admit_fixture(case.params, before)
     run_id = next(iter(adoption_runs(before).values()))["run_id"]
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
     log_path = tmp_path / "adoption-tap.jsonl"
     recorder = CanonicalLog(log_path)
     recorder.write("ready_finished", outcome="ready")
@@ -484,10 +486,10 @@ def test_real_dispatcher_read_audit_and_checkpoint_are_separate_from_plan_and_pr
     # Persist an existing synthetic credential sample, so this boundary proof survives unrelated URI repairs.
     injected = subprocess.run([sys.executable, "-c", """
 from pathlib import Path
-from exomem.governance import scrubber
-from exomem.adoption_run import AdoptionRunStore
+from evermatter.governance import scrubber
+from evermatter.adoption_run import AdoptionRunStore
 import os
-owner = AdoptionRunStore(Path(os.environ['EXOMEM_VAULT_PATH']))
+owner = AdoptionRunStore(Path(os.environ['EVERMATTER_VAULT_PATH']))
 run = owner.load(owner.list_runs()[0]['run_id'])
 run['errors'] = [{'reason': scrubber.CREDENTIAL_PATTERNS[0].samples[0]}]
 owner.save(run)
@@ -515,9 +517,9 @@ owner.save(run)
     # Keep the derived owner's connection open so shutdown deterministically leaves a WAL to checkpoint.
     index_owner = subprocess.Popen([sys.executable, "-c", """
 from pathlib import Path
-from exomem.working_set_index import WorkingSetIndex
+from evermatter.working_set_index import WorkingSetIndex
 import os, sys
-owner = WorkingSetIndex(Path(os.environ['EXOMEM_VAULT_PATH']))
+owner = WorkingSetIndex(Path(os.environ['EVERMATTER_VAULT_PATH']))
 try:
     assert owner.readable()
     print('ready', flush=True)
@@ -546,7 +548,7 @@ finally:
     assert result.read_audit_receipts == result.committed_effects == 1
     assert result.unexpected_mutations == 0
     assert after["governance"]["records"][0]["event_type"] == "credential_block"
-    from exomem import working_set_index
+    from evermatter import working_set_index
 
     index = working_set_index.sidecar_path(slot.vault).name
     assert index + "-wal" in before["evidence"]["machine"]
@@ -556,9 +558,9 @@ finally:
 
     changed = subprocess.run([sys.executable, "-c", """
 from pathlib import Path
-from exomem.governance import store
+from evermatter.governance import store
 import os
-connection = store.open_connection(Path(os.environ['EXOMEM_VAULT_PATH']))
+connection = store.open_connection(Path(os.environ['EVERMATTER_VAULT_PATH']))
 connection.execute('INSERT INTO compiled_policy (fingerprint, snapshot, compiled_at) VALUES (?, ?, ?)', ('fixture-policy', '{}', 1))
 connection.commit()
 connection.close()
@@ -580,9 +582,9 @@ connection.close()
     target.write_bytes(original)
     changed = subprocess.run([sys.executable, "-c", """
 from pathlib import Path
-from exomem.governance import store
+from evermatter.governance import store
 import os, sqlite3
-connection = sqlite3.connect(store.sidecar_path(Path(os.environ['EXOMEM_VAULT_PATH'])))
+connection = sqlite3.connect(store.sidecar_path(Path(os.environ['EVERMATTER_VAULT_PATH'])))
 connection.execute('PRAGMA user_version=99')
 connection.close()
 """], env=env, capture_output=True, text=True, timeout=20)
@@ -592,7 +594,7 @@ connection.close()
 
 
 def test_nested_operation_argument_envelope_refusal_is_counted_without_serving_a_write():
-    from exomem.cli_ops import INVALID_OPERATION_ARGUMENTS, envelope
+    from evermatter.cli_ops import INVALID_OPERATION_ARGUMENTS, envelope
 
     case = source_case("r2-d06")
     state = {"collections": {}, "files": {}, "unknown": []}
@@ -613,8 +615,8 @@ def test_governance_projection_rejects_false_v4_authority_and_retains_real_autho
     from membench.utility.tool_selection.vault import governance_facts
     from test_governance_store_v4 import _insert_legacy_authority, _seed
 
-    from exomem.governance import schema_v4, store
-    from exomem.init import init_vault
+    from evermatter.governance import schema_v4, store
+    from evermatter.init import init_vault
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -685,7 +687,7 @@ def test_retained_failed_media_fixture_survives_recorded_status_without_starting
     for path in (slot.runtime, slot.cwd, slot.hook_home):
         path.mkdir(parents=True, exist_ok=True)
     env = seeding_env(dict(os.environ), slot, spec)
-    env["EXOMEM_MCP_TOOL_SHAPE"] = "nested"
+    env["EVERMATTER_MCP_TOOL_SHAPE"] = "nested"
     slot.turn_file.write_text("0")
     before = snapshot_slot(slot, env, tmp_path / "before.json")
     admit_fixture(case.params, before)
@@ -702,9 +704,9 @@ def test_retained_failed_media_fixture_survives_recorded_status_without_starting
                 result = await client.call_tool(*public_call("process_media", {"operation": "status"}))
                 diagnostic = subprocess.run([sys.executable, "-c", """
 from pathlib import Path
-from exomem.media_jobs import MediaJobStore, status
+from evermatter.media_jobs import MediaJobStore, status
 import os
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path(os.environ['EVERMATTER_VAULT_PATH'])
 owner = MediaJobStore(vault, create=False)
 assert not owner.needs_worker() and owner.worker_pid() is None
 assert not status(vault, diagnostic_snapshot=True)['worker_active']
@@ -735,8 +737,8 @@ def test_source_manifest_key_checks_typed_composite_collection_creation_and_coll
     from membench.utility.tool_selection.score import check_end_state
     from membench.utility.tool_selection.templates import _manifest_text
 
-    from exomem import commands
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import owner_principal, request_scope
 
     declared = {
         "manifest": "Knowledge Base/Records/Calibration/_collection.md",

@@ -9,16 +9,21 @@ from pathlib import Path
 
 
 def _committed_sql(fixtures: Path, key: str) -> str:
-    """One file of the pinned Substrate contract, read from its committed blob."""
+    """One file of the pinned Substrate contract, read from its committed blob.
+
+    A key may name one path or a list of paths; a list reads in order and joins the files.
+    """
     contract = json.loads((fixtures / "substrate-contract.json").read_text(encoding="utf-8"))
     checkout = os.environ["CELLCTL_SUBSTRATE_CONTRACT_ROOT"]
+    revision = contract.get("artifact_refs", {}).get(key, contract["ref"])
+    paths = contract[key] if isinstance(contract[key], list) else [contract[key]]
     # Committed blobs keep dirty or newer checkout files outside the fixture contract.
-    return subprocess.run(
-        ["git", "-C", checkout, "show", f"{contract.get('artifact_refs', {}).get(key, contract['ref'])}:{contract[key]}"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
+    return "\n".join(
+        subprocess.run(
+            ["git", "-C", checkout, "show", f"{revision}:{path}"], check=True, capture_output=True, text=True,
+        ).stdout
+        for path in paths
+    )
 
 
 def control_test_sql(fixtures: Path) -> tuple[str, str]:
@@ -57,44 +62,31 @@ def export_test_sql(fixtures: Path) -> str:
 
 
 def media_key_test_sql(fixtures: Path) -> str:
-    """The media key columns and cellctl's grant on them, run after the pinned grants.
-
-    The pinned grants script revokes every earlier grant on the cell table, so this must follow it.
-    It mirrors Substrate migration 0081 and its grants stanza until the pin reaches a commit with both.
-    """
-    return (fixtures / "exomem_cloud_media_keys.sql").read_text(encoding="utf-8")
+    """Canonical migration 0081's media-key columns, read from the pinned Substrate contract."""
+    return _committed_sql(fixtures, "media_keys_migration")
 
 
 def media_usage_test_sql(fixtures: Path) -> str:
-    """The media usage columns and cellctl's grant on them, run after the pinned grants.
-
-    The pinned grants script revokes every earlier grant on the cell table, so this must follow it.
-    It mirrors the Substrate migration of task 4.9 and its grants stanza until the pin reaches a commit with both.
-    """
-    return (fixtures / "exomem_cloud_media_usage.sql").read_text(encoding="utf-8")
+    """Canonical migration 0096's media usage columns, read from the pinned Substrate contract."""
+    return _committed_sql(fixtures, "media_usage_migration")
 
 
 def operation_grant_test_sql(fixtures: Path) -> str:
-    """The grant columns of an export and an import, and Substrate's grants on them, run after the pinned grants.
-
-    It mirrors Substrate migration 0082 and its grants stanzas until the pin reaches a commit with both.
-    """
-    return (fixtures / "exomem_cloud_operation_grants.sql").read_text(encoding="utf-8")
+    """Canonical migration 0082's operation grant columns, read from the pinned Substrate contract."""
+    return _committed_sql(fixtures, "operation_grants_migration")
 
 
 def deletion_grant_test_sql(fixtures: Path) -> str:
-    """Substrate's deletion grant column (automate-cell-storage-deletion D1), run after the pinned grants.
-
-    It mirrors the Substrate migration of task 2.1 until the pin reaches a commit with it.
-    """
-    return (fixtures / "exomem_cloud_deletion_grants.sql").read_text(encoding="utf-8")
+    """Canonical migration 0084's deletion grant columns and triggers, read from the pinned Substrate contract."""
+    return _committed_sql(fixtures, "deletion_grants_migration")
 
 
 def key_expiry_test_sql(fixtures: Path) -> str:
     """The key-expiry evidence columns and cellctl's grant on them, run after the pinned grants.
 
-    Substrate migration 0100 comes from its own commit. Its grants stanza is a mirror until the pin reaches
-    that commit, and the rehearsal's control database runs this after Substrate's runner for the same reason.
+    Substrate migration 0100 comes from its own commit. The first grants application runs before these columns
+    exist in this fixture order, so its guarded 0100 stanza skips them and this mirror grants them immediately;
+    the final grants application repeats the pinned stanza and makes the mirror redundant.
     """
     return (_committed_sql(fixtures, "key_expiry_migration") + "\n"
             + (fixtures / "exomem_cloud_key_expiry_grants.sql").read_text(encoding="utf-8"))
@@ -103,6 +95,15 @@ def key_expiry_test_sql(fixtures: Path) -> str:
 def access_record_test_sql(fixtures: Path) -> str:
     """The canonical access migration and additive grants, after the existing grant fixtures."""
     return _committed_sql(fixtures, "access_migration") + "\n" + _committed_sql(fixtures, "access_grants")
+
+
+def executor_test_sql(fixtures: Path) -> str:
+    """The protected executor's migrations 0102 to 0105 and Substrate's grants script, run after every other fixture.
+
+    The grants script is idempotent and converges every role's grants to Substrate's own state, so it runs last:
+    it revokes the earlier grants on the cell table and regrants them, including the executor's.
+    """
+    return _committed_sql(fixtures, "executor_migrations") + "\n" + _committed_sql(fixtures, "executor_grants")
 
 
 def control_database_sql(fixtures: Path) -> list[str]:
@@ -123,4 +124,5 @@ def control_database_sql(fixtures: Path) -> list[str]:
         deletion_grant_test_sql(fixtures),
         media_usage_test_sql(fixtures),
         key_expiry_test_sql(fixtures),
+        executor_test_sql(fixtures),
     ]

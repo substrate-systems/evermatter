@@ -24,11 +24,11 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_subject_records import LEDGER, hide_rows
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import call_spans, commands, records_digest, records_rows, request_budget
-from exomem import structured_collections as collections
-from exomem.collection_store import reader_gate
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import route, runtime
+from evermatter import call_spans, commands, records_digest, records_rows, request_budget
+from evermatter import structured_collections as collections
+from evermatter.collection_store import reader_gate
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import route, runtime
 
 DEPOT = "6f0f2b4c-1d3f-4a71-9c3d-2f9b5d2a7c11"
 DEPOT_PATH = "Knowledge Base/Records/Depot Stock/_collection.md"
@@ -92,7 +92,7 @@ def _hook():
 
 def test_a_turn_naming_a_collection_gets_its_newest_rows_with_their_read_time_and_call(vault, monkeypatch):
     """The failure this catches: the agent told to "query it" and answering a status question with "I don't know"."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     depot(vault)
     packet = _activate(vault, turn="Depot stock")
     entry = entry_of(packet, "Depot stock")
@@ -112,7 +112,7 @@ def test_a_turn_naming_a_collection_gets_its_newest_rows_with_their_read_time_an
 
 def test_a_weak_lexical_match_gets_a_header_and_the_call_and_no_rows(vault, monkeypatch):
     """A turn that only brushes a collection must not serve its rows as if the turn had asked for them."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     depot(vault)
     packet = _activate(vault, turn="check the depot")
     [item] = [lead for lead in packet["turn_slice"]["items"] if lead.get("kind") == "collection"]
@@ -140,20 +140,20 @@ def test_a_planning_collection_in_the_map_has_a_read_route_in_the_hook(vault):
 
 def test_a_turn_that_reaches_no_collection_carries_no_records_block(vault, monkeypatch):
     """The block costs nothing on the turns that never mention a collection."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     depot(vault)
     assert "records" not in _activate(vault, turn="What are the Cargo Sled constraints?")
 
 
 def test_a_vault_can_turn_the_block_off_with_a_zero_collection_cap(vault, monkeypatch):
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     depot(vault)
     _override(vault, {"schema_version": 1, "budgets": {"records_max_collections": 0}})
     assert "records" not in _activate(vault, turn="Depot stock")
 
 
 def test_the_registry_sets_how_many_rows_a_collection_shows(vault, monkeypatch):
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     depot(vault)
     _override(vault, {"schema_version": 1, "budgets": {"records_rows": 2}})
     entry = entry_of(_activate(vault, turn="Depot stock"), "Depot stock")
@@ -163,7 +163,7 @@ def test_the_registry_sets_how_many_rows_a_collection_shows(vault, monkeypatch):
 
 def test_a_collection_with_no_date_is_a_header_because_a_file_has_no_last_write_to_order_by(vault, monkeypatch):
     """The failure this catches: serving arbitrary rows as "the newest" from a collection nothing orders."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     depot(vault)
     manifest = vault / DEPOT_PATH
     manifest.write_text(manifest.read_text().replace("    observed_on:\n      type: date\n", "    observed_on:\n      type: string\n"))
@@ -173,7 +173,7 @@ def test_a_collection_with_no_date_is_a_header_because_a_file_has_no_last_write_
 
 def test_a_directory_past_the_scan_bound_is_a_header_and_is_never_opened(vault, monkeypatch):
     """A big file collection costs a directory count, not a read of every item."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     depot(vault)
     _override(vault, {"schema_version": 1, "budgets": {"records_scan_rows": 5}})
     entry = entry_of(_activate(vault, turn="Depot stock"), "Depot stock")
@@ -217,7 +217,7 @@ def test_a_collection_the_caller_may_not_read_has_no_entry_and_no_title(vault, e
 
 def test_the_block_is_timed_as_its_own_span(vault, monkeypatch):
     """The span is the production instrument for the block's latency."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     depot(vault)
     token = call_spans.MCP_CALL_TOKEN.set("records-digest-span")
     try:
@@ -291,7 +291,9 @@ def test_a_link_in_the_natural_key_serves_the_record_ref_in_place_of_the_key(sto
     entry = tab(digest(store.root, packet_of(lead())))
     refs = [row["ref"] for row in entry["rows"]]
     assert refs[0] == collections.record_ref(LEDGER, ledgers.key("r2"))
-    assert all("key" not in row and row["ref"].startswith("exomem://record/") for row in entry["rows"])
+    assert all(
+        "key" not in row and row["ref"].startswith(collections.RECORD_REF_PREFIX) for row in entry["rows"]
+    )
     # The plain key part stays a value; the link part is never printed.
     assert entry["rows"][0]["values"]["label"] == "r2" and "person" not in entry["rows"][0]["values"]
 

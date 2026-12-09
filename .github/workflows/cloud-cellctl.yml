@@ -5,14 +5,27 @@ on:
     paths:
       - "infra/cellctl/**"
       - "infra/key-custodian/**"
+      - "infra/release-verifier/**"
       - "infra/helm/platform/**"
       - "infra/scripts/helm_dependencies.py"
       - "infra/tool-versions.env"
       - "infra/ansible/roles/k3s/files/audit-policy.yaml"
-      - "src/exomem/cloud_import*.py"
-      - "src/exomem/cloud_export*.py"
-      - "src/exomem/cell_backup.py"
-      - "src/exomem/cloud_grant.py"
+      - "src/evermatter/cloud_import*.py"
+      - "src/evermatter/cloud_export*.py"
+      - "src/evermatter/cell_backup.py"
+      - "src/evermatter/cloud_grant.py"
+      - "src/evermatter/cloud_writer_fence.py"
+      - "src/evermatter/cloud_binding_store.py"
+      - "src/evermatter/cloud_serving_registration.py"
+      - "src/evermatter/cloud_executor*.py"
+      - "src/evermatter/cloud_service_tls.py"
+      - "src/evermatter/cloud_restore*.py"
+      - "src/evermatter/cloud_storage_binding.py"
+      - "src/evermatter/cloud_kubernetes.py"
+      - "src/evermatter/cloud_worker_identity.py"
+      - "src/evermatter/cloud_mount.py"
+      - "src/evermatter/cloud_service_config.py"
+      - "tests/test_hosted_k3s_admission.py"
       - "Dockerfile"
       - "pyproject.toml"
       - "uv.lock"
@@ -24,14 +37,27 @@ on:
     paths:
       - "infra/cellctl/**"
       - "infra/key-custodian/**"
+      - "infra/release-verifier/**"
       - "infra/helm/platform/**"
       - "infra/scripts/helm_dependencies.py"
       - "infra/tool-versions.env"
       - "infra/ansible/roles/k3s/files/audit-policy.yaml"
-      - "src/exomem/cloud_import*.py"
-      - "src/exomem/cloud_export*.py"
-      - "src/exomem/cell_backup.py"
-      - "src/exomem/cloud_grant.py"
+      - "src/evermatter/cloud_import*.py"
+      - "src/evermatter/cloud_export*.py"
+      - "src/evermatter/cell_backup.py"
+      - "src/evermatter/cloud_grant.py"
+      - "src/evermatter/cloud_writer_fence.py"
+      - "src/evermatter/cloud_binding_store.py"
+      - "src/evermatter/cloud_serving_registration.py"
+      - "src/evermatter/cloud_executor*.py"
+      - "src/evermatter/cloud_service_tls.py"
+      - "src/evermatter/cloud_restore*.py"
+      - "src/evermatter/cloud_storage_binding.py"
+      - "src/evermatter/cloud_kubernetes.py"
+      - "src/evermatter/cloud_worker_identity.py"
+      - "src/evermatter/cloud_mount.py"
+      - "src/evermatter/cloud_service_config.py"
+      - "tests/test_hosted_k3s_admission.py"
       - "Dockerfile"
       - "pyproject.toml"
       - "uv.lock"
@@ -105,6 +131,9 @@ jobs:
       - name: Check the key custodian lockfile
         working-directory: infra/key-custodian
         run: uv lock --check
+      - name: Check the release verifier lockfile
+        working-directory: infra/release-verifier
+        run: uv lock --check
       - name: Pinned ruff
         working-directory: infra/cellctl
         run: uvx --from "ruff==${RUFF_VERSION}" ruff check src tests
@@ -116,6 +145,13 @@ jobs:
       # cellctl, so such an import fails this suite.
       - name: Key custodian suite
         working-directory: infra/key-custodian
+        run: uv run --frozen python -m pytest -q -p no:cacheprovider
+      - name: Pinned ruff on the release verifier
+        working-directory: infra/release-verifier
+        run: uvx --from "ruff==${RUFF_VERSION}" ruff check src tests
+      # The release verifier's own environment holds no cellctl or key custodian, so an import of either fails this suite.
+      - name: Release verifier suite
+        working-directory: infra/release-verifier
         run: uv run --frozen python -m pytest -q -p no:cacheprovider
       - name: Platform chart dependency build, lint and template
         run: |
@@ -175,11 +211,12 @@ jobs:
           # all platform templates (including cellctl's scope policy), the
           # values schema and validation values, the vendored subcharts, the
           # cell manifest renderer, the node audit policy it mounts, and the
-          # live suite, import commands, image inputs and this workflow. values.yaml
+          # live suite, its shared Kyverno setup, import commands, the protected executor's modules,
+          # image inputs and this workflow. values.yaml
           # is left out because release bumps touch it; chart tests pin the
           # invariants it carries. Git quotes a path with special or
           # non-ASCII characters, hence the optional leading quote.
-          LIVE_K3S_PATTERN: '^"?(infra/helm/platform/(templates/|values\.schema\.json$|values\.validation\.yaml$|Chart\.(yaml|lock)$)|infra/cellctl/src/cellctl/manifests\.py$|infra/cellctl/src/cellctl/k8s_client\.py$|infra/key-custodian/src/keycustodian/cells\.py$|infra/ansible/roles/k3s/files/audit-policy\.yaml$|infra/cellctl/tests/test_k3s_integration\.py$|infra/cellctl/tests/test_export_storage\.py$|infra/cellctl/src/cellctl/exports\.py$|infra/cellctl/src/cellctl/export_layout\.py$|src/exomem/cloud_(import[^/]*|export[^/]*|grant)\.py$|src/exomem/cell_backup\.py$|Dockerfile$|pyproject\.toml$|uv\.lock$|\.github/workflows/cloud-cellctl\.yml$|\.github/actions/free-runner-disk/)'
+          LIVE_K3S_PATTERN: '^"?(infra/helm/platform/(templates/|values\.schema\.json$|values\.validation\.yaml$|Chart\.(yaml|lock)$)|infra/cellctl/src/cellctl/manifests\.py$|infra/cellctl/src/cellctl/k8s_client\.py$|infra/key-custodian/src/keycustodian/cells\.py$|infra/ansible/roles/k3s/files/audit-policy\.yaml$|infra/cellctl/tests/test_k3s_integration\.py$|infra/cellctl/tests/test_export_storage\.py$|infra/cellctl/tests/test_executor_export_storage\.py$|infra/cellctl/tests/test_protected_export_publication\.py$|infra/cellctl/tests/fixtures/substrate-contract\.json$|infra/cellctl/src/cellctl/exports\.py$|infra/cellctl/src/cellctl/export_layout\.py$|src/evermatter/cloud_(import[^/]*|export[^/]*|grant|executor[^/]*|restore[^/]*|service_tls|service_config|writer_fence|binding_store|storage_binding|serving_registration|kubernetes|worker_identity|mount)\.py$|src/evermatter/cell_backup\.py$|tests/test_hosted_k3s_admission\.py$|Dockerfile$|pyproject\.toml$|uv\.lock$|\.github/workflows/cloud-cellctl\.yml$|\.github/actions/free-runner-disk/)'
         run: |
           case "$EVENT" in
             # Reusable workflows retain the full-CI caller's scheduled event.
@@ -296,6 +333,20 @@ jobs:
             EXOMEM_RELEASE_BUILD_TIME=${{ steps.import-meta.outputs.build_time }}
           cache-from: type=gha,scope=cloud-k3s
           cache-to: type=gha,mode=max,scope=cloud-k3s
+      # The protected executor scenario runs the platform's executor from its own slim
+      # target, not from the cell image.
+      - name: Build the protected executor image
+        if: matrix.suite == 'protected-import'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        timeout-minutes: 25
+        with:
+          context: .
+          target: protected-executor
+          load: true
+          push: false
+          tags: cellctl-protected-executor:ci-${{ github.sha }}
+          cache-from: type=gha,scope=cloud-k3s-executor
+          cache-to: type=gha,mode=max,scope=cloud-k3s-executor
       # The export transport tests need a real S3 store with encryption at
       # rest; this MinIO uses the live suite's pinned image and a KMS key.
       - name: Start the MinIO for the export transport tests
@@ -316,17 +367,22 @@ jobs:
         env:
           RUN_CELLCTL_K3S_TEST: "1"
           CELLCTL_K3S_IMPORT_IMAGE: ${{ matrix.suite == 'protected-import' && format('cellctl-import-source:ci-{0}', github.sha) || '' }}
+          CELLCTL_K3S_PROTECTED_EXECUTOR_IMAGE: ${{ matrix.suite == 'protected-import' && format('cellctl-protected-executor:ci-{0}', github.sha) || '' }}
           PYTHONUNBUFFERED: "1"
           SUITE_GROUP: ${{ matrix.suite }}
           SUITE_SHARD: ${{ matrix.shard }}
           SUITE_SHARDS: ${{ matrix.shards }}
           # These fixed test identities partition the existing suite, including all their parameters.
-          # These tests run the product's own commands from the source-built image and belong to the
+          # These tests run the product's own commands from the source-built images and belong to the
           # protected-import group. The platform group runs every other case.
           PROTECTED_IMPORT_SELECTION: >-
             test_protected_import_waits_for_real_cleanup_pod_gc or
             test_owner_export_packs_the_real_volume_and_serves_one_verified_archive or
-            test_source_cell_subcommands_back_up_prune_and_restore
+            test_source_cell_subcommands_back_up_prune_and_restore or
+            test_protected_executor_refuses_a_worker_that_the_api_chain_does_not_confirm or
+            test_a_serving_pod_reaches_registration_and_unverifiable_storage_never_registers or
+            test_a_protected_export_of_a_stopped_cell_ends_at_the_storage_refusal or
+            test_protected_export_admission_accepts_the_rendered_jobs_and_refuses_a_borrowed_credential
         run: |
           selection="$PROTECTED_IMPORT_SELECTION"
           if test "$SUITE_GROUP" = platform; then
@@ -355,10 +411,27 @@ jobs:
           CELLCTL_TEST_S3_SECRET_KEY: export-proof-secret
           PYTHONUNBUFFERED: "1"
         run: |
-          uv run --frozen python -m pytest -q -s -rs -p no:cacheprovider tests/test_export_storage.py \
+          uv run --frozen python -m pytest -q -s -rs -p no:cacheprovider \
+            tests/test_export_storage.py tests/test_executor_export_storage.py \
             | tee "${RUNNER_TEMP}/export-storage.txt"
           if grep -q '^SKIPPED \[' "${RUNNER_TEMP}/export-storage.txt"; then
             echo "::error::the export transport suite was skipped"
+            exit 1
+          fi
+      # The publication test runs the three export phases from the source-built image over a real bucket and
+      # schema. One shard runs it because it needs no cluster; a skip (no image, no Docker) must fail the job.
+      - name: Protected export publication
+        if: matrix.suite == 'protected-import' && matrix.shard == 1
+        working-directory: infra/cellctl
+        shell: bash
+        env:
+          CELLCTL_K3S_IMPORT_IMAGE: cellctl-import-source:ci-${{ github.sha }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          uv run --frozen python -m pytest -q -s -rs -p no:cacheprovider tests/test_protected_export_publication.py \
+            | tee "${RUNNER_TEMP}/export-publication.txt"
+          if grep -q '^SKIPPED \[' "${RUNNER_TEMP}/export-publication.txt"; then
+            echo "::error::the protected export publication test was skipped"
             exit 1
           fi
       - name: Upload live K3s evidence

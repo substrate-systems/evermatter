@@ -29,7 +29,7 @@ The derivation SHALL compute the scope set with the unchanged membership evaluat
 - **WHEN** a page is derived while the policy is blocked
 - **THEN** the store holds no scope-set row for the page
 - **AND** no reader reads the missing row as an empty scope set
-- **AND** recovery from the blocked policy moves the epoch, because the blocked fingerprint differs from the recovered one, so the pass derives the page
+- **AND** the store queues the page for the scope-set pass, so the pass derives the page once the policy recovers, also when recovery returns an epoch that the pass already finished
 
 #### Scenario: A fail-closed access file changes no row
 
@@ -170,7 +170,12 @@ A page that the stale route does not cover SHALL be a named exception, decided b
 
 ### Requirement: A request builds one admitted view and binds it to each connection
 
-The request SHALL build the admitted view once and hold it on the request scope. It SHALL hold whether a filter applies, a blocked state, a level for each distinct scope set, the named exceptions with their levels, the tombstone list, the sensitivity flag and the parsed access configuration with its fail-closed state. A blocked policy, an unresolved principal or an unavailable connector boundary SHALL give a filtering caller no rows.
+A request SHALL keep one admitted view per caller and purpose. Each view holds filter and blocked states, scope-set and named-exception levels, tombstones, the sensitivity flag and parsed access configuration with its fail-closed state. A blocked policy, unresolved principal or unavailable connector boundary SHALL give a filtering caller no rows.
+
+#### Scenario: A nested read uses its own caller and purpose
+
+- **WHEN** a request reads for another caller or purpose
+- **THEN** it uses that view and restores the previous binding when done
 
 #### Scenario: A blocked caller gets no rows
 
@@ -221,10 +226,11 @@ Converted store readers SHALL use governed views where no trusted access rule ap
 - **AND** skipped folders do not disclose names
 - **AND** the managed root marker uses admitted pages that the overview walk can count
 
-#### Scenario: A hub's visible inbound count is one statement
+#### Scenario: A hub reads its admitted owned rows in one statement
 
-- **WHEN** a restricted caller counts the visible inbound links of a page that thousands of pages link to
-- **THEN** one statement returns the count through the governed views, with no per-link decision in the request's code
+- **WHEN** a restricted caller counts links from thousands of owned pages to one page
+- **THEN** one statement reads the hub's admitted owned rows through the governed views, with no per-link decision for ordinary owned rows
+- **AND** eligible unowned sources and failed intents contribute through their admission decisions
 - **AND** the count equals that of the vault without the caller's withheld pages
 
 #### Scenario: An inbound line follows its source page's level
@@ -261,15 +267,27 @@ The target gate of `op_list_inbound_links` SHALL stay a reader-side check. A tar
 - **THEN** both return the same empty result
 - **AND** no source line or `raw_target` of any link is shown
 
+#### Scenario: An eligible unowned inbound source and competitor count
+
+- **WHEN** a released unowned source links to a target that the caller can see
+- **THEN** the source contributes its line and count
+- **AND** a released unowned page with that basename prevents a false unique match
+
 ### Requirement: Link candidates resolve for each view
 
-The store SHALL record each link candidate with its rank, keyed by the link's name key. For each view, the released candidates with the lowest rank SHALL win. One winner SHALL mean a resolved link, several SHALL mean an ambiguous link, and none SHALL mean an unresolved link. The result SHALL equal the ordered steps of the wikilink resolver run with the view's visibility.
+Each view SHALL resolve links as the wikilink resolver does with that view's visibility. A reader SHALL keep homonym-group re-resolution unless it proves equivalent resolution from ranked store rows. With that proof, the store SHALL record each candidate with its rank, keyed by the link's name key. One released candidate at the lowest rank resolves the link. Several are ambiguous. A link with zero released candidates is unresolved.
 
 #### Scenario: A withheld homonym changes the winner
 
-- **WHEN** a restricted caller reads a link whose lowest-rank candidate is withheld from that caller
-- **THEN** the link resolves to the released candidate with the lowest rank among the released ones, or is ambiguous or unresolved by the rule above
+- **WHEN** a restricted caller reads a link whose first candidate is withheld from that caller
+- **THEN** the link resolves among the released candidates in the resolver's order, or is ambiguous or unresolved by the rule above
 - **AND** the result equals the resolver run on the vault without the withheld page
+
+#### Scenario: The wikilink resolver can select an unowned root path
+
+- **WHEN** the wikilink resolver's input contains a released unowned exact-path match and a released managed relative-path match
+- **AND** no higher-precedence prior claim applies
+- **THEN** the resolver returns the released root-path page
 
 #### Scenario: An unresolved link follows the reader's placeholder rule
 
@@ -279,7 +297,7 @@ The store SHALL record each link candidate with its rank, keyed by the link's na
 
 #### Scenario: A new homonym adds one row
 
-- **WHEN** a new page shares a name with pages that other pages already link
+- **WHEN** ranked store rows serve link resolution and a new page shares a name with pages that other pages already link
 - **THEN** the store adds one candidate row for that name
 - **AND** it does not rewrite the rows of the pages that link the name
 
@@ -328,9 +346,9 @@ CI SHALL run the authorizer in record mode and fail on a protected read outside 
 - **THEN** SQLite refuses the statement with an error
 - **AND** no row reaches the reader
 
-### Requirement: A schema-walk registry classifies every table of a guarded file
+### Requirement: A schema-walk registry classifies every table of the store file
 
-The guard SHALL cover the vault store database file and each file that a later batch adds, and no sidecar file before then. One registry in code SHALL map each table to governed or trusted views, or exclude it with a reason. A CI schema-walk check SHALL list the tables with `PRAGMA table_list`, let an FTS5 shadow table follow its virtual table, fail on any table with no entry, and decide nothing by column names.
+The guard SHALL cover the vault store database file and no sidecar file. One registry in code SHALL map each table of the store file to governed or trusted views, or exclude it with a reason. A CI schema-walk check SHALL list the tables with `PRAGMA table_list`, let an FTS5 shadow table follow its virtual table, fail on any table with no entry, and decide nothing by column names.
 
 #### Scenario: CI fails on a table with no registry entry
 
@@ -338,15 +356,66 @@ The guard SHALL cover the vault store database file and each file that a later b
 - **THEN** the schema-walk check fails and names the table
 - **AND** a table in a sidecar file that no batch has added is not walked
 
+### Requirement: A sidecar reader takes the page cut
+
+A sidecar file that a batch adds SHALL get its own registry and the same schema-walk check. Its registry SHALL classify each table as cut at a floor or excluded with a reason. A filtering caller's reader of that file SHALL apply the request's page cut instead of an authorizer.
+
+#### Scenario: A sidecar reader cuts withheld pages before it ranks
+
+- **WHEN** a filtering caller's semantic or activation read reaches the embedding sidecar, the working-set index or the context catalogue
+- **THEN** the reader applies the request's page cut before any top-k, count or ranking statistic
+- **AND** a passage search serves only a caller with whole-namespace content authority, so no caller with a withheld page ranks passages
+
+#### Scenario: A new sidecar table needs a registry entry
+
+- **WHEN** a sidecar file that a batch added holds a table that its registry does not list
+- **THEN** the schema-walk check fails and names the table
+
+### Requirement: A restricted request takes one page cut per floor
+
+A filtering caller's store-mode request SHALL decide each stored page by membership in one page cut per floor (D9). A kept cut SHALL serve only while every input it was read from is unchanged. A restricted reader SHALL instead keep its per-path filter, and answer as before this change, while admission rows are behind, when the caller's view withholds every page, or while a writer is bound.
+
+#### Scenario: A kept cut is read again after any input changes
+
+- **WHEN** one input of a kept cut changes, such as a commit, a scope-set pass, a policy edit or another caller term
+- **THEN** the next request reads the cut again instead of reusing it
+
+#### Scenario: A stored page costs no release decision of its own
+
+- **WHEN** a filtering caller's `find`, unit lane, activation or listing reads pages that the store holds
+- **THEN** no stored page is decided one by one before the terminal postfilter
+
+#### Scenario: A reader keeps its per-path filter in the three fallback cases
+
+- **WHEN** a filtering caller reads while admission rows are behind, or its view withholds every page at once, or a writer is bound
+- **THEN** the reader decides each page with its per-path filter and takes no cut
+- **AND** its answer equals the answer it gave before this change
+
+### Requirement: A restricted caller reads the generated listings without withheld pages
+
+A filtering caller SHALL read a generated listing without entries that name a withheld page or no page, with counts of released pages only, under the hash of that text (D9).
+
+#### Scenario: A withheld page leaves no trace in a restricted caller's listing
+
+- **WHEN** a restricted caller reads the top index, whose recent activity names a withheld page as inline code, and its Notes counts include withheld pages
+- **THEN** the answer holds no entry for the withheld page and counts only released pages
+- **AND** it holds no entry that names a folder holding only withheld pages, in backticks or as plain text
+- **AND** its hash differs from the stored listing's, so a write that guards on it does not overwrite the stored listing
+
+#### Scenario: A moved page's old name stays out
+
+- **WHEN** a listing entry names a page under a name that no page answers to any more
+- **THEN** a restricted caller's listing omits the entry
+
 ### Requirement: StoreSnapshot methods read by their use
 
-Governance, builders, writer checks and reads of caller-named paths MAY use trusted views. `children`, `page_paths` and `page_bodies_before` SHALL use trusted views. Shared listings SHALL keep trusted views for writers and builders. Caller-facing trusted reads SHALL filter each page before returning or counting it. Task 6.4 SHALL move caller-facing listings to governed views.
+Governance, builders, writer checks and reads of caller-named paths MAY use trusted views. `children`, `page_paths` and `page_bodies_before` SHALL use trusted views. Shared listings SHALL keep trusted views for writers and builders. Caller-facing trusted reads SHALL filter each page before returning or counting it. A caller-facing listing SHALL read a trusted view and decide each stored page from the caller's `released_pages` cut (task 6.4).
 
 #### Scenario: A listing counts only pages the caller can see
 
 - **WHEN** a filtering caller lists pages or folder counts through `StoreSnapshot`
 - **THEN** the listing filters its rows before it counts or returns any page
-- **AND** after task 6.4 converts the listing, it reads governed views
+- **AND** the listing reads a trusted view and decides each stored page from the caller's `released_pages` cut, with no release decision of its own for that page
 
 ### Requirement: Limits and cuts depend on no withheld row
 

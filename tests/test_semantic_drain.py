@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import deferred_index, embeddings, index_sync, runtime_resources
+from evermatter import deferred_index, embeddings, index_sync, runtime_resources
 
 
 def test_final_join_includes_a_bulk_worker_assigned_while_dispatcher_exits(tmp_path):
     """Shutdown must join work the dispatcher assigns after final joining begins."""
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
     owner = semantic_drain.SemanticDrain(tmp_path)
     release_dispatcher = threading.Event()
@@ -57,11 +57,11 @@ def test_final_join_includes_a_bulk_worker_assigned_while_dispatcher_exits(tmp_p
 
 def test_small_receipt_publishes_while_bulk_parent_is_still_running(vault: Path, monkeypatch) -> None:
     """The former whole-parent replay owner left every new small save behind it."""
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     bulk = vault / "Knowledge Base/bulk.md"
     small = vault / "Knowledge Base/small.md"
     bulk.write_text("# Bulk\n\n" + "paragraph\n\n" * 300, encoding="utf-8")
@@ -101,7 +101,7 @@ def test_small_receipt_publishes_while_bulk_parent_is_still_running(vault: Path,
 
 def test_durable_small_receipt_wakes_without_waiting_for_terminal(vault: Path, monkeypatch) -> None:
     """Slow terminal/advisory work must not leave published debt unhinted."""
-    from exomem import semantic_drain, writer_lease
+    from evermatter import semantic_drain, writer_lease
 
     target = vault / "Knowledge Base/small.md"
     target.write_text("# Small\n\nA new fact.\n", encoding="utf-8")
@@ -125,11 +125,11 @@ def test_durable_small_receipt_wakes_without_waiting_for_terminal(vault: Path, m
 
 def test_stopped_attempt_cannot_retire_or_delay_a_superseding_edit(vault: Path, monkeypatch) -> None:
     """Shutdown during encoding leaves exact newer custody intact for restart."""
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     target = vault / "Knowledge Base/bulk.md"
     target.write_text("# Bulk\n\n" + "paragraph\n\n" * 300, encoding="utf-8")
     rel = target.relative_to(vault).as_posix()
@@ -163,8 +163,8 @@ def test_stopped_attempt_cannot_retire_or_delay_a_superseding_edit(vault: Path, 
 
 def test_service_replay_leaves_exact_custody_to_the_single_owner(vault: Path, monkeypatch) -> None:
     """Warmup and reconcile must neither encode nor retire debt from mtime."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     target = vault / "Knowledge Base/replay.md"
     target.write_text("# Replay\n", encoding="utf-8")
     rel = target.relative_to(vault).as_posix()
@@ -178,12 +178,12 @@ def test_service_replay_leaves_exact_custody_to_the_single_owner(vault: Path, mo
 
 def test_service_derived_custody_waits_for_exact_publication(vault: Path, monkeypatch) -> None:
     """Queue handoff and component memo cannot stand in for indexed after-state."""
-    from exomem import semantic_drain
-    from exomem.derived_receipts import DerivedComponent
+    from evermatter import semantic_drain
+    from evermatter.derived_receipts import DerivedComponent
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     target = vault / "Knowledge Base/derived.md"
     target.write_text("# Derived\n", encoding="utf-8")
     rel = target.relative_to(vault).as_posix()
@@ -200,10 +200,10 @@ def test_service_derived_custody_waits_for_exact_publication(vault: Path, monkey
 
 def test_occupied_bulk_receipts_do_not_consume_small_execution_slots(vault: Path, monkeypatch) -> None:
     """A lost/coalesced hint must not leave small debt behind skipped imports."""
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     paths = []
     for number in range(semantic_drain.TURN_LIMIT + 2):
         path = vault / f"Knowledge Base/import-{number:02d}.md"
@@ -224,10 +224,10 @@ def test_occupied_bulk_receipts_do_not_consume_small_execution_slots(vault: Path
 @pytest.mark.parametrize("bulk_name, save_prefix", [("a-import", "z-save"), ("z-import", "a-save")])
 def test_continuous_small_hints_cannot_starve_older_durable_bulk(vault: Path, monkeypatch, bulk_name, save_prefix) -> None:
     """Fresh saves must leave an admission opportunity for unhinted import debt."""
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     bulk = vault / f"Knowledge Base/{bulk_name}.md"
     bulk.write_text("# Import\n\n" + "bulk text\n" * 200, encoding="utf-8")
     bulk_rel = bulk.relative_to(vault).as_posix()
@@ -261,7 +261,7 @@ def test_continuous_small_hints_cannot_starve_older_durable_bulk(vault: Path, mo
 
 def test_scan_revisits_skipped_bulk_despite_refusals_and_continuous_arrivals(vault: Path, monkeypatch) -> None:
     """Hint overflow and a tied clock must not strand bulk behind a moving tail."""
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
     monkeypatch.setattr(deferred_index.time, "time", lambda: 1000.0)
     monkeypatch.setattr(semantic_drain, "preparation_policy", lambda _root: "policy")
@@ -350,7 +350,7 @@ def _loop_sleeps(owner, turns: int) -> list[float]:
 
 
 def _queue_refused(vault: Path, count: int, *, policy: str = "policy") -> None:
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
     for number in range(count):
         rel = f"Knowledge Base/refused-{number:03d}.md"
@@ -364,7 +364,7 @@ def _queue_refused(vault: Path, count: int, *, policy: str = "policy") -> None:
 
 def test_input_gated_refusal_does_not_drive_the_one_second_cadence(vault: Path, monkeypatch) -> None:
     """A parent refused for budget waits for changed input; rescanning it every second is idle CPU."""
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
     monkeypatch.setattr(semantic_drain, "preparation_policy", lambda _root: "policy")
     _queue_refused(vault, 1)
@@ -373,7 +373,7 @@ def test_input_gated_refusal_does_not_drive_the_one_second_cadence(vault: Path, 
 
 def test_refused_backlog_filling_exactly_one_page_settles_to_the_idle_poll(vault: Path, monkeypatch) -> None:
     """A last page that is exactly full is still the end of the sweep, not a reason to poll at 1 Hz."""
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
     monkeypatch.setattr(semantic_drain, "preparation_policy", lambda _root: "policy")
     _queue_refused(vault, semantic_drain.SCAN_LIMIT)
@@ -384,7 +384,7 @@ def test_retry_written_behind_the_sweep_cursor_wakes_the_loop_when_due(vault: Pa
     """A retry on an already-swept row is still due on time; a backlog past one page keeps the fast cadence."""
     import time
 
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
     monkeypatch.setattr(semantic_drain, "preparation_policy", lambda _root: "policy")
     _queue_refused(vault, semantic_drain.SCAN_LIMIT + 1)
@@ -401,7 +401,7 @@ def test_time_gated_retry_wakes_the_loop_when_it_falls_due(vault: Path, monkeypa
     """Dropping the cadence must not park a due retry behind a full idle poll."""
     import time
 
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
     monkeypatch.setattr(semantic_drain, "preparation_policy", lambda _root: "policy")
     rel = "Knowledge Base/retry.md"
@@ -416,7 +416,7 @@ def test_receipt_held_back_by_the_occupied_bulk_slot_idles_and_the_bulk_finishin
     vault: Path, monkeypatch
 ) -> None:
     """Polling cannot free the slot; the bulk thread's own wake is what resumes the sweep."""
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
     monkeypatch.setattr(semantic_drain, "preparation_policy", lambda _root: "policy")
     monkeypatch.setattr(semantic_drain, "_small_parent", lambda *_a: False)
@@ -433,3 +433,37 @@ def test_receipt_held_back_by_the_occupied_bulk_slot_idles_and_the_bulk_finishin
     owner._bulk(receipt, "signature", "policy")
     assert owner._bulk_path is None
     assert owner._wake.is_set()
+
+
+@pytest.mark.parametrize("name", ["log.md", "index.md"])
+def test_a_page_that_is_never_embedded_owes_no_semantic_work(vault: Path, monkeypatch, name) -> None:
+    """Nothing publishes vectors for such a page, so a queued row would be retried without end."""
+    from evermatter import semantic_drain
+    from evermatter.derived_receipts import DerivedComponent
+
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    target = vault / "Knowledge Base" / name
+    target.write_text("# Navigation\n", encoding="utf-8")
+    rel = target.relative_to(vault).as_posix()
+    receipt = SimpleNamespace(batch_id="batch", canonical_generation="generation", paths=[
+        SimpleNamespace(rel_path=rel, before_hash="before", after_hash="after")])
+
+    assert semantic_drain.request(vault, [target], edited=True) == 0
+    assert index_sync.converge_derived_component(vault, receipt, DerivedComponent.EMBEDDINGS) is True
+    assert deferred_index.snapshot(vault) == []
+
+
+def test_a_stuck_row_for_a_page_that_is_never_embedded_is_retired(vault: Path, monkeypatch) -> None:
+    """An earlier release could leave such a row, so the next read of the queue drops it."""
+    log = vault / "Knowledge Base/log.md"
+    log.write_text("# Log\n", encoding="utf-8")
+    rel = log.relative_to(vault).as_posix()
+    with monkeypatch.context() as earlier_release:
+        earlier_release.setattr(deferred_index, "_semantic_admission", lambda *_: True)
+        [stuck] = deferred_index.add_receipts(vault, [rel])
+        deferred_index.retry_semantic(vault, stuck, failure_code="embedding_failed")
+        assert [row.rel_path for row in deferred_index.snapshot(vault)] == [rel]
+
+    assert deferred_index.snapshot(vault) == []

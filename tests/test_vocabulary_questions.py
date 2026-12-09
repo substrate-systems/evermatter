@@ -9,9 +9,11 @@ import pytest
 from _public_call import public_call
 from starlette.testclient import TestClient
 
-from exomem import (
+from evermatter import (
     commands,
+    context_refs,
     epistemic_graph,
+    memory_refs,
     mutation_terminal,
     relation_registry,
     semantic_contract,
@@ -20,9 +22,9 @@ from exomem import (
     vocabulary_review,
     writer_lease,
 )
-from exomem.governance.principal import library_scope
-from exomem.vocabulary_state import VocabularyState
-from exomem.vocabulary_workflow import Evidence, make_item
+from evermatter.governance.principal import library_scope
+from evermatter.vocabulary_state import VocabularyState
+from evermatter.vocabulary_workflow import Evidence, make_item
 
 _ANCHOR = "Knowledge Base/Notes/meaning-question.md"
 _IDENTITY = "00000000-0000-4000-8000-000000000001"
@@ -47,11 +49,11 @@ def _anchor(
 def test_meaning_question_cannot_write_in_a_read_only_cloud_cell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     path = _anchor(tmp_path)
     command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "review_memory")
-    monkeypatch.setenv("EXOMEM_CLOUD_READ_ONLY", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY", "1")
     with library_scope(), pytest.raises(OpError) as raised:
         writer_lease.invoke_command(
             command, tmp_path, mode="vocabulary", path=path,
@@ -133,7 +135,7 @@ def test_unique_current_graph_anchor_uses_stable_memory_ref(tmp_path: Path) -> N
     )
 
     assert set(result["item"]["target_versions"]) == {
-        "exomem://memory/00000000-0000-4000-8000-000000000001"
+        memory_refs.memory_ref("00000000-0000-4000-8000-000000000001")
     }
 
 
@@ -213,7 +215,7 @@ def test_relation_question_binds_the_exact_current_queue_pair(
             },
         )
         epistemic_graph.EpistemicGraphIndex(tmp_path).rebuild_all()
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.build_corpus_context(tmp_path)
     queue = commands.op_review_memory(tmp_path, mode="relation-queue")
     candidate = next(
@@ -234,8 +236,8 @@ def test_relation_question_binds_the_exact_current_queue_pair(
 
     item = result["item"]
     assert set(item["target_versions"]) == {
-        "exomem://memory/00000000-0000-4000-8000-000000000001",
-        "exomem://memory/00000000-0000-4000-8000-000000000002",
+        memory_refs.memory_ref("00000000-0000-4000-8000-000000000001"),
+        memory_refs.memory_ref("00000000-0000-4000-8000-000000000002"),
     }
     assert {entry["origin"] for entry in item["evidence"]} == {"agent-meaning-question"}
     assert result["application_route"] == {
@@ -338,7 +340,7 @@ def test_relation_question_refuses_wrong_or_withheld_endpoint_without_state_writ
     )
     with library_scope():
         epistemic_graph.EpistemicGraphIndex(tmp_path).rebuild_all()
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.build_corpus_context(tmp_path)
     queue = commands.op_review_memory(tmp_path, mode="relation-queue")
     candidate = next(
@@ -393,7 +395,10 @@ def test_relation_question_refuses_wrong_or_withheld_endpoint_without_state_writ
             family="relation-type/v1",
             relation_ref=candidate["ref"],
         )
-    assert b"exomem://review/vocabulary/" not in state_path.read_bytes()
+    assert not any(
+        f"{scheme}://review/vocabulary/".encode() in state_path.read_bytes()
+        for scheme in context_refs.SCHEMES
+    )
 
 
 def test_relation_question_refuses_an_endpoint_changed_after_its_decision(
@@ -426,7 +431,7 @@ def test_relation_question_refuses_an_endpoint_changed_after_its_decision(
             },
         )
         epistemic_graph.EpistemicGraphIndex(tmp_path).rebuild_all()
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.build_corpus_context(tmp_path)
     queue = commands.op_review_memory(tmp_path, mode="relation-queue")
     candidate = next(
@@ -509,7 +514,7 @@ def test_relation_question_rechecks_dismissal_while_observing(
     )
     with library_scope():
         epistemic_graph.EpistemicGraphIndex(tmp_path).rebuild_all()
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.build_corpus_context(tmp_path)
     queue = commands.op_review_memory(tmp_path, mode="relation-queue")
     candidate = next(
@@ -545,7 +550,10 @@ def test_relation_question_rechecks_dismissal_while_observing(
             ref=candidate["ref"],
         )
     state_path = VocabularyState(tmp_path).store.path
-    assert b"exomem://review/vocabulary/" not in state_path.read_bytes()
+    assert not any(
+        f"{scheme}://review/vocabulary/".encode() in state_path.read_bytes()
+        for scheme in context_refs.SCHEMES
+    )
 
 
 def test_directed_relation_questions_keep_an_applying_forward_binding(
@@ -574,7 +582,7 @@ def test_directed_relation_questions_keep_an_applying_forward_binding(
             {"schema_version": 1, "extensions": {"venue.hosts": extension}},
         )
         epistemic_graph.EpistemicGraphIndex(tmp_path).rebuild_all()
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.build_corpus_context(tmp_path)
     queue = commands.op_review_memory(tmp_path, mode="relation-queue")
     candidates = {
@@ -756,9 +764,9 @@ def test_question_variant_reaches_same_leaf_over_mcp_rest_and_cli(
 ) -> None:
     from conftest import initialize_vault_state_offline
 
-    from exomem import server as server_module
-    from exomem.__main__ import main
-    from exomem.init import init_vault
+    from evermatter import server as server_module
+    from evermatter.__main__ import main
+    from evermatter.init import init_vault
 
     vault = tmp_path / "vault"
     init_vault(vault)
@@ -771,15 +779,15 @@ def test_question_variant_reaches_same_leaf_over_mcp_rest_and_cli(
         "family": "relation-type/v1",
     }
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "test-key")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-key")
 
     direct = commands.op_review_memory(vault, **request)
     mcp = server_module.build_server(require_auth=False)

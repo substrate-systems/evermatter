@@ -20,12 +20,13 @@ from test_governance_egress import _external, _reset_caches
 from test_working_set_index import _seed_planning
 from test_working_set_withheld_twins import _withhold
 
-from exomem import (
+from evermatter import (
     activation_conventions,
     commands,
     context_catalogue,
     context_views,
     lexstore,
+    memory_refs,
     query_log,
     served_context,
     skills_context,
@@ -33,9 +34,9 @@ from exomem import (
     vault_skills,
     working_set_runtime,
 )
-from exomem._hooks import exomem_retrieve_nudge as hook
-from exomem.governance import principal
-from exomem.writer_lease import invoke_command
+from evermatter._hooks import exomem_retrieve_nudge as hook
+from evermatter.governance import principal
+from evermatter.writer_lease import invoke_command
 
 KB = "Knowledge Base"
 ZETA = f"{KB}/Skills/zeta/SKILL.md"
@@ -59,7 +60,7 @@ def _refresh(root: Path) -> None:
 
 @pytest.fixture
 def skills_vault(tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _seed(tmp_path)
     _skill(tmp_path, ZETA, "zeta", "Use when tuning the zeta engine. Never otherwise.", "Steps for the zeta engine tuning.\n")
     _skill(tmp_path, ALPHA, "alpha", "Use when [[mooring-lines]] are rated. Ask first.")
@@ -129,7 +130,7 @@ def test_an_edited_skill_reaches_the_next_turn_under_a_new_generation(skills_vau
 
 
 def test_the_off_switch_removes_the_block(skills_vault, monkeypatch):
-    monkeypatch.setenv("EXOMEM_ACTIVATION_SKILLS", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_SKILLS", "off")
 
     assert "skills" not in _activate(skills_vault)
 
@@ -148,7 +149,7 @@ def test_a_skills_failure_leaves_the_map_and_turn_context_available(skills_vault
 
 def test_the_skills_block_takes_nothing_from_the_turn_allowance(skills_vault, monkeypatch):
     with_skills = _activate(skills_vault)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_SKILLS", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_SKILLS", "off")
     without = _activate(skills_vault)
 
     assert with_skills["skills"]["state"] == "ready"
@@ -217,7 +218,7 @@ def test_a_store_enrolled_vault_serves_a_skill_page_that_has_an_identity(skills_
 
     assert block["state"] == "ready"
     zeta = next(item for item in block["items"] if item["name"] == "zeta")
-    assert zeta["ref"].startswith("exomem://memory/")
+    assert zeta["ref"] == memory_refs.memory_ref("0b5f3a52-4c1e-4d8e-9a8f-2f7c1d9e6a10")
 
 
 def test_a_catalogue_from_before_skills_rebuilds_and_lists_them(skills_vault):
@@ -420,7 +421,7 @@ def _topic_skill(root: Path, name: str, *topics: str) -> str:
 @pytest.fixture
 def domain_vault(tmp_path, monkeypatch):
     """A registry with media > games, music and cooking, a profile page for each, and no skill or collection yet."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _seed_profiles(tmp_path)
     _set_profile_budgets(tmp_path)
     initialize_vault_state_offline(tmp_path, source="catalogue overflow fixture")
@@ -694,7 +695,7 @@ def test_an_unchanged_response_fills_an_offers_row_that_was_never_written(skills
 
 def test_a_catalogue_skill_read_after_a_recall_shows_as_opened_in_the_owner_readout(skills_vault, tmp_path, monkeypatch):
     """The readout of a default install: a recall offers the catalogue, `read_memory` opens one skill, the owner sees it."""
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setattr(query_log, "_disabled", lambda: False)  # the suite turns local logging off
     _activate(skills_vault)
 

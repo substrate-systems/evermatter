@@ -6,7 +6,14 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
 
-from exomem.vault_store import derivation, lineage_claims, lineage_plan, page_lifetimes, read, write
+from evermatter.vault_store import (
+    derivation,
+    lineage_claims,
+    lineage_plan,
+    page_lifetimes,
+    read,
+    write,
+)
 
 SOURCE = "Knowledge Base/Sources/Clinic visit.md"
 RENAMED = "Knowledge Base/Sources/Clinic visit 2026.md"
@@ -67,7 +74,7 @@ def test_a_prose_edit_to_an_unbound_page_needs_no_preparation(stored, writer):  
 
 
 def test_a_staged_edit_binds_its_source_and_the_note_inherits_a_later_raise(stored, writer):  # noqa: F811
-    from exomem.vault_store import lineage_stage, page_sensitivity
+    from evermatter.vault_store import lineage_stage, page_sensitivity
 
     write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
     before = "---\ntype: note\n---\n# Report\n"
@@ -102,7 +109,7 @@ def test_a_staged_edit_binds_its_source_and_the_note_inherits_a_later_raise(stor
     # A rollback keeps the binding by path and claim key, since page identities do not outlive the store.
     import json
 
-    from exomem.vault_store import rollback
+    from evermatter.vault_store import rollback
 
     export = stored.parent / "lineage-export"
     export.mkdir()
@@ -147,7 +154,7 @@ def test_a_commit_refuses_when_a_cited_source_changed_after_the_plan(stored, wri
 def test_a_preparation_left_uncommitted_holds_the_slot_only_until_its_lease_ends(stored, writer):  # noqa: F811
     import pytest
 
-    from exomem.vault_store import lineage_stage
+    from evermatter.vault_store import lineage_stage
 
     write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
     other = "Knowledge Base/Notes/Other.md"
@@ -171,7 +178,7 @@ def test_a_preparation_left_uncommitted_holds_the_slot_only_until_its_lease_ends
 def test_a_new_claim_rule_reads_proofs_as_unresolved_until_derive_moves_them_onto_it(
     stored, writer, monkeypatch,  # noqa: F811
 ):
-    from exomem.vault_store import page_sensitivity
+    from evermatter.vault_store import page_sensitivity
 
     write.commit(writer, put(NOTE, b"---\ntype: note\nsensitivity: [health]\n---\n# Report\n"))
     derivation.drain(stored, writer)
@@ -194,7 +201,7 @@ def test_a_new_claim_rule_reads_proofs_as_unresolved_until_derive_moves_them_ont
 def test_a_refused_write_frees_its_slot_and_the_runner_clears_an_abandoned_one(stored, writer):  # noqa: F811
     import pytest
 
-    from exomem.vault_store import lineage_stage
+    from evermatter.vault_store import lineage_stage
 
     write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
     derivation.drain(stored, writer)
@@ -227,7 +234,7 @@ def test_a_refused_write_frees_its_slot_and_the_runner_clears_an_abandoned_one(s
 
 
 def test_the_runner_walks_a_slot_its_requester_left_unsealed(stored, writer):  # noqa: F811
-    from exomem.vault_store import lineage_stage
+    from evermatter.vault_store import lineage_stage
 
     write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
     # A chain of citers outlasts the slices a requester always takes, so the walk is left unsealed.
@@ -254,7 +261,7 @@ def test_the_runner_walks_a_slot_its_requester_left_unsealed(stored, writer):  #
 
 
 def test_a_claim_with_no_target_resolves_again_on_the_next_authored_write(stored, writer):  # noqa: F811
-    from exomem.vault_store import lineage_stage
+    from evermatter.vault_store import lineage_stage
 
     with read.request_snapshot(stored), read.snapshot(stored) as view:
         base, = view.connection.execute("SELECT generation FROM lineage_head").fetchone()
@@ -276,7 +283,7 @@ def test_a_claim_with_no_target_resolves_again_on_the_next_authored_write(stored
 
 
 def test_a_new_citation_that_adds_no_class_stages_a_quiet_root(stored, writer):  # noqa: F811
-    from exomem.vault_store import lineage_stage
+    from evermatter.vault_store import lineage_stage
 
     second = "Knowledge Base/Sources/Follow-up.md"
     write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
@@ -300,7 +307,7 @@ def test_a_new_citation_that_adds_no_class_stages_a_quiet_root(stored, writer): 
                                                                  item.generation) for item in planned.inputs),
                                            lineage_guard=planned.guard, lineage_subject=NOTE))
     derivation.drain(stored, writer)
-    from exomem.vault_store import page_sensitivity
+    from evermatter.vault_store import page_sensitivity
 
     with read.request_snapshot(stored), read.snapshot(stored) as view:
         proof = page_sensitivity.current(view.connection, [(NOTE, identity)])[(NOTE, identity)]

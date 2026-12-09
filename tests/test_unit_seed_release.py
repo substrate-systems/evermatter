@@ -27,9 +27,9 @@ from test_semantic_unit_graph import (
     _unit_context_fixture,
 )
 
-from exomem import commands, epistemic_graph, semantic_index, server
-from exomem.governance import egress, membership, policy
-from exomem.governance import principal as principal_module
+from evermatter import commands, context_refs, epistemic_graph, semantic_index, server
+from evermatter.governance import egress, membership, policy
+from evermatter.governance import principal as principal_module
 
 SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
@@ -155,7 +155,7 @@ def test_denied_earlier_vocabulary_cannot_select_the_admitted_unit_meaning(
 ):
     from test_connector_boundary import SCOPE
 
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter.vocabulary import instances, registry_spec
 
     full, limited = private_instances("full"), private_instances("limited")
     hidden = vault / "Knowledge Base/Notes/aa-private.md"
@@ -196,7 +196,7 @@ def test_denied_earlier_vocabulary_cannot_select_the_admitted_unit_meaning(
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _reset_caches()
     yield
     _reset_caches()
@@ -234,12 +234,12 @@ def _remove_page(root: Path) -> None:
 
 
 def _rest_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", REST_KEY)
-    monkeypatch.setenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", "team.cloudflareaccess.example")
-    monkeypatch.setenv("EXOMEM_CF_ACCESS_AUD", "synthetic-aud")
-    monkeypatch.setattr("exomem.cf_access.make_jwks_client", lambda _team: object())
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", REST_KEY)
+    monkeypatch.setenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "team.cloudflareaccess.example")
+    monkeypatch.setenv("EVERMATTER_CF_ACCESS_AUD", "synthetic-aud")
+    monkeypatch.setattr("evermatter.cf_access.make_jwks_client", lambda _team: object())
     monkeypatch.setattr(
-        "exomem.cf_access.verified_claims",
+        "evermatter.cf_access.verified_claims",
         lambda token, **_kw: {"iss": CF_ISSUER, "sub": CF_SUBJECT} if token == "cf-jwt" else None,
     )
     return TestClient(server.build_server(require_auth=False).http_app())
@@ -372,7 +372,7 @@ def _idless_seeds(vault: Path) -> list[str]:
     _reset_caches()
     state = semantic_index.current_parent_index_state(vault, NOID)
     real = [unit.unit_ref for unit in state.document.units if unit.unit_ref]
-    assert real and real[0].startswith("exomem://vault/"), real
+    assert real and real[0].startswith(f"{context_refs.SCHEME}://vault/"), real
     return [
         *real,
         f"exomem://vault/{quote(NOID)}#nope",

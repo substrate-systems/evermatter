@@ -22,6 +22,8 @@ import pytest
 from canonical_snapshot import canonical_digests
 from conftest import initialize_vault_state_offline
 
+from evermatter import context_refs, structured_collections
+
 RECORDS_ID = "49622075-9ff4-4660-9ab7-414854b5bca2"
 PLANNING_ID = "2db90f18-70df-4e41-986e-2d7d7db1caca"
 RECORDS_REF = f"exomem://memory/{RECORDS_ID}"
@@ -89,7 +91,7 @@ def _binding(
 
 
 def test_selection_takes_active_committed_items_that_carry_evidence() -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     assert plan_progress.selects_item(_row()) is True
 
@@ -111,13 +113,13 @@ def test_selection_takes_active_committed_items_that_carry_evidence() -> None:
 def test_selection_excludes_everything_outside_the_reviewed_slice(
     overrides: dict[str, Any],
 ) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     assert plan_progress.selects_item(_row(**overrides)) is False
 
 
 def test_selection_excludes_an_area_because_it_carries_no_delivery_state() -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     row = _row(kind="area")
     for forbidden in ("status", "priority", "commitment", "horizon"):
@@ -127,7 +129,7 @@ def test_selection_excludes_an_area_because_it_carries_no_delivery_state() -> No
 
 
 def test_evidence_normalization_keeps_authored_order_and_drops_invalid() -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     row = _row(
         progress_evidence=[
@@ -149,7 +151,7 @@ def test_evidence_normalization_keeps_authored_order_and_drops_invalid() -> None
 
 
 def test_evidence_normalization_is_bounded() -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     row = _row(
         progress_evidence=[
@@ -162,7 +164,7 @@ def test_evidence_normalization_is_bounded() -> None:
 
 
 def test_divergence_reports_exact_non_negative_integers() -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     counts = plan_progress.divergence(
         [
@@ -186,7 +188,7 @@ def test_divergence_reports_exact_non_negative_integers() -> None:
 
 
 def test_divergence_never_produces_a_score_or_a_float() -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     counts = plan_progress.divergence(
         [_binding("progress", matched=9), _binding("completion", matched=0)]
@@ -197,7 +199,7 @@ def test_divergence_never_produces_a_score_or_a_float() -> None:
 
 
 def test_item_order_is_identity_only_and_carries_no_ranking() -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     items = [
         {"collection_id": "b", "plan_id": "2", "divergence": {"progress_observations": 99}},
@@ -339,7 +341,7 @@ def _committed(title: str, evidence: list[dict[str, str]], **extra: Any) -> dict
 
 
 def _build_vault(root: Path, *, worked: int = 2) -> None:
-    from exomem import planning, records
+    from evermatter import planning, records
 
     (root / "Knowledge Base").mkdir(parents=True, exist_ok=True)
     (root / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -364,7 +366,7 @@ def _build_vault(root: Path, *, worked: int = 2) -> None:
 
 
 def _add_plan(root: Path, item: Mapping[str, Any], plan_id: str | None = None) -> str:
-    from exomem import planning
+    from evermatter import planning
 
     return planning.add(
         root,
@@ -437,7 +439,7 @@ def _walk(payload: Any, key: Any = None) -> Any:
 
 
 def test_review_presents_intent_next_to_the_observed_counts(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path, worked=3)
     plan_id = _add_plan(
@@ -462,7 +464,7 @@ def test_review_presents_intent_next_to_the_observed_counts(tmp_path: Path) -> N
     assert result["bindings_truncated"] is False
     [item] = result["items"]
     assert item["plan_id"] == plan_id
-    assert item["plan_ref"] == f"exomem://plan/{PLANNING_ID}/{plan_id}"
+    assert item["plan_ref"] == structured_collections.plan_ref(PLANNING_ID, plan_id)
     assert item["intent"]["title"] == "Ship the thing"
     assert item["intent"]["status"] == "active"
     assert item["intent"]["commitment"] == "committed"
@@ -478,7 +480,7 @@ def test_review_presents_intent_next_to_the_observed_counts(tmp_path: Path) -> N
 
 
 def test_review_omits_items_outside_the_reviewed_slice(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     evidence = [{"collection": RECORDS_REF, "role": "progress", "view": "worked"}]
@@ -506,8 +508,8 @@ def test_review_omits_items_outside_the_reviewed_slice(tmp_path: Path) -> None:
 def test_absent_and_withheld_evidence_targets_are_indistinguishable(
     tmp_path: Path,
 ) -> None:
-    from exomem import plan_progress, records
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import plan_progress, records
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     _build_vault(tmp_path)
     records.create_collection(
@@ -552,7 +554,7 @@ def test_absent_and_withheld_evidence_targets_are_indistinguishable(
 
 
 def test_unknown_saved_view_is_a_bounded_reason(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _add_plan(
@@ -578,7 +580,7 @@ def test_unknown_saved_view_is_a_bounded_reason(tmp_path: Path) -> None:
 def test_planning_collection_named_as_evidence_reports_profile_mismatch(
     tmp_path: Path,
 ) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _add_plan(
@@ -599,7 +601,7 @@ def test_planning_collection_named_as_evidence_reports_profile_mismatch(
 def test_repeated_binding_executes_once_and_reports_identical_numbers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import plan_progress, record_governance
+    from evermatter import plan_progress, record_governance
 
     _build_vault(tmp_path, worked=2)
     evidence = [{"collection": RECORDS_REF, "role": "progress", "view": "worked"}]
@@ -625,7 +627,7 @@ def test_repeated_binding_executes_once_and_reports_identical_numbers(
 
 
 def test_execution_budget_truncates_explicitly(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _add_plan(
@@ -656,7 +658,7 @@ def test_item_limit_truncates_by_identity_not_by_arrival(tmp_path: Path) -> None
     afterwards, the retained set would be chosen by the Planning query's title
     sort. The retained set here distinguishes the two.
     """
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path, worked=3)
     ids = _seed_pinned_trio(tmp_path)
@@ -676,7 +678,7 @@ def test_item_limit_truncates_by_identity_not_by_arrival(tmp_path: Path) -> None
 
 
 def test_review_selector_restricts_to_one_planning_collection(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _add_plan(
@@ -699,7 +701,7 @@ def test_review_bounds_are_pinned_and_clamped() -> None:
     Pinned by value: a mutation that widens either default or drops the clamp
     would otherwise make "bounded independently of vault size" vacuous.
     """
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     assert plan_progress.DEFAULT_ITEM_LIMIT == 25
     assert plan_progress.MAX_ITEM_LIMIT == 100
@@ -716,7 +718,7 @@ def test_review_bounds_are_pinned_and_clamped() -> None:
 
 
 def test_unresolvable_selector_is_counted_not_silently_empty(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
 
@@ -731,7 +733,7 @@ def test_unresolvable_selector_is_counted_not_silently_empty(tmp_path: Path) -> 
 
 
 def test_records_collection_as_selector_is_counted_not_scanned(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
 
@@ -744,7 +746,7 @@ def test_records_collection_as_selector_is_counted_not_scanned(tmp_path: Path) -
 
 def test_planning_collection_that_refuses_its_query_is_counted(tmp_path: Path) -> None:
     """A refusing collection must leave a signal, not read as no divergence."""
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _add_plan(
@@ -791,8 +793,8 @@ item_schema:
 def test_unexpected_query_refusal_reports_query_unavailable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import plan_progress, record_governance
-    from exomem.structured_collections import CollectionError
+    from evermatter import plan_progress, record_governance
+    from evermatter.structured_collections import CollectionError
 
     _build_vault(tmp_path)
     _add_plan(
@@ -823,7 +825,7 @@ def test_undeclared_evidence_field_does_not_refuse_the_collection(
     tmp_path: Path,
 ) -> None:
     """A Planning manifest need not declare the optional evidence field."""
-    from exomem import plan_progress, planning
+    from evermatter import plan_progress, planning
 
     _build_vault(tmp_path)
     plain = "Knowledge Base/Planning/Plain/_collection.md"
@@ -868,7 +870,7 @@ def test_returned_sequence_is_identity_ordered_not_divergence_ordered(
     Three items bind views with very different match counts. If anything
     anywhere re-orders by divergence, this sequence changes.
     """
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path, worked=3)
     ids = _seed_pinned_trio(tmp_path)
@@ -891,7 +893,7 @@ def test_returned_sequence_is_identity_ordered_not_divergence_ordered(
 
 
 def test_review_leaves_the_vault_byte_identical(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path, worked=3)
     _add_plan(
@@ -917,8 +919,8 @@ def test_review_under_a_configured_audience_writes_only_governance_receipts(
     tmp_path: Path,
 ) -> None:
     """The kernel audits its own reads; the review still writes nothing itself."""
-    from exomem import plan_progress
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import plan_progress
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     _build_vault(tmp_path)
     _add_plan(
@@ -945,7 +947,7 @@ def test_review_under_a_configured_audience_writes_only_governance_receipts(
 
 
 def test_review_echoes_authored_health_and_proposes_nothing(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _add_plan(
@@ -969,7 +971,7 @@ def test_review_echoes_authored_health_and_proposes_nothing(tmp_path: Path) -> N
 
 
 def test_review_response_carries_no_score_shaped_value(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path, worked=3)
     _add_plan(
@@ -997,7 +999,7 @@ def test_aggregate_declaring_views_leak_no_statistic(tmp_path: Path) -> None:
 
     A bound view may declare any of them. None of it may reach the review.
     """
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path, worked=3)
     _add_plan(
@@ -1025,7 +1027,7 @@ def test_aggregate_declaring_views_leak_no_statistic(tmp_path: Path) -> None:
 
 
 def test_review_returns_no_record_rows_bodies_or_identities(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path, worked=2)
     _add_plan(
@@ -1056,7 +1058,7 @@ def test_review_returns_no_record_rows_bodies_or_identities(tmp_path: Path) -> N
 
 
 def test_review_produces_no_triageable_reference(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _add_plan(
@@ -1069,13 +1071,13 @@ def test_review_produces_no_triageable_reference(tmp_path: Path) -> None:
 
     result = plan_progress.review(tmp_path)
 
-    assert "exomem://review/" not in str(result)
+    assert not any(f"{scheme}://review/" in str(result) for scheme in context_refs.SCHEMES)
     assert not [key for key, _ in _walk(result) if key in {"ref", "fingerprint"}]
     assert not (tmp_path / "Knowledge Base" / "_Review").exists()
 
 
 def test_review_module_reaches_no_mutating_entry_point() -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     source = Path(plan_progress.__file__).read_text(encoding="utf-8")
 
@@ -1096,7 +1098,7 @@ def test_review_module_reaches_no_mutating_entry_point() -> None:
 
 
 def test_plan_progress_is_not_an_attention_category() -> None:
-    from exomem import attention, plan_progress
+    from evermatter import attention, plan_progress
 
     assert plan_progress.MODE not in attention.ATTENTION_CATEGORIES
     assert plan_progress.MODE not in attention.DEFAULT_ATTENTION_CATEGORIES
@@ -1108,7 +1110,7 @@ def test_plan_progress_is_not_an_attention_category() -> None:
 
 
 def test_review_memory_routes_the_plan_progress_mode(tmp_path: Path) -> None:
-    from exomem import commands, plan_progress
+    from evermatter import commands, plan_progress
 
     _build_vault(tmp_path)
     _add_plan(
@@ -1126,7 +1128,7 @@ def test_review_memory_routes_the_plan_progress_mode(tmp_path: Path) -> None:
 
 
 def test_review_memory_plan_progress_honours_path_and_limit(tmp_path: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     _build_vault(tmp_path)
     evidence = [{"collection": RECORDS_REF, "role": "progress", "view": "worked"}]
@@ -1149,7 +1151,7 @@ def test_plan_progress_round_trips_over_rest(
     """Surface parity: the generated command carries the mode to REST too."""
     from starlette.testclient import TestClient
 
-    from exomem import commands, graph_sync, server
+    from evermatter import commands, graph_sync, server
 
     initialize_vault_state_offline(tmp_path, source="plan progress REST fixture")
     _build_vault(tmp_path)
@@ -1171,10 +1173,10 @@ def test_plan_progress_round_trips_over_rest(
         tmp_path / "Knowledge Base" / "_Schema",
     )
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "plan-progress-key")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path))
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", raising=False)
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_AUD", raising=False)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "plan-progress-key")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path))
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_AUD", raising=False)
     # Direct fixture mutations precede this service lifetime.
     assert graph_sync.drain_active_rebuilds(timeout=5)
     client = TestClient(server.build_server(require_auth=False).http_app())
@@ -1201,7 +1203,7 @@ def test_attention_mode_is_unaffected_by_plan_progress(tmp_path: Path) -> None:
     an empty queue every exclusion assertion below would pass over nothing and
     would keep passing even if attention DID anchor on Planning items.
     """
-    from exomem import commands
+    from evermatter import commands
 
     _build_vault(tmp_path)
     _add_plan(
@@ -1229,14 +1231,14 @@ def test_attention_mode_is_unaffected_by_plan_progress(tmp_path: Path) -> None:
         "Knowledge Base/Sources/Observed Elsewhere.md"
     ]
     serialized = str(attention)
-    assert "exomem://plan/" not in serialized
+    assert not any(f"{scheme}://plan/" in serialized for scheme in context_refs.SCHEMES)
     assert "plan-progress" not in serialized
     assert "divergence" not in serialized
     assert "Diverging outcome" not in serialized
 
 
 def test_invalid_review_mode_names_plan_progress(tmp_path: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     (tmp_path / "Knowledge Base").mkdir()
 

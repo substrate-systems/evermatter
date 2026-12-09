@@ -8,14 +8,17 @@ directory walks that the request makes.
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
-from exomem import create_file, move_file, preserve, reserved_paths
-from exomem.file_watcher import FileWatcher
-from exomem.governance import artifact_census, egress, lifecycle, membership, policy
-from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+from evermatter import create_file, file_watcher, move_file, preserve, request_budget, reserved_paths
+from evermatter.file_watcher import FileWatcher
+from evermatter.governance import artifact_census, egress, lifecycle, membership, policy
+from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
+from evermatter.vault_store.importer import Importer, ImportReport
 
 KB = "Knowledge Base"
 WITHHELD_DIR = f"{KB}/Notes/Patterns"
@@ -63,7 +66,7 @@ def _write(vault: Path, rel: str, data: bytes = b"data") -> Path:
 
 def _publish(vault: Path) -> None:
     """What the running service does: a request wants the census, then the owner builds it."""
-    assert artifact_census.published_view(vault) is None
+    assert not artifact_census.request_census(vault).published
     watcher = FileWatcher(vault)
     watcher.arm_optional_recovery()
     watcher._publish_census_if_needed()
@@ -220,6 +223,132 @@ def test_an_unpublished_census_takes_the_walk_and_is_never_empty(
     assert artifact_census.published_view(vault) is None
 
 
+def test_a_cold_gate_obeys_its_deadline_while_indexing_pending_store_pages(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    pending = (f"{WITHHELD_DIR}/first-pending.md", f"{WITHHELD_DIR}/second-pending.md")
+    monkeypatch.setattr(artifact_census, "_store_page_paths", lambda _vault: pending)
+    budget = request_budget.RequestBudget(seconds=60)
+    add_file = artifact_census._Tables.add_file
+    indexed = []
+
+    def add_then_expire(tables, relative):
+        add_file(tables, relative)
+        if relative in pending:
+            indexed.append(relative)
+        if relative == pending[0]:
+            budget.deadline = time.monotonic()
+
+    monkeypatch.setattr(artifact_census._Tables, "add_file", add_then_expire)
+
+    with request_budget.checking(request_budget.ReadCheckpoint(budget, bound_disclosure=True)):
+        with pytest.raises(request_budget.ReadBudgetExhausted):
+            _gate(vault, "See second-pending.md.")
+    assert indexed == [pending[0]]
+    assert _gate(vault, "See second-pending.md.") == "See [withheld]."
+
+
+def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(
+    vault: Path, walks: list[str],
+) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/orchid-pending-import.txt")
+    entered, finish = threading.Event(), threading.Event()
+
+    class HeldImporter(Importer):
+        def sweep(self) -> ImportReport:
+            entered.set()
+            assert finish.wait(30)
+            return ImportReport()
+
+    watcher = FileWatcher(vault, importer=HeldImporter(vault))
+    assert watcher.start()
+    try:
+        assert entered.wait(10)
+        assert walks == []
+        text = "See orchid-pending-import.txt."
+        assert _gate(vault, text) == "See [withheld]."
+        assert artifact_census.published_view(vault) is None
+        watcher.start_census_publisher()
+
+        until = time.monotonic() + 10
+        while artifact_census.published_view(vault) is None and time.monotonic() < until:
+            time.sleep(0.01)
+        assert artifact_census.published_view(vault) is not None
+        assert not finish.is_set()
+        walks.clear()
+        assert _gate(vault, text) == "See [withheld]."
+        assert walks == []
+
+        observer = watcher._observer
+        assert observer is not None
+        emitters = tuple(observer.emitters)
+        assert emitters
+        for emitter in emitters:
+            emitter.stop()
+            emitter.join(timeout=10)
+        assert observer.is_alive() and watcher.promotion_observation_stamp() is None
+
+        _write(vault, f"{WITHHELD_DIR}/orchid-after-observer-loss.txt")
+        assert _gate(vault, "See orchid-after-observer-loss.txt.") == "See [withheld]."
+        assert artifact_census.published_view(vault) is None
+        assert "_walk_listings" in walks
+    finally:
+        finish.set()
+        watcher.stop()
+
+
+def test_store_polling_publishes_after_an_observed_watcher_restarts(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/orchid-restart.txt")
+    completed_walk, finish = threading.Event(), threading.Event()
+    walk = artifact_census._walk_census
+
+    class QuietImporter(Importer):
+        def sweep(self) -> ImportReport:
+            return ImportReport()
+
+    def held_walk(*args, **kwargs):
+        result = walk(*args, **kwargs)
+        if threading.current_thread() is publisher:
+            completed_walk.set()
+            assert finish.wait(10)
+        return result
+
+    def observer_unavailable():
+        raise ImportError("fixture has no observer")
+
+    watcher = FileWatcher(vault, importer=QuietImporter(vault))
+    assert watcher.start()
+    watcher.start_census_publisher()
+    publisher = watcher._census_thread
+    assert publisher is not None
+    monkeypatch.setattr(artifact_census, "_walk_census", held_walk)
+    text = "See orchid-restart.txt."
+    try:
+        assert _gate(vault, text) == "See [withheld]."
+        assert completed_walk.wait(10)
+        watcher.stop()
+        assert publisher.is_alive(), "the stop must precede the end of the held walk"
+        finish.set()
+        publisher.join(timeout=10)
+        assert not publisher.is_alive()
+        assert artifact_census.published_view(vault) is None
+
+        monkeypatch.setattr(file_watcher, "_import_watchdog", observer_unavailable)
+        watcher.arm_optional_recovery()
+        assert watcher.start()
+        assert watcher.wait_until_seeded(timeout=10)
+        assert artifact_census.published_view(vault) is not None
+        assert _gate(vault, text) == "See [withheld]."
+    finally:
+        finish.set()
+        watcher.stop()
+
+
 def test_an_unpublished_census_redacts_a_withheld_path_that_ends_a_sentence(vault: Path) -> None:
     _withhold_from_external(vault, "Notes/Patterns/**")
     _write(vault, f"{WITHHELD_DIR}/orchid-memo.md")
@@ -339,7 +468,7 @@ def test_a_pooled_original_is_named_to_a_restricted_caller_exactly_as_an_ordinar
     path, so its name resolved to nothing, or to the page `<name>.md`, and a scope on the original's path or suffix
     withheld an ordinary file's name but showed the pooled one's. The ordinary arm is the reference: every arm must
     redact alike. A visible original's name and a note whose name merely contains a dot stay readable."""
-    from exomem import artifact_lifecycle, original_pool
+    from evermatter import artifact_lifecycle, original_pool
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     if pooled:
@@ -379,7 +508,7 @@ def test_a_suffixless_original_never_pools_so_its_name_redacts_like_any_withheld
     """Catches a pooled suffix-less original leaking its bare name. A pool-only filing exists on disk solely as its
     companion `LICENSE.md`, which the census cannot tell from a note, so it proposed no original alias and a
     restricted caller read `LICENSE` unredacted. Such an original keeps an ordinary file, which the census lists."""
-    from exomem import artifact_lifecycle, original_pool, originals
+    from evermatter import artifact_lifecycle, original_pool, originals
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     original_pool.enable(vault)

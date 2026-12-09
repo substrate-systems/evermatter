@@ -40,11 +40,15 @@
         },
         {
           "type": "generic",
-          "path": "src/exomem/__init__.py"
+          "path": "src/evermatter/__init__.py"
         },
         {
           "type": "generic",
           "path": "uv.lock"
+        },
+        {
+          "type": "generic",
+          "path": "infra/cellctl/uv.lock"
         },
         {
           "type": "json",
@@ -59,5 +63,5 @@
       ]
     }
   },
-  "last-release-sha": "6895fa3e73f22f796f5b17c67a0e877386aa4428"
+  "last-release-sha": "fdc1ca4c982c5bf308b8478dda8cee01397f87d9"
 }

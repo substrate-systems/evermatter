@@ -15,6 +15,8 @@ from membench.outcome.incidents import __main__ as incidents
 from membench.outcome.incidents import openai_actor
 from membench.outcome.isolation import REPO_ROOT, fresh_vault
 
+from evermatter import memory_refs
+
 # Each test that seeds starts the product in a fresh interpreter, which takes a while on a busy machine.
 pytestmark = pytest.mark.timeout(240)
 
@@ -94,7 +96,7 @@ def test_the_method_page_is_written_first_and_its_last_revision_is_the_one_the_m
     """A manifest that declares a method nothing resolves, or the first version of a revised page, would make
     the changed-method case test the wrong requirement."""
     method = seeded["written"][0]
-    assert method["method_declared"].startswith("exomem://memory/")
+    assert memory_refs.is_canonical_ref(method["method_declared"])
     page = (seeded["vault"] / method["method_page"]).read_text(encoding="utf-8")
     assert METHOD_V2.strip() in page and "Version one" not in page
 
@@ -115,7 +117,7 @@ def arm_without_capture(tmp_path):
     manifest field and its one reader on the seeding path copied minus `capture_method`: the harness meets a
     real product that lacks the feature, and not a stub of its own seeding.
     """
-    package = tmp_path / "arm" / "src" / "exomem"
+    package = tmp_path / "arm" / "src" / "evermatter"
     package.mkdir(parents=True)
     without = {
         "structured_collections.py": (
@@ -124,11 +126,11 @@ def arm_without_capture(tmp_path):
         ),
         "due_state.py": ("                capture_method=manifest.capture_method,\n",),
     }
-    for entry in (REPO_ROOT / "src" / "exomem").iterdir():
+    for entry in (REPO_ROOT / "src" / "evermatter").iterdir():
         if entry.name not in (*without, "__pycache__"):
             (package / entry.name).symlink_to(entry)
     for name, lines in without.items():
-        text = (REPO_ROOT / "src" / "exomem" / name).read_text(encoding="utf-8")
+        text = (REPO_ROOT / "src" / "evermatter" / name).read_text(encoding="utf-8")
         for line in lines:
             assert line in text, f"{name} no longer carries {line.strip()!r}"
             text = text.replace(line, "")

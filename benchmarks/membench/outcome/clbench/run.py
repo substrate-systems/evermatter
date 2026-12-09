@@ -56,8 +56,8 @@ from epistemic.journeys.f27_replay import (
     refuse_unsafe_out_dir,
 )
 
-from exomem.client_config import place_learning_instruction
-from exomem.prominence import LEARNING_INSTRUCTION
+from evermatter.client_config import place_learning_instruction
+from evermatter.prominence import LEARNING_INSTRUCTION
 from membench.utility.switch_eval.session import hook_push, rejected_limit
 
 from .. import record
@@ -251,7 +251,8 @@ class ClaudeSession:
             start_new_session=True,
         )
         self._lines: queue.Queue[str | None] = queue.Queue()
-        threading.Thread(target=self._pump, daemon=True).start()
+        self._pump_thread = threading.Thread(target=self._pump, daemon=True)
+        self._pump_thread.start()
 
     def _pump(self) -> None:
         assert self._proc.stdout
@@ -358,6 +359,8 @@ class ClaudeSession:
         except subprocess.TimeoutExpired:
             os.killpg(self._proc.pid, 9)
             self._proc.wait()
+        # A launcher prints its run summary as it exits; the pump must write it before the file closes.
+        self._pump_thread.join(timeout=10)
         self._transcript.close()
 
 
@@ -549,7 +552,7 @@ class ClaudeActor:
         else:
             self._reset_work()
         if self.spec.plugin:
-            hook_home = hook_env(self.arm_dir, f"q{index:03d}")["EXOMEM_HOOK_HOME"]
+            hook_home = hook_env(self.arm_dir, f"q{index:03d}")["EVERMATTER_HOOK_HOME"]
             shutil.rmtree(hook_home, ignore_errors=True)
 
     def _first_turn(
@@ -725,7 +728,7 @@ def run_cell(cell: CellSpec) -> Path:
                 "retrieval": "lexical" if actor.spec.exomem else None,
                 "plugin": {
                     "plugin_dir": str(PLUGIN_DIR),
-                    "activation": "shipped default: no EXOMEM_RETRIEVE_INJECT override",
+                    "activation": "shipped default: no EVERMATTER_RETRIEVE_INJECT override",
                     "hook_home": str(arm_dir / "hook-home"),
                     "hook_home_scope": "a fresh directory per question, named q<NNN>",
                 }

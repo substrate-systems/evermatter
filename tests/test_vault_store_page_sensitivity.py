@@ -7,7 +7,7 @@ from contextlib import closing
 
 import pytest
 
-from exomem.vault_store import (
+from evermatter.vault_store import (
     lineage_bindings,
     lineage_pending,
     lineage_receipts,
@@ -16,7 +16,7 @@ from exomem.vault_store import (
     sensitivity_flow,
     sensitivity_inputs,
 )
-from exomem.vocabulary import instances
+from evermatter.vocabulary import instances
 
 
 def _schema(conn: sqlite3.Connection) -> None:

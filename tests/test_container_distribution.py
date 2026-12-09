@@ -55,9 +55,9 @@ def test_cell_images_bake_and_serve_the_model_their_cells_encode_with() -> None:
     so the cloud image carries and names exactly the model its cells resolve:
     bge-m3, which a personal server also runs. The model's build stage fetches
     it and loads it offline at its declared width."""
-    from exomem import env_compat, recall_space
+    from evermatter import env_compat, recall_space
 
-    cloud_model = recall_space.configured_recall_model({"EXOMEM_CLOUD_CELL": "1"})
+    cloud_model = recall_space.configured_recall_model({"EVERMATTER_CLOUD_CELL": "1"})
     assert cloud_model == recall_space.PERSONAL_MODEL
     text = _read("Dockerfile")
 
@@ -120,7 +120,7 @@ def test_release_builds_cloud_images_natively_without_discovery_tags() -> None:
         for step in native["steps"]
         if step.get("uses", "").startswith("docker/build-push-action")
     ]
-    assert {step["id"] for step in builds} == {"cloud-build", "cellctl-build", "key-custodian-build", "av-lgpl-build"}
+    assert {step["id"] for step in builds} == {"cloud-build", "cellctl-build", "key-custodian-build", "protected-executor-build", "release-verifier-build", "av-lgpl-build"}
     stage = next(step for step in builds if step["id"] == "av-lgpl-build")
     assert stage["with"]["outputs"] == "type=cacheonly"
     assert "env.DRY_RUN != 'true'" in stage["with"]["cache-to"]
@@ -201,7 +201,7 @@ def test_serialized_publisher_attests_every_role_built_elsewhere_after_recovery(
     assert "release-image-publication" in publisher["concurrency"]["group"]
     steps = {step["id"]: step for step in publisher["steps"] if "id" in step}
     assert "release_recovery.py images" in steps["recover"]["run"]
-    for role in ("cloud", "cellctl", "key-custodian"):
+    for role in ("cloud", "cellctl", "key-custodian", "protected-executor", "release-verifier"):
         join = steps[f"{role}-build"]
         assert f'join-image --tag "$TAG" --image {role}' in join["run"]
         assert "env.DRY_RUN != 'true'" in join["if"]
@@ -282,7 +282,7 @@ def test_compose_pins_the_container_vault_path_whichever_name_the_env_file_uses(
     compose pins every spelling to /vault."""
     import yaml
 
-    from exomem import env_compat
+    from evermatter import env_compat
 
     service = yaml.safe_load(_read("compose.yaml"))["services"]["exomem"]
     pinned = service["environment"]
@@ -293,9 +293,9 @@ def test_compose_pins_the_container_vault_path_whichever_name_the_env_file_uses(
     ):
         container_env = {**dotenv, **pinned}
         renamed, conflicts = env_compat.rename_settings(container_env)
-        assert renamed["EXOMEM_VAULT_PATH"] == "/vault", dotenv
+        assert renamed["EVERMATTER_VAULT_PATH"] == "/vault", dotenv
         assert conflicts == [], dotenv
-    assert env_compat.emitted_name("EXOMEM_VAULT_PATH") in pinned
+    assert env_compat.emitted_name("EVERMATTER_VAULT_PATH") in pinned
 
 
 def test_docker_docs_explain_cuda_capability_and_os_tradeoffs() -> None:
@@ -317,6 +317,7 @@ def test_windows_service_scripts_gate_selected_profile_before_success() -> None:
 
     assert '[string]$Profile = "standard"' in install
     assert '"-Profile", $Profile' in install
+    # Release boundary: the installer's doctor call runs the service interpreter; the D5 removal review flips it.
     assert "exomem\", \"doctor\", \"--profile\", $Profile" in install
     assert install.index("exomem\", \"doctor\", \"--profile\", $Profile") < install.index("& $NssmPath install")
 
