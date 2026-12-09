@@ -370,3 +370,17 @@ def test_a_malformed_grant_list_keeps_the_done_marks(tmp_path: Path) -> None:
 
     assert cluster.core.done() == [CELL]
     assert len(cluster.purge_keys()) == 1
+
+
+@pytest.mark.parametrize("name", ["exo-cell-", "evm-cell-"])
+def test_nothing_happens_while_either_namespace_name_exists(tmp_path: Path, name: str) -> None:
+    cluster = Cluster(tmp_path)
+    key_id = _cell_key(cluster, CELL)
+    cluster.bucket.seed(f"cells/{CELL}/data/1", "upload")
+    cluster.core.namespaces.add(f"{name}{CELL}")
+    cluster.core.relay(_grant(CELL))
+
+    cluster.sweep()
+
+    assert key_id in cluster.keys.keys
+    assert cluster.bucket.hidden == []

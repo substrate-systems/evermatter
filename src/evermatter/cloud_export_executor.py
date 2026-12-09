@@ -76,6 +76,7 @@ from .cloud_export_storage import (
     UploadGone,
     object_key,
 )
+from .cloud_kubernetes import require_cell_namespace
 from .cloud_restore_evidence import (
     MountedPod,
     PodExpectation,
@@ -226,7 +227,7 @@ class ProtectedExports:
         *,
         api: httpx.AsyncClient,
         audience: str,
-        cell_namespace: Callable[[str], str],
+        cell_namespaces: Callable[[str], tuple[str, ...]],
         grant_env: Mapping[str, str],
         store: ExportStore,
         storage: ExportStorage,
@@ -237,7 +238,7 @@ class ProtectedExports:
         range_capacity: int = 4,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._api, self._cell_namespace, self._grant_env = api, cell_namespace, grant_env
+        self._api, self._cell_namespaces, self._grant_env = api, cell_namespaces, grant_env
         self._store, self._storage, self._relay = store, storage, relay
         self._link_seconds = min(link_seconds, PRESIGN_MAX_SECONDS)
         self._observe = observe
@@ -306,7 +307,7 @@ class ProtectedExports:
     async def _run(self, step: str, request: Request, pod: ReviewedPod, deadline: float) -> dict | _Ciphertext:
         body = await _json_body(request, step)
         export_id = UUID(body["export_id"])
-        cell_id = cell_of_namespace(pod.namespace, self._cell_namespace)
+        cell_id = cell_of_namespace(pod.namespace, self._cell_namespaces)
         pod_uid = cloud_cell.canonical_app_id(pod.pod_uid)
         if (pod_uid is None or pod.service_account != WORKER_SERVICE_ACCOUNT or not re.fullmatch(
                 re.escape(pod_name_prefix(str(export_id), _PHASE_OF[step])) + _POD_SUFFIX, pod.pod_name)):
@@ -355,11 +356,14 @@ class ProtectedExports:
 
     async def _mount(self, call: _Call, phase: str, path: str) -> MountedPod:
         return await read_mounted_pod(self._api, PodExpectation(
-            call.cell_id, call.pod.namespace, call.pod.pod_name, call.pod_uid, CONTAINERS[phase], path, False,
+            cell_id=call.cell_id, namespace=call.pod.namespace, namespaces=self._cell_namespaces(call.cell_id),
+            pod_name=call.pod.pod_name, pod_uid=call.pod_uid, container=CONTAINERS[phase], mount_path=path,
+            read_only=False,
         ))
 
     async def _live(self, call: _Call) -> None:
         # A Pod's volumes cannot change, so a later call of the same Pod UID needs only the Pod itself.
+        await require_cell_namespace(self._api, self._cell_namespaces(call.cell_id), call.pod.namespace)
         await read_live_pod(self._api, call.pod.namespace, call.pod.pod_name, call.pod_uid)
 
     # -- pause ---------------------------------------------------------------------------------------------------
@@ -421,11 +425,16 @@ class ProtectedExports:
         part = _integer(call.body["part"], 1, MAX_PARTS)
         if attempt.captured_at is None:
             raise _Stop(Outcome.UNAVAILABLE)  # the pause has not finished its copy: ask again
-        bound = await self._store.bind_upload(call.export_id, call.pod_uid)
-        if bound is None:
-            raise _Stop(Outcome.ENDED)
-        if bound.upload_pod_uid != call.pod_uid:
-            raise PodRefused("another upload Pod already sent this export's parts")
+        if attempt.upload_pod_uid == call.pod_uid:
+            # One attempt's upload binding is immutable, so the remaining thousand parts reread it rather than
+            # rewrite the same row. The first part, or one whose first answer was lost before this read, still binds.
+            bound = attempt
+        else:
+            bound = await self._store.bind_upload(call.export_id, call.pod_uid)
+            if bound is None:
+                raise _Stop(Outcome.ENDED)
+            if bound.upload_pod_uid != call.pod_uid:
+                raise PodRefused("another upload Pod already sent this export's parts")
         upload_id = bound.upload_id
         if upload_id is None:
             created = await self._storage.create(call.cell_id, str(call.export_id))
@@ -546,6 +555,7 @@ class ProtectedExports:
         if binding is None or binding.storage_binding_id != attempt.source_binding_id:
             await self._end(call)
             raise _Stop(Outcome.ENDED)
+        await require_cell_namespace(self._api, self._cell_namespaces(call.cell_id), call.pod.namespace)
         expires_at = self._now() + timedelta(seconds=self._link_seconds)
         link = self._storage.presign_get(call.cell_id, str(call.export_id), version, expires_in=self._link_seconds)
         published = await self._store.publish(

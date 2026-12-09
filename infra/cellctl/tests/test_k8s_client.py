@@ -878,7 +878,8 @@ def test_node_memory_costs_the_same_reads_for_one_node_as_for_many() -> None:
 
     assert len(fleet) == 6
     # One node list and one page of pods: a six-node fleet costs what a one-node fleet costs.
-    assert list_calls == ["nodes", "pods"]
+    assert len(list_calls) == 2
+    assert set(list_calls) == {"nodes", "pods"}
 
 
 def test_capacity_inputs_read_a_csinode_whose_drivers_are_null() -> None:
@@ -1386,6 +1387,7 @@ def test_listed_objects_are_attributed_only_to_their_own_cells_namespace() -> No
     foreign_pod.metadata.namespace = foreign
     foreign_pod.metadata.deletion_timestamp = "2026-01-01T00:00:00+00:00"
     namespaces = [NS(metadata=NS(name=NAMESPACE, labels={CELL_LABEL: CELL_ID})),
+                  NS(metadata=NS(name=f"evm-cell-{CELL_ID}", labels={})),
                   NS(metadata=NS(name=foreign, labels={}))]
     client = _client(hold_started_at=None, jobs={}, pods=[owner_restore, foreign_pod])
     client._core = _Core([owner_restore, foreign_pod], namespaces=namespaces, pvcs=pvcs, pvs=pvs)
@@ -1396,6 +1398,7 @@ def test_listed_objects_are_attributed_only_to_their_own_cells_namespace() -> No
     assert (cell.pvc_uid, cell.pv_claim_ref_uid, cell.pvc_volume_id) == (f"uid-{NAMESPACE}",) * 2 + (f"volume-{NAMESPACE}",)
     assert (cell.statefulset_exists, cell.pod_ready) == (False, False)
     assert (cell.pod_exists, cell.pod_uses_volume, cell.pod_terminating) == (True, True, False)
+    assert cell.namespace_twin_exists is True
     assert observed["bbbbbbbbbbbbbbbb"].namespace_exists is False
 
 

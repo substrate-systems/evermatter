@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import errno
 import functools
+import glob
 import importlib.metadata
 import os
 import plistlib
@@ -211,7 +212,9 @@ def _users_on_linux(roots: list[str]) -> list[str]:
             paths = [os.readlink(f"/proc/{entry.name}/cwd")]
             paths += [os.readlink(fd.path) for fd in os.scandir(f"/proc/{entry.name}/fd")]
             if _under_any(paths, roots):
-                found.append(f"pid {entry.name} ({Path(f'/proc/{entry.name}/comm').read_text().strip()})")
+                # A process name may not be UTF-8; `replace` keeps it printable instead of failing the scan.
+                comm = Path(f"/proc/{entry.name}/comm").read_text(encoding="utf-8", errors="replace").strip()
+                found.append(f"pid {entry.name} ({comm})")
         except OSError:  # the process ended, or is not readable: neither holds our data
             continue
     return found
@@ -360,6 +363,20 @@ def _unit_show(service_id: str) -> dict[str, list[str]]:
     return props
 
 
+def _unit_cat(service_id: str) -> str:
+    """The unit's backing files in the order systemd loads them, from `systemctl --user cat`.
+
+    The command works without the service running, but not without the user manager: it is the
+    fallback for a stopped service whose merged `show` view cannot be read, never a partial
+    reimplementation of systemd's unit search path. Its `# /path` lines are file separators, not
+    unit text; comment lines in the files themselves may look alike and dropping them changes nothing.
+    """
+    out = _call(["systemctl", "--user", "cat", service_id])
+    if not re.search(r"(?m)^# /", out):
+        raise ServiceError(f"`systemctl --user cat {service_id}`: no backing unit files")
+    return "\n".join(line for line in out.splitlines() if not line.startswith("# /")) + "\n"
+
+
 def _execstart_words(props: dict[str, list[str]]) -> list[str]:
     """The argument words every merged `ExecStart=` record launches, from `argv[]=` fields."""
     return [
@@ -368,6 +385,61 @@ def _execstart_words(props: dict[str, list[str]]) -> list[str]:
         for argv in re.findall(r"argv\[\]=([^;]*)", record)
         for word in _words(argv)
     ]
+
+
+def _unit_logical_lines(text: str) -> list[str]:
+    """The logical lines of systemd unit text: a final unescaped backslash joins the next line as a
+    space, and whole comment lines inside such a continuation are ignored, as systemd.syntax(7) says."""
+    lines: list[str] = []
+    pending: str | None = None
+    for physical in text.splitlines():
+        if physical.lstrip().startswith(("#", ";")):
+            continue
+        current = physical if pending is None else pending + physical
+        trailing = len(current) - len(current.rstrip("\\"))
+        if trailing % 2:
+            pending = current[:-1] + " "
+            continue
+        lines.append(current)
+        pending = None
+    if pending is not None:
+        lines.append(pending)
+    return lines
+
+
+_EXEC_KEYS = ("ExecStart", "ExecStartPre", "ExecStartPost")
+
+
+def _exec_vectors(text: str, unit: str = "") -> list[list[str]]:
+    """The argument vectors a unit file and its drop-ins set, merged the way systemd applies them:
+    each `ExecStart*` directive keeps one list, an empty `ExecStart=` line clears it, and a drop-in's
+    values come after the unit file's."""
+    merged: dict[str, list[list[str]]] = {key: [] for key in _EXEC_KEYS}
+    for line in _unit_logical_lines(text):
+        key, sep, value = line.strip().partition("=")
+        if not sep or key.strip() not in merged:
+            continue
+        words = _expand_unit_words(_words(value), key.strip(), unit)
+        if words:
+            merged[key.strip()].append(words)
+        else:
+            merged[key.strip()] = []
+    return [vector for key in _EXEC_KEYS for vector in merged[key]]
+
+
+def _environment_words(text: str, unit: str = "") -> list[str]:
+    """The `Environment=` assignments of merged unit text: each directive appends, and an empty one resets."""
+    merged: list[str] = []
+    for line in _unit_logical_lines(text):
+        key, sep, value = line.strip().partition("=")
+        if not sep or key.strip() != "Environment":
+            continue
+        words = _expand_unit_words(_words(value), "Environment", unit)
+        if words:
+            merged.extend(words)
+        else:
+            merged.clear()
+    return merged
 
 
 def _launchd_state(service_id: str) -> tuple[bool, int]:
@@ -421,8 +493,113 @@ _SETTING_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 def _unit_directory() -> Path:
     """The systemd user unit directory the installer writes to (the `~/.config/systemd/user` tree)."""
+    return _unit_config_home() / "systemd" / "user"
+
+
+def _unit_config_home() -> Path:
     config = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    return (Path(config) if config else Path.home() / ".config") / "systemd" / "user"
+    return Path(config) if config else Path.home() / ".config"
+
+
+def _xdg_path_list(name: str, default: tuple[str, ...]) -> list[Path]:
+    """A colon-separated XDG directory list, ignoring relative entries as the basedir specification does."""
+    raw = os.environ.get(name, "")
+    entries = [Path(part) for part in raw.split(":") if part and os.path.isabs(part)]
+    return entries or [Path(part) for part in default]
+
+
+def _deduplicated_paths(paths: list[Path]) -> list[Path]:
+    return list(dict.fromkeys(paths))
+
+
+def _default_user_unit_search_paths() -> list[Path]:
+    """systemd.unit(5)'s documented user unit load path when `systemd-analyze` cannot answer."""
+    home = Path.home()
+    config_home = _unit_config_home()
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    runtime_path = Path(runtime) if runtime and os.path.isabs(runtime) else None
+    data_home_raw = os.environ.get("XDG_DATA_HOME", "").strip()
+    data_home = Path(data_home_raw) if data_home_raw and os.path.isabs(data_home_raw) else home / ".local" / "share"
+    paths: list[Path] = [config_home / "systemd" / "user.control"]
+    if runtime_path is not None:
+        paths += [
+            runtime_path / "systemd" / "user.control",
+            runtime_path / "systemd" / "transient",
+            runtime_path / "systemd" / "generator.early",
+        ]
+    paths.append(config_home / "systemd" / "user")
+    paths += [directory / "systemd" / "user" for directory in _xdg_path_list("XDG_CONFIG_DIRS", ("/etc/xdg",))]
+    paths.append(Path("/etc/systemd/user"))
+    if runtime_path is not None:
+        paths += [runtime_path / "systemd" / "user"]
+    paths.append(Path("/run/systemd/user"))
+    if runtime_path is not None:
+        paths.append(runtime_path / "systemd" / "generator")
+    paths.append(data_home / "systemd" / "user")
+    paths += [directory / "systemd" / "user" for directory in _xdg_path_list("XDG_DATA_DIRS", ("/usr/local/share", "/usr/share"))]
+    paths += [Path("/usr/local/lib/systemd/user"), Path("/usr/lib/systemd/user")]
+    if runtime_path is not None:
+        paths.append(runtime_path / "systemd" / "generator.late")
+    return _deduplicated_paths(paths)
+
+
+def _fallback_user_unit_search_paths() -> list[Path]:
+    """The documented default load path, with `SYSTEMD_UNIT_PATH`'s override and trailing-colon append rule."""
+    default = _default_user_unit_search_paths()
+    configured = os.environ.get("SYSTEMD_UNIT_PATH")
+    if configured is None:
+        return default
+    paths = [Path(part) for part in configured.split(":") if part]
+    if configured.endswith(":"):
+        paths += default
+    return _deduplicated_paths(paths)
+
+
+def _user_unit_search_paths() -> list[Path]:
+    """The user manager's unit load path, asked from systemd first and otherwise built from systemd.unit(5)."""
+    try:
+        out = _call(["systemd-analyze", "--user", "unit-paths"], timeout=30)
+    except ServiceError:
+        return _fallback_user_unit_search_paths()
+    paths = [Path(line.strip()) for line in out.splitlines() if line.strip()]
+    return _deduplicated_paths(paths) or _fallback_user_unit_search_paths()
+
+
+def _systemd_unit_candidates(unit_paths: list[Path]) -> list[Path]:
+    """Every service unit in the load path, deduplicated by name with an earlier path masking a later one."""
+    found: dict[str, Path] = {}
+    for directory in unit_paths:
+        try:
+            units = sorted(directory.glob("*.service"))
+        except OSError:
+            continue
+        for unit in units:
+            found.setdefault(unit.name, unit)
+    return [found[name] for name in sorted(found)]
+
+
+def _unit_drop_in_files(unit_name: str, unit_paths: list[Path]) -> list[Path]:
+    """The unit's `.conf` drop-ins in application order: equal names earlier in the load path win,
+    while different names apply together in name order regardless of which directory holds them."""
+    found: dict[str, Path] = {}
+    for directory in unit_paths:
+        drop_ins = directory / f"{unit_name}.d"
+        try:
+            entries = sorted(drop_ins.glob("*.conf"))
+        except OSError:
+            continue
+        for entry in entries:
+            found.setdefault(entry.name, entry)
+    return [found[name] for name in sorted(found)]
+
+
+def _unit_in_user_config(unit: Path) -> bool:
+    """Whether the unit file sits under this account's XDG config home, the only unit location the user owns."""
+    try:
+        unit.absolute().relative_to(_unit_config_home().absolute())
+    except ValueError:
+        return False
+    return True
 
 
 def _words(value: str) -> list[str]:
@@ -474,24 +651,37 @@ def _env_moving_args(lines: list[str], moves: list[Move]) -> list[str]:
     return found
 
 
-def _unit_moving_args(text: str, moves: list[Move], skip_keys: tuple[str, ...] = ()) -> list[str]:
-    """The words of a systemd unit file that name a moving path outside its EnvironmentFile.
+def _unit_moving_args(text: str, moves: list[Move], skip_keys: tuple[str, ...] = (), unit: str = "") -> list[str]:
+    """The words of merged systemd unit text that name a moving path outside its EnvironmentFile.
 
     `EnvironmentFile=` is skipped: its path resolves through the link the move leaves, and the pin
-    the file holds is the one thing this command rewrites. `skip_keys` drops directives the merged
-    `systemctl --user show` view already covered, so a path is never reported twice.
+    the file holds is the one thing this command rewrites. `Environment=` and the `ExecStart*` keys
+    are list settings whose empty assignment resets earlier values; scanning the merged values keeps
+    a reset drop-in from accusing a command or variable systemd no longer runs. `skip_keys` drops
+    directives the merged `systemctl --user show` view already covered, so a path is never reported twice.
     """
-    found = []
-    for line in text.splitlines():
+    merged: dict[str, list[str]] = {}
+    for line in _unit_logical_lines(text):
         stripped = line.strip()
         if not stripped or stripped.startswith(("#", ";")) or "=" not in stripped:
             continue
         key, _, value = stripped.partition("=")
-        if key.strip() == "EnvironmentFile" or key.strip() in skip_keys:
+        key = key.strip()
+        if key == "EnvironmentFile" or key in skip_keys:
             continue
-        for word in _moving_args_in(_words(value), moves):
-            found.append(f"{key.strip()}: {word}")
-    return found
+        words = _expand_unit_words(_words(value), key, unit)
+        if key == "Environment" or key in _EXEC_KEYS:
+            if words:
+                merged.setdefault(key, []).extend(words)
+            else:
+                merged[key] = []
+        else:
+            merged.setdefault(key, []).extend(words)
+    return [
+        f"{key}: {word}"
+        for key, words in merged.items()
+        for word in _moving_args_in(words, moves)
+    ]
 
 
 def _plist_moving_args(payload: dict, moves: list[Move]) -> list[str]:
@@ -692,38 +882,169 @@ def _service_state(service_id: str, platform: str) -> tuple[bool | None, int]:
     return _systemd_state(service_id)
 
 
-def _env_file_path(value: str) -> Path:
-    """An `EnvironmentFile=` value's path: the optional `-` (ignore-missing) prefix comes off, and
-    `\\xNN` escapes decode the way the unit file means them."""
-    return Path(re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), value.strip().lstrip("-")))
+# systemd's specifier grammar is closed — `%` plus one ASCII letter or digit, or `%%` — so this pair scan finds every specifier.
+_SPECIFIER = re.compile(r"%[A-Za-z0-9%]")
 
 
-def _environment_files(props: dict[str, list[str]]) -> list[str]:
-    """The env-file paths the merged unit loads, from `systemctl show`'s `EnvironmentFiles` property.
+def _unit_value_description(context: str, value: str, unit: str) -> str:
+    description = f"{context} {value!r}"
+    return f"{description} of unit {unit}" if unit else description
 
-    Each entry prints as `<path> (ignore_errors=<yes|no>)`; the ` (ignore_errors=` marker, never a
-    bare space, ends an entry, so a path with spaces stays whole."""
-    found = []
-    for value in props.get("EnvironmentFiles", []):
-        for raw in re.findall(r"(.*?)\s*\(ignore_errors=[^)]*\)", value) or [value]:
-            path = raw.strip().lstrip("-")
-            if path:
-                found.append(path)
+
+def _absolute_environment_path(name: str) -> str:
+    """An XDG or HOME path only when the variable is set and absolute, as the XDG basedir rules require."""
+    value = os.environ.get(name, "")
+    return value if value and os.path.isabs(value) else ""
+
+
+def _unit_owner_home() -> str:
+    home = _absolute_environment_path("HOME")
+    if home:
+        return home
+    import pwd  # Linux-only caller; importing here keeps the module importable on Windows
+
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def _user_manager_specifier(code: str, description: str) -> str:
+    """One user-manager specifier systemd.unit(5) defines for values that can carry a state path."""
+    home = _unit_owner_home()
+    state_home = _absolute_environment_path("XDG_STATE_HOME") or str(Path(home) / ".local" / "state")
+    if code == "%":
+        return "%"
+    if code == "h":
+        return home
+    if code == "S":
+        return state_home
+    if code == "E":
+        return _absolute_environment_path("XDG_CONFIG_HOME") or str(Path(home) / ".config")
+    if code == "C":
+        return _absolute_environment_path("XDG_CACHE_HOME") or str(Path(home) / ".cache")
+    if code == "L":
+        return str(Path(state_home) / "log")
+    if code == "t":
+        runtime = _absolute_environment_path("XDG_RUNTIME_DIR")
+        if runtime:
+            return runtime
+        raise service_state_binding.BindingError(
+            f"systemd specifier %t in {description} has no value because XDG_RUNTIME_DIR is not an absolute path"
+        )
+    if code == "u":
+        import pwd  # Linux-only caller; importing here keeps the module importable on Windows
+
+        # systemd deliberately does not honour USER here: the account behind the manager's uid decides.
+        return pwd.getpwuid(os.getuid()).pw_name
+    if code == "U":
+        return str(os.getuid())
+    thing = "path" if "path" in description else "value"
+    raise service_state_binding.BindingError(
+        f"unsupported systemd specifier %{code} in {description}; write the {thing} without it"
+    )
+
+
+def _expand_unit_specifiers(value: str, *, context: str = "the unit value", unit: str = "") -> str:
+    """The user-manager specifiers that plausibly carry a state path; unit, instance and process
+    specifiers stay unsupported because guessing them would compare the wrong path."""
+    parts, tail = [], 0
+    for match in _SPECIFIER.finditer(value):
+        description = _unit_value_description(context, value, unit)
+        if "%" in value[tail:match.start()]:
+            raise service_state_binding.BindingError(f"a bare % in {description} is not valid systemd")
+        replacement = _user_manager_specifier(match.group(0)[1], description)
+        parts.extend((value[tail:match.start()], replacement))
+        tail = match.end()
+    if "%" in value[tail:]:
+        description = _unit_value_description(context, value, unit)
+        raise service_state_binding.BindingError(f"a bare % in {description} is not valid systemd")
+    parts.append(value[tail:])
+    return "".join(parts)
+
+
+def _expand_unit_words(words: list[str], key: str, unit: str) -> list[str]:
+    """Specifier-expanded words from one unit directive, after unquoting so an expansion with spaces stays in its word."""
+    return [_expand_unit_specifiers(word, context=f"the {key} value", unit=unit) for word in words]
+
+
+def _env_file_path(value: str, *, unit_text: bool, unit: str = "") -> Path:
+    """An `EnvironmentFile=` value's path: the optional `-` (ignore-missing) prefix comes off and
+    `\\xNN` escapes decode the way the unit file means them. Specifiers expand only for unit-file
+    text; `systemctl show` has already resolved them, so a literal percent there stays literal."""
+    decoded = re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), value.strip().lstrip("-"))
+    return Path(_expand_unit_specifiers(decoded, context="the EnvironmentFile path", unit=unit) if unit_text else decoded)
+
+
+def _environment_file_matches(path: Path, ignore_errors: bool) -> list[tuple[Path, bool]]:
+    """The files one `EnvironmentFile=` entry reads. systemd accepts a wildcard expression there;
+    its matches are read sorted at the entry's own place in the directive order, and no match reads nothing."""
+    if not glob.has_magic(str(path)):
+        return [(path, ignore_errors)]
+    return [(Path(match), ignore_errors) for match in sorted(glob.glob(str(path)))]
+
+
+def _env_file_entries(props: dict[str, list[str]], text: str, unit: str = "") -> list[tuple[Path, bool]]:
+    """Every `EnvironmentFile=` entry the unit loads, as (path, ignore-errors) pairs in the order
+    systemd applies them — the unit file's, then each drop-in's.
+
+    `systemctl show` reports that merged list, marking each `-` prefix as `(ignore_errors=yes)`; the
+    ` (ignore_errors=` marker, never a bare space, ends an entry, so a path with spaces stays whole.
+    When the merged view cannot be read, the unit's own files are the record: the same list in the
+    same order, where an empty `EnvironmentFile=` clears the entries before it.
+    """
+    found: list[tuple[Path, bool]] = []
+    if "EnvironmentFiles" in props:
+        for value in props["EnvironmentFiles"]:
+            for raw, flag in re.findall(r"(.*?)\s*\(ignore_errors=(yes|no)\)", value) or [(value, "no")]:
+                if raw.strip():
+                    found.extend(_environment_file_matches(_env_file_path(raw, unit_text=False), flag == "yes" or raw.strip().startswith("-")))
+        return found
+    for line in _unit_logical_lines(text):
+        key, sep, value = line.strip().partition("=")
+        if not sep or key.strip() != "EnvironmentFile":
+            continue
+        if value.strip():
+            found.extend(_environment_file_matches(_env_file_path(value, unit_text=True, unit=unit), value.strip().startswith("-")))
+        else:
+            found.clear()  # an empty `EnvironmentFile=` resets the list, as systemd applies it
     return found
+
+
+def _env_file_binding(
+    entries: list[tuple[Path, bool]], platform: str, unit: Path
+) -> tuple[service_state_binding.Binding, list[tuple[Path, list[str]]]]:
+    """Every `EnvironmentFile=` entry merged into one binding, plus each file's lines for the
+    moving-path scan. systemd applies the files in order, so the last file to set a state root
+    setting decides the service's pin; the returned binding keeps that file's own lines so `write`
+    rewrites the file the pin came from. A `-` entry that cannot be read is skipped — that is what
+    the prefix means — and any other unreadable entry fails the whole read."""
+    binding = service_state_binding.Binding(platform, unit, "")
+    read: list[tuple[Path, list[str]]] = []
+    for env_path, ignore_errors in entries:
+        try:
+            entry = service_state_binding.read_env_file(env_path, platform)
+        except (service_state_binding.BindingError, OSError, UnicodeError):
+            if ignore_errors:
+                continue
+            raise
+        read.append((env_path, entry._lines))
+        if any(line.partition("=")[0].strip() in service_state_binding.NAMES for line in entry._lines):
+            binding = entry
+    return binding, read
 
 
 def _foreign_mentions(
     text: str,
     props: dict[str, list[str]] | None,
     env_words: list[str],
-    env_files: list[str],
+    env_files: list[tuple[Path, bool]],
     pending: list[Move],
+    unit: str = "",
 ) -> tuple[bool, list[str]]:
     """Whether a unit that is not the product provably uses the moved state — and what could not be
     read in finding out. Only readable settings count: a state-root setting it carries, or a setting
     that names a moving path. What cannot be read proves nothing and never blocks the move, but is
-    named so the report can say the unit was left alone on partial evidence."""
-    mentioned, unreadable = False, []
+    named so the report can say the unit was left alone on partial evidence — with an EnvironmentFile
+    entry's own `-` prefix honoured, an absent file reported as skipped rather than unreadable."""
+    mentioned, notes = False, []
     if any(word.partition("=")[0].strip() in service_state_binding.NAMES for word in env_words):
         mentioned = True
     words = [*_execstart_words(props or {})]
@@ -732,31 +1053,20 @@ def _foreign_mentions(
         words += [word for word in env_words if word.partition("=")[0].strip() not in service_state_binding.NAMES]
     if _moving_args_in(words, pending):
         mentioned = True
-    if _unit_moving_args(text, pending):
+    if _unit_moving_args(text, pending, unit=unit):
         mentioned = True
-    for line in text.splitlines():
-        key, _, value = line.partition("=")
-        if key.strip() == "Environment" and any(
-            word.partition("=")[0].strip() in service_state_binding.NAMES for word in _words(value)
-        ):
-            mentioned = True
-    paths = list(env_files)
-    for line in text.splitlines():
-        key, _, value = line.partition("=")
-        if key.strip() == "EnvironmentFile":
-            paths.append(value)
-    for raw in dict.fromkeys(paths):
-        env_path = _env_file_path(raw)
+    for env_path, ignore_errors in dict.fromkeys(env_files):
         try:
             lines = env_path.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeError):
-            unreadable.append(str(env_path))
+            # `-` marks ignore-errors: systemd skips the file, absent or unreadable, and so does the report.
+            notes.append(f"{env_path} is absent and skipped" if ignore_errors else f"could not read {env_path}")
             continue
         if any(line.partition("=")[0].strip() in service_state_binding.NAMES for line in lines):
             mentioned = True
         if _env_moving_args(lines, pending):
             mentioned = True
-    return mentioned, unreadable
+    return mentioned, notes
 
 
 def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[list[Service], list[str]]:
@@ -779,10 +1089,11 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
             for path in (Path.home() / "Library" / "LaunchAgents").glob(f"{prefix}*.plist")
         )
     else:
-        candidates = sorted(_unit_directory().glob("*.service"))
+        unit_paths = _user_unit_search_paths()
+        candidates = _systemd_unit_candidates(unit_paths)
     services, left_alone, problems = [], [], []
     for unit in candidates:
-        text, env_pin, env_files, props = "", "", [], {}
+        text, env_pin, props = "", "", {}
         if layout == "macos":
             try:
                 payload = plistlib.loads(unit.read_bytes())
@@ -810,48 +1121,80 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 text = unit.read_text(encoding="utf-8")
             except (OSError, UnicodeError):
                 unit_unreadable = True  # keep it only when the name claims it, so the pin read below reports
-            vectors = [
-                _words(line.partition("=")[2])
-                for line in text.splitlines()
-                if line.strip().startswith(("ExecStart=", "ExecStartPre=", "ExecStartPost="))
-            ]
+            # A drop-in is part of the unit: systemd applies each `<unit>.d/*.conf` in name order
+            # after the unit file, so a drop-in can repoint ExecStart or a pin the file itself holds.
+            for drop_in in _unit_drop_in_files(unit.name, unit_paths):
+                try:
+                    text += "\n" + drop_in.read_text(encoding="utf-8")
+                except (OSError, UnicodeError):
+                    unit_unreadable = True
             service_id = unit.name.removesuffix(".service")
+            try:
+                vectors = _exec_vectors(text, service_id)
+            except service_state_binding.BindingError as error:
+                problems.append(str(error))
+                continue
             platform = "Linux"
             show_failed = False
             try:
                 props = _unit_show(service_id)
-            except ServiceError:
-                # What systemd would run cannot be read. Under --service-stopped the operator has
-                # already vouched for the service, so the unit's own file is the whole record.
-                props = {} if service_stopped else None
+            except ServiceError as show_error:
                 show_failed = True
-                if service_stopped:
-                    # Without `show`, a pin in the user's own drop-in would go unseen: read those files as
-                    # part of the unit, so a moving path they name still refuses.
-                    for drop_in in sorted(unit.with_name(unit.name + ".d").glob("*.conf")):
-                        try:
-                            text += "\n" + drop_in.read_text(encoding="utf-8")
-                        except (OSError, UnicodeError):
-                            unit_unreadable = True
+                if not service_stopped:
+                    props = None
+                else:
+                    try:
+                        text = _unit_cat(service_id)
+                    except ServiceError as cat_error:
+                        problems.append(
+                            f"Could not read the merged unit for {service_id} (systemctl --user show failed: "
+                            f"{show_error}; systemctl --user cat failed: {cat_error}). Nothing can prove which "
+                            "store the service uses. Start the systemd user manager so its bus is reachable, "
+                            "then run it again; if the unit is loaded only while the service runs, start it and "
+                            "run it again without --service-stopped."
+                        )
+                        continue
+                    # `cat` prints the backing unit and every drop-in in load order; parsing that text is
+                    # systemd's merge, never this command's partial reread of one sibling drop-in directory.
+                    try:
+                        vectors = _exec_vectors(text, service_id)
+                    except service_state_binding.BindingError as error:
+                        problems.append(str(error))
+                        continue
+                    unit_unreadable = False
+                    show_failed = False  # `cat` answered what systemd loads, though `show` could not answer
+                    props = {}
             env_words = [word for value in (props or {}).get("Environment", []) for word in _words(value)]
-            for word in env_words:
+            # `show` reports the merged `Environment=`, drop-ins included; when it cannot be read the
+            # merged unit text is the record, in the same order, each later setting winning.
+            try:
+                pin_words = env_words if "Environment" in (props or {}) else _environment_words(text, service_id)
+            except service_state_binding.BindingError as error:
+                problems.append(str(error))
+                continue
+            for word in pin_words:
                 key, _, value = word.partition("=")
                 # `EnvironmentFile=` wins over `Environment=`; a drop-in setting shows here all the same.
                 if key.strip() in service_state_binding.NAMES:
                     env_pin = value.strip().strip('"').strip("'")
-            env_files = _environment_files(props or {})
-            has_env_file = bool(env_files) or any(
-                line.partition("=")[0].strip() == "EnvironmentFile" for line in text.splitlines() if "=" in line
-            )
+            try:
+                env_entries = _env_file_entries(props or {}, text, service_id)
+            except service_state_binding.BindingError as error:
+                problems.append(str(error))
+                continue
+            has_env_file = bool(env_entries)
             runs = any(_runs_product(vector) for vector in vectors) or _runs_product(_execstart_words(props or {}))
             if not runs and service_id not in MANAGED_SERVICE_NAMES and not unit.name.startswith(UNIT_NAME_PREFIXES):
                 # A unit that is not the product's blocks only on proof: a readable state-root
                 # setting, or a moving path its settings name. What cannot be read proves nothing —
                 # a failed `systemctl --user show` or an unreadable env file leaves the unit alone,
                 # and the report says so.
-                mentioned, unreadable = _foreign_mentions(text, props, env_words, env_files, pending)
+                try:
+                    mentioned, notes = _foreign_mentions(text, props, env_words, env_entries, pending, service_id)
+                except service_state_binding.BindingError as error:
+                    problems.append(str(error))
+                    continue
                 if not mentioned:
-                    notes = [f"could not read {path}" for path in unreadable]
                     if unit_unreadable:
                         notes.append(f"could not read {unit}")
                     if show_failed:
@@ -882,34 +1225,52 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 problems.append(
                     f"{service_id}: {word} in its effective unit settings names a path that moves; set it yourself"
                 )
-            for word in _unit_moving_args(
-                text,
-                pending,
-                skip_keys=tuple(
-                    key for key in ("Environment", "ExecStart", "WorkingDirectory") if props.get(key)
-                ),
-            ):
+            try:
+                unrewritable = _unit_moving_args(
+                    text,
+                    pending,
+                    skip_keys=tuple(
+                        key for key in ("Environment", "ExecStart", "WorkingDirectory") if props.get(key)
+                    ),
+                    unit=service_id,
+                )
+            except service_state_binding.BindingError as error:
+                problems.append(str(error))
+                continue
+            for word in unrewritable:
                 problems.append(f"{service_id}: {word} names a path that moves; set it yourself")
         try:
             # A setting that cannot be read never counts as no setting: the service could start on an empty store.
-            if platform == "Linux" and env_files:
-                binding = service_state_binding.read_env_file(_env_file_path(env_files[-1]), platform)
+            if platform == "Linux" and env_entries:
+                binding, env_reads = _env_file_binding(env_entries, platform, unit)
             elif platform == "Linux" and not has_env_file and (
                 env_pin or service_id not in MANAGED_SERVICE_NAMES
             ):
                 # No EnvironmentFile anywhere: a pin the environment carries is the whole pin, and a
                 # unit without one has no setting to read — not a second refusal for the first one's cause.
                 binding = service_state_binding.Binding(platform, unit, "")
+                env_reads = []
             else:
                 binding = service_state_binding.read(unit, platform)
+                env_reads = [(binding.path, binding._lines)]
         except (service_state_binding.BindingError, OSError, UnicodeError, ValueError, KeyError) as error:
             if platform == "Linux" and runs and not has_env_file and not env_pin:
                 # No pin anywhere means no setting: the unit follows the state home, and its state moves with it.
                 binding = service_state_binding.Binding(platform, unit, "")
+                env_reads = []
             else:
                 problems.append(
                     f"Could not read the service unit {unit} or its state root setting ({error}). "
                     "Nothing can prove which store the service uses."
+                )
+                continue
+        if platform == "Linux" and not _unit_in_user_config(unit):
+            pin = binding.existing or env_pin
+            if _pin_target_in_moves(pin, pending) is not None:
+                problems.append(
+                    f"{service_id}: its unit file {unit} is outside the user unit configuration directory, "
+                    f"and its state root setting {pin} moves. The command does not rewrite a system-wide or "
+                    f"vendor unit; move the unit or an overriding drop-in into {_unit_directory()}, then run it again"
                 )
                 continue
         if platform == "Linux" and not binding.existing and _pin_target_in_moves(env_pin, pending) is not None:
@@ -922,8 +1283,11 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
             for word in _plist_moving_args(binding._payload, pending):
                 problems.append(f"{service_id}: {word} names a path that moves; set it yourself")
         else:
-            for line in _env_moving_args(binding._lines, pending):
-                problems.append(f"{service_id}: {line} in {binding.path} names a path that moves; set it yourself")
+            for env_path, env_lines in env_reads:
+                for line in _env_moving_args(env_lines, pending):
+                    problems.append(
+                        f"{service_id}: {line} in {env_path} names a path that moves; set it yourself"
+                    )
         if len(problems):
             continue  # the run refuses on this unit; its state is not needed
         runtime = managed_runtime.runtime_dir(unit) if platform == "Linux" else None
@@ -1066,7 +1430,7 @@ def _transition_receipt(service: Service) -> Path:
     if root:
         return Path(root) / f"{service.service_id}.json"
     if service.platform == "Darwin":
-        return Path.home() / "Library" / "Application Support" / "Exomem" / "transitions" / f"{service.service_id}.json"
+        return machine_paths.installer().config_root / "transitions" / f"{service.service_id}.json"
     return machine_paths.resolved_state_home() / "transitions" / f"{service.service_id}.json"
 
 
@@ -1095,16 +1459,18 @@ def _unfinished_operation(service: Service) -> str | None:
 
 
 def _move_roots(move: Move) -> list[tuple[Path, Path]]:
-    """(old spelling, new spelling) pairs for one location: literal, then through its resolved parent.
+    """(spelling that moves away, spelling it moves to) pairs for one location: literal, then through
+    its resolved parent. `move.undo` is the move's one direction decision, so the pin follows the data
+    backwards in an undo rather than always towards the new product name.
 
     The resolved folder counts as well as the literal one, because the installer writes a pin resolved.
     """
-    old, new = move.old, move.new
+    before, after = (move.new, move.old) if move.undo else (move.old, move.new)
     return list(
         dict.fromkeys(
             (
-                (Path(os.path.normpath(old)), Path(os.path.normpath(new))),
-                (Path(os.path.realpath(old.parent)) / old.name, Path(os.path.realpath(old.parent)) / new.name),
+                (Path(os.path.normpath(before)), Path(os.path.normpath(after))),
+                (Path(os.path.realpath(before.parent)) / before.name, Path(os.path.realpath(after.parent)) / after.name),
             )
         )
     )
@@ -1357,12 +1723,14 @@ def _check(run: Run, *, scan: bool) -> None:
             # rooted at the home directory keeps its infrastructure tree at that same path —
             # `.exomem` is the shipped schema dir's name — and renaming it would cut the vault off.
             try:
-                # A temporary left by an interrupted config write is the config's own and moves with it.
+                # A temporary left by an interrupted config write is the config's own and moves with it,
+                # as does an editor's `~` backup of the config file.
                 extra = sorted(
                     entry.name
                     for entry in os.scandir(move.old)
                     if entry.name != machine_paths.CONFIG_FILE
                     and not durable_write.is_temporary_name(entry.name, machine_paths.CONFIG_FILE)
+                    and not (entry.name == machine_paths.CONFIG_FILE + "~" and entry.is_file(follow_symlinks=False))
                 )
             except OSError:
                 extra = []

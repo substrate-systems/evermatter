@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 
 import pytest
-from keycustodian.cells import NAMESPACE_PREFIX
+from keycustodian.cells import LEGACY_NAMESPACE_PREFIX
 
 from .test_key_custodian_chart import CUSTODIAN_IMAGE, _namespace_pattern, _scope_rule
 from .test_platform_chart_headers import HELM, _find, _helm_template, _helm_template_result
@@ -135,7 +135,8 @@ def test_the_extender_namespace_is_outside_every_pattern_that_lets_cellctl_write
     writable = _namespace_pattern(_scope_rule(documents, "may write only inside a cell namespace"))
 
     assert not re.fullmatch(writable, NAMESPACE)
-    assert re.fullmatch(writable, f"{NAMESPACE_PREFIX}aaaaaaaaaaaaaaaa")
+    assert re.fullmatch(writable, f"{LEGACY_NAMESPACE_PREFIX}aaaaaaaaaaaaaaaa")
+    assert re.fullmatch(writable, "evm-cell-aaaaaaaaaaaaaaaa")
 
 
 @pytest.mark.parametrize("image", ["", CUSTODIAN_IMAGE.split("@")[0] + ":1.0.0"])
