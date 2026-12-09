@@ -1,3 +1,5 @@
+<!-- authority:non-specification -->
+
 # Tenant lock version 1 test vectors
 
 `tenant-lock-v1-vectors.json` is the machine-readable conformance vector file for the version 1 tenant-lock key contract in `openspec/changes/make-cloud-cells-operator-resistant/design.md`, section D3. It covers the HKDF labels, the PRF input and output-length refusals, wrap envelopes and their staged failures, the unpadded base64url transport form, the password path and refused Argon2id parameters, code normalisation and files, the ceremony and escrow key encodings, and the content key labels. It does not cover the unlock channel's HPKE format; task 5.2 owns that format.
