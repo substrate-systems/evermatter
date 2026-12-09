@@ -25,6 +25,9 @@ on:
       - "infra/release-verifier/pyproject.toml"
       - "infra/release-verifier/uv.lock"
       - "infra/release-verifier/src/**"
+      # The root image cross-compiles the export worker for each architecture with these tool pins.
+      - "infra/cloud-export-worker/**"
+      - "infra/tool-versions.env"
       - "tests/test_cloud_image_container.py"
       - "scripts/check-image-licences.sh"
       - "scripts/ci-install-trivy.sh"
@@ -53,6 +56,9 @@ on:
       - "infra/release-verifier/pyproject.toml"
       - "infra/release-verifier/uv.lock"
       - "infra/release-verifier/src/**"
+      # The root image cross-compiles the export worker for each architecture with these tool pins.
+      - "infra/cloud-export-worker/**"
+      - "infra/tool-versions.env"
       - "tests/test_cloud_image_container.py"
       - "scripts/check-image-licences.sh"
       - "scripts/ci-install-trivy.sh"
@@ -72,9 +78,10 @@ concurrency:
 
 jobs:
   # A pull request builds arm64 only when it changes what an arm64 build depends on: an
-  # image definition, a lock or project file, or the build's own scripts. Only those can
-  # bring a dependency with no arm64 build; a source-only change builds amd64, and the push
-  # to main builds both architectures. Neither image check is a required check.
+  # image definition, a lock, project or tool-pin file, a source the image cross-compiles, or
+  # the build's own scripts. Only those can bring a dependency with no arm64 build; a
+  # Python source change builds amd64, and the push to main builds both architectures.
+  # Neither image check is a required check.
   architectures:
     name: Which architectures this change builds
     runs-on: ubuntu-24.04
@@ -90,7 +97,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PULL: ${{ github.event.pull_request.number }}
-          ARM64_PATHS: '^(Dockerfile|\.dockerignore|pyproject\.toml|uv\.lock|infra/(cellctl|key-custodian|release-verifier)/(Dockerfile|pyproject\.toml|uv\.lock)|tests/test_cloud_image_container\.py|scripts/(check-image-licences\.sh|ci-install-trivy\.sh|check-media-samples\.py|check-speech-cache\.py|image-licences/.*)|tests/fixtures/media-samples/.*|\.github/workflows/cloud-images\.yml)$'
+          ARM64_PATHS: '^(Dockerfile|\.dockerignore|pyproject\.toml|uv\.lock|infra/(cellctl|key-custodian|release-verifier)/(Dockerfile|pyproject\.toml|uv\.lock)|infra/cloud-export-worker/.*|infra/tool-versions\.env|tests/test_cloud_image_container\.py|scripts/(check-image-licences\.sh|ci-install-trivy\.sh|check-media-samples\.py|check-speech-cache\.py|image-licences/.*)|tests/fixtures/media-samples/.*|\.github/workflows/cloud-images\.yml)$'
         run: |
           both='[{"arch":"amd64","runner":"ubuntu-24.04"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]'
           matrix=$both
