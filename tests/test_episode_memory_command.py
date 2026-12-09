@@ -1549,12 +1549,14 @@ def test_a_refused_recap_writes_nothing(vault: Path) -> None:
     assert _episodes(vault) == []
 
 
-def test_record_commits_without_about_when_pending_identity_is_unprovable(vault: Path) -> None:
+@pytest.mark.parametrize("named_by", ["ref", "short_id"])
+def test_record_commits_without_about_when_pending_identity_is_unprovable(vault: Path, named_by: str) -> None:
     import test_pending_recall_delta as delta
 
-    from evermatter import pending_recall
+    from evermatter import page_names, pending_recall
 
     reference = _write_note(vault, "reference-target", "11111111-1111-4111-8111-111111111111")
+    short_id = page_names.read_identity(vault, "Knowledge Base/Notes/Insights/reference-target.md").id
     blocked = "Knowledge Base/Notes/Insights/blocked.md"
     delta._publish_change(
         vault,
@@ -1568,7 +1570,7 @@ def test_record_commits_without_about_when_pending_identity_is_unprovable(vault:
     pending_recall.reset()
 
     with request_scope(owner_principal(surface="mcp")):
-        result = _record(vault, about=[reference])
+        result = _record(vault, about=[reference if named_by == "ref" else short_id])
 
     assert result["revision"] == 1 and result["about_skipped"] == 1
     assert result["warnings"] == [episode_memory.ABOUT_UNSETTLED_WARNING]

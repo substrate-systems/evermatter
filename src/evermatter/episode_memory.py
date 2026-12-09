@@ -83,28 +83,30 @@ LEDGER_FULL_WARNING = (
     "Record the next recap without `episode` to start a new key."
 )
 
-def _about_page_refs(vault_root: Path, about: Any) -> Any:
+def _about_page_refs(vault_root: Path, about: Any) -> tuple[Any, int]:
     """`about` with each short page id (`abcdefg.hijk`) replaced by its page's memory ref.
 
     search_memory and read_page hand agents a short id beside the ref, and agents pass either. An id
-    that names no page, or several, stays as written, so the recap skips it and names it.
+    that names no page, or several, stays as written, so the recap skips it and names it. An id that
+    cannot be looked up while pending identity is unprovable is left out and counted, so the recap
+    still commits and says its links are unsettled, as it does for a ref.
     """
-    if not isinstance(about, (list, tuple)):
-        return about
+    # More entries than prepare accepts are refused there; looking each one up first would be wasted.
+    if not isinstance(about, (list, tuple)) or len(about) > episode_capture.MAX_ABOUT * 4:
+        return about, 0
     resolved: list[Any] = []
+    unsettled = 0
     for entry in about:
-        raw = entry.strip() if isinstance(entry, str) else None
-        if raw is not None and page_ids.is_page_id(raw):
+        if isinstance(entry, str) and page_ids.is_page_id(entry.strip()):
             try:
-                # No title fallback: a page without a stored identity has no memory ref to link.
-                path = page_names.resolve_page(vault_root, raw, field="about", resolver_for=lambda: None)
-            except (page_names.AmbiguousTitle, ValueError):
-                path = None
-            owner = memory_refs.read_reference_owner(vault_root, vault_root / path) if path else None
-            if owner:
-                entry = memory_refs.memory_ref(owner)
+                entry = page_names.memory_ref_of_id(vault_root, entry) or entry
+            except RetrievalIndexWarming:
+                unsettled += 1
+                continue
+            except ValueError:
+                pass
         resolved.append(entry)
-    return resolved
+    return resolved, unsettled
 
 
 def about_refused_warning(refused: tuple[str, ...]) -> str:
@@ -516,8 +518,9 @@ def record(
         "said": said,
         "client": client,
     }
+    about, about_unsettled = _about_page_refs(vault_root, about)
     original_recap = episode_capture.prepare(
-        episode=episode, about=_about_page_refs(vault_root, about), when=when, audience=audience, **fields
+        episode=episode, about=about, when=when, audience=audience, **fields
     )
     request_id = writer_lease.active_mutation_request_id()
     retry = writer_lease._active_capture_preparation_retry() if request_id is not None else None
@@ -586,11 +589,13 @@ def record(
             with call_spans.entered("episode.guard_entry", guard):
                 if preparation is not None and not preparation.current(vault_root, diagnostics=diagnostics):
                     continue
-                about_skipped = len(recap.about_refused)
+                about_skipped = len(recap.about_refused) + about_unsettled
                 about_paths: dict[str, str] = {}
                 about_warnings: list[str] = (
                     [about_refused_warning(recap.about_refused)] if recap.about_refused else []
                 )
+                if about_unsettled:
+                    about_warnings.append(ABOUT_UNSETTLED_WARNING)
                 if recap.about:
                     try:
                         about_paths = egress.visible_memory_ref_paths(
@@ -600,7 +605,8 @@ def record(
                     except RetrievalIndexWarming:
                         # The links are optional; the recap is the durable record, so
                         # unprovable pending identity omits them instead of refusing it.
-                        about_warnings.append(ABOUT_UNSETTLED_WARNING)
+                        if ABOUT_UNSETTLED_WARNING not in about_warnings:
+                            about_warnings.append(ABOUT_UNSETTLED_WARNING)
                     kept = [ref for ref in recap.about if ref in about_paths]
                     if len(kept) < len(recap.about):
                         about_skipped += len(recap.about) - len(kept)
