@@ -9241,7 +9241,8 @@ def release_generated_listing(
     def released_path(forms: tuple[str, ...]) -> str | None:
         # The page that a listing's name answers to, when the caller may read every page it could mean. A listing keeps
         # the name of a page after it moved or went; with no page to decide, the name is withheld (None).
-        found = next((paths for form in forms if (paths := gate.resolve(form))), ())
+        # `None` withholds the name at the first spelling that returns it; only `()` (no page) tries the next one.
+        found = next((paths for form in forms if (paths := gate.resolve(form)) != ()), ())
         if not found or not all(gate._permits(path) for path in found):
             return None
         return min(found)

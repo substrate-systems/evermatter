@@ -912,3 +912,37 @@ def test_a_restricted_caller_reads_a_root_vault_listings_without_withheld_pages(
     # withholds nothing, so the owner reads the stored text, prose included, and not the restricted build.
     assert "OWNERPROSE" in owner["index.md"] and "OWNERPROSE" not in external["index.md"]
     assert "Captured a study." in owner["log.md"] and "Captured a study." not in external["log.md"]
+
+
+def test_a_restricted_root_vault_listing_does_not_shorten_a_link_around_a_withheld_namesake(stored_root):  # noqa: F811
+    """A root vault writes a link as the shortest text that no other file shares. A restricted listing that shortened
+    its links counted withheld files too, so `[[Papers/Open study]]` in place of `[[Open study]]` told the reader that
+    a withheld page has the same name."""
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    governance = policy.governance_root(stored_root)
+    (governance / "scopes").mkdir(parents=True)
+    (governance / "rules").mkdir()
+    (governance / "scopes" / "secret.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Secret\ntags: ["secret"]\n'
+    )
+    (governance / "rules" / "secret-external.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n"
+        'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\naudience: external\nceiling: 0\n'
+    )
+    index = "# Index\n\n## Recent activity\n\n- 2026-01-01 — [[Sources/Papers/Open study]]\n"
+    bound = preview._BOUND.get()[1]
+    write.commit(bound, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut("Sources/Papers/Open study.md", b"# Open study\n"),
+            write.PagePut("Sources/Sealed/Open study.md", secret),
+            write.PagePut("index.md", index.encode()),
+        ),
+    ))
+    settle(stored_root, bound)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored_root, path="index.md")["body"]
+
+    assert "- 2026-01-01 — [[Sources/Papers/Open study]]\n" in external
+    assert "Sealed" not in external
