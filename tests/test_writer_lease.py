@@ -3527,22 +3527,33 @@ def test_postcommit_error_cannot_escape_as_precommit_retryable(tmp_path: Path) -
     assert calls == 1
 
 
-@pytest.mark.parametrize("ending", ["raises-uncertain", "returns-and-its-terminal-is-lost"])
+@pytest.mark.parametrize(
+    "ending", ["raises-uncertain", "raises-uncertain-and-its-receipt-is-unreadable", "returns-and-its-terminal-is-lost"],
+)
 def test_a_leaf_that_committed_nothing_never_reads_as_saved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str,
 ) -> None:
     """Defect: a leaf that wrote nothing and then raised the post-commit error, or returned and lost its terminal,
-    was recorded as committed. Every retry then said "it is saved" and dropped the held input."""
+    was recorded as committed. Every retry then said "it is saved" and dropped the held input. A receipt that cannot
+    be read proves nothing either: it answers unknown, not an internal fault."""
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
     calls = 0
 
     def writes_nothing(vault: Path) -> dict[str, object]:
         nonlocal calls
         calls += 1
-        if ending == "raises-uncertain":
+        if ending.startswith("raises-uncertain"):
             raise writer_lease_module._PostCommitOutcomeUncertain()  # noqa: SLF001
         return {"status": "unchanged", "mutated": False}
 
+    if ending == "raises-uncertain-and-its-receipt-is-unreadable":
+        read_receipt = IdempotencyStore._read_exact_evidence  # noqa: SLF001
+
+        def unreadable(self, *args, **kwargs):  # noqa: ANN001, ANN202
+            monkeypatch.setattr(IdempotencyStore, "_read_exact_evidence", read_receipt)
+            raise OSError("receipt unreadable")
+
+        monkeypatch.setattr(IdempotencyStore, "_read_exact_evidence", unreadable)
     if ending == "returns-and-its-terminal-is-lost":
         persist = IdempotencyStore._persist_canonically_committed  # noqa: SLF001
 
