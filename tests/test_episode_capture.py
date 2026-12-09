@@ -216,6 +216,15 @@ def test_about_refs_must_be_canonical_memory_refs_and_are_deduplicated() -> None
     assert _code(about=["Knowledge Base/Notes/x.md"]) == "EPISODE_INVALID"
 
 
+def test_a_refused_about_ref_is_named_with_the_shape_that_works() -> None:
+    """Clients copied recall's project anchors and map refs into about and could not tell why."""
+    with pytest.raises(EpisodeError) as error:
+        _prepare(about=["project:harbor"])
+    assert error.value.code == "EPISODE_INVALID"
+    assert "'project:harbor'" in str(error.value)
+    assert "://memory/<id>" in str(error.value)
+
+
 def test_an_invalid_client_label_is_dropped_not_refused() -> None:
     """Attribution is optional; a malformed label never costs the record."""
     recap = _prepare(client="Claude Code!")

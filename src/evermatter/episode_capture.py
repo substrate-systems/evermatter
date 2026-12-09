@@ -288,7 +288,12 @@ def _about(value: Any) -> tuple[str, ...]:
     for ref in refs:
         memory_id = memory_refs.canonical_id(ref)
         if memory_id is None:
-            raise _error("EPISODE_INVALID", "about takes canonical evermatter:// memory refs only")
+            raise _error(
+                "EPISODE_INVALID",
+                f"about takes page refs ({memory_refs.REF_PREFIX}<id>), and {ref[:80]!r} is not one. "
+                "Pass the ref of a page that recall_context or search_memory returned, "
+                "or leave about out; a project anchor or a map ref names no page.",
+            )
         by_id.setdefault(memory_id, ref)
     unique = tuple(by_id.values())
     if len(unique) > MAX_ABOUT:
