@@ -246,7 +246,7 @@ def build_alert_thresholds() -> AlertThresholds:
     observability contract (`alerts.pending_operation_warn_seconds`,
     `alerts.pvc_reserved_free_bytes`, `alerts.recall_lag_warn_seconds`,
     `alerts.rollout_held_warn_seconds`, `alerts.rollout_stalled_warn_seconds`,
-    `alerts.canary_wait_warn_seconds`). A missing or invalid value fails cellctl at
+    `alerts.canary_wait_warn_seconds`, `alerts.etcd_snapshot_warn_age_seconds`). A missing or invalid value fails cellctl at
     startup: with no default in code, the contract is the only place each number
     lives, and a guessed one would alert wrongly."""
 
@@ -258,6 +258,7 @@ def build_alert_thresholds() -> AlertThresholds:
         rollout_held_after=timedelta(seconds=_positive_integer_env("CELLCTL_ROLLOUT_HELD_WARN_SECONDS")),
         rollout_stalled_after=timedelta(seconds=_positive_integer_env("CELLCTL_ROLLOUT_STALLED_WARN_SECONDS")),
         canary_wait_after=timedelta(seconds=_positive_integer_env("CELLCTL_CANARY_WAIT_WARN_SECONDS")),
+        etcd_snapshot_stale_after=timedelta(seconds=_positive_integer_env("CELLCTL_ETCD_SNAPSHOT_WARN_AGE_SECONDS")),
     )
 
 

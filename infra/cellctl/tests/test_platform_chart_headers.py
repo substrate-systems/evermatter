@@ -2464,6 +2464,7 @@ def test_cellctl_is_given_the_upgrade_window_and_rollout_alert_values_the_chart_
     assert thresholds.rollout_held_after == timedelta(seconds=alerts["rollout_held_warn_seconds"])
     assert thresholds.rollout_stalled_after == timedelta(seconds=alerts["rollout_stalled_warn_seconds"])
     assert thresholds.canary_wait_after == timedelta(seconds=alerts["canary_wait_warn_seconds"])
+    assert thresholds.etcd_snapshot_stale_after == timedelta(seconds=alerts["etcd_snapshot_warn_age_seconds"])
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
