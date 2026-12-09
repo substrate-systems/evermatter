@@ -781,7 +781,7 @@ def normalize_query(
         if aggregate is None and domain == "collections":
             identity = binder.field("item_key", "order_by", implicit=True)
             if not any(key.field == identity for key in sort):
-                sort.append(SortKey(identity))
+                sort.append(SortKey(identity, implicit=True))
         elif aggregate is not None:
             for group in aggregate.groups:
                 name = (
@@ -791,7 +791,7 @@ def normalize_query(
                 )
                 field = binder.field(name, "order_by", reduction=True)
                 if not any(key.field == field for key in sort):
-                    sort.append(SortKey(field))
+                    sort.append(SortKey(field, implicit=True))
         page = _object(raw.get("page", {}), "page", {"limit", "after"})
         limit = _integer(
             page.get("limit", LIMITS["page_default"]),

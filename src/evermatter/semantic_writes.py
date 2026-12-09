@@ -4643,7 +4643,7 @@ def _carry_lifecycle(
 ) -> relation_review.LifecycleTransitionPlan:
     """Plan the lifecycle record that binds a page's next bytes, for a write that moves it on.
 
-    A pending or stale record for the page refuses, as it does for every write of that page.
+    A pending record for the page refuses. A stale record on a live page is replaced by this transition.
     """
     try:
         prepared = relation_review.build_lifecycle_prepared_transition(

@@ -3609,7 +3609,8 @@ def project_query_result(
     columns = tuple(result.columns)
     allowed_columns = _query_value_fields(manifest) | _SYSTEM_FIELDS
     if (
-        not columns
+        # A collection with no rows yet has no row to infer columns from; it answers with none.
+        (not columns and (result.rows or result.total_matched or result.continuation is not None))
         or len(columns) != len(set(columns))
         or any(type(column) is not str or column not in allowed_columns for column in columns)
     ):

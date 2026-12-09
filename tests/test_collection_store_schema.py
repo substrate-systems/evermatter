@@ -17,6 +17,7 @@ All data is invented.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sqlite3
 from collections.abc import Iterator
@@ -1158,6 +1159,38 @@ def test_ensure_schema_restores_the_update_guard(store: connection.WriterConnect
             with pytest.raises(sqlite3.IntegrityError, match="items"):
                 tx.execute("UPDATE OR REPLACE item_rows SET row_id=? WHERE row_id=?", (second, first))
         assert conn.execute("SELECT * FROM item_rows ORDER BY row_id").fetchall() == before
+
+
+def test_a_store_gains_the_revision_token_trigger_and_each_revision_move_draws_a_new_token(
+    store: connection.WriterConnection,
+) -> None:
+    path = store.path
+    store.connection.execute("DROP TRIGGER store_mode_revision_token")
+    store.close()
+    with connection.open_writer(path, lease_check=_allow) as reopened:
+        conn = reopened.connection
+        assert conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='store_mode_revision_token'"
+        ).fetchone() == (1,)
+        with reopened.transaction() as tx:
+            tx.execute(
+                "INSERT INTO store_mode(id, mode, revision, changed_at, release)"
+                " VALUES (1, 'file', 0, '2026-12-08T00:00:00Z', 'test')"
+            )
+        assert conn.execute(
+            "SELECT 1 FROM store_meta WHERE key = ?", (schema.META_REVISION_TOKEN,)
+        ).fetchone() is None
+        tokens_drawn = []
+        for _ in range(2):
+            with reopened.transaction() as tx:
+                tx.execute("UPDATE store_mode SET revision = revision + 1 WHERE id = 1")
+            row = conn.execute(
+                "SELECT value FROM store_meta WHERE key = ?", (schema.META_REVISION_TOKEN,)
+            ).fetchone()
+            assert row is not None
+            assert re.fullmatch(r"[0-9a-f]{32}", row[0])
+            tokens_drawn.append(row[0])
+        assert tokens_drawn[0] != tokens_drawn[1]
 
 
 def test_schema_ensure_restores_protection_at_current_version(
