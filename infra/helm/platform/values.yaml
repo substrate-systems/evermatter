@@ -191,6 +191,14 @@ cellctl:
   # Faces stay unavailable in every other cell, whatever its owner chooses. A change
   # restarts only the cells it names.
   facesHostedCellIds: []
+  # Store migration admission (hosted-tenant-cell). Each upgrade hold pins it at its start: an admitted cell
+  # whose readiness reports file mode migrates in that hold's cell-init, behind a tagged restore point.
+  # None of these values restarts a cell. The canary cells, e.g. ["<cell id>"]:
+  storeMigrationCellIds: []
+  # true admits every cell, including a cell created later.
+  storeMigrationFleetDefault: false
+  # Cells to roll back to file mode in their next upgrade hold. A listed cell never migrates while listed.
+  storeMigrationRollbackCellIds: []
   # Qualified values are operator supplied only after shared-worker acceptance.
   sharedWorker:
     mode: "off"
