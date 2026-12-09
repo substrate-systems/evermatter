@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+
 import pytest
 
 from cloud_rehearsal import store_measure_gates as gates
@@ -66,6 +68,21 @@ def test_the_hold_bar_reads_its_percentile_and_threshold_from_the_bar():
     too_few = gates.bar_verdict([10.0, 20.0], HOLD_BAR)
 
     assert (within["verdict"], over["verdict"], too_few["verdict"]) == (gates.PASS, gates.FAIL, gates.INCOMPLETE)
+
+
+def test_only_journal_holds_inside_the_measured_window_are_samples():
+    since = dt.datetime(2026, 1, 1, 10, 0, tzinfo=dt.UTC)
+    until = dt.datetime(2026, 1, 1, 11, 0, tzinfo=dt.UTC)
+    records = [
+        ["2026-01-01T09:59:59.999+00:00", 500.0],  # before the window: the vault's seeding writes
+        ["2026-01-01T10:00:00.000+00:00", 12.5],
+        ["2026-01-01T10:30:00.000+00:00", None],  # refused before the boundary: no hold
+        ["2026-01-01T10:30:00.000+00:00", 40],
+        ["not a stamp", 30.0],
+        ["2026-01-01T11:00:00.001+00:00", 700.0],  # after the window: the reads under load
+    ]
+
+    assert gates.holds_in_window(records, since, until) == [12.5, 40.0]
 
 
 def test_a_gate_with_one_failed_check_fails_and_one_unjudged_check_is_incomplete():

@@ -11,6 +11,7 @@ was not judged; it never passes.
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 import statistics
 import time
@@ -96,6 +97,25 @@ def bar_verdict(values: Sequence[float], bar: Mapping[str, Any]) -> dict[str, An
     value = percentile(values, bar["percentile"])
     return {"verdict": PASS if value <= bar["threshold_ms"] else FAIL, "samples": len(values), "bar": bar["id"],
             "percentile_ms": value}
+
+
+def holds_in_window(records: Sequence[Sequence[Any]], since: dt.datetime, until: dt.datetime) -> list[float]:
+    """The boundary holds of mutation-journal records `[ts_utc, boundary_hold_ms]` stamped within the window.
+
+    A record without a hold (a refusal before the boundary) or with an unreadable stamp is not a sample.
+    """
+
+    kept = []
+    for stamp, hold_ms in records:
+        try:
+            moment = dt.datetime.fromisoformat(str(stamp))
+        except ValueError:
+            continue
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=dt.UTC)
+        if since <= moment <= until and isinstance(hold_ms, int | float) and not isinstance(hold_ms, bool):
+            kept.append(float(hold_ms))
+    return kept
 
 
 def budget_with_old_debt(store: Sequence[float], main_a: Sequence[float], main_b: Sequence[float],

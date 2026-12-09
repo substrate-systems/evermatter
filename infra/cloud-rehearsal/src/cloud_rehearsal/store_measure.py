@@ -54,6 +54,7 @@ from . import store_measure_gates as gates
 from .mcp_client import MeasuredSession, ToolResult
 from .shell import run
 from .store_measure_docker import (
+    ARM_ENV,
     Arm,
     Docker,
     Volumes,
@@ -78,6 +79,7 @@ BUDGETS: dict[str, dict[str, float]] = {
 }
 LATENCY_CONTRACT = images.REPO_ROOT / "src/evermatter/request_latency_contract.json"
 HOLD_BAR = "governed-write-hold"
+HOLD_SOURCE = "store arm mutation journal (logs/mutations.jsonl), boundary_hold_ms of the write pairs' window"
 FIRST_READ_BAR = "store-load-owner-first-read"
 LATER_READ_BAR = "store-load-caller-later-read"
 OPERATOR_EXPORT_RUNBOOK = images.REPO_ROOT / "docs/runbooks/cloud-operator-export.md"
@@ -257,7 +259,7 @@ def seeded_volume(job: Job, image: str, pages: int, phase: gates.PhaseRun, *, la
     started = time.monotonic()
     record["start"] = start_measured(job, seed, phase)
     wait_quiescent([seed], phase)
-    # The first start builds every index, the recall sidecar's vectors included: the vault's one-time cost.
+    # The first start builds every index (dense recall is off in every arm): the vault's one-time cost.
     record["seconds_to_quiescent"] = time.monotonic() - started
     seed.stop()
     return seed
@@ -312,30 +314,13 @@ async def job_a(job: Job) -> dict[str, Any]:
                 after = {arm.label: arm.cpu_usec() for arm in arms}
                 for arm in arms:
                     series[arm.label]["cpu_usec"].append(after[arm.label] - before[arm.label])
+        until = dt.datetime.now(dt.UTC)
         holds = store.probe.ask({"op": "holds"})
     report["write_pairs"] = series
-    report["store_holds_ms"] = hold_values(holds, since)
+    report["store_holds_ms"] = gates.holds_in_window(holds["holds"], since, until) if "holds" in holds else None
     with job.phase("reads_under_load") as phase:
         report["reads"] = await reads_under_load(job, arms, phase)
     return g2(report)
-
-
-def hold_values(reply: Mapping[str, Any], since: dt.datetime) -> list[float] | None:
-    """The store arm's governed-write holds logged since `since`; None when the log could not be read."""
-
-    if "holds" not in reply:
-        return None
-    kept = []
-    for stamp, hold_ms in reply["holds"]:
-        try:
-            moment = dt.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=dt.UTC)
-        if moment >= since and isinstance(hold_ms, int | float):
-            kept.append(float(hold_ms))
-    return kept
 
 
 async def reads_under_load(job: Job, arms: Sequence[Arm], phase: gates.PhaseRun) -> dict[str, Any]:
@@ -386,13 +371,12 @@ def g2(report: Mapping[str, Any]) -> dict[str, Any]:
         checks[f"write_{measure}"] = gates.aa_rule(kept["store"], kept["main-a"], kept["main-b"])
     if pairs["store"]["errors"] and not (pairs["main-a"]["errors"] or pairs["main-b"]["errors"]):
         checks["store_write_errors"] = {"verdict": gates.FAIL}
-    # The hold bar's samples live in the serving process's own ring (`latency_watch.holds`), which no route or
-    # tool exposes. The app log is no substitute: whether a hold is logged depends on its level rules, so a
-    # percentile over logged holds would judge a biased sample. The check stays unjudged until such a hook exists.
+    # The store arm's mutation journal records each governed mutation's boundary hold, the population the
+    # serving process's hold ring takes; the probe reads it from the arm's own log directory.
     holds = report.get("store_holds_ms")
-    checks["store_hold"] = {"verdict": gates.INCOMPLETE, "bar": HOLD_BAR,
-                            "reason": "no product hook reads the serving process's governed-write hold ring",
-                            "logged_command_holds": None if holds is None else len(holds)}
+    checks["store_hold"] = ({"verdict": gates.INCOMPLETE, "bar": HOLD_BAR, "reason": "the mutation journal was unreadable"}
+                            if holds is None else gates.bar_verdict(holds, contract_bar(HOLD_BAR)))
+    checks["store_hold"]["source"] = HOLD_SOURCE
     reads = report["reads"]["arms"]
     for series, bar in (("first_ms", FIRST_READ_BAR), ("later_ms", LATER_READ_BAR)):
         kept = gates.complete_rounds({arm: reads[arm][series] for arm in ("store", "main-a", "main-b")})
@@ -757,7 +741,8 @@ async def measure(settings: Settings) -> int:
                        "configuration": {"pages": settings.pages, "small_pages": settings.small_pages,
                                          "rounds": settings.rounds, "read_seconds": settings.read_seconds,
                                          "ladder": list(settings.ladder), "idle_windows": settings.idle_windows,
-                                         "idle_window_seconds": settings.idle_window_seconds}})
+                                         "idle_window_seconds": settings.idle_window_seconds,
+                                         "dense_recall": "off", "arm_environment": dict(ARM_ENV)}})
     try:
         gate_results = await JOBS[settings.job](job)
     except gates.BudgetExceeded:

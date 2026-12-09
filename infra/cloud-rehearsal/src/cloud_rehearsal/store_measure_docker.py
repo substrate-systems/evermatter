@@ -68,6 +68,9 @@ WRAPPER = (
     "signal.pause()\n"
 )
 SYNTH_VAULT = images.REPO_ROOT / "scripts/synth_vault.py"
+# Recall embedding is the same work in every arm and this batch does not change it, so the paired gates lose
+# nothing, and a fresh vault's first-start recall build cannot fit any phase budget: every arm measures with it off.
+ARM_ENV = {"EVERMATTER_RECALL_REEMBED": "off"}
 
 
 def chart_resources() -> ResourceSettings:
@@ -306,7 +309,6 @@ name = package.__name__
 index_sync = __import__(name + ".index_sync", fromlist=["x"])
 store_mode = __import__(name + ".vault_store.mode", fromlist=["x"])
 vault = Path("/data/vault")
-log_dir = Path(os.environ.get("EXOMEM_LOG_DIR", "/tmp/exomem-logs"))
 
 def state():
     status = store_mode.status(vault)
@@ -317,11 +319,12 @@ def state():
     return out
 
 def holds():
+    # Every governed mutation's journal record, from the product's own journal path and its one rotated file.
+    journal = __import__(name + ".mutation_journal", fromlist=["x"]).journal_path()
     found = []
-    names = sorted((p.name for p in log_dir.glob("exomem.log.*") if p.name[11:].isdigit()), key=lambda n: -int(n[11:]))
-    for name in [*names, "exomem.log"]:
+    for path in (journal.with_name(journal.name + ".1"), journal):
         try:
-            handle = open(log_dir / name, encoding="utf-8", errors="replace")
+            handle = open(path, encoding="utf-8", errors="replace")
         except OSError:
             continue
         with handle:
@@ -330,10 +333,8 @@ def holds():
                     record = json.loads(line)
                 except ValueError:
                     continue
-                fields = record.get("fields") if isinstance(record, dict) else None
-                if (record.get("event") == "mutation_lock_released" and isinstance(fields, dict)
-                        and fields.get("holder_kind") == "command"):
-                    found.append([record.get("ts"), fields.get("hold_ms")])
+                if isinstance(record, dict):
+                    found.append([record.get("ts_utc"), record.get("boundary_hold_ms")])
     return {"holds": found}
 
 def fence():
@@ -504,7 +505,7 @@ class Arm:
                    **kwargs: Any) -> tuple[list[str], dict[str, str], list[str]]:
         return translate(pod, container, secrets_by_name=self.secrets(spec),
                          volumes=Volumes(claims={spec.pvc_name: self.data}, shared={"tmp": self.tmp}),
-                         field_values={"metadata.uid": str(uuid.uuid4())}, **kwargs)
+                         env_override=ARM_ENV, field_values={"metadata.uid": str(uuid.uuid4())}, **kwargs)
 
     def start(self, *, key: tuple[str, str] | None = None, ready_timeout: float) -> dict[str, Any]:
         """cell-init under the wrapper, then the serving container until its readiness answers 200."""
