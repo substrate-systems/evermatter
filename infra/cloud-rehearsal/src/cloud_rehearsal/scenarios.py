@@ -36,6 +36,7 @@ from cellctl.manifests import (
     namespace_name,
     render_cell_manifests,
     render_restore_job,
+    render_scratch_namespace,
 )
 
 from . import platform as platform_mod
@@ -1151,11 +1152,9 @@ def restore_into_scratch(ctx: Context, cell_id: str, snapshot: str, scratch: str
         render_restore_job(spec, bucket_name=BACKUP_BUCKET, endpoint=endpoint, snapshot_id=snapshot,
                            backup_endpoint=endpoint, backup_bucket=BACKUP_BUCKET)
     ]
-    for document in documents:
+    for index, document in enumerate(documents):
         if document["kind"] == "Namespace":
-            document["metadata"]["name"] = scratch
-            document["metadata"].setdefault("labels", {})["exomem.io/scratch-of"] = cell_id
-            document["metadata"]["labels"].pop("exomem.io/cloud-cell", None)
+            documents[index] = render_scratch_namespace(document, scratch, cell_id)
         else:
             document["metadata"]["namespace"] = scratch
     ctx.report.overlays.append(

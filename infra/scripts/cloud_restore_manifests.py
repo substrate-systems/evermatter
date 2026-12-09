@@ -54,6 +54,7 @@ from cellctl.backup_window import (  # noqa: E402
 # pods match what Pod Security and cell admission already admit for its Jobs.
 from cellctl.manifests import (  # noqa: E402
     BACKUP_PATHS,
+    CLOUD_CELL_LABEL,
     HOLD_ANNOTATION,
     JOB_KIND_LABEL,
     JOB_KIND_ORIGINAL_OFFER,
@@ -64,6 +65,7 @@ from cellctl.manifests import (  # noqa: E402
     ORIGINAL_OFFER_REQUEST_FIELDS,
     RESTIC_VERIFICATION_JOB_NAME_RE,
     RESTORE_HELPER_LABELS,
+    SCRATCH_OF_LABEL,
     SNAPSHOT_ID_RE,
     STATE_BACKUP_EXCLUDES,
     CellManifestSpec,
@@ -232,7 +234,7 @@ def scratch_documents(
         documents.append({
             "apiVersion": "v1", "kind": "Secret", "type": object_store_key.get("type", "Opaque"),
             "metadata": {"name": OBJECT_STORE_KEY_SECRET, "namespace": scratch,
-                         "labels": {"exomem.io/scratch-of": cell_id}},
+                         "labels": {SCRATCH_OF_LABEL: cell_id}},
             "data": object_store_key["data"],
         })
     job = render_restore_job(spec, **backup_job_store(settings, stored_key=bool(spec.b2_key_id)), snapshot_id=snapshot)
@@ -365,8 +367,8 @@ def _read_cell_namespace(kubeconfig: str, cell_id: str) -> tuple[str, dict]:
         names = " or ".join(namespace_names(cell_id))
         raise ValueError(f"exactly one of {names} must exist; check both namespaces")
     source, metadata = existing[0]
-    if metadata.get("labels", {}).get("exomem.io/cloud-cell") != cell_id:
-        raise ValueError(f"the cell namespace {source} does not carry exomem.io/cloud-cell={cell_id}")
+    if metadata.get("labels", {}).get(CLOUD_CELL_LABEL) != cell_id:
+        raise ValueError(f"the cell namespace {source} does not carry {CLOUD_CELL_LABEL}={cell_id}")
     return source, metadata
 
 
