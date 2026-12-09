@@ -665,13 +665,14 @@ def _body_text(source: SourceProjection) -> str:
 
 def _selected_methods(
     root: Path, *, caller: Any, catalogue: Any, turn: str, conversation: Any, sources: dict, contract_chars: int,
-    index_token: tuple[int, int, int] | None, missing: list[dict[str, Any]] | None = None,
+    index_token: tuple[int, int, int] | None, block: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The skills and collections the method-fit judgment selects for the turn, as whole methods with their contracts.
 
     The carriers are the visible skill pages and collection manifests, each offered by the text its author wrote to say
     what it is for. Only a caller with full source access is offered them, as for every method. The judgment is
-    optional and default-off (`context_fit.select_methods`); any failure selects nothing.
+    optional and default-off (`context_fit.select_methods`); any failure selects nothing. A request-budget cut in the
+    collection carriers keeps the skills and names `budget` in `block["missing"]`.
     """
     from . import context_fit
 
@@ -703,10 +704,7 @@ def _selected_methods(
         except working_set_index.ManifestReadBudgetExhausted:
             log.info("method-fit collection carriers unavailable for the request budget")
             manifests = ()
-            if missing is not None:
-                gap = {"role": "task_context", "reason": "budget"}
-                if gap not in missing:
-                    missing.append(gap)
+            _add_missing(block, "budget")
         for manifest in manifests[:MAX_COLLECTION_CARRIERS]:
             path = str(getattr(manifest, "path", ""))
             if path:
@@ -949,7 +947,7 @@ def compile_context(
         with find_types.timing_span(timings, "working_set.method_fit"):
             selected, block["method_fit"] = _selected_methods(
                 root, caller=caller, catalogue=catalogue, turn=turn, conversation=conversation, sources=sources,
-                contract_chars=contract_chars, index_token=index_token, missing=block["missing"],
+                contract_chars=contract_chars, index_token=index_token, block=block,
             )
         selected_paths = {method["source_ref"] for method in selected}
         declared_by_lead, cut_short, resolver_cold = _declared_methods(root, caller, candidates, sources, methods_by_source)

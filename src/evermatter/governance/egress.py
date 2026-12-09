@@ -6742,7 +6742,7 @@ def _annotate_page(
     if listing is not None:
         # The caller reads a generated listing as its own text, with a hash of that text (task 6.2).
         listing_body, snapshot_content, listing_hash = listing
-        page = {**page, "body": listing_body, "content_hash": listing_hash}
+        page = {**page, "body": listing_body, "frontmatter": {}, "content_hash": listing_hash}
     bound = page_text_bound(level)
     if bound is not None:
         body = (
@@ -6809,11 +6809,9 @@ def _released_listing_page(
     released = release_generated_listing(vault_root, rel_path, body, principal=who, purpose=purpose)
     if released is None:
         return None
-    if raw is None:
-        return released, None, hashlib.sha256(released.encode("utf-8")).hexdigest()
-    # The frontmatter names no listing entry; the body is the rest of the raw text.
-    released_raw = raw[: len(raw) - len(body)] + released if raw.endswith(body) else released
-    return released, released_raw, hashlib.sha256(released_raw.encode("utf-8")).hexdigest()
+    # The stored frontmatter is the owner's text, which no released entry decides: a built listing has none, as the
+    # scaffold page it is built from has none.
+    return released, None if raw is None else released, hashlib.sha256(released.encode("utf-8")).hexdigest()
 
 
 def _iter_reference_targets(value: Any) -> Iterable[str]:
@@ -8947,7 +8945,6 @@ class _ArtifactReferenceGate:
         request_budget.checkpoint()
         if self._indexed:
             return
-        self._indexed = True
         if not self._policy_empty() or self.tombstones:
             # Which census this request resolved against, so a slow index says whether it walked the vault: the
             # call's span sums it, so a call's value counts its gates indexed from the published census.
@@ -8956,6 +8953,9 @@ class _ArtifactReferenceGate:
             with call_spans.span("egress.artifact_gate.index", fields):
                 self._index()
                 fields["published_census"] = int(self.census.published)
+        # Set only once the index is whole: a gate reused after a refused index indexes again and refuses again,
+        # where an early flag would let it run on the empty census and release every reference.
+        self._indexed = True
 
     def _index(self) -> None:
         self._index_entered = True
@@ -9238,17 +9238,21 @@ def release_generated_listing(
     keep = cut_release_filter(vault_root, keep)
     gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, release=keep)
 
-    def undecided(references: Iterable[tuple[str, ...]]) -> bool:
-        # A listing keeps the name of a page after it moved or went; with no page to decide, the entry is withheld.
-        for forms in references:
-            found = next((paths for form in forms if (paths := gate.resolve(form)) != ()), ())
-            if not found or not all(gate._permits(path) for path in found):
-                return True
-        return False
+    def released_path(forms: tuple[str, ...]) -> str | None:
+        # The page that a listing's name answers to, when the caller may read every page it could mean. A listing keeps
+        # the name of a page after it moved or went; with no page to decide, the name is withheld (None).
+        # `None` withholds the name at the first spelling that returns it; only `()` (no page) tries the next one.
+        found = next((paths for form in forms if (paths := gate.resolve(form)) != ()), ())
+        if not found or not all(gate._permits(path) for path in found):
+            return None
+        return min(found)
 
     return indexes.released_listing(
         Path(vault_root), rel_path, text, keep=keep,
-        withholds=lambda entry: gate.gate_text(entry) != entry, undecided=undecided,
+        withholds=lambda entry: gate.gate_text(entry) != entry, released_path=released_path,
+        # A bound store gives every caller a filter, the owner's too (`restricted_release_filter`), so the filter's
+        # existence does not say that the caller is restricted.
+        unrestricted=not caller_restricted(vault_root, principal=principal),
     )
 
 
@@ -10381,9 +10385,12 @@ def release_allows_download(
     original would let any ceiling be escaped by asking for the artifact
     instead of the text.
     """
-    who = principal if principal is not None else effective_principal()
-    if not content_permits(vault_root, rel_path, who, snapshot=snapshot, artifact_copy=artifact_copy):
-        return False
+    if snapshot is not None:
+        # `release_level_for` runs `content_permits` itself; a snapshot is the one argument that call cannot see,
+        # so only it earns a second check.
+        who = principal if principal is not None else effective_principal()
+        if not content_permits(vault_root, rel_path, who, snapshot=snapshot, artifact_copy=artifact_copy):
+            return False
     return _binary_boundary(
         vault_root,
         rel_path,
@@ -10423,10 +10430,9 @@ def original_download_filter(
             return False
         verdict = decided.get(original)
         if verdict is None:
-            level = (
-                release_level_for(vault_root, original, principal=who, purpose=purpose, record=False)
-                if content_permits(vault_root, original, who)
-                else None
+            # `release_level_for` runs the same `content_permits` itself, so no second check is run here.
+            level = release_level_for(
+                vault_root, original, principal=who, purpose=purpose, record=False,
             )
             verdict = decided[original] = level is not None and level >= LEVEL_FULL
         return verdict
@@ -10469,7 +10475,8 @@ def release_download_filter(
                     vault_root, path, principal=who, purpose=purpose, record=False,
                     policy=policy, tombstones=tombstones,
                 )
-                if content_permits(vault_root, path, who, snapshot=snapshot)
+                # `release_level_for` runs `content_permits` itself; a snapshot is the one argument it cannot see.
+                if snapshot is None or content_permits(vault_root, path, who, snapshot=snapshot)
                 else None
             )
             verdict = decided[key] = level is not None and level >= LEVEL_FULL

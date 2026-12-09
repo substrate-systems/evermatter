@@ -80,9 +80,8 @@ from cellctl.manifests import (  # noqa: E402
     render_scratch_namespace,
 )
 from cellctl.storage_config import parse_storage_config  # noqa: E402
-from keycustodian.cells import namespace_names  # noqa: E402
+from keycustodian.cells import CELL_ID_RE, namespace_names  # noqa: E402
 
-CELL_ID_RE = re.compile(r"[a-z2-7]{16}")  # shape check: a cell ID is 16 base32 characters
 DIGEST_IMAGE_RE = re.compile(r"@sha256:[a-f0-9]{64}$")
 RUNTIME_CONTAINER = "exomem"  # the runtime container cellctl's render_statefulset names
 # Fixed by the platform chart: values.schema.json pins cellctl.namespace, and

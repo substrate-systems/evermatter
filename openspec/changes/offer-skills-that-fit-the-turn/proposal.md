@@ -13,7 +13,7 @@ Today it is less capable than a client's own skill in two ways:
 
 - **Skills through the MCP skills extension.** The server serves each visible, live skill through the final MCP skills extension (SEP-2640). Claude Code and claude.ai, which support it in beta, then list Evermatter skills beside their own: the agent uses one when it fits, and the person can call it by name. A caller with a restricted view keeps the catalogue route. A skill page or file that a release rule caps below full disclosure is not served, because a read hands over its complete bytes.
 - **Folder files in the skill block.** The skill block lists the files in the skill's folder, so the agent can load a reference or read a script when the skill calls for it.
-- **Owner findings.** Inspection reports a skill that a client cannot list: a name outside the Agent Skills format, a description past 1,024 characters and a folder past the extension's limits.
+- **Owner findings.** Inspection reports a skill that a client cannot list: a name outside the Agent Skills format, a description past 1,024 characters, a folder past the extension's limits, more live skills than a Claude client lists per server, and a skill over a scanned connector's size or file-type limits.
 - **Use evidence.** The use report counts a skill read through the extension as `extension_reads` until the check on the installed service (task 4.4) shows that a read is a use; then it counts them as `invoked`. It says that the service cannot see a client's own skills.
 
 The catalogue, the skill leads and the hook's render are unchanged.
@@ -29,7 +29,7 @@ No per-turn model judgment is added. The judgment's recorded results are in the 
 
 ## Impact
 
-Code: `skills_extension` (the extension, new), `skills_context` (the live-skill list that the catalogue and the extension share), `skill_block` and `skill_files` (files), `skill_findings` (name format, description length, folder limits), `server` (registers the extension), `served_context` and `method_use` (evidence), and the scaffold's audit reference.
+Code: `skills_extension` (the extension, new), `skills_context` (the live-skill list that the catalogue and the extension share), `skill_block` and `skill_files` (files), `skill_findings` (name format, description length, folder limits, Claude client limits), `claude_skill_limits` (the client limits, in one data file), `server` (registers the extension), `served_context` and `method_use` (evidence), and the scaffold's audit reference.
 
 The change adds no model call, ranker, threshold, word list or vocabulary. The author's description stays the only text that decides fit, and the agent decides, as it does for a client's own skill.
 

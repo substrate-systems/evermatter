@@ -1482,7 +1482,7 @@ def test_a_manifest_cut_in_method_fit_carriers_keeps_the_skills_and_names_budget
 
     monkeypatch.setattr(context_fit, "select_methods", select_methods)
     monkeypatch.setattr(working_set_index, "records_manifests", cut)
-    missing = []
+    block = {"missing": []}
 
     methods, state = context_task._selected_methods(
         vault,
@@ -1493,11 +1493,10 @@ def test_a_manifest_cut_in_method_fit_carriers_keeps_the_skills_and_names_budget
         sources={},
         contract_chars=1000,
         index_token=(0, 1, 0),
-        missing=missing,
+        block=block,
     )
 
     assert methods == [] and state == {"state": "ready"}
     assert [carrier["path"] for carrier in offered] == [skill_path]
-    assert {"role": "task_context", "reason": "budget"} in missing
+    assert block["missing"] == [{"role": "task_context", "reason": "budget"}]
     assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
-    assert any("method-fit" in record.getMessage() and "budget" in record.getMessage() for record in caplog.records)

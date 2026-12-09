@@ -47,6 +47,8 @@ MAX_ITEM_CHARS = 200
 MAX_SAID = 3
 MAX_SAID_CHARS = 300
 MAX_ABOUT = 3
+#: The most `about` entries read before the page refs are counted; the rest are refused unread.
+MAX_ABOUT_ENTRIES = MAX_ABOUT * 4
 #: The whole rendered recap, in UTF-8 bytes. Binding even when every field is
 #: inside its own cap: fifteen wide-script items fit their character caps and
 #: still add up to a transcript by another name.
@@ -289,7 +291,7 @@ def _about(value: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
     The links are optional and the recap is the durable record, so an entry that names no page
     (a project anchor, a map ref, a path) is set aside for the caller's warning, not refused.
     """
-    refs = _lines(value, "about", count=MAX_ABOUT * 4, maximum=2048)
+    refs = _lines(value, "about", count=MAX_ABOUT_ENTRIES, maximum=2048)
     # Keyed by id: one page spelled in both schemes is one entry.
     by_id: dict[str, str] = {}
     refused: list[str] = []
