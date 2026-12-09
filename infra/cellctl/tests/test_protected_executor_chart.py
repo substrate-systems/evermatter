@@ -63,11 +63,6 @@ def _resolved_env(container: dict[str, Any]) -> dict[str, str]:
     return {entry["name"]: entry.get("value", "s" * 40) for entry in container["env"] if "fieldRef" not in entry.get("valueFrom", {})}
 
 
-def _chart_name(setting: str) -> str:
-    """The spelling the chart sets for a service setting: the chart keeps the previous prefix this release."""
-    return env_compat.PREVIOUS_PREFIX + setting.removeprefix(env_compat.CANONICAL_PREFIX)
-
-
 def test_the_executor_renders_nothing_until_it_is_switched_on() -> None:
     documents = _helm_template()
     assert not [d for d in documents if {d["metadata"]["name"], d["metadata"].get("namespace")} & {EXECUTOR_NAMESPACE}]
@@ -79,12 +74,12 @@ def test_the_executor_namespace_is_not_one_that_cellctl_may_write_and_the_chart_
     documents = _helm_template(*EXECUTOR)
     writable = _namespace_pattern(_scope_rule(documents, "may write only inside a cell namespace"))
     prefix = _resolved_env(_find(documents, "Deployment", "exomem-protected-executor")["spec"]["template"]["spec"]["containers"][0])[
-        _chart_name(cloud_executor_service.NAMESPACE_PREFIX_ENV)]
+        cloud_executor_service.NAMESPACE_PREFIX_ENV]
 
     assert not re.fullmatch(writable, EXECUTOR_NAMESPACE)
     assert re.fullmatch(writable, f"{prefix}aaaaaaaaaaaaaaaa")  # the executor names cell namespaces by the pattern's prefix
     new_prefix = _resolved_env(_find(documents, "Deployment", "exomem-protected-executor")["spec"]["template"]["spec"]["containers"][0])[
-        _chart_name(cloud_executor_service.NEW_NAMESPACE_PREFIX_ENV)]
+        cloud_executor_service.NEW_NAMESPACE_PREFIX_ENV]
     assert new_prefix != prefix and re.fullmatch(writable, f"{new_prefix}aaaaaaaaaaaaaaaa")
     for override in ("exo-cell-aaaaaaaaaaaaaaaa", "exomem-cloud"):
         result = _helm_template_result(*EXECUTOR, "--set-string", f"protectedExecutor.namespace={override}")
@@ -106,7 +101,7 @@ def test_the_executor_is_restricted_and_reads_the_pod_to_disk_chain_with_get_onl
     assert not [d for d in documents if "observer" in d["metadata"]["name"]]
     secrets = {e["name"] for e in container["env"] if "secretKeyRef" in e.get("valueFrom", {})}
     assert secrets == {
-        _chart_name(cloud_executor_service.DATABASE_DSN_ENV), _chart_name(cloud_executor_service.SECRET_ENV)}
+        cloud_executor_service.DATABASE_DSN_ENV, cloud_executor_service.SECRET_ENV}
 
     role = _find(documents, "ClusterRole", "exomem-protected-executor")
     assert role["rules"] == [
@@ -218,10 +213,10 @@ def test_the_protected_export_settings_reach_the_executor_and_cellctl_as_one_set
     assert config.staging is not None and config.staging.export_ttl_hours == 48
     assert cellctl["EVERMATTER_EXPORT_TTL_HOURS"]["value"] == "48"
     keys = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in executor["env"] if "secretKeyRef" in e.get("valueFrom", {})}
-    assert keys[_chart_name(cloud_executor_service.STAGING_KEY_ID_ENV)]["key"] == "keyId"
-    assert keys[_chart_name(cloud_executor_service.STAGING_KEY_ENV)]["key"] == "applicationKey"
-    assert keys[_chart_name(cloud_executor_service.STAGING_KEY_ID_ENV)]["optional"] is True
-    assert keys[_chart_name(cloud_executor_service.STAGING_KEY_ENV)]["optional"] is True
+    assert keys[cloud_executor_service.STAGING_KEY_ID_ENV]["key"] == "keyId"
+    assert keys[cloud_executor_service.STAGING_KEY_ENV]["key"] == "applicationKey"
+    assert keys[cloud_executor_service.STAGING_KEY_ID_ENV]["optional"] is True
+    assert keys[cloud_executor_service.STAGING_KEY_ENV]["optional"] is True
 
 
 def test_the_policy_admits_the_export_worker_account_only_for_the_protocols_three_jobs_and_their_one_projection() -> None:

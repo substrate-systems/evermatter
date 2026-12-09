@@ -372,7 +372,7 @@ def test_transfer_tools_open_gateway_443_to_public_addresses_only_when_switched_
     values = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text(encoding="utf-8"))
     assert values["cloudGateway"]["transferTools"] == {"enabled": False}
     off = _helm_template()
-    assert "EXOMEM_CLOUD_TRANSFER_TOOLS_ENABLED" not in _gateway_env(off)
+    assert "EVERMATTER_CLOUD_TRANSFER_TOOLS_ENABLED" not in _gateway_env(off)
 
     on = _helm_template("--set", "cloudGateway.transferTools.enabled=true")
     gateway_on = _find(on, "NetworkPolicy", "exomem-cloud-gateway")["spec"]
@@ -381,8 +381,8 @@ def test_transfer_tools_open_gateway_443_to_public_addresses_only_when_switched_
     https, = gateway_on["egress"][len(gateway_off["egress"]):]
     assert https["ports"] == [{"port": 443, "protocol": "TCP"}]
     assert https["to"] == [{"ipBlock": {"cidr": "0.0.0.0/0", "except": values["cells"]["jobEgressExcept"]}}]
-    assert _gateway_env(on)["EXOMEM_CLOUD_TRANSFER_TOOLS_ENABLED"] == {
-        "name": "EXOMEM_CLOUD_TRANSFER_TOOLS_ENABLED", "value": "true",
+    assert _gateway_env(on)["EVERMATTER_CLOUD_TRANSFER_TOOLS_ENABLED"] == {
+        "name": "EVERMATTER_CLOUD_TRANSFER_TOOLS_ENABLED", "value": "true",
     }
 
 
@@ -1420,7 +1420,7 @@ def test_the_fleet_switch_reaches_cellctl_and_the_gateway_and_opens_the_broker_t
     for name in ("cellctl", "exomem-cloud-gateway"):
         env = {e["name"]: e.get("value") for e in
                _find(documents, "Deployment", name)["spec"]["template"]["spec"]["containers"][0]["env"]}
-        assert env["CELLCTL_ARTIFACT_BROKER_ALL_CELLS" if name == "cellctl" else "EXOMEM_CLOUD_ARTIFACT_ALL_CELLS"] == "true"
+        assert env["CELLCTL_ARTIFACT_BROKER_ALL_CELLS" if name == "cellctl" else "EVERMATTER_CLOUD_ARTIFACT_ALL_CELLS"] == "true"
     # The canary list keeps working beside the switch.
     cellctl_env = {e["name"]: e.get("value") for e in
                    _find(documents, "Deployment", "cellctl")["spec"]["template"]["spec"]["containers"][0]["env"]}
@@ -1517,8 +1517,8 @@ def test_one_upload_list_feeds_the_gateway_and_cellctl_and_only_the_gateway_sign
     cellctl_env = _container_env(documents, "cellctl")
     # The gateway parses a JSON array of cell IDs; cellctl reads the very same text.
     listed = '["aaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbb"]'
-    assert gateway_env["EXOMEM_CLOUD_UPLOAD_ENABLED"]["value"] == "true"
-    assert gateway_env["EXOMEM_CLOUD_UPLOAD_CELL_IDS"]["value"] == listed
+    assert gateway_env["EVERMATTER_CLOUD_UPLOAD_ENABLED"]["value"] == "true"
+    assert gateway_env["EVERMATTER_CLOUD_UPLOAD_CELL_IDS"]["value"] == listed
     assert cellctl_env["CELLCTL_UPLOAD_CELL_IDS"]["value"] == listed
     # Uploads need no artifact transport, and add none.
     assert "EVERMATTER_CLOUD_ARTIFACT_TRANSPORT_ENABLED" not in gateway_env
@@ -1869,7 +1869,7 @@ def test_closed_workloads_receive_both_slots_of_their_keys() -> None:
     assert env["CELLCTL_ENFORCE_POD_TEMPLATES"]["value"] == "true"
     broker = _container_env(documents, "exomem-artifact-broker")
     assert broker["EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY"]["value"] == proof
-    assert broker["EXOMEM_ARTIFACT_BROKER_NEXT_PUBLIC_KEY"]["value"] == next_proof
+    assert broker["EVERMATTER_ARTIFACT_BROKER_NEXT_PUBLIC_KEY"]["value"] == next_proof
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
@@ -1952,7 +1952,7 @@ def _cloud_route_matches(documents: list[dict[str, Any]]) -> list[str]:
 def test_without_additional_hostnames_every_route_matches_the_one_hostname_and_no_url_list_is_set() -> None:
     documents = _helm_template(*EVERY_ROUTE_ARGS)
     assert all(match.startswith(f"Host(`{OLD_HOST}`) && ") for match in _cloud_route_matches(documents))
-    assert "EXOMEM_CLOUD_MCP_URLS" not in _container_env(documents, "exomem-cloud-gateway")
+    assert "EVERMATTER_CLOUD_MCP_URLS" not in _container_env(documents, "exomem-cloud-gateway")
     assert _helm_template(*EVERY_ROUTE_ARGS, "--set-json", "cloudGateway.additionalHostnames=[]") == documents
 
 
@@ -1970,7 +1970,7 @@ def test_an_additional_hostname_is_routed_certified_solved_and_accepted_after_th
     # The primary stays the one discovery offers; the list accepts both, primary first.
     env = _container_env(documents, "exomem-cloud-gateway")
     assert env["EVERMATTER_CLOUD_MCP_URL"]["value"] == f"https://{OLD_HOST}/mcp"
-    assert env["EXOMEM_CLOUD_MCP_URLS"]["value"] == f"https://{OLD_HOST}/mcp,https://{NEW_HOST}/mcp"
+    assert env["EVERMATTER_CLOUD_MCP_URLS"]["value"] == f"https://{OLD_HOST}/mcp,https://{NEW_HOST}/mcp"
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
