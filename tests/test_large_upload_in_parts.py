@@ -449,10 +449,16 @@ def test_a_parked_save_on_arrival_that_expires_reads_failed(upload_env, tmp_path
         reply, *_ = _park_save_on_arrival(upload_env, monkeypatch, listener, original)
     later = time.time() + upload_sessions.TTL_SECONDS + 1
     monkeypatch.setattr(upload_sessions, "_now", lambda: later)
-    upload_sessions.sweep(vault)
-
-    with principal.request_scope(who):
-        status = commands.op_transfer_artifact(vault, operation="status", status=reply["status"])
+    # The commit thread may still hold the session lock when `check` first reads `retryable`, and a sweep
+    # skips a locked session, so sweep until the status settles, as the periodic sweep would.
+    deadline = time.monotonic() + 10
+    while True:
+        upload_sessions.sweep(vault)
+        with principal.request_scope(who):
+            status = commands.op_transfer_artifact(vault, operation="status", status=reply["status"])
+        if status["state"] != "waiting" or time.monotonic() > deadline:
+            break
+        time.sleep(0.1)
     assert (status["state"], status["code"]) == ("failed", "HELD_UPLOAD_NO_SPACE") and status["reason"]
     assert "retry" not in status
 
