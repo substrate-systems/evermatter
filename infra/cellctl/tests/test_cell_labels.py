@@ -3,12 +3,25 @@ write, so a webhook selector is judged against what a cell Pod, Job or namespace
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 from cellctl.cell_labels import label_sets
 from cellctl.manifests import CELL_JOB_KINDS, JOB_KIND_LABEL
+
+RESTORE_TOOL = Path(__file__).resolve().parents[2] / "scripts" / "cloud_restore_manifests.py"
+
+
+def _restore_tool():
+    """The operator restore tooling that renders the scratch namespace and the helper Pod, loaded from its file."""
+    spec = importlib.util.spec_from_file_location("cloud_restore_manifests", RESTORE_TOOL)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclass resolves annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_every_cell_write_kind_cellctl_renders_has_a_label_set() -> None:
@@ -43,6 +56,40 @@ def test_pod_templates_carry_the_labels_kubernetes_controllers_add() -> None:
             "apps.kubernetes.io/pod-index"} <= set(serving["labels"])
 
 
+def test_the_scratch_namespace_and_helper_pod_carry_the_labels_the_restore_tooling_renders() -> None:
+    """Defect: a render that differs from the real scratch namespace or helper Pod makes the upgrade's webhook
+    check count a selector no restore write can match, or miss one that a restore write does match."""
+    tool = _restore_tool()
+    cell_id = "0" * 16  # the ID the label render samples
+    image = "example.invalid/cell@sha256:" + "0" * 64
+    scratch = tool.scratch_documents(
+        cell_id=cell_id, scratch=f"exo-scratch-{cell_id}-0123abcd", snapshot="a" * 64, image=image, storage_gib=10,
+        credential={"backup-password": "p", "b2-key-id": "i", "b2-key-secret": "s"},
+        settings=tool.PlatformSettings("backups", "https://s3.example.invalid", "cell-data-backups",
+                                       "https://s3.example.invalid", ()),
+        started_at="2026-10-09T10:00:00+00:00", storage_class="exomem-cloud-encrypted",
+    )[0]
+    statefulset = {"spec": {"template": {"spec": {"containers": [{"name": "exomem", "image": image}]}}}}
+    helper = tool.helper_pod(cell_id=cell_id, namespace=f"exo-cell-{cell_id}", statefulset=statefulset,
+                             name="cell-restore-helper")
+
+    sets = label_sets()
+    assert [entry["labels"] for entry in sets["namespaces"] if "exomem.io/scratch-of" in entry["labels"]] == [
+        scratch["metadata"]["labels"]]
+    assert helper["metadata"]["labels"] in [entry["labels"] for entry in sets["objects"]]
+
+
+def test_the_per_cell_label_keys_are_the_ones_that_differ_between_two_cells_and_the_controller_labels() -> None:
+    """Defect: a selector that pins one cell's ID never matches the sample cell, so a webhook for one tenant's
+    cell passes the upgrade check; the keys are derived from two renders, never listed in code."""
+    per_cell = set(label_sets()["per_cell_label_keys"])
+
+    assert {"exomem.io/cell", "exomem.io/cloud-cell", "exomem.io/scratch-of"} <= per_cell
+    assert {"job-name", "controller-uid", "controller-revision-hash"} <= per_cell
+    # A label with the same value on every cell stays out, so its exact value still decides a selector.
+    assert not {"app.kubernetes.io/name", "pod-security.kubernetes.io/enforce", "exomem.io/cell-job"} & per_cell
+
+
 def test_the_module_prints_the_label_sets_as_json() -> None:
     """Defect: the entry point the upgrade command shells out to prints nothing it can read."""
     result = subprocess.run([sys.executable, "-m", "cellctl.cell_labels"],
@@ -50,4 +97,4 @@ def test_the_module_prints_the_label_sets_as_json() -> None:
 
     assert result.returncode == 0, result.stderr
     rendered = json.loads(result.stdout)
-    assert rendered["objects"] and rendered["namespaces"]
+    assert rendered["objects"] and rendered["namespaces"] and rendered["per_cell_label_keys"]
