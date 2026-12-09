@@ -531,3 +531,27 @@ def test_the_default_capability_is_the_managed_migration_declaration(monkeypatch
         RELEASED | {capability.VAULT_STORE_DEFAULT_V1, capability.VAULT_STORE_FIRST_START_V1},
     )
     assert capability.VAULT_STORE_FIRST_START_V1 in capability.offline_migrations()
+
+
+def test_the_owner_keeps_referent_counts_after_the_default_migration_enrols_an_empty_collection_store(
+    vault_root, monkeypatch
+):
+    """Design D8: an enrolled collection store that routes no collection owns no path, so the release
+    gate stays open for the owner, who still receives the counts that only the owner may see."""
+    from evermatter import commands, writer_lease
+
+    init_vault(vault_root)
+    for folder, entity_type, title in (("People", "person", "Jane Zephyr"), ("Organizations", "organization", "Acme Corp"),
+                                       ("Organizations", "organization", "Secretco Holdings")):
+        page = vault_root / "Knowledge Base" / "Entities" / folder / f"{title.lower().replace(' ', '-')}.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(f"---\ntype: entity\nentity_type: {entity_type}\ntitle: {title}\nstatus: active\n"
+                        f"---\n# {title}\n\n{title} entity page.\n", encoding="utf-8")
+    _recording_backup(monkeypatch, [])
+    default_migration.migrate_by_default(vault_root, why="empty collection store drill")
+    assert authority.parse_marker(vault_root, authority.read_marker(vault_root))["collections"] == []
+    ask = next(command for command in commands.PRODUCT_COMMANDS if command.name == "ask_memory")
+
+    answer = writer_lease.invoke_command(ask, vault_root, query="which person is Jane Zephyr", detail="full")
+
+    assert answer["referents"]["reasons"]["type_mismatch"] == 2, answer["referents"]

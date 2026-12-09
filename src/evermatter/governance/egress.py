@@ -2459,7 +2459,7 @@ def _file_policy_empty(vault_root: Path, policy: Policy, *, rel_path: str | None
 
     if rel_path is not None:
         return policy.empty and ownership.owned(vault_root, rel_path) is None
-    return policy_empty_without_writer(vault_root, policy) and ownership.file_only(vault_root)
+    return policy_empty_without_writer(vault_root, policy) and ownership.routes_no_path(vault_root)
 
 
 #: How a command's store-owned pages share one store request (`collection_store.preview.Batch`). A call that

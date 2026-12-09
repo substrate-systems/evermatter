@@ -607,12 +607,27 @@ def file_only(root):
         if scope is not None and scope.store_enrolled:
             return False
         _, recorded = enrollment(root)
-        if "collections-store-v1" in recorded:
+        if recorded & state_migration._COLLECTION_STORE_COMPATIBILITY_IDS:
             if scope is not None:
                 # False keeps the ordinary per-path decision, so the scope can keep it without a proof.
                 scope.store_enrolled = True
             return False
         return current(root).marker is None
+    except Exception:  # noqa: BLE001 - uncertainty retains the ordinary per-path decision
+        return False
+
+
+def routes_no_path(root):
+    """Whether no path is store-owned, so every path keeps its file answer.
+
+    `file_only` asks whether a store is enrolled, which callers that choose a storage need. A release gate
+    asks this instead: an enrolled store whose marker routes no collection owns no path, so the gate's
+    per-path answer would be the file answer for every path.
+    """
+    if file_only(root):
+        return True
+    try:
+        return not current(root).entries
     except Exception:  # noqa: BLE001 - uncertainty retains the ordinary per-path decision
         return False
 
