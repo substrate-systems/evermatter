@@ -650,7 +650,8 @@ The asset is named `exomem-image-cellctl-<commit>-<digest>-<run>-<attempt>.sigst
 `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-cellctl@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
 The command passes only when the repository's release workflow signed the image on that release tag.
 A release cut before the repository moved published its image as `ghcr.io/artexis10/exomem-cellctl`, built by `Artexis10/exomem`; verify it with
-`gh attestation verify oci://ghcr.io/artexis10/exomem-cellctl@sha256:<digest> --repo Artexis10/exomem --signer-workflow Artexis10/exomem/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
+`gh attestation verify oci://ghcr.io/artexis10/exomem-cellctl@sha256:<digest> --owner artexis10 --signer-workflow Artexis10/exomem/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
+That command names the owner, not the repository: GitHub reports the moved repository as not found when `--repo` names it.
 Use that one `cellctl.image` digest in both releases.
 
 A release has a key custodian image of its own when its assets include a file named

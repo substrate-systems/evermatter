@@ -647,8 +647,9 @@ It also fires while no usable record of either kind exists. The bound is 7200 se
 snapshot intervals, so one restart or one slow upload alone does not fire it. A usable record has `readyToUse` and a
 creation time. A failed snapshot or upload leaves a record that does not count. The email names neither kind. When
 cellctl cannot list the records, it leaves the alert as it stands and logs the error. A lost server restores from the
-newest snapshot ([cloud-node-loss.md](cloud-node-loss.md)), so each stale hour widens what a restore loses. Run steps
-2 to 4 on the K3s server.
+newest snapshot ([cloud-node-loss.md](cloud-node-loss.md)), so each stale hour widens what a restore loses. A new
+cluster raises the alert until its first snapshot and upload finish, up to 30 minutes after K3s starts; step 5 takes
+that snapshot at once. Run steps 2 to 5 on the K3s server.
 
 1. Read what cellctl saw: `kubectl -n exomem-cloud logs deployment/cellctl | grep etcd-snapshots-stale`. A line with `could not be listed` names the API error to fix first.
 2. List the newest records. Each line shows the creation time, `bucket` or `node`, readiness and the error.
