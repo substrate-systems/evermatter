@@ -295,7 +295,9 @@ class ProtectedExports:
             return Outcome.REFUSED, None
         except PodRefused:
             return Outcome.POD_REFUSED, None
-        except (PermissionRefused, ReadbackRefused):
+        except (PermissionRefused, ReadbackRefused) as refused:
+            # The client's answer stays one code; the log names the check. Both reasons are fixed phrases.
+            logger.warning("protected export %s refused by storage: %s", step, refused)
             return Outcome.STORAGE_REFUSED, None
         except (TimeoutError, WorkerReviewUnavailable, PermissionUnavailable, ExportStoreUnavailable,
                 StorageUnavailable, ReadbackUnavailable):

@@ -12,9 +12,10 @@ from test_context_catalogue import _write
 from test_governance_egress import _external
 from test_skill_block import CHECK, MEETING, _skill_page
 from test_skills_context import KB, _activate, _names, _refresh, skills_vault
+from test_skills_extension import _cap_below_full
 
 from evermatter import audit as audit_module
-from evermatter import create_file, set_frontmatter_field, skill_findings, vault_skills
+from evermatter import create_file, set_frontmatter_field, skill_files, skill_findings, vault_skills
 from evermatter.governance import principal
 
 BAD = f"{KB}/Skills/bad/SKILL.md"
@@ -71,6 +72,68 @@ def test_two_live_skills_with_one_name_are_one_finding_and_a_switched_off_twin_i
 
     assert found.paths == sorted([CHECK, MEETING])
     assert found.meta["count"] == 2
+
+
+def test_a_skill_named_outside_the_agent_skills_format_is_reported_and_the_catalogue_still_lists_it(skills_vault):
+    _skill_page(skills_vault, CHECK, "Plan A Trip")
+    _skill_page(skills_vault, MEETING, "plan-a-trip")
+    _refresh(skills_vault)
+
+    (found,) = _of(skills_vault, skill_findings.INVALID_NAME)
+
+    assert (found.path, found.meta["name"]) == (CHECK, "Plan A Trip")
+    assert "Plan A Trip" in _names(_activate(skills_vault)["skills"])
+
+
+def test_a_description_past_the_format_length_is_reported_and_one_at_the_length_is_not(skills_vault):
+    """Recall cuts the description at the format's length, so the words that say when the skill fits can be lost."""
+    _write(skills_vault, CHECK, "---\nname: check-earlier-notes\ndescription: " + "x" * 1025 + "\n---\n\n# Check\n")
+    _write(skills_vault, MEETING, "---\nname: meeting\ndescription: " + "y" * 1024 + "\n---\n\n# Meeting\n")
+    _refresh(skills_vault)
+
+    (found,) = _of(skills_vault, skill_findings.LONG_DESCRIPTION)
+
+    assert (found.path, found.meta["chars"]) == (CHECK, 1025)
+
+
+def test_a_skill_folder_past_the_extension_limits_is_reported(skills_vault, monkeypatch):
+    """The extension leaves such a skill out of the client's list, so the owner learns why it is missing there."""
+    monkeypatch.setattr(skill_files, "SERVED_MAX_FILES", 3)
+    _skill_page(skills_vault, CHECK, "check-earlier-notes")
+    _skill_page(skills_vault, MEETING, "meeting")
+    for number in range(3):
+        _write(skills_vault, f"{KB}/Skills/check-earlier-notes/references/extra-{number}.md", "# Extra\n")
+    _refresh(skills_vault)
+
+    (found,) = _of(skills_vault, skill_findings.LARGE_FOLDER)
+
+    assert found.path == CHECK
+
+
+def test_a_folder_over_the_limit_only_by_files_the_owner_cannot_download_is_no_finding(skills_vault, monkeypatch):
+    """The audit counts what the extension serves: files capped below full disclosure are not offered, so they do
+    not fill the folder either."""
+    monkeypatch.setattr(skill_files, "SERVED_MAX_FILES", 3)
+    _skill_page(skills_vault, MEETING, "meeting")
+    for number in range(3):
+        _write(skills_vault, f"{KB}/Skills/meeting/references/extra-{number}.md", "# Extra\n")
+    _cap_below_full(
+        skills_vault, "meeting-files", "01ARZ3NDEKTSV4RRFFQ69G5FCV", "01ARZ3NDEKTSV4RRFFQ69G5FD0",
+        "Skills/meeting/references/**",
+    )
+    _refresh(skills_vault)
+
+    assert _of(skills_vault, skill_findings.LARGE_FOLDER) == []
+
+
+@pytest.mark.parametrize("name", ["a", "plan-a-trip", "v2-plan", "x" * 64])
+def test_a_name_in_the_format_is_no_finding(name):
+    assert vault_skills.name_fits_format(name)
+
+
+@pytest.mark.parametrize("name", ["", "Plan", "plan a trip", "-plan", "plan-", "plan--trip", "plan_trip", "plän", "x" * 65])
+def test_a_name_outside_the_format_is_a_finding(name):
+    assert not vault_skills.name_fits_format(name)
 
 
 def test_a_skill_page_without_its_fields_is_reported_and_a_captured_one_in_sources_is_not(skills_vault):

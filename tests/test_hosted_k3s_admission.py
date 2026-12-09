@@ -2091,7 +2091,7 @@ from releaseverifier.verify import Refused, Settings, Verified, verify_digest
 
 args = build_parser().parse_args(sys.argv[1:])
 pair = args.pairs[0]
-settings = Settings(args.workflow, args.family, args.predicate_type, args.gh)
+settings = Settings(args.workflow, args.family, tuple(args.predicate_types), args.gh)
 version = os.environ["CLAIMED_VERSION"]
 with new_client() as client:
     commit = discover_releases(client, pair.builder)[version]

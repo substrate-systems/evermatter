@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import fcntl
+import json
 import os
 import shutil
 import stat
@@ -61,6 +63,7 @@ if [ "$2" = enable ]; then
 fi
 if [ "$2" = disable ]; then rm -f "$enabled"; exit 0; fi
 if [ "$2" = daemon-reload ]; then exit 0; fi
+if [ "$2" = is-active ]; then [ "$(cat "$state" 2>/dev/null)" = active ]; exit $?; fi
 if [ "$2" = start ]; then
   case " ${FAKE_FAIL_START:-} " in *" $service "*) echo failed > "$state"; exit 0 ;; esac
   echo active > "$state"; echo 4242 > "$pidfile"; exit 0
@@ -184,21 +187,13 @@ def test_linux_failed_start_rolls_everything_back(
     assert "systemctl --user start exomem" in calls
 
 
-@pytest.mark.parametrize(
-    ("managed", "receipt", "occupied"),
-    [(True, False, False), (False, True, False), (False, False, True)],
-)
+@pytest.mark.parametrize(("receipt", "occupied"), [(True, False), (False, True)])
 def test_move_refusals_change_nothing(
-    linux_env: dict[str, Path], managed: bool, receipt: bool, occupied: bool
+    linux_env: dict[str, Path], receipt: bool, occupied: bool
 ) -> None:
     original = _old_linux_layout(linux_env)
     old_unit = linux_env["config"] / "systemd" / "user" / "exomem.service"
     args = ["move", "--platform", "Linux"]
-    if managed:
-        old_unit.write_text(
-            'ExecStart="/x/.venv/bin/python" -m exomem.service_manager serve --runtime-dir /x/managed\n',
-            encoding="utf-8",
-        )
     if receipt:
         pending = (
             linux_env["home"] / ".local" / "state" / "evermatter" / "transitions" / "exomem.json"
@@ -212,8 +207,155 @@ def test_move_refusals_change_nothing(
     assert install_names.main(args) == 1
 
     assert not (linux_env["config"] / "systemd" / "user" / "evermatter.service").exists()
-    if not managed:
-        assert old_unit.read_bytes() == original["unit"]
+    assert old_unit.read_bytes() == original["unit"]
+    log = linux_env["log"].read_text(encoding="utf-8") if linux_env["log"].exists() else ""
+    assert "systemctl --user stop" not in log
+
+
+def _stop_dropin(runtime: Path, python: Path, service_id: str) -> bytes:
+    """The stop drop-in as the installer's `install-helper` writes it, and the only form it accepts again."""
+    words = [
+        str(python),
+        "-I",
+        f"{runtime}/stop-reservation-helper.py",
+        "grace",
+        str(runtime),
+        service_id,
+    ]
+    quoted = " ".join(f'"{word}"' for word in words)
+    return f"[Service]\nExecStop=:{quoted}\nTimeoutStopSec=19s\n".encode()
+
+
+def _managed_linux_layout(env: dict[str, Path]) -> dict[str, bytes | Path]:
+    """A default managed (`--seamless`) install: the rendered unit, its runtime records and its stop drop-in."""
+    original = _old_linux_layout(env)
+    old = install_names.posix_install("Linux", install_names.OLD, env["home"], os.environ)
+    root = old.default_service_root
+    launcher = root / ".venv" / "bin" / "python"
+    runtime = root / "managed"
+    runtime.mkdir(mode=0o700)
+    release = root / "releases" / ("a" * 32) / "bin" / "python"
+    release.parent.mkdir(parents=True)
+    release.write_text("#!/bin/sh\n", encoding="utf-8")
+    active = runtime / "active.json"
+    active.write_text(
+        json.dumps({"python": str(release), "version": "0.215.0"}, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    active.chmod(0o600)
+    unit = (ROOT / "scripts" / "exomem-managed.service").read_text(encoding="utf-8")
+    for marker, value in {
+        "__SERVICE_ENV_FILE__": str(old.config_root / "service.env"),
+        "__WORKING_DIRECTORY__": str(root),
+        "__VENV_PYTHON__": str(launcher),
+        "__MANAGED_RUNTIME_DIR__": str(runtime),
+        "__BIND_HOST__": "127.0.0.1",
+        "__PORT__": "8765",
+        "__UNIT_NAME__": "exomem.service",
+        "__CPU_QUOTA__": "200%",
+    }.items():
+        unit = unit.replace(marker, value)
+    old.unit_path.write_text(unit, encoding="utf-8")
+    dropin = old.unit_path.with_name("exomem.service.d") / "40-evermatter-stop-reservation.conf"
+    dropin.parent.mkdir()
+    dropin.write_bytes(_stop_dropin(runtime, launcher, "exomem"))
+    return {
+        **original,
+        "unit": old.unit_path.read_bytes(),
+        "active": active.read_bytes(),
+        "dropin": dropin.read_bytes(),
+        "runtime": runtime,
+    }
+
+
+def test_a_managed_install_moves_with_its_unit_name_and_release_record_and_back(
+    linux_env: dict[str, Path],
+) -> None:
+    original = _managed_linux_layout(linux_env)
+    old = install_names.posix_install("Linux", install_names.OLD, linux_env["home"], os.environ)
+    new = install_names.posix_install("Linux", install_names.NEW, linux_env["home"], os.environ)
+    root = new.default_service_root
+
+    assert install_names.main(["move", "--platform", "Linux"]) == 0
+
+    unit = new.unit_path.read_text(encoding="utf-8")
+    assert f'--runtime-dir "{root / "managed"}"' in unit
+    assert f'--worker-python "{root / ".venv" / "bin" / "python"}"' in unit
+    assert "--unit-name evermatter.service" in unit
+    assert "-m exomem.service_manager serve" in unit, "module names stay for older releases"
+    dropin = new.unit_path.with_name("evermatter.service.d") / "40-evermatter-stop-reservation.conf"
+    assert dropin.read_bytes() == _stop_dropin(
+        root / "managed", root / ".venv" / "bin" / "python", "evermatter"
+    )
+    active = root / "managed" / "active.json"
+    assert json.loads(active.read_text(encoding="utf-8"))["python"] == str(
+        root / "releases" / ("a" * 32) / "bin" / "python"
+    )
+    assert stat.S_IMODE(active.stat().st_mode) == 0o600
+    assert old.default_service_root.is_symlink()
+    calls = linux_env["log"].read_text(encoding="utf-8")
+    assert "systemctl --user start evermatter" in calls
+    assert "systemctl --user reset-failed exomem-unattended-upgrade-exomem.service" in calls, (
+        "a failed run under the old names would stay in the failed-units list"
+    )
+
+    assert install_names.main(["undo", "--platform", "Linux"]) == 0
+
+    assert old.unit_path.read_bytes() == original["unit"]
+    assert (original["runtime"] / "active.json").read_bytes() == original["active"]
+    assert (
+        old.unit_path.with_name("exomem.service.d") / "40-evermatter-stop-reservation.conf"
+    ).read_bytes() == original["dropin"]
+    assert (old.config_root / "service.env").read_bytes() == original["env"]
+    assert not new.unit_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("blocker", "advice"),
+    [
+        ("open transition", "upgrade.sh --resume"),
+        ("upgrade running", "Let it finish"),
+        (
+            "unattended run from before the move",
+            "running as exomem-unattended-upgrade-exomem.service. Wait for it to finish",
+        ),
+        (
+            "shared operator lock",
+            "operator.lock is not a regular file that this account owns with mode 0600",
+        ),
+    ],
+)
+def test_a_managed_move_waits_for_an_open_transition_or_a_running_upgrade(
+    linux_env: dict[str, Path], blocker: str, advice: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    original = _managed_linux_layout(linux_env)
+    runtime = original["runtime"]
+    held = None
+    if blocker == "open transition":
+        (runtime / "transition.json").write_text("{}", encoding="utf-8")
+    elif blocker == "upgrade running":
+        held = os.open(runtime / "operator.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    elif blocker == "shared operator lock":
+        (runtime / "operator.lock").touch(mode=0o644)
+        (runtime / "operator.lock").chmod(0o644)
+    else:
+        # Only the exact unit of a run that this install's names started is active; the new names' unit is not.
+        (linux_env["state"] / "exomem-unattended-upgrade-exomem.service.state").write_text(
+            "active\n", encoding="utf-8"
+        )
+    try:
+        assert install_names.main(["move", "--platform", "Linux"]) == 1
+    finally:
+        if held is not None:
+            os.close(held)
+
+    assert advice in capsys.readouterr().out
+    assert (linux_env["config"] / "systemd" / "user" / "exomem.service").read_bytes() == original[
+        "unit"
+    ]
+    assert (runtime / "active.json").read_bytes() == original["active"]
+    assert not (linux_env["config"] / "evermatter").exists()
     log = linux_env["log"].read_text(encoding="utf-8") if linux_env["log"].exists() else ""
     assert "systemctl --user stop" not in log
 
@@ -501,6 +643,7 @@ def _windows_env(
             "FAKE_WIN_SERVICE_STATE": str(services),
             "FAKE_NSSM_LOG": str(log),
             "PATH": f"{nssm.parent}{os.pathsep}{env['PATH']}",
+            "EVERMATTER_TRANSITION_RECEIPT_ROOT": str(services.parent / "transitions"),
         }
     )
     if extra:
@@ -654,6 +797,30 @@ def test_windows_torn_move_refuses_in_both_directions(tmp_path: Path) -> None:
 
     assert undone.returncode == 1
     assert "Both the exomem and evermatter services are registered" in undone.stdout
+
+
+def test_windows_move_waits_for_a_failed_install_transition(tmp_path: Path) -> None:
+    if not shutil.which("pwsh"):
+        pytest.skip("pwsh is not installed")
+    nssm, state, programdata, services, script = _windows_case(tmp_path)
+    receipt = state / "transitions" / "exomem.json"
+    receipt.parent.mkdir()
+    receipt.write_text("{}", encoding="utf-8")
+    log = tmp_path / "nssm.log"
+
+    moved = subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(script)],
+        text=True,
+        capture_output=True,
+        env=_windows_env(nssm, services, log),
+        check=False,
+    )
+
+    assert moved.returncode == 1, moved.stderr + moved.stdout
+    assert "-ResumeStoppedTransition" in moved.stdout
+    assert (services / "exomem").is_dir() and not (services / "evermatter").exists()
+    assert (programdata / "exomem").is_dir() and not (programdata / "exomem").is_symlink()
+    assert not log.exists() or "stop" not in log.read_text(encoding="utf-8")
 
 
 def test_windows_rollback_is_honest_when_the_old_service_does_not_restart(tmp_path: Path) -> None:

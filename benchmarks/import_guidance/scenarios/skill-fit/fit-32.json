@@ -1,0 +1,10 @@
+{
+  "id": "fit-32",
+  "title": "A forecast of future spending",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "Roughly what will we spend on heating this winter if prices go up ten percent on last year?"
+  ]
+}

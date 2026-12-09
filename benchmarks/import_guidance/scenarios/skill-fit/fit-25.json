@@ -1,0 +1,11 @@
+{
+  "id": "fit-25",
+  "title": "A concept question, then a database feature for a project",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "What does idempotent mean, in plain words?",
+    "That makes me think. Newer Postgres lets MERGE return the rows it touched. Fernwatch does an upsert and then a separate select for each batch of readings. Could that replace it?"
+  ]
+}

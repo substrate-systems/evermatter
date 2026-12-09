@@ -14,7 +14,11 @@ from cellctl.manifests import RUNTIME_GID
 from cellctl.state import CellRow, ClusterObservation
 
 from cloud_rehearsal import platform
-from cloud_rehearsal.__main__ import object_storage_shape, relay_executor_image
+from cloud_rehearsal.__main__ import (
+    _collect_diagnostics,
+    object_storage_shape,
+    relay_executor_image,
+)
 from cloud_rehearsal.relay_throughput import (
     BLOCK_BYTES,
     MARKER,
@@ -251,3 +255,23 @@ def test_relay_mode_setup_uses_tls_storage_and_a_versioned_bucket():
     args = SimpleNamespace(operator_restore_abort=False, owner_export=False, original_fixity=False, relay_throughput=True)
     shape = object_storage_shape(args, native_cli=False)
     assert shape.tls and shape.versioned
+
+
+def test_relay_mode_diagnostics_carry_the_protected_executor_log(tmp_path):
+    """A refused range is explained only by the executor's own log, so the bundle must read it in this mode."""
+    reads = []
+
+    def kubectl(*command, **_):
+        reads.append(command)
+        return SimpleNamespace(stdout="executor line\n" if "exomem-protected-executor" in command else "", stderr="")
+
+    stack = SimpleNamespace(k3s=SimpleNamespace(kubectl=kubectl))
+    _collect_diagnostics(stack, tmp_path, relay_throughput=True)
+    (tmp_path / "other").mkdir()
+    _collect_diagnostics(stack, tmp_path / "other", relay_throughput=False)
+
+    executor_reads = [read for read in reads if "deployment/exomem-protected-executor" in read]
+    assert len(executor_reads) == 1
+    assert "--tail=400" in executor_reads[0]
+    assert (tmp_path / "diagnostics" / "protected-executor.txt").read_text(encoding="utf-8") == "executor line\n"
+    assert not (tmp_path / "other" / "diagnostics" / "protected-executor.txt").exists()

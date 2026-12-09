@@ -412,6 +412,11 @@ CANDIDATES = "candidates"
 STATS_REBUILT = "stats_rebuilt"
 PAGES_TOKENIZED = "pages_tokenized"
 UNIT_PARENTS_INTERPRETED = "unit_parents_interpreted"
+#: Collection views whose release the store decided afresh, and those it served from a kept
+#: decision (`OperationAuthorization.projection_decision`): a loss of sharing shows as
+#: decisions without kept hits.
+VIEWS_DECIDED = "views_decided"
+VIEWS_KEPT = "views_kept"
 
 #: The meter open on this thread of control, innermost first: the counts a
 #: span collects from code several calls below it. A ContextVar rather than a
