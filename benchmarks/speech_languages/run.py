@@ -2234,7 +2234,10 @@ def cmd_score(args: argparse.Namespace) -> None:
                     a, b = scored[first][case.case_id], scored[second][case.case_id]
                     if a["status"] == b["status"] == "ok" and a["metrics"][name] is not None and b["metrics"][name] is not None:
                         differences.append(a["metrics"][name] - b["metrics"][name])
-                by_category[category][name] = {**bootstrap_difference(differences), "t": t_interval(differences)}
+                # The protocol's per-category interval: Student-t under 20 cases, whose critical values
+                # T_CRIT_975 holds, and the bootstrap from 20.
+                by_category[category][name] = {**bootstrap_difference(differences),
+                                               "protocol_interval": case_interval(differences)}
         summary["pairs"].append({"difference": f"{first} - {second}", "by_category": by_category})
     dump_json(Path(args.out), summary)
     print_tables(summary, categories)
