@@ -93,8 +93,8 @@ serve sessions; each must also be in `uploadCellIds`. It is empty by default.
 not a promise: a file needs about three times its size free on the cell's
 volume, for its parts and two copies, on a cell that keeps shared originals,
 which every new Cloud cell does. Twice applies only to a Source that commits
-itself, when it names its file and that name has no suffix or the cell keeps no
-shared originals; a held file needs three times on every cell. So the cell's
+itself, either when the cell keeps no shared originals, or when its file's name
+has no suffix; a held file needs three times on every cell. So the cell's
 room bounds a file to about a third of its free bytes:
 
 | Consumer | What the chart renders |

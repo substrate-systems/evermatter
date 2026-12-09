@@ -703,6 +703,38 @@ def test_an_open_run_again_on_an_answer_that_does_not_prove_the_upload_gone_keep
 
 
 @needs_shell
+def test_an_open_run_again_whose_kept_secret_is_refused_opens_a_new_one(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a rerun of the open line that keeps a secret the server refuses for good, and so says retry forever."""
+    *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+    destination = {"lane": "evidence", "scope": "Case", "category": "Recordings"}
+
+    def refused(*args, **kwargs):
+        raise upload_sessions.SessionError("UPLOAD_HANDOFF_UNAVAILABLE", "the stored secret is no longer accepted", 401)
+
+    with _listening(receiver) as listener:
+        first = _ask(destination, _DATA)
+        first_steps = {step["step"]: step for step in first["next"]}
+        _shell(first_steps["open"]["shell"], listener, token=first["token"])
+
+        second = _ask(destination, _DATA)
+        second_steps = {step["step"]: step for step in second["next"]}
+        with monkeypatch.context() as patched:
+            patched.setattr(upload_sessions, "held_offset", refused)
+            opened = _shell(second_steps["open"]["shell"], listener, token=second["token"])
+        assert opened.split(None, 2)[1] == "201", opened
+
+        sent = _shell(second_steps["send"]["shell"], listener, file=str(original))
+        assert sent.strip() == f"sent {len(_DATA)} of {len(_DATA)} bytes"
+        deadline = time.monotonic() + 60
+        while (state := json.loads(_shell(second_steps["check"]["shell"], listener)))["state"] != "committed":
+            assert state["state"] != "failed" and time.monotonic() < deadline, state
+            time.sleep(0.05)
+
+
+@needs_shell
 @pytest.mark.skipif(shutil.which("git") is None, reason="stages the agent's directory with git")
 def test_an_open_upload_keeps_its_secret_out_of_git_and_out_of_curls_arguments(upload_env, tmp_path, monkeypatch):  # noqa: F811
     """Catches a session secret that a `git add .` commits, or that any local user reads from curl's command line."""

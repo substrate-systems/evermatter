@@ -481,8 +481,9 @@ def _session_steps(
                   "A refusal with `handoff_spent` used up this upload, so ask upload_files again; any other "
                   f"refusal leaves it unspent, so fix what its `reason` names and open again.{arrival}{instead}"),
          # A rerun after an interruption resumes: while the kept upload still answers, the line spends no token.
-         # Only 404 or 410, which say the upload is gone, drop the kept files; every other answer keeps them,
-         # because a live upload's secret cannot be recovered once its file is gone.
+         # Only 401, 404 or 410 drop the kept files: 404 and 410 say the upload is gone, and a 401 refuses the kept
+         # secret itself (the Cloud gateway answers it for a dead capsule or login), so it can never work again.
+         # Every other answer keeps them, because a live upload's secret cannot be recovered once its file is gone.
          "shell": (f"({reader}umask 077; d={store}; f={kept}; "
                    'mkdir -p "$d" && chmod 700 "$d" && { [ -f "$d/.gitignore" ] || echo \'*\' > "$d/.gitignore"; } '
                    "|| exit 1; "
@@ -492,7 +493,7 @@ def _session_steps(
                    "c=$(printf '%s\\n' \"$r\" | tail -n 1); "
                    'o=$(printf %s "$r" | h upload-offset); n=$(printf %s "$r" | h upload-length); '
                    f'case "$c" in 2??) if [ -n "$o" ] && [ "$o" = "$n" ]; then echo {shlex.quote(ALL_SENT)}; '
-                   f"else echo {shlex.quote(ALREADY_OPEN)}; fi; exit 0;; 404|410) ;; "
+                   f"else echo {shlex.quote(ALREADY_OPEN)}; fi; exit 0;; 401|404|410) ;; "
                    "*) echo \"The server cannot say yet whether the upload open here is still open (HTTP $c): "
                    "run this line again in a minute.\" >&2; exit 1;; esac; fi; "
                    'rm -f "$f" "$f.h"; fi; '
