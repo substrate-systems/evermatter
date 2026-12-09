@@ -240,12 +240,18 @@ async def _current_export(api: httpx2.AsyncClient, base: str) -> dict:
 
 # A token that needs quoting takes double quotes where they are safe, so the paste also works in
 # cmd.exe and Git Bash, which read a single-quoted literal differently from PowerShell. Where double
-# quotes are not safe it takes a PowerShell single-quoted literal, which is inert. These are closed
+# quotes are not safe it takes a PowerShell single-quoted literal, which is inert; cmd.exe then
+# passes the quotes through, and a path with a drive letter is refused, while a network path names a
+# relative folder. Git Bash reads a doubled apostrophe in that literal as none. These are closed
 # sets fixed by the shells' grammar, not a reading of what the owner meant.
-_POWERSHELL_BARE = frozenset(string.ascii_letters + string.digits + "-_./:=\\")
-# Inside double quotes PowerShell expands `$` and the backtick, cmd.exe expands `%`, and PowerShell
-# reads the typographic double quotes (U+201C, U+201D, U+201E) as quotes that close the string.
-_UNSAFE_IN_DOUBLE_QUOTES = frozenset("$`%“”„")
+# A backslash is not bare: Git Bash drops an unquoted one, so a Windows path always takes quotes.
+# A network path keeps double quotes, which cmd.exe needs; Git Bash reads its leading `\\` as one
+# backslash, so no one form serves all three shells there, and the Windows shells win.
+_POWERSHELL_BARE = frozenset(string.ascii_letters + string.digits + "-_./:=")
+# Inside double quotes PowerShell expands `$` and the backtick, cmd.exe expands `%`, an interactive
+# Git Bash expands `!` from its history, and PowerShell reads the typographic double quotes
+# (U+201C, U+201D, U+201E) as quotes that close the string.
+_UNSAFE_IN_DOUBLE_QUOTES = frozenset("$`%!“”„")
 # PowerShell reads the typographic single quotes as quotes too, so each is doubled like `'`.
 _POWERSHELL_SINGLE_QUOTES = frozenset("'‘’‚‛")
 # A line break would submit half a command and NUL cannot be pasted. A double quote inside a
@@ -264,8 +270,14 @@ def _quote_powershell(token: str) -> str:
         raise ValueError("token cannot be written safely for PowerShell")
     if token and chars <= _POWERSHELL_BARE:
         return token
-    if not _UNSAFE_IN_DOUBLE_QUOTES & chars:
-        return f'"{token}"'
+    unsafe = _UNSAFE_IN_DOUBLE_QUOTES
+    if token.startswith("\\\\"):
+        # `!` is unsafe only in Git Bash, which a network path already defeats; cmd.exe needs the double quotes.
+        unsafe = unsafe - {"!"}
+    if not unsafe & chars:
+        # A final `\` before the closing quote reads as an escaped quote in Git Bash and the C runtime.
+        # Doubled, both read one backslash, and Windows reads PowerShell's literal `\\` as one separator.
+        return f'"{token}\\"' if token.endswith("\\") else f'"{token}"'
     doubled = "".join(char * 2 if char in _POWERSHELL_SINGLE_QUOTES else char for char in token)
     return f"'{doubled}'"
 
