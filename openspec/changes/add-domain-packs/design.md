@@ -1,0 +1,328 @@
+# Design
+
+## Context
+
+Every part that a domain system needs already exists as vault-owned content:
+
+- A Records collection manifest declares fields, a natural key, saved `views:`, `title_lookup` and `capture.method`. A `references` declaration names its target by collection identity (`format: uuid` in the manifest schema). Create refuses a target that does not exist yet, whose natural key is not one field typed `string`, `date` or `datetime`, or that is derived (`collection_store/reference_declarations.py`).
+- A vault skill is any `SKILL.md` page with a `name` and a `description`, anywhere in managed knowledge except Sources and Evidence (`vault_skills.is_skill_file`). A status whose registry class is not `live` switches it off (`vault_skills.switched_off`).
+- Vocabulary registries take a vault overlay under `_Schema/`, changed through a delta grammar of `upsert`, `alias`, `deprecate` and `remove` (`vocabulary/registry.py`).
+- `records.create` creates a collection only when its manifest path is absent. `records.revise` publishes a guarded revision against `expected_manifest_hash` and `expected_container_hash`. It revalidates every existing row, and refuses a change of storage, schema version or natural key (`IMMUTABLE_COLLECTION_REPRESENTATION`). `records.validate` runs the same checks as a dry run.
+- A vault with an enrolled collection store creates only `sqlite` collections. A vault without one creates file collections, which cannot declare references, a sensitivity floor or a summary view mode. A store step refuses `COLLECTION_STORE_COORDINATION_REQUIRED` where no writer-lease coordinator exists, and Cloud cells provide none yet. It refuses `COLLECTION_STORE_ENROLLMENT_REQUIRED` where enrolment is still the owner's offline step (`collection_store/admission.py`).
+- Knowledge packs (`src/evermatter/packs/*.json`) are guidance only, and only package data loads. Setup and the TUI write the selection to `<managed root>/_Packs/selected-packs.json` through `write_selected_packs`, which rebuilds the whole file on every write.
+- `refresh_shipped_schema` (`init.py`) overwrites product-owned files two ways. Only its guarded atomic batch (`batch_atomic_write` with `PathGuard`) is reusable here.
+- Review items come from registered attention families. An item clears when the state that produced it changes. The review decisions themselves are dismiss, snooze, reopen and competing.
+- The agent surface has two doors chosen by effect: `inspect_memory` for reads and `manage_memory` for writes. A write's door text says "Preview with the matching inspect_memory operation".
+- Held uploads are redeemable once, by the session that sent them, within an hour (`held_uploads.py`).
+- `archive_members.py` holds the shared zip member-name, symbolic-link and bounded-extraction checks. `name_mentions.py` finds exact mentions of the vault's Entity names in prose. It does not read code, links, images, HTML, headings or wiki links.
+
+A hand run of every pack operation with today's tools found the gaps that the proposal lists. This design builds only the gaps that failed or needed help.
+
+## Goals / Non-Goals
+
+Goals: a user installs, upgrades, switches off and exports a domain system in one call per step. The user keeps ownership of every installed part and never loses data or a local edit to a pack operation.
+
+Non-goals: domain logic in Evermatter, a hosted pack catalogue, signed packs, uninstall, field-level renames between a pack and a mapped collection, bindings to collections outside the pack, epistemic dimensions for collection rows, and a collection store on Cloud cells or online enrolment.
+
+## Decisions
+
+### D1. A pack is a bundle of ordinary parts, installed by copying
+
+Install copies each part into the vault as ordinary content that the user and agents edit with today's tools. Evermatter gains generic machinery only: preview, install, upgrade, disable, enable and export. It gains no domain logic, so no domain word enters `src/`.
+
+Closest options, rejected:
+
+- **Knowledge packs as they are.** They are package data that only a release changes, and they carry no collections or skills.
+- **Declared collection types.** They centralise a schema behind a type, which works against user-owned, editable parts. Their authoring is unbuilt: `collection_store/types.py` calls it "a later phase".
+- **An installer skill that the agent runs alone.** The hand run measured this. It keeps no provenance, cannot order and resume parts safely, and cannot tell a user edit from a pack change on upgrade.
+- **A client plugin format.** It puts the domain system in each client, not in the vault that every client reads.
+
+Reuse check: the closest option is the hand-run installer skill plus `records.create`, `records.revise`, the file writer and the registry save. The gap is provenance, ordering with resume, a three-way upgrade and export checks. No maintained library does this for Evermatter's parts. The added upkeep is one package of a few modules. Zip safety, reference checks, the retired status and the name check reuse existing modules.
+
+### D2. The pack format, version 1
+
+A pack is a folder or a zip whose root holds `pack.yaml`:
+
+```yaml
+pack_format: 1
+id: reading-list
+version: 1.0.0
+title: Reading list
+description: Track the books you read, your reading sessions and what you thought of each book.
+parts:
+  - {id: books, kind: collection, file: collections/books.md, path: Records/Reading/Books}
+  - {id: sessions, kind: collection, file: collections/reading-sessions.md, path: Records/Reading/Sessions}
+  - {id: opinions, kind: collection, file: collections/book-opinions.md, path: Records/Reading/Opinions}
+  - {id: reading, kind: skill, file: skills/reading-list/SKILL.md, path: Skills/reading-list}
+  - {id: relations, kind: vocabulary, registry: relations, file: vocabulary/relations.yaml}
+capabilities:
+  - id: reading-history
+    description: An e-reader or library service that reports what you read.
+    optional: true
+    used_by: [reading]
+    without_it: Reading sessions come only from what you tell the assistant.
+```
+
+A collection part is a manifest's text without rows, system-written keys or a `storage` block. A value that names a collection identity, and a `capture.method`, is a symbol:
+
+```yaml
+item_schema:
+  natural_key: [session_key]
+  fields:
+    session_key: {type: string, required: true}
+    book: {type: string, required: true, references: {collection: '@books'}}
+capture:
+  method: '@reading'
+```
+
+Rules:
+
+1. `pack_format`, `id`, `version`, `title`, `description` and `parts` are required. Unknown keys are refused, as for knowledge packs, so a pack never relies on a field that this release ignores.
+2. `id` is a lowercase slug. `version` is a semantic version.
+3. A part's `kind` is one of `collection`, `skill` or `vocabulary`. The pack format fixes this closed set, and code implements each kind.
+4. `path` is relative to the managed root. It must stay inside it, outside Sources, Evidence and reserved paths.
+5. A symbol is `@<part id>` and must name a part of a fitting kind. A manifest field that the manifest schema types as a collection identity, and `capture.method`, take only a symbol: a literal identity or link there is refused. In skill and manifest prose, a wiki link to another part of the pack must be a symbol: a literal link to another part's `path` is refused. Install leaves any other prose link as written. Export refuses a prose link that leaves the pack (D9).
+6. A vocabulary part holds only `upsert` entries for one registry.
+7. A capability is declared text: `id`, `description`, `optional`, `used_by` and `without_it`. No code reads a capability's meaning.
+8. A pack holds no rows, no `SKILL.md` outside a skill part, no nested archives, and no file that its parts do not name, except a `README.md` for people. Bounds: 64 parts, 256 KiB a part, 4 MiB in all, 256 zip entries. The zip member-name, symbolic-link and bounded-extraction checks are the shared ones in `archive_members.py`.
+
+The vocabulary part kind stays without a capability registry, because collection parts depend on vault registries. A `link` field names a relation whose origins include `collection_link`, and create refuses a relation key that the vault's `relations` registry lacks. A domain whose pages carry their own statuses needs status entries with a class. The test pack's vocabulary part adds one `relations` entry for this reason.
+
+The draft format that the hand run exercised had an installer `SKILL.md` at the pack root, a `requires` list, a `may_map_existing` flag and a capability `kind`. Format 1 drops all four. Install is one call, so an installer skill would restate the operation's contract, and kept as a folder it would be a live skill. Manifest validation already refuses a feature that the running release lacks, so `requires` adds nothing yet. Any collection part may be mapped, so the flag decides nothing. No code branches on a capability kind, so a registry for kinds would hold vocabulary that nothing reads.
+
+### D3. Symbols, references, order and storage are resolved by install
+
+One function checks a reference target's shape: a natural key of one field typed `string`, `date` or `datetime`, and a collection that is not derived. It is extracted from `reference_declarations.py`. Create calls it for a stored target, and preview calls it for a pack part's own manifest. Preview therefore refuses every reference that create would refuse.
+
+Install orders parts from their symbols, not from a declared order: vocabulary first, then skills, then collections in reference order. References may form a cycle, a self-reference included. Install then creates each collection of the cycle without the references that close it, and adds them by a guarded revise, because create refuses a target that does not exist yet.
+
+The pack names no storage. Install writes the storage block that the target vault creates: `sqlite` where a collection store is enrolled, a file strategy otherwise. A collection part that declares references, a sensitivity floor or a summary view mode needs a store. Preview then reports the refusal that the store's own admission gives:
+
+- On a Cloud cell, `COLLECTION_STORE_COORDINATION_REQUIRED` says that the cell provides no store yet. No owner step exists, so preview says that the pack cannot install on this vault.
+- On a self-hosted vault without a writer-lease coordinator, `COLLECTION_STORE_COORDINATION_REQUIRED` names the coordinator setup, which comes before enrolment.
+- On a self-hosted vault with a coordinator, `COLLECTION_STORE_ENROLLMENT_REQUIRED` names the owner's offline enrolment step, which runs with the service stopped.
+
+Install never enrols a store, because enrolment cuts the coordinator's operator fence with the service stopped, which no online call can do. Real packs declare references, the acceptance pack and the reading-list test pack among them. Until `move-structured-collections-to-sqlite` releases store-mode vaults and migrates Cloud cells, and Cloud cells gain writer-lease coordination, such packs install only on self-hosted vaults whose owner enrolled the store.
+
+Every `capture.method` symbol resolves to the path of a skill that the same plan writes or maps. Direct creates may still declare a method page that does not exist yet, by design of the capture-method contract. A pack never leaves one unresolved.
+
+### D4. The record of installed packs and provenance
+
+Domain-pack provenance lives in its own file, `<managed root>/_Packs/installed-packs.json`. The selection file keeps its current schema and its current writers. This matters because `write_selected_packs` rebuilds the selection file on every setup or TUI write. An older release would drop any key that it does not know, and with it the provenance that keeps disabled skills recoverable.
+
+The record holds one entry per domain pack: its id, its installed version, its state (`installing`, `installed`, `upgrading`, `disabled`), the confirmed plan and its `plan_id`, its capabilities, and per part:
+
+- the part id and kind;
+- the target: a collection identity, a skill path or a registry key;
+- the disposition: `created`, `mapped` or `skipped`;
+- the base hash and the version whose kept source holds the base text;
+- for a skill, the status that its pack file declares, and the status that a pack operation last wrote;
+- whether the part is held for review.
+
+Install keeps each source it applies as a zip at `<managed root>/_Packs/sources/<id>-<version>.zip`, and the record names that path. Upgrade reads a part's base text from the kept source of the part's base version, so a held part can show its base and resolve against it. A zip is no `SKILL.md` page, so a kept source exposes no skill. A kept source stays while any part's base names its version.
+
+Every write to the record is guarded by its content hash, so two concurrent pack operations cannot overwrite each other. The record and the kept sources travel with the vault, so a backup, a move or an import keeps provenance.
+
+A part's canonical form is what the pack controls, with symbols in their resolved form:
+
+- a collection: the authored manifest keys as canonical JSON, without system-written keys and without `storage`, plus the body with normalised newlines;
+- a skill: the frontmatter without system-written keys and without `status`, plus the body;
+- a vocabulary entry: the registry's canonical entry.
+
+`status` is not part of a skill's canonical form. Only the switch rule (D10) writes it.
+
+The six shipped knowledge packs become guidance packs: packs whose only content is guidance, shipped with the product and refreshed by its release. Selecting one works as it does today and writes only the selection file. Setup, the TUI and bootstrap's existing pack section read both files and show one list. No separate list operation exists.
+
+The machinery lives in `src/evermatter/domain_packs/`, beside the `packs/` data directory and apart from it. "Pack" in this change means a domain or guidance pack. The vocabulary registries' own shipped entry files under `vocabulary/packs/` keep their code name, and this text calls them shipped entries.
+
+### D5. Preview and the confirmed plan
+
+`pack.preview` reads the source, validates it, and plans the install or upgrade against the vault. It writes nothing. It lists:
+
+- every part with its target and action: create, map, skip, already present, or unresolved collision;
+- each skill part's whole text, because a shared pack's skills are instructions;
+- every vocabulary entry it would add and every key that already exists;
+- every capability with `without_it`;
+- every precondition, such as a missing collection store;
+- for a mapped collection, every difference from the pack's manifest.
+
+Collisions are found by the target path and the skill name, through the catalogue and the collection inventory, never by search. A skill on disk that search would miss is still found by its path. A collection whose title equals a part's title is listed as a possible match and never mapped. A target that the record names as this pack's own landed part is "already present", not a collision.
+
+The caller resolves each collision in the request: `map` onto an existing collection identity or skill path, or `skip`. A skipped part that another part's symbol needs leaves the plan incomplete, and preview names the dependent part. Field renames between a pack and a mapped collection are not mapped.
+
+A complete plan carries a `plan_id`: a digest of the source, the resolutions and the observed state of every target. Install recomputes the plan and refuses when the digest differs, naming `pack.preview` again. The one exception is a resume of the recorded plan (D7). No plan is stored on the server before install, so any instance can answer.
+
+Preview validates each collection part with the manifest validation that `records.create` runs, and each reference with the shared target check (D3). Create refuses a `link` field whose relation the vault's `relations` registry lacks (`INVALID_LINK_RELATION`), so validation must see the pack's own vocabulary additions. One function builds that view: the vault's effective registries with the entries that install will add applied in memory. Those are the pack's `upsert` entries minus the keys that the request resolves by `skip`, for which the vault's entry stays. Preview validates against it, and install's order, vocabulary before collections, gives create the same entries. Install therefore refuses nothing that preview accepted, except after a vault change in between.
+
+Bindings to collections outside the pack are deferred. No acceptance case needs one, and a later format can add a part flag that reuses the same `map` resolution.
+
+### D6. A mapped collection is never revised without review
+
+Install never revises a mapped collection. A mapped collection differs in a blocking way when the pack declares a field that the collection lacks or types differently, or when the collection requires a field that the pack does not declare. The pack's skill would then write rows that the collection refuses.
+
+With a blocking difference, install completes and holds the mapped part for review (D8). The switch rule (D10) keeps every skill of the pack off while the part is held. The item proposes the optional fields that `records.validate` accepts as a revision, and lists every other difference for the user to settle by hand. The part stays held until the blocking-difference check passes against the collection's current manifest, or until the user accepts the remaining differences. The switch rule (D10) runs that check again each time it applies, so a difference that the user fixed releases the part.
+
+The user need not reshape their own collection. The `accept_differences` resolution is valid only for a mapped collection held for blocking differences, never for a mapped skill held by an upgrade, and it accepts exactly the remaining blocking differences that preview listed, which the confirmed plan carries. It records them in the record and releases the part. Its result says plainly that the pack's skill may fail to write until the user adapts the skill or the collection, for example by editing the skill to use the collection's own field name. A difference is keyed by the collection field and its kind (missing, other type, required), so an accepted difference stays accepted across pack versions while its key matches. An accepted difference no longer counts as blocking. A later change to the collection that adds a blocking difference outside the accepted list holds the part again.
+
+### D7. Install is ordered, resumable and never half-live
+
+1. Write the confirmed plan and its `plan_id` to the record with state `installing`.
+2. Keep the source at `_Packs/sources/<id>-<version>.zip`.
+3. Add vocabulary entries through the registry save.
+4. Write each skill with the shipped status for the `retired` class, taken from `lifecycle_statuses.pack_status_for_class`. It is switched off from its first byte.
+5. Create each collection through the `records.create` path, with symbols resolved, then close any reference cycle by a guarded revise.
+6. Record each part's target and base hash as it lands.
+7. Set the pack's state to `installed` and apply the switch rule (D10).
+
+A part-way stop leaves the record naming the confirmed plan and every landed part. Running install again with the same source resumes that recorded plan. It checks the source against the recorded plan's `plan_id`, not against a plan recomputed from a vault that the first run already changed. It needs no new preview:
+
+- a part recorded as landed whose canonical hash still matches is skipped;
+- a target that holds the planned part with no record entry is adopted;
+- any other existing target stops the resume and names the part.
+
+Install of a pack already at that version changes nothing, with one exception: a request that resolves a held part applies that resolution. Until step 7, every skill of the pack is switched off, so no turn serves a workflow whose collections are missing. Each written part's history names the pack, its version and the operation.
+
+A collection install is a confirmed create, so it does not count toward the bound on agent-initiated creates.
+
+### D8. A held part is a review item
+
+A held part appears in the review queue as an item of the registered `pack_part_held` family. Install holds a mapped part with a blocking difference, and upgrade holds a part that the user changed. The item shows the pack, the part, both versions, and the base, the user's and the pack's text as a bounded diff, and names the exact calls that resolve it. The item clears when the record no longer holds the part. Dismissing it does not resolve the part.
+
+The user resolves a held part as `take_pack` or `keep_mine`, or a held mapped part as `accept_differences` (D6), through `pack.preview` and then `pack.install` at the installed version or `pack.upgrade` at a new one. `take_pack` applies the pack's version, through the guarded revise for a collection. For a mapped collection it applies only the proposed optional fields, never the pack's whole manifest. `keep_mine` records the pack's version as the new base and keeps the user's part. A mapped part whose blocking difference remains unaccepted stays held after `take_pack` or `keep_mine`, so `keep_mine` there records the new base and nothing else. Every resolution ends by applying the switch rule (D10).
+
+The review family ships with install, not with the deferrable upgrade, because install already holds mapped parts.
+
+### D9. Upgrade is a three-way comparison per part
+
+For each part, upgrade resolves the new version with the record's bindings. It compares three canonical hashes: B, the base as installed; C, the user's current part; N, the new version's part.
+
+| Case | Result |
+|---|---|
+| N = B | Keep C. The pack did not change the part. |
+| C = B, N ≠ B | Apply N. A skill is edited in place, so it keeps its identity, created time and status. A collection applies through the guarded revise when `records.validate` accepts N against the current rows. Any refusal holds the part. |
+| C ≠ B, N = C | Record N as the new base. |
+| C ≠ B, N ≠ B, N ≠ C | Hold the part for review. The user's part stays as it is. |
+| Part deleted by the user, N ≠ B | Hold for review. |
+| Part deleted by the user, N = B | Leave it deleted. |
+| Part new in N | Install it as in D7, with the same collision rules. |
+| Part gone from N | Leave it in place as user-owned content and mark it in the record as no longer in the pack. |
+| Part mapped | Never apply. Hold for review when N ≠ B. |
+
+Revise's own dry run decides whether a collection change applies, not a classifier kept by hand. A change that the dry run refuses is held. That includes a new required field that existing rows lack, a presentation change outside `markdown-items` storage, and a change of natural key or storage. For the last two, the review item says that the pack version needs a new collection.
+
+Upgrade's edits never touch a skill's status. A new skill part arrives with the off status. The closing step returns the pack to `installed`, or to `disabled` when it was disabled, and applies the switch rule (D10). A disabled pack therefore stays off, and a new blocking mapped difference switches the skills off.
+
+Upgrade accepts only a higher version. The same version is install's resume, and a lower one is refused naming the installed version. Upgrade writes state `upgrading`, the target version and its `plan_id` first, keeps the new source, and records each part as it lands, so it resumes as install does.
+
+Upgrade is designed in full here. If no second version of a real pack exists when install ships, building upgrade may follow in a later batch of this change. The record shape and the kept sources already serve it.
+
+### D10. One switch rule; disable and enable never delete data
+
+One rule decides the status of every skill part that a pack created. The skill is on when the pack is not disabled and no mapped part is held for a blocking difference that the user has not accepted. On means the status that the skill's pack file declares, or none. Off means the shipped status for the `retired` class, from `lifecycle_statuses.pack_status_for_class`. Install's last step, upgrade's closing step, enable, disable and every held-part resolution apply this rule, and no operation states its own.
+
+The rule writes a status only where the page still carries the status that a pack operation last wrote. A status that the user set by hand is left alone and reported. The record keeps the declared status from the pack file, so enable never restores install's off placeholder and then reports the pack as enabled.
+
+`pack.disable` sets the pack's state to `disabled` and applies the rule. `pack.enable` clears that state and applies the rule. A skill that the user mapped stays the user's, and no pack operation writes its status. Collections, rows, views and vocabulary entries stay, and every row stays readable. A second operation is the counterpart that an agent finds by name. The hand run showed that "turn it back on" without one cost several calls.
+
+Capture routing must stop naming a switched-off skill. The check lives once, in `capture_method.resolve`, so the write advisory, subject records and inspection all get it. The task context already drops a switched-off skill. Inspection reports the existing `CAPTURE_METHOD_UNAVAILABLE` finding. For a caller who may read the page, the finding's reason says the skill is switched off. A missing page and a withheld page keep one shared reason, so no answer shows that a withheld page exists.
+
+An agent that tries procedure revocation on a skill page now gets a refusal that names the fix: a status whose class is not `live`, or `pack.disable`. The check tests the path's file name only, which is a format token, and reads nothing.
+
+### D11. Export lists or refuses what must not leave the vault
+
+`pack.export` takes the selected collections, skills and vocabulary keys, plus the pack's id, version, title, description and capabilities. It reads only those parts and never reads rows.
+
+It builds the pack as follows:
+
+1. It strips system-written keys, identities, `storage` and skill `status`.
+2. It replaces each identity, skill path or prose wiki link that names a selected part with that part's symbol.
+3. It writes `pack.yaml`.
+
+It then checks every text it would write:
+
+| Finding | Effect |
+|---|---|
+| A reference or `capture.method` naming a part outside the selection | Refused: it cannot resolve in another vault. |
+| A prose wiki link to a page outside the selection | Refused: it leaves the pack. |
+| A vault-only vocabulary key that a selected part uses and the selection lacks | Refused, for the same reason. |
+| The owner page's title or an alias, in prose or a YAML string value | Refused. |
+| A vault path or a drive-absolute path, anywhere | Refused. |
+| A URL in prose or a YAML string value | Listed. |
+| A literal value in a saved-view filter | Listed. |
+| A title or alias of a page whose entity type carries `self_identity`, in prose or a YAML string value | Listed. |
+| The owner page is `unidentified`, `ambiguous` or `unknown` | Listed: the owner check did not run. |
+
+The name findings reuse `name_mentions.py`. Export runs it over prose and over every string value in frontmatter and manifest YAML, because a skill's `description` is the text that the catalogue serves and the most visible text of a shared pack. It matches the vault's own titles and aliases, which is data, not a word list. Entity types are selected by their `self_identity` registry attribute, never by entry keys. The server judges no meaning, which keeps the pure-substrate boundary.
+
+A refused finding writes nothing and names the part, the field or line, and the fix. A listed finding has an id, and export writes only when the caller accepts every listed id. Every result states what the check does not cover: code, HTML, image text and headings; a name that two entities share, which the matcher matches for neither; the names of pages marked `name_mentions: skip`; and any personal detail that matches no page of the vault. Links are covered by their own findings. The agent reads the exported text before the user shares the pack.
+
+Export writes one zip at `<managed root>/_Packs/exports/<id>-<version>.zip`, apart from the kept sources, and names its path. The user takes it with the existing file download. The CLI also writes to a local path.
+
+### D12. Where a pack comes from
+
+A pack kept in a vault is a zip, which is no `SKILL.md` page and exposes no skill. Remote surfaces accept only a zip path inside the vault, as `{zip: <vault-relative path>}`. A remote client first stores the zip in the vault through the existing upload flow. A held upload is not a source, because it is redeemable once, within an hour, by one session, and a pack must outlive preview, install and resume. Remote surfaces never accept a host path, because a remote caller must not make the service read host files outside the vault. The CLI also accepts a local folder or zip path. Preview refuses a pack folder inside managed knowledge, whose skill is already live there, and names the fix: keep it as a zip or move it out.
+
+### D13. The agent interface
+
+| Operation | Door | Arguments | Result leads with |
+|---|---|---|---|
+| `pack.preview` | `inspect_memory` | `source`, `resolutions` | What install would do, and what to resolve |
+| `pack.install` | `manage_memory` | `source`, `resolutions`, `plan_id` | What was installed or resolved |
+| `pack.upgrade` | `manage_memory` | `source`, `resolutions`, `plan_id` | What changed and what is held |
+| `pack.disable` | `manage_memory` | `pack` | What was switched off; data kept |
+| `pack.enable` | `manage_memory` | `pack` | What was switched back on |
+| `pack.export` | `manage_memory` | `selection`, `pack`, `accept` | Where the zip is, or what blocks it |
+
+`resolutions` maps a part id to `{map: <collection identity or skill path>}`, `{skip: true}`, `{take_pack: true}`, `{keep_mine: true}` or, for a mapped collection held for blocking differences, `{accept_differences: true}`. Preview turns `accept_differences` into the list of differences it accepts, and the plan, with its `plan_id`, carries that list.
+
+Every result leads with a short outcome that an agent can repeat to the user. Codes, digests, hashes and per-part detail sit in a marked diagnostics part. Every refusal names exactly what to change. Pack operations are owner-only, because an installed skill can change what every turn serves. The CLI (`evermatter pack <action>`) and REST reach the same leaf. The operation enum grows, so the tool-surface fingerprint and the MCP schema baseline change.
+
+## Failure modes
+
+- **Partial install or upgrade.** The record names the confirmed plan and every landed part. A re-run resumes that plan, adopts a landed part that was not yet recorded, and stops at any target it did not expect. Skills stay switched off until the last step.
+- **Drift.** A vault changed after preview no longer matches `plan_id`, and install refuses. A part changed after install is held on upgrade, never overwritten.
+- **A mapped collection that the skill cannot write.** The skills stay switched off and the part stays held until the blocking-difference check passes, so no turn runs a workflow whose writes would fail.
+- **A kept source removed by hand.** The base hash stays in the record, so the three-way comparison still works. Only the review item's diff loses the base text, and it says so.
+- **A shared pack's trust.** A pack holds no code. Its skills are instructions, so preview shows their whole text and tells the agent to show it to the user before confirming. Vocabulary only adds keys. Capabilities are text, and Evermatter connects nothing.
+- **Private data in export.** Rows never leave. Identities, paths, the owner's names and links that leave the pack are refused. The vault's known names, URLs and view literals need explicit acceptance. The result states what the check does not read.
+- **A hostile archive.** The shared archive checks and the pack bounds keep a zip from reaching outside its folder or exhausting memory.
+
+## Scale
+
+Records records its load target: a store collection of up to 100,000 rows on one personal service (`records` spec, "Records records its load target"). Pack operations work on manifests and pages, not rows.
+
+- Preview's cost is bounded by the pack's size: at most 64 parts and 4 MiB. Lookups go by path, by identity, by skill name in the catalogue and by title in the collection inventory. It never scans or searches the vault and never reads rows.
+- Install writes one create or one page per part, and one kept source. A collection created empty costs no row work.
+- A guarded revise or its dry run revalidates every existing row, as every revise does. Upgrade adds no row work beyond that existing cost.
+- Export reads only the selected parts. Its name check grows with the exported text, not with the vault.
+- Disable and enable edit one page per skill part.
+
+Pack operations run only when called. The switched-off check is the one change on a request path: it adds one status read for the resolved method page on the write-advisory path. A before-and-after on that route, on production-sized generated data, proves that the route stays within its budget.
+
+## Proof plan
+
+The workflow that changes is "give a domain system to a vault, and keep it current". The highest-level check is the acceptance run on the released version, on a self-hosted vault with an enrolled store. It uses a real domain pack kept outside the repository and the reading-list test pack:
+
+- **P1.** Export from a seeded vault carries no rows, owner names or vault paths, and no literal personal filter values. The export reports each one that it found.
+- **P2.** Install into a fresh vault. Collections can be queried, references resolve, the skill is in the catalogue, and capture methods are served. A real model runs the install from a plain request.
+- **P3.** Install into a drifted vault. Preview shows every collision, the mapping is explicit, no duplicate collection exists, and no skill name clashes. The skills stay off until the user resolves the held mapped part. The drifted path passes either by a mapping with `accept_differences` plus a skill adapted to the collection, or by the user's revise of the collection. The acceptance run uses `accept_differences`. Afterwards a row written through the adapted skill commits to the mapped collection.
+- **P4.** A fresh agent on a real model, given only the workflow's trigger request, writes the workflow's rows as the skill requires. It excludes the seeded known items and grounds each pick in a seeded row. The run records whether the agent reached the skill through the catalogue or through search, because the catalogue gap on short turns belongs to another owner.
+- **P5.** v1 to v2 after a user edit. The edit survives, the new view arrives, and the changed skill step appears for review with its base text.
+- **P6.** Disable removes the skill from the catalogue and from capture routing, and every row stays readable. Enable restores both. A real model runs disable from a plain request with no hint, because the hand run's agent failed this step unaided.
+
+Scoped tests while building:
+
+- unit tests where logic branches: the format validator, symbol resolution, ordering with cycles, and the three-way comparison;
+- integration tests: install resume after a stop between parts, the mapped-collection hold, the registry save, and the dry-run decision on upgrade;
+- one end-to-end test over a temporary vault: install, edit, upgrade, disable, enable and export.
+
+## Migration
+
+The change is additive. `_Packs/installed-packs.json` and `_Packs/sources/` are new, and the selection file is unchanged, so older releases read everything that they read today. No upgrade barrier. `docs/knowledge-packs.md` loses its deferral sentence and becomes the one pack document.
+
+## Risks / Trade-offs
+
+- Holding every user-changed part costs a review decision where a text merge might have been safe. Skills are instructions, so a silent merge of instructions is the larger risk.
+- Kept sources add one zip per installed version, bounded at 4 MiB each.
+- A pack's install paths are the author's choice. A vault that keeps collections elsewhere moves them after install, or maps.
+- A pack that declares references installs only where a collection store is enrolled, which excludes Cloud cells for now.
