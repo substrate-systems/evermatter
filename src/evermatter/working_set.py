@@ -265,8 +265,9 @@ RETRIEVAL_CARRY_BUDGET_MULTIPLE = 2.5
 
 #: The request-budget stage name of the retrieval carry, on both rungs (phrase and title).
 CARRY_STAGE = "working_set.carry"
-#: The `missing` entry of an `unresolved` abstention whose retrieval carry the request budget refused to start.
-#: It says the compile did not look, which the turn slice must not read as "the turn names nothing".
+#: The `missing` entry that says the request budget cut the retrieval carry: refused before it started (an
+#: `unresolved` abstention) or stopped beside the anchors that resolved (a served packet). It says the compile
+#: did not look, which the turn slice must not read as "the turn names nothing" and the packet cache must not keep.
 ANCHORS_BUDGET_GAP = {"role": "anchors", "reason": "budget"}
 
 #: A stem is DISTINCTIVE when it occurs on no more than this share of the
@@ -6321,6 +6322,7 @@ def _compile_packet(
             status_basis=status_basis,
             query_context=lexical_admission,
         )
+        # Nothing carried: the other gaps name material the packet lacks; only a budget cut says the carry did not look.
         missing = (*missing, *(gap for gap in beside_missing if gap == ANCHORS_BUDGET_GAP and gap not in missing))
         if beside_anchors:
             items = (*items, *beside_items)

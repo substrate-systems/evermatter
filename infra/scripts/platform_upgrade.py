@@ -284,9 +284,38 @@ def cell_write_label_sets(runner: Runner, checkout: Path, step: str = "verify") 
     return {"objects": objects, "namespaces": namespaces, "per_cell": per_cell}
 
 
+def selector_matches(
+    selector: dict | None, labels: dict, step: str,
+    cell_may_carry: Callable[[str, Sequence[str]], bool] = lambda key, values: False,
+    cell_may_differ: Callable[[str], bool] = lambda key: False,
+) -> bool:
+    """A `metav1.LabelSelector` as the API server evaluates it: `matchLabels` and `matchExpressions` are ANDed,
+    an absent or empty selector matches every object, and an expression with no string key, or an operator
+    outside the four the API accepts, stops the command at `step`. It is the one evaluator for both callers: exact on `labels` alone, and widened
+    by the two hooks where `labels` is one sample of many (see `label_selector_matches`). `cell_may_carry`
+    says whether another cell's value could satisfy a pinned value of a key, `cell_may_differ` whether
+    another cell's value could differ from the sample's."""
+    if not selector:
+        return True
+    for key, value in (selector.get("matchLabels") or {}).items():
+        if labels.get(key) != value and not cell_may_carry(key, [value]):
+            return False
+    for expression in selector.get("matchExpressions") or ():
+        key, values, operator = expression.get("key"), expression.get("values") or (), expression.get("operator")
+        if operator not in ("In", "NotIn", "Exists", "DoesNotExist"):
+            raise Stop(step, f"a selector uses the unknown operator {operator}")
+        if not isinstance(key, str) or not key:
+            raise Stop(step, "a selector expression names no label key")
+        if (operator == "In" and labels.get(key) not in values and not cell_may_carry(key, values)
+                or operator == "NotIn" and labels.get(key) in values and not cell_may_differ(key)
+                or operator == "Exists" and key not in labels
+                or operator == "DoesNotExist" and key in labels):
+            return False
+    return True
+
+
 def label_selector_matches(selector: dict | None, labels: dict, per_cell: PerCellLabels | None) -> bool:
-    """A `metav1.LabelSelector` as the API server evaluates it on an admission request: `matchLabels` and
-    `matchExpressions` are ANDed, and an absent or empty selector matches every object.
+    """A webhook selector against one sample cell's label set, widened for the cells it stands for.
 
     `labels` is one sample cell's label set, so its value of a per-cell key stands for any cell's value, the same
     conservative stance as for CEL matchConditions. A `matchLabels` or `In` term on such a key counts when a listed
@@ -295,8 +324,6 @@ def label_selector_matches(selector: dict | None, labels: dict, per_cell: PerCel
     only. `per_cell` is None for a release whose cellctl does not say which keys differ per cell: every comparison
     on a key the sample carries then counts, never exact values, or a webhook pinned to one cell would pass the
     check on exactly that release."""
-    if not selector:
-        return True
 
     def cell_may_carry(key: str, values: Sequence[str]) -> bool:
         if key not in labels:
@@ -308,17 +335,7 @@ def label_selector_matches(selector: dict | None, labels: dict, per_cell: PerCel
     def cell_may_differ(key: str) -> bool:
         return key in labels and (per_cell is None or key in per_cell.cell_keys | per_cell.arbitrary_keys)
 
-    for key, value in (selector.get("matchLabels") or {}).items():
-        if labels.get(key) != value and not cell_may_carry(key, [value]):
-            return False
-    for expression in selector.get("matchExpressions") or ():
-        key, values, operator = expression.get("key"), expression.get("values") or (), expression.get("operator")
-        if (operator == "In" and labels.get(key) not in values and not cell_may_carry(key, values)
-                or operator == "NotIn" and labels.get(key) in values and not cell_may_differ(key)
-                or operator == "Exists" and key not in labels
-                or operator == "DoesNotExist" and key in labels):
-            return False
-    return True
+    return selector_matches(selector, labels, "verify", cell_may_carry, cell_may_differ)
 
 
 def webhook_stops_cell_writes(hook: dict, label_sets: dict) -> bool:

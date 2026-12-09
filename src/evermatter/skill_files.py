@@ -80,13 +80,6 @@ def list_files(root: Path, skill_path: str, *, limit: int = BLOCK_FILES) -> Fold
     return _files(_walk(root, skill_path, release_pass=True), limit)
 
 
-def served_files(root: Path, skill_path: str) -> FolderFiles | None:
-    """Every file of the skill's folder the extension may serve, or None when they pass its limits; the page's
-    own bytes are counted by the caller that serves it. The files are the manifest's decision: a file the
-    caller's release does not reach FULL for is left out, as `release_folders` leaves it."""
-    return release_folders(root, walk_folders(root, [skill_path]))[skill_path]
-
-
 def walk_folders(root: Path, skill_paths: Iterable[str]) -> dict[str, Walk]:
     """Each skill page's folder walked, by the page's path, with the egress pass left to `release_folders`.
 
