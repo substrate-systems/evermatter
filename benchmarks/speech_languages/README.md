@@ -247,6 +247,12 @@ such groups, each with its source. In all three maps, a run heard in the main la
 language. In map `EW`, an ECAPA label and a Whisper language of one group also agree. Each case record names the
 main language's group in `main_spoken_group`, and each run records `screen_agrees` and `same_spoken_as_main`.
 
+Development round 3 changed two things. The `-run5` settings need 5 s of speech before a run can change
+language, so a short stretch that sounds like a related language stays in the main language. One naming clip can
+also lean to either member of a same-spoken group. The main language of a group is therefore named from the
+naming clip pooled with every run heard as a member of the group. `main_naming` records the clip's own reading in
+`clip_top` and those runs in `group_runs`. Round 3 is read on `recipes-heldout-3.json`, which no round used.
+
 1. Build every recipe file as built and trimmed. `--trim` keeps each utterance from its first to its last
    speech sample and joins them without a gap. Its join check fails the build when too many joins carry a
    product VAD cut; it then writes `join-check.json` and no manifest.
@@ -282,9 +288,10 @@ Then one record per case
 follows: its units with the screen's top five, the main language, the runs with pooled probabilities and
 admission, the boundaries, the language timeline, the passes per instrument and the seconds per phase.
 
-The CPU class runs on CI. The dispatch builds the dev, mono-long, heldout and heldout-2 recipes as built
-and trimmed, then runs maps `EW` and `E` over the scored subset and the heldout-2 CPU scope. With
-`map_baseline=rerun` it also runs S0-cpu on that scope. The artifact is `speech-map-runs`.
+The CPU class runs on CI. The dispatch builds the dev, mono-long, heldout, heldout-2 and heldout-3 recipes as
+built and trimmed, then runs maps `EW` and `E` over the scored subset and the heldout-2 CPU scope. With
+`map_baseline=rerun` it also runs S0-cpu on that scope. `map-summary-heldout-3.json` scores the heldout-3
+builds alone. The artifact is `speech-map-runs`.
 
 `gh workflow run heavy-media.yml --ref <branch> -f suite=speech-cpu -f cases=map -f maps="EW E" -f map_baseline=rerun`
 
