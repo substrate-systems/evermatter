@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.231.0" # x-release-please-version
+version = "0.233.0" # x-release-please-version
 description = "Local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -263,6 +263,9 @@ dev = [
     "scipy>=1.17.1,<2",
     "tiktoken>=0.7",
     "tokenizers>=0.20",
+    # The tenant lock vector generator and its drift test derive Argon2id through it;
+    # 44 is the first release with Argon2id.
+    "cryptography>=44",
 ]
 # TUI snapshot/interaction testing. Separate group: the lean dev matrix must
 # not require the TUI stack; CI opts in explicitly alongside `--extra tui`.

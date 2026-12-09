@@ -1014,7 +1014,7 @@ def _import_bookkeeping(
     else:
         warnings.append(f"{managed_join('Sources/index.md')} missing; skipped Sources index update")
 
-    # In backticks, so a restricted reader's listing decides each folder name (indexes._released_items).
+    # In backticks, so a restricted reader's listing finds the folder and leaves the entry out (indexes._released_item).
     where = ", ".join(f"`Sources/{folder}/`" for folder in folders)
     top_index = kb / "index.md"
     if store_read.holds_file(root, relative_posix(top_index, root)):

@@ -347,12 +347,12 @@ class LookupAdmission:
 
 
 class ReadSession:
-    def __init__(self, root, conn, limits, cancelled, deadline, *, visit_summary_rows=True):
+    def __init__(self, root, conn, limits, cancelled, deadline, *, temp_base: int, visit_summary_rows=True):
         self.connection = conn
         self.limits = limits
         # The temp store already holds the connection's own views (the store's governed and trusted views) when the
         # session opens; they are no query's cost, so the limit counts only what the session adds.
-        self._temp_base = self._temp_bytes()
+        self._temp_base = temp_base
         self.queued_records = limits.profile == "records" and current_queued_checkpoint() is not None
         self._visit_summary_rows = visit_summary_rows
         self._root = root
@@ -692,6 +692,7 @@ class QuerySnapshot:
     profile: str
     connection: sqlite3.Connection
     attached: bool
+    held_temp_bytes: int
 
 
 def _sqlite_refusal(error: sqlite3.Error) -> QueryError:
@@ -751,11 +752,12 @@ def query_snapshot(
                 held_pages = conn.execute("PRAGMA temp.page_count").fetchone()[0]
                 conn.execute(f"PRAGMA temp.max_page_count={held_pages + max(1, limits.max_temp_bytes // page_size)}")
                 conn.execute("BEGIN")
+                held_temp_bytes = held_pages * page_size
             except sqlite3.Error as error:
                 raise _sqlite_refusal(error) from error
             except (connection.CollectionStoreError, connection.CollectionStoreUnavailable) as error:
                 raise QueryError("QUERY_UNAVAILABLE") from error
-            yield QuerySnapshot(target, limits.profile, conn, attached)
+            yield QuerySnapshot(target, limits.profile, conn, attached, held_temp_bytes)
     finally:
         if held is None:
             slot.release()
@@ -828,7 +830,8 @@ def read_session(root: Path, store_path: Path, *, limits: QueryLimits | None = N
               else nullcontext(snapshot))
     with reader as active:
         conn = active.connection
-        session = ReadSession(Path(root), conn, limits, cancelled, deadline, visit_summary_rows=snapshot is None)
+        session = ReadSession(Path(root), conn, limits, cancelled, deadline, temp_base=active.held_temp_bytes,
+                              visit_summary_rows=snapshot is None)
         session._attached = active.attached
         token = _CURRENT_SESSION.set(session)
         conn.set_progress_handler(session._progress, _PROGRESS_PERIOD)

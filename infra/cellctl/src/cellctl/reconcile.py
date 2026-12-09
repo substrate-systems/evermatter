@@ -28,7 +28,7 @@ from kubernetes.client.rest import ApiException
 
 from . import alerts, cell_readiness, db
 from .backup_source import MEDIA_COLLECTION_COMPLETE
-from .barriers import crosses_backward, crosses_forward, image_digest, needs_history, parse_release
+from .barriers import crosses_backward, crosses_forward, image_release, needs_history
 from .break_glass import BreakGlassSettings, OpeningBinding, overdue_bindings
 from .capacity import (
     GIB,
@@ -130,6 +130,7 @@ from .manifests import (
     render_restore_job,
     render_volume_snapshot,
     restic_verification_repository,
+    setting_prefix,
     snapshot_backup_name,
     upgrade_start_annotations,
 )
@@ -167,6 +168,7 @@ from .rollout import (
 )
 from .schema_check import SchemaGap, check_schema
 from .secrets import derive_cell_bearer, unwrap_secret, wrap_secret
+from .setting_alias import CANONICAL_PREFIX
 from .state import (
     BACKUP_FAILED,
     BACKUP_OUTCOME_FAILED,
@@ -187,6 +189,7 @@ from .state import (
     ClusterObservation,
     Decision,
     MediaCensus,
+    NewestEtcdSnapshots,
     row_hold_kind,
 )
 from .storage.topolvm import (
@@ -413,6 +416,12 @@ class LoopMemory:
     # automate-cloud-releases D4: when to read again a cell's traffic history that
     # did not answer, so an unreadable cell is not read every pass.
     history_retry_at: dict[str, datetime] = field(default_factory=dict)
+    # The image history's release tags by digest, from the last read that worked. A pass whose read fails
+    # renders from it, so a cell's setting names and render digest stay put; empty, every image gets the old names.
+    image_releases: dict[str, str] = field(default_factory=dict)
+    # False until one image history read works. Before then the empty map would give every cell the old names,
+    # and a cell already on EVERMATTER_ names would restart twice: back to EXOMEM_ now, forward after a read.
+    image_releases_read: bool = False
     # D8: the cells each rollout alert last named in the log.
     rollout_logged: dict[str, list[str]] = field(default_factory=dict)
     # The cell-originals-damaged alert, judged from the same readiness answers:
@@ -431,6 +440,9 @@ class LoopMemory:
     # D6 amendment (task 4.8): when the break-glass bindings were last listed, and the overdue ones last logged.
     break_glass_checked_at: datetime | None = None
     break_glass_overdue: list[str] = field(default_factory=list)
+    # When the etcd snapshot records were last read, and the state the log last named: None until a read gave one.
+    etcd_snapshots_checked_at: datetime | None = None
+    etcd_snapshots_logged: bool | None = None
     # D4: when this process first saw each node absent from the API, until it
     # is seen present again. A restart restarts every clock.
     node_absent_since: dict[str, datetime] = field(default_factory=dict)
@@ -650,7 +662,7 @@ class ClusterConfig:
         if (
             not isinstance(cell_ids, tuple)
             or len(cell_ids) > 1024
-            or any(not isinstance(cell_id, str) or not re.fullmatch(r"[a-z2-7]{16}", cell_id) for cell_id in cell_ids)
+            or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in cell_ids)
             or len(set(cell_ids)) != len(cell_ids)
         ):
             raise ValueError("dedicated placement requires at most 1024 unique base32 cell IDs")
@@ -661,7 +673,7 @@ class ClusterConfig:
         if (
             not isinstance(cell_ids, tuple)
             or len(cell_ids) > 1024
-            or any(not isinstance(cell_id, str) or not re.fullmatch(r"[a-z2-7]{16}", cell_id) for cell_id in cell_ids)
+            or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in cell_ids)
             or len(set(cell_ids)) != len(cell_ids)
             or ((cell_ids or self.artifact_broker_all_cells) and not self.artifact_broker_url)
         ):
@@ -707,7 +719,7 @@ class ClusterConfig:
                 or not _MEDIA_ENGINE_NAME.fullmatch(engine)
                 or not isinstance(cell_ids, tuple)
                 or len(cell_ids) > 1024
-                or any(not isinstance(cell_id, str) or not re.fullmatch(r"[a-z2-7]{16}", cell_id) for cell_id in cell_ids)
+                or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in cell_ids)
                 or len(set(cell_ids)) != len(cell_ids)
             ):
                 raise ValueError("a media engine selection maps lower-case engine names to unique base32 cell IDs")
@@ -871,6 +883,7 @@ class ClusterGateway:
     def read_cell_deletions(self) -> dict[str, str] | None: ...  # pragma: no cover
     def apply_cell_deletions(self, manifest: dict) -> None: ...  # pragma: no cover
     def list_node_snapshots(self) -> list[datetime | None]: ...  # pragma: no cover
+    def newest_etcd_snapshots(self) -> NewestEtcdSnapshots: ...  # pragma: no cover
     def media_edge_evidence(self, url: str) -> EdgeEvidence: ...  # pragma: no cover
 
 
@@ -1125,6 +1138,7 @@ def _compute_render_digest(
     storage_class: str = STORAGE_CLASS,
     media_credential_version: int | None = None,
     import_registration_url: str = "",
+    env_prefix: str = CANONICAL_PREFIX,
 ) -> str:
     """D4: a SHA-256 over the non-secret render inputs -- the renderer
     version, chart-level cell settings, the set of cell_token_key versions
@@ -1156,6 +1170,10 @@ def _compute_render_digest(
         material["media_slot_url"] = slot_url
     if import_registration_url:
         material["import_registration_url"] = import_registration_url
+    if env_prefix != CANONICAL_PREFIX:
+        # A cell whose image reads EVERMATTER_ names restarts onto them once, through the digest re-apply and its
+        # window; a cell that keeps the old names keeps its digest.
+        material["setting_prefix"] = env_prefix
     if cluster_config.upload_public_key:
         # Every cell sees its digest move when the key is first configured, and a changed signing pair restarts it.
         material["proof_public_key"] = cluster_config.upload_public_key
@@ -1452,14 +1470,6 @@ def _select_relocation_candidates(
     return {row.cell_id for row in due[: max(0, room)]}
 
 
-def _release(image: str | None, releases: dict[str, str]):
-    """automate-cloud-releases D3: the release an image maps to through the image
-    history, or None when it maps to none."""
-
-    digest = image_digest(image)
-    return parse_release(releases.get(digest)) if digest else None
-
-
 def _serving(row: CellRow) -> bool:
     return row.desired_state in ("running", "read_only")
 
@@ -1750,6 +1760,7 @@ async def _sync_catalogue_builds(
                     or catalogue_build_name(target) in cancelled):
                 continue
             resources, placement = cluster_config.workload_for_cell(row.cell_id)
+            # No image_releases: the catalogue build Job carries no Evermatter setting name to choose a prefix for.
             spec = CellManifestSpec(
                 row.cell_id, target, replicas=1, read_only=row.desired_state == "read_only",
                 resources=resources, catalogue_build_resources=config.resources,
@@ -2247,6 +2258,7 @@ async def reconcile_once(
     # D6 amendment: a stopped reaper must show even while cellctl's own confinement is missing, so this
     # runs before the self-check below, which can end the pass. It never ends a pass itself.
     await _break_glass_alert(cluster, cluster_config, now, memory)
+    await _etcd_snapshot_alert(cluster, cluster_config, now, memory)
 
     # D4 self-check: without cellctl's own admission confinement in place,
     # its ClusterRole is close to cluster-admin. Do nothing this pass rather
@@ -2350,11 +2362,21 @@ async def reconcile_once(
     # The image-view engine's budget raise is scheduler-visible; a cell whose pinned
     # node cannot fit the raise gets the engine refused rather than a pod stuck Pending.
     cluster_config = await _refuse_unfittable_image_cells(cluster, cluster_config, rows, observations)
+    # Every render names a cell's settings from its image's release (CellManifestSpec.env_name), and the names
+    # are part of the render digest, so the image history is read on every pass. It holds one row per release.
+    history_error: asyncpg.PostgresError | None = None
+    try:
+        memory.image_releases = await db.read_image_releases(connection)
+        memory.image_releases_read = True
+    except asyncpg.PostgresError as error:
+        history_error = error
+    image_releases = memory.image_releases
     render_digests = {
         row.cell_id: _compute_render_digest(
             row, cluster_config, secrets_config, _claim_class(cluster_config, observations[row.cell_id]),
             _media_credential_version(cluster_config, media_active, row),
             cluster_config.import_registration_for(observations[row.cell_id]),
+            setting_prefix(current_image(row, observations[row.cell_id]), image_releases),
         )
         for row in rows
     }
@@ -2465,27 +2487,30 @@ async def reconcile_once(
             connection, rollout, non_deleted_rows, observations, cell_image, refused, frozenset(packing_cells),
             qualification,
         )
-        render_digest_candidate = _select_render_digest_candidate(
-            non_deleted_rows, observations, render_digests, now, config, parked, statefulset_blocked, due=due
-        )
+        if memory.image_releases_read:
+            render_digest_candidate = _select_render_digest_candidate(
+                non_deleted_rows, observations, render_digests, now, config, parked, statefulset_blocked, due=due
+            )
     # automate-cloud-releases D3: map the images of every attempt to releases, only
     # when a one-way `cell` barrier makes the releases matter.
     releases: dict[str, str] | None = {}
     if needs_history(config.upgrade_barriers) and (any_upgrading or upgrade_candidates):
-        try:
-            releases = await db.read_image_releases(connection)
-        except asyncpg.PostgresError as error:
+        releases = image_releases
+        if history_error is not None:
             # Fail closed: no attempt starts, and a running attempt that misses holds instead of restoring.
             logger.error("cellctl: the image history could not be read; no upgrade starts this pass: %s",
-                         _describe_error(error))
+                         _describe_error(history_error))
             releases = None
             upgrade_candidates = set()
+    elif history_error is not None:
+        logger.warning("cellctl: the image history could not be read; renders keep the setting names of the "
+                       "last read: %s", _describe_error(history_error))
     if upgrade_candidates and releases is not None:
         for candidate in set(upgrade_candidates):
             candidate_row = next(row for row in non_deleted_rows if row.cell_id == candidate)
             candidate_observation = observations[candidate]
-            if crosses_backward(_release(current_image(candidate_row, candidate_observation), releases),
-                                _release(target_image(candidate_row, cell_image), releases),
+            if crosses_backward(image_release(current_image(candidate_row, candidate_observation), releases),
+                                image_release(target_image(candidate_row, cell_image), releases),
                                 config.upgrade_barriers):
                 logger.error("cellctl: the target of cell %s lies before a one-way barrier that its image is past; "
                              "the rollout pauses with %s", candidate, UPGRADE_BACKWARD_CROSSING)
@@ -2498,8 +2523,8 @@ async def reconcile_once(
                 break
     crossing = {
         row.cell_id: releases is None or crosses_forward(
-            _release(observations[row.cell_id].statefulset_previous_image or row.observed_image, releases),
-            _release(observations[row.cell_id].statefulset_upgrade_target or target_image(row, cell_image),
+            image_release(observations[row.cell_id].statefulset_previous_image or row.observed_image, releases),
+            image_release(observations[row.cell_id].statefulset_upgrade_target or target_image(row, cell_image),
                      releases),
             config.upgrade_barriers,
         )
@@ -2832,6 +2857,9 @@ RECALL_LAG_INTERVAL = timedelta(minutes=1)
 
 
 BREAK_GLASS_CHECK_INTERVAL = timedelta(minutes=1)
+# K3s snapshots every 30 minutes, and the bound is hours, so a read every few minutes finds a stop in time;
+# the list holds a record per bucket copy for the prune window, a few pages.
+ETCD_SNAPSHOT_CHECK_INTERVAL = timedelta(minutes=5)
 
 
 async def _break_glass_alert(
@@ -2862,6 +2890,50 @@ async def _break_glass_alert(
             logger.warning("cellctl: break-glass bindings are past their TTL, so the reaper is not ending them: %s",
                            ", ".join(overdue))
     await _deliver_alert(cluster, cluster_config, memory, alerts.BREAK_GLASS_OVERDUE_ALERT, bool(overdue), now)
+
+
+async def _etcd_snapshot_alert(
+    cluster: ClusterGateway, cluster_config: ClusterConfig, now: datetime, memory: LoopMemory
+) -> None:
+    """One platform alert while the newest usable etcd snapshot, or the newest copy in the snapshot bucket, is
+    older than `alerts.etcd_snapshot_warn_age_seconds`, or no usable record of either kind exists. K3s keeps
+    taking and uploading them on its own schedule, so nothing else says that it has stopped. Records that cannot
+    be listed leave the alert as it stands and show in the log on every read: unknown, never fresh. Nothing is
+    read where the alert is off, or with no receiver to tell. Like the break-glass check, it runs before the
+    self-check, since a pass the self-check ends must not hide it."""
+
+    thresholds = cluster_config.alert_thresholds
+    after = thresholds.etcd_snapshot_stale_after if thresholds is not None else None
+    if after is None or cluster_config.alert_delivery_secret is None:
+        return
+    if (memory.etcd_snapshots_checked_at is not None
+            and now - memory.etcd_snapshots_checked_at < ETCD_SNAPSHOT_CHECK_INTERVAL):
+        # Between reads, a delivery that failed retries on `_deliver_alert`'s own clock with the last decided
+        # state, not on the next read: a receiver that is back is told within a minute, not five.
+        if memory.etcd_snapshots_logged is not None:
+            await _deliver_alert(cluster, cluster_config, memory, alerts.ETCD_SNAPSHOT_ALERT,
+                                 memory.etcd_snapshots_logged, now)
+        return
+    memory.etcd_snapshots_checked_at = now
+    try:
+        newest = await asyncio.to_thread(cluster.newest_etcd_snapshots)
+    except Exception as error:  # noqa: BLE001 - an alert must not take the pass down
+        logger.error("cellctl: %s: the etcd snapshot records could not be listed, so their age is unknown: %s",
+                     alerts.ETCD_SNAPSHOT_ALERT, _describe_error(error))
+        newest = None
+    stale = alerts.etcd_snapshots_stale(newest, now, after=after)
+    if stale is None:
+        return
+    if stale != memory.etcd_snapshots_logged:
+        memory.etcd_snapshots_logged = stale
+        if stale:
+            logger.warning("cellctl: %s: newest usable node-local snapshot %s, newest usable bucket copy %s; "
+                           "the bound is %d seconds", alerts.ETCD_SNAPSHOT_ALERT,
+                           newest.node_local or "none", newest.bucket or "none", int(after.total_seconds()))
+        else:
+            logger.info("cellctl: %s: node-local snapshots and bucket copies are within %d seconds",
+                        alerts.ETCD_SNAPSHOT_ALERT, int(after.total_seconds()))
+    await _deliver_alert(cluster, cluster_config, memory, alerts.ETCD_SNAPSHOT_ALERT, stale, now)
 
 
 async def _host_alerts(
@@ -3999,6 +4071,7 @@ async def _reconcile_row(
             storage_class,
             media_version,
             registration_url,
+            setting_prefix(decision.image, memory.image_releases),
         )
         # D6/D8: the backup-retry-after backoff must survive a hold ending,
         # so unless this decision explicitly changes it, the currently
@@ -4042,6 +4115,8 @@ async def _reconcile_row(
             cell_id=row.cell_id,
             image=decision.image,
             replicas=decision.replicas,
+            # D3 of rename-agent-surfaces-to-evermatter: the image's release chooses the setting names.
+            image_releases=memory.image_releases,
             read_only=decision.read_only,
             # Local claims keep backup growth; attachable claims follow desired storage.
             storage_gib=(max(row.size_gib, decision.grow_storage_gib or 0) if guarded else row.size_gib)
@@ -4411,6 +4486,7 @@ async def _sync_restic_work(
         row, observation, location = inputs[namespace]
         resources, placement = config.workload_for_cell(row.cell_id)
         # This Job refers to the same existing Secrets as backup. It does not resolve or render them.
+        # No image_releases: the verification Job carries no Evermatter setting name to choose a prefix for.
         spec = CellManifestSpec(
             cell_id=row.cell_id, image=observation.statefulset_image, replicas=1,
             read_only=row.desired_state == "read_only", bearer_current="", backup_password="",

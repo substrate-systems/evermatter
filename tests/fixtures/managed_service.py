@@ -87,7 +87,10 @@ def worker(root, socket_path, standby=False):
         service_standby.snapshot_token = lambda _root: "fixture-checkpoint"
         service_standby.enter_standby()
         (root / "standby.pid").write_text(str(os.getpid()))
-        event(root, "standby-start", mark=os.environ.get("EVERMATTER_FIXTURE_MARK", ""))
+        event(
+            root, "standby-start", mark=os.environ.get("EVERMATTER_FIXTURE_MARK", ""),
+            store_migration_owner=os.environ.get("EVERMATTER_STORE_MIGRATION_OWNER"),
+        )
         readiness.mark_ready("lexical")
         if not (root / "standby-stalls").exists():
             service_standby.prove_graph_snapshot(vault_root)
@@ -97,7 +100,10 @@ def worker(root, socket_path, standby=False):
             service_standby.prepare_collections_migration(vault_root)
     else:
         (root / "worker.pid").write_text(str(os.getpid()))
-        event(root, "worker-start")
+        event(
+            root, "worker-start",
+            store_migration_owner=os.environ.get("EVERMATTER_STORE_MIGRATION_OWNER"),
+        )
 
     class NoExternalTokens:
         required_scopes = []
@@ -204,6 +210,19 @@ async def daemon(root, port, unit, env_file=None):
     await token(root)
 
     class FixtureRuntime(WorkerRuntime):
+        async def inspect(self, target):
+            result = await super().inspect(target)
+            if (root / "declare-store-default").exists():
+                verified = self._verified_state_compatibility
+                if verified is not None:
+                    from evermatter.collection_store import capability
+
+                    declared = frozenset(verified[3] or ()) | {capability.VAULT_STORE_DEFAULT_V1}
+                    self._verified_state_compatibility = (
+                        verified[0], verified[1], verified[2], declared, verified[4],
+                    )
+            return result
+
         async def _spawn(self, command, *, standby=False, **options):
             # Forward the real _spawn's other options (a child's environment, its stdout).
             if "worker" in command:
@@ -220,7 +239,10 @@ async def daemon(root, port, unit, env_file=None):
                     command.append("--standby")
             elif "--migrate-state" in command:
                 # Every migrator form passes this option: `maintain` and the placement-pinned entry point.
+                store_default = "--migrate-store-default" in command
                 command = [sys.executable, __file__, "migrate", str(root)]
+                if store_default:
+                    command.append("--migrate-store-default")
             await super()._spawn(command, standby=standby, **options)
 
         def migration_required(self, target):
@@ -261,6 +283,7 @@ def main():
     parser.add_argument("--unit")
     parser.add_argument("--standby", action="store_true")
     parser.add_argument("--env-file", type=Path)
+    parser.add_argument("--migrate-store-default", action="store_true")
     args = parser.parse_args()
     if args.mode == "daemon":
         asyncio.run(daemon(args.root, args.port, args.unit, args.env_file))
@@ -276,8 +299,18 @@ def main():
                     pass
                 else:
                     raise RuntimeError("migration overlapped an old process")
-        event(args.root, "migrate")
-        time.sleep(0.25)
+        if args.migrate_store_default:
+            event(
+                args.root, "store-migrate",
+                store_migration_owner=os.environ.get("EVERMATTER_STORE_MIGRATION_OWNER"),
+            )
+            print(json.dumps({
+                "success": True,
+                "data": {"vault_store": {"status": "migrated", "downtime": {"expected_seconds": 1.0}}},
+            }))
+        else:
+            event(args.root, "migrate")
+            time.sleep(0.25)
 
 
 if __name__ == "__main__":

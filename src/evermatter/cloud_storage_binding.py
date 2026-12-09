@@ -32,6 +32,8 @@ from .cloud_restore_executor import Fence, PermissionRefused
 _TOPOLVM_DRIVER = "topolvm.io"
 _HETZNER_DRIVER = "csi.hetzner.cloud"
 # The platform labels a cell's namespace with its cell ID; the same label the operator's restore preview checks.
+# The client package cannot import cellctl, so this copies cellctl.manifests.CLOUD_CELL_LABEL; a test in
+# infra/cellctl/tests/test_manifests.py fails when the two differ.
 _CELL_LABEL = "exomem.io/cloud-cell"
 # The longest snapshot and clone chain that a binding names, as the executor's journal bounds it too.
 MAX_ORIGINS = 8

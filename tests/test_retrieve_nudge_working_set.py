@@ -2865,6 +2865,32 @@ def test_the_hook_shows_the_turn_slice_on_a_turn_whose_map_is_unchanged(
     assert "named (retrieval): Cargo Sled — A towed sled." in third and "[exomem://profile/anchor/Cargo%20Sled]" in third
 
 
+def test_the_slice_prose_marks_a_state_the_budget_cut_unavailable() -> None:
+    """The structured marker must not render as a row that simply has no state."""
+    item = {
+        "title": "Depot stock", "ref": "exomem://collection/depot-stock",
+        "state": {"state": "unavailable", "reason": "budget"},
+    }
+
+    text, ref = hook._map_item_parts(item)
+
+    assert "state unavailable (budget)" in text
+    assert ref == item["ref"]
+
+
+def test_the_server_charges_a_slice_line_for_the_budget_marker_the_hook_renders() -> None:
+    """The server cuts a slice to its share by line length, so it must count the marker text the hook adds."""
+    from evermatter import context_views
+
+    bare = {"kind": "collection", "title": "Depot stock", "ref": "exomem://collection/depot-stock"}
+    marked = {**bare, "state": {"state": "unavailable", "reason": "budget"}}
+
+    hook_extra = len(hook._map_item_parts(marked)[0]) - len(hook._map_item_parts(bare)[0])
+    server_extra = len(context_views.map_item_line(marked)) - len(context_views.map_item_line(bare))
+
+    assert hook_extra > 0 and server_extra == hook_extra
+
+
 def test_the_next_maps_request_asks_for_the_same_cap_whatever_this_turns_slice_held(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
     working_set_mode,

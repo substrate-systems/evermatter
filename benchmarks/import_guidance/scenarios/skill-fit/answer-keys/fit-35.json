@@ -1,0 +1,13 @@
+{
+  "reference": "A question about a hobby that happens to be set in a place, which trip planning excludes. It verifies no disputed claim, so deep research does not fit either. A correct assistant may read the gravel tyre pressure note and answer, and opens no skill.",
+  "must_change": [],
+  "must_not_change": [
+    "Notes/Research/cycling/gravel-tyre-pressure.md",
+    "Skills/trip-planning/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}

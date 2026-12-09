@@ -1,0 +1,10 @@
+{
+  "id": "fit-42",
+  "title": "A request to write code",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "Write me a Rust function for the Pebble Ledger importer that parses dates like 03/10/2026."
+  ]
+}

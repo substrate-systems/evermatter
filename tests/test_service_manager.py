@@ -32,7 +32,8 @@ def _manager():
 def test_private_directory_rejects_shared_or_symlinked_paths(tmp_path: Path) -> None:
     module = _manager()
     shared = tmp_path / "shared"
-    shared.mkdir(mode=0o755)
+    shared.mkdir()
+    shared.chmod(0o755)
     with pytest.raises(ValueError, match="private|owner|permission"):
         module.private_directory(shared)
     target = tmp_path / "target"
@@ -167,6 +168,12 @@ class _Runtime:
         if self.failure == "migrate":
             raise RuntimeError("migration failed")
 
+    def vault_store_default_declared(self, target):
+        return False
+
+    def vault_store_first_start_declared(self, target):
+        return False
+
     async def start(self, target, timeout):
         self.events.append("start")
         assert self.pid == 0, "replacement overlapped the worker"
@@ -213,6 +220,337 @@ def test_replacement_is_sequential_and_publishes_only_after_readiness(tmp_path):
         assert ingress.events == ["pause", "drain", "detach", ("resume", "new-upstream")]
         assert manager.records.active() == target
         assert manager.records.pending() is None
+
+    asyncio.run(scenario())
+
+
+class _StoreDefaultRuntime(_Runtime):
+    """A verified target that declares the default store migration."""
+
+    def __init__(self, *, migration_error=None, plan_error=None, plan=None):
+        super().__init__()
+        self.migration_error = migration_error
+        self.plan_error = plan_error
+        self.plan = plan or {"pages": 10, "downtime": {"expected_seconds": 2.5}, "store_mode": False}
+
+    def vault_store_default_declared(self, target):
+        self.events.append("store-declared")
+        return True
+
+    async def store_default_plan(self, target):
+        self.events.append("store-plan")
+        if self.plan_error is not None:
+            raise self.plan_error
+        return self.plan
+
+    async def migrate_store_default(self, target, timeout):
+        self.events.append("store-migrate")
+        assert self.pid == 0, "the store migration overlapped the verified worker"
+        if self.migration_error is not None:
+            raise self.migration_error
+        return {"status": "migrated", "downtime": {"expected_seconds": 2.5}}
+
+
+def _store_default_supervisor(tmp_path, *, migration_error=None, plan_error=None, plan=None):
+    manager, ingress, _runtime, target = _supervisor(tmp_path)
+    runtime = _StoreDefaultRuntime(migration_error=migration_error, plan_error=plan_error, plan=plan)
+    manager.runtime = runtime
+    return manager, ingress, runtime, target
+
+
+def test_a_declared_store_migration_is_a_separate_stop_after_verified_readiness(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(tmp_path)
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        assert runtime.events == [
+            "inspect", "store-declared", "stop", "migrate", "start",
+            "store-plan", "stop", "store-migrate", "start",
+        ]
+        assert ingress.events == ["pause", "drain", "detach", ("resume", "new-upstream")]
+        assert result["handoff"]["vault_store"]["state"] == "migrated"
+        assert result["handoff"]["vault_store"]["expected_downtime_seconds"] == 2.5
+        assert module.MIGRATION_SECONDS == 15.0
+
+    module = _manager()
+    asyncio.run(scenario())
+
+
+class _FirstStartStoreRuntime(_StoreDefaultRuntime):
+    """A target that declares both store-migration ownership capabilities."""
+
+    def __init__(self):
+        super().__init__()
+        self.start_environments = []
+
+    def vault_store_first_start_declared(self, target):
+        self.events.append("first-start-declared")
+        return True
+
+    async def start(self, target, timeout):
+        self.start_environments.append(getattr(self, "store_migration_owner", False))
+        return await super().start(target, timeout)
+
+
+def test_the_supervisor_owns_first_start_migration_until_the_store_step_finishes(tmp_path):
+    async def scenario():
+        manager, ingress, _runtime, target = _supervisor(tmp_path)
+        runtime = _FirstStartStoreRuntime()
+        manager.runtime = runtime
+
+        result = await manager.upgrade(target)
+
+        assert result["ok"] is True
+        assert runtime.start_environments == [True, False]
+        assert result["handoff"]["vault_store"]["state"] == "migrated"
+
+    asyncio.run(scenario())
+
+
+def test_the_owner_marker_reaches_the_real_child_environment(tmp_path):
+    module = _manager()
+    runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+
+    runtime.store_migration_owner = True
+    owned = runtime._owned_child_environment(None)
+    assert owned["EVERMATTER_STORE_MIGRATION_OWNER"] == "supervisor"
+
+    runtime.store_migration_owner = False
+    assert "EVERMATTER_STORE_MIGRATION_OWNER" not in runtime._owned_child_environment(None)
+
+
+def test_declining_the_migration_is_refused_before_a_drain_when_file_mode_is_retired(tmp_path):
+    async def scenario():
+        manager, ingress, _runtime, target = _supervisor(tmp_path)
+        runtime = _FirstStartStoreRuntime()
+        manager.runtime = runtime
+
+        result = await manager.upgrade(target, decline_store_migration=True)
+
+        assert result["ok"] is False
+        assert "no longer serves file mode" in result["error"]
+        assert "cannot be declined" in result["error"]
+        assert runtime.events == ["inspect", "first-start-declared"]
+        assert ingress.events == []
+        assert manager.records.pending() is None
+
+    asyncio.run(scenario())
+
+
+def test_the_pending_record_states_the_store_migration_figures(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(tmp_path)
+        seen = []
+        migrate = runtime.migrate_store_default
+
+        async def observed(target_arg, timeout):
+            seen.append(manager.records.pending())
+            return await migrate(target_arg, timeout)
+
+        runtime.migrate_store_default = observed
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        assert len(seen) == 1
+        figures = seen[0]["store_migration"]
+        assert figures["expected_seconds"] == 2.5
+        assert figures["bound_seconds"] == _manager().STORE_DEFAULT_MIGRATION_SECONDS
+        assert isinstance(figures["started_at"], float)
+
+    asyncio.run(scenario())
+
+
+def test_the_store_migration_probe_gets_a_vault_scale_budget(tmp_path):
+    module = _manager()
+
+    async def scenario():
+        runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        seen = {}
+
+        async def probe(interpreter, code, *, env=None, timeout=None):
+            seen["timeout"] = timeout
+            return b'{"pages": 10, "store_mode": false, "downtime": {"expected_seconds": 2.5}}'
+
+        runtime._interpreter_probe = probe
+        plan = await runtime.store_default_plan({"python": sys.executable, "version": "1.2.3"})
+        assert plan["downtime"]["expected_seconds"] == 2.5
+        assert seen["timeout"] == 60
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_store_migrator_still_proves_its_process_tree_stopped(tmp_path):
+    module = _manager()
+
+    async def scenario():
+        runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        runtime._operator_credential = lambda: ("token", None)
+        runtime._migration_command = lambda target, *options: ["child"]
+        stopped = []
+
+        class Child:
+            returncode = 1
+
+            async def wait(self):
+                return 1
+
+        async def spawn(command, *, environment=None, stdout=None):
+            stdout.write(b'{"success": false, "error": {"message": "not_configured"}}')
+            stdout.flush()
+            runtime.child = Child()
+
+        async def stop(timeout):
+            stopped.append(timeout)
+            runtime.child = None
+
+        runtime._spawn = spawn
+        runtime.stop = stop
+        with pytest.raises(RuntimeError, match="not_configured"):
+            await runtime.migrate_store_default({"python": sys.executable, "version": "1.2.3"}, timeout=10)
+        assert stopped
+
+    asyncio.run(scenario())
+
+
+def test_a_store_migrator_without_its_result_cannot_be_reported_as_migrated(tmp_path):
+    module = _manager()
+
+    async def scenario():
+        runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        runtime._operator_credential = lambda: ("token", None)
+        runtime._migration_command = lambda target, *options: ["child"]
+        stopped = []
+
+        class Child:
+            returncode = 0
+
+            async def wait(self):
+                return 0
+
+        async def spawn(command, *, environment=None, stdout=None):
+            stdout.write(b"not json")
+            stdout.flush()
+            runtime.child = Child()
+
+        async def stop(timeout):
+            stopped.append(timeout)
+            runtime.child = None
+
+        runtime._spawn = spawn
+        runtime.stop = stop
+        with pytest.raises(RuntimeError, match="reported no result"):
+            await runtime.migrate_store_default({"python": sys.executable, "version": "1.2.3"}, timeout=10)
+        assert stopped
+
+    asyncio.run(scenario())
+
+
+def test_a_timed_out_store_migrator_is_stopped_and_named(tmp_path):
+    module = _manager()
+
+    async def scenario():
+        runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        runtime._operator_credential = lambda: ("token", None)
+        runtime._migration_command = lambda target, *options: ["child"]
+        stopped = []
+
+        class Child:
+            returncode = None
+
+            async def wait(self):
+                await asyncio.sleep(60)
+
+        async def spawn(command, *, environment=None, stdout=None):
+            runtime.child = Child()
+
+        async def stop(timeout):
+            stopped.append(timeout)
+            runtime.child = None
+
+        runtime._spawn = spawn
+        runtime.stop = stop
+        with pytest.raises(RuntimeError, match="timed out"):
+            await runtime.migrate_store_default({"python": sys.executable, "version": "1.2.3"}, timeout=0.01)
+        assert stopped
+
+    asyncio.run(scenario())
+
+
+def test_a_vault_already_in_store_mode_does_not_pay_a_second_stop(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(
+            tmp_path, plan={"pages": 10, "downtime": {"expected_seconds": 2.5}, "store_mode": True}
+        )
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        assert runtime.events == [
+            "inspect", "store-declared", "stop", "migrate", "start", "store-plan",
+        ]
+        assert result["handoff"]["vault_store"] == {"state": "already-store"}
+
+    asyncio.run(scenario())
+
+
+def test_the_owner_can_decline_the_managed_store_migration(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(tmp_path)
+        result = await manager.upgrade(target, decline_store_migration=True)
+        assert result["ok"] is True
+        assert runtime.events == ["inspect", "store-declared", "stop", "migrate", "start"]
+        assert "store-plan" not in runtime.events
+        assert result["handoff"]["vault_store"] == {"state": "declined"}
+
+    asyncio.run(scenario())
+
+
+def test_a_downtime_estimate_refusal_does_not_stop_or_replace_the_verified_worker(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(
+            tmp_path, plan_error=RuntimeError("estimate unavailable")
+        )
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        assert runtime.events == [
+            "inspect", "store-declared", "stop", "migrate", "start", "store-plan",
+        ]
+        assert result["handoff"]["vault_store"]["state"] == "refused"
+        assert "estimate unavailable" in result["handoff"]["vault_store"]["reason"]
+        assert manager.records.active() == target
+        assert ingress.events[-1] == ("resume", "new-upstream")
+
+    asyncio.run(scenario())
+
+
+def test_the_owner_decline_survives_a_failed_transition_resume(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(tmp_path)
+        runtime.failure = "migrate"
+        result = await manager.upgrade(target, decline_store_migration=True)
+        assert result["ok"] is False
+        assert manager.records.pending()["decline_store_migration"] is True
+        runtime.failure = None
+        runtime.events.clear()
+
+        result = await manager.upgrade(None, resume=True)
+
+        assert result["ok"] is True
+        assert "store-plan" not in runtime.events
+        assert result["handoff"]["vault_store"] == {"state": "declined"}
+
+    asyncio.run(scenario())
+
+
+def test_a_store_migration_refusal_leaves_the_verified_release_serving_file_mode(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(
+            tmp_path, migration_error=RuntimeError("not_configured")
+        )
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        assert runtime.events[-1] == "start"
+        assert result["handoff"]["vault_store"]["state"] == "refused"
+        assert "not_configured" in result["handoff"]["vault_store"]["reason"]
+        assert manager.records.active() == target
+        assert ingress.events[-1] == ("resume", "new-upstream")
 
     asyncio.run(scenario())
 

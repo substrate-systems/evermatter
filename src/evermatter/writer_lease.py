@@ -9341,29 +9341,51 @@ class LeaseManager:
                 self._last_renew_monotonic = time.monotonic()
                 self._record_lease_op("renew", "granted")
 
-    def _release_unadmitted_store(self, token, *, closing):
+    def _release_unadmitted_store(self, token, *, closing, deadline=None, cancelled=None):
         """A token with no store commits to publish has no head to flush and must not hold the lease.
 
         Releasing without a head keeps the coordinator's recorded head, so the host
         that owns those commits can take the lease back for every write.
+        An idle handoff tries once, because its next tick retries. A close retries until its
+        deadline: the service's own store thread can be holding the boundary for a views tick
+        or a takeover step, and one try would leave the close pending.
         """
+        while True:
+            retry = closing and deadline is not None
+            wait = max(0, min(0.25, deadline - time.monotonic())) if retry else 0
+            # A refused try is expected while the store thread finishes; only the close's outcome
+            # is reported, so the retries do not log a busy refusal each.
+            with mutation_lock.absorbing_busy() if retry else nullcontext():
+                released = self._try_release_unadmitted_store(token, closing=closing, wait=wait)
+            if released is not None:
+                return released
+            if (not retry or time.monotonic() >= deadline
+                    or (cancelled is not None and cancelled())):
+                return False
+            with self._store_condition:
+                self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
+
+    def _try_release_unadmitted_store(self, token, *, closing, wait):
+        """Release once: True when released, False when the token moved on, None when busy."""
         runtime = self._collection_store
         with ExitStack() as boundary:
             try:
                 boundary.enter_context(self._mutation_coordinator_for(runtime.root).hold(
-                    timeout_seconds=0, operation="collection_store_release",
+                    timeout_seconds=wait, operation="collection_store_release",
                 ))
             except OpError as error:
                 if error.code != "MUTATION_BUSY":
                     raise
-                return False
+                return None
             if not boundary.enter_context(self._replica_grant_claim(exclusive=True)):
-                return False
+                return None
             boundary.enter_context(self._report_lock)
             with self._lock:
-                if (self._fencing_token != token or self._store_handoff or self._store_borrowers
-                        or self._active_mutations or not runtime._retire_handle()):
+                if self._fencing_token != token:
                     return False
+                if (self._store_handoff or self._store_borrowers
+                        or self._active_mutations or not runtime._retire_handle()):
+                    return None
                 self._fencing_token = None
                 self._expires_at = None
                 self._store_closed = closing
@@ -9382,7 +9404,8 @@ class LeaseManager:
         runtime = self._collection_store
         if not runtime.reporting_ready(token):
             if release and self.config.enabled and runtime.releases_without_head(token):
-                return self._release_unadmitted_store(token, closing=closing)
+                return self._release_unadmitted_store(token, closing=closing, deadline=deadline,
+                                                      cancelled=cancelled)
             return False
         started = time.monotonic()
         with self._store_condition:
@@ -11020,6 +11043,9 @@ def invoke_command(
         # future read representation.
         selector_error = error
         read_only = False
+    # A write that goes outside the writer (a redeemed save, a transfer cancel) is counted read-only here, but its
+    # reply must keep the unbounded census walk: a cut would hide a committed outcome behind the audit refusal.
+    census_walk_bounded = read_only and not invocation_writes_outside_writer(command, kwargs)
 
     active_surface = capabilities_module.current_active_surface()
     request_bound_surface = (
@@ -11244,7 +11270,7 @@ def invoke_command(
     # that touched withheld items before failing.
     from . import access, published_admission
     from .collection_store import preview as store_preview
-    from .governance import companions, lifecycle, policy
+    from .governance import artifact_census, companions, lifecycle, policy
     from .governance.authorization_request import (
         current_records_release,
         records_snapshot_principal,
@@ -11411,6 +11437,8 @@ def invoke_command(
                 # The terminal filter asks the store live rather than replaying the body's verdict.
                 with (
                     call_spans.span("command.terminal_filter"), published_admission.deciding(own=True),
+                    # A cold census walk stops at the deadline here, where the cut becomes the fixed refusal below.
+                    artifact_census.walks_within_request_budget() if census_walk_bounded else nullcontext(),
                     exact_report_paths(retained_report.exact_paths) if retained_report is not None else nullcontext(),
                     held_report_evidence(retained_report.held_evidence)
                     if retained_report is not None else nullcontext(),
@@ -11468,7 +11496,12 @@ def invoke_command(
                         try:
                             if error_checkpoint is not None:
                                 error_checkpoint()
-                            with call_spans.span("command.terminal_filter"):
+                            # A fatal signal runs with no checkpoint by design, so only an Exception may meet the cut.
+                            bounded = census_walk_bounded and isinstance(error, Exception)
+                            with (
+                                call_spans.span("command.terminal_filter"),
+                                artifact_census.walks_within_request_budget() if bounded else nullcontext(),
+                            ):
                                 postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
                             if error_checkpoint is not None:
                                 error_checkpoint()

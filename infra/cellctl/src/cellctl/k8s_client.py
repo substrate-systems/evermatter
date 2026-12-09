@@ -58,6 +58,7 @@ from .manifests import (
     CATALOGUE_BUILD_OUTCOME_ANNOTATION,
     CELL_CONTAINER_NAME,
     CLONE_CLAIM_NAME,
+    CLOUD_CELL_LABEL,
     GATEWAY_NAMESPACE,
     GROW_STORAGE_ANNOTATION,
     HOLD_ANNOTATION,
@@ -97,6 +98,7 @@ from .manifests import (
     snapshot_backup_name,
 )
 from .media_edge import ACTIVE_SET_NAME, EdgeEvidence, read_edge_evidence
+from .setting_alias import canonical_name
 from .state import (
     INIT_REFUSAL_CODES,
     NODE_CORE_ABSENT,
@@ -111,6 +113,7 @@ from .state import (
     MediaCensus,
     MediaCollection,
     MediaStorage,
+    NewestEtcdSnapshots,
     NodeCustody,
     PodPlacement,
     ResticVerificationJob,
@@ -124,7 +127,6 @@ SNAPSHOT_GROUP = "snapshot.storage.k8s.io"
 # The pinned snapshotter uses these fixed annotations before DeleteSnapshot.
 DELETION_SECRET_NAME_ANNOTATION = "snapshot.storage.kubernetes.io/deletion-secret-name"
 DELETION_SECRET_NAMESPACE_ANNOTATION = "snapshot.storage.kubernetes.io/deletion-secret-namespace"
-CELL_LABEL = "exomem.io/cloud-cell"
 REVISION_LABEL = "controller-revision-hash"
 logger = logging.getLogger(__name__)
 
@@ -342,7 +344,7 @@ class ClusterClient:
             raise
         metadata = getattr(owner, "metadata", None)
         if (metadata is None or getattr(metadata, "name", None) != namespace
-                or (getattr(metadata, "labels", None) or {}).get(CELL_LABEL) != cell_id):
+                or (getattr(metadata, "labels", None) or {}).get(CLOUD_CELL_LABEL) != cell_id):
             return False
         try:
             self._core.delete_namespaced_secret(name, namespace)
@@ -450,23 +452,42 @@ class ClusterClient:
             raise ValueError("cellctl relays grants only into its deletions ConfigMap")
         self.apply(manifest)
 
-    def list_node_snapshots(self) -> list[datetime | None]:
-        """make-cloud-cells-operator-resistant D2: the creation time of each K3s etcd snapshot record that no
-        bucket holds, None where a record shows none or an unreadable one. A record with `spec.s3` is a copy in the
-        snapshot bucket, which has its own retention window. Raises on a failed page, so a partial list never
-        passes for the whole one. The chart grants `list` on `etcdsnapshotfiles`."""
+    def _etcd_snapshot_records(self):
+        """Every K3s etcd snapshot record. Raises on a failed page, so a partial list never passes for the whole
+        one. The chart grants `list` on `etcdsnapshotfiles`."""
 
-        taken: list[datetime | None] = []
         continuation = None
         while True:
             page = self._custom.list_cluster_custom_object(
                 "k3s.cattle.io", "v1", "etcdsnapshotfiles", limit=500, _continue=continuation)
-            for record in page.get("items") or []:
-                if (record.get("spec") or {}).get("s3") is None:
-                    taken.append(_snapshot_creation_time(record))
+            yield from page.get("items") or []
             continuation = (page.get("metadata") or {}).get("continue")
             if not continuation:
-                return taken
+                return
+
+    def list_node_snapshots(self) -> list[datetime | None]:
+        """make-cloud-cells-operator-resistant D2: the creation time of each K3s etcd snapshot record that no
+        bucket holds, None where a record shows none or an unreadable one. A record with `spec.s3` is a copy in the
+        snapshot bucket, which has its own retention window."""
+
+        return [_snapshot_creation_time(record) for record in self._etcd_snapshot_records()
+                if (record.get("spec") or {}).get("s3") is None]
+
+    def newest_etcd_snapshots(self) -> NewestEtcdSnapshots:
+        """The etcd snapshot-age alert's input: when the newest usable snapshot of each kind was taken. A usable
+        record is `readyToUse` with a readable creation time: K3s also records a failed snapshot or upload, and
+        counting that would show a stopped schedule as fresh."""
+
+        node_local = bucket = None
+        for record in self._etcd_snapshot_records():
+            taken = _snapshot_creation_time(record)
+            if (record.get("status") or {}).get("readyToUse") is not True or taken is None:
+                continue
+            if (record.get("spec") or {}).get("s3") is None:
+                node_local = max(taken, node_local or taken)
+            else:
+                bucket = max(taken, bucket or taken)
+        return NewestEtcdSnapshots(node_local=node_local, bucket=bucket)
 
     def media_edge_evidence(self, url: str) -> EdgeEvidence:
         return read_edge_evidence(url)
@@ -871,8 +892,8 @@ class ClusterClient:
         """D4 orphan check: every namespace carrying the cell label, mapped
         to the cell id it names."""
 
-        namespaces = self._core.list_namespace(label_selector=CELL_LABEL).items
-        return {ns.metadata.name: (ns.metadata.labels or {}).get(CELL_LABEL, "") for ns in namespaces}
+        namespaces = self._core.list_namespace(label_selector=CLOUD_CELL_LABEL).items
+        return {ns.metadata.name: (ns.metadata.labels or {}).get(CLOUD_CELL_LABEL, "") for ns in namespaces}
 
     # -- observation (D4: pods/events/namespaces get+list only) --
 
@@ -1009,7 +1030,7 @@ class ClusterClient:
         node_custody: dict[str, NodeCustody] | None = None,
     ) -> ClusterObservation:
         namespace_labels = namespace_obj.metadata.labels or {}
-        namespace_cell_label = namespace_labels.get(CELL_LABEL)
+        namespace_cell_label = namespace_labels.get(CLOUD_CELL_LABEL)
         namespace_annotations = getattr(namespace_obj.metadata, "annotations", None) or {}
         namespace_volume_lost = namespace_annotations.get(VOLUME_LOST_ANNOTATION)
         namespace_move_volume = namespace_annotations.get(MOVE_VOLUME_ANNOTATION)
@@ -1074,7 +1095,7 @@ class ClusterClient:
             statefulset_replicas = statefulset.spec.replicas
             env_entries = (getattr(containers[0], "env", None) or []) if containers else []
             media_engines_rendered = next(
-                (entry.value for entry in env_entries if entry.name == MEDIA_ENGINES_ENV), None
+                (entry.value for entry in env_entries if canonical_name(entry.name) == MEDIA_ENGINES_ENV), None
             )
             # D4: status.updateRevision is trusted only once the controller
             # has observed the current spec; until then it names the revision

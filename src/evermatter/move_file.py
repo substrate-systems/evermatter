@@ -20,7 +20,7 @@ import hashlib
 import logging
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -54,6 +54,7 @@ from .kbdir import managed_split_parts
 from .vault import (
     BatchWriteError,
     ContentHashMismatchError,
+    FrontmatterError,
     InboundLink,
     LogWritePlan,
     PathGuard,
@@ -559,6 +560,9 @@ class InboundRewrite:
     restored: bool = False
     #: The code and reason that refuse the change to an append-only page.
     refusal: tuple[str, str] | None = None
+    #: The page keeps its links and mentions: the moved page's new name would reach a reader of the page that
+    #: may not read the moved page (`name_disclosure`).
+    kept: bool = False
 
 
 @dataclass(frozen=True)
@@ -605,6 +609,7 @@ def plan_inbound_rewrites(
     new_rel: str,
     inbound: list[InboundLink],
     *,
+    moved_text: str | None,
     named_in: Sequence[str] = (),
     paired: tuple[str, str] | None = None,
     undo: bool = False,
@@ -612,8 +617,8 @@ def plan_inbound_rewrites(
     resolver_factory: Callable[[], WikilinkResolver] | None = None,
 ) -> list[InboundRewrite]:
     return list(iter_inbound_rewrites(
-        vault_root, old_rel, new_rel, inbound, named_in=named_in, paired=paired,
-        undo=undo, check=check, resolver_factory=resolver_factory,
+        vault_root, old_rel, new_rel, inbound, moved_text=moved_text, named_in=named_in,
+        paired=paired, undo=undo, check=check, resolver_factory=resolver_factory,
     ))
 
 
@@ -623,6 +628,7 @@ def iter_inbound_rewrites(
     new_rel: str,
     inbound: list[InboundLink],
     *,
+    moved_text: str | None,
     named_in: Sequence[str] = (),
     paired: tuple[str, str] | None = None,
     undo: bool = False,
@@ -660,6 +666,8 @@ def iter_inbound_rewrites(
         and old_rel.lower().endswith(".md")
         and pointer_write.identity_at(vault_root, old_rel) is not None
     )
+    # The moved page's readers are decided by the frontmatter it will have, not the one it has.
+    withholds = _name_withholder(vault_root, old_rel, new_rel, moved_text) if pages else None
     for rel in pages:
         if check is not None:
             check()
@@ -677,6 +685,9 @@ def iter_inbound_rewrites(
         try:
             text, guard = reader(vault_root, abs_file)
         except (OSError, UnicodeDecodeError, PathGuardError):
+            continue
+        if withholds is not None and withholds(rel, text):
+            yield InboundRewrite(rel, abs_file, in_append_only_tree(rel), 0, text, guard, kept=True)
             continue
         new_text, n_changed = _rewrite_wikilinks(text, old_rel, new_rel)
         append_tree = in_append_only_tree(rel)
@@ -744,6 +755,24 @@ def iter_inbound_rewrites(
             mentions=0 if body_immutable else n_mentions, left_mentions=left,
             repoint=repoint, restored=restored, refusal=refusal,
         )
+
+
+def _name_withholder(
+    vault_root: Path, old_rel: str, new_rel: str, moved_text: str | None
+) -> Callable[[str, str], bool] | None:
+    """Which linking pages keep their old link, so the moved page's new name reaches no reader that may not
+    read the moved page at its new path (`name_disclosure.withholder`)."""
+    from .governance import name_disclosure
+
+    frontmatter: dict[str, Any] | None = {}
+    # A Markdown destination's frontmatter decides scope however the source was named; unread, it is unknown.
+    if old_rel.lower().endswith(".md") or new_rel.lower().endswith(".md"):
+        frontmatter = None
+        if moved_text is not None:
+            # Unreadable frontmatter may hide the selectors that withhold the page; judge it unknown.
+            with suppress(FrontmatterError):
+                frontmatter = parse_frontmatter(moved_text, strict=True)[0]
+    return name_disclosure.withholder(vault_root, new_rel, frontmatter)
 
 
 def move_file(
@@ -1452,9 +1481,69 @@ def _move_file_local(
     restored: list[Any] = []
     refused: list[MoveFileError] = []
     recheck_referrers = None
+    markdown_move = old_rel.lower().endswith(".md") and new_rel.lower().endswith(".md")
+    kind_change: kind_move.KindChange | None = None
+    kind_debt = kind_move.InboundDebt([])
+    declared_transform = content_transform
+    moved_prelineage: str | None = None
+    moved_text: str | None = None
+    source_changes = 0
+    if markdown_move:
+        try:
+            source, source_guard = read_guarded_text(vault_root, old_abs)
+        except PathGuardError as error:
+            raise MoveFileError(code=error.code, reason=error.reason) from error
+        except ContentHashMismatchError as error:
+            raise MoveFileError(
+                code="SOURCE_CHANGED",
+                reason="the source changed before publication; read it again and retry.",
+            ) from error
+        if kind_fields is not None:
+            try:
+                kind_change = kind_move.plan(
+                    vault_root, old_rel=old_rel, new_rel=new_rel, source=source, fields=kind_fields
+                )
+            except kind_move.KindMoveError as error:
+                raise MoveFileError(error.code, error.reason) from error
+            declared_transform = _compose_transforms(
+                declared_transform, _kind_transform(kind_change)
+            )
+        moved_prelineage = source
+        if update_wikilinks:
+            moved_prelineage, source_changes = _rewrite_wikilinks(
+                source, old_rel, new_rel
+            )
+            if source_changes and src_append:
+                raise MoveFileError(
+                    code="APPEND_ONLY",
+                    reason=(
+                        f"updating self-links would rewrite moved source "
+                        f"{old_rel} in append-only {src_append}/. Retry "
+                        f"with `update_wikilinks=false` to preserve exact "
+                        f"bytes and run final-corpus semantic evaluation."
+                    ),
+                )
+        if declared_transform is not None:
+            moved_prelineage = declared_transform(moved_prelineage)
+        # Lineage adds only the page's lineage entry, which no scope reads: this text has visibility's exact frontmatter.
+        moved_text = moved_prelineage
+    elif old_rel.lower().endswith(".md"):
+        # A move that is not Markdown-to-Markdown renames the current bytes unchanged.
+        try:
+            moved_text, _unchanged_guard = read_guarded_text(vault_root, old_abs)
+        except UnicodeDecodeError:
+            moved_text = None
+        except PathGuardError as error:
+            raise MoveFileError(code=error.code, reason=error.reason) from error
+        except ContentHashMismatchError as error:
+            raise MoveFileError(
+                code="SOURCE_CHANGED",
+                reason="the source changed before publication; read it again and retry.",
+            ) from error
     if update_wikilinks:
         plans = plan_inbound_rewrites(
-            vault_root, old_rel, new_rel, inbound, named_in=named_in, paired=paired_binary, undo=undo_lineage,
+            vault_root, old_rel, new_rel, inbound, moved_text=moved_text, named_in=named_in,
+            paired=paired_binary, undo=undo_lineage,
         ) if inbound or named_in else []
         if _referrer_proof is not None:
             recheck_referrers = _referrer_proof.verify(
@@ -1468,7 +1557,7 @@ def _move_file_local(
             if item.left_mentions and shown:
                 kept_mentions += 1
             if not (item.changes or item.mentions):
-                if shown and item.left_mentions:
+                if shown and (item.left_mentions or item.kept):
                     referrers.append({"path": rel, "outcome": unchanged})
                 continue
             if not writable_page(rel):
@@ -1648,24 +1737,10 @@ def _move_file_local(
     log_rel_no_ext: str
     log_body: str
     log_plan: LogWritePlan
-    kind_change: kind_move.KindChange | None = None
-    kind_debt = kind_move.InboundDebt([])
-    if old_rel.lower().endswith(".md") and new_rel.lower().endswith(".md"):
-        declared_transform = content_transform
+    if markdown_move:
         try:
-            source, source_guard = read_guarded_text(vault_root, old_abs)
-            if kind_fields is not None:
-                # The kind change joins the caller's declared change, and its prior values join
-                # the lineage entry, so a move back can restore the page.
-                try:
-                    kind_change = kind_move.plan(
-                        vault_root, old_rel=old_rel, new_rel=new_rel, source=source, fields=kind_fields
-                    )
-                except kind_move.KindMoveError as error:
-                    raise MoveFileError(error.code, error.reason) from error
-                declared_transform = _compose_transforms(
-                    declared_transform, _kind_transform(kind_change)
-                )
+            if kind_change is not None:
+                # The kind change's prior values join the lineage entry, so a move back can restore the page.
                 lineage_entry = {**dict(lineage_entry or {}), **kind_change.lineage()}
             # The page's lineage changes last, so it records the move of the final bytes.
             lineage = (
@@ -1678,28 +1753,12 @@ def _move_file_local(
             content_transform = (
                 declared_transform if lineage is None else _compose_transforms(declared_transform, lineage)
             )
-            moved_source = source
-            if update_wikilinks:
-                moved_source, source_changes = _rewrite_wikilinks(
-                    source, old_rel, new_rel
-                )
-                if source_changes:
-                    if src_append:
-                        raise MoveFileError(
-                            code="APPEND_ONLY",
-                            reason=(
-                                f"updating self-links would rewrite moved source "
-                                f"{old_rel} in append-only {src_append}/. Retry "
-                                f"with `update_wikilinks=false` to preserve exact "
-                                f"bytes and run final-corpus semantic evaluation."
-                            ),
-                        )
-                    files_touched.append(old_rel)
-                    wikilinks_updated += source_changes
-                    reported_touched.append(old_rel)
-                    reported_updated += source_changes
-            if declared_transform is not None:
-                moved_source = declared_transform(moved_source)
+            moved_source = moved_prelineage
+            if source_changes:
+                files_touched.append(old_rel)
+                wikilinks_updated += source_changes
+                reported_touched.append(old_rel)
+                reported_updated += source_changes
             if lineage is not None:
                 declared_source, moved_source = moved_source, lineage(moved_source)
                 if src_append and not undo_lineage:

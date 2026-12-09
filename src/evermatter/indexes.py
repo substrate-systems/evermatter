@@ -39,11 +39,12 @@ log = logging.getLogger(__name__)
 
 RECENT_ACTIVITY_CAP = 50
 
-SOURCES_BY_TYPE_HEADER = "## By type"
+BY_TYPE_HEADER = "## By type"
+SOURCES_BY_TYPE_HEADER = BY_TYPE_HEADER
 SOURCES_RECENT_HEADER = "## Recent captures"
 INDEX_RECENT_HEADER = "## Recent activity"
 INDEX_COUNTS_HEADER = "## Counts"
-NOTES_BY_TYPE_HEADER = "## By type"
+NOTES_BY_TYPE_HEADER = BY_TYPE_HEADER
 LOG_SEPARATOR = "\n---\n"
 
 
@@ -926,9 +927,80 @@ def _entities_bullet_re(
     )
 
 
-# The row format this module writes: `- <folder> (<count>)` with an optional ` — description` tail.
+# The one row format of a generated folder or type row, `- <name> (<count>)` with an optional ` — description` tail.
+# It reads the module's own closed format, not meaning. `_plain_row` writes it, so every row a refresh writes is a
+# row this reads, and a restricted view drops any other list item that no link or backed row decides.
 _PLAIN_FOLDER_BULLET = re.compile(
     r"^- (?P<name>[^\[\n]*?) \((?P<count>\d+)\)(?P<rest>(?: —[^\n]*)?)[ \t]*\r?$"
+)
+
+
+def _plain_row(name: str, count: int | str, tail: str = "") -> str:
+    """One generated folder or type row. ``tail`` is a description with whatever separator the old row had (a tab
+    or a no-break space also passes the old linked-row patterns); it is written after one space, the only
+    separator `_PLAIN_FOLDER_BULLET` reads."""
+    return f"- {name} ({count})" + _row_tail(tail)
+
+
+def _row_tail(tail: str) -> str:
+    """The description of a generated row after its count: one space and the text, or nothing."""
+    tail = tail.strip()
+    return f" {tail}" if tail else ""
+
+
+# Hand-written entity rows drift in spacing and count placement; Notes keeps the canonical shape.
+@cache
+def _entities_plain_row_re(folders: tuple[str, ...]) -> re.Pattern[str]:
+    folder_pattern = "|".join(
+        re.escape(folder) for folder in sorted(folders, key=len, reverse=True)
+    )
+    return re.compile(rf"^- (?P<folder>{folder_pattern})(?P<tail>[^\n]*)$", re.IGNORECASE)
+
+
+def _drop_trailing_count(description: str) -> str:
+    """Drop every `(digits)` at the end of a description, with or without a space before it."""
+    while description.endswith(")"):
+        open_paren = description.rfind("(")
+        if open_paren < 0 or not description[open_paren + 1:-1].isdecimal():
+            break
+        description = description[:open_paren].rstrip(" \t")
+    return description
+
+
+def _handwritten_entity_description(tail: str) -> str | None:
+    """Accept folder-row tails: bare, `— description`, `(N)`, `(N) — description` and `— description (N)`.
+
+    A number in brackets that ends a row with no leading count is the row's old count, as the Sources index writes
+    its rows (`- name — description (count)`). It is dropped, never kept as description, because a restricted
+    reader would otherwise read the owner's count of withheld pages out of the description."""
+    tail = tail.rstrip(" \t\r")
+    if not tail:
+        return ""
+    if tail[0] not in " \t—(":
+        return None
+    tail = tail.lstrip(" \t")
+
+    count_before = False
+    if tail.startswith("("):
+        count_before = True
+        close = tail.find(")")
+        if close < 2 or not tail[1:close].isdecimal():
+            return None
+        tail = tail[close + 1:]
+        if tail and tail[0] not in " \t—":
+            return None
+        tail = tail.lstrip(" \t")
+
+    if not tail:
+        return ""
+    if not tail.startswith("—"):
+        return None
+    description = tail[1:].strip(" \t")
+    return description if count_before else _drop_trailing_count(description)
+
+
+_BY_TYPE_HEADING_WORDS = tuple(
+    markdown_relations.heading_key(BY_TYPE_HEADER.removeprefix("## ")).split("_")[:2]
 )
 
 
@@ -940,7 +1012,7 @@ def _is_by_type_title(title: str) -> bool:
     that merely starts with the words (`By typeface`) is not the section.
     """
     words = markdown_relations.heading_key(title).split("_")
-    return len(words) >= 2 and words[0] == "by" and words[1].rstrip(":") == "type"
+    return len(words) >= 2 and (words[0], words[1].rstrip(":")) == _BY_TYPE_HEADING_WORDS
 
 
 def _count_notes_by_subfolder(
@@ -1060,29 +1132,66 @@ def _refresh_notes_subindex_text(
             return None
         owner = _owner_titled(match.group("name"))
         if owner is not None:
+            # The counts are keyed by the first and second folder only, so a deeper owner has no row to count.
+            if len(owner.parts) > 2:
+                return None
             pinned = owner.parts[-1] if len(owner.parts) > 1 else None
             return owner.parts[0], pinned
         title = match.group("name")
         return (title, None) if title in counts_by_subfolder else None
 
-    def _bullet_line(line: str) -> str | None:
-        nonlocal current_section
-        if line.startswith("## "):
-            current_section = None
-            return line
-        if line.startswith("### "):
-            current_section = _section_for_header(line)
-            return line
+    def _section_withheld(line: str) -> bool:
+        """A restricted view drops a home's or a promoted type's section that no released page backs: its heading
+        carries an owner-chosen name and description. A shipped type's heading stays, and so does a heading that
+        names no registered folder (it reads 0, as the caller sets it)."""
+        match = _NOTES_H3_COUNT.match(line)
+        owner = _owner_titled(match.group("name")) if match is not None else None
+        return owner is not None and owner.description is not None and not counts_by_type.get(owner.token)
+
+    skipping = False
+
+    def _bullet_line(line: str, level: int | None) -> str | None:
+        nonlocal current_section, skipping
+        if level is None:
+            # A line of one to three hashes and a space that CommonMark does not read as a heading (inside a comment,
+            # a code fence or an HTML block, or after the filter dropped a line that closed one) still starts a
+            # section for a reader of the raw text, which is what an agent is, and it did before headings came from
+            # the parser. Both views read it so that the owner's counts and the restricted decisions use one section.
+            # A tag such as `#idea` is no heading to either reader.
+            level = _raw_heading_level(line)
+        if level is not None and level <= 3:
+            # A heading ends the section before it; a restricted view drops a withheld section's heading, prose and
+            # rows up to the next heading of level 3 or above.
+            skipping = level == 3 and shown_rows is not None and _section_withheld(line)
+            current_section = _section_for_header(line) if level == 3 and not skipping else None
+            return None if skipping else line
+        if skipping:
+            return None
 
         legacy = legacy_bullet.match(line)
         if legacy is not None:
             type_folder = legacy.group("typef")
             sub = legacy.group("sub")
             rest = legacy.group("rest") or ""
+            if shown_rows is not None and (type_folder, sub) not in shown_rows:
+                return None
             actual = counts_by_subfolder.get(type_folder, {}).get(sub)
-            count = actual if actual is not None else legacy.group("count")
-            counted = f" ({count})" if count is not None else ""
-            return f"- {sub}{counted}{rest}"
+            answered = current_section is not None and current_section[0] == type_folder and (
+                current_section[1] is None or current_section[1] == sub
+            )
+            if actual is None:
+                return line
+            if not answered:
+                # A linked row stays linked unless a counted folder of its own section answers it: a restricted view
+                # decides a link by the pages behind it, and a plain row is decided by its section's folder, so a row
+                # converted under another folder's heading would take that folder's released count. Its own count
+                # is still refreshed from the folder the link names. A restricted view returns the plain row so that
+                # a link's alias (a folder's old name) never reaches the reader; only the owner's write keeps the
+                # link.
+                if shown_rows is not None:
+                    return _plain_row(sub, actual, rest)
+                return f"{legacy.group(1)} ({actual}){_row_tail(rest)}"
+            return _plain_row(sub, actual, rest)
 
         plain = _PLAIN_FOLDER_BULLET.fullmatch(line)
         if plain is not None and shown_rows is not None:
@@ -1099,12 +1208,14 @@ def _refresh_notes_subindex_text(
             if pinned is None or sub == pinned:
                 actual = counts_by_subfolder.get(folder, {}).get(pinned or sub)
                 if actual is not None:
-                    return f"- {sub} ({actual}){plain.group('rest') or ''}"
+                    return _plain_row(sub, actual, plain.group("rest") or "")
         return line
 
     text = _NOTES_H3_COUNT.sub(_h3, text)
-    text = _add_home_sections(text, owners, counts_by_type, _owner_titled)
-    return "\n".join(kept for line in text.split("\n") if (kept := _bullet_line(line)) is not None)
+    text = _add_home_sections(text, owners, counts_by_type, _owner_titled, skip_empty=shown_rows is not None)
+    lines = text.split("\n")
+    levels = {index: level for index, level, _title in markdown_relations.iter_headings(lines)}
+    return "\n".join(kept for i, line in enumerate(lines) if (kept := _bullet_line(line, levels.get(i))) is not None)
 
 
 def _add_home_sections(
@@ -1112,8 +1223,11 @@ def _add_home_sections(
     owners: tuple[_NotesOwner, ...],
     counts_by_type: dict[str, int],
     owner_titled: Callable[[str], _NotesOwner | None],
+    *,
+    skip_empty: bool = False,
 ) -> str:
-    """Give each home that has no section one, at the end of `## By type`."""
+    """Give each home that has no section one, at the end of `## By type`. With ``skip_empty``, a home that holds
+    no counted page gets none: a restricted view must not name a home whose pages it may not read."""
     lines = text.splitlines(keepends=True)
     headings = list(markdown_relations.iter_headings(lines))
     start = next((
@@ -1134,7 +1248,7 @@ def _add_home_sections(
         if owner.description is None or any(owner_titled(name) is owner for name in present):
             continue
         count = counts_by_type.get(owner.token, 0)
-        if not owner.active and count == 0:
+        if count == 0 and (skip_empty or not owner.active):
             continue
         summary = " ".join(owner.description.split())
         for title in owner.titles:
@@ -1161,14 +1275,18 @@ def _refresh_entities_subindex_text(
 ) -> str:
     """Refresh registered entity rows while preserving hand-authored prose.
 
+    A plain row that names a registered type is refreshed wherever it sits on the page, as a linked one always was.
+
     With ``shown_types``, a plain row of any other entity type is left out, and no other type is added as missing."""
     registry = registry or core_registry()
+    folders = tuple(item.folder for item in registry.active_definitions)
     pattern = _entities_bullet_re(
         managed_join(""),
         registry.core_version,
         registry.extension_hash,
-        tuple(item.folder for item in registry.active_definitions),
+        folders,
     )
+    handwritten_row = _entities_plain_row_re(folders)
 
     lines = text.split("\n")
     headings = list(markdown_relations.iter_headings(lines))
@@ -1199,23 +1317,47 @@ def _refresh_entities_subindex_text(
             if definition is None:
                 return line
             present.add(definition.folder.casefold())
+            if shown_types is not None and definition.id not in shown_types:
+                return None
             actual = counts_by_type.get(definition.id, 0)
             rest = legacy.group("rest") or ""
-            return f"- {folder} ({actual}){rest}"
-        if section_start is None or not (section_start < index < section_end):
-            return line
-
+            return _plain_row(folder, actual, rest)
         plain = _PLAIN_FOLDER_BULLET.fullmatch(line)
+        in_section = section_start is not None and section_start < index < section_end
         if plain is not None:
-            definition = registry.by_folder.get(plain.group("name").casefold())
-            if definition is None and shown_types is not None:
-                return None
+            # The legacy branch above reads a type row anywhere on the page, so a plain row is refreshed and
+            # filtered anywhere too, which keeps a row converted outside `By type` from holding the owner's count.
+            # Only a row inside the section counts as present, so a row elsewhere never stops the section's
+            # missing rows. The name is stripped because a hand edit can leave spaces before the count.
+            definition = registry.by_folder.get(plain.group("name").strip().casefold())
             if definition is not None:
-                present.add(definition.folder.casefold())
+                if in_section:
+                    present.add(definition.folder.casefold())
                 if shown_types is not None and definition.id not in shown_types:
                     return None
                 actual = counts_by_type.get(definition.id, 0)
-                return f"- {definition.folder} ({actual}){plain.group('rest') or ''}"
+                return _plain_row(definition.folder, actual, plain.group("rest") or "")
+
+        handwritten = handwritten_row.match(line)
+        if handwritten is not None:
+            description = _handwritten_entity_description(handwritten.group("tail"))
+            definition = registry.by_folder.get(handwritten.group("folder").casefold())
+            if description is not None and definition is not None:
+                # A hand-written row names a type like a plain one, so a restricted view decides it the same way.
+                if shown_types is not None and definition.id not in shown_types:
+                    return None
+                if in_section:
+                    present.add(definition.folder.casefold())
+                    actual = counts_by_type.get(definition.id, 0)
+                    return _plain_row(definition.folder, actual, f"— {description}" if description else "")
+                if shown_types is None:
+                    # A bullet under another heading (`- People — follow up`) is the owner's prose, not a type row.
+                    # Giving it a count would make it a row that a restricted reader's filter keeps.
+                    return line
+        if plain is not None and shown_types is not None:
+            # No link decides a plain row of a name that no active type answers (a type the registry has since
+            # dropped or renamed), so a restricted view drops it wherever it sits.
+            return None
         return line
 
     # A left-out row stays as None until the end, so that section_end still indexes the lines.
@@ -1229,11 +1371,7 @@ def _refresh_entities_subindex_text(
     if not missing or section_start is None:
         return "\n".join(line for line in refreshed_lines if line is not None)
 
-    rows = [
-        f"- {definition.folder} "
-        f"({counts_by_type.get(definition.id, 0)})"
-        for definition in missing
-    ]
+    rows = [_plain_row(definition.folder, counts_by_type.get(definition.id, 0)) for definition in missing]
     insert = section_end
     while insert > section_start + 1 and (refreshed_lines[insert - 1] or "").strip() == "":
         insert -= 1
@@ -1300,7 +1438,7 @@ def compute_subindex_writes(
     with call_spans.span("indexes.stored_folder_counts"):
         stored_folders = _stored_index_folders(*count_dirs, vault_root=vault_root, only=areas.only) or {}
 
-    with call_spans.span("indexes.source_census"):
+    with call_spans.span("indexes.listing_counts"):
         counts = _listing_counts(
             vault_root, areas, stored_folders, home_set=home_set, registry=entity_registry,
             sources_counts=sources_counts,
@@ -1575,18 +1713,24 @@ def _replace_section(
 # ---------------- a restricted reader's view of the generated listings ----------------
 
 
+# Each generated listing's kind and its page below the scaffold folder, which a restricted reader's copy is built
+# from. These are the product's own generated pages, a closed set; `generated_listing_kind` reads its paths from here.
+_SCAFFOLD_LISTINGS = {
+    "log": "log.md",
+    "top": "index.md",
+    "sources": "Sources/index.md",
+    "notes": "Notes/index.md",
+    "entities": "Entities/index.md",
+}
+
+
 def generated_listing_kind(vault_root: Path, rel_path: str) -> str | None:
     """Which generated listing ``rel_path`` is (`log`, `top`, `sources`, `notes`, `entities`), or None.
 
     The Notes hub exists only below a compiled parent (`nested`); in `root` the compiled areas sit at the managed root.
     """
     compiled_parent = note_types.compiled_parent()
-    kinds = {
-        managed_join("log.md"): "log",
-        managed_join("index.md"): "top",
-        managed_join("Sources/index.md"): "sources",
-        managed_join("Entities/index.md"): "entities",
-    }
+    kinds = {managed_join(page): kind for kind, page in _SCAFFOLD_LISTINGS.items() if kind != "notes"}
     if compiled_parent:
         kinds[managed_join("/".join((*compiled_parent, "index.md")))] = "notes"
     return kinds.get(rel_path)
@@ -1599,17 +1743,26 @@ def released_listing(
     *,
     keep: Callable[[str], bool],
     withholds: Callable[[str], bool],
-    undecided: Callable[[Iterable[tuple[str, ...]]], bool],
+    released_path: Callable[[tuple[str, ...]], str | None],
+    unrestricted: bool = False,
 ) -> str | None:
-    """A generated listing's text as a restricted reader may read it, or None when ``rel_path`` is not one.
+    """A generated listing's text as a restricted reader may read it, or None when ``rel_path`` is not one or the
+    caller reads it as stored: an ``unrestricted`` caller (`egress.caller_restricted`) whose ``keep`` admits every
+    page that the listings count.
 
     The generated listings are the top ``index.md``, ``log.md`` and the ``index.md`` of Sources, Notes and Entities.
-    An entry is a ``log.md`` section or a list item of an index. Each entry that ``withholds`` refuses is omitted, and
-    so is each entry with a page name that ``undecided`` finds withheld or answered by no page (a page that moved or
-    went, or inline code that names no page), and each item that links a folder holding no page that ``keep`` admits.
-    An entry's names are its wikilinks, its inline-code spans and a log entry's heading path; a link to a folder that
-    holds a released page names no page. ``undecided`` takes each name as written and under the managed root. Each count is taken again over only the pages that
-    ``keep`` admits, with the rewriters that keep the stored counts; a count row of a type with no such page reads 0.
+    Each is built, not filtered: a filter over the stored text has to understand every Markdown construct the owner
+    can type, and each one it missed leaked. Every page name the reader gets is the path that ``released_path`` resolved
+    it to, never the stored text: a name can carry text that resolution ignores, such as everything after a `#`.
+    ``log.md`` is the scaffold's head and, for each stored entry that ``withholds`` passes and whose names are
+    released, its date and page (`_released_log`). In a `root` vault every link keeps its full path, not the short form.
+
+    An index is the shipped scaffold page of its kind, refreshed with counts over only the pages that ``keep`` admits,
+    so that its rows name only types and folders that hold such a page. The stored page adds only the list items of
+    the sections that the scaffold leaves empty (the recent lists): an item that names a page by wikilink or inline
+    code, names no folder, and that ``withholds`` passes, with every name released, rebuilt as its leading date and
+    those names (`_released_item`). Hand-written text never reaches the reader. ``released_path`` takes a name's
+    spellings, as written and under the managed root, and returns the released page it answers to, or None.
     ``keep`` decides vault-relative paths.
     In file mode the listing stays as stored: file mode has no page cut, and D15 retires it (task 6.2).
     """
@@ -1618,10 +1771,9 @@ def released_listing(
     kind = generated_listing_kind(vault_root, rel_path)
     if kind is None or not mode.store_mode_for_reads(vault_root):
         return None
-    if kind == "log":
-        return _rewritten_in_place(
-            text, lambda logical: _released_log(logical, withholds=withholds, undecided=undecided)
-        )
+    if kind == "log" and not unrestricted:
+        # Only the stored-or-built decision below reads the folder counts, and a restricted caller's log is built.
+        return _built_log(text, vault_root, withholds=withholds, released_path=released_path)
 
     home_set = homes.load(vault_root)
     owners = _notes_owners(home_set, vault_root)
@@ -1632,6 +1784,12 @@ def released_listing(
     if released is None or every is None:
         # Without the folder counts nothing here can be decided, so a filtering caller reads no entry and no count.
         return ""
+    if unrestricted and _holding(released) == _holding(every):
+        # Nothing that a listing counts is withheld. A page outside the counted areas that the cut leaves out, such as
+        # the layout record under `_Schema/`, is machinery that no listing lists.
+        return None
+    if kind == "log":
+        return _built_log(text, vault_root, withholds=withholds, released_path=released_path)
     shown_folders = _folders_holding_pages(vault_root, released)
     hidden_folders = _folders_holding_pages(vault_root, every) - shown_folders
     registry = load_entity_types(vault_root)
@@ -1652,22 +1810,146 @@ def released_listing(
         shown_entity_types=frozenset(entity_type for entity_type, count in owned.entities.items() if count),
     )
 
+    frame = _scaffold_listing(kind, vault_root)
+    rebuild = _released_item(
+        withholds=withholds, released_path=released_path, folders=shown_folders | hidden_folders,
+        hidden_folders=hidden_folders,
+    )
+
     def _rewrite(logical: str) -> str:
-        logical = _released_items(
-            logical, vault_root, withholds=withholds, undecided=undecided,
-            hidden_folders=hidden_folders, shown_folders=shown_folders,
+        built = _render_listing(
+            kind, _with_stored_entries(frame, logical, rebuild=rebuild), counts,
+            vault_root=vault_root, owners=owners, registry=registry,
         )
         if kind == "notes":
-            titled = {title.casefold() for owner in owners for title in owner.titles}
-            # A heading of no registered folder keeps its stored count in the refresh; here it reads 0.
-            logical = _NOTES_H3_COUNT.sub(
-                lambda m: m.group(0) if m.group("name").strip().casefold() in titled
-                else f"{m.group(1)}{m.group(3) or ''} (0)",
-                logical,
-            )
-        return _render_listing(kind, logical, counts, vault_root=vault_root, owners=owners, registry=registry)
+            built = _with_released_subfolder_rows(built, owners, owned.notes_by_subfolder)
+        return built
 
-    return render_wikilinks_for_vault(_rewritten_in_place(text, _rewrite), vault_root)
+    built = _rewritten_in_place(text, _rewrite)
+    if kbdir.bound().layout is kbdir.Layout.ROOT:
+        # A `root` vault's short link is the shortest text that no other file shares, withheld files included, so its
+        # length would tell the reader that a withheld page has the same name. The full path names the page alone.
+        return built
+    return render_wikilinks_for_vault(built, vault_root)
+
+
+def _holding(folders: Mapping[Path, Mapping[str, int]]) -> dict[Path, dict[str, int]]:
+    """Folder counts without the folders that hold no counted page: a count over every page lists an empty folder
+    with 0, and a count over released pages leaves it out, so only the folders that hold pages compare."""
+    return {area: {folder: count for folder, count in direct.items() if count} for area, direct in folders.items()}
+
+
+def _built_log(
+    text: str, vault_root: Path, *, withholds: Callable[[str], bool],
+    released_path: Callable[[tuple[str, ...]], str | None],
+) -> str:
+    head = _scaffold_listing("log", vault_root)
+    return _rewritten_in_place(
+        text, lambda logical: _released_log(logical, head=head, withholds=withholds, released_path=released_path)
+    )
+
+
+def _scaffold_listing(kind: str, vault_root: Path) -> str:
+    """The scaffold page of a generated listing's kind, as a new vault of this vault's layout holds it."""
+    from . import layout
+
+    # `layout.of` reads the layout without binding it: a read must not move the process's managed root.
+    return _scaffold_page(_SCAFFOLD_LISTINGS[kind], layout.of(vault_root), managed_join(""))
+
+
+@cache
+def _scaffold_page(page: str, vault_layout: Any, managed_prefix: str) -> str:
+    # The scaffold is package data, so its text is fixed for a layout and the managed prefix that a `nested` vault's
+    # links name (`scaffold_markdown` reads it through `managed_join`); both are the key.
+    del managed_prefix
+    from . import init
+
+    return init.scaffold_page(page, vault_layout)
+
+
+def _with_stored_entries(frame: str, stored: str, *, rebuild: Callable[[str], str | None]) -> str:
+    """``frame`` with the stored list items that ``rebuild`` keeps, each in the frame's level-2 section of its title.
+
+    Only a frame section that holds no list item of its own takes stored items: those are the lists that writers fill
+    (recent activity, captures, entities). A section with the scaffold's own items (`By type`, `Counts`, the links of
+    `Sections`) is the product's, and the refresh writes its rows from the released counts. Each item is
+    rebuilt from its released names (`_released_item`): a continuation line, an alias and any other text on the
+    line are the owner's."""
+    lines = frame.split("\n")
+    open_sections = [
+        (title, start, end) for title, start, end in _level2_sections(lines)
+        if not any(_is_list_item(line) for line in lines[start:end])
+    ]
+    wanted = {markdown_relations.heading_key(title) for title, _start, _end in open_sections}
+    stored_lines = stored.split("\n")
+    items: dict[str, list[str]] = {}
+    for title, start, end in _level2_sections(stored_lines):
+        key = markdown_relations.heading_key(title)
+        if key in wanted:
+            items.setdefault(key, []).extend(
+                item for line in stored_lines[start:end] if _is_list_item(line) and (item := rebuild(line)) is not None
+            )
+    # From the last section back, so that an insertion leaves the earlier sections' line numbers in place.
+    for title, start, end in reversed(open_sections):
+        kept = items.get(markdown_relations.heading_key(title))
+        if not kept:
+            continue
+        while end > start and not lines[end - 1].strip():
+            end -= 1
+        lines[end:end] = ["", *kept]
+    return "\n".join(lines)
+
+
+# The date that the writers put first in a recent item (`- 2026-01-02 — ...`): a check of the field's shape.
+_ITEM_DATE = re.compile(r"(?:[-*+]|\d+[.)])[ \t]+(\d{4}-\d{2}-\d{2})\b")
+
+
+def _item_names(line: str) -> tuple[list[str], list[str]]:
+    """A list item's page names: its wikilink targets, without alias or heading, and its inline-code spans."""
+    from .vault import find_body_wikilinks
+
+    links = [match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0].strip() for match in find_body_wikilinks(line)]
+    return [link for link in links if link], _code_spans(line)
+
+
+def _level2_sections(lines: list[str]) -> list[tuple[str, int, int]]:
+    """Each level-2 heading's title and the line range after it, up to the next heading of level 1 or 2."""
+    bounds = [(index, level, title) for index, level, title in markdown_relations.iter_headings(lines) if level <= 2]
+    return [
+        (title, index + 1, bounds[position + 1][0] if position + 1 < len(bounds) else len(lines))
+        for position, (index, level, title) in enumerate(bounds)
+        if level == 2
+    ]
+
+
+def _with_released_subfolder_rows(
+    text: str, owners: tuple[_NotesOwner, ...], by_subfolder: Mapping[str, Mapping[str, int]],
+) -> str:
+    """A restricted Notes listing with a row for each subfolder that holds a released page, under its type's section.
+
+    The scaffold lists only the shipped subfolders, and a reader of the owner's page sees them all. A row carries the
+    folder's name and released count and no description: the description is the owner's hand-written text in the
+    stored page, which this listing never reads."""
+    lines = text.split("\n")
+    headings = [(index, level) for index, level, _title in markdown_relations.iter_headings(lines)]
+    for position in reversed(range(len(headings))):
+        index, level = headings[position]
+        match = _NOTES_H3_COUNT.fullmatch(lines[index]) if level == 3 else None
+        if match is None:
+            continue
+        folded = match.group("name").strip().casefold()
+        owner = next((owner for owner in owners if folded in {title.casefold() for title in owner.titles}), None)
+        # A home below a compiled area counts only its own row (`_refresh_notes_subindex_text`), so it lists none.
+        if owner is None or len(owner.parts) != 1:
+            continue
+        end = headings[position + 1][0] if position + 1 < len(headings) else len(lines)
+        listed = {plain.group("name") for line in lines[index + 1:end] if (plain := _PLAIN_FOLDER_BULLET.fullmatch(line))}
+        lines[index + 1:index + 1] = [
+            _plain_row(sub, count)
+            for sub, count in sorted(by_subfolder.get(owner.parts[0], {}).items())
+            if sub and count and sub not in listed
+        ]
+    return "\n".join(lines)
 
 
 class _ReleasedCounts(dict):
@@ -1702,24 +1984,25 @@ def _folders_holding_pages(vault_root: Path, folders: Mapping[Path, Mapping[str,
     return holding
 
 
-def _released_items(
-    text: str,
-    vault_root: Path,
+def _released_item(
     *,
     withholds: Callable[[str], bool],
-    undecided: Callable[[Iterable[tuple[str, ...]]], bool],
+    released_path: Callable[[tuple[str, ...]], str | None],
+    folders: set[str],
     hidden_folders: set[str],
-    shown_folders: set[str],
-) -> str:
-    """``text`` without the list items that ``withholds`` refuses, that name a page ``undecided`` finds withheld or
-    missing, or that link a folder in ``hidden_folders``. A link to a folder in ``shown_folders`` names no page."""
-    from .vault import find_body_wikilinks
+) -> Callable[[str], str | None]:
+    """A stored list item as a restricted reader may read it, or None: its leading date and its page names, each
+    written as the path that ``released_path`` resolved it to.
+
+    An item must name at least one page, as a wikilink or inline code (`add`, `note` and `preserve` write a page's
+    path in backticks), and every name must be a page that the reader may read. An item that names a counted folder
+    (``folders``) is refused: its text carries the owner's count of the folder's pages, withheld ones included, as
+    `adopt` writes it (`copied 2 selected file(s)`)."""
 
     def _folder(target: str) -> str:
         target = target.strip().rstrip("/")
         return target if target.startswith(managed_join("")) else managed_join(target)
 
-    kept = []
     # `adopt` wrote imported folders as plain text before it put them in backticks; such an entry names a hidden
     # folder by its path, written as under the managed root or below it, with a trailing slash.
     hidden_paths = {
@@ -1727,21 +2010,56 @@ def _released_items(
         for folder in hidden_folders
         for spelling in {folder, folder.removeprefix(managed_join(""))}
     }
-    for line in text.split("\n"):
-        # An index's entries are its generated list items; headings, prose and counts rows stay. A writer names an
-        # entry's page as a wikilink or as inline code (`add`, `note` and `preserve` write its path in backticks).
-        if line.lstrip().startswith("- "):
-            targets = [match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0].strip() for match in find_body_wikilinks(line)]
-            targets += _code_spans(line)
-            if (
-                any(path in line for path in hidden_paths)
-                or withholds(line)
-                or any(_folder(target) in hidden_folders for target in targets)
-                or undecided(_spellings(target) for target in targets if _folder(target) not in shown_folders)
-            ):
-                continue
-        kept.append(line)
-    return "\n".join(kept)
+
+    def rebuild(line: str) -> str | None:
+        links, spans = _item_names(line)
+        if (
+            not (links or spans)
+            or any(path in line for path in hidden_paths)
+            or any(_folder(target) in folders for target in (*links, *spans))
+            or withholds(line)
+        ):
+            return None
+        # One entry for each page, in the form it first appears: a wikilink or inline code.
+        names: dict[str, str] = {}
+        for name, link in (*((name, True) for name in links), *((name, False) for name in spans)):
+            path = released_path(_spellings(name))
+            if path is None:
+                return None
+            shown = _listing_name(path)
+            # A wikilink names the vault-relative path, as the writers do, so that the listing's renderer writes the
+            # vault's own link form; inline code keeps the managed-relative name that `add` and `note` write.
+            names.setdefault(shown, f"[[{path.removesuffix('.md')}]]" if link else f"`{shown}`")
+        date = _ITEM_DATE.match(line.strip())
+        listed = " ".join(names.values())
+        return f"- {date.group(1)} — {listed}" if date else f"- {listed}"
+
+    return rebuild
+
+
+def _listing_name(path: str) -> str:
+    """A resolved page's name as the listings write it: its path below the managed root, without `.md`."""
+    return managed_relative(path).removesuffix(".md")
+
+
+def _raw_heading_level(line: str) -> int | None:
+    """The level (1 to 3) of a line that a reader of the raw text takes for a heading, or None."""
+    stripped = line.lstrip()
+    hashes = len(stripped) - len(stripped.lstrip("#"))
+    return hashes if 1 <= hashes <= 3 and stripped[hashes:hashes + 1] in {" ", "\t"} else None
+
+
+def _is_list_item(line: str) -> bool:
+    """Whether ``line`` is an index entry: a bullet once its indent is removed, whatever the marker.
+
+    The parser reads one line alone, so it takes a tab or four spaces of indent for a code block and misses a nested
+    item (the shape Obsidian writes). An indented item is an entry as well, and the first-character test keeps the
+    parse off the prose lines, which this runs over on every restricted read.
+    """
+    stripped = line.lstrip()
+    return stripped.startswith("- ") or (
+        stripped[:1] in {"-", "*", "+", *"0123456789"} and markdown_relations.opens_list_item(stripped)
+    )
 
 
 def _code_spans(text: str) -> list[str]:
@@ -1755,27 +2073,42 @@ def _spellings(name: str) -> tuple[str, ...]:
     return (name,) if name == rooted or name.startswith(managed_join("")) else (name, rooted)
 
 
-def _released_log(
-    text: str, *, withholds: Callable[[str], bool], undecided: Callable[[Iterable[tuple[str, ...]]], bool],
-) -> str:
-    """``log.md`` without the entries that name a page the caller may not read or that no page answers.
+# The heading that the log writers produce, `## [<stamp>] <op> | <title>` (`vault.prepend_log_entry`, and the
+# `_prepend_log_entry` of `edit`, `link`, `note` and `preserve`, `_prepend_replace_log_entry` of `replace`, and
+# `_update_log` here): a check of that closed format's shape, not of meaning. Any other line that starts a section is
+# the owner's text. A stamp outside the date shape thins a restricted reader's log, never widens it.
+_LOG_ENTRY_HEADING = re.compile(r"## \[(?P<stamp>[^\]\n]+)\] (?P<op>[a-z_\-]+) \| (?P<title>[^\n]+)")
+_LOG_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
 
-    An entry is a ``## [<stamp>] <op> | <title>`` section, as ``vault.prepend_log_entry`` writes it. Its title is the
-    page's path, and its body's wikilinks are escaped as inline code (``escape_wikilinks_for_log``).
+
+def _released_log(
+    text: str,
+    *,
+    head: str,
+    withholds: Callable[[str], bool],
+    released_path: Callable[[tuple[str, ...]], str | None],
+) -> str:
+    """``log.md`` as a restricted reader reads it: the scaffold's ``head`` and, for each entry that names only pages
+    the caller may read, its date and the page that ``released_path`` resolved its title to (`## [<date>] <page>`).
+    The op word is left out with the rest of the owner's text: the writers' op names are open-ended, so no closed set
+    can tell one from a word typed into a heading of the same shape.
+
+    An entry is a ``## [<stamp>] <op> | <title>`` section. Its title is the page's path, and its body's wikilinks are
+    escaped as inline code (``escape_wikilinks_for_log``); each must be released. The body is left out: it is free
+    text and an operation record, which name more than the filter decides. So is the stored text before the first
+    entry and every section whose heading is not an entry's.
     """
     sep = text.find(LOG_SEPARATOR)
-    start = 0 if sep == -1 else sep + len(LOG_SEPARATOR)
-    head, rest = text[:start], text[start:]
-    sections = re.split(r"(?m)^(?=## )", rest)  # The log's own entry heading, which `prepend_log_entry` writes.
-    kept = [sections[0]]
-    for section in sections[1:]:
+    rest = text if sep == -1 else text[sep + len(LOG_SEPARATOR):]
+    kept = []
+    for section in re.split(r"(?m)^(?=## )", rest)[1:]:  # The log's own entry heading.
         heading, _, body = section.partition("\n")
-        title = heading.partition(" | ")[2].strip()
-        # The heading names the entry's page, and its body's escaped wikilinks are inline code
-        # (`escape_wikilinks_for_log`). Each name must answer as a page the caller may read: a span that names no
-        # page, such as other code, withholds the entry too, which only thins a restricted caller's log.
-        names = ([title] if title else []) + _code_spans(body)
-        if withholds(section) or undecided(_spellings(name) for name in names):
+        entry = _LOG_ENTRY_HEADING.fullmatch(heading.rstrip())
+        if entry is None or _LOG_STAMP.fullmatch(entry.group("stamp")) is None or withholds(section):
             continue
-        kept.append(section)
-    return head + "".join(kept)
+        path = released_path(_spellings(entry.group("title").strip()))
+        # A span that names no page, such as other code, withholds the entry too, which only thins the log.
+        if path is None or any(released_path(_spellings(name)) is None for name in _code_spans(body)):
+            continue
+        kept.append(f"## [{entry.group('stamp')}] {_listing_name(path)}")
+    return head.rstrip("\n") + "\n" + "".join(f"\n{heading}\n" for heading in kept)

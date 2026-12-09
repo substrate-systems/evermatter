@@ -36,6 +36,7 @@ from cellctl.manifests import (
     namespace_name,
     render_cell_manifests,
     render_restore_job,
+    render_scratch_namespace,
 )
 
 from . import platform as platform_mod
@@ -402,7 +403,10 @@ class Context:
             aws_secret_access_key=store.secret_key, region_name="us-east-1",
             verify=str(store.ca_path) if store.ca_path else True,
             # proxies={} keeps an ambient HTTP(S)_PROXY off the S3 double.
-            config=Config(s3={"addressing_style": "path"}, proxies={}),
+            # The SDK's default aws-chunked upload leaves versitygw storing a non-identity Content-Encoding, which the
+            # protected readback refuses. The export writer's client (evermatter.cloud_export_storage) sets the same checksum options.
+            config=Config(s3={"addressing_style": "path"}, proxies={},
+                          request_checksum_calculation="when_required", response_checksum_validation="when_required"),
         )
 
     def s3_keys(self, prefix: str, bucket: str = BACKUP_BUCKET) -> list[str]:
@@ -1151,11 +1155,9 @@ def restore_into_scratch(ctx: Context, cell_id: str, snapshot: str, scratch: str
         render_restore_job(spec, bucket_name=BACKUP_BUCKET, endpoint=endpoint, snapshot_id=snapshot,
                            backup_endpoint=endpoint, backup_bucket=BACKUP_BUCKET)
     ]
-    for document in documents:
+    for index, document in enumerate(documents):
         if document["kind"] == "Namespace":
-            document["metadata"]["name"] = scratch
-            document["metadata"].setdefault("labels", {})["exomem.io/scratch-of"] = cell_id
-            document["metadata"]["labels"].pop("exomem.io/cloud-cell", None)
+            documents[index] = render_scratch_namespace(document, scratch, cell_id)
         else:
             document["metadata"]["namespace"] = scratch
     ctx.report.overlays.append(

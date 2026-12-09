@@ -1418,7 +1418,7 @@
           },
           "maxItems": 3,
           "type": "array",
-          "description": "Pages this concerns, by their evermatter:// ref."
+          "description": "evermatter://memory/<id> page refs only; not project: anchors or map refs."
         },
         "client": {
           "type": "string"

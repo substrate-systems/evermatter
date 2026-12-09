@@ -8,9 +8,11 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import zipfile
 from dataclasses import replace
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -89,6 +91,9 @@ def test_a_verified_export_lands_privately_and_storage_never_sees_the_bearer(tmp
 
     archive = tmp_path / "out" / f"exomem-export-{EXPORT_ID}.zip"
     assert result["path"] == str(archive) and archive.read_bytes() == ARCHIVE
+    assert result["migration_loss"] == (
+        "A fresh migration of this export starts a new audit trail and carries no held corrections."
+    )
     if os.name == "posix":
         assert archive.stat().st_mode & 0o777 == 0o600
     assert sorted(path.name for path in (tmp_path / "out").iterdir()) == [archive.name]
@@ -165,8 +170,10 @@ def test_encrypted_download_uses_the_link_binding_and_commits_the_decrypted_arch
     if os.name == "posix":
         assert final.stat().st_mode & 0o777 == 0o600
     assert list(final.parent.iterdir()) == [final]
+    assert result["migration_loss"].startswith("A fresh migration of this export starts a new audit trail")
     assert result == {"export_id": EXPORT_ID, "path": str(final), "bytes": len(archive),
-                      "ciphertext_sha256": binding["ciphertext_sha256"]}
+                      "ciphertext_sha256": binding["ciphertext_sha256"],
+                      "migration_loss": result["migration_loss"]}
     assert len(storage) == 1 and storage[0].url.params["versionId"] == binding["version_id"]
 
 
@@ -473,7 +480,7 @@ def test_replacing_an_export_without_its_key_downloads_the_new_one(tmp_path, mon
     final = out_dir / f"exomem-export-{posted['export_id']}.zip"
     assert output == {"ok": True, "export_id": posted["export_id"], "path": str(final),
                       "bytes": len(archive), "ciphertext_sha256": hashlib.sha256(sealed).hexdigest(),
-                      "replaces_export_id": OLD_EXPORT_ID}
+                      "replaces_export_id": OLD_EXPORT_ID, "migration_loss": output["migration_loss"]}
     assert final.read_bytes() == archive
     new_key = cloud_export_client._identity_path(CONFIG.api_base_url, posted["export_id"])
     assert new_key.is_file()
@@ -1013,3 +1020,80 @@ def test_a_protected_export_without_its_key_is_refused_on_the_first_get(tmp_path
     assert "only on this machine" in error.message
     assert api_requests == [("GET", "/api/evermatter/cloud/exports")] and storage_requests == []
     assert list((tmp_path / "out").iterdir()) == []
+
+
+# The typographic quotes PowerShell reads as quote characters (U+201C and U+201D, U+2019).
+LDQ, RDQ, RSQ = "\u201c", "\u201d", "\u2019"
+
+
+def _powershell_advice(monkeypatch, out_dir: Path, endpoint: list[str] | None = None) -> str:
+    """The advice this host would print on Windows. `os.name` flips only around the string build."""
+    with monkeypatch.context() as windows:
+        windows.setattr(os, "name", "nt")
+        return cloud_export_client._command_advice(
+            out_dir, endpoint or [], cloud_export_client.PROG, "--replace", EXPORT_ID)
+
+
+@pytest.mark.parametrize(("out_dir", "shown"), [
+    (r"C:\Users\you\exports", r'"C:\Users\you\exports"'),
+    (r"\\server\share\exports", r'"\\server\share\exports"'),
+    (r"C:\example\exports" + "\\", r'"C:\example\exports\\"'),
+    (r"C:\Users\you\My Exports", r'"C:\Users\you\My Exports"'),
+    (r"C:\Users\you\o'brien", '"' + r"C:\Users\you\o'brien" + '"'),
+    (r"C:\Users\you\$home", r"'C:\Users\you\$home'"),
+    (r"C:\Users\you\a`b", r"'C:\Users\you\a`b'"),
+    (r"C:\Users\you\%temp%", r"'C:\Users\you\%temp%'"),
+    (r"C:\Users\you\a!b", r"'C:\Users\you\a!b'"),
+    (r"\\server\share\a!b", r'"\\server\share\a!b"'),
+    (r"C:\Users\you\o'brien$", r"'C:\Users\you\o''brien$'"),
+    (rf"C:\Users\you\{LDQ}quoted{RDQ}", rf"'C:\Users\you\{LDQ}quoted{RDQ}'"),
+    (rf"C:\Users\you\it{RSQ}s$", rf"'C:\Users\you\it{RSQ}{RSQ}s$'"),
+], ids=["plain-path", "network-path", "final-backslash", "path-with-spaces", "path-with-an-apostrophe", "path-with-a-dollar", "path-with-a-backtick",
+        "path-with-percent-signs", "path-with-an-exclamation-mark", "network-path-with-an-exclamation-mark",
+        "apostrophe-and-dollar", "typographic-double-quotes", "typographic-apostrophe-and-dollar"])
+def test_windows_advice_quotes_the_output_folder_for_powershell(monkeypatch, out_dir, shown):
+    advice = _powershell_advice(monkeypatch, Path(out_dir))
+
+    assert advice == f"`evermatter cloud export --out {shown} --replace {EXPORT_ID}`"
+
+
+@pytest.mark.parametrize(("out_dir", "endpoint", "placeholder", "option"), [
+    ("C:\\example\\exports\nnext", [], "<OUT>", "--out"),
+    ("C:\\example\\exports", ["--api-base-url", "https://cloud.example\r/"], "<API-BASE-URL>", "--api-base-url"),
+], ids=["output-folder", "endpoint-value"])
+def test_windows_advice_leaves_out_a_value_it_cannot_quote_and_says_which_to_fill_in(
+        monkeypatch, out_dir, endpoint, placeholder, option):
+    advice = _powershell_advice(monkeypatch, Path(out_dir), endpoint)
+
+    assert f"{option} {placeholder}" in advice and f"--replace {EXPORT_ID}" in advice
+    assert f"(fill in {placeholder} with the value you gave `{option}`;" in advice
+    assert "\n" not in advice and "\r" not in advice
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the POSIX suggestion is only produced off Windows")
+def test_posix_advice_keeps_its_shell_quoting():
+    advice = cloud_export_client._command_advice(
+        Path("/tmp/it's here"), [], cloud_export_client.PROG, "--replace", EXPORT_ID)
+
+    assert advice == f"`evermatter cloud export --out '/tmp/it'\"'\"'s here' --replace {EXPORT_ID}`"
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is not installed")
+@pytest.mark.parametrize("out_dir", [
+    "plain-folder", "a folder with spaces", "it's here", "it\u2019s here",
+    "$(calc) `x` ; & | <>", "trailing-dollar$", "it's $home", "\u201cquoted\u201d folder", "100% done",
+], ids=["plain", "spaces", "single-quote", "typographic-quote", "metacharacters", "dollar", "apostrophe-and-dollar",
+        "typographic-double-quotes", "percent"])
+def test_windows_advice_reaches_a_program_unchanged_through_pwsh(tmp_path, monkeypatch, out_dir):
+    """The suggested command, pasted into PowerShell, hands the program the exact values it was built from."""
+    echo = tmp_path / "echo_args.py"
+    echo.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+    endpoint = ["--api-base-url", "https://cloud.example"]
+    advice = _powershell_advice(monkeypatch, Path(out_dir), endpoint).strip("`")
+    command = advice.replace(cloud_export_client.PROG, f"& '{sys.executable}' '{echo}'", 1)
+
+    result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+                            capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == ["--out", out_dir, "--replace", EXPORT_ID, *endpoint]

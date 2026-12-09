@@ -806,7 +806,7 @@ def create_route(vault_root, manifest_path, manifest_text, *, why, request_id):
         fence_client=fence_client))
 
 
-def migrate_route(vault_root, *, step, deadline=None):
+def migrate_route(vault_root, *, step, deadline=None, create_empty=False):
     """The owner's route behind `exomem collections migrate` (P1b.3b, design §10 and A11).
 
     ``dry-run`` is the read-only preflight. ``prepare`` pre-imports and proves into private
@@ -825,7 +825,7 @@ def migrate_route(vault_root, *, step, deadline=None):
     if step == "dry-run":
         return migration.dry_run(root)
     if step == "prepare":
-        return migration.prepare(root)
+        return migration.prepare(root, create_empty=create_empty)
     # nosemgrep: ep-word-membership -- the closed steps of `collections migrate` and the managed migrator.
     if step in ("apply", "handoff"):
         if (step == "handoff") != (deadline is not None):
@@ -834,7 +834,8 @@ def migrate_route(vault_root, *, step, deadline=None):
         def work(session, manager, fence_client):
             # The final source proof can outlast one lease; the offline owner stops renewal after handoff.
             manager.start_renewer()
-            return migration.cutover(session, manager, fence_client, deadline=deadline)
+            return migration.cutover(session, manager, fence_client, deadline=deadline,
+                                     create_empty=create_empty)
 
         result = _offline_owner(root, "migrate", work)
         if result.get("status") == migration.RESTORED and "lease" not in result:

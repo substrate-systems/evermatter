@@ -1039,8 +1039,10 @@ Committer = Callable[[Path, dict], dict]
 
 
 def _fail(store: Path, record: dict, code: str, reason: str, vault_root: Path | None) -> None:
-    _finish(store, {**record, "state": FAILED, "code": code, "reason": reason}, vault_root)
+    # The status goes first: a reader who sees the session failed then finds it settled, and a stop between
+    # the two writes leaves a live session that the sweep expires, not a status stuck at `arriving`.
     _end_ticket_arrival(record, vault_root, state="refused", code=code, reason=reason)
+    _finish(store, {**record, "state": FAILED, "code": code, "reason": reason}, vault_root)
 
 
 def _ticket_key(record: dict) -> str | None:

@@ -42,6 +42,7 @@ from . import (
     guards,
     multi_edit,
     record_page,
+    skills_extension,
 )
 from . import commands as commands_module
 from .access_log import AccessLogMiddleware, WorkerRequestTimingMiddleware
@@ -1476,6 +1477,7 @@ def build_server(
     discovery.public_tools = build_tools(product_commands)
 
     register_adoption_mcp(mcp, vault_root=runtime.vault_root, surface_descriptor=surface_descriptor)
+    skills_extension.register(mcp, vault_root=runtime.vault_root)
     _compact_published_input_schemas(mcp)
 
     # Keep the runtime (and the workers it holds) reachable for exactly as long

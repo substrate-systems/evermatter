@@ -641,10 +641,14 @@ On Linux the service root moves only when it is the default
 macOS the import journal folders (`local-imports` and `cloud-imports`) stay under
 the old Application Support folder; they belong to `evermatter move-state`. On
 Windows the service must run as LocalSystem, and the move switches the
-machine-wide folder, the service and the CLI together. Managed (`--seamless`)
-Linux installs are refused for now and keep working under their current names.
-The move refuses while a failed install transition is waiting to resume. The
-state directory that `evermatter move-state` handles and the in-vault `.exomem`
+machine-wide folder, the service and the CLI together. A managed (`--seamless`)
+Linux install moves the same way: the move also renames the unit name that the
+supervisor checks and the stop drop-in, and rewrites the paths in its release
+record. The move refuses while a failed install transition is waiting to resume,
+and while the managed runtime holds an unfinished upgrade, stop or launcher
+refresh; the refusal names the command that finishes it. An upgrade never moves
+an install on its own, and after a move `upgrade.sh` and the unattended upgrade
+use the new names. The state directory that `evermatter move-state` handles and the in-vault `.exomem`
 directory are untouched by this move.
 
 These names are boundary decisions and do not move:
@@ -653,6 +657,7 @@ These names are boundary decisions and do not move:
 - `~/Library/Logs/Exomem`
 - `~/.cache/exomem`
 - the temp-dir `exomem/logs` fallback
+- the recall canary units `exomem-recall-canary.service` and `exomem-recall-canary.timer`
 
 After a Windows move, update the configured service name in `cold-standby.ps1` to
 `evermatter`.
@@ -1544,7 +1549,10 @@ model; the old sidecar is deleted by the next start. Until then both models are
 resident.
 
 - Progress: `evermatter doctor` (`embeddings.reembed`, read from disk) and
-  `evermatter status` (`recall_reembed`: pages done, seconds per 1,000 chunks, ETA).
+  `evermatter status --json` (`recall_reembed`: pages done, seconds per 1,000 chunks, ETA). A pass
+  encodes as it walks and holds one batch of pages, so the page total and pending chunks are `null`
+  until it has walked the whole vault, and the ETA until then comes from the share of files walked.
+  Doctor counts pages from disk.
 - `EVERMATTER_RECALL_REEMBED=off` builds nothing and keeps the old sidecar serving
   on a personal server.
 - On a personal server both models are resident while the build runs, in every

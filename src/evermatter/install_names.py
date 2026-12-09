@@ -14,8 +14,10 @@ it as a standalone file under the service's interpreter.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -32,6 +34,19 @@ NEW, OLD = (
 JOURNAL_FOLDERS = ("local-imports", "cloud-imports")
 LOCAL_IMPORT_JOURNALS = JOURNAL_FOLDERS[0]
 CLOUD_IMPORT_CHECKPOINTS = JOURNAL_FOLDERS[1]
+
+# A managed (`--seamless`) unit's runtime directory. These mirror ReleaseRecords.ACTIVE and PENDING,
+# managed_stop.INTENT_NAME and managed_runtime.LAUNCHER_REFRESH_RECEIPT, because this file runs standalone;
+# tests/test_install_names.py keeps them in step. Each open record names the old unit and paths, so a move
+# waits until the step it names finishes.
+MANAGED_ACTIVE_RECORD = "active.json"
+MANAGED_OPEN_RECORDS = {
+    "transition.json": "Finish it with `bash scripts/upgrade.sh --resume`",
+    "stop-intent.json": "Finish the recorded stop with `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`",
+    "launcher-refresh.json": "Finish it with `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`",
+}
+# The lock every managed upgrade, install and `evermatter move-state` takes (service_upgrade, _service-common.sh).
+MANAGED_OPERATOR_LOCK = "operator.lock"
 
 
 @dataclass(frozen=True)
@@ -151,9 +166,40 @@ def _exec_path(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def _systemd_literal_path(value: str) -> str:
+    # managed_stop._systemd_literal also doubles `%` in the stop drop-in's ExecStop words.
+    return _exec_path(value).replace("%", "%%")
+
+
+def _rename_unit(text: str, src_id: str, dst_id: str) -> str:
+    """Rename the unit's own name where the installer renders it, keeping every other byte.
+
+    That is the managed ExecStart's `--unit-name <id>.service` and the last word of the managed stop drop-in's
+    ExecStop, which the installer and the unattended upgrade pass as the bare service id (managed_stop accepts
+    either form). The next `install-helper` run accepts the drop-in only when it matches its own rendering.
+    """
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        body = line.rstrip("\r\n")
+        end = line[len(body) :]
+        if body.startswith("ExecStart="):
+            words = body.split(" ")
+            for position in range(len(words) - 1):
+                if words[position] == "--unit-name" and words[position + 1] == f"{src_id}.service":
+                    words[position + 1] = f"{dst_id}.service"
+            body = " ".join(words)
+        elif body.startswith("ExecStop="):
+            for old, new in ((f'"{src_id}"', f'"{dst_id}"'), (f'"{src_id}.service"', f'"{dst_id}.service"')):
+                if body.endswith(" " + old):
+                    body = body[: -len(old)] + new
+                    break
+        lines[index] = body + end
+    return "".join(lines)
+
+
 def _substitute(text: str, src: Path, dst: Path) -> str:
     pairs = []
-    for encode in (str, _scalar_path, _exec_path, xml_escape):
+    for encode in (str, _scalar_path, _exec_path, _systemd_literal_path, xml_escape):
         pairs.append((encode(str(src)), encode(str(dst))))
     for old, new in pairs:
         text = re.sub(re.escape(old) + r"(?=[/\"'<\s]|$)", lambda _m, n=new: n, text)
@@ -248,7 +294,10 @@ def _make_link(link: Path, target: Path) -> None:
 
 
 def _rewrite_pair(
-    path: Path, pairs: list[tuple[Path, Path]], original: dict[Path, tuple[bytes, int]]
+    path: Path,
+    pairs: list[tuple[Path, Path]],
+    original: dict[Path, tuple[bytes, int]],
+    units: tuple[str, str] | None = None,
 ) -> None:
     if not path.is_file() or path in original:
         return
@@ -257,7 +306,57 @@ def _rewrite_pair(
     text = data.decode("utf-8")
     for src, dst in pairs:
         text = _substitute(text, src, dst)
+    if units is not None:
+        text = _rename_unit(text, *units)
     _atomic_write(path, text.encode("utf-8"), mode)
+
+
+def _moved(value: str, pairs: list[tuple[Path, Path]]) -> str:
+    for src, dst in pairs:
+        if _inside(Path(value), src):
+            return str(dst) + os.path.normpath(value)[len(os.path.normpath(src)) :]
+    return value
+
+
+def _rewrite_record(
+    path: Path, pairs: list[tuple[Path, Path]], original: dict[Path, tuple[bytes, int]]
+) -> None:
+    """Point every path a managed release record names inside a moving root at its new place.
+
+    The supervisor and the unattended upgrade compare the recorded interpreter with the unit's as text, so a
+    path left on the old link would read as a different release. Written as managed_stop.write_record writes.
+    """
+    if not path.is_file() or is_link(path) or path in original:
+        return
+    data, mode = path.read_bytes(), stat.S_IMODE(path.stat().st_mode)
+
+    def move(value):
+        if isinstance(value, dict):
+            return {key: move(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [move(item) for item in value]
+        return _moved(value, pairs) if isinstance(value, str) and os.path.isabs(value) else value
+
+    record = json.loads(data.decode("utf-8"))
+    moved = move(record)
+    if moved == record:
+        return
+    original[path] = (data, mode)
+    _atomic_write(path, (json.dumps(moved, sort_keys=True) + "\n").encode("utf-8"), mode)
+
+
+def _managed_runtime_dir(unit_text: str) -> Path | None:
+    """The `--runtime-dir` a managed unit's ExecStart passes its supervisor, or None."""
+    for line in unit_text.splitlines():
+        if not line.startswith("ExecStart="):
+            continue
+        try:
+            words = shlex.split(line.partition("=")[2])
+            found = Path(words[words.index("--runtime-dir") + 1])
+        except (ValueError, IndexError):
+            return None
+        return found if found.is_absolute() else None
+    return None
 
 
 def _move_linux(
@@ -371,6 +470,15 @@ def _rollback(actions: list) -> list[str]:
     return errors
 
 
+def _unattended_run_units(install: PosixInstall, name: str) -> list[str]:
+    """The transient units an unattended upgrade of this install runs as (scripts/_unattended-upgrade.sh).
+
+    This release's upgrade.sh names the unit `<name>-unattended-upgrade-<id>.service`; earlier releases always
+    used the `exomem` prefix.
+    """
+    return sorted({f"{prefix}-unattended-upgrade-{install.service_id}.service" for prefix in (name, OLD)})
+
+
 def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
     moving = direction == "move"
     src_name, dst_name = (OLD, NEW) if moving else (NEW, OLD)
@@ -390,14 +498,14 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
         print("Cannot undo the move: the old service unit already exists.")
         return 1
     unit_text = src.unit_path.read_text(encoding="utf-8")
+    runtime: Path | None = None
     if _managed_unit(unit_text):
-        print(
-            "Moving a managed (seamless) install is not supported yet; it keeps working under its current names."
-        )
-        return 1
-    if receipt and os.path.lexists(receipt):
-        print("Cannot move this install: a failed install transition is waiting to resume.")
-        return 1
+        runtime = _managed_runtime_dir(unit_text)
+        if runtime is None or not os.path.isdir(runtime) or is_link(runtime):
+            print(
+                f"Cannot {direction} this install: its managed runtime directory could not be read from {src.unit_path}."
+            )
+            return 1
     if not moving:
         if platform == "Linux":
             evidence = links_to(dst.config_root, src.config_root)
@@ -409,11 +517,32 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
         if not evidence:
             print("This install was not moved from the old names, so there is nothing to undo.")
             return 1
-    locks = _lock_units(src, dst)
-    if locks is None:
-        print("Cannot move this install: another installer holds its unit lock.")
+    locks = _lock_units(src, dst, runtime)
+    if isinstance(locks, str):
+        print(f"Cannot {direction} this install: {locks}")
         return 1
     try:
+        # Checked under the unit and operator locks, so no install or upgrade can leave a record after this check.
+        if receipt and os.path.lexists(receipt):
+            print("Cannot move this install: a failed install transition is waiting to resume.")
+            return 1
+        for name, finish in MANAGED_OPEN_RECORDS.items() if runtime is not None else ():
+            if os.path.lexists(runtime / name):
+                print(
+                    f"Cannot {direction} this install: the managed service has an unfinished operation "
+                    f"({runtime / name}). {finish}, then ask for the {direction} again."
+                )
+                return 1
+        # A run from this release holds the unit's installer lock throughout. One from an earlier release holds the
+        # operator lock only while it stops and stages, so its transient unit is the evidence that it still runs.
+        run_units = _unattended_run_units(src, src_name) if platform == "Linux" else []
+        for run_unit in run_units:
+            if _run(["systemctl", "--user", "is-active", run_unit]).returncode == 0:
+                print(
+                    f"Cannot {direction} this install: an unattended upgrade is running as {run_unit}. Wait for it to "
+                    f"finish (follow it with: journalctl --user -u {run_unit} -f), then ask for the {direction} again."
+                )
+                return 1
         enable_args: list[str] | None = None
         if platform == "Linux":
             active, enablement = _linux_state(src.service_id)
@@ -484,9 +613,16 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
                 pairs.append((src.default_service_root, dst.default_service_root))
             for name in ("service.env", "launchd-environment.xml"):
                 _rewrite_pair(dst.config_root / name, pairs, original)
+            if runtime is not None:
+                _rewrite_record(
+                    Path(_moved(str(runtime), pairs)) / MANAGED_ACTIVE_RECORD, pairs, original
+                )
+            units = (src.service_id, dst.service_id)
             text = unit_text
             for old_path, new_path in pairs:
                 text = _substitute(text, old_path, new_path)
+            if platform == "Linux":
+                text = _rename_unit(text, *units)
             if platform == "Darwin":
                 # The installer renders this plist from its own template; plistlib would reformat it, and the
                 # undo must restore the exact bytes, so only the Label value is edited in place.
@@ -502,7 +638,7 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
                     os.rename(_dropins(src), _dropins(dst))
                     actions.append(("rename", _dropins(dst), _dropins(src)))
                     for conf in sorted(_dropins(dst).glob("*.conf")):
-                        _rewrite_pair(conf, pairs, original)
+                        _rewrite_pair(conf, pairs, original, units)
                 if enable_args is not None:
                     _run(["systemctl", "--user", "disable", src.service_id, *enable_args])
                 src.unit_path.unlink()
@@ -569,6 +705,10 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
                 f"The {direction} failed at activation: {error}. Everything was put back, and the install runs under its old names."
             )
             return 1
+        # A failed run under the old names would stay in the failed-units list, because the next run resets only
+        # its own name. Its journal and the run report keep the outcome.
+        for run_unit in run_units:
+            _run(["systemctl", "--user", "reset-failed", run_unit])
         if moving:
             print("Moved this install to the new names.")
             print(f"Unit: {dst.unit_path}")
@@ -577,6 +717,8 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
                 print(f"Service root: {dst.default_service_root}")
             else:
                 print(f"Service root stayed in place: {service_root}")
+            if runtime is not None:
+                print(f"Managed runtime: {_moved(str(runtime), pairs)}")
             if platform == "Darwin":
                 print("Journal folders stayed in place under the old Application Support root.")
             print("Undo: bash scripts/install-service.sh --undo-move-to-new-names")
@@ -598,28 +740,52 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
             os.close(descriptor)
 
 
-def _lock_units(src: PosixInstall, dst: PosixInstall) -> list[int] | None:
-    """Hold both units' installer locks (`<unit>.install.lock`, as install-service.sh takes them).
+def _lock_units(
+    src: PosixInstall, dst: PosixInstall, runtime: Path | None = None
+) -> list[int] | str:
+    """Hold both units' installer locks (`<unit>.install.lock`, as install-service.sh and upgrade.sh take them).
 
-    A symlinked lock path is refused, as the installer refuses it; None means a lock is unavailable.
+    A managed install's operator lock is held too, so no upgrade runs while its paths move.
+    A symlinked lock path is refused, as the installer refuses it. A str is the reason a lock is unavailable.
     """
     if os.name != "posix":
         return []
     import fcntl  # POSIX-only; this module is also imported on Windows for the machine-wide folder
 
     held: list[int] = []
-    try:
-        src.unit_path.parent.mkdir(parents=True, exist_ok=True)
-        for unit in (src.unit_path, dst.unit_path):
-            descriptor = os.open(
-                f"{unit}.install.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
-            )
-            held.append(descriptor)
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    paths = [f"{src.unit_path}.install.lock", f"{dst.unit_path}.install.lock"]
+    if runtime is not None:
+        paths.append(str(runtime / MANAGED_OPERATOR_LOCK))
+
+    def release(reason: str) -> str:
         for descriptor in held:
             os.close(descriptor)
-        return None
+        return reason
+
+    try:
+        src.unit_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        return release(f"could not create {src.unit_path.parent} ({error.strerror}).")
+    for path in paths:
+        try:
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        except OSError as error:
+            return release(
+                f"could not open its lock file {path} ({error.strerror}); the lock must be a regular file, not a link."
+            )
+        held.append(descriptor)
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return release(
+                f"its lock file {path} is not a regular file that this account owns with mode 0600. "
+                "Give it that owner and mode, then ask again."
+            )
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return release(
+                "another installer, upgrade or name move holds its lock. Let it finish, then ask again."
+            )
     return held
 
 
