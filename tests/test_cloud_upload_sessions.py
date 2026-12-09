@@ -447,6 +447,20 @@ def test_a_dataset_saved_on_arrival_whose_save_copies_do_not_fit_is_refused_befo
     assert retried.status_code == 201, retried.text
 
 
+def test_a_source_that_commits_itself_is_fenced_at_its_own_copies(session_cell, monkeypatch):
+    """Catches a self-committing Source refused for a save's two copies that its own commit never makes."""
+    key, app, vault = session_cell
+    free = _vault_free_bytes(monkeypatch, vault)
+    descriptor = _run(app, lambda client: _prepare(client, key, len(DATA), lane="source", hold=None))
+    assert descriptor.get("hold") is False and "token" in descriptor, descriptor
+
+    # Its parts and its commit's one stage copy fit; a save's two copies would not.
+    free["bytes"] = 3 * len(DATA) - 1
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        created = client.post(SESSIONS_URL, headers=_open_request(descriptor["token"]))
+    assert created.status_code == 201, created.text
+
+
 def test_a_session_that_fits_alone_is_refused_beside_an_open_sessions_unsent_bytes(session_cell, monkeypatch):
     """Catches two sessions each admitted against the whole free room, whose parts together overfill the volume."""
     key, app, vault = session_cell

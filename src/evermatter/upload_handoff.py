@@ -425,6 +425,9 @@ def _session_steps(
     """
     base = endpoint.removesuffix("/upload")
     tus = f"-H 'Tus-Resumable: {upload_sessions.TUS_VERSION}'"
+    # Behind an HTTPS egress proxy, a header dump starts with the proxy's own `200 Connection established` block:
+    # every curl whose headers a line reads drops that block, and a status a line branches on comes from `-w`.
+    headers_only = "--suppress-connect-headers"
     # Everything the ticket fixes about the upload names its file, so a rerun resumes only the same upload:
     # the same bytes for another destination, lane or name get a session of their own.
     ticket = {"lane": lane, "destination": destination, "hold": hold, "filename": filename, "sha256": digest}
@@ -477,15 +480,15 @@ def _session_steps(
          "shell": (f"({reader}umask 077; f={kept}; "
                    f'if [ -f "$f" ]; then l=$(h location < "$f"); s=$(h {secret_names} < "$f"); '
                    f'if [ -n "$l" ] && [ -n "$s" ]; then '
-                   f"r=$(curl -sS -I {tus} {secret} {url}) || exit 1; "
-                   "c=$(printf '%s\\n' \"$r\" | awk 'NR == 1 { print $2 }'); "
+                   f"r=$(curl -sS -I {headers_only} -w '%{{http_code}}' {tus} {secret} {url}) || exit 1; "
+                   "c=$(printf '%s\\n' \"$r\" | tail -n 1); "
                    'o=$(printf %s "$r" | h upload-offset); n=$(printf %s "$r" | h upload-length); '
                    f'case "$c" in 2??) if [ -n "$o" ] && [ "$o" = "$n" ]; then echo {shlex.quote(ALL_SENT)}; '
                    f"else echo {shlex.quote(ALREADY_OPEN)}; fi; exit 0;; "
                    "409|429|5??) echo \"The server cannot say yet whether the upload open here is still open (HTTP $c): "
                    "run this line again in a minute.\" >&2; exit 1;; esac; fi; "
                    'rm -f "$f"; fi; '
-                   f"b=$(curl -sS -D \"$f.new\" -X POST -H \"Authorization: Bearer <token>\" "
+                   f"b=$(curl -sS {headers_only} -D \"$f.new\" -X POST -H \"Authorization: Bearer <token>\" "
                    f"{tus} -H 'Upload-Length: {size}' "
                    f'-H "Upload-Metadata: filename {name},sha256 {encoded(digest)}" '
                    f"{shlex.quote(base + upload_sessions.SESSIONS_PATH)}) || exit 1; head -n 1 \"$f.new\"; "
@@ -496,9 +499,10 @@ def _session_steps(
                   "ran. Replace <file> with its path. After an interruption, run the same line "
                   "again: it asks where the upload stopped and goes on from there. When the server refuses a part, "
                   "the line prints its HTTP status and answer and exits with an error."),
-         "shell": (f"({session}r=$(curl -sS -I {tus} {secret} {url}); o=$(printf %s \"$r\" | h upload-offset); "
+         "shell": (f"({session}r=$(curl -sS -I {headers_only} {tus} {secret} {url}); "
+                   'o=$(printf %s "$r" | h upload-offset); '
                    f'while [ -n "$o" ] && [ "$o" -lt {size} ]; do p=$o; '
-                   f"r=$(tail -c +$((o + 1)) '<file>' | head -c {upload_sessions.PART_BYTES} | curl -sS -D - "
+                   f"r=$(tail -c +$((o + 1)) '<file>' | head -c {upload_sessions.PART_BYTES} | curl -sS {headers_only} -D - "
                    f'-X PATCH {tus} {secret} -H "Upload-Offset: $o" -H \'Content-Type: application/offset+octet-stream\' '
                    f"--data-binary @- {url}); o=$(printf %s \"$r\" | h upload-offset); "
                    f'[ "${{o:-$p}}" -gt "$p" ] || {stop}; done; '

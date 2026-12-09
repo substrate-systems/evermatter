@@ -727,7 +727,8 @@ def _create_locked(
     if live >= MAX_LIVE_PER_BINDING:
         raise SessionError(
             "UPLOAD_SESSION_QUOTA",
-            f"at most {MAX_LIVE_PER_BINDING} upload sessions may be open at once; finish or cancel one",
+            f"at most {MAX_LIVE_PER_BINDING} upload sessions may be open at once. An open upload of this vault "
+            f"expires {TTL_SECONDS // 3600} hours after its last part; finish an open one with its send line",
             429,
         )
     with _vault_upload_room(vault_root) as room:
@@ -869,12 +870,15 @@ def require_commit_room(vault_root: Path, length: int, target: dict[str, Any]) -
 
     A served cell without an upload floor keeps no room ledger, so there the parts and the commit's
     copies meet the volume's free bytes directly, less the bytes other open sessions have still to send.
-    Every Cloud session's file reaches the vault through a save that copies it at least twice and checks
-    no room on a Cloud cell: the save that redeems a hold, or the save on arrival of a destination.
+    A held session's file reaches the vault through a save that copies it at least twice and checks no
+    room on a Cloud cell: the save that redeems the hold, or the save on arrival of a destination. A
+    session without a hold, such as a Source that commits itself, copies only its commit's stages.
     """
     if not media_capacity.managed_allocations(vault_root):
-        # Each save spools the file to TMPDIR (the vault's volume on a cell), then copies the spool into its stage.
-        copies = max(2, commit_copy_count(vault_root, target))
+        copies = commit_copy_count(vault_root, target)
+        if target.get("hold"):
+            # A hold's save spools the file to TMPDIR (the vault's volume on a cell), then copies that into a stage.
+            copies = max(2, copies)
         _, unsent = _open_sessions(vault_root, _now())
         room = shutil.disk_usage(vault_root).free - unsent
         if length * (copies + 1) > room:

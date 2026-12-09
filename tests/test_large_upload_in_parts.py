@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import io
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -664,6 +666,83 @@ def test_an_open_run_again_while_the_server_is_busy_keeps_the_open_upload(upload
     with principal.request_scope(who):
         status = commands.op_transfer_artifact(vault, operation="status", status=again["status"])
     assert status["state"] == "not_received", status
+
+
+@contextlib.contextmanager
+def _connect_proxy():
+    """A loopback egress proxy that answers CONNECT with its own 200 and then relays bytes both ways."""
+    def relay(source, sink):
+        with contextlib.suppress(OSError):
+            while chunk := source.recv(65536):
+                sink.sendall(chunk)
+        with contextlib.suppress(OSError):
+            sink.shutdown(socket.SHUT_WR)
+
+    def tunnel(client):
+        with client:
+            request = b""
+            while b"\r\n\r\n" not in request:
+                request += client.recv(4096)
+            host, port = request.split(b" ", 2)[1].decode().rsplit(":", 1)
+            with socket.create_connection((host, int(port))) as upstream:
+                client.sendall(b"HTTP/1.1 200 Connection established\r\nProxy-Agent: double\r\n\r\n")
+                back = threading.Thread(target=relay, args=(upstream, client), daemon=True)
+                back.start()
+                relay(client, upstream)
+                back.join(30)
+
+    def serve(bound):
+        with contextlib.suppress(OSError):
+            while True:
+                client, _ = bound.accept()
+                threading.Thread(target=tunnel, args=(client,), daemon=True).start()
+
+    bound = socket.socket()
+    bound.bind(("127.0.0.1", 0))
+    bound.listen()
+    threading.Thread(target=serve, args=(bound,), daemon=True).start()
+    try:
+        yield bound.getsockname()
+    finally:
+        bound.close()
+
+
+@needs_shell
+def test_an_open_run_again_behind_an_egress_proxy_replaces_a_gone_upload(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a rerun that reads the proxy's `200 Connection established` as the gone upload's status."""
+    *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+    destination = {"lane": "evidence", "scope": "Case", "category": "Recordings"}
+
+    with _listening(receiver) as listener, _connect_proxy() as proxy:
+        # Every transfer the lines run tunnels through the proxy, as in a sandbox whose egress goes through one.
+        curl_home = tmp_path / "curl-home"
+        curl_home.mkdir()
+        (curl_home / ".curlrc").write_text('proxy = "http://{}:{}"\nproxytunnel\n'.format(*proxy))
+        monkeypatch.setenv("CURL_HOME", str(curl_home))
+        for name in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(name, raising=False)
+
+        first = _ask(destination, _DATA)
+        first_steps = {step["step"]: step for step in first["next"]}
+        opened = _shell(first_steps["open"]["shell"], listener, token=first["token"])
+        assert opened.split(None, 2)[1] == "201", opened
+        # The first upload is cancelled out of band; its kept file stays in the directory.
+        _shell(first_steps["check"]["shell"].replace("curl -sS", "curl -sS -X DELETE", 1), listener)
+
+        again = _ask(destination, _DATA)
+        again_steps = {step["step"]: step for step in again["next"]}
+        reopened = _shell(again_steps["open"]["shell"], listener, token=again["token"])
+        assert reopened.split(None, 2)[1] == "201", reopened
+
+        sent = _shell(again_steps["send"]["shell"], listener, file=str(original))
+        assert sent.strip() == f"sent {len(_DATA)} of {len(_DATA)} bytes"
+        deadline = time.monotonic() + 60
+        while (state := json.loads(_shell(again_steps["check"]["shell"], listener)))["state"] != "committed":
+            assert state["state"] != "failed" and time.monotonic() < deadline, state
+            time.sleep(0.05)
 
 
 @needs_shell
