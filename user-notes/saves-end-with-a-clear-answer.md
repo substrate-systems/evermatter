@@ -1,4 +1,4 @@
 ---
-title: Every save ends with a clear answer
+title: Fewer saves end unconfirmed
 ---
-A save that landed now says so, and one that was turned down says why and keeps your text, instead of being left as not confirmed or saved twice.
+More saves that landed now say so, and a save that was turned down says why and keeps your text, instead of being left as not confirmed or saved twice.
