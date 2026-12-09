@@ -2531,9 +2531,10 @@ def test_completed_paged_report_stores_held_evidence_only_privately(
     assert evidence[held_rel].scopes == (frozenset({"01ARZ3NDEKTSV4RRFFQ69G5FAV"}),)
 
 
-def test_a_cold_preview_resolver_on_a_busy_registry_is_built_in_the_background(vault, monkeypatch):
+@pytest.mark.parametrize("resident", ["cold", "uncertified"])
+def test_a_cold_preview_resolver_on_a_busy_registry_is_built_in_the_background(vault, monkeypatch, resident):
     """Defect: a preview that found the freshness registry busy borrowed no resolver and scheduled
-    no build, so it answered warming while nothing restored the evicted resolver."""
+    no build, so it answered warming while nothing restored a missing or uncertified resolver."""
     from evermatter import find, freshness
     from evermatter import vault as vault_module
 
@@ -2541,10 +2542,14 @@ def test_a_cold_preview_resolver_on_a_busy_registry_is_built_in_the_background(v
     freshness.seed(vault, "vault", [
         (str(path), freshness.stat_signature(path)) for path in vault_module.walk_vault_md(vault)
     ])
-    assert not find.writer_resolver_is_resident(vault)
-    # A busy registry lock, which says nothing about whether anything changed.
-    monkeypatch.setattr(freshness, "preview_reference_generation", lambda *args, **kwargs: None)
-
-    assert find.borrow_preview_resolver(vault) is None
+    if resident == "uncertified":
+        # A resolver built outside a checkpointed build, as a writer's shared build leaves one.
+        find.shared_resolver(vault)
+        find._RESOLVER_CHECKPOINTS.pop(vault, None)
+    with monkeypatch.context() as busy:
+        # A busy registry lock, which says nothing about whether anything changed.
+        busy.setattr(freshness, "preview_reference_generation", lambda *args, **kwargs: None)
+        assert find.borrow_preview_resolver(vault) is None
     assert find.await_recall_resolver_warm()
-    assert find.writer_resolver_is_resident(vault)
+    # The background build certified a resolver that the next preview can borrow.
+    assert find.borrow_preview_resolver(vault) is not None
