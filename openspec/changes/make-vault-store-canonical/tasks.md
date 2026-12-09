@@ -423,7 +423,7 @@ Moved to the change `adopt-root-vault-layout`, which never gates 7.4.
 
 ## 11. Sensitivity selection in a store vault
 
-- [ ] 11.1 Let a policy scope select a page by its sensitivity class in a store vault, the sensitivity selector that the governance-kernel requirement "Query-time scope membership" names. No hold exists in this tree to release (no `CLASS_SELECTORS_RELEASED`, fixture or marker); the selector itself is not yet implemented. Then replace any governance-kernel wording that no longer matches.
-  - Done when: the class-policy tests pass, and a store vault accepts a sensitivity scope and withholds a page by it.
-- [ ] 11.2 The owner's rename link repair under a sensitivity scope: a test renames a page that a sensitivity class withholds and shows that no page a restricted reader can see gains its new name, next to `test_an_owner_rename_of_a_withheld_page_writes_its_new_name_into_no_page_a_restricted_reader_reads` in `tests/test_vault_store_lifecycle_writers.py`.
-  - Done when: that test passes.
+- [x] 11.1 Moved to `derive-sensitivity-lineage` (its tasks 2.3 and 4.1), which adds the sensitivity selector and the stored lineage it reads.
+  - Done when: the moved task is done in `derive-sensitivity-lineage`.
+- [x] 11.2 Moved to `derive-sensitivity-lineage` (its task 4.6).
+  - Done when: the moved task is done in `derive-sensitivity-lineage`.
