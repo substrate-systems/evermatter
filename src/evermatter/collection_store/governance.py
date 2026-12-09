@@ -1024,7 +1024,8 @@ def _bound(subject: CanonicalSubject, logical_vault_id: str) -> CanonicalSubject
 #: Row subjects the writer's release cache keeps across collections before shedding them.
 _MAX_CACHED_SUBJECTS = 65536
 #: The tenure-wide map lives as long as the service, unlike a request's release cache, so it keeps far
-#: fewer entries: enough for every manifest and skill a request classifies, a few megabytes at most.
+#: fewer entries: enough for every manifest and skill a request classifies. The bound counts entries,
+#: not bytes: each key holds its request's inputs, whose ownership binding grows with the collections.
 _MAX_SHARED_DECISIONS = 8192
 #: Collection states kept at once: as many as one discovery sweep can reach. A smaller cap evicts
 #: each state before a scan in path order returns to it, so every pass reloaded every collection.
