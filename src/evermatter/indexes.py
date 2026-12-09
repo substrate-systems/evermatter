@@ -958,15 +958,13 @@ def _entities_plain_row_re(folders: tuple[str, ...]) -> re.Pattern[str]:
 
 
 def _drop_trailing_count(description: str) -> str:
-    """Drop a ` (digits)` at the end of a description."""
-    if not description.endswith(")"):
-        return description
-    open_paren = description.rfind("(")
-    if open_paren <= 0 or description[open_paren - 1] not in " \t":
-        return description
-    if not description[open_paren + 1:-1].isdecimal():
-        return description
-    return description[:open_paren].rstrip(" \t")
+    """Drop every `(digits)` at the end of a description, with or without a space before it."""
+    while description.endswith(")"):
+        open_paren = description.rfind("(")
+        if open_paren < 0 or not description[open_paren + 1:-1].isdecimal():
+            break
+        description = description[:open_paren].rstrip(" \t")
+    return description
 
 
 def _handwritten_entity_description(tail: str) -> str | None:
@@ -1348,13 +1346,14 @@ def _refresh_entities_subindex_text(
                 # A hand-written row names a type like a plain one, so a restricted view decides it the same way.
                 if shown_types is not None and definition.id not in shown_types:
                     return None
-                if not in_section:
+                if in_section:
+                    present.add(definition.folder.casefold())
+                    actual = counts_by_type.get(definition.id, 0)
+                    return _plain_row(definition.folder, actual, f"— {description}" if description else "")
+                if shown_types is None:
                     # A bullet under another heading (`- People — follow up`) is the owner's prose, not a type row.
                     # Giving it a count would make it a row that a restricted reader's filter keeps.
                     return line
-                present.add(definition.folder.casefold())
-                actual = counts_by_type.get(definition.id, 0)
-                return _plain_row(definition.folder, actual, f"— {description}" if description else "")
         if plain is not None and shown_types is not None:
             # No link decides a plain row of a name that no active type answers (a type the registry has since
             # dropped or renamed), so a restricted view drops it wherever it sits.
