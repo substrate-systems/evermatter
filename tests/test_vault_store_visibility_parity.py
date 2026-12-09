@@ -1,9 +1,17 @@
 """Each registered read answers a filtering caller as if its withheld pages were absent, and names none of them.
 
 OpenSpec join-page-visibility-in-the-store, task 2.7: the equality check and the canary run of the parity proof.
-Each registered read runs in store mode as the external caller in two layouts. Both withhold a homonym of a
-visible page, and one withholds most eligible pages. The canary run checks paths and titles. The equality check
-deletes the withheld content and asks again to catch changes in counts, ranks or resolution.
+Each registered read, enumerated from the registry, runs in store mode as the external caller in the drill's caller
+layouts. `homonym` withholds a few pages, one of them a namesake of a visible page; the drill's few-withheld layout
+withholds a subset of those pages, so it adds no case. `most-withheld` withholds most eligible pages, the namesake
+among them. The canary run checks paths and titles. The equality check deletes the withheld content and asks again
+to catch changes in counts, ranks or resolution.
+
+The differences that the check found on the base commit, and where each went: the store revision that
+`coordination_status` reports and the snapshot generation of `viewer_map` count commits, and the parity proof
+normalises revisions (`DIFFERENCES`); `comparable` normalises the timestamps, served-context ids, continuity mint
+fields and scan times; the hit order of the most-withheld `find`, `search` and `ask_memory` changed with the withheld
+matches, which task 5.1 fixed.
 """
 
 from __future__ import annotations
@@ -50,9 +58,10 @@ from evermatter.vault_store import derivation, read, rederive, write
 pytestmark = pytest.mark.timeout(400)
 
 #: The fields of a registered read's answer that legitimately change when the withheld pages go, and why. An entry
-#: names a deliberate difference of the design or an exception that the read's contract states; nothing else belongs
-#: here. Each named field must still be present in the answer, so an entry cannot outlive its field.
-COMMIT_COUNTER = "the store revision counts commits, and deleting the withheld pages is one"
+#: names a deliberate difference of the design, an exception that the read's contract states, or a revision, cursor,
+#: receipt or timestamp that the parity proof normalises; nothing else belongs here. Each named field must still be
+#: present in the answer, so an entry cannot outlive its field.
+COMMIT_COUNTER = "a revision: the store revision counts commits, and deleting the withheld pages is one"
 DIFFERENCES: dict[str, tuple[tuple[tuple[str, ...], ...], str]] = {
     "coordination_status": ((("vault_store", "revision"),), COMMIT_COUNTER),
     "viewer_map": ((("snapshot", "generation"),), COMMIT_COUNTER),
@@ -293,7 +302,7 @@ def test_raw_duplicate_owners_share_authority_without_sharing_a_verdict(tmp_path
 
 
 @pytest.mark.parametrize("sample", sorted(READ_INVOCATIONS))
-@pytest.mark.parametrize("layout", ["few-withheld", "most-withheld"])
+@pytest.mark.parametrize("layout", ["homonym", "most-withheld"])
 def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault, monkeypatch, request, sample, layout):  # noqa: F811
     """A withheld page reaches a filtering caller by name, title, count, rank or link resolution."""
     assert sample in SAMPLES, f"registered read invocation {sample} has no sample"

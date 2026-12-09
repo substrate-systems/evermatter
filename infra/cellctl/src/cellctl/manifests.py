@@ -77,6 +77,10 @@ IMPORT_REGISTRATION_LABEL = "exomem.io/import-registration"
 # volume. cellctl imports no Evermatter runtime, so these literals repeat src/evermatter/cloud_export_protocol.py;
 # a test in tests/test_manifests.py fails when either side moves.
 PROTECTED_EXPORTS_LABEL = "exomem.io/protected-exports"
+# The namespace labels that only the platform sets on a cell's namespace, to select a feature for the cell:
+# cellctl reads them (ClusterObservation) and never renders them, and its admission refuses its own writes of
+# them. `cell_labels` enumerates the namespace shapes that carry each.
+PLATFORM_NAMESPACE_LABELS = (IMPORT_REGISTRATION_LABEL, PROTECTED_EXPORTS_LABEL)
 EXPORT_WORKER_ACCOUNT = "exomem-export-worker"
 EXPORT_AUTHORITY_VOLUME = "export-authority"
 EXPORT_AUTHORITY_DIR = "/run/exomem/export-authority"
@@ -94,6 +98,13 @@ MEDIA_EDGE_POD_LABEL_VALUE = "exomem-media-edge"
 # cell's store is served or draining. The chart's edge ingress and cellctl admission select on it, and
 # test_media_edge_chart imports it to keep them in step.
 MEDIA_EDGE_ACCESS_LABEL = "exomem.io/media-edge-access"
+# A cell's namespace carries CLOUD_CELL_LABEL, which cellctl reconciles on; the restore tooling's scratch
+# namespace carries SCRATCH_OF_LABEL instead (`render_scratch_namespace`), so cellctl never treats it as a cell.
+CLOUD_CELL_LABEL = "exomem.io/cloud-cell"
+SCRATCH_OF_LABEL = "exomem.io/scratch-of"
+# The Pods the operator restore tooling starts in a cell or scratch namespace to exec into its volume
+# (infra/scripts/cloud_restore_manifests.py `helper_pod`). `cell_labels` enumerates them for admission checks.
+RESTORE_HELPER_LABELS = {"app.kubernetes.io/name": "cloud-restore-helper"}
 MEDIA_SLOT_PORT = 8768
 MEDIA_SLOT_POD_LABEL_VALUE = "exomem-media-slot-lease"
 STORAGE_CLASS = LEGACY_CLASS
@@ -142,6 +153,7 @@ JOB_KIND_LABEL = "exomem.io/cell-job"
 JOB_KIND_EXPORT = "export"
 JOB_KIND_EXPORT_PAUSE = "export-pause"
 JOB_KIND_EXPORT_PACK = "export-pack"
+JOB_KIND_IMPORT = "import"
 # Closed Job kind and name protocol for warm-cell-catalogue.
 JOB_KIND_CATALOGUE_BUILD = "catalogue-build"
 CATALOGUE_BUILD_APP_LABEL = "exomem-catalogue-build"
@@ -161,6 +173,7 @@ ORIGINAL_OFFER_DEADLINE_SECONDS = 3600
 # automate-cloud-releases D9: the kubelet pulls the image; the pod needs no
 # egress of its own.
 JOB_KIND_PREPARE = "prepare"
+
 # require-attested-cloud-deploys task 4.9: the one label that asks the deploy tier's Job policy to verify
 # a Job's image. The chart's image-admission profile holds this row (`jobImageCheck`); cellctl's image does
 # not carry the chart's files, so a test pins the two equal. Only the Jobs that run a target release's
@@ -184,6 +197,8 @@ PRE_UPGRADE_SNAPSHOT_ANNOTATION = "exomem.io/pre-upgrade-snapshot"
 # automate-cloud-releases D6: a local cell's pre-upgrade VolumeSnapshot name.
 PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION = "exomem.io/pre-upgrade-volume-snapshot"
 TARGET_APPLIED_ANNOTATION = "exomem.io/target-applied-at"
+# automate-cloud-releases D10: when the waiting target last showed catalogue rebuild progress.
+REBUILD_SEEN_ANNOTATION = "exomem.io/upgrade-rebuild-seen-at"
 RESTORED_SNAPSHOT_ANNOTATION = "exomem.io/restored-snapshot"
 # Not in D6's own annotation list: bookkeeping so the D6/D8 backoff can
 # double per consecutive failure and reset on success, without a DB column.
@@ -319,8 +334,9 @@ JOB_MEMORY_LIMIT_MIB = 1024
 # preserved-image-access, "Agents see stored images as image content": a Cloud
 # cell decodes each image in a bounded child): the child's
 # whole cap, measured against the image pixel ceiling with margin. It must
-# equal the runtime's image-view budget (media_brakes.IMAGES_VMDATA_MIB):
-# the scheduler sees the same number the child's VmData limit enforces.
+# equal the runtime's image-view budget (media_brakes.IMAGES_VMDATA_MIB),
+# which the child's VmData limit enforces. The scheduler sees the raised
+# value below, not this number.
 IMAGE_VIEW_MEMORY_MIB = 1024
 # The fraction of the pod's cgroup limit the media brakes admit work under —
 # media_brakes' default admission fraction, tied to it by test.
@@ -403,6 +419,7 @@ class CellManifestSpec:
     pre_upgrade_snapshot: str | None = None
     pre_upgrade_volume_snapshot: str | None = None
     target_applied_at: str | None = None
+    rebuild_seen_at: str | None = None
     restored_snapshot: str | None = None
     backup_outcome: str | None = None
     relocation_volume: str | None = None
@@ -560,7 +577,7 @@ def render_cell_namespace(cell_id: str, *, media_edge_access: bool) -> dict:
             "name": namespace_name(cell_id),
             "labels": {
                 **_cell_labels(cell_id),
-                "exomem.io/cloud-cell": cell_id,
+                CLOUD_CELL_LABEL: cell_id,
                 "pod-security.kubernetes.io/enforce": "restricted",
                 "pod-security.kubernetes.io/enforce-version": POD_SECURITY_VERSION,
                 "pod-security.kubernetes.io/audit": "restricted",
@@ -574,6 +591,16 @@ def render_cell_namespace(cell_id: str, *, media_edge_access: bool) -> dict:
             },
         },
     }
+
+
+def render_scratch_namespace(cell_namespace: dict, name: str, cell_id: str) -> dict:
+    """The scratch restore namespace for a rendered cell namespace: renamed, without the cell label that
+    cellctl reconciles on, and labelled as the scratch copy of the cell. The restore tooling and the admission
+    label render both call it, so both see the same labels. A namespace without the cell label raises."""
+    labels = dict(cell_namespace["metadata"]["labels"])
+    labels.pop(CLOUD_CELL_LABEL)
+    labels[SCRATCH_OF_LABEL] = cell_id
+    return {**cell_namespace, "metadata": {**cell_namespace["metadata"], "name": name, "labels": labels}}
 
 
 def _cpu_millicores(quantity: str) -> int:
@@ -1226,6 +1253,8 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
             annotations[PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION] = spec.pre_upgrade_volume_snapshot
         if spec.target_applied_at:
             annotations[TARGET_APPLIED_ANNOTATION] = spec.target_applied_at
+        if spec.rebuild_seen_at:
+            annotations[REBUILD_SEEN_ANNOTATION] = spec.rebuild_seen_at
         if spec.restored_snapshot:
             annotations[RESTORED_SNAPSHOT_ANNOTATION] = spec.restored_snapshot
         if spec.backup_outcome:
@@ -1408,6 +1437,13 @@ def render_cell_manifests(spec: CellManifestSpec) -> list[dict]:
 JOB_KIND_BACKUP = "backup"
 JOB_KIND_RESTORE = "restore"
 JOB_KIND_RESTIC_VERIFY = "restic-verify"
+
+# The closed registry of every Job kind cellctl or the operator restore tooling renders under this label.
+# Admission, egress and label tooling read this one set; a renderer added without its constant fails its test.
+CELL_JOB_KINDS = (
+    JOB_KIND_BACKUP, JOB_KIND_RESTORE, JOB_KIND_RESTIC_VERIFY, JOB_KIND_PREPARE, JOB_KIND_CATALOGUE_BUILD,
+    JOB_KIND_ORIGINAL_OFFER, JOB_KIND_IMPORT, JOB_KIND_EXPORT, JOB_KIND_EXPORT_PAUSE, JOB_KIND_EXPORT_PACK,
+)
 BACKUP_JOB_NAME = "cell-backup"
 RESTORE_JOB_NAME = "cell-restore"
 # The closed Job attempt name and annotations shared by the renderer and observer.
@@ -1603,10 +1639,8 @@ def _restic_env(spec: CellManifestSpec, repo: str) -> list[dict]:
     else:
         key_secret, key_id_field, key_secret_field = (
             OBJECT_STORE_KEY_SECRET, OBJECT_STORE_KEY_ID_FIELD, OBJECT_STORE_KEY_SECRET_FIELD)
-    return [
-        # The repository carries chart values (endpoint, bucket); it reaches
-        # restic through its environment, never through the `sh -c` string.
-        {"name": "RESTIC_REPOSITORY", "value": repo},
+    key = [] if not repo else [
+        # A clone restore reads no object store, so it gets no bucket key.
         {
             "name": "AWS_ACCESS_KEY_ID",
             "valueFrom": {"secretKeyRef": {"name": key_secret, "key": key_id_field}},
@@ -1615,6 +1649,12 @@ def _restic_env(spec: CellManifestSpec, repo: str) -> list[dict]:
             "name": "AWS_SECRET_ACCESS_KEY",
             "valueFrom": {"secretKeyRef": {"name": key_secret, "key": key_secret_field}},
         },
+    ]
+    return [
+        # The repository carries chart values (endpoint, bucket); it reaches
+        # restic through its environment, never through the `sh -c` string.
+        {"name": "RESTIC_REPOSITORY", "value": repo},
+        *key,
         {
             "name": "RESTIC_PASSWORD",
             "valueFrom": {"secretKeyRef": {"name": spec.secret_name, "key": "backup-password"}},
@@ -2175,7 +2215,7 @@ def render_import_job(spec: CellManifestSpec, item, phase: str, *, deadline_seco
         {"name": "EXOMEM_IMPORT_RESERVE_BYTES", "value": str(RESERVE_BYTES)},
     ]
     container["env"] = _init_env(spec) + limits + _containment_env(spec)
-    labels = {**_selector_labels(spec), JOB_KIND_LABEL: "import"}
+    labels = {**_selector_labels(spec), JOB_KIND_LABEL: JOB_KIND_IMPORT}
     return {
         "apiVersion": "batch/v1", "kind": "Job",
         "metadata": {"name": job_name(item.import_id, phase), "namespace": spec.namespace,

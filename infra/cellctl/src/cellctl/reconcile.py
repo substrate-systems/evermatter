@@ -22,6 +22,7 @@ from pathlib import Path
 
 import asyncpg
 import urllib3.exceptions
+from keycustodian.cells import namespace_names
 from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
 
@@ -186,6 +187,7 @@ from .state import (
     ClusterObservation,
     Decision,
     MediaCensus,
+    NewestEtcdSnapshots,
     row_hold_kind,
 )
 from .storage.topolvm import (
@@ -381,6 +383,9 @@ class LoopMemory:
     cleanup_seeded: bool = False
     # automate-cell-storage-deletion D1: what the grant relay learned from its listings.
     relay: RelayMemory = field(default_factory=RelayMemory)
+    # The upgrade or restore step last logged for each cell in such a hold (_log_upgrade_step). A
+    # restart forgets it, so each held cell's current step is logged once more.
+    upgrade_steps: dict[str, tuple[object, ...]] = field(default_factory=dict)
     # When the node-local datastore snapshots were last listed, whether or not the listing worked.
     node_snapshots_listed_at: datetime | None = None
     # Task 2.8 and D10: each platform alert's state last delivered (absent:
@@ -427,6 +432,9 @@ class LoopMemory:
     # D6 amendment (task 4.8): when the break-glass bindings were last listed, and the overdue ones last logged.
     break_glass_checked_at: datetime | None = None
     break_glass_overdue: list[str] = field(default_factory=list)
+    # When the etcd snapshot records were last read, and the state the log last named: None until a read gave one.
+    etcd_snapshots_checked_at: datetime | None = None
+    etcd_snapshots_logged: bool | None = None
     # D4: when this process first saw each node absent from the API, until it
     # is seen present again. A restart restarts every clock.
     node_absent_since: dict[str, datetime] = field(default_factory=dict)
@@ -760,7 +768,7 @@ class ClusterConfig:
     def export_executor_for(self, observation: ClusterObservation) -> str:
         """The executor URL for a cell's protected exports; "" until the switch is on and enrolment labelled the
         namespace. It is not part of the render digest: only an export applies the policy and Jobs that use it."""
-        return self.export_executor_url if observation.namespace_protected_exports else ""
+        return (self.export_executor_url if observation.namespace_protected_exports and self.enforce_pod_templates else "")
 
     def media_slot_for_cell(self, cell_id: str) -> str:
         selected = self.media_slot_all_cells or cell_id in self.media_slot_cell_ids
@@ -818,8 +826,7 @@ class ClusterGateway:
     def retain_volume(self, name: str) -> None: ...  # pragma: no cover
     def delete_claim(self, namespace: str) -> None: ...  # pragma: no cover
     def run_job(self, manifest: dict) -> None: ...  # pragma: no cover
-    def namespace_absent(self, name: str) -> bool: ...  # pragma: no cover
-    def pv_absent_for_namespace(self, namespace: str) -> bool: ...  # pragma: no cover
+    def cell_volumes_absent(self, cell_id: str) -> bool: ...  # pragma: no cover
     def source_logical_volume(self, local: LocalStorage, volume_id: str, node: str | None) -> dict: ...  # pragma: no cover
     def logical_volume(self, local: LocalStorage, name: str) -> dict: ...  # pragma: no cover
     def patch_logical_volume(self, local: LocalStorage, name: str, spec: dict) -> None: ...  # pragma: no cover
@@ -837,6 +844,7 @@ class ClusterGateway:
     def read_secret_value(self, namespace: str, name: str, key: str) -> str: ...  # pragma: no cover
     def scrape_pod_metrics(self, namespace: str, selector: str, port: int) -> dict[str, str]: ...  # pragma: no cover
     def read_cell_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]: ...  # pragma: no cover
+    def read_target_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]: ...  # pragma: no cover
     def read_cell_traffic_history(self, addresses: dict[str, str]) -> dict[str, bytes]: ...  # pragma: no cover
     def patch_statefulset_annotations(
         self, namespace: str, annotations: dict[str, str | None], *, uid: str | None = None
@@ -847,6 +855,7 @@ class ClusterGateway:
     def read_cell_deletions(self) -> dict[str, str] | None: ...  # pragma: no cover
     def apply_cell_deletions(self, manifest: dict) -> None: ...  # pragma: no cover
     def list_node_snapshots(self) -> list[datetime | None]: ...  # pragma: no cover
+    def newest_etcd_snapshots(self) -> NewestEtcdSnapshots: ...  # pragma: no cover
     def media_edge_evidence(self, url: str) -> EdgeEvidence: ...  # pragma: no cover
 
 
@@ -927,8 +936,8 @@ def _augment_deletion_observation(
     instead of) the existing Hetzner-volume-by-id check.
     """
 
-    namespace_absent_confirmed = not observation.namespace_exists
-    namespace = namespace_name(row.cell_id)
+    # D7: neither of the cell's namespace names may remain.
+    namespace_absent_confirmed = not observation.namespace_exists and not observation.namespace_twin_exists
     # Probe in deletion order: an unavailable later service must not block
     # an earlier cleanup action. Unreached proofs stay false (fail closed).
     if storage.local is not None:
@@ -936,13 +945,17 @@ def _augment_deletion_observation(
         # the PVs claimed from the namespace, the cell's logical volume, its
         # snapshots and their clones must all be gone, unless they sit on a
         # node confirmed destroyed. The Hetzner check below still applies.
-        no_pv_claims_namespace = namespace_absent_confirmed and cell_data_absent(
-            _with_recent_absences(cluster.local_volume_state(storage.local), now or datetime.now(UTC),
-                                  memory or LoopMemory()),
-            namespace=namespace, volume_id=row.volume_id,
-        )
+        # Read local storage only once both namespaces are gone: deletion order, as before D7.
+        no_pv_claims_namespace = False
+        if namespace_absent_confirmed:
+            local_state = _with_recent_absences(cluster.local_volume_state(storage.local), now or datetime.now(UTC),
+                                                memory or LoopMemory())
+            no_pv_claims_namespace = all(
+                cell_data_absent(local_state, namespace=name, volume_id=row.volume_id)
+                for name in namespace_names(row.cell_id)
+            )
     else:
-        no_pv_claims_namespace = namespace_absent_confirmed and cluster.pv_absent_for_namespace(namespace)
+        no_pv_claims_namespace = namespace_absent_confirmed and cluster.cell_volumes_absent(row.cell_id)
     # Hetzner is asked only once the namespace and every PV claim are gone,
     # since the volume cannot be released before that.
     hetzner_volume_absent = row.volume_id is None or (
@@ -2215,6 +2228,7 @@ async def reconcile_once(
     # D6 amendment: a stopped reaper must show even while cellctl's own confinement is missing, so this
     # runs before the self-check below, which can end the pass. It never ends a pass itself.
     await _break_glass_alert(cluster, cluster_config, now, memory)
+    await _etcd_snapshot_alert(cluster, cluster_config, now, memory)
 
     # D4 self-check: without cellctl's own admission confinement in place,
     # its ClusterRole is close to cluster-admin. Do nothing this pass rather
@@ -2497,6 +2511,7 @@ async def reconcile_once(
         _export_node(row, observations[row.cell_id]) for row in rows if row.cell_id in packing_cells])
     managed_work: set[str] = set()
     default_backup_retention = DefaultBackupRetention(cluster, qualified=cluster_config.require_qualified_images)
+    await _read_waiting_targets(cluster, observations)
     for row in rows:
         try:
             fast |= await _reconcile_row(
@@ -2799,6 +2814,9 @@ RECALL_LAG_INTERVAL = timedelta(minutes=1)
 
 
 BREAK_GLASS_CHECK_INTERVAL = timedelta(minutes=1)
+# K3s snapshots every 30 minutes, and the bound is hours, so a read every few minutes finds a stop in time;
+# the list holds a record per bucket copy for the prune window, a few pages.
+ETCD_SNAPSHOT_CHECK_INTERVAL = timedelta(minutes=5)
 
 
 async def _break_glass_alert(
@@ -2829,6 +2847,50 @@ async def _break_glass_alert(
             logger.warning("cellctl: break-glass bindings are past their TTL, so the reaper is not ending them: %s",
                            ", ".join(overdue))
     await _deliver_alert(cluster, cluster_config, memory, alerts.BREAK_GLASS_OVERDUE_ALERT, bool(overdue), now)
+
+
+async def _etcd_snapshot_alert(
+    cluster: ClusterGateway, cluster_config: ClusterConfig, now: datetime, memory: LoopMemory
+) -> None:
+    """One platform alert while the newest usable etcd snapshot, or the newest copy in the snapshot bucket, is
+    older than `alerts.etcd_snapshot_warn_age_seconds`, or no usable record of either kind exists. K3s keeps
+    taking and uploading them on its own schedule, so nothing else says that it has stopped. Records that cannot
+    be listed leave the alert as it stands and show in the log on every read: unknown, never fresh. Nothing is
+    read where the alert is off, or with no receiver to tell. Like the break-glass check, it runs before the
+    self-check, since a pass the self-check ends must not hide it."""
+
+    thresholds = cluster_config.alert_thresholds
+    after = thresholds.etcd_snapshot_stale_after if thresholds is not None else None
+    if after is None or cluster_config.alert_delivery_secret is None:
+        return
+    if (memory.etcd_snapshots_checked_at is not None
+            and now - memory.etcd_snapshots_checked_at < ETCD_SNAPSHOT_CHECK_INTERVAL):
+        # Between reads, a delivery that failed retries on `_deliver_alert`'s own clock with the last decided
+        # state, not on the next read: a receiver that is back is told within a minute, not five.
+        if memory.etcd_snapshots_logged is not None:
+            await _deliver_alert(cluster, cluster_config, memory, alerts.ETCD_SNAPSHOT_ALERT,
+                                 memory.etcd_snapshots_logged, now)
+        return
+    memory.etcd_snapshots_checked_at = now
+    try:
+        newest = await asyncio.to_thread(cluster.newest_etcd_snapshots)
+    except Exception as error:  # noqa: BLE001 - an alert must not take the pass down
+        logger.error("cellctl: %s: the etcd snapshot records could not be listed, so their age is unknown: %s",
+                     alerts.ETCD_SNAPSHOT_ALERT, _describe_error(error))
+        newest = None
+    stale = alerts.etcd_snapshots_stale(newest, now, after=after)
+    if stale is None:
+        return
+    if stale != memory.etcd_snapshots_logged:
+        memory.etcd_snapshots_logged = stale
+        if stale:
+            logger.warning("cellctl: %s: newest usable node-local snapshot %s, newest usable bucket copy %s; "
+                           "the bound is %d seconds", alerts.ETCD_SNAPSHOT_ALERT,
+                           newest.node_local or "none", newest.bucket or "none", int(after.total_seconds()))
+        else:
+            logger.info("cellctl: %s: node-local snapshots and bucket copies are within %d seconds",
+                        alerts.ETCD_SNAPSHOT_ALERT, int(after.total_seconds()))
+    await _deliver_alert(cluster, cluster_config, memory, alerts.ETCD_SNAPSHOT_ALERT, stale, now)
 
 
 async def _host_alerts(
@@ -3337,6 +3399,99 @@ def _local_growth(
     return accepted
 
 
+def _waits_for_target(observation: ClusterObservation) -> bool:
+    """automate-cloud-releases D10: an upgrade whose applied target is not ready yet, with a pod to read."""
+    return (observation.statefulset_hold_kind == "upgrade" and observation.statefulset_target_applied_at is not None
+            and not observation.pod_ready and observation.target_pod_ip is not None)
+
+
+async def _read_waiting_targets(cluster: ClusterGateway, observations: dict[str, ClusterObservation]) -> None:
+    """Read every waiting target's not-ready answer in one concurrent batch and fold the rebuild evidence into
+    its observation. One batch per pass, never a read per row: a catalogue-identity release can leave a target
+    waiting on every node at once, and serial reads would add each one's timeout to the pass. A read that fails
+    leaves the evidence unread, which never extends a deadline."""
+
+    addresses = {cell_id: obs.target_pod_ip for cell_id, obs in observations.items() if _waits_for_target(obs)}
+    if not addresses:
+        return
+    try:
+        bodies = await asyncio.to_thread(cluster.read_target_readiness, addresses)
+    except Exception as error:  # noqa: BLE001 - outside the row loop, a raise would leave every cell unreconciled
+        logger.warning("cellctl: the waiting targets' readiness answers could not be read, so none extends a "
+                       "deadline this pass: %s", type(error).__name__)
+        return
+    for cell_id in addresses:
+        body = bodies.get(cell_id)
+        try:
+            evidence = None if body is None else cell_readiness.rebuild_evidence(body)
+        except Exception as error:  # noqa: BLE001 - one cell's untrusted answer must not stop the fleet's pass
+            logger.warning("cellctl: cell %s's readiness answer could not be judged, so it extends no deadline: %s",
+                           cell_id, type(error).__name__)
+            evidence = None
+        observations[cell_id] = dataclass_replace(observations[cell_id], target_rebuild_evidence=evidence)
+
+
+# The holds whose steps _log_upgrade_step records: a release upgrade and the restore that a missed attempt starts.
+_UPGRADE_HOLDS = frozenset({"upgrade", "restore"})
+
+
+def _short_image(image: str | None) -> str | None:
+    """An image's digest prefix, or a fixed marker for a reference without one, so the log never carries a name."""
+    if image is None:
+        return None
+    if "@sha256:" not in image:
+        return "no-digest"
+    return image.rsplit("@sha256:", 1)[1][:12]
+
+
+def _log_upgrade_step(cell_id: str, observation: ClusterObservation, decision: Decision, now: datetime,
+                      memory: LoopMemory) -> None:
+    """Log each step of a cell's upgrade or restore hold once, when it changes.
+
+    decide() is pure and an attempt spans many passes, so without these lines a missed
+    readiness deadline leaves only the pause: when the target was applied, how long the pod
+    stayed not ready and when the restore started are otherwise lost. Only image digests,
+    phases, counts and error codes are logged, never cell content."""
+
+    if decision.hold_kind not in _UPGRADE_HOLDS and observation.statefulset_hold_kind not in _UPGRADE_HOLDS:
+        memory.upgrade_steps.pop(cell_id, None)
+        return
+    error = decision.rollout_updates.get("error_code") or decision.row_updates.get("last_error_code")
+    restore = ("restic" if decision.run_restore_job_snapshot is not None
+               else "clone" if decision.run_clone_restore_job else None)
+    step = (decision.hold_kind, decision.upgrade_phase, decision.replicas, decision.image,
+            decision.target_applied_at is not None, observation.pod_ready, decision.run_backup_job, restore,
+            decision.create_snapshot or decision.create_clone, error, observation.target_rebuild_evidence,
+            (observation.target_pod_restarts or 0) > 0)
+    if memory.upgrade_steps.get(cell_id) == step:
+        return
+    memory.upgrade_steps[cell_id] = step
+    # Only the cluster's record counts as applied: this line is written before the pass's own apply, which can be
+    # refused. A pass that applies the target says so with applies_target.
+    applied = observation.statefulset_target_applied_at
+    applies_target = applied is None and decision.target_applied_at is not None
+    waited = None if applied is None else int((now - applied).total_seconds())
+    if decision.hold_kind is None:
+        # A decision without a hold can also be one that applies nothing (an identity conflict, a missing volume),
+        # so the line names what the cluster still shows rather than claiming the hold ended.
+        logger.info("cellctl: cell %s upgrade step: decision without a hold, cluster_hold=%s replicas=%d image=%s "
+                    "pod_ready=%s error=%s", cell_id, observation.statefulset_hold_kind, decision.replicas,
+                    _short_image(decision.image), observation.pod_ready, error)
+        # Kept, not dropped: while the exit apply is refused the next pass decides the same exit and logs nothing.
+        # The first pass with no upgrade or restore hold on either side drops it.
+        return
+    logger.info(
+        "cellctl: cell %s upgrade step: hold=%s phase=%s replicas=%d image=%s target=%s previous=%s "
+        "pod_ready=%s target_applied_at=%s applies_target=%s waited_seconds=%s rebuild=%s restarts=%s backup_job=%s "
+        "restore=%s restore_point=%s error=%s",
+        cell_id, decision.hold_kind, decision.upgrade_phase, decision.replicas, _short_image(decision.image),
+        _short_image(decision.upgrade_target), _short_image(decision.previous_image), observation.pod_ready,
+        applied.isoformat() if applied else None, applies_target, waited, observation.target_rebuild_evidence,
+        observation.target_pod_restarts, decision.run_backup_job, restore,
+        decision.create_snapshot or decision.create_clone or decision.pre_upgrade_snapshot is not None
+        or decision.pre_upgrade_volume_snapshot is not None, error)
+
+
 async def _reconcile_row(
     connection: asyncpg.Connection,
     cluster: ClusterGateway,
@@ -3622,6 +3777,7 @@ async def _reconcile_row(
         crossing=crossing,
         canary=canary,
     )
+    _log_upgrade_step(row.cell_id, observation, decision, now, memory)
     prune_snapshot = decision.row_updates.get("last_backup_snapshot")
     prune_snapshot_changed = (prune_snapshot is not None and "last_backup_at" not in decision.row_updates
                               and prune_snapshot != row.last_backup_snapshot)
@@ -3935,6 +4091,7 @@ async def _reconcile_row(
             pre_upgrade_snapshot=decision.pre_upgrade_snapshot,
             pre_upgrade_volume_snapshot=decision.pre_upgrade_volume_snapshot,
             target_applied_at=decision.target_applied_at.isoformat() if decision.target_applied_at else None,
+            rebuild_seen_at=decision.rebuild_seen_at.isoformat() if decision.rebuild_seen_at else None,
             restored_snapshot=decision.restored_snapshot,
             backup_outcome=decision.backup_outcome,
             relocation_volume=decision.relocation_volume,

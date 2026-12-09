@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from evermatter import __version__, held_fs, machine_paths, mutation_lock
+from evermatter import __version__, held_fs, install_names, machine_paths, mutation_lock
 
 from ..kbdir import managed_join, managed_root_rel
 from . import authorization_serving_membership
@@ -1439,7 +1439,7 @@ def _standalone_host_control_root() -> Path:
     """Return the non-configurable OS account/machine host-control root."""
 
     if os.name == "nt":  # pragma: no cover - exercised by Windows CI
-        return _windows_program_data_root() / machine_paths.WINDOWS_MACHINE_DIR / "standalone-host-control-v1"
+        return install_names.windows_machine_dir(_windows_program_data_root()) / "standalone-host-control-v1"
     try:
         import pwd
 

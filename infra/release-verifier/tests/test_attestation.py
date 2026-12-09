@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from releaseverifier import attestation
-from releaseverifier.attestation import BundleRefused, verify_bundle
+from releaseverifier.attestation import BundleRefused, GhUnknown, verify_bundle
 
 from .conftest import (
     BUILDER,
@@ -61,17 +61,17 @@ def test_a_nonzero_gh_refuses_the_bundle_and_names_why(gh: FakeGh) -> None:
         verify_bundle(str(gh.path), CLAIM, b"{}")
 
 
-def test_a_gh_that_hangs_is_killed_and_refuses(gh: FakeGh, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Defect: a stalled TUF fetch holds the Job until its deadline, and the other candidates are never reached."""
+def test_a_gh_that_hangs_is_killed_and_its_answer_is_unknown_not_a_refusal(gh: FakeGh, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: a stalled TUF fetch is reported as proof failure, so a network outage reads as a forged release."""
     monkeypatch.setattr(attestation, "GH_TIMEOUT_SECONDS", 1)
     gh.say(sleep=30, stdout=statement_json())
 
-    with pytest.raises(BundleRefused, match="did not finish"):
+    with pytest.raises(GhUnknown, match="did not finish"):
         verify_bundle(str(gh.path), CLAIM, b"{}")
 
 
 def test_a_missing_gh_binary_refuses_instead_of_crashing_the_run(tmp_path) -> None:
-    with pytest.raises(BundleRefused, match="could not run"):
+    with pytest.raises(GhUnknown, match="could not run"):
         verify_bundle(str(tmp_path / "no-such-gh"), CLAIM, b"{}")
 
 

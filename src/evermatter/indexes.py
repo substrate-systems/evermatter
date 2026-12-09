@@ -926,10 +926,25 @@ def _entities_bullet_re(
     )
 
 
-# The row format this module writes: `- <folder> (<count>)` with an optional ` — description` tail.
+# The one row format of a generated folder or type row, `- <name> (<count>)` with an optional ` — description` tail.
+# It reads the module's own closed format, not meaning. `_plain_row` writes it, so every row a refresh writes is a
+# row this reads, and a restricted view drops any other list item that no link or backed row decides.
 _PLAIN_FOLDER_BULLET = re.compile(
     r"^- (?P<name>[^\[\n]*?) \((?P<count>\d+)\)(?P<rest>(?: —[^\n]*)?)[ \t]*\r?$"
 )
+
+
+def _plain_row(name: str, count: int | str, tail: str = "") -> str:
+    """One generated folder or type row. ``tail`` is a description with whatever separator the old row had (a tab
+    or a no-break space also passes the old linked-row patterns); it is written after one space, the only
+    separator `_PLAIN_FOLDER_BULLET` reads."""
+    return f"- {name} ({count})" + _row_tail(tail)
+
+
+def _row_tail(tail: str) -> str:
+    """The description of a generated row after its count: one space and the text, or nothing."""
+    tail = tail.strip()
+    return f" {tail}" if tail else ""
 
 
 def _is_by_type_title(title: str) -> bool:
@@ -1060,29 +1075,66 @@ def _refresh_notes_subindex_text(
             return None
         owner = _owner_titled(match.group("name"))
         if owner is not None:
+            # The counts are keyed by the first and second folder only, so a deeper owner has no row to count.
+            if len(owner.parts) > 2:
+                return None
             pinned = owner.parts[-1] if len(owner.parts) > 1 else None
             return owner.parts[0], pinned
         title = match.group("name")
         return (title, None) if title in counts_by_subfolder else None
 
-    def _bullet_line(line: str) -> str | None:
-        nonlocal current_section
-        if line.startswith("## "):
-            current_section = None
-            return line
-        if line.startswith("### "):
-            current_section = _section_for_header(line)
-            return line
+    def _section_withheld(line: str) -> bool:
+        """A restricted view drops a home's or a promoted type's section that no released page backs: its heading
+        carries an owner-chosen name and description. A shipped type's heading stays, and so does a heading that
+        names no registered folder (it reads 0, as the caller sets it)."""
+        match = _NOTES_H3_COUNT.match(line)
+        owner = _owner_titled(match.group("name")) if match is not None else None
+        return owner is not None and owner.description is not None and not counts_by_type.get(owner.token)
+
+    skipping = False
+
+    def _bullet_line(line: str, level: int | None) -> str | None:
+        nonlocal current_section, skipping
+        if level is None:
+            # A line of one to three hashes and a space that CommonMark does not read as a heading (inside a comment,
+            # a code fence or an HTML block, or after the filter dropped a line that closed one) still starts a
+            # section for a reader of the raw text, which is what an agent is, and it did before headings came from
+            # the parser. Both views read it so that the owner's counts and the restricted decisions use one section.
+            # A tag such as `#idea` is no heading to either reader.
+            level = _raw_heading_level(line)
+        if level is not None and level <= 3:
+            # A heading ends the section before it; a restricted view drops a withheld section's heading, prose and
+            # rows up to the next heading of level 3 or above.
+            skipping = level == 3 and shown_rows is not None and _section_withheld(line)
+            current_section = _section_for_header(line) if level == 3 and not skipping else None
+            return None if skipping else line
+        if skipping:
+            return None
 
         legacy = legacy_bullet.match(line)
         if legacy is not None:
             type_folder = legacy.group("typef")
             sub = legacy.group("sub")
             rest = legacy.group("rest") or ""
+            if shown_rows is not None and (type_folder, sub) not in shown_rows:
+                return None
             actual = counts_by_subfolder.get(type_folder, {}).get(sub)
-            count = actual if actual is not None else legacy.group("count")
-            counted = f" ({count})" if count is not None else ""
-            return f"- {sub}{counted}{rest}"
+            answered = current_section is not None and current_section[0] == type_folder and (
+                current_section[1] is None or current_section[1] == sub
+            )
+            if actual is None:
+                return line
+            if not answered:
+                # A linked row stays linked unless a counted folder of its own section answers it: a restricted view
+                # decides a link by the pages behind it, and a plain row is decided by its section's folder, so a row
+                # converted under another folder's heading would take that folder's released count. Its own count
+                # is still refreshed from the folder the link names. A restricted view returns the plain row so that
+                # a link's alias (a folder's old name) never reaches the reader; only the owner's write keeps the
+                # link.
+                if shown_rows is not None:
+                    return _plain_row(sub, actual, rest)
+                return f"{legacy.group(1)} ({actual}){_row_tail(rest)}"
+            return _plain_row(sub, actual, rest)
 
         plain = _PLAIN_FOLDER_BULLET.fullmatch(line)
         if plain is not None and shown_rows is not None:
@@ -1099,12 +1151,14 @@ def _refresh_notes_subindex_text(
             if pinned is None or sub == pinned:
                 actual = counts_by_subfolder.get(folder, {}).get(pinned or sub)
                 if actual is not None:
-                    return f"- {sub} ({actual}){plain.group('rest') or ''}"
+                    return _plain_row(sub, actual, plain.group("rest") or "")
         return line
 
     text = _NOTES_H3_COUNT.sub(_h3, text)
-    text = _add_home_sections(text, owners, counts_by_type, _owner_titled)
-    return "\n".join(kept for line in text.split("\n") if (kept := _bullet_line(line)) is not None)
+    text = _add_home_sections(text, owners, counts_by_type, _owner_titled, skip_empty=shown_rows is not None)
+    lines = text.split("\n")
+    levels = {index: level for index, level, _title in markdown_relations.iter_headings(lines)}
+    return "\n".join(kept for i, line in enumerate(lines) if (kept := _bullet_line(line, levels.get(i))) is not None)
 
 
 def _add_home_sections(
@@ -1112,8 +1166,11 @@ def _add_home_sections(
     owners: tuple[_NotesOwner, ...],
     counts_by_type: dict[str, int],
     owner_titled: Callable[[str], _NotesOwner | None],
+    *,
+    skip_empty: bool = False,
 ) -> str:
-    """Give each home that has no section one, at the end of `## By type`."""
+    """Give each home that has no section one, at the end of `## By type`. With ``skip_empty``, a home that holds
+    no counted page gets none: a restricted view must not name a home whose pages it may not read."""
     lines = text.splitlines(keepends=True)
     headings = list(markdown_relations.iter_headings(lines))
     start = next((
@@ -1134,7 +1191,7 @@ def _add_home_sections(
         if owner.description is None or any(owner_titled(name) is owner for name in present):
             continue
         count = counts_by_type.get(owner.token, 0)
-        if not owner.active and count == 0:
+        if count == 0 and (skip_empty or not owner.active):
             continue
         summary = " ".join(owner.description.split())
         for title in owner.titles:
@@ -1160,6 +1217,8 @@ def _refresh_entities_subindex_text(
     shown_types: frozenset[str] | None = None,
 ) -> str:
     """Refresh registered entity rows while preserving hand-authored prose.
+
+    A plain row that names a registered type is refreshed wherever it sits on the page, as a linked one always was.
 
     With ``shown_types``, a plain row of any other entity type is left out, and no other type is added as missing."""
     registry = registry or core_registry()
@@ -1199,24 +1258,29 @@ def _refresh_entities_subindex_text(
             if definition is None:
                 return line
             present.add(definition.folder.casefold())
+            if shown_types is not None and definition.id not in shown_types:
+                return None
             actual = counts_by_type.get(definition.id, 0)
             rest = legacy.group("rest") or ""
-            return f"- {folder} ({actual}){rest}"
-        if section_start is None or not (section_start < index < section_end):
-            return line
-
+            return _plain_row(folder, actual, rest)
         plain = _PLAIN_FOLDER_BULLET.fullmatch(line)
-        if plain is not None:
-            definition = registry.by_folder.get(plain.group("name").casefold())
-            if definition is None and shown_types is not None:
-                return None
-            if definition is not None:
-                present.add(definition.folder.casefold())
-                if shown_types is not None and definition.id not in shown_types:
-                    return None
-                actual = counts_by_type.get(definition.id, 0)
-                return f"- {definition.folder} ({actual}){plain.group('rest') or ''}"
-        return line
+        if plain is None:
+            return line
+        # The legacy branch above reads a type row anywhere on the page, so a plain row is refreshed and filtered
+        # anywhere too, which keeps a row converted outside `By type` from holding the owner's count. Only a row
+        # inside the section counts as present, so a row elsewhere never stops the section's missing rows.
+        in_section = section_start is not None and section_start < index < section_end
+        definition = registry.by_folder.get(plain.group("name").casefold())
+        if definition is None:
+            # No link decides a plain row of a name that no active type answers (a type the registry has since
+            # dropped or renamed), so a restricted view drops it wherever it sits.
+            return None if shown_types is not None else line
+        if in_section:
+            present.add(definition.folder.casefold())
+        if shown_types is not None and definition.id not in shown_types:
+            return None
+        actual = counts_by_type.get(definition.id, 0)
+        return _plain_row(definition.folder, actual, plain.group("rest") or "")
 
     # A left-out row stays as None until the end, so that section_end still indexes the lines.
     refreshed_lines = [_bullet_line(i, line) for i, line in enumerate(lines)]
@@ -1229,11 +1293,7 @@ def _refresh_entities_subindex_text(
     if not missing or section_start is None:
         return "\n".join(line for line in refreshed_lines if line is not None)
 
-    rows = [
-        f"- {definition.folder} "
-        f"({counts_by_type.get(definition.id, 0)})"
-        for definition in missing
-    ]
+    rows = [_plain_row(definition.folder, counts_by_type.get(definition.id, 0)) for definition in missing]
     insert = section_end
     while insert > section_start + 1 and (refreshed_lines[insert - 1] or "").strip() == "":
         insert -= 1
@@ -1300,7 +1360,7 @@ def compute_subindex_writes(
     with call_spans.span("indexes.stored_folder_counts"):
         stored_folders = _stored_index_folders(*count_dirs, vault_root=vault_root, only=areas.only) or {}
 
-    with call_spans.span("indexes.source_census"):
+    with call_spans.span("indexes.listing_counts"):
         counts = _listing_counts(
             vault_root, areas, stored_folders, home_set=home_set, registry=entity_registry,
             sources_counts=sources_counts,
@@ -1656,6 +1716,7 @@ def released_listing(
         logical = _released_items(
             logical, vault_root, withholds=withholds, undecided=undecided,
             hidden_folders=hidden_folders, shown_folders=shown_folders,
+            decided_rows_only=kind in {"notes", "entities"},
         )
         if kind == "notes":
             titled = {title.casefold() for owner in owners for title in owner.titles}
@@ -1710,9 +1771,14 @@ def _released_items(
     undecided: Callable[[Iterable[tuple[str, ...]]], bool],
     hidden_folders: set[str],
     shown_folders: set[str],
+    decided_rows_only: bool = False,
 ) -> str:
     """``text`` without the list items that ``withholds`` refuses, that name a page ``undecided`` finds withheld or
-    missing, or that link a folder in ``hidden_folders``. A link to a folder in ``shown_folders`` names no page."""
+    missing, or that link a folder in ``hidden_folders``. A link to a folder in ``shown_folders`` names no page.
+
+    With ``decided_rows_only``, a list item that names nothing and is not a row of `_PLAIN_FOLDER_BULLET` is dropped
+    too: no link decides it and no counted folder can back it, and a restricted view shows only what some rule decides.
+    A row of that format is decided later, by the refresh's shown sets."""
     from .vault import find_body_wikilinks
 
     def _folder(target: str) -> str:
@@ -1730,7 +1796,7 @@ def _released_items(
     for line in text.split("\n"):
         # An index's entries are its generated list items; headings, prose and counts rows stay. A writer names an
         # entry's page as a wikilink or as inline code (`add`, `note` and `preserve` write its path in backticks).
-        if line.lstrip().startswith("- "):
+        if _is_list_item(line):
             targets = [match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0].strip() for match in find_body_wikilinks(line)]
             targets += _code_spans(line)
             if (
@@ -1738,10 +1804,31 @@ def _released_items(
                 or withholds(line)
                 or any(_folder(target) in hidden_folders for target in targets)
                 or undecided(_spellings(target) for target in targets if _folder(target) not in shown_folders)
+                or (decided_rows_only and not targets and _PLAIN_FOLDER_BULLET.fullmatch(line) is None)
             ):
                 continue
         kept.append(line)
     return "\n".join(kept)
+
+
+def _raw_heading_level(line: str) -> int | None:
+    """The level (1 to 3) of a line that a reader of the raw text takes for a heading, or None."""
+    stripped = line.lstrip()
+    hashes = len(stripped) - len(stripped.lstrip("#"))
+    return hashes if 1 <= hashes <= 3 and stripped[hashes:hashes + 1] in {" ", "\t"} else None
+
+
+def _is_list_item(line: str) -> bool:
+    """Whether ``line`` is an index entry: a bullet once its indent is removed, whatever the marker.
+
+    The parser reads one line alone, so it takes a tab or four spaces of indent for a code block and misses a nested
+    item (the shape Obsidian writes). An indented item is an entry as well, and the first-character test keeps the
+    parse off the prose lines, which this runs over on every restricted read.
+    """
+    stripped = line.lstrip()
+    return stripped.startswith("- ") or (
+        stripped[:1] in {"-", "*", "+", *"0123456789"} and markdown_relations.opens_list_item(stripped)
+    )
 
 
 def _code_spans(text: str) -> list[str]:

@@ -5,6 +5,60 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.232.0](https://github.com/substrate-systems/evermatter/compare/v0.231.0...v0.232.0) (2026-12-09)
+
+
+### What's new
+
+- **Your install can take the new name**
+
+  New installs now use the Evermatter name\, and an existing install can switch to it when you ask\, with a way back if you change your mind\.
+
+- **Rename old note ids\, with an undo**
+
+  On your own computer\, your assistant can now move older notes to the new id name after a preview\, and undo it in the same vault folder without losing edits you made since\.
+
+- **Export advice is clearer**
+
+  When an export request cannot start\, Evermatter now says what to change\.
+
+- **Saving stays responsive during maintenance**
+
+  Saving a page no longer stalls while Evermatter maintains memory\, and your assistant can confirm a maintenance start and follow it instead of saying the outcome is unknown\.
+
+- **More services move with your data**
+
+  Moving your data to the new folder names now also moves services set up in extra setting files\, and undoing the move puts their settings back\.
+
+- **Failed saves tell you why**
+
+  When a save fails\, your assistant names the note and the reason in its next reply until you dismiss it or the same save goes through\, and text that ends in tags now saves\.
+
+- **Failed saves named on a busy service**
+
+  Your assistant now names the saves that failed\, even while the service is busy\.
+
+
+### Features
+
+* **cloud:** read cell namespaces under both the exomem and evermatter names ([#3885](https://github.com/substrate-systems/evermatter/issues/3885)) ([9db7c56](https://github.com/substrate-systems/evermatter/commit/9db7c5649dcb94702e758123d7485b380ec6fb3e))
+* **identity:** rename stored note identity keys to evermatter_id as a governed job, with its rollback ([#3803](https://github.com/substrate-systems/evermatter/issues/3803)) ([94a7508](https://github.com/substrate-systems/evermatter/commit/94a7508261c40d1fb8d88d9d74db21ff8db4ed2b))
+* **install:** install under the evermatter names and move an existing install on request ([#3884](https://github.com/substrate-systems/evermatter/issues/3884)) ([e61d9d6](https://github.com/substrate-systems/evermatter/commit/e61d9d61178d8bb20c791a47fc7cf31fb4214955))
+* **k3s:** keep cluster credentials out of the config and rotate them by procedure ([#3895](https://github.com/substrate-systems/evermatter/issues/3895)) ([5c05b91](https://github.com/substrate-systems/evermatter/commit/5c05b91ee2569a9d0fa5140536b0ae86d6aeabc7))
+
+
+### Bug Fixes
+
+* **census:** keep a call's ledger row when the SDK moves an extension id ([#3886](https://github.com/substrate-systems/evermatter/issues/3886)) ([5dcf949](https://github.com/substrate-systems/evermatter/commit/5dcf949a541668c4feeb66942760baea47f2c5c3))
+* **cloud:** correct export request cleanup and guidance ([#3887](https://github.com/substrate-systems/evermatter/issues/3887)) ([b6b1855](https://github.com/substrate-systems/evermatter/commit/b6b18558a1519eb7cc54d45cd604dace8bd08efd))
+* **cloud:** harden protected export execution and its chart ([#3888](https://github.com/substrate-systems/evermatter/issues/3888)) ([cde03f7](https://github.com/substrate-systems/evermatter/commit/cde03f79dcca11dbbdebc99cce0c0efac03d51e5))
+* **cloud:** keep a large cell's upgrade waiting while it rebuilds its catalogue ([#3904](https://github.com/substrate-systems/evermatter/issues/3904)) ([660607c](https://github.com/substrate-systems/evermatter/commit/660607ca14d4d6721c9df1f54ae7b1f1a2fe8cba))
+* **jobs:** let saves through a reconcile and confirm maintenance starts ([#3877](https://github.com/substrate-systems/evermatter/issues/3877)) ([5b2f4d3](https://github.com/substrate-systems/evermatter/commit/5b2f4d39ad8d222bd85add300847d52228f5f049))
+* **ocr:** withhold doubted words beside right-to-left marks; warm the second reader everywhere ([#3817](https://github.com/substrate-systems/evermatter/issues/3817)) ([20cb0b2](https://github.com/substrate-systems/evermatter/commit/20cb0b28d8b9571e45e5f936bd13d344806f2c21))
+* **state-move:** find the service pin wherever systemd reads it ([#3874](https://github.com/substrate-systems/evermatter/issues/3874)) ([c2a5980](https://github.com/substrate-systems/evermatter/commit/c2a59805df1d86656dd871705d7a12c7e2bf5aa1))
+* **write-intake:** name every failed save in the next reply until it is corrected or dismissed ([#3774](https://github.com/substrate-systems/evermatter/issues/3774)) ([8bc06b9](https://github.com/substrate-systems/evermatter/commit/8bc06b9fd7de212a5406842a4468b7cf5cb20dc5))
+
+
 ## [0.231.0](https://github.com/substrate-systems/evermatter/compare/v0.230.0...v0.231.0) (2026-12-08)
 
 

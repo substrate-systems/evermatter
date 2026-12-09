@@ -8,8 +8,11 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+import threading
 import zipfile
 from dataclasses import replace
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -672,6 +675,178 @@ def test_request_redecides_once_when_a_race_refuses_the_first_post(tmp_path, mon
     assert gets["n"] == 3
 
 
+@pytest.mark.parametrize("race_code", ["EXPORT_IN_PROGRESS", "EXPORT_CONFLICT"])
+def test_redecision_refusal_after_a_conflict_keeps_the_minted_key(tmp_path, monkeypatch, race_code):
+    """A re-decision refusal keeps the key because a concurrent exact retry can share it."""
+    if not shutil.which("age-keygen"):
+        pytest.skip("the request requires age-keygen")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
+    posts = []
+    gets = {"n": 0}
+
+    def api(request):
+        if request.method == "GET":
+            gets["n"] += 1
+            if gets["n"] == 1:
+                export = {"state": "none", "pauses_assistants": False}
+            else:
+                export = _display(format="age-v1")
+            return httpx2.Response(200, json={"export": export})
+        posts.append(json.loads(request.content))
+        return httpx2.Response(409, json={"error": {"code": race_code, "message": "raced"}})
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            await cloud_export_client.download_export(
+                CONFIG, tmp_path / "out", export_id=NEW_EXPORT_ID, request_new=True, api=client)
+
+    with pytest.raises(CloudExportError) as refused:
+        asyncio.run(run())
+    assert refused.value.code == "REPLACE_NEEDS_CONFIRMATION"
+    assert len(posts) == 1
+    assert cloud_export_client._identity_path(CONFIG.api_base_url, NEW_EXPORT_ID).exists()
+
+
+def test_unknown_post_outcome_before_a_redecision_keeps_the_minted_key(tmp_path, monkeypatch):
+    """A 5xx carrying a conflict is an unknown outcome, so a later re-decision keeps the only key."""
+    if not shutil.which("age-keygen"):
+        pytest.skip("the request requires age-keygen")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
+    posts = []
+    gets = {"n": 0}
+
+    def api(request):
+        if request.method == "GET":
+            gets["n"] += 1
+            export = ({"state": "none", "pauses_assistants": False} if gets["n"] == 1
+                      else _display(format="age-v1"))
+            return httpx2.Response(200, json={"export": export})
+        posts.append(json.loads(request.content))
+        return httpx2.Response(500, json={"error": {"code": "EXPORT_CONFLICT", "message": "unknown"}})
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            await cloud_export_client.download_export(
+                CONFIG, tmp_path / "out", export_id=NEW_EXPORT_ID, request_new=True, api=client)
+
+    with pytest.raises(CloudExportError) as refused:
+        asyncio.run(run())
+    assert refused.value.code == "REPLACE_NEEDS_CONFIRMATION"
+    assert len(posts) == 1
+    assert cloud_export_client._identity_path(CONFIG.api_base_url, NEW_EXPORT_ID).exists()
+
+
+def test_concurrent_exact_retries_keep_the_shared_key_when_one_is_refused(tmp_path, monkeypatch):
+    """One accepted exact retry and one RATE_LIMITED retry share a key; the refused retry must not delete it."""
+    if not shutil.which("age-keygen"):
+        pytest.skip("the request requires age-keygen")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
+    cloud_export_client._identity_path(CONFIG.api_base_url, NEW_EXPORT_ID).parent.mkdir(parents=True, mode=0o700)
+    posts = []
+    barrier = threading.Barrier(2)
+    real_write = mutation_lock.retained_write_file
+
+    def simultaneous_write(directory, name, content, **kwargs):
+        if name == f"{NEW_EXPORT_ID}.age-key":
+            barrier.wait(timeout=10)
+        return real_write(directory, name, content, **kwargs)
+
+    monkeypatch.setattr(mutation_lock, "retained_write_file", simultaneous_write)
+
+    def api(request):
+        if request.method == "GET":
+            export = ({"state": "none", "pauses_assistants": False} if not posts
+                      else _display(export_id=NEW_EXPORT_ID, state="packing", format="age-v1"))
+            return httpx2.Response(200, json={"export": export})
+        posts.append(json.loads(request.content))
+        if len(posts) == 1:
+            return httpx2.Response(201, json={"export": {
+                "state": "packing", "export_id": NEW_EXPORT_ID,
+                "requested_at": "2026-10-01T00:00:00Z", "pauses_assistants": False, "format": "age-v1"}})
+        return httpx2.Response(429, json={"error": {"code": "RATE_LIMITED", "message": "limited"}})
+
+    async def attempt(out_dir):
+        try:
+            await cloud_export_client.download_export(
+                CONFIG, out_dir, export_id=NEW_EXPORT_ID, request_new=True, api=shared_api,
+                packing_deadline=0)
+        except CloudExportError as error:
+            return error
+        raise AssertionError("the request unexpectedly completed")
+
+    async def run():
+        nonlocal shared_api
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            shared_api = client
+            return await asyncio.gather(attempt(tmp_path / "one"), attempt(tmp_path / "two"))
+
+    shared_api = None
+    errors = asyncio.run(run())
+    assert {error.code for error in errors} == {"EXPORT_STILL_PACKING", "RATE_LIMITED"}
+    assert len(posts) == 2
+    assert posts[0]["recipient"] == posts[1]["recipient"]
+    assert cloud_export_client._identity_path(CONFIG.api_base_url, NEW_EXPORT_ID).exists()
+
+
+def test_request_conflict_with_an_unchanged_newest_says_the_export_id_is_taken(tmp_path, monkeypatch):
+    """A repeated conflict against an unchanged newest export means `--export-id` names a taken id."""
+    if not shutil.which("age-keygen"):
+        pytest.skip("the request requires age-keygen")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
+    posts = []
+
+    display = _display(export_id=NEW_EXPORT_ID, format="age-v1")
+
+    def api(request):
+        if request.method == "GET":
+            return httpx2.Response(200, json={"export": display})
+        posts.append(json.loads(request.content))
+        return httpx2.Response(409, json={"error": {"code": "EXPORT_CONFLICT", "message": "conflict"}})
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            await cloud_export_client.download_export(
+                CONFIG, tmp_path / "out", export_id=NEW_EXPORT_ID, request_new=True, api=client)
+
+    with pytest.raises(CloudExportError) as refused:
+        asyncio.run(run())
+    error = refused.value
+    assert error.code == "EXPORT_ID_TAKEN"
+    assert f"Export id {NEW_EXPORT_ID} is already taken" in error.message
+    assert "without `--export-id`" in error.message
+    assert len(posts) == 2
+
+
+def test_request_conflict_with_a_changed_newest_still_reports_the_race(tmp_path, monkeypatch):
+    """A repeated conflict after the newest export changed is still reported as a race."""
+    if not shutil.which("age-keygen"):
+        pytest.skip("the request requires age-keygen")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
+    posts = []
+    gets = {"n": 0}
+
+    def api(request):
+        if request.method == "GET":
+            gets["n"] += 1
+            export = ({"state": "none", "pauses_assistants": False} if gets["n"] == 1
+                      else _display(state="expired", format="age-v1", expires_at=None))
+            return httpx2.Response(200, json={"export": export})
+        posts.append(json.loads(request.content))
+        return httpx2.Response(409, json={"error": {"code": "EXPORT_CONFLICT", "message": "conflict"}})
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            await cloud_export_client.download_export(
+                CONFIG, tmp_path / "out", export_id=NEW_EXPORT_ID, request_new=True, api=client)
+
+    with pytest.raises(CloudExportError) as refused:
+        asyncio.run(run())
+    error = refused.value
+    assert error.code == "EXPORT_CONFLICT"
+    assert "the newest export changed during the request" in error.message
+    assert len(posts) == 2
+
+
 @pytest.mark.parametrize(
     ("newest", "code", "fragment"),
     [
@@ -710,13 +885,13 @@ def test_replace_conflict_uses_one_lookup_to_explain_the_refusal(tmp_path, monke
     assert error.code == code and fragment in error.message
     assert calls == [("POST", "/api/evermatter/cloud/exports"), ("GET", "/api/evermatter/cloud/exports")]
     assert replaced_key.is_file()
-    # The refused run minted NEW's key, so it is removed; an earlier run's key is never touched.
-    assert not cloud_export_client._identity_path(CONFIG.api_base_url, NEW_EXPORT_ID).exists()
+    # A refused POST can share the key with a concurrent accepted exact retry, so it is kept.
+    assert cloud_export_client._identity_path(CONFIG.api_base_url, NEW_EXPORT_ID).exists()
     assert list((tmp_path / "out").iterdir()) == []
 
 
-def test_replace_refusal_rate_limited_drops_the_minted_key_and_says_when(tmp_path, monkeypatch, capsys):
-    """RATE_LIMITED replaces nothing, removes only the key this run minted, and says when to export again."""
+def test_replace_refusal_rate_limited_keeps_the_minted_key_and_says_when(tmp_path, monkeypatch, capsys):
+    """RATE_LIMITED replaces nothing, keeps a possibly shared key, and says when to export again."""
     if not shutil.which("age-keygen"):
         pytest.skip("the request requires age-keygen")
     replaced_key = _seeded_identity(tmp_path, monkeypatch, OLD_EXPORT_ID)
@@ -745,7 +920,7 @@ def test_replace_refusal_rate_limited_drops_the_minted_key_and_says_when(tmp_pat
     assert OLD_EXPORT_ID in output["message"] and "unchanged" in output["message"]
     assert calls == [("POST", "/api/evermatter/cloud/exports")]
     assert replaced_key.is_file()
-    assert not cloud_export_client._identity_path(CONFIG.api_base_url, output["export_id"]).exists()
+    assert cloud_export_client._identity_path(CONFIG.api_base_url, output["export_id"]).exists()
 
 
 def test_replace_with_a_lost_post_keeps_every_key_and_names_the_exact_retry(tmp_path, monkeypatch, capsys):
@@ -840,3 +1015,75 @@ def test_a_protected_export_without_its_key_is_refused_on_the_first_get(tmp_path
     assert "only on this machine" in error.message
     assert api_requests == [("GET", "/api/evermatter/cloud/exports")] and storage_requests == []
     assert list((tmp_path / "out").iterdir()) == []
+
+
+# The typographic quotes PowerShell reads as quote characters (U+201C and U+201D, U+2019).
+LDQ, RDQ, RSQ = "\u201c", "\u201d", "\u2019"
+
+
+def _powershell_advice(monkeypatch, out_dir: Path, endpoint: list[str] | None = None) -> str:
+    """The advice this host would print on Windows. `os.name` flips only around the string build."""
+    with monkeypatch.context() as windows:
+        windows.setattr(os, "name", "nt")
+        return cloud_export_client._command_advice(
+            out_dir, endpoint or [], cloud_export_client.PROG, "--replace", EXPORT_ID)
+
+
+@pytest.mark.parametrize(("out_dir", "shown"), [
+    (r"C:\Users\you\exports", r"C:\Users\you\exports"),
+    (r"C:\Users\you\My Exports", r'"C:\Users\you\My Exports"'),
+    (r"C:\Users\you\o'brien", '"' + r"C:\Users\you\o'brien" + '"'),
+    (r"C:\Users\you\$home", r"'C:\Users\you\$home'"),
+    (r"C:\Users\you\a`b", r"'C:\Users\you\a`b'"),
+    (r"C:\Users\you\%temp%", r"'C:\Users\you\%temp%'"),
+    (r"C:\Users\you\o'brien$", r"'C:\Users\you\o''brien$'"),
+    (rf"C:\Users\you\{LDQ}quoted{RDQ}", rf"'C:\Users\you\{LDQ}quoted{RDQ}'"),
+    (rf"C:\Users\you\it{RSQ}s$", rf"'C:\Users\you\it{RSQ}{RSQ}s$'"),
+], ids=["plain-path", "path-with-spaces", "path-with-an-apostrophe", "path-with-a-dollar", "path-with-a-backtick",
+        "path-with-percent-signs", "apostrophe-and-dollar", "typographic-double-quotes", "typographic-apostrophe-and-dollar"])
+def test_windows_advice_quotes_the_output_folder_for_powershell(monkeypatch, out_dir, shown):
+    advice = _powershell_advice(monkeypatch, Path(out_dir))
+
+    assert advice == f"`evermatter cloud export --out {shown} --replace {EXPORT_ID}`"
+
+
+@pytest.mark.parametrize(("out_dir", "endpoint", "placeholder", "option"), [
+    ("C:\\example\\exports\nnext", [], "<OUT>", "--out"),
+    ("C:\\example\\exports", ["--api-base-url", "https://cloud.example\r/"], "<API-BASE-URL>", "--api-base-url"),
+], ids=["output-folder", "endpoint-value"])
+def test_windows_advice_leaves_out_a_value_it_cannot_quote_and_says_which_to_fill_in(
+        monkeypatch, out_dir, endpoint, placeholder, option):
+    advice = _powershell_advice(monkeypatch, Path(out_dir), endpoint)
+
+    assert f"{option} {placeholder}" in advice and f"--replace {EXPORT_ID}" in advice
+    assert f"(fill in {placeholder} with the value you gave `{option}`;" in advice
+    assert "\n" not in advice and "\r" not in advice
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the POSIX suggestion is only produced off Windows")
+def test_posix_advice_keeps_its_shell_quoting():
+    advice = cloud_export_client._command_advice(
+        Path("/tmp/it's here"), [], cloud_export_client.PROG, "--replace", EXPORT_ID)
+
+    assert advice == f"`evermatter cloud export --out '/tmp/it'\"'\"'s here' --replace {EXPORT_ID}`"
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is not installed")
+@pytest.mark.parametrize("out_dir", [
+    "plain-folder", "a folder with spaces", "it's here", "it\u2019s here",
+    "$(calc) `x` ; & | <>", "trailing-dollar$", "it's $home", "\u201cquoted\u201d folder", "100% done",
+], ids=["plain", "spaces", "single-quote", "typographic-quote", "metacharacters", "dollar", "apostrophe-and-dollar",
+        "typographic-double-quotes", "percent"])
+def test_windows_advice_reaches_a_program_unchanged_through_pwsh(tmp_path, monkeypatch, out_dir):
+    """The suggested command, pasted into PowerShell, hands the program the exact values it was built from."""
+    echo = tmp_path / "echo_args.py"
+    echo.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+    endpoint = ["--api-base-url", "https://cloud.example"]
+    advice = _powershell_advice(monkeypatch, Path(out_dir), endpoint).strip("`")
+    command = advice.replace(cloud_export_client.PROG, f"& '{sys.executable}' '{echo}'", 1)
+
+    result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+                            capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == ["--out", out_dir, "--replace", EXPORT_ID, *endpoint]

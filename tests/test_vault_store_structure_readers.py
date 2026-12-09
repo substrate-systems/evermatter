@@ -715,6 +715,15 @@ def test_a_restricted_listing_omits_a_plain_notes_row_that_no_released_page_back
         "# Notes\n\n## By type\n\n### Research (3)\n\n"
         "- Old Name (1) — former merger planning\n"
         "- acme merger (1) — typed by hand\n"
+        "- Spaced Folder (1)  — two spaces before the description\n"
+        "* Star Folder (1) — star bullet\n"
+        # A bullet whose content CommonMark reads as code is still a list item.
+        "-\t\tTab Tab Folder (1) — double tab\n"
+        "*     Star Five Folder (1) — five spaces\n"
+        "-\t[[Knowledge Base/Notes/Research/Acme Merger/|Acme Merger]] (1) — tab linked\n"
+        # Obsidian nests a list item under its parent with a tab, which a parser reading one line takes for code.
+        "\t- [[Knowledge Base/Notes/Research/Acme Merger/|Acme Merger]] TABNESTED\n"
+        "    - `Notes/Research/Acme Merger/Plan` FOURSPACENESTED\n"
         "- Open Project (1) — public work\n\n"
         "### Unlisted (1)\n\n"
         "- Loose Folder (1) — outside any home\n"
@@ -735,7 +744,10 @@ def test_a_restricted_listing_omits_a_plain_notes_row_that_no_released_page_back
         external = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")["body"]
 
     assert "former merger planning" in owner and "outside any home" in owner
-    for withheld in ("Old Name", "former merger planning", "acme merger", "typed by hand", "Loose Folder"):
+    for withheld in (
+        "Old Name", "former merger planning", "acme merger", "typed by hand", "Loose Folder", "Spaced Folder",
+        "Star Folder", "tab linked", "TABNESTED", "FOURSPACENESTED", "Tab Tab Folder", "Star Five Folder",
+    ):
         assert withheld not in external
     assert "- Open Project (1) — public work" in external
 
@@ -746,7 +758,11 @@ def test_a_restricted_listing_omits_a_plain_entity_type_row_whose_entities_are_a
     kb = "Knowledge Base"
     restrict_external(stored, 'tags: ["secret"]')
     entity = "---\ntype: entity\nentity_type: {kind}\nstatus: active\n{extra}---\n# {name}\n"
-    index = "# Entities\n\n## By type\n\n- People (1)\n- Organizations (1)\n"
+    # `Clients` names no active type (the registry dropped it) and sits outside `By type`.
+    index = (
+        "# Entities\n\n- Clients (4) — key accounts\n\n## By type\n\n- People (1)\n- Organizations (1)\n\n"
+        "## Recent\n\n\t- [[Knowledge Base/Entities/People/Hidden Person|Hidden Person]] TABENTITY\n"
+    )
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "test",
         puts=(
@@ -763,8 +779,8 @@ def test_a_restricted_listing_omits_a_plain_entity_type_row_whose_entities_are_a
     with request_scope(EXTERNAL):
         external = invoke_command(read_memory, stored, path=f"{kb}/Entities/index.md")["body"]
 
-    assert "- People (1)" in owner
-    assert "People" not in external
+    assert "- People (1)" in owner and "- Clients (4)" in owner
+    assert "People" not in external and "Clients" not in external and "TABENTITY" not in external
     assert "- Organizations (1)" in external
 
 

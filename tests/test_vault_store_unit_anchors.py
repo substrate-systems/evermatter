@@ -26,6 +26,7 @@ from evermatter import (
     lexstore,
     reconcile,
     relation_review,
+    semantic_contract,
     semantic_index,
     semantic_writes,
     served_context,
@@ -1865,6 +1866,21 @@ def test_a_withheld_note_type_does_not_bypass_anchor_admission(
     assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) == prior
 
 
+def test_reconcile_cleans_the_stale_record_that_the_anchor_writer_left(served, writer, monkeypatch):  # noqa: F811
+    """A stale record on a page no later write touches is reconcile's to clean end to end."""
+    _page_with_a_lifecycle_record(served, writer, related=False)
+    # The writer as it was before it carried the record (the name is absent on a tree before that change).
+    monkeypatch.setattr(semantic_writes, "plan_anchor_lifecycle", lambda *_args, **_kwargs: ((), (), None), raising=False)
+    _anchor_every_unit(served, writer, monkeypatch)
+    # The projector writes the anchored page's file, as it does in the service, where reconcile reads it.
+    assert projector.Projector(served, run=lambda work: work(writer)).run_pass().projected == 1
+
+    settled = reconcile.reconcile(served).as_dict()
+
+    slot = relation_review.lifecycle_prepared_path(served, LIFECYCLE_PAGE_ID).relative_to(served).as_posix()
+    assert settled["lifecycle_prepared_cleaned"] == [slot]
+
+
 @pytest.mark.parametrize("related", [True, False], ids=["a linked page", "a page with a standing review"])
 def test_a_write_replaces_the_stale_record_that_the_anchor_writer_left(served, writer, monkeypatch, related):  # noqa: F811
     """The anchor writer once rewrote a page without its lifecycle record. The page's next write replaces the
@@ -1879,4 +1895,10 @@ def test_a_write_replaces_the_stale_record_that_the_anchor_writer_left(served, w
     _observe_with_its_review(served, "Log the tide table.", related=related)
 
     assert b"Log the tide table." in stored_body(served, LIFECYCLE_PAGE)
-    assert reconcile.reconcile(served).as_dict()["lifecycle_prepared_cleaned"] == []
+    assert projector.Projector(served, run=lambda work: work(writer)).run_pass().held == 0
+    stored_text = stored_body(served, LIFECYCLE_PAGE).decode()
+    slot = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    assert slot is not None
+    assert slot.after_path == LIFECYCLE_PAGE
+    assert slot.after_source_hash == vault_files.content_hash(stored_text)
+    assert slot.after_fingerprint == semantic_contract.review_content_fingerprint(LIFECYCLE_PAGE_ID, stored_text)
