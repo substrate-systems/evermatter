@@ -94,6 +94,12 @@ No user sees these names, and several hold state or enforce isolation. So each f
 
 Each moving family gets a runbook and a production grant.
 
+A cell namespace is `exo-cell-<cell id>` or `evm-cell-<cell id>`; the two prefixes are a closed pair, and the readers of both stay for good, because an existing cell never moves. Readers ship first, and no cell takes `evm-cell-` until they have rolled out:
+- Readers that hold a namespace take the cell id from either prefix.
+- cellctl reads the one name it decides for a cell and treats a namespace under the other name as an identity conflict: the cell goes to `IDENTITY_CONFLICT`, and the runbook will say which namespace to remove. The key custodian, the protected executor and the restore tooling look for both names and stop when both exist. Only cellctl and a cluster admin can create a namespace that matches the cell pattern.
+- Each cell's name will be stored once, in an observed column written before its first namespace apply, the way `node` and `volume_id` are written at first placement. Once the cellctl that writes the column is live, and while the setting is still off, `exo-cell-` is filled into every empty row; from then on an empty column means a cell that has never had a namespace. One setting picks only that first name, and cellctl writes it before the apply. A stored name, not a clock, decides, so a later setting change or a recreated namespace can never move a live cell to the other name.
+- The writer change needs the column (a Substrate migration and its grant), cellctl's per-cell name at every create and lookup site, the memory-health template, the operator runbooks (canary scan, key custody count, node loss, restore, import and dedicated host), and the rehearsal harness. The setting is turned on only after a rehearsal runs a full `evm-cell-` lifecycle: create, backup, restore, export, break-glass and delete.
+
 ## Risks / Trade-offs
 
 - **Users' own queries.** Obsidian queries, templates and plugins that a user wrote against `exomem_id` stop matching after the rewrite. The preview lists the notes that contain them, and the release notes say so.

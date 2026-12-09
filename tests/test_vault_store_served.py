@@ -1449,6 +1449,61 @@ def test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_stat
     assert writes == {"record_page_write": [False], "check_and_record": [False]}
 
 
+def test_a_started_maintenance_job_answers_with_its_handle_when_the_terminal_read_is_cut(
+    stored, monkeypatch
+):
+    """Defect: a job start has no store commit for the worker reply to prove, so a cut terminal
+    read drops its handle as an unknown outcome even though the start only claims the job row."""
+    from evermatter import capabilities, maintenance_jobs
+
+    worker_writes(monkeypatch)
+    descriptor = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="test", tier2_enabled=True, product_commands=("maintain_memory",)
+    )
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    def finished(run_id):
+        deadline = time.monotonic() + 30
+        while (job := call(stored, "maintain_memory", mode=maintenance_jobs.MODE_STATUS, run_id=run_id))[
+            "state"
+        ] == maintenance_jobs.RUNNING:
+            assert time.monotonic() < deadline, f"the job did not end: {job}"
+            time.sleep(0.05)
+        return job
+
+    with store_thread(stored), capabilities.active_surface(descriptor):
+        try:
+            preview = call(stored, "maintain_memory", mode="reconcile", dry_run=True)
+            planned = finished(preview["run_id"])
+            assert planned["state"] == maintenance_jobs.COMPLETED, planned
+            plan_id = planned["receipt"]["result"]["plan_id"]
+            server = runtime._SERVERS[stored.resolve()]
+            with monkeypatch.context() as cut:
+                cut.setattr(server, "read_write_terminal", no_turn_left)
+                started = call(
+                    stored,
+                    "maintain_memory",
+                    mode="reconcile",
+                    dry_run=False,
+                    plan_id=plan_id,
+                    why="heal drift",
+                )
+            with request_scope(owner_principal(surface="mcp")):
+                jobs = maintenance_jobs.job_list(stored)["jobs"]
+        finally:
+            maintenance_jobs.stop_all(stored, wait=10)
+
+    assert started["run_id"]
+    assert started["state"] == maintenance_jobs.RUNNING
+    assert started["next"] == {
+        "tool": "maintain_memory",
+        "args": {"mode": maintenance_jobs.MODE_STATUS, "run_id": started["run_id"]},
+    }
+    assert [job["run_id"] for job in jobs if not job["preview"]] == [started["run_id"]]
+
+
 def test_an_unreflected_observation_stays_pending_in_a_large_collection_after_rebuilds(stored, monkeypatch):
     """Defect: a second full rebuild leaves a recent observation as an unrouted signal. Once a
     Record write makes the rebuild's reflection proof stale, a reader settles that signal with a

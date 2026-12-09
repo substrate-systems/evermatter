@@ -3168,6 +3168,8 @@ def test_every_mixed_selector_uses_one_complete_receipt_registry() -> None:
             "capture-metadata": True,
             "convert-originals": True,
             "markdown-originals": True,
+            "rewrite-identity": True,
+            "rollback-identity": True,
             # A job read is a structure read; its cancel flags a job and is a write.
             "maintenance-job": True,
             "maintenance-job-cancel": False,

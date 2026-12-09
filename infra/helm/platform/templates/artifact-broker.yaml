@@ -158,6 +158,17 @@ spec:
             matchExpressions:
               - key: exomem.io/cell-job
                 operator: DoesNotExist
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ printf "evm-cell-%s" . }}
+              exomem.io/cloud-cell: {{ . }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exomem-cell
+              exomem.io/cell: {{ . }}
+            matchExpressions:
+              - key: exomem.io/cell-job
+                operator: DoesNotExist
         {{- end }}
       ports:
         - protocol: TCP
