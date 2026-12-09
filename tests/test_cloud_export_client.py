@@ -1036,11 +1036,12 @@ def _powershell_advice(monkeypatch, out_dir: Path, endpoint: list[str] | None = 
     (r"C:\Users\you\$home", r"'C:\Users\you\$home'"),
     (r"C:\Users\you\a`b", r"'C:\Users\you\a`b'"),
     (r"C:\Users\you\%temp%", r"'C:\Users\you\%temp%'"),
+    (r"C:\Users\you\a!b", r"'C:\Users\you\a!b'"),
     (r"C:\Users\you\o'brien$", r"'C:\Users\you\o''brien$'"),
     (rf"C:\Users\you\{LDQ}quoted{RDQ}", rf"'C:\Users\you\{LDQ}quoted{RDQ}'"),
     (rf"C:\Users\you\it{RSQ}s$", rf"'C:\Users\you\it{RSQ}{RSQ}s$'"),
 ], ids=["plain-path", "path-with-spaces", "path-with-an-apostrophe", "path-with-a-dollar", "path-with-a-backtick",
-        "path-with-percent-signs", "apostrophe-and-dollar", "typographic-double-quotes", "typographic-apostrophe-and-dollar"])
+        "path-with-percent-signs", "path-with-an-exclamation-mark", "apostrophe-and-dollar", "typographic-double-quotes", "typographic-apostrophe-and-dollar"])
 def test_windows_advice_quotes_the_output_folder_for_powershell(monkeypatch, out_dir, shown):
     advice = _powershell_advice(monkeypatch, Path(out_dir))
 

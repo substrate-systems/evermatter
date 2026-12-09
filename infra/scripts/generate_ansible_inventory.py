@@ -94,6 +94,7 @@ def _agent_hosts(document: dict[str, Any], user: str) -> dict[str, dict[str, str
             raise ValueError("K3s agent names must be unique")
         reservation = node.get("dedicated_cell_id", "")
         if not isinstance(reservation, str) or (
+            # A stdlib-only operator script cannot import keycustodian.cells.CELL_ID_RE, which this copies.
             reservation and re.fullmatch(r"[a-z2-7]{16}", reservation) is None
         ):
             raise ValueError("dedicated_cell_id must be empty or an exact cell identifier")
