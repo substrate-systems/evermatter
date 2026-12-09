@@ -212,3 +212,17 @@ def test_windows_python_readers_follow_the_machine_dir_decision(
     assert mode.config_path() == root / expected / "config.json"
     assert logging_config._user_log_dir() == root / expected / "logs"
     assert authorization_custody._standalone_host_control_root() == root / expected / "standalone-host-control-v1"
+
+
+def test_the_managed_record_names_match_the_runtime_that_writes_them() -> None:
+    """install_names runs standalone under the installed interpreter, so it mirrors these names. Fails when a
+    runtime renames a record and the move would stop seeing an unfinished operation."""
+    from evermatter import managed_runtime, managed_stop
+    from evermatter.service_manager import ReleaseRecords
+
+    assert install_names.MANAGED_ACTIVE_RECORD == ReleaseRecords.ACTIVE
+    assert set(install_names.MANAGED_OPEN_RECORDS) == {
+        ReleaseRecords.PENDING,
+        managed_stop.INTENT_NAME,
+        managed_runtime.LAUNCHER_REFRESH_RECEIPT,
+    }

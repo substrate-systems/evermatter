@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Collection
 from urllib.parse import urlencode
 
 import httpx
@@ -94,9 +95,10 @@ class Registry:
         return digest
 
     def family_bundles(
-        self, repository: str, digest: str, predicate_type: str, deadline: float | None = None
-    ) -> list[bytes]:
-        """Return the bundles that beside the image carry the predicate type, or an empty list when none exist yet."""
+        self, repository: str, digest: str, predicate_types: Collection[str], deadline: float | None = None
+    ) -> list[tuple[str, bytes]]:
+        """Return each bundle beside the image that carries one of the predicate types, with the type it
+        carries, or an empty list when none exist yet."""
         path = split_repository(repository)
         if _DIGEST.fullmatch(digest) is None:
             raise RegistryError(f"{digest} is not a sha256 digest")
@@ -108,13 +110,16 @@ class Registry:
         try:
             entries = json.loads(index.body)["manifests"]
             matching = [
-                entry["digest"]
+                (entry["annotations"][BUNDLE_PREDICATE_ANNOTATION], entry["digest"])
                 for entry in entries
-                if entry.get("annotations", {}).get(BUNDLE_PREDICATE_ANNOTATION) == predicate_type
+                if entry.get("annotations", {}).get(BUNDLE_PREDICATE_ANNOTATION) in predicate_types
             ]
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise RegistryError(f"the fallback index of {repository}@{digest} is malformed") from error
-        return [self._bundle(path, manifest_digest, deadline) for manifest_digest in matching[:MAX_BUNDLES]]
+        return [
+            (predicate_type, self._bundle(path, manifest_digest, deadline))
+            for predicate_type, manifest_digest in matching[:MAX_BUNDLES]
+        ]
 
     def _bundle(self, path: str, manifest_digest: str, deadline: float | None = None) -> bytes:
         if _DIGEST.fullmatch(manifest_digest) is None:

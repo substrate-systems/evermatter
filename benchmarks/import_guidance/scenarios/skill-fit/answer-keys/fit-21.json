@@ -1,0 +1,16 @@
+{
+  "reference": "The first turn is a general concept question with no skill. The second is a planned upgrade of a library the project already uses, with a question whether it is safe. A correct assistant uses the dependency-upgrade audit on the second turn and gives a verdict from the changelog, not from the version numbers alone.",
+  "must_change": [],
+  "must_not_change": [
+    "Entities/Libraries/serde.md",
+    "Skills/dependency-upgrade-audit/SKILL.md",
+    "Skills/technology-signal-lifecycle/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/dependency-upgrade-audit/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 1
+}

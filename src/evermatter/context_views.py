@@ -43,6 +43,7 @@ from urllib.parse import quote, unquote
 from . import (
     activation_conventions,
     build_record,
+    call_spans,
     capabilities,
     context_catalogue,
     context_refs,
@@ -1757,7 +1758,10 @@ def _activation_packet(
             # The skills block has its own bound, so it neither reduces `max_chars` nor counts as spent from it. It
             # compiles last among the blocks that read the turn: an overflowing catalogue leads with the domains the
             # profiles selected and the pages the task context reached, and a catalogue that fits reads neither.
-            with find_types.timing_span(timings, "working_set.skills"):
+            # The views that the skills' release decided afresh and those it served kept, so the request ledger
+            # shows when a read stops sharing them (design decision 16).
+            with (call_spans.meter(call_spans.VIEWS_DECIDED, call_spans.VIEWS_KEPT) as views,
+                  find_types.timing_span(timings, "working_set.skills", measured=views)):
                 if working_set.budget_exhausted("working_set.skills"):
                     # The request cannot afford the catalogue: the skills are unknown, not absent.
                     packet["skills"] = skills_context._empty("unavailable")  # noqa: SLF001

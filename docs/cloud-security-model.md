@@ -371,7 +371,7 @@ bucket's region is a deployment value. No public policy limits these statements.
 
 **Provenance.** [release-please.yml](../.github/workflows/release-please.yml) builds the cell image and the
 key custodian image on a release tag. It attests each image, and publishes the bundles as
-`exomem-image-*.sigstore.json` release assets. The key custodian has an image of its own from the first
+`evermatter-image-*.sigstore.json` release assets (releases before the name switch carry `exomem-image-*`). The key custodian has an image of its own from the first
 release whose tag contains `infra/key-custodian/`. An earlier release ran the key custodian from the cellctl
 image. The workflow attests the cellctl image the same way today.
 The cell image's FFmpeg and PyAV layers may come from the build cache of an earlier release. The workflow
