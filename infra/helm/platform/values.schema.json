@@ -134,7 +134,7 @@
     "cellctl": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "image", "keyRetentionMaxAge", "cellImageRepositories", "namespace", "replicas", "b2BucketName", "b2BucketId", "b2Endpoint", "initDeadlineMinutes", "upgradeReadyDeadlineMinutes", "upgradeConcurrencyPerNode", "upgradePrepareEnabled", "upgradeWindow", "exportDeadlineMinutes", "exportPauseCopyFloorMiB", "exportConcurrencyPerNode", "exportTtlHours", "databaseDsnSecretName", "databaseDsnSecretKey", "cellTokenKeySecretName", "backupMasterKeySecretName", "cellDataStagingSecretName", "cellDataBackupListSecretName", "hetznerReadTokenSecretName", "databaseEgressCidrs", "cellResources", "resources", "seccompProfile"],
+      "required": ["enabled", "image", "keyRetentionMaxAge", "cellImageRepositories", "namespace", "replicas", "b2BucketName", "b2BucketId", "b2Endpoint", "initDeadlineMinutes", "upgradeReadyDeadlineMinutes", "upgradeRebuildDeadlineMinutes", "upgradeConcurrencyPerNode", "upgradePrepareEnabled", "upgradeWindow", "exportDeadlineMinutes", "exportPauseCopyFloorMiB", "exportConcurrencyPerNode", "exportTtlHours", "databaseDsnSecretName", "databaseDsnSecretKey", "cellTokenKeySecretName", "backupMasterKeySecretName", "cellDataStagingSecretName", "cellDataBackupListSecretName", "hetznerReadTokenSecretName", "databaseEgressCidrs", "cellResources", "resources", "seccompProfile"],
       "properties": {
         "accessRecord": {
           "type": "object", "additionalProperties": false,
@@ -353,6 +353,12 @@
           "minimum": 5,
           "maximum": 120,
           "description": "Minutes cellctl waits for an upgraded cell to become ready before it restores the pre-upgrade snapshot and pauses the rollout. Below 5, a normal first start (image pull, migration, catalogue rebuild) misses it and rolls back a healthy image. Above 120, a broken image keeps the canary cell down for hours before the automatic restore."
+        },
+        "upgradeRebuildDeadlineMinutes": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 720,
+          "description": "Minutes from the target's start that cellctl waits, past upgradeReadyDeadlineMinutes, for a target whose readiness answer shows a catalogue rebuild in progress. cellctl refuses a value below upgradeReadyDeadlineMinutes."
         },
         "upgradeConcurrencyPerNode": {
           "type": "integer",

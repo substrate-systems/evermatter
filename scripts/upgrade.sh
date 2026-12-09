@@ -2,7 +2,7 @@
 # Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
 # shellcheck source-path=SCRIPTDIR
 # Upgrade the installed exomem service to the current release, in one command.
-# macOS -> launchd agent (com.exomem);  Linux -> systemd --user service (exomem).
+# macOS -> the decided launchd agent;  Linux -> the decided systemd --user service.
 # Cross-platform counterpart to scripts/upgrade.ps1 (Windows).
 #
 # This exists because the service runs a PyPI-backed venv that is NOT the repo
@@ -26,12 +26,13 @@
 
 set -euo pipefail
 
-LABEL="com.exomem"
-SERVICE_NAME="exomem"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 . "$SCRIPT_DIR/_service-common.sh"
+
+LABEL="$(exomem_label)"
+SERVICE_NAME="$(exomem_service_name)"
 # The unattended launcher refresh and its run state (UNATT_*).
 # shellcheck source=_unattended-upgrade.sh
 . "$SCRIPT_DIR/_unattended-upgrade.sh"

@@ -525,6 +525,11 @@ spec:
               value: {{ .Values.cellctl.initDeadlineMinutes | quote }}
             - name: CELLCTL_UPGRADE_READY_DEADLINE_MINUTES
               value: {{ .Values.cellctl.upgradeReadyDeadlineMinutes | quote }}
+            {{- if lt (int .Values.cellctl.upgradeRebuildDeadlineMinutes) (int .Values.cellctl.upgradeReadyDeadlineMinutes) }}
+            {{- fail "cellctl.upgradeRebuildDeadlineMinutes must not be below cellctl.upgradeReadyDeadlineMinutes" }}
+            {{- end }}
+            - name: CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES
+              value: {{ .Values.cellctl.upgradeRebuildDeadlineMinutes | quote }}
             {{- if .Values.cellctl.cataloguePrewarm }}
             - name: CELLCTL_CATALOGUE_PREWARM
               value: "true"

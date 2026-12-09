@@ -89,9 +89,13 @@ def build_reconcile_config() -> ReconcileConfig:
     # vault's catalogue can answer "warming" for many minutes, and a deadline missed
     # restores the cell and pauses the rollout, so a guessed value would do harm. The
     # chart owns the number and its bounds; cellctl refuses to start without it.
-    kwargs: dict[str, object] = {
-        "upgrade_ready_deadline": timedelta(minutes=_positive_integer_env("CELLCTL_UPGRADE_READY_DEADLINE_MINUTES"))
-    }
+    ready_deadline = timedelta(minutes=_positive_integer_env("CELLCTL_UPGRADE_READY_DEADLINE_MINUTES"))
+    # automate-cloud-releases D10: the cap on a wait that a catalogue rebuild extends, from the chart too. A cap
+    # below the readiness deadline would end every attempt at the cap and never extend one.
+    rebuild_deadline = timedelta(minutes=_positive_integer_env("CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES"))
+    if rebuild_deadline < ready_deadline:
+        raise SystemExit("cellctl: CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES is below CELLCTL_UPGRADE_READY_DEADLINE_MINUTES")
+    kwargs: dict[str, object] = {"upgrade_ready_deadline": ready_deadline, "upgrade_rebuild_deadline": rebuild_deadline}
     # D3: the init deadline stays a 10-minute default (not pinned exactly by the
     # design), but is configurable per the coordinator's ruling rather than hardcoded.
     minutes_raw = os.environ.get("CELLCTL_INIT_DEADLINE_MINUTES")
