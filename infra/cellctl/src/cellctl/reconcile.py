@@ -650,7 +650,7 @@ class ClusterConfig:
         if (
             not isinstance(cell_ids, tuple)
             or len(cell_ids) > 1024
-            or any(not isinstance(cell_id, str) or not re.fullmatch(r"[a-z2-7]{16}", cell_id) for cell_id in cell_ids)
+            or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in cell_ids)
             or len(set(cell_ids)) != len(cell_ids)
         ):
             raise ValueError("dedicated placement requires at most 1024 unique base32 cell IDs")
@@ -661,7 +661,7 @@ class ClusterConfig:
         if (
             not isinstance(cell_ids, tuple)
             or len(cell_ids) > 1024
-            or any(not isinstance(cell_id, str) or not re.fullmatch(r"[a-z2-7]{16}", cell_id) for cell_id in cell_ids)
+            or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in cell_ids)
             or len(set(cell_ids)) != len(cell_ids)
             or ((cell_ids or self.artifact_broker_all_cells) and not self.artifact_broker_url)
         ):
@@ -695,7 +695,7 @@ class ClusterConfig:
                 or not _MEDIA_ENGINE_NAME.fullmatch(engine)
                 or not isinstance(cell_ids, tuple)
                 or len(cell_ids) > 1024
-                or any(not isinstance(cell_id, str) or not re.fullmatch(r"[a-z2-7]{16}", cell_id) for cell_id in cell_ids)
+                or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in cell_ids)
                 or len(set(cell_ids)) != len(cell_ids)
             ):
                 raise ValueError("a media engine selection maps lower-case engine names to unique base32 cell IDs")

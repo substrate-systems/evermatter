@@ -11,9 +11,10 @@ scratch writes, so the scratch namespace is the one `render_scratch_namespace` t
 into.
 
 A selector that pins a value of a label such a cell carries differently still matches some other cell's write.
-`per_cell_label_keys` names the keys whose value differs between two cells' renders: a cell ID or a name that
-contains one, as `cell_id_pattern` matches it. `arbitrary_label_keys` names the labels that Kubernetes
-controllers add with arbitrary values.
+`per_cell_label_keys` names the keys whose value differs between two cells' renders and, in each render, contains
+that render's own cell ID, as `cell_id_pattern` matches it. `arbitrary_label_keys` names the labels whose value
+no cell ID explains: those that Kubernetes controllers add, and any key that differs between the renders without
+carrying the ID.
 """
 
 from __future__ import annotations
@@ -52,9 +53,10 @@ from .storage_config import GIB
 
 _NOW = datetime(2026, 1, 1)
 _UUID = "00000000-0000-4000-8000-000000000001"
-# Two cells' renders differ exactly in the labels that carry a cell's identity; see `label_sets`.
-_CELL_ID = "0" * 16
-_OTHER_CELL_ID = "1" * 16
+# Two cells' renders differ exactly in the labels that carry a cell's identity; see `label_sets`. The sample IDs
+# have the real format, because the pattern that `label_sets` prints is that format.
+SAMPLE_CELL_ID = "p" * 16
+_OTHER_CELL_ID = "q" * 16
 _ENDPOINT = "https://s3.example.invalid"
 
 # The labels Kubernetes' own controllers add to the Pods they create — a closed set each controller
@@ -163,16 +165,23 @@ def label_sets() -> dict:
     controller labels its Pods carry, and every namespace's labels, with the key sets and cell ID pattern
     that the module docstring describes.
 
-    A key is per-cell when its value differs between the renders for two cell IDs (derived, so a label that
-    cellctl later makes cell-specific joins without an edit here)."""
-    objects, namespaces, controller_keys = _entries(_CELL_ID)
+    A key is per-cell when its value differs between the renders for two cell IDs and each render's value
+    contains that render's own ID (derived, so a label that cellctl later makes cell-specific joins without an
+    edit here). A key that differs without carrying the ID is arbitrary: a selector cannot pin it to a cell."""
+    objects, namespaces, controller_keys = _entries(SAMPLE_CELL_ID)
     other_objects, other_namespaces, _ = _entries(_OTHER_CELL_ID)
-    per_cell_keys = set()
+    per_cell_keys, arbitrary_keys = set(), set(controller_keys)
     for entry, other in zip([*objects, *namespaces], [*other_objects, *other_namespaces], strict=True):
-        # The symmetric difference holds a label that only one of the two renders carries, as well as a changed value.
-        per_cell_keys |= {key for key, _ in entry["labels"].items() ^ other["labels"].items()}
+        # A label that only one render carries differs too, and its absent value carries no ID.
+        for key in entry["labels"].keys() | other["labels"].keys():
+            value, other_value = entry["labels"].get(key), other["labels"].get(key)
+            if value == other_value:
+                continue
+            carries_own_id = (value is not None and SAMPLE_CELL_ID in value
+                              and other_value is not None and _OTHER_CELL_ID in other_value)
+            (per_cell_keys if carries_own_id else arbitrary_keys).add(key)
     return {"objects": objects, "namespaces": namespaces, "per_cell_label_keys": sorted(per_cell_keys),
-            "arbitrary_label_keys": sorted(controller_keys), "cell_id_pattern": CELL_ID_RE.pattern}
+            "arbitrary_label_keys": sorted(arbitrary_keys), "cell_id_pattern": CELL_ID_RE.pattern}
 
 
 def main() -> None:
