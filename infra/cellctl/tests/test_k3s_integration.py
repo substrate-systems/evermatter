@@ -5088,6 +5088,9 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     result = dry_run(export_pack)
     assert result.returncode == 0, result.stderr
     arbitrary_code = {"exec": {"command": ["sh", "-c", "echo arbitrary-code"]}}
+    # A reader takes a setting under either prefix, so a name under the prefix the pod does not use is no harmless extra.
+    other_cloud_cell = {"name": ("EXOMEM_" if spec.env_name("EXOMEM_CLOUD_CELL").startswith("EVERMATTER_")
+                                 else "EVERMATTER_") + "CLOUD_CELL", "value": "0"}
 
     # Every change starts from an admitted manifest and alters one independently enforced field.
     # contain-cloud-controller-compromise D3: the closed template refuses each field that runs code, adds a
@@ -5140,6 +5143,13 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
          "serving and init environment"),
         ("CA bundle on an export", export_upload,
          lambda pod, c: c["env"].append({"name": "AWS_CA_BUNDLE", "value": "/tmp/ca.pem"}),
+         "declared environment and credential fields"),
+        # Cloud mode switched off under the other prefix, once per kind of pod.
+        ("other-prefix setting on the serving container", serving, lambda pod, c: c["env"].append(other_cloud_cell),
+         "serving and init environment"),
+        ("other-prefix setting on a restic Job", backup, lambda pod, c: c["env"].append(other_cloud_cell),
+         "declared environment"),
+        ("other-prefix setting on an import Job", import_job, lambda pod, c: c["env"].append(other_cloud_cell),
          "declared environment and credential fields"),
         # Trust anchors and the cell's own identity.
         ("proof key swap", serving,
