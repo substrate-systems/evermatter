@@ -92,7 +92,7 @@ def _about_page_refs(vault_root: Path, about: Any) -> tuple[Any, int]:
     still commits and says its links are unsettled, as it does for a ref.
     """
     # More entries than prepare accepts are refused there; looking each one up first would be wasted.
-    if not isinstance(about, (list, tuple)) or len(about) > episode_capture.MAX_ABOUT * 4:
+    if not isinstance(about, (list, tuple)) or len(about) > episode_capture.MAX_ABOUT_ENTRIES:
         return about, 0
     resolved: list[Any] = []
     unsettled = 0
