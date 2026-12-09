@@ -87,6 +87,9 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     # files stay on disk, and only the owner's acknowledgement closes the item; a vault whose
     # imports took every file never sees it.
     "collection_import_gaps",
+    # A domain pack part that an install or upgrade holds, because the owner changed it or mapped it onto a collection that
+    # differs. The pack's skills stay off until the owner resolves it; a vault with no held part never sees it.
+    "pack_part_held",
     # A stored original that fixity found missing or damaged, or restored. Its bytes
     # are what every note citing it rests on, so the owner sees it unasked; a vault
     # whose originals all verify never sees it.

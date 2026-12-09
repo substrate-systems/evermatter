@@ -246,6 +246,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "transient_state_review",
     "collection_view_corrections",
     "collection_import_gaps",
+    "pack_part_held",
     "original_fixity",
     "source_pointer_drift",
     "source_identity_conflict",
@@ -963,6 +964,12 @@ def audit(
             findings.extend(gap_findings)
             if gap_coverage is not None:
                 metadata.setdefault("coverage", {})["collection_import_gaps"] = gap_coverage
+    with stage('pack_part_held') as run:
+        if run:
+            held_findings, held_coverage = _check_pack_part_held(vault_root)
+            findings.extend(held_findings)
+            if held_coverage is not None:
+                metadata.setdefault("coverage", {})["pack_part_held"] = held_coverage
     with stage('original_fixity') as run:
         if run:
             fixity_findings, fixity_coverage = _check_original_fixity(vault_root)
@@ -1065,6 +1072,17 @@ def _check_collection_import_gaps(vault_root: Path) -> tuple[list[AuditFinding],
         )
         for gap in found
     ], None
+
+
+@call_spans.timed("audit.pack_part_held")
+def _check_pack_part_held(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
+    """The domain pack parts that an install or upgrade holds for the owner's decision, read from the pack record alone.
+
+    A vault with no installed pack has no record and no finding. The item clears when the record no longer holds the part.
+    """
+    from .domain_packs import held
+
+    return held.findings(vault_root)
 
 
 @call_spans.timed("audit.original_fixity")

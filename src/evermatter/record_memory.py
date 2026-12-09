@@ -679,6 +679,17 @@ def _current_manifest(
     return manifest, records.manifest_text(vault_root, manifest), None
 
 
+def collection_manifest(
+    vault_root: Path, collection: Any
+) -> tuple[structured_collections.CollectionManifest, str]:
+    """The Records collection `collection` names, with its manifest text, from the store that owns it or from its file.
+
+    A store collection's file is a projection that can lag its revision, so a reader of the current manifest asks here.
+    """
+    manifest, text, _created_automatically = _current_manifest(vault_root, collection, "inspect")
+    return manifest, text
+
+
 def _field_revision(
     vault_root: Path, manifest: structured_collections.CollectionManifest, text: str, added: Mapping[str, str], why: str
 ) -> dict[str, Any]:

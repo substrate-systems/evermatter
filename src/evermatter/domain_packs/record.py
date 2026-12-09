@@ -120,11 +120,20 @@ def planned_write(root: Path, record: Record) -> vault.PlannedWrite:
     return vault.PlannedWrite(Path(root) / record_rel(), render(record.packs), guard=record.guard)
 
 
-def write(root: Path, record: Record) -> Record:
-    """Write the record, or refuse when another operation changed it since ``read``; return the record as written."""
+# nosemgrep: ep-word-set -- the batch writer's own closed codes for bytes that moved under a guard
+_GUARD_CHANGED = frozenset({"PATH_GUARD_CHANGED", "PATH_GUARD_CONTENT"})
+
+
+def write(root: Path, record: Record, *also: vault.PlannedWrite) -> Record:
+    """Write the record and any ``also`` writes in one batch, or refuse when another operation changed the record since ``read``.
+
+    Returns the record as written.
+    """
     try:
-        vault.batch_atomic_write([planned_write(root, record)], vault_root=Path(root))
+        vault.batch_atomic_write([planned_write(root, record), *also], vault_root=Path(root))
     except vault.PathGuardError as error:
+        if getattr(error, "code", "") not in _GUARD_CHANGED:
+            raise
         raise PackError("PACK_RECORD_CHANGED", "another pack operation changed the record of installed packs.",
                         "Run the operation again; it reads the record afresh.") from error
     return read(root)
@@ -134,4 +143,5 @@ def source_write(root: Path, pack_id: str, version: str, data: bytes) -> vault.P
     """The kept source zip. A zip is no ``SKILL.md`` page, so a kept source exposes no skill."""
     path = Path(root) / source_rel(pack_id, version)
     content = vault.PreparedBinaryContent(io.BytesIO(data), len(data), hashlib.sha256(data).hexdigest())
-    return vault.PlannedWrite(path, content, ensure_directories=(path.parent,))
+    # A binary batch member must be a create-only write of a missing file; a kept source is never overwritten.
+    return vault.PlannedWrite(path, content, create_only=True, expected_hash=vault.MISSING_CONTENT_HASH, ensure_directories=(path.parent,))

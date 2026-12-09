@@ -1,0 +1,124 @@
+"""Vocabulary parts: a pack only adds keys, through the registry's own save (design D2, D5; task 2.11).
+
+A pack's ``upsert`` is a patch over the vault's entry. A key the vault lacks is added; a key whose patch changes
+nothing is present already; a key whose patch would change the vault's entry is a collision, and the only
+resolution is ``skip``, which keeps the vault's entry.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .. import vocabulary
+from ..vocabulary import contract, registry
+from . import canonical
+from .errors import PackError
+from .format import Part
+
+
+@dataclass(slots=True)
+class VocabularyState:
+    registry: str
+    #: Entries (key to the pack's raw upsert) that install would add, the keys the vault holds identically, and the
+    #: keys the vault holds differently.
+    adds: dict[str, Any] = field(default_factory=dict)
+    present: list[str] = field(default_factory=list)
+    collides: list[str] = field(default_factory=list)
+    #: The overlay hash the classification read; the save is guarded by it.
+    expected_hash: str = ""
+    #: The registry as validation sees it: the vault's, with ``adds`` applied in memory.
+    view: Any = None
+
+
+def classify(root: Path, part: Part, *, skipped: bool = False) -> VocabularyState:
+    """Which of the part's keys install adds, finds present, or finds colliding, and the registry with the additions."""
+    spec = _spec(part)
+    snapshot = registry.load(spec, Path(root))
+    state = VocabularyState(registry=spec.name, expected_hash=snapshot.content_hash, view=snapshot.typed)
+    entries = dict(part.entries)
+    for key, raw in entries.items():
+        before = snapshot.entries.get(key)
+        if before is None:
+            state.adds[key] = raw
+        elif _already_holds(spec, snapshot, before, key, raw, part):
+            state.present.append(key)
+        else:
+            state.collides.append(key)
+    if skipped:
+        # A skipped part leaves every key to the vault's own entry.
+        state.adds = {}
+    if state.adds:
+        verdict = contract.propose(Path(root), spec, {"upsert": state.adds})
+        if verdict.get("valid") is not True:
+            findings = verdict.get("findings") or [verdict]
+            first = findings[0]
+            raise _invalid(part, str(first.get("detail") or first.get("reason") or first))
+        document, _touched, _reverted = registry.apply_delta(spec, snapshot, {"upsert": state.adds})
+        state.view = spec.adapter.parse_document(document)
+    return state
+
+
+def _already_holds(spec, snapshot, before, key: str, raw: Any, part: Part) -> bool:
+    """True when upserting ``raw`` over the vault's entry changes nothing."""
+    try:
+        document, _touched, _reverted = registry.apply_delta(spec, snapshot, {"upsert": {key: raw}})
+    except registry.RegistryError as error:
+        # The registry refuses an in-place change by an IMMUTABLE_* code. It also refuses a list written in another order
+        # than the loaded entry keeps, so the refusal alone cannot tell a collision from the same entry; compare instead.
+        if not str(error).startswith("IMMUTABLE_"):
+            raise _invalid(part, str(error)) from error
+        return _same_entry(before, raw)
+    after = spec.adapter.entries(spec.adapter.parse_document(document))
+    return canonical.vocabulary_entry(after[key]) == canonical.vocabulary_entry(before)
+
+
+def _same_entry(before, raw: Any) -> bool:
+    """Whether every field the pack writes equals the vault's entry; a list compares as a set."""
+    def same(held: Any, wanted: Any) -> bool:
+        if isinstance(wanted, (list, tuple)) and isinstance(held, (list, tuple, set, frozenset)):
+            return sorted(map(str, held)) == sorted(map(str, wanted))
+        return held == wanted
+
+    for name, wanted in raw.items():
+        if name == "attributes":
+            if not all(same(before.attributes.get(attribute), value) for attribute, value in wanted.items()):
+                return False
+        elif name == "aliases":
+            if not set(map(str, wanted)) <= set(before.aliases):
+                return False
+        elif not same(getattr(before, name, None), wanted):
+            return False
+    return True
+
+
+def apply(root: Path, part: Part, state: VocabularyState, *, why: str) -> dict[str, Any]:
+    """Add the keys that ``classify`` found absent, through the registry save; the registry's history names ``why``."""
+    if not state.adds:
+        return {"registry": state.registry, "added": []}
+    spec = _spec(part)
+    result = contract.save(Path(root), spec, delta={"upsert": state.adds}, expected_hash=state.expected_hash, why=why)
+    if result.get("valid") is not True or not result.get("saved"):
+        findings = result.get("findings") or [result]
+        raise _invalid(part, str(findings[0].get("detail") or findings[0]))
+    return {"registry": state.registry, "added": sorted(state.adds)}
+
+
+def entry_hashes(root: Path, part: Part, keys: list[str]) -> dict[str, str]:
+    """The canonical hash of each named key as the vault now holds it."""
+    snapshot = registry.load(_spec(part), Path(root))
+    return {key: canonical.vocabulary_entry(snapshot.entries[key]) for key in keys if key in snapshot.entries}
+
+
+def _spec(part: Part):
+    try:
+        return vocabulary.registry_spec(str(part.registry))
+    except registry.RegistryError as error:
+        raise PackError("PACK_VOCABULARY_INVALID", f"vocabulary part {part.id!r} names the registry {part.registry!r}, which does not exist.",
+                        "Name one of the vault's registries, such as relations.", part=part.id) from error
+
+
+def _invalid(part: Part, detail: str) -> PackError:
+    return PackError("PACK_VOCABULARY_INVALID", f"vocabulary part {part.id!r} is refused by the {part.registry} registry: {detail}",
+                     "Correct the entry in the part's file so the registry accepts it.", part=part.id)

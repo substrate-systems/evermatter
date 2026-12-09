@@ -27,6 +27,7 @@ from . import (
     automatic_collection,
     record_formats,
     record_governance,
+    relation_registry,
     state_paths,
     vault,
     writer_lease,
@@ -3636,13 +3637,7 @@ def _preflight_collection_create(
             "CREATE_ONLY_CONFLICT", "collection manifest already exists"
         )
     manifest = collections.parse_manifest_bytes(root, path, manifest_text.encode("utf-8"))
-    _refuse_excluded_manifest_fields(manifest)
-    collections.require_valid_subject(manifest)
-    if manifest.view_diagnostics:
-        diagnostic = manifest.view_diagnostics[0]
-        raise collections.CollectionError(diagnostic.code, diagnostic.reason)
-    record_formats.validate_storage_contract(manifest)
-    link_declarations.require_relations(root, manifest)
+    require_valid_manifest(root, manifest)
     source = root / manifest.storage.source
     _assert_portable_absent(root, source)
     if source.exists() or _casefold_alias(source):
@@ -3655,6 +3650,23 @@ def _preflight_collection_create(
         manifest.storage.descriptor["section"]["title"]
         manifest.storage.descriptor["section"]["level"]
     return manifest
+
+
+def require_valid_manifest(
+    root: Path, manifest: collections.CollectionManifest, *, relations: relation_registry.RelationRegistry | None = None,
+) -> None:
+    """The manifest checks a create runs on the parsed text, apart from where the collection would live.
+
+    ``relations`` is the relation registry a ``link`` field is checked against, the vault's own when None. A pack
+    preview passes the registry with the pack's own additions applied, so it refuses what create would refuse.
+    """
+    _refuse_excluded_manifest_fields(manifest)
+    collections.require_valid_subject(manifest)
+    if manifest.view_diagnostics:
+        diagnostic = manifest.view_diagnostics[0]
+        raise collections.CollectionError(diagnostic.code, diagnostic.reason)
+    record_formats.validate_storage_contract(manifest)
+    link_declarations.require_relations(root, manifest, registry=relations)
 
 
 def _normalized_manifest_contract(
@@ -5101,8 +5113,14 @@ def _refuse_excluded_authored_names(names: object) -> None:
 
 def _refuse_store_only_features(manifest: collections.CollectionManifest) -> None:
     """A file collection is one view per row; summary rows, row references and a class floor live only in a store collection."""
+    if (refusal := store_only_refusal(manifest)) is not None:
+        raise refusal
+
+
+def store_only_refusal(manifest: collections.CollectionManifest) -> collections.CollectionError | None:
+    """The refusal a file collection gives for a feature that only a store collection has, or None when it has none."""
     if manifest.sensitivity:
-        raise collections.CollectionError(
+        return collections.CollectionError(
             "INVALID_COLLECTION_MANIFEST",
             "a file collection keeps no row governance metadata to carry a sensitivity floor; only a store "
             "collection can declare one",
@@ -5110,7 +5128,7 @@ def _refuse_store_only_features(manifest: collections.CollectionManifest) -> Non
              "expected": "a collection whose rows live in the store", "example": "remove the sensitivity declaration"},
         )
     if found := collections.declared_references(manifest.schema):
-        raise collections.CollectionError(
+        return collections.CollectionError(
             "INVALID_FIELD_REFERENCE",
             "a file collection has no row index to resolve a reference through; only a store collection can "
             "declare references",
@@ -5118,10 +5136,10 @@ def _refuse_store_only_features(manifest: collections.CollectionManifest) -> Non
              "expected": "a collection whose rows live in the store", "example": "remove the references declaration"},
         )
     if manifest.view_mode == "items":
-        return
+        return None
     from .collection_store import summary
 
-    raise summary.mode_change_refused(
+    return summary.mode_change_refused(
         "items", manifest.view_mode,
         reason=f"a file collection keeps one item view per row and cannot use view_mode: {manifest.view_mode}",
     )

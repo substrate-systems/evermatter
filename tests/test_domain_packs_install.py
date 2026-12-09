@@ -1,0 +1,276 @@
+"""Pack install: the order it writes in, the identities it resolves, and what a stop leaves behind."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+from domain_pack_support import files_of, in_store, settled, write_folder  # noqa: F401
+from test_collection_store_service import service as service  # noqa: F401
+
+from evermatter import record_memory, vault, writer_lease
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.domain_packs import canonical, switch
+from evermatter.domain_packs import install as pack_install
+from evermatter.domain_packs import plan as pack_plan
+from evermatter.domain_packs import record as pack_record
+from evermatter.domain_packs.errors import PackError
+from evermatter.save_answer import BUSY_CODE
+
+# An install runs many store writes under a real service, so one test takes longer than the suite's 60 second default.
+pytestmark = pytest.mark.timeout(300)
+
+SKILL_PAGE = "Knowledge Base/Skills/reading-list/SKILL.md"
+BOOKS_PAGE = "Knowledge Base/Records/Reading/Books/_collection.md"
+PAGES = {
+    "books": BOOKS_PAGE,
+    "sessions": "Knowledge Base/Records/Reading/Sessions/_collection.md",
+    "opinions": "Knowledge Base/Records/Reading/Opinions/_collection.md",
+}
+THE_TITLES = {"Books", "Reading sessions", "Book opinions"}
+MY_BOOKS_FIELDS = "    book_key: {type: string, required: true}\n    title: {type: string, required: true}\n"
+
+
+RELATIONS_ONLY = (
+    b"pack_format: 1\nid: relations-only\nversion: 1.0.0\ntitle: Relations only\ndescription: Adds one relation.\n"
+    b"parts:\n  - {id: relations, kind: vocabulary, registry: relations, file: vocabulary/relations.yaml}\n"
+)
+
+
+def preview(service, source, resolutions=None):  # noqa: F811
+    return in_store(service, lambda: pack_plan.preview(service.root, source, resolutions, surface="local"))
+
+
+def install(service, source, resolutions=None, plan_id=None):  # noqa: F811
+    return in_store(service, lambda: pack_install.install(service.root, source, resolutions, plan_id, surface="local"))
+
+
+def confirmed_install(service, source, resolutions=None):  # noqa: F811
+    return install(service, source, resolutions, preview(service, source, resolutions)["plan_id"])
+
+
+def listed(service) -> list[dict]:  # noqa: F811
+    return in_store(service, lambda: record_memory.record_memory(service.root, action="inspect"))["collections"]
+
+
+def titles(service) -> list[str]:  # noqa: F811
+    return sorted(item["title"] for item in listed(service) if item["title"] in THE_TITLES)
+
+
+def manifest_of(service, collection_id: str):  # noqa: F811
+    return in_store(service, lambda: record_memory.collection_manifest(service.root, collection_id))
+
+
+def front_of(root: Path, page: str) -> dict:
+    return vault.parse_frontmatter((root / page).read_text(), strict=False)[0]
+
+
+def create_collection(service, page: str, title: str, fields: str, key: str) -> str:  # noqa: F811
+    manifest = (
+        f"---\ntype: collection\ntitle: {title}\nsemantic_profile: records\ncollection_version: 1\nschema_version: 1\n"
+        f"lifecycle: active\nstorage: {{strategy: sqlite, source: Items, format_version: 1}}\n"
+        f"item_schema:\n  natural_key: [{key}]\n  fields:\n{fields}---\n\nMine.\n"
+    )
+
+    def create():
+        with writer_lease.mutation_step("test:own collection"):
+            return record_memory.record_memory(service.root, action="create", why="test", manifest_path=page, manifest_text=manifest)
+
+    return in_store(service, create)["collection_id"]
+
+
+@contextmanager
+def second_create_refused():
+    """Make the store refuse the second collection create of one run as busy, as it does while it publishes the first.
+
+    A context of its own, because ``monkeypatch.undo()`` would also undo the service fixture's release switch.
+    """
+    real, calls = pack_install._Run._create, []
+
+    def create(self, part, page, leave_out):
+        calls.append(part.id)
+        if len(calls) == 2:
+            raise OpError(BUSY_CODE, "collection store handoff is in progress")
+        return real(self, part, page, leave_out)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pack_install._Run, "_create", create)
+        yield calls
+
+
+def paused_install(service, source, plan_id) -> dict:  # noqa: F811
+    """Run install into the busy refusal and return its paused result."""
+    paused = install(service, source, None, plan_id)
+    assert paused["paused"] is True and "again" in paused["outcome"]
+    return paused
+
+
+def test_a_fresh_install_resolves_references_and_leaves_the_skill_on(service, tmp_path):  # noqa: F811
+    source = write_folder(tmp_path, files_of("v1"))
+
+    result = confirmed_install(service, source)
+
+    assert result["outcome"].startswith("Installed Reading list 1.0.0")
+    found = {item["title"]: item for item in listed(service)}
+    assert THE_TITLES <= set(found)
+    manifest, _text = manifest_of(service, found["Reading sessions"]["collection_id"])
+    assert [item.collection for item in collections.declared_references(manifest.schema)] == [found["Books"]["collection_id"]]
+    assert manifest.capture_method == "[[Skills/reading-list/SKILL]]"
+    assert not front_of(service.root, SKILL_PAGE).get("status")
+    held = pack_record.read(service.root).pack("reading-list")
+    assert held.state == "installed" and (service.root / held.source).is_file()
+
+
+def test_install_without_a_plan_id_writes_nothing_and_names_preview(service, tmp_path):  # noqa: F811
+    source = write_folder(tmp_path, files_of("v1"))
+
+    with pytest.raises(PackError) as refusal:
+        install(service, source)
+
+    assert refusal.value.code == "PACK_PLAN_NOT_CONFIRMED"
+    assert "pack.preview" in refusal.value.fix
+    assert pack_record.read(service.root).pack("reading-list") is None
+    assert titles(service) == []
+
+
+def test_a_vault_that_changed_after_preview_refuses_the_old_plan_id(service, tmp_path):  # noqa: F811
+    source = write_folder(tmp_path, files_of("v1"))
+    plan_id = preview(service, source)["plan_id"]
+    # Another pack adds the key that this plan would add, so the observed state of its vocabulary target moved.
+    relations_only = {"pack.yaml": RELATIONS_ONLY, "vocabulary/relations.yaml": files_of("v1")["vocabulary/relations.yaml"]}
+    confirmed_install(service, write_folder(tmp_path, relations_only, "relations-only"))
+
+    with pytest.raises(PackError) as refusal:
+        install(service, source, None, plan_id)
+
+    assert refusal.value.code == "PACK_PLAN_CHANGED" and "pack.preview" in refusal.value.fix
+    assert pack_record.read(service.root).pack("reading-list") is None
+
+
+def test_installing_the_installed_version_again_changes_nothing(service, tmp_path):  # noqa: F811
+    source = write_folder(tmp_path, files_of("v1"))
+    confirmed_install(service, source)
+    record_bytes = (service.root / pack_record.record_rel()).read_bytes()
+
+    again = install(service, source)
+
+    assert "already installed" in again["outcome"]
+    assert (service.root / pack_record.record_rel()).read_bytes() == record_bytes
+    assert titles(service) == sorted(THE_TITLES)
+
+
+def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates_no_duplicate(service, tmp_path):  # noqa: F811
+    source = write_folder(tmp_path, files_of("v1"))
+    plan_id = preview(service, source)["plan_id"]
+    with second_create_refused():
+        paused_install(service, source, plan_id)
+
+    unfinished = pack_record.read(service.root).pack("reading-list")
+    assert unfinished.state == "installing" and unfinished.plan_id == plan_id
+    assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
+    assert len(titles(service)) == 1
+
+    result = install(service, source, None, plan_id)
+
+    assert result["outcome"].startswith("Installed Reading list 1.0.0")
+    assert titles(service) == sorted(THE_TITLES)
+    assert pack_record.read(service.root).pack("reading-list").state == "installed"
+    assert not front_of(service.root, SKILL_PAGE).get("status")
+
+
+def test_a_rerun_adopts_a_collection_that_landed_without_a_record_entry(service, tmp_path):  # noqa: F811
+    source = write_folder(tmp_path, files_of("v1"))
+    plan_id = preview(service, source)["plan_id"]
+    with second_create_refused():
+        paused_install(service, source, plan_id)
+    # A crash between a create and the record write leaves the collection with no entry; drop the entry to leave exactly that.
+    record = pack_record.read(service.root)
+    entry = record.pack("reading-list")
+    del entry.parts[next(key for key, part in entry.parts.items() if part.kind == "collection" and part.disposition == "created")]
+    pack_record.write(service.root, record)
+    assert len(titles(service)) == 1
+
+    install(service, source, None, plan_id)
+
+    assert titles(service) == sorted(THE_TITLES)
+
+
+def test_a_rerun_stops_at_a_target_that_holds_something_else_and_names_the_part(service, tmp_path):  # noqa: F811
+    source = write_folder(tmp_path, files_of("v1"))
+    plan_id = preview(service, source)["plan_id"]
+    with second_create_refused() as calls:
+        paused_install(service, source, plan_id)
+    create_collection(service, PAGES[calls[1]], "Not the pack's", "    other: {type: string, required: true}\n", "other")
+
+    with pytest.raises(Exception) as stopped:  # noqa: B017 - the pipeline reports a failure after a commit as its own uncertain-outcome type
+        install(service, source, None, plan_id)
+
+    refusal = stopped.value if isinstance(stopped.value, PackError) else stopped.value.__cause__
+    assert isinstance(refusal, PackError) and refusal.code == "PACK_RESUME_UNEXPECTED_TARGET"
+    assert refusal.details["part"] == calls[1]
+    assert pack_record.read(service.root).pack("reading-list").state == "installing"
+
+
+def test_a_mapped_collection_that_drifts_is_held_and_never_revised_and_the_skill_stays_off(service, tmp_path):  # noqa: F811
+    source = write_folder(tmp_path, files_of("v1"))
+    mine = create_collection(service, BOOKS_PAGE, "My books", MY_BOOKS_FIELDS, "book_key")
+    _manifest, before = manifest_of(service, mine)
+
+    result = confirmed_install(service, source, {"books": {"map": mine}})
+
+    assert result["held"] == ["books"]
+    assert result["outcome"].startswith("Installed Reading list 1.0.0, and its skills stay off")
+    assert manifest_of(service, mine)[1] == before
+    entry = pack_record.read(service.root).pack("reading-list")
+    assert entry.parts["books"].disposition == "mapped" and entry.parts["books"].held["proposed"]
+    assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
+    sessions = next(item for item in listed(service) if item["title"] == "Reading sessions")
+    sessions_manifest, _text = manifest_of(service, sessions["collection_id"])
+    assert [item.collection for item in collections.declared_references(sessions_manifest.schema)] == [mine]
+
+
+def test_accepting_the_listed_differences_releases_the_part_and_switches_the_skill_on(service, tmp_path):  # noqa: F811
+    source = write_folder(tmp_path, files_of("v1"))
+    mine = create_collection(service, BOOKS_PAGE, "My books", MY_BOOKS_FIELDS, "book_key")
+    confirmed_install(service, source, {"books": {"map": mine}})
+    base = pack_record.read(service.root).pack("reading-list").parts["reading"].base_hash
+
+    result = confirmed_install(service, source, {"books": {"accept_differences": True}})
+
+    assert result["held"] == [] and "may fail to write" in result["outcome"]
+    entry = pack_record.read(service.root).pack("reading-list")
+    assert entry.parts["books"].held is None and entry.parts["books"].accepted_differences
+    assert not front_of(service.root, SKILL_PAGE).get("status")
+    # A status is no edit: the page hashes as the pack's text again after the switch wrote it.
+    front, body = vault.parse_frontmatter((service.root / SKILL_PAGE).read_text(), strict=False)[:2]
+    assert canonical.skill(front, body) == base
+
+
+def test_a_difference_outside_the_accepted_list_holds_the_part_again(service, tmp_path):  # noqa: F811
+    source = write_folder(tmp_path, files_of("v1"))
+    mine = create_collection(service, BOOKS_PAGE, "My books", MY_BOOKS_FIELDS, "book_key")
+    confirmed_install(service, source, {"books": {"map": mine}})
+    confirmed_install(service, source, {"books": {"accept_differences": True}})
+    entry = pack_record.read(service.root).pack("reading-list")
+    entry.parts["books"].accepted_differences = [key for key in entry.parts["books"].accepted_differences if not key.startswith("author")]
+
+    outcome = in_store(service, lambda: switch.apply(service.root, entry, switch.kept_pack(service.root, entry), why="test"))
+
+    assert outcome["held"] == ["books"] and not outcome["on"]
+    assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
+
+
+def test_a_status_the_user_set_by_hand_is_never_overwritten(service, tmp_path):  # noqa: F811
+    source = write_folder(tmp_path, files_of("v1"))
+    confirmed_install(service, source)
+    page = service.root / SKILL_PAGE
+    page.write_text(page.read_text().replace("status:\n", "status: mine\n", 1))
+    entry = pack_record.read(service.root).pack("reading-list")
+    entry.state = pack_record.DISABLED
+
+    outcome = in_store(service, lambda: switch.apply(service.root, entry, switch.kept_pack(service.root, entry), why="test"))
+
+    assert outcome["left_alone"][0]["status"] == "mine" and outcome["written"] == []
+    assert front_of(service.root, SKILL_PAGE)["status"] == "mine"

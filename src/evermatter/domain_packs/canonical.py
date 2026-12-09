@@ -19,8 +19,12 @@ from .format import STORAGE_KEY, SYSTEM_KEYS
 STATUS_KEY = "status"
 
 
+#: The keys that a collection's comparison leaves out, as ``collection`` does.
+SYSTEM_AND_STORAGE = frozenset({*SYSTEM_KEYS, STORAGE_KEY})
+
+
 def collection(frontmatter: Mapping[str, Any], body: str) -> str:
-    return _digest("collection", _without(frontmatter, {*SYSTEM_KEYS, STORAGE_KEY}), body)
+    return _digest("collection", _without(frontmatter, SYSTEM_AND_STORAGE), body)
 
 
 def skill(frontmatter: Mapping[str, Any], body: str) -> str:
