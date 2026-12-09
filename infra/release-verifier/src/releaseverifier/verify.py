@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .attestation import BundleRefused, Claim, ShareSpent, verify_bundle
+from .attestation import BundleRefused, Claim, GhUnknown, ShareSpent, verify_bundle
 from .registry import Registry, RegistryError
 
 
@@ -78,8 +78,8 @@ def verify_digest(
     for bundle in bundles:
         try:
             verify_bundle(settings.gh, claim, bundle, deadline)
-        except ShareSpent as error:
-            # A share that ran out is timing, not a verdict on the proof, so it stays pending.
+        except (ShareSpent, GhUnknown) as error:
+            # Timing and a gh that never answered are unknown, not a verdict on the proof.
             return Pending(str(error))
         except BundleRefused as error:
             reasons.append(str(error))

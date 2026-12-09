@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import get_args
 
 import httpx
-from keycustodian.cells import NAMESPACE_PREFIX, cell_id_from_namespace
+from keycustodian.cells import cell_id_from_namespace, namespace_names
 from keycustodian.deletion_grant import DELETIONS_CONFIGMAP
 from kubernetes import client as k8s
 from kubernetes.client.rest import ApiException
@@ -56,6 +56,7 @@ from .manifests import (
     CATALOGUE_BUILD_CANCELLED_ANNOTATION,
     CATALOGUE_BUILD_JOB_ANNOTATION,
     CATALOGUE_BUILD_OUTCOME_ANNOTATION,
+    CELL_CONTAINER_NAME,
     CLONE_CLAIM_NAME,
     GATEWAY_NAMESPACE,
     GROW_STORAGE_ANNOTATION,
@@ -67,6 +68,7 @@ from .manifests import (
     JOB_KIND_LABEL,
     JOB_KIND_RESTIC_VERIFY,
     MEDIA_EDGE_ACCESS_LABEL,
+    MEDIA_ENGINES_ENV,
     PRE_UPGRADE_SNAPSHOT_ANNOTATION,
     PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION,
     PREVIOUS_IMAGE_ANNOTATION,
@@ -90,7 +92,6 @@ from .manifests import (
     clone_claim_name,
     hold_job_name,
     is_restic_verification_pod_spec,
-    namespace_name,
     restic_verification_invocation,
     snapshot_backup_name,
 )
@@ -117,6 +118,7 @@ from .storage.topolvm import FamilyRequest, LocalVolumeState, LogicalVolume
 from .storage_config import DEFAULT_STORAGE, LocalStorage, StorageConfig
 
 FIELD_MANAGER = "cellctl"
+FIELD_MANAGER_ADMISSION_PROBE = "cellctl-admission-probe"
 SNAPSHOT_GROUP = "snapshot.storage.k8s.io"
 # The pinned snapshotter uses these fixed annotations before DeleteSnapshot.
 DELETION_SECRET_NAME_ANNOTATION = "snapshot.storage.kubernetes.io/deletion-secret-name"
@@ -132,6 +134,7 @@ logger = logging.getLogger(__name__)
 # liveness restarts cellctl and discards its in-memory refusal parks.
 API_REQUEST_TIMEOUT = (5, 30)
 VERIFICATION_REQUEST_SECONDS = 2
+NODE_MEMORY_REQUEST_SECONDS = 30
 VERIFICATION_CENSUS_SECONDS = 5
 VERIFICATION_SLOT_NAME = "exomem-restic-verification-slot"
 VERIFICATION_SLOT_KEY = "reservation.json"
@@ -271,6 +274,33 @@ class ClusterClient:
         for manifest in manifests:
             self.apply(manifest)
 
+    def probe_image_admission(self, namespace: str, image: str) -> None:
+        """Dry-run the StatefulSet image change, so admission verifies it without persisting it."""
+
+        resource = self._dynamic.resources.get(api_version="apps/v1", kind="StatefulSet")
+        probe = {
+            "apiVersion": "apps/v1",
+            "kind": "StatefulSet",
+            "metadata": {"name": "cell", "namespace": namespace},
+            "spec": {
+                "template": {
+                    "spec": {
+                        "initContainers": [{"name": INIT_CONTAINER_NAME, "image": image}],
+                        "containers": [{"name": CELL_CONTAINER_NAME, "image": image}],
+                    },
+                },
+            },
+        }
+        resource.server_side_apply(
+            body=probe,
+            name="cell",
+            namespace=namespace,
+            field_manager=FIELD_MANAGER_ADMISSION_PROBE,
+            content_type="application/apply-patch+yaml",
+            force_conflicts=True,
+            dry_run="All",
+        )
+
     def qualified_cell_images(self) -> frozenset[str]:
         return frozenset(self._qualification_record()["spec"]["images"])
 
@@ -299,7 +329,7 @@ class ClusterClient:
 
     def delete_secret(self, namespace: str, name: str, *, cell_id: str) -> bool:
         """Mutate a Secret only after the namespace API proves its expected cell ownership."""
-        if namespace != namespace_name(cell_id):
+        if cell_id_from_namespace(namespace) != cell_id:
             return False
         try:
             owner = self._core.read_namespace(namespace)
@@ -844,7 +874,7 @@ class ClusterClient:
         placements: dict[str, list[PodPlacement]] = {}
         for pod in self._core.list_pod_for_all_namespaces().items:
             cell_id = namespaces.get(pod.metadata.namespace)
-            if cell_id not in cells or pod.metadata.namespace != namespace_name(cell_id):
+            if cell_id not in cells or cell_id_from_namespace(pod.metadata.namespace) != cell_id:
                 continue
             owner = next((owner for owner in (pod.metadata.owner_references or [])
                           if owner.controller and owners.get((pod.metadata.namespace, owner.uid)) == owner.kind), None)
@@ -928,23 +958,29 @@ class ClusterClient:
                 family_secret_references = None
         observations: dict[str, ClusterObservation | Exception] = {}
         for cell_id, namespace in cells.items():
+            names = namespace_names(cell_id)
+            other = next((name for name in names if name != namespace), None)
+            twin_exists = other in namespaces if other is not None else False
             namespace_obj = namespaces.get(namespace)
             if namespace_obj is None:
-                observations[cell_id] = ClusterObservation()
+                observations[cell_id] = ClusterObservation(namespace_twin_exists=twin_exists)
                 continue
             pvc = pvcs.get(namespace)
             pv_name = pvc.spec.volume_name if pvc and pvc.spec else None
             try:
-                observations[cell_id] = self._observation(
-                    namespace,
-                    namespace_obj,
-                    pvc,
-                    pvs.get(pv_name) if pv_name else None,
-                    statefulsets.get(namespace),
-                    pods.get(namespace, []),
-                    node_presence,
-                    family_secret_references,
-                    node_custody,
+                observations[cell_id] = replace(
+                    self._observation(
+                        namespace,
+                        namespace_obj,
+                        pvc,
+                        pvs.get(pv_name) if pv_name else None,
+                        statefulsets.get(namespace),
+                        pods.get(namespace, []),
+                        node_presence,
+                        family_secret_references,
+                        node_custody,
+                    ),
+                    namespace_twin_exists=twin_exists,
                 )
             except Exception as error:  # noqa: BLE001 - H4: one cell's failure is that cell's alone
                 observations[cell_id] = error
@@ -1011,6 +1047,7 @@ class ClusterClient:
         target_applied_at = restored_snapshot = backup_retry_after = backup_outcome = relocation_volume = None
         backup_family_request = restic_verification = None
         backup_retry_minutes = render_digest = render_digest_applied_at = row_generation = grow_storage_gib = None
+        media_engines_rendered = None
         upgrade_target = upgrade_phase = upgrade_window = upgrade_window_at = candidate_since = None
         started_raw = None
         patched_hold: frozenset[str] = frozenset()
@@ -1018,6 +1055,10 @@ class ClusterClient:
             containers = statefulset.spec.template.spec.containers
             statefulset_image = containers[0].image if containers else None
             statefulset_replicas = statefulset.spec.replicas
+            env_entries = (getattr(containers[0], "env", None) or []) if containers else []
+            media_engines_rendered = next(
+                (entry.value for entry in env_entries if entry.name == MEDIA_ENGINES_ENV), None
+            )
             # D4: status.updateRevision is trusted only once the controller
             # has observed the current spec; until then it names the revision
             # the pods are leaving, and a pod on it would count as Ready.
@@ -1120,7 +1161,10 @@ class ClusterClient:
         if backup_family_request:
             local = self._storage_config.local
             request = FamilyRequest.parse(backup_family_request)
-            name = snapshot_backup_name(SNAPSHOT_NAME, namespace.removeprefix(NAMESPACE_PREFIX), None, request)
+            cell_id = cell_id_from_namespace(namespace)
+            if cell_id is None:
+                raise ValueError("not a cell namespace")
+            name = snapshot_backup_name(SNAPSHOT_NAME, cell_id, None, request)
             secret_referenced = (None if family_secret_references is None or local is None else
                                  (local.reservation_namespace, name) in family_secret_references)
         return ClusterObservation(
@@ -1173,6 +1217,7 @@ class ClusterClient:
             statefulset_backup_retry_after=backup_retry_after,
             statefulset_backup_retry_minutes=backup_retry_minutes,
             statefulset_render_digest=render_digest,
+            statefulset_media_engines=media_engines_rendered,
             statefulset_render_digest_applied_at=render_digest_applied_at,
             statefulset_row_generation=row_generation,
             statefulset_upgrade_target=upgrade_target,
@@ -1214,7 +1259,9 @@ class ClusterClient:
         names; the clone shares the snapshot's hold digest."""
 
         request = FamilyRequest.parse(family_raw) if family_raw else None
-        cell_id = namespace.removeprefix(NAMESPACE_PREFIX)
+        cell_id = cell_id_from_namespace(namespace)
+        if cell_id is None:
+            raise ValueError("not a cell namespace")
         if volume_snapshot_name is not None:
             snapshot_name = volume_snapshot_name
             clone_name = clone_claim_name(volume_snapshot_name)
@@ -1269,14 +1316,6 @@ class ClusterClient:
                     ended.append(terminated)
         return next((terminated for terminated in ended if terminated.message), ended[0] if ended else None)
 
-    def _get_namespace(self, name: str):
-        try:
-            return self._core.read_namespace(name)
-        except ApiException as error:
-            if _not_found(error):
-                return None
-            raise
-
     def _get_job(self, namespace: str, name: str):
         try:
             return self._batch.read_namespaced_job(name, namespace)
@@ -1287,21 +1326,57 @@ class ClusterClient:
 
     # -- absence checks (D10) --
 
-    def namespace_absent(self, name: str) -> bool:
-        return self._get_namespace(name) is None
+    def cell_volumes_absent(self, cell_id: str) -> bool:
+        """True when no PersistentVolume's `claimRef` points at either of the
+        cell's namespace names (cluster-scoped list, using the existing
+        persistentvolumes get/list right — D10 amendment)."""
 
-    def pv_absent_for_namespace(self, namespace: str) -> bool:
-        """True when no PersistentVolume's `claimRef` points at `namespace`
-        (cluster-scoped list, using the existing persistentvolumes get/list
-        right — D10 amendment)."""
-
+        names = set(namespace_names(cell_id))
         volumes = self._core.list_persistent_volume().items
         return not any(
-            pv.spec and pv.spec.claim_ref and pv.spec.claim_ref.namespace == namespace
+            pv.spec and pv.spec.claim_ref and pv.spec.claim_ref.namespace in names
             for pv in volumes
         )
 
     # -- capacity (D9): Kubernetes-native, never a Hetzner server id --
+
+    def node_memory(self) -> dict[str, tuple[int, int, dict[str, int]]]:
+        """Fleet memory by node: (allocatable bytes, reserved bytes, {cell_id: serving request bytes}).
+
+        One node list and one paged fleet-wide pod list, grouped in memory — the module's
+        rule is one list per kind for the whole fleet, never a read per cell or per node.
+        Terminal phases are dropped server-side by the field selector. Every placed pod
+        counts as reserved whatever it runs; a cell's own request — the memory a re-render
+        frees — counts only its serving pods, never its Jobs: a backup or restore Job does
+        not stop when the cell's pod restarts, so it must not read as free headroom.
+        """
+        nodes: dict[str, list] = {}
+        for node in self._core.list_node(_request_timeout=NODE_MEMORY_REQUEST_SECONDS).items:
+            resources = (node.status.allocatable if node.status else {}) or {}
+            nodes[node.metadata.name] = [int(quantity(resources.get("memory", "0"))), 0, {}]
+        continuation = None
+        while True:
+            response = self._core.list_pod_for_all_namespaces(
+                field_selector="status.phase!=Succeeded,status.phase!=Failed",
+                limit=500, _continue=continuation,
+                _request_timeout=NODE_MEMORY_REQUEST_SECONDS)
+            for pod in response.items:
+                if pod.status and pod.status.phase in {"Succeeded", "Failed"}:
+                    continue
+                node = pod.spec.node_name
+                if not node or node not in nodes:
+                    continue
+                _cpu, memory = effective_pod_requests(pod)
+                memory = int(memory)
+                nodes[node][1] += memory
+                cell_id = cell_id_from_namespace(pod.metadata.namespace)
+                if cell_id and JOB_KIND_LABEL not in (pod.metadata.labels or {}):
+                    cells = nodes[node][2]
+                    cells[cell_id] = cells.get(cell_id, 0) + memory
+            continuation = response.metadata._continue if response.metadata else None
+            if not continuation:
+                break
+        return {name: (allocatable, reserved, cells) for name, (allocatable, reserved, cells) in nodes.items()}
 
     def capacity_inputs(
         self, *, csi_driver: str, shared_policy: SharedWorkerPolicy | None = None
@@ -1355,7 +1430,7 @@ class ClusterClient:
             namespace = pv_namespace.get(pv_name) if pv_name else None
             attachments.append(AttachmentReservation(node=node, volume=pv_name or attachment.metadata.name,
                                                      cell_id=cell_id_from_namespace(namespace)))
-            if namespace is None or not namespace.startswith(NAMESPACE_PREFIX):
+            if namespace is None or cell_id_from_namespace(namespace) is None:
                 non_cell_attachments[node] = non_cell_attachments.get(node, 0) + 1
 
         reserved_nodes = (set(allocatable) | set(attachments_used)) - general_nodes

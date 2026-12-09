@@ -310,6 +310,9 @@ class ClusterObservation:
     """
 
     namespace_exists: bool = False
+    # D7: a namespace exists under the cell's other name, labelled or not. It fails
+    # closed as an identity conflict, because either name may hold the cell's data.
+    namespace_twin_exists: bool = False
     namespace_cell_label: str | None = None
     namespace_import_registration: bool = False
     # D4: whether enrolment labelled the namespace for protected exports. The platform owns the label.
@@ -367,6 +370,9 @@ class ClusterObservation:
     statefulset_backup_retry_after: datetime | None = None
     statefulset_backup_retry_minutes: int | None = None
     statefulset_render_digest: str | None = None
+    # The applied template's EXOMEM_MEDIA_ENGINES: which media engines the
+    # cell currently renders, for decisions that must not flap back.
+    statefulset_media_engines: str | None = None
     # D3: an hourly backup's recorded outcome (its snapshot id, or "failed").
     # While set, the hold only removes its clone and snapshot.
     statefulset_backup_outcome: str | None = None

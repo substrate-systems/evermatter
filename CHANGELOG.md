@@ -5,6 +5,96 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.231.0](https://github.com/substrate-systems/evermatter/compare/v0.230.0...v0.231.0) (2026-12-08)
+
+
+### What's new
+
+- **Cloud downloads give you a link**
+
+  On Evermatter Cloud\, asking your assistant for a stored file now gives you a link to download it\.
+
+- **Transcripts no longer skip speech**
+
+  Recordings transcribed without a graphics card\, including in Evermatter Cloud\, no longer lose stretches of speech and finish sooner\, so transcribing one again recovers what was missed\.
+
+- **Index folders are easier to browse**
+
+  Index pages now name each folder in plain text instead of linking to a folder that has no page\.
+
+- **Collections left in files move in later**
+
+  If a collection stays in note files after your vault switches to the new storage\, your assistant can move it in\, and anything it cannot carry waits for your confirmation\.
+
+
+### Features
+
+* **cloud:** give a person a download link from Cloud ([#3853](https://github.com/substrate-systems/evermatter/issues/3853)) ([fdc1ca4](https://github.com/substrate-systems/evermatter/commit/fdc1ca4c982c5bf308b8478dda8cee01397f87d9))
+* **media:** show stored images to agents on Cloud cells that select images ([#3864](https://github.com/substrate-systems/evermatter/issues/3864)) ([d2ac7ff](https://github.com/substrate-systems/evermatter/commit/d2ac7ffb87e411585c4ee443f72c95560750d5e0))
+* **store-mode:** move leftover file collections into a store-mode vault ([#3805](https://github.com/substrate-systems/evermatter/issues/3805)) ([5145670](https://github.com/substrate-systems/evermatter/commit/51456705dcb46a647fb8cd649e13227ec0d796ca))
+
+
+### Bug Fixes
+
+* **bench:** play every vault suite case on a real store-mode copy ([#3875](https://github.com/substrate-systems/evermatter/issues/3875)) ([7b982df](https://github.com/substrate-systems/evermatter/commit/7b982df2c2a299445755553319570c7acf5eb7f8))
+* **layout:** name folders in index pages and drop nested-only text ([#3870](https://github.com/substrate-systems/evermatter/issues/3870)) ([6bd6bd0](https://github.com/substrate-systems/evermatter/commit/6bd6bd0fd7faf228862e72420a1747d6a9398380))
+* **sources:** send a recording's transcript fix to reprocessing ([#3883](https://github.com/substrate-systems/evermatter/issues/3883)) ([7a870d0](https://github.com/substrate-systems/evermatter/commit/7a870d07b31e223bfed661ef8b68856b7800edef))
+* **speech:** stop offline transcripts from dropping speech ([#3882](https://github.com/substrate-systems/evermatter/issues/3882)) ([0e7bd7d](https://github.com/substrate-systems/evermatter/commit/0e7bd7de17343e60d6ee72605a5e1f77f17ca5ff))
+
+
+## [0.230.0](https://github.com/substrate-systems/evermatter/compare/v0.229.0...v0.230.0) (2026-12-08)
+
+
+### What's new
+
+- **Attached files are kept while space remains**
+
+  A file you attach is now kept while the disk has real room\, a refused send can be tried again\, several files can go in one request\, and Evermatter warns you before the disk runs low\.
+
+- **Hidden pages no longer shape search order**
+
+  On new storage\, apps limited to part of your memory rank search results using only the pages they may see\, and see the activity log and index pages without the entries and counts of hidden pages\.
+
+- **Moving to the new folder names is safer**
+
+  Moving your data to the new Evermatter folder names now waits until your background service is really running again\, leaves unrelated services alone\, and tells you exactly which old setting to change\.
+
+- **Your goals reach new sessions at once**
+
+  Your assistant now sees your standing goals for the project you are working on as soon as a session starts\.
+
+- **Source list shows plain folder names**
+
+  The list of your saved sources by type now names each folder in plain words\, instead of a link that opened an empty page\.
+
+- **Memory answers give up on time**
+
+  When your machine is busy\, memory answers and session start now stop at their time limit and say what they left out\, instead of running long and arriving after your assistant stopped waiting\.
+
+- **Unclear saves are refused at once**
+
+  When Evermatter is busy\, an observation that is blank or split across lines\, or an edit that names a record or plan item by anything but its id\, is now refused right away instead of failing later\.
+
+
+### Features
+
+* **cloud:** call the Substrate API at its evermatter routes and host ([#3847](https://github.com/substrate-systems/evermatter/issues/3847)) ([63f35fa](https://github.com/substrate-systems/evermatter/commit/63f35fa0ee3e3af4c295a39f7b91dce928f4af62))
+* **platform:** route the OpenAI domain challenge to the Cloud gateway ([#3816](https://github.com/substrate-systems/evermatter/issues/3816)) ([3f77646](https://github.com/substrate-systems/evermatter/commit/3f77646865e97844f75cf26dd64cdd18b106e04f))
+* Serve a project's goals to the sessions that work in it ([#3768](https://github.com/substrate-systems/evermatter/issues/3768)) ([1caeb9e](https://github.com/substrate-systems/evermatter/commit/1caeb9e93a32b299076a8d6f75f3ec5491d823e8))
+* **store:** re-land restricted reads from one page cut per request ([#3792](https://github.com/substrate-systems/evermatter/issues/3792)) ([d29c31d](https://github.com/substrate-systems/evermatter/commit/d29c31da6686ac6bcf17e0fa92fe3ba8c9a6b46e))
+
+
+### Bug Fixes
+
+* **budget:** hold the request budget on the stages that ran past it ([#3828](https://github.com/substrate-systems/evermatter/issues/3828)) ([d197175](https://github.com/substrate-systems/evermatter/commit/d197175c2c925ae3e0472e28a862852bdf848fcc))
+* **cloud:** start no upgrade while the deploy tier's admission is down ([#3865](https://github.com/substrate-systems/evermatter/issues/3865)) ([2bd33aa](https://github.com/substrate-systems/evermatter/commit/2bd33aa806334ebe299bf49372607a5dd0cfac0f))
+* **intake:** refuse a busy save that its commit is certain to refuse before it queues ([#3744](https://github.com/substrate-systems/evermatter/issues/3744)) ([5b94d6d](https://github.com/substrate-systems/evermatter/commit/5b94d6de70689e2a4c3e3e05fdf5022bf7801429))
+* **layout:** wait for a readable layout before media children start, and fix root-layout leftovers ([#3787](https://github.com/substrate-systems/evermatter/issues/3787)) ([6560330](https://github.com/substrate-systems/evermatter/commit/656033073beb6d4aecf21e76ededf79303b16a31))
+* **records:** retry a store-mode flip while an import reads its source ([#3863](https://github.com/substrate-systems/evermatter/issues/3863)) ([7552ae0](https://github.com/substrate-systems/evermatter/commit/7552ae059f27dff2009848bc7886f54eda1f6a89))
+* **state:** make move-state count a service as up only when it stays running ([#3855](https://github.com/substrate-systems/evermatter/issues/3855)) ([81b1f07](https://github.com/substrate-systems/evermatter/commit/81b1f0792a536e55b2992b55c85287603816ef55))
+* **uploads:** keep originals until the disk is full, and take several files per ticket call ([#3767](https://github.com/substrate-systems/evermatter/issues/3767)) ([8849b73](https://github.com/substrate-systems/evermatter/commit/8849b7319fb7e3512f6e703abff5a3fa2d7ec349))
+
+
 ## [0.229.0](https://github.com/substrate-systems/evermatter/compare/v0.228.0...v0.229.0) (2026-12-08)
 
 

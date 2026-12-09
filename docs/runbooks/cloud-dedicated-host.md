@@ -461,7 +461,7 @@ Expected result: `cat /proc/mdstat` shows every array rebuilding, then `[UU]`.
 A `RESOLVED: cell-array-degraded` email follows within a few minutes of the
 rebuild finishing. After the last `site.yml` run, every peer holds the host's new public key and the tunnel is up.
 The removed disk held the old WireGuard key, the agent token
-(`/etc/rancher/k3s/config.yaml`) and the agent's kubelet client certificate
+(`/etc/rancher/k3s/join-token`) and the agent's kubelet client certificate
 unencrypted. Unless the provider confirms that it destroyed the disk,
 [rotate the agent token](#rotate-the-agent-token), then
 [the client CA](#rotate-the-client-ca).
@@ -1015,6 +1015,147 @@ those disks. Unless the wipe is confirmed,
 [the client CA](#rotate-the-client-ca): `blkdiscard` and an empty
 `blkid --probe` do not prove erasure.
 
+
+## Rotate the server token and etcd upload key
+
+`infra/scripts/rotate_k3s_credentials.py` rotates the K3s server token and the
+etcd snapshot upload key together, as steps 06 to 21 of one procedure. It does
+not rotate the agent token: use [Rotate the agent token](#rotate-the-agent-token)
+for that. It does not rotate a CA either.
+
+The operator runs it outside any agent session, and only after the whole
+credential-custody programme has landed. Another programme owns that work. It
+has four parts:
+
+- root SSH leaves agent enrolment;
+- the SOPS age identity moves to operator-only custody;
+- the HCP Terraform state of the durability root becomes operator-only, because
+  step 12 escrows the new upload key from that state's outputs;
+- decrypts run where agents cannot reach.
+
+Until all four land, a rotation leaves the new values readable by an agent with
+production access. Agents run as the operator's own OS user, so the places this
+procedure uses are agent-reachable until then too: the work directory
+`/run/user/$UID/k3s-rotation` holds the saved Terraform plan and step 15's
+plaintext variables, and step 4 puts `TF_TOKEN_app_terraform_io` in the
+operator's shell. The custody programme names where they move.
+
+The script prints one content-free line per step: its outcome, counts, HTTP
+codes and Terraform's plan summary, never a value. It keeps its non-secret step
+state on disk in `--state-dir`, and the saved Terraform plan and other secret
+temporaries only in the tmpfs `--work-dir`. A rerun with the same arguments
+skips completed steps.
+
+### Arguments
+
+The subcommands are `run` (every step not yet done), `step <id>` (one step) and
+`status` (which steps are done; takes `--version` and `--previous-version`, or
+`--state-dir`). `run` and `step` take:
+
+- `--version`: the new version, for example `v3`. Every target ciphertext of
+  this version must be new.
+- `--previous-version`: the version the server runs now. Step 17 probes the
+  read-only `/v1-k3s/encrypt/status` route, which needs the server role, and
+  expects 401 for it.
+- `--server`: the server's NetBird address.
+- `--since`: an RFC 3339 time from before the leak or the last trusted
+  snapshot. Step 20 checks every snapshot object written since.
+- `--work-dir`: a tmpfs or ramfs directory, for example
+  `/run/user/$UID/k3s-rotation`. The script refuses any other filesystem.
+- `--state-dir`: where the step state lives across reboots. The default is
+  `${XDG_STATE_HOME:-~/.local/state}/exomem/k3s-credential-rotation/<previous>-to-<version>`,
+  for example `.../v2-to-v3`, so each rotation keeps its own record. Keep it
+  after the rotation: a later restore reads step 14's time from it, and the
+  next rotation writes a directory of its own.
+- `--age-recipient`: an age public key that the new ciphertexts are sealed to.
+  Repeat it for each recipient. The script needs at least one, prints them all
+  before the first step, and ignores `SOPS_AGE_RECIPIENTS` in its environment.
+- `--node-command`: the transport to the server as a JSON argv list. The
+  default is `["ssh", "-T", "exomem-admin@<server>", "sudo"]`. The rehearsal
+  passes its container command.
+- `--escrow-source`: `sops` (the default) reads values from
+  `infra/secrets/escrow/`. `plain-dir:PATH` is for the rehearsal only.
+- `--restore-key-version`: the escrowed restore key version for steps 19 and 20.
+  The default is `v1`.
+- `--group-vars`: the group variables that give the S3 endpoint, region and
+  bucket. The default is `infra/ansible/group_vars/hosted_nodes.yml`.
+- `--repo-root`: the worktree. The default is the script's own checkout.
+
+### Procedure
+
+1. Search the incident transcripts for reads of the server's CA material, by
+   path only: `grep -c -E '/var/lib/rancher/k3s/server/(tls|cred|db)' <transcripts>`.
+   Expect 0.
+2. List who reaches port 6443 over NetBird. The server token alone fetches the
+   bootstrap data, CA keys and secrets-encryption key included, from
+   `/v1-k3s/server-bootstrap`. If step 1 found a read, or the token reached
+   anyone who can also reach 6443, stop. Rotate the client CA and run
+   `k3s secrets-encrypt rotate-keys` as separate work first.
+3. Create a worktree from `origin/main` and check that `git status --short`
+   prints nothing.
+4. Set `SOPS_AGE_KEY_FILE`, `TF_CLOUD_ORGANIZATION` and
+   `TF_TOKEN_app_terraform_io` in your shell. Until custody lands, an agent
+   session of your OS user can read them there.
+5. Start the rotation:
+
+   ```bash
+   infra/scripts/rotate_k3s_credentials.py run --version v3 --previous-version v2 \
+     --server <server> --since <RFC 3339 time> --work-dir "/run/user/$UID/k3s-rotation" \
+     --age-recipient <operator age public key>
+   ```
+
+   Check that the `recipients:` line names exactly the operator-only
+   recipients. If it does not, press Ctrl-C before step 06 ends.
+6. Wait for the run to stop after `step 13-select-version: done`. Steps 06 to
+   12 take the pre-rotation snapshot, escrow the new server token, wait for an
+   upload, plan and apply the upload-key replacement, and escrow the new key.
+   Step 10 refuses any plan other than `Plan: 1 to add, 0 to change, 1 to destroy.`
+7. Update the B2 key watcher's pinned set as in
+   [cloud-key-custody.md](cloud-key-custody.md). In your copy of the pinned
+   set, replace the old upload key's ID with the new one. Then run
+   `gh secret set KEY_WATCHER_PINNED_SET --env key-watcher < <your file>` and
+   `gh workflow run b2-key-watcher.yml`.
+8. Push the branch that step 13 committed, and open the selection pull request.
+   Get it reviewed, but do not merge it yet.
+9. Freeze production convergence. From now until the merge in step 11, no
+   session runs `site.yml` or a gate. The freeze is text only.
+10. Run the same command as in step 5 again. Steps 14 to 17 rotate the running
+    server token, converge the fleet, save the bootstrap data again, restart
+    the server and probe both tokens on `/v1-k3s/encrypt/status`, which needs
+    the server role. Step 17 expects 401 for the previous version and 200 for
+    the new one.
+11. As soon as `step 17-probe-tokens: done` prints, merge the selection pull
+    request. Nothing after step 17 can undo the rotation.
+12. Let the run finish steps 18 to 21: a post-rotation snapshot, the bucket
+    check, the tamper check and the next scheduled upload. Step 21 waits for
+    the next scheduled snapshot, up to 30 minutes.
+13. Run the governed gate twice. The freeze ended with the merge in step 11.
+    Expect the second pass to report no change.
+14. Ask the operator for an explicit go to delete the pre-rotation snapshots.
+    This cannot be undone.
+15. With that go, delete the pre-rotation snapshot objects in the B2 console.
+    No etcd key has `deleteFiles`.
+16. Delete the local `pre-credential-rotation` snapshot on the server.
+17. Keep the previous version's escrow only while an S3 snapshot still needs
+    it.
+
+If a step fails, the script prints `failed` or `refused` and the next action.
+For step 14 to 16 failures (wrong token, `newer than datastore`, a re-save that
+refuses), follow the failure branches of
+[Rotate the agent token](#rotate-the-agent-token), with the server token's
+escrow files.
+
+After a reboot or a lost session, run the same command again. The state
+directory survives the reboot, so the run continues at the first step that is
+not done. A ciphertext that this rotation already wrote, with the digest the
+state file records, is kept as it is, and no new value is generated. A Terraform
+plan lost with the tmpfs makes step 11 refuse once. The next run plans again.
+
+Expected result: the run ends with `step 21-scheduled-upload: done`, and the
+governed gate's second pass reports no change. The key watcher reports
+`0 active`. On `/v1-k3s/encrypt/status`, which needs the server role, the old
+token gets 401 and the new one 200.
+
 ## Rotate the agent token
 
 Rotate `k3s_agent_token` when a disk that held it leaves your custody unwiped.
@@ -1047,7 +1188,7 @@ on a disposable cluster.
    - for the first selection of an agent token, the old credential is the selected server token's escrow file, for example `k3s-server-token.v1.sops.json`, because agents used the server token until an agent token was set. The new token is `k3s-agent-token.v1.sops.json`.
 
    ```bash
-   escrow=infra/secrets/escrow/k3s-agent-token.v1.sops.json
+   escrow=infra/secrets/escrow/k3s-agent-token.v2.sops.json
    sops decrypt --extract '["token"]' "$escrow" \
      | ssh exomem-admin@<server> 'read -r token; printf "user = \"node:%s\"\n" "$token" \
        | sudo curl -sS -o /dev/null -w "%{http_code}\n" -K - \
@@ -1208,7 +1349,7 @@ Steps:
    )
    ```
 
-2. Take an etcd snapshot now, and record the name it prints: `ssh exomem-admin@<server> 'sudo k3s etcd-snapshot save --name pre-client-ca-rotation'`.
+2. Take an etcd snapshot now, and record the name it prints: `ssh exomem-admin@<server> 'sudo /usr/local/sbin/exomem-k3s-etcd-snapshot save --name pre-client-ca-rotation'`. Use the helper rather than `k3s etcd-snapshot` directly: the shell command sends its own S3 credentials, and the helper loads the root-only environment file first.
 3. Load a new client CA on the server, and record the directory it prints: `ssh exomem-admin@<server> 'sudo /usr/local/sbin/exomem-k3s-rotate-client-ca'`.
 
 After step 3 succeeds, continue to step 4; to back out, undo after step 7.

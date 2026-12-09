@@ -457,6 +457,10 @@ class Command:
     #: step or a credential must not run later than its caller expects. Within a declaring command,
     #: `commands.busy_intake_applies` decides per operation (`OperationEntry.queues_when_busy`).
     busy_intake: bool = False
+    #: A command with a write that the intake receipts when its outcome is unconfirmed, without queueing it when the
+    #: boundary is busy (`OperationEntry.receipted`). The rows declare it; `commands.receipted_intake_applies` decides
+    #: per operation.
+    receipted_intake: bool = False
     #: A queueable save (`busy_intake`) that can set any frontmatter field of an existing page it names,
     #: a collection manifest's declared fields included. Queued, it can change what a collection declares
     #: before a later save replays, so `commands.declared_refusal_before_queueing` refuses no declared value
@@ -604,6 +608,7 @@ def resolve_invocation(
     strict: bool = True,
     subject: str | None = None,
     sibling: str | None = None,
+    operation_label: str | None = None,
 ) -> tuple[Command, dict[str, typing.Any]]:
     """Resolve one public call to its command and the arguments a direct call would carry.
 
@@ -616,6 +621,7 @@ def resolve_invocation(
     is the server's `strict_input_validation`, which FastMCP applies to the grouped call.
     `subject` is how a type refusal names the call, for a caller whose tool is not the rendering.
     `sibling` is the tool that such a caller sends the operation's other side to, which a wrong-side refusal names.
+    `operation_label` is the public operation name that caller gave, when it differs from the rendering's kind.
 
     Raises the command's own refusal for arguments the rendering does not carry, and
     `UnresolvedInvocation` for a name nothing resolves: a name that routes no call
@@ -675,7 +681,8 @@ def resolve_invocation(
                     flat.setdefault(constraint.path[0], constraint.value)
     try:
         return _resolve_rendered(command, rendering, arguments, carried, tool_arguments,
-                                 parsed, strict=strict, subject=subject, sibling=sibling)
+                                 parsed, strict=strict, subject=subject, sibling=sibling,
+                                 operation_label=operation_label)
     except OpError as error:
         error.command = command
         error.arguments = flat
@@ -683,8 +690,66 @@ def resolve_invocation(
         raise
 
 
+_MISSING_ARGUMENT = object()
+
+
+def _argument_path_value(arguments: Mapping[str, typing.Any], path: tuple[str, ...]) -> object:
+    current: object = arguments
+    for part in path:
+        if not isinstance(current, Mapping) or part not in current:
+            return _MISSING_ARGUMENT
+        current = current[part]
+    return current
+
+
+def _json_literal(value: object) -> str:
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+def _join_clauses(parts: list[str]) -> str:
+    if len(parts) <= 2:
+        return " and ".join(parts)
+    return ", ".join(parts[:-1]) + ", and " + parts[-1]
+
+
+def _selection_guidance(rendering, kind: str, fields: Mapping[str, typing.Any]) -> tuple[str, str] | None:
+    """The current constraint state and the change that admits this rendering's nearest variant."""
+    variants = [variant for variant in rendering.variants if variant.kind == kind]
+    if not variants:
+        return None
+
+    def failed_constraints(variant) -> tuple[operation_entries.LiteralConstraint, ...]:
+        return tuple(constraint for constraint in variant.constraints if not constraint.matches(fields))
+
+    variant = min(variants, key=lambda item: len(failed_constraints(item)))
+    failed = failed_constraints(variant)
+    if not failed:
+        return None
+    aliases = {leaf: wire for wire, leaf in rendering.field_aliases}
+    states = []
+    changes = []
+    for constraint in failed:
+        wire_path = (aliases.get(constraint.path[0], constraint.path[0]), *constraint.path[1:])
+        path_text = ".".join(wire_path)
+        constraint_text = _json_literal(constraint.value)
+        current = _argument_path_value(fields, constraint.path)
+        if current is _MISSING_ARGUMENT:
+            required = "" if constraint.value is None else f"={constraint_text}"
+            states.append(f"without {path_text}{required}")
+        elif current is None or isinstance(current, (bool, int, float, str)):
+            states.append(f"with {path_text}={_json_literal(current)}")
+        else:
+            states.append(f"with {path_text} set")
+        if constraint.allow_omitted or constraint.implied:
+            changes.append(f"leave out {path_text}")
+        else:
+            changes.append(f"set {path_text}={constraint_text}")
+    return _join_clauses(states), _join_clauses(changes)
+
+
 def _resolve_rendered(command, rendering, arguments, carried, tool_arguments, parsed, *, strict, subject=None,
-                      sibling=None):
+                      sibling=None, operation_label=None):
     """Validate business fields after the public discriminator selects its command."""
     from .cli_ops import argument_misfit_text
 
@@ -706,7 +771,14 @@ def _resolve_rendered(command, rendering, arguments, carried, tool_arguments, pa
             # surface, and a grouped call names the rendering.
             to = sibling or ("/".join(capabilities.active_tools(command.name, other_side.effect))
                              if capabilities.current_tool_shape() != "grouped" else "") or other_side.name
-            rules.refuse(f"{kind} is not a {rendering.effect} operation: send it to {to}")
+            guidance = _selection_guidance(rendering, kind, fields)
+            kind_text = operation_label or kind
+            if guidance is None:
+                rules.refuse(f"{kind_text} is not a {rendering.effect} operation: send it to {to}")
+            state, change = guidance
+            rules.refuse(
+                f"{kind_text} {state} is a {other_side.effect} operation: send it to {to}, or {change} here instead."
+            )
         if hint := rendering.constraint_hint(kind):
             rules.refuse(hint)
         rules.refuse(f"{subject or rendering.name} takes {label} as one of: {', '.join(rendering.kinds)}")
@@ -1217,6 +1289,7 @@ def bind_vault(
                     )
                 # Last, after the egress filter: the notice is the gateway's own text, never vault content.
                 result = with_service_notice(result)
+                result = with_disk_warning(result, tool_name, principal, injected[0])
                 result = with_update_notice(result, injected[0])
                 call_spans.record_span_since("command.postfilter", "command.leaf_done")
                 _log_tool_success(
@@ -1554,6 +1627,30 @@ def gateway_client_context() -> str | None:
     return value if value in prominence.CONTEXTS else None
 
 
+def gateway_app_origin() -> str | None:
+    """The person-facing app origin the Cloud gateway declared for this request, or None.
+
+    Cloud mode only, for the reason `cloud_cell.GATEWAY_APP_ORIGIN_HEADER` gives. Only a strict
+    `https` origin is returned — scheme, host and an optional port, with no userinfo, path, query
+    or fragment — so a reply never builds a link on a caller-shaped value. The origin tunes the
+    reply's handoff only; it is never a tool argument or part of a tool schema.
+    """
+    from . import cloud_cell, cloud_origin
+
+    if not cloud_cell.cloud_mode_enabled():
+        return None
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return None
+    try:
+        value = wire_headers.read(dependencies.get_http_headers().get, cloud_cell.GATEWAY_APP_ORIGIN_HEADER)
+    except (LookupError, RuntimeError):
+        return None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return cloud_origin.https_origin(value)
+
+
 _service_notice_ignored_logged = False
 
 
@@ -1616,6 +1713,39 @@ def with_service_notice(result: typing.Any) -> typing.Any:
     if notice is None:
         return result
     return {key: item for key, item in result.items() if key != "service_notice"} | {"service_notice": notice}
+
+
+#: The two replies that open a session with the owner's assistant: the one place to say the disk is running low.
+DISK_WARNING_COMMANDS = frozenset({"bootstrap", "activate_context"})
+
+
+def with_disk_warning(result: typing.Any, command_name: str, principal: typing.Any, vault_root: Path) -> typing.Any:
+    """`result` with `disk_warning` as a field when the local owner's disk is near its floor or a save waits too long.
+
+    Only the owner of a local personal service hears it: a cloud cell's disk belongs to its host, and another
+    principal's assistant cannot act on it. Like the service notice, it is the service's own text, copied in and
+    never changed in place. Any failure reading the disk leaves the reply as it was.
+    """
+    from . import cloud_cell
+    from .governance import principal as principal_module
+
+    if (
+        not isinstance(result, dict)
+        or command_name not in DISK_WARNING_COMMANDS
+        or cloud_cell.cloud_mode_enabled()
+        or principal.audience_id != principal_module.OWNER_AUDIENCE
+    ):
+        return result
+    from . import disk_report
+
+    try:
+        line = disk_report.warning(vault_root)
+    except Exception:  # noqa: BLE001 - the line is a courtesy; it must not fail the call
+        _log.debug("disk warning skipped", exc_info=True)
+        return result
+    if line is None:
+        return result
+    return {key: item for key, item in result.items() if key != "disk_warning"} | {"disk_warning": line}
 
 
 def gateway_app_id() -> str | None:

@@ -122,6 +122,9 @@ def test_embedding_upsert_status_distinguishes_completed_and_degraded(
         def upsert_semantic_units(self, *_args) -> None:
             return None
 
+        def stored_states(self, _paths):
+            return {}
+
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: _Index())
 
     completed = embeddings.upsert_after_write_status(tmp_path, [target])
@@ -196,6 +199,9 @@ def test_embedding_legacy_bool_ignores_claim_auxiliary_only_failure(
 
         def upsert_semantic_units(self, *_args) -> None:
             return None
+
+        def stored_states(self, _paths):
+            return {}
 
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: _Index())
     monkeypatch.setattr(claims, "claim_level_enabled", lambda: True)

@@ -21,6 +21,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import asyncpg
+import urllib3.exceptions
+from keycustodian.cells import namespace_names
 from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
 
@@ -91,6 +93,7 @@ from .manifests import (
     CANDIDATE_SINCE_ANNOTATION,
     CLONE_CLAIM_NAME,
     GATEWAY_NAMESPACE,
+    IMAGE_VIEW_RAISE_MIB,
     JOB_EGRESS_POLICY,
     RENDER_VERSION,
     SNAPSHOT_ID_RE,
@@ -109,7 +112,9 @@ from .manifests import (
     clone_claim_name,
     dedicated_placement,
     hold_job_name,
+    memory_mib,
     namespace_name,
+    raise_memory,
     render_backup_family_secret,
     render_backup_job,
     render_cell_manifests,
@@ -599,6 +604,10 @@ class ClusterConfig:
     # here only after it is on in each existing cell through the selection above, so the
     # default changes no existing cell's render. An empty default renders as before.
     media_engine_fleet_default: tuple[str, ...] = ()
+    # Engines a pass refused per cell — e.g. `images` where the cell's node cannot fit
+    # the decode budget's raise. Recomputed each pass; the rendered set is the selection
+    # minus the denial, so a lifted refusal re-renders the cell.
+    media_engine_denials: Mapping[str, frozenset[str]] = field(default_factory=dict)
     # erase-captured-source: identity system -> the cells whose owner enabled erasure for it.
     # A selection with no fleet default, because each cell's enablement is its owner's decision.
     source_erasure_cell_ids: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -716,7 +725,8 @@ class ClusterConfig:
         identity, and a deleted cell still loses its bundle."""
         return self.media_edge is not None or self.media_key_columns
 
-    def workload_for_cell(self, cell_id: str) -> tuple[ResourceSettings, dict]:
+    def base_workload_for_cell(self, cell_id: str) -> tuple[ResourceSettings, dict]:
+        """The cell's pod resources before any media-engine raise."""
         if cell_id in self.dedicated_cell_ids:
             return self.resources, dedicated_placement(cell_id)
         policy = self.shared_worker
@@ -729,6 +739,18 @@ class ClusterConfig:
             }
         return self.resources, {}
 
+    def workload_for_cell(self, cell_id: str) -> tuple[ResourceSettings, dict]:
+        resources, placement = self.base_workload_for_cell(cell_id)
+        if "images" in self.media_engines_for_cell(cell_id).split(","):
+            # The decode child's budget must be scheduler-visible, or a node could
+            # overcommit the memory the child's VmData limit grants it.
+            resources = dataclass_replace(
+                resources,
+                memory_request=raise_memory(resources.memory_request, IMAGE_VIEW_RAISE_MIB),
+                memory_limit=raise_memory(resources.memory_limit, IMAGE_VIEW_RAISE_MIB),
+            )
+        return resources, placement
+
     def artifact_broker_for_cell(self, cell_id: str) -> str:
         selected = self.artifact_broker_all_cells or cell_id in self.artifact_broker_cell_ids
         return self.artifact_broker_url if selected else ""
@@ -739,7 +761,7 @@ class ClusterConfig:
     def export_executor_for(self, observation: ClusterObservation) -> str:
         """The executor URL for a cell's protected exports; "" until the switch is on and enrolment labelled the
         namespace. It is not part of the render digest: only an export applies the policy and Jobs that use it."""
-        return self.export_executor_url if observation.namespace_protected_exports else ""
+        return (self.export_executor_url if observation.namespace_protected_exports and self.enforce_pod_templates else "")
 
     def media_slot_for_cell(self, cell_id: str) -> str:
         selected = self.media_slot_all_cells or cell_id in self.media_slot_cell_ids
@@ -754,7 +776,8 @@ class ClusterConfig:
         renders the same value however it is spelled and never re-renders a running cell.
         """
         own = {engine for engine, ids in self.media_engine_cell_ids.items() if cell_id in ids}
-        return ",".join(sorted(own | set(self.media_engine_fleet_default)))
+        denied = set(self.media_engine_denials.get(cell_id, ()))
+        return ",".join(sorted((own | set(self.media_engine_fleet_default)) - denied))
 
     def source_erasure_policy_for_cell(self, cell_id: str) -> str:
         """The cell's Source erasure policy as the runtime reads it; "" keeps erasure off."""
@@ -774,6 +797,7 @@ class ClusterGateway:
         self, cells: dict[str, str]
     ) -> dict[str, ClusterObservation | Exception]: ...  # pragma: no cover
     def apply_all(self, manifests: list[dict]) -> None: ...  # pragma: no cover
+    def probe_image_admission(self, namespace: str, image: str) -> None: ...  # pragma: no cover
     def qualified_cell_images(self) -> frozenset[str]: ...  # pragma: no cover
     def backup_retention_floor(self) -> str | None: ...  # pragma: no cover
     def delete_namespace(self, name: str) -> None: ...  # pragma: no cover
@@ -795,8 +819,7 @@ class ClusterGateway:
     def retain_volume(self, name: str) -> None: ...  # pragma: no cover
     def delete_claim(self, namespace: str) -> None: ...  # pragma: no cover
     def run_job(self, manifest: dict) -> None: ...  # pragma: no cover
-    def namespace_absent(self, name: str) -> bool: ...  # pragma: no cover
-    def pv_absent_for_namespace(self, namespace: str) -> bool: ...  # pragma: no cover
+    def cell_volumes_absent(self, cell_id: str) -> bool: ...  # pragma: no cover
     def source_logical_volume(self, local: LocalStorage, volume_id: str, node: str | None) -> dict: ...  # pragma: no cover
     def logical_volume(self, local: LocalStorage, name: str) -> dict: ...  # pragma: no cover
     def patch_logical_volume(self, local: LocalStorage, name: str, spec: dict) -> None: ...  # pragma: no cover
@@ -808,6 +831,7 @@ class ClusterGateway:
     def capacity_inputs(
         self, *, csi_driver: str, shared_policy: SharedWorkerPolicy | None = None
     ) -> CapacityObservation: ...  # pragma: no cover
+    def node_memory(self) -> dict[str, tuple[int, int, dict[str, int]]]: ...  # pragma: no cover
     def local_capacity_inputs(self, local: LocalStorage) -> LocalCapacityObservation: ...  # pragma: no cover
     def list_break_glass_bindings(self, role: str, ttl_label: str) -> list[OpeningBinding]: ...  # pragma: no cover
     def read_secret_value(self, namespace: str, name: str, key: str) -> str: ...  # pragma: no cover
@@ -903,8 +927,8 @@ def _augment_deletion_observation(
     instead of) the existing Hetzner-volume-by-id check.
     """
 
-    namespace_absent_confirmed = not observation.namespace_exists
-    namespace = namespace_name(row.cell_id)
+    # D7: neither of the cell's namespace names may remain.
+    namespace_absent_confirmed = not observation.namespace_exists and not observation.namespace_twin_exists
     # Probe in deletion order: an unavailable later service must not block
     # an earlier cleanup action. Unreached proofs stay false (fail closed).
     if storage.local is not None:
@@ -912,13 +936,17 @@ def _augment_deletion_observation(
         # the PVs claimed from the namespace, the cell's logical volume, its
         # snapshots and their clones must all be gone, unless they sit on a
         # node confirmed destroyed. The Hetzner check below still applies.
-        no_pv_claims_namespace = namespace_absent_confirmed and cell_data_absent(
-            _with_recent_absences(cluster.local_volume_state(storage.local), now or datetime.now(UTC),
-                                  memory or LoopMemory()),
-            namespace=namespace, volume_id=row.volume_id,
-        )
+        # Read local storage only once both namespaces are gone: deletion order, as before D7.
+        no_pv_claims_namespace = False
+        if namespace_absent_confirmed:
+            local_state = _with_recent_absences(cluster.local_volume_state(storage.local), now or datetime.now(UTC),
+                                                memory or LoopMemory())
+            no_pv_claims_namespace = all(
+                cell_data_absent(local_state, namespace=name, volume_id=row.volume_id)
+                for name in namespace_names(row.cell_id)
+            )
     else:
-        no_pv_claims_namespace = namespace_absent_confirmed and cluster.pv_absent_for_namespace(namespace)
+        no_pv_claims_namespace = namespace_absent_confirmed and cluster.cell_volumes_absent(row.cell_id)
     # Hetzner is asked only once the namespace and every PV claim are gone,
     # since the volume cannot be released before that.
     hetzner_volume_absent = row.volume_id is None or (
@@ -1250,6 +1278,47 @@ def _run_prepare_jobs(
                 # A slow or absent verifier makes every create wait the webhook's timeout (20 s) too, once per
                 # node and pass, so no more prepare Jobs are created in this pass. The next pass tries again.
                 return
+
+
+async def _probe_upgrade_candidates(
+    cluster: ClusterGateway,
+    rows: list[CellRow],
+    upgrade_candidates: set[str],
+    cell_image: str | None,
+) -> set[str]:
+    """The candidates whose target image change admission answered, bounded to one outage wait per pass."""
+
+    rows_by_id = {row.cell_id: row for row in rows}
+    probed: set[str] = set()
+    for candidate in sorted(upgrade_candidates):
+        target = target_image(rows_by_id[candidate], cell_image)
+        if target is None:
+            continue
+        try:
+            # A cell stopped for an upgrade that admission cannot admit stays down at least until the target apply.
+            await asyncio.to_thread(cluster.probe_image_admission, namespace_name(candidate), target)
+        except ApiException as error:
+            if _is_refusal(error):
+                logger.error(
+                    "cellctl: the image admission probe of cell %s was refused: status=%s reason=%s",
+                    candidate, error.status, error.reason,
+                )
+                # The real first target apply records the refusal through the existing TARGET_REJECTED path.
+                probed.add(candidate)
+                continue
+            logger.error(
+                "cellctl: the image admission probe of cell %s failed: status=%s reason=%s",
+                candidate, error.status, error.reason,
+            )
+            break
+        except urllib3.exceptions.HTTPError as error:
+            logger.error(
+                "cellctl: the image admission probe of cell %s could not reach the apiserver: %s",
+                candidate, type(error).__name__,
+            )
+            break
+        probed.add(candidate)
+    return probed
 
 
 def _select_backup_candidates(
@@ -2032,6 +2101,96 @@ def _media_edge_settled(
     return False
 
 
+async def _refuse_unfittable_image_cells(
+    cluster: ClusterGateway,
+    cluster_config: ClusterConfig,
+    rows: list[CellRow],
+    observations: dict[str, ClusterObservation],
+) -> ClusterConfig:
+    """Refuse `images` where the cell's node cannot fit the decode budget's raise.
+
+    A cell's local volume pins it to its node, so a raised request that node cannot
+    fit would leave the restarted pod Pending — a down cell. The refusal renders the
+    cell without the engine, with a warning naming the reason; a cell with no pinned
+    node yet is left to the scheduler, whose check is the raised request itself.
+
+    The accounting does not flap: a pod already scheduled on the node gets its
+    current request added back, because re-rendering replaces exactly that request.
+    Cells pinned to one node are checked together in a stable order — cells already
+    rendering the engine first, then by cell id — each admitted raise subtracted
+    before the next, so the same cells win on every pass. When the read itself
+    fails, a cell already rendering `images` keeps it; only a new selection waits
+    for a successful read.
+    """
+    selected = [
+        row.cell_id for row in rows
+        if row.desired_state != "deleted"
+        and "images" in cluster_config.media_engines_for_cell(row.cell_id).split(",")
+    ]
+    if not selected:
+        return cluster_config
+    by_node: dict[str, list[str]] = {}
+    for cell_id in selected:
+        observation = observations.get(cell_id)
+        node = (observation.pv_node or observation.pod_node) if observation is not None else None
+        if node:
+            by_node.setdefault(node, []).append(cell_id)
+    if not by_node:
+        return cluster_config
+
+    def renders_images(cell_id: str) -> bool:
+        observation = observations.get(cell_id)
+        engines = (observation.statefulset_media_engines or "") if observation is not None else ""
+        return "images" in engines.split(",")
+
+    denials: dict[str, frozenset[str]] = {}
+    mib = 1024 * 1024
+
+    def hold_new_selections(node: str, reason: str) -> None:
+        """A node that cannot be assessed: rendering cells keep the engine, new selections wait."""
+        waiting = [cell_id for cell_id in by_node[node] if not renders_images(cell_id)]
+        for cell_id in waiting:
+            denials[cell_id] = frozenset({"images"})
+        logger.warning(
+            "cellctl: cannot read node %s memory (%s); cells already rendering the image-view engine keep it, "
+            "a new selection waits for a successful read",
+            node, reason,
+        )
+
+    try:
+        fleet = await asyncio.to_thread(cluster.node_memory)
+    except Exception as error:  # noqa: BLE001 - a failed read must not undo an admitted decision
+        for node in sorted(by_node):
+            hold_new_selections(node, _describe_error(error))
+    else:
+        for node in sorted(by_node):
+            reading = fleet.get(node)
+            if reading is None:
+                hold_new_selections(node, "the node is absent from the fleet read")
+                continue
+            allocatable, reserved, cell_requests = reading
+            free = allocatable - reserved
+            # Cells already rendering first, then by cell id: the same cells win every pass.
+            ordered = sorted(by_node[node], key=lambda cell: (not renders_images(cell), cell))
+            for cell_id in ordered:
+                base, _placement = cluster_config.base_workload_for_cell(cell_id)
+                raised = (memory_mib(base.memory_request) + IMAGE_VIEW_RAISE_MIB) * mib
+                current = cell_requests.get(cell_id, 0)
+                needed = max(0, raised - current)
+                if free >= needed:
+                    free -= needed
+                    continue
+                denials[cell_id] = frozenset({"images"})
+                logger.warning(
+                    "cellctl: cell %s cannot run the image-view engine: node %s has %d MiB free of %d MiB "
+                    "allocatable, under the %d MiB the cell's raised request still needs",
+                    cell_id, node, free // mib, allocatable // mib, needed // mib,
+                )
+    if not denials:
+        return cluster_config
+    return dataclass_replace(cluster_config, media_engine_denials=denials)
+
+
 async def reconcile_once(
     connection: asyncpg.Connection,
     cluster: ClusterGateway,
@@ -2160,6 +2319,9 @@ async def reconcile_once(
     any_restoring = any(
         _restore_blocks_upgrades(row, observations[row.cell_id], rollout, now, config) for row in non_deleted_rows
     )
+    # The image-view engine's budget raise is scheduler-visible; a cell whose pinned
+    # node cannot fit the raise gets the engine refused rather than a pod stuck Pending.
+    cluster_config = await _refuse_unfittable_image_cells(cluster, cluster_config, rows, observations)
     render_digests = {
         row.cell_id: _compute_render_digest(
             row, cluster_config, secrets_config, _claim_class(cluster_config, observations[row.cell_id]),
@@ -2268,6 +2430,9 @@ async def reconcile_once(
             qualification=qualification,
         )
         _run_prepare_jobs(cluster, non_deleted_rows, observations, due, cell_image, now, config, qualification)
+        upgrade_candidates = await _probe_upgrade_candidates(
+            cluster, non_deleted_rows, upgrade_candidates, cell_image,
+        )
         await _publish_canary_wait(
             connection, rollout, non_deleted_rows, observations, cell_image, refused, frozenset(packing_cells),
             qualification,
