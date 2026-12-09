@@ -162,6 +162,8 @@ def test_local_listener_stamps_with_the_manager_proof_and_drops_forged_values() 
         assert _internal(seen[0]) == {
             INGRESS_STAMP_HEADER.decode(): "local",
             INGRESS_PROOF_HEADER.decode(): KEY,
+            "x-evermatter-internal-ingress": "local",
+            "x-evermatter-internal-ingress-proof": KEY,
         }
         assert seen[0].headers.get_list(INGRESS_STAMP_HEADER.decode()) == ["local"]
 
@@ -507,7 +509,12 @@ def test_serve_runs_both_listeners_on_one_ingress_and_stops_them_together(
             stamped = [_internal(request) for request in seen if request.url.path == "/mcp"]
             assert stamped == [
                 {},
-                {INGRESS_STAMP_HEADER.decode(): "local", INGRESS_PROOF_HEADER.decode(): KEY},
+                {
+                    INGRESS_STAMP_HEADER.decode(): "local",
+                    INGRESS_PROOF_HEADER.decode(): KEY,
+                    "x-evermatter-internal-ingress": "local",
+                    "x-evermatter-internal-ingress-proof": KEY,
+                },
             ]
             # A worker that cannot be restarted stops the supervisor; both doors close with it.
             supervisor.runtime.pid = 0

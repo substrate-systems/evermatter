@@ -24,7 +24,7 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import cloud_cell, cloud_origin
+from . import cloud_cell, cloud_origin, wire_headers
 from .cloud_restore_permission import CanonicalId, RestorePermission, verify_permission
 from .cloud_worker_identity import (
     BoundWorker,
@@ -129,9 +129,10 @@ class SubstrateSigner:
 
     async def _post(self, body: bytes, signature: str, timeout: float) -> str:
         reply = bytearray()
+        headers: dict[str, str] = {"content-type": "application/json"}
+        wire_headers.write(headers, EXECUTOR_SIGNATURE_HEADER, f"v1={signature}")
         async with asyncio.timeout(timeout), self.client.stream(
-            "POST", self.url, content=body, follow_redirects=False,
-            headers={EXECUTOR_SIGNATURE_HEADER: f"v1={signature}", "content-type": "application/json"},
+            "POST", self.url, content=body, follow_redirects=False, headers=headers,
         ) as response:
             if response.status_code == 409:
                 raise PermissionRefused("Substrate's journal does not hold this worker for a current restore")

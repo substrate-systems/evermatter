@@ -332,7 +332,8 @@ def send_alert(settings: Settings, transport: Transport, alert: str, active: boo
     try:
         status, _ = transport("POST", settings.alert_url, {
             "Content-Type": "application/json", "Accept": "application/json",
-            "X-Exomem-Alert-Transition": transition_id}, body)
+            "X-Exomem-Alert-Transition": transition_id,
+            "X-Evermatter-Alert-Transition": transition_id}, body)
     except OSError:
         status = 0
     if not 200 <= status < 300:

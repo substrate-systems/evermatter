@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 import jwt
 
 from . import client_artifacts as artifacts
+from . import wire_headers
 from .cloud_artifact_transport import (
     BROKER_PORT,
     FETCH_PATH,
@@ -267,15 +268,17 @@ class ArtifactBroker:
                 if disconnected in done:
                     return
                 staged = worker.result()
-                headers = [
-                    (b"content-length", str(staged.size).encode("ascii")),
-                    (b"content-type", transport_content_type(staged.content_type).encode("ascii")),
-                    (b"x-exomem-artifact-sha256", staged.sha256.encode("ascii")),
-                    (
-                        b"x-exomem-artifact-filename",
-                        encode_filename(staged.filename).encode("ascii"),
-                    ),
-                ]
+                headers = wire_headers.write_pairs(
+                    [
+                        (b"content-length", str(staged.size).encode("ascii")),
+                        (b"content-type", transport_content_type(staged.content_type).encode("ascii")),
+                        (b"x-exomem-artifact-sha256", staged.sha256.encode("ascii")),
+                        (
+                            b"x-exomem-artifact-filename",
+                            encode_filename(staged.filename).encode("ascii"),
+                        ),
+                    ]
+                )
                 started = True
                 await send({"type": "http.response.start", "status": 200, "headers": headers})
                 with staged.path.open("rb") as source:

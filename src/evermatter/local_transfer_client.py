@@ -52,6 +52,7 @@ def cancel_uploads(
         credential = authorization_carrier.consume()
         if not isinstance(credential, str):
             raise OpError("AUTHORIZATION_SESSION_UNAVAILABLE", "authorization session is unavailable")
+        # Kept on the exomem spelling only: this carrier's rename is owned by a separate change.
         headers[AUTHORIZATION_SESSION_HEADER_NAME] = credential
     else:
         authorization_carrier.discard()

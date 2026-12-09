@@ -380,6 +380,7 @@ def deliver_transition(transition: dict[str, Any], *, webhook_url: str, transiti
             "Content-Type": "application/json",
             "Accept": "application/json",
             "X-Exomem-Alert-Transition": transition_id,
+            "X-Evermatter-Alert-Transition": transition_id,
         },
     )
     opener = urllib.request.build_opener(NoRedirect())

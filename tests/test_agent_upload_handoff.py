@@ -318,6 +318,32 @@ def test_resumable_ticket_uses_shared_login_when_optional_cache_cannot_open(vaul
     assert claimed["principal"] == who
 
 
+def test_attach_sends_the_session_secret_under_both_spellings(upload_env, tmp_path, monkeypatch):
+    """While readers flip, the resumable client presents the secret twice."""
+    from evermatter import upload_handoff, upload_sessions
+
+    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 16)
+    data = b"a resumable part"
+    descriptor = _prepare(upload_env, data, size_bytes=len(data))
+    handoff = tmp_path / "handoff.json"
+    handoff.write_text(json.dumps(descriptor))
+    original = tmp_path / "recording.bin"
+    original.write_bytes(data)
+    presented: list[tuple[str | None, str | None]] = []
+
+    class Seen(_ASGISyncTransport):
+        def handle_request(self, request):
+            if request.method == "PATCH":
+                presented.append((request.headers.get(upload_sessions.SECRET_HEADER),
+                                  request.headers.get("Evermatter-Upload-Secret")))
+            return super().handle_request(request)
+
+    assert _attach_main(["--handoff-file", str(handoff), "--root", str(tmp_path), str(original)],
+                        transport=Seen(upload_env[-1])) == 0
+    assert presented and all(legacy is not None and legacy == renamed for legacy, renamed in presented)
+
+
 def test_attach_resumes_the_large_source_and_returns_one_verified_receipt(
     upload_env, tmp_path, monkeypatch, capsys,
 ):

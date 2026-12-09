@@ -173,6 +173,8 @@ def test_a_range_on_a_file_that_matches_its_cache_identity_reads_no_byte_outside
 
     assert response.status_code == 206 and response.content == data[100:200]
     assert response.headers["x-exomem-sha256"] == hashlib.sha256(data).hexdigest()
+    assert response.headers["x-evermatter-sha256"] == response.headers["x-exomem-sha256"]
+    assert response.headers["x-evermatter-size"] == response.headers["x-exomem-size"]
     assert reads.total == 100
 
 

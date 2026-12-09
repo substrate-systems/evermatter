@@ -1540,10 +1540,12 @@ class _CloudOriginalDownloadResponse(Response):
                     # Every answer, including a refused range, names the whole file's identity.
                     identity = {
                         **_RECOVERY_HEADERS,
-                        "x-exomem-sha256": descriptor["sha256"],
-                        "x-exomem-size": str(descriptor["size"]),
                         "content-disposition": "attachment; filename*=utf-8''" + quote(descriptor["file_name"], safe=""),
                     }
+                    # The identity headers go out under both spellings: the
+                    # gateway relays only the exomem ones to older clients.
+                    wire_headers.write(identity, "x-exomem-sha256", descriptor["sha256"])
+                    wire_headers.write(identity, "x-exomem-size", str(descriptor["size"]))
                     ranges = Headers(scope=scope).getlist("range")
                     if len(ranges) > 1 or "," in "".join(ranges):
                         # One slice is the contract; repeated Range headers or a multipart answer are not offered.
@@ -2215,10 +2217,8 @@ def register_transfer_routes(
             status_code=201,
             headers=_tus_headers(
                 session,
-                **{
-                    "Location": f"{upload_sessions.SESSIONS_PATH}/{session.id}",
-                    upload_sessions.SECRET_HEADER: secret,
-                },
+                Location=f"{upload_sessions.SESSIONS_PATH}/{session.id}",
+                **dict(wire_headers.write_pairs(((upload_sessions.SECRET_HEADER, secret),))),
             ),
         )
 

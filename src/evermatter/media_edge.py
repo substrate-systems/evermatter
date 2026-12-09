@@ -707,7 +707,8 @@ class MediaEdge:
         # A hide or a newer version makes this version non-current, and the bucket rule deletes a non-current one.
         current = await self.provider.head_name(key)
         status = STATUS_CURRENT if current is not None and current.file_id == version else STATUS_CONDEMNED
-        await response.empty(200, [(SIZE_HEADER, str(info.size)), (SHA256_HEADER, sha256), (STATUS_HEADER, status)])
+        await response.empty(200, wire_headers.write_pairs(
+            [(SIZE_HEADER, str(info.size)), (SHA256_HEADER, sha256), (STATUS_HEADER, status)]))
 
     async def _read(self, key: str, version: str, headers: Mapping[str, str], receive, response: _Response) -> None:
         byte_range = headers.get("range")

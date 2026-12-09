@@ -555,6 +555,7 @@ async def _send_refusal(send: Send, *, code: str) -> None:
             "headers": [
                 (b"content-type", b"application/json"),
                 (b"content-length", str(len(body)).encode()),
+                # Exomem spelling only: the error-code rename is owned by a separate change.
                 (b"x-exomem-error-code", code.encode()),
             ],
         }

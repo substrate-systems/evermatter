@@ -157,7 +157,9 @@ class EdgeStore:
     def upload(self, name: str, stream: BinaryIO, *, size: int, sha256: str) -> str:
         if not originals.is_sha256(name) or not originals.is_sha256(sha256) or size < 0:
             raise ValueError("invalid upload declaration")
-        declaration = {SIZE_HEADER: str(size), SHA256_HEADER: sha256}
+        declaration: dict[str, str] = {}
+        wire_headers.write(declaration, SIZE_HEADER, str(size))
+        wire_headers.write(declaration, SHA256_HEADER, sha256)
         path = f"{OBJECTS_PATH}{name}"
         with self._client("upload") as client:
             # The edge refuses an oversized object here, before the cell sends any byte.

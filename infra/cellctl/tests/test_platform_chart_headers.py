@@ -68,6 +68,13 @@ def _find(documents: list[dict[str, Any]], kind: str, name: str) -> dict[str, An
     raise AssertionError(f"no {kind} named {name!r} in rendered chart output")
 
 
+def _raw_document(rendered: str, kind: str, name: str) -> str:
+    for document in rendered.split("\n---\n"):
+        if f"kind: {kind}" in document and re.search(rf"(?m)^  name: {re.escape(name)}$", document):
+            return document
+    raise AssertionError(f"no raw {kind} named {name!r} in rendered chart output")
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_cloud_gateway_route_does_not_strip_x_real_ip() -> None:
     documents = _helm_template()
@@ -925,18 +932,36 @@ def test_reviewer_opt_in_does_not_enable_a_disabled_cloud_gateway() -> None:
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
-def test_the_cloud_ingress_sets_the_trusted_ingress_source_header_the_gateway_expects() -> None:
+@pytest.mark.parametrize(
+    ("header", "expected_keys"),
+    [
+        ("x-exomem-ingress-source", ["x-exomem-ingress-source", "x-evermatter-ingress-source"]),
+        ("x-evermatter-ingress-source", ["x-evermatter-ingress-source", "x-exomem-ingress-source"]),
+        ("ingress-source", ["ingress-source"]),
+    ],
+)
+def test_the_cloud_ingress_sets_the_trusted_ingress_source_header_the_gateway_expects(
+    header: str,
+    expected_keys: list[str],
+) -> None:
     # Without it the gateway skips its per-IP bucket. Traefik overwrites any
     # client-sent copy, and only Traefik pods reach the gateway.
-    documents = _helm_template()
+    args = [] if header == "x-exomem-ingress-source" else [
+        "--set-string", f"cloudGateway.trustedIngressSourceHeader={header}",
+    ]
+    result = _helm_render(*args)
+    assert result.returncode == 0, result.stderr
+    documents = [doc for doc in yaml.safe_load_all(result.stdout) if isinstance(doc, dict)]
     env = _gateway_env(documents)
-    header = env["EXOMEM_GATEWAY_TRUSTED_INGRESS_SOURCE_HEADER"]["value"]
+    configured = env["EXOMEM_GATEWAY_TRUSTED_INGRESS_SOURCE_HEADER"]["value"]
     value = env["EXOMEM_GATEWAY_TRUSTED_INGRESS_SOURCE_VALUE"]["value"]
-    assert header == "x-exomem-ingress-source"
+    assert configured == header
 
     middleware = _find(documents, "Middleware", "exomem-cloud-trusted-ingress")
     assert middleware["metadata"]["namespace"] == EDGE_NAMESPACE
-    assert middleware["spec"]["headers"]["customRequestHeaders"] == {header: value}
+    assert middleware["spec"]["headers"]["customRequestHeaders"] == {key: value for key in expected_keys}
+    raw = _raw_document(result.stdout, "Middleware", "exomem-cloud-trusted-ingress")
+    assert re.findall(r"(?m)^      ([a-z0-9-]+):", raw.split("customRequestHeaders:", 1)[1]) == expected_keys
     route = _find(documents, "IngressRoute", "exomem-cloud-gateway")
     for rule in route["spec"]["routes"]:
         assert rule["middlewares"] == [{"name": "exomem-cloud-trusted-ingress"}], rule["match"]

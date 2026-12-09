@@ -10,6 +10,13 @@
 {{- if and $certManager.enabled (ne $certManager.clusterResourceNamespace .Values.cellctl.namespace) }}
 {{- fail "cert-manager.clusterResourceNamespace must equal cellctl.namespace, where the ClusterIssuer's DNS-01 token is delivered" }}
 {{- end }}
+{{- $trustedIngressSourceHeader := .Values.cloudGateway.trustedIngressSourceHeader }}
+{{- $trustedIngressSourceTwin := "" }}
+{{- if hasPrefix "x-exomem-" $trustedIngressSourceHeader }}
+{{- $trustedIngressSourceTwin = printf "x-evermatter-%s" (trimPrefix "x-exomem-" $trustedIngressSourceHeader) }}
+{{- else if hasPrefix "x-evermatter-" $trustedIngressSourceHeader }}
+{{- $trustedIngressSourceTwin = printf "x-exomem-%s" (trimPrefix "x-evermatter-" $trustedIngressSourceHeader) }}
+{{- end }}
 # D11: cert-manager obtains the MCP hostname's certificate through an ACME
 # DNS-01 solver using a Cloudflare DNS-edit token, so the certificate lives
 # in a Secret and needs no volume. This assumes cert-manager's controller
@@ -119,7 +126,10 @@ metadata:
 spec:
   headers:
     customRequestHeaders:
-      {{ .Values.cloudGateway.trustedIngressSourceHeader }}: {{ .Values.cloudGateway.trustedIngressSourceValue | quote }}
+      {{ $trustedIngressSourceHeader }}: {{ .Values.cloudGateway.trustedIngressSourceValue | quote }}
+      {{- if $trustedIngressSourceTwin }}
+      {{ $trustedIngressSourceTwin }}: {{ .Values.cloudGateway.trustedIngressSourceValue | quote }}
+      {{- end }}
 {{- if .Values.cloudIngress.functionalHealthEnabled }}
 ---
 apiVersion: traefik.io/v1alpha1
