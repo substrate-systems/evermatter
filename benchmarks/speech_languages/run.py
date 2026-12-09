@@ -1453,6 +1453,7 @@ def cmd_run(args: argparse.Namespace) -> None:
 MAP_SETTINGS = HERE / "map-settings.json"
 MAP_PARTS = HERE / "map-parts.json"
 ECAPA_LABELS = HERE / "ecapa-labels.json"
+SAME_SPOKEN = HERE / "same-spoken.json"
 
 
 def load_json(path: Path) -> dict:
@@ -1497,9 +1498,10 @@ def cmd_map(args: argparse.Namespace) -> None:
     kind = args.map
     try:
         fixed, settings = language_map.load_settings(MAP_SETTINGS, args.setting)
+        same_spoken = language_map.load_same_spoken(SAME_SPOKEN)
     except ValueError as error:
         fail(str(error))
-    roles = set(language_map.MAPS[kind].values())
+    roles = {language_map.MAPS[kind]["screen"], language_map.MAPS[kind]["naming"]}
     if args.a0_peak and args.device != "cuda":
         fail("--a0-peak measures GPU memory; it needs --device cuda")
     if args.threads is not None and args.threads < 1:
@@ -1575,7 +1577,7 @@ def cmd_map(args: argparse.Namespace) -> None:
             header = {
                 "record": "map-run", "map": kind, "map_roles": language_map.MAPS[kind], "setting": setting.name,
                 "parameters": dataclasses.asdict(setting), "fixed": dataclasses.asdict(fixed),
-                "settings_sha256": sha256_file(MAP_SETTINGS),
+                "settings_sha256": sha256_file(MAP_SETTINGS), "same_spoken_sha256": sha256_file(SAME_SPOKEN),
                 "shared_with": [other.name for other in settings if other.name != setting.name],
                 "device": args.device, "threads": args.threads, "models": models, "model_load_seconds": load_seconds,
                 "product_vad": vad, "a0_peak": args.a0_peak, "cases_dir": args.cases, "form": form,
@@ -1586,7 +1588,8 @@ def cmd_map(args: argparse.Namespace) -> None:
         for case in cases:
             if all(case.case_id in done[setting.name] for setting in settings):
                 continue
-            records = map_one_case(session, instruments, kind, settings, fixed, vad, load_audio, case, args, form)
+            records = map_one_case(session, instruments, same_spoken, kind, settings, fixed, vad, load_audio, case,
+                                   args, form)
             for setting in settings:
                 handle = handles[setting.name]
                 handle.write(json.dumps(records[setting.name], ensure_ascii=False) + "\n")
@@ -1610,8 +1613,9 @@ def product_audio_loader() -> Callable[[Path], np.ndarray]:
     return extract._decode_audio_float32
 
 
-def map_one_case(session: Session | None, instruments: dict, kind: str, settings: list, fixed, vad: dict,
-                 load_audio: Callable[[Path], np.ndarray], case: Case, args: argparse.Namespace, form: str) -> dict[str, dict]:
+def map_one_case(session: Session | None, instruments: dict, same_spoken: dict, kind: str, settings: list, fixed,
+                 vad: dict, load_audio: Callable[[Path], np.ndarray], case: Case, args: argparse.Namespace,
+                 form: str) -> dict[str, dict]:
     """Every setting's record of one case: its map, its seconds per phase, and its GPU memory."""
     import language_map
 
@@ -1625,7 +1629,7 @@ def map_one_case(session: Session | None, instruments: dict, kind: str, settings
             started = time.perf_counter()
             pieces = [(piece["start"], piece["end"]) for piece in silero_speech(audio, vad)]
             vad_seconds = time.perf_counter() - started
-            maps, shared = language_map.map_case(kind, settings, fixed, audio, pieces, instruments)
+            maps, shared = language_map.map_case(kind, settings, fixed, audio, pieces, instruments, same_spoken)
         memory = gpu.report()
         if memory is not None:
             memory = {"before_mib": memory["before_mib"], "map_peak_mib": memory["peak_mib"], "a0_peak_mib": None,

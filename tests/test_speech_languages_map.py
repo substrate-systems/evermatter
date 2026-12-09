@@ -7,14 +7,17 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks" / "speech_languages"))
+HARNESS = Path(__file__).resolve().parents[1] / "benchmarks" / "speech_languages"
+sys.path.insert(0, str(HARNESS))
 
 import language_map as lm  # noqa: E402
 
 RATE = lm.SAMPLE_RATE
 FIXED = lm.Fixed(naming_clip_seconds=30, boundary_shift_seconds=1.0, quiet_frame_seconds=0.02,
                  quiet_radius_seconds=0.5, top=5)
+SAME_SPOKEN = lm.load_same_spoken(HARNESS / "same-spoken.json")
 
 
 def s(seconds: float) -> int:
@@ -43,8 +46,8 @@ class Stub:
         return [(code, value / count) for code, value in acc.items()]
 
 
-EN, HI, URDU_LIKE = 0.1, 0.3, 0.5
-WHISPER = {EN: {"en": 1.0, "hi": 0.0}, HI: {"hi": 1.0, "en": 0.0}, URDU_LIKE: {"ur": 0.6, "hi": 0.4}}
+EN, HI, MARATHI_LIKE = 0.1, 0.3, 0.5
+WHISPER = {EN: {"en": 1.0, "hi": 0.0}, HI: {"hi": 1.0, "en": 0.0}, MARATHI_LIKE: {"mr": 0.6, "hi": 0.4}}
 
 
 def audio_of(*stretches, length=None):
@@ -71,7 +74,8 @@ def test_main_language_is_the_label_with_most_speech_time_not_most_units():
     audio = audio_of((0, 10, HI), (11, 14, EN), (14.5, 17.5, EN), (18, 21, EN))
     pieces = [(0, s(10)), (s(11), s(14)), (s(14.5), s(17.5)), (s(18), s(21))]
 
-    maps, _ = lm.map_case("W", [setting(unit_max=10)], FIXED, audio, pieces, {"whisper": Stub(WHISPER)})
+    maps, _ = lm.map_case("W", [setting(unit_max=10)], FIXED, audio, pieces, {"whisper": Stub(WHISPER)},
+                          same_spoken=SAME_SPOKEN)
     result = maps["s"]
 
     assert result["main_language"] == "hi"
@@ -81,15 +85,15 @@ def test_main_language_is_the_label_with_most_speech_time_not_most_units():
 
 
 def test_main_floor_decides_a_close_pair_and_settings_share_the_screen():
-    # Hindi, then 6 s that Whisper hears as Urdu at 0.6 and Hindi at 0.4, then Hindi; pauses between.
-    audio = audio_of((0, 6, HI), (7, 13, URDU_LIKE), (14, 20, HI))
+    # Hindi, then 6 s that Whisper hears as Marathi at 0.6 and Hindi at 0.4, then Hindi; pauses between.
+    audio = audio_of((0, 6, HI), (7, 13, MARATHI_LIKE), (14, 20, HI))
     pieces = [(0, s(6)), (s(7), s(13)), (s(14), s(20))]
     screen = Stub(WHISPER)
 
     maps, shared = lm.map_case("W", [setting("loose", floor=0.5), setting("strict", floor=0.2)], FIXED, audio,
-                               pieces, {"whisper": screen})
+                               pieces, {"whisper": screen}, same_spoken=SAME_SPOKEN)
 
-    assert maps["loose"]["languages"] == ["hi", "ur"]
+    assert maps["loose"]["languages"] == ["hi", "mr"]
     assert maps["strict"]["languages"] == ["hi"]
     assert maps["strict"]["runs"][0]["main_probability"] == 0.4
     assert screen.calls == shared["readings"] == 3
@@ -101,7 +105,8 @@ def test_a_switch_without_a_pause_is_placed_by_shifted_clips_and_moved_to_the_qu
     audio = audio_of((0, 7, EN), (7, 12, HI), (7.10, 7.12, 0.001))
     screen = Stub({**WHISPER, 0.001: {}})
 
-    result = lm.map_case("W", [setting()], FIXED, audio, [(0, s(12))], {"whisper": screen})[0]["s"]
+    result = lm.map_case("W", [setting()], FIXED, audio, [(0, s(12))], {"whisper": screen},
+                         same_spoken=SAME_SPOKEN)[0]["s"]
 
     boundary = result["boundaries"][0]
     assert (boundary["join"], boundary["placed"], boundary["at"]) == (6.0, 7.0, 7.11)
@@ -118,9 +123,47 @@ def test_ew_names_the_main_language_and_admits_runs_with_whisper_not_with_the_sc
     ecapa = Stub({HI: {"ur": 0.9, "hi": 0.1}, EN: {"en": 1.0}})
     whisper = Stub(WHISPER)
 
-    result = lm.map_case("EW", [setting()], FIXED, audio, pieces, {"ecapa": ecapa, "whisper": whisper})[0]["s"]
+    result = lm.map_case("EW", [setting()], FIXED, audio, pieces, {"ecapa": ecapa, "whisper": whisper},
+                         same_spoken=SAME_SPOKEN)[0]["s"]
 
     assert (result["main_label"], result["main_language"]) == ("ur", "hi")
     assert result["languages"] == ["en", "hi"]
     assert result["passes"] == {"screen": 3, "naming": 2, "boundary": 0}
     assert result["main_naming"]["clip"] == [[0.0, 6.0], [14.0, 20.0]]
+
+
+def test_ew_admits_a_run_only_when_whisper_agrees_with_the_screen_label():
+    # English, then 6 s ECAPA hears as Romanian and Whisper as French, English, then 6 s of Hindi that ECAPA
+    # hears as Urdu and Whisper as Hindi, then English; pauses between.
+    OTHER = 0.7
+    audio = audio_of((0, 6, EN), (7, 13, OTHER), (14, 20, EN), (21, 27, HI), (28, 34, EN))
+    pieces = [(0, s(6)), (s(7), s(13)), (s(14), s(20)), (s(21), s(27)), (s(28), s(34))]
+    ecapa = Stub({EN: {"en": 1.0}, OTHER: {"ro": 1.0}, HI: {"ur": 0.9, "hi": 0.1}})
+    whisper = Stub({EN: {"en": 1.0}, OTHER: {"fr": 1.0}, HI: {"hi": 1.0}})
+
+    result = lm.map_case("EW", [setting()], FIXED, audio, pieces, {"ecapa": ecapa, "whisper": whisper},
+                         same_spoken=SAME_SPOKEN)[0]["s"]
+
+    # The French run has no French screen label, so it stays English; Urdu and Hindi are one spoken language,
+    # so the Urdu label agrees with Whisper's Hindi.
+    assert [(run["labels"], run["screen_agrees"], run["language"]) for run in result["runs"]] == [
+        (["ro"], False, "en"), (["ur"], True, "hi")]
+    assert result["languages"] == ["en", "hi"]
+
+
+@pytest.mark.parametrize("kind", ["W", "EW", "E"])
+def test_a_run_heard_in_the_main_languages_same_spoken_group_keeps_the_main_language(kind):
+    # Hindi, then 6 s every instrument hears as Urdu, then Hindi; pauses between.
+    URDU = 0.9
+    audio = audio_of((0, 6, HI), (7, 13, URDU), (14, 20, HI))
+    pieces = [(0, s(6)), (s(7), s(13)), (s(14), s(20))]
+    heard = {HI: {"hi": 1.0}, URDU: {"ur": 0.95, "hi": 0.05}}
+    instruments = {"whisper": Stub(heard), "ecapa": Stub(heard)}
+
+    result = lm.map_case(kind, [setting()], FIXED, audio, pieces, instruments, same_spoken=SAME_SPOKEN)[0]["s"]
+
+    assert result["main_language"] == "hi"
+    assert result["main_spoken_group"]["languages"] == ["hi", "ur"]
+    assert [(run["labels"], run["same_spoken_as_main"], run["admitted"]) for run in result["runs"]] == [
+        (["ur"], True, False)]
+    assert result["languages"] == ["hi"]

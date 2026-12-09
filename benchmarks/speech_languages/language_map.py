@@ -1,13 +1,18 @@
 """The language map stand-in of the step-1 probe: where each language is spoken, read before any text is decoded.
 
-`run.py map` drives it. `map_case` takes the case audio, the product's speech pieces and the instruments, each a
-`read(audio) -> [(language code, probability), ...]`, so tests stub the instruments and no model loads.
+`run.py map` drives it. `map_case` takes the case audio, the product's speech pieces, the instruments, each a
+`read(audio) -> [(language code, probability), ...]`, and the same-spoken groups, so tests stub the instruments
+and no model loads.
 
 The three maps (README, "Language map probe"):
     W   Whisper screens every unit; its probabilities pooled over units name the main language and every run.
     EW  ECAPA screens every unit and every boundary clip; Whisper names the main language from one clip of
         main-label speech and admits each run from one clip of the run.
     E   ECAPA does both, its labels mapped to Whisper's codes by `ecapa-labels.json`.
+
+Two admission rules apply on top of the main floor. In EW, a run is admitted only when Whisper's language agrees
+with one of the run's ECAPA labels. In every map, a run heard as one spoken language with the main language
+(`same-spoken.json`) keeps the main language.
 
 All positions are in samples of the 16 kHz case audio; records carry seconds.
 """
@@ -27,14 +32,17 @@ SAMPLE_RATE = 16_000
 
 #: Each map's instruments: which one screens units and boundary clips, and which one names the main language and
 #: the runs ("pooled" pools the screen's own probabilities). The spec defines exactly these three maps.
+#: "agreement": a run is admitted only when the naming instrument's language agrees with one of the run's screen
+#: labels. Only EW sets it: in W and E the naming pools the screen's own readings, so there is no second opinion.
 MAPS = {
-    "W": {"screen": "whisper", "naming": "pooled"},
-    "EW": {"screen": "ecapa", "naming": "whisper"},
-    "E": {"screen": "ecapa", "naming": "pooled"},
+    "W": {"screen": "whisper", "naming": "pooled", "agreement": False},
+    "EW": {"screen": "ecapa", "naming": "whisper", "agreement": True},
+    "E": {"screen": "ecapa", "naming": "pooled", "agreement": False},
 }
 
 Spans = tuple[tuple[int, int], ...]  # pieces of file audio, in order; a unit or a clip is their concatenation
 Dist = list[tuple[str, float]]  # language code and probability, most probable first
+SpokenGroups = dict[str, dict]  # language code -> {"group": name, "languages": [codes]}, from same-spoken.json
 
 
 @dataclasses.dataclass(frozen=True)
@@ -62,6 +70,28 @@ def load_settings(path: Path, names: list[str]) -> tuple[Fixed, list[Setting]]:
     if unknown:
         raise ValueError(f"{path.name} lists no setting {unknown}; it has {sorted(grid['settings'])}")
     return Fixed(**grid["fixed"]), [Setting(name, **grid["settings"][name]) for name in names]
+
+
+def load_same_spoken(path: Path) -> SpokenGroups:
+    """Each code of the same-spoken registry and its group. A code in two groups is refused, since it would join
+    the two groups' languages, which no source joins; a group without a source is refused too."""
+    registry = json.loads(path.read_text(encoding="utf-8"))
+    groups: SpokenGroups = {}
+    for name, group in registry["groups"].items():
+        if not group.get("source"):
+            raise ValueError(f"{path.name}: group {name} names no source")
+        for code in group["languages"]:
+            if code in groups:
+                raise ValueError(f"{path.name}: {code} is in group {groups[code]['group']} and in group {name}")
+            groups[code] = {"group": name, "languages": sorted(group["languages"])}
+    return groups
+
+
+def one_spoken_language(first: str, second: str, groups: SpokenGroups) -> bool:
+    """True for one language, or for two members of one same-spoken group."""
+    if first == second:
+        return True
+    return first in groups and second in groups and groups[first]["group"] == groups[second]["group"]
 
 
 def samples(seconds: float) -> int:
@@ -296,15 +326,15 @@ def top(dist: Dist, count: int) -> list[list]:
 
 
 def map_one(kind: str, setting: Setting, fixed: Fixed, audio: np.ndarray, pieces: list[tuple[int, int]],
-            readings: Readings) -> dict:
+            readings: Readings, same_spoken: SpokenGroups) -> dict:
     """One setting's map of one case: units, main language, runs, boundaries and the labelled timeline."""
     roles = MAPS[kind]
     charges = Charges(readings)
     spent_before, started = readings.spent, time.perf_counter()
     duration = len(audio)
     units = build_units(pieces, samples(setting.unit_min_seconds), samples(setting.unit_max_seconds))
-    record: dict = {"units": [], "main_label": None, "main_language": None, "main_naming": None, "runs": [],
-                    "boundaries": [], "timeline": [], "languages": []}
+    record: dict = {"units": [], "main_label": None, "main_language": None, "main_spoken_group": None,
+                    "main_naming": None, "runs": [], "boundaries": [], "timeline": [], "languages": []}
     if not units:
         return {**record, **_totals(charges, started, spent_before)}
 
@@ -332,14 +362,21 @@ def map_one(kind: str, setting: Setting, fixed: Fixed, audio: np.ndarray, pieces
             clip = middle_clip(tuple(span for unit in units[first : last + 1] for span in unit),
                                samples(fixed.naming_clip_seconds))
             pooled = charges.read("naming", roles["naming"], clip)
-        admitted = admit(pooled, main_language, setting.main_floor)
+        heard, run_labels = pooled[0][0], sorted(set(labels[first : last + 1]))
+        # The screen's labels are already Whisper codes (ecapa-labels.json); a label of the heard language's
+        # same-spoken group agrees too, since ECAPA cannot tell the group's members apart either.
+        agrees = (any(one_spoken_language(heard, label, same_spoken) for label in run_labels)
+                  if roles["agreement"] else None)
+        same_as_main = heard != main_language and one_spoken_language(heard, main_language, same_spoken)
+        admitted = admit(pooled, main_language, setting.main_floor) and agrees is not False and not same_as_main
         if admitted:
-            language[first : last + 1] = [pooled[0][0]] * (last - first + 1)
+            language[first : last + 1] = [heard] * (last - first + 1)
         runs.append({"units": [first, last], "start": seconds(units[first][0][0]), "end": seconds(units[last][-1][1]),
                      "speech_seconds": round(sum(weights[first : last + 1]), 3),
-                     "labels": sorted(set(labels[first : last + 1])), "pooled": top(pooled, fixed.top),
-                     "main_probability": round(dict(pooled).get(main_language, 0.0), 5), "admitted": admitted,
-                     "language": pooled[0][0] if admitted else main_language,
+                     "labels": run_labels, "pooled": top(pooled, fixed.top),
+                     "main_probability": round(dict(pooled).get(main_language, 0.0), 5),
+                     "screen_agrees": agrees, "same_spoken_as_main": same_as_main, "admitted": admitted,
+                     "language": heard if admitted else main_language,
                      "clip": None if clip is None else [[seconds(a), seconds(b)] for a, b in clip]})
 
     cuts = []  # (file position, index of the unit after it)
@@ -393,7 +430,7 @@ def map_one(kind: str, setting: Setting, fixed: Fixed, audio: np.ndarray, pieces
         units=[{"start": seconds(unit[0][0]), "end": seconds(unit[-1][1]), "speech_seconds": round(weight, 3),
                 "label": label, "top": top(dist, fixed.top)}
                for unit, weight, label, dist in zip(units, weights, labels, dists, strict=True)],
-        main_label=main, main_language=main_language,
+        main_label=main, main_language=main_language, main_spoken_group=same_spoken.get(main_language),
         main_naming={"by": roles["naming"], "top": top(named, fixed.top),
                      "clip": None if naming_clip is None else [[seconds(a), seconds(b)] for a, b in naming_clip]},
         runs=runs, timeline=timeline, languages=sorted({segment["language"] for segment in timeline}),
@@ -409,10 +446,10 @@ def _totals(charges: Charges, started: float, spent_before: float) -> dict:
 
 
 def map_case(kind: str, settings: list[Setting], fixed: Fixed, audio: np.ndarray, pieces: list[tuple[int, int]],
-             instruments: dict) -> tuple[dict[str, dict], dict]:
+             instruments: dict, same_spoken: SpokenGroups) -> tuple[dict[str, dict], dict]:
     """Every setting's map of one case, sharing readings. Also what the case cost the process as a whole."""
     readings = Readings(audio, instruments)
-    maps = {setting.name: map_one(kind, setting, fixed, audio, pieces, readings) for setting in settings}
+    maps = {setting.name: map_one(kind, setting, fixed, audio, pieces, readings, same_spoken) for setting in settings}
     shared = {"readings": len(readings.cache), "instrument_seconds": round(readings.spent, 4)}
     return maps, shared
 

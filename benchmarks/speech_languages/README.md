@@ -238,6 +238,15 @@ The probe asks whether a cheap language map can find each recording's languages 
 `map-settings.json` holds the settings grid. `map-parts.json` holds the kill parts and their bars.
 Edit those files, not the code, to change a setting or a bar.
 
+Development round 2 changed two admission rules. A short run can draw one language from the ECAPA screen and
+another from Whisper's confirm clip; neither instrument then supports a second language. Map `EW` now admits a
+run only when Whisper's language matches one of the run's ECAPA labels after the `ecapa-labels.json` map. Some
+languages are one spoken language in several scripts, such as Hindi and Urdu, so speech alone cannot tell them
+apart. `same-spoken.json` lists
+such groups, each with its source. In all three maps, a run heard in the main language's group keeps the main
+language. In map `EW`, an ECAPA label and a Whisper language of one group also agree. Each case record names the
+main language's group in `main_spoken_group`, and each run records `screen_agrees` and `same_spoken_as_main`.
+
 1. Build every recipe file as built and trimmed. `--trim` keeps each utterance from its first to its last
    speech sample and joins them without a gap. Its join check fails the build when too many joins carry a
    product VAD cut; it then writes `join-check.json` and no manifest.
@@ -268,7 +277,8 @@ the detection passes a one-language map saves. Its verdict names, per class, the
 pass. Part 5 reads untested until keyed clips are mapped.
 
 Each map run file starts with a `map-run` header: map, setting, its parameters, device, threads, model
-revisions, product VAD settings, `repo_head` and the case manifest's sha256. Then one record per case
+revisions, product VAD settings, `repo_head`, the sha256 of `same-spoken.json` and the case manifest's sha256.
+Then one record per case
 follows: its units with the screen's top five, the main language, the runs with pooled probabilities and
 admission, the boundaries, the language timeline, the passes per instrument and the seconds per phase.
 
