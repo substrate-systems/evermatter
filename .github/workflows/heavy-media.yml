@@ -18,8 +18,9 @@ on:
           speech-cpu case set: dev-smoke (two short dev cases, always under the
           job timeout), dev-cpu (the development counterparts of amendments 14-15),
           heldout, heldout-2 or heldout-3 (for the section 8 driver's dispatch only —
-          it builds the held-out set), or map (the language map probe over its scored
-          subset, as built and trimmed; README "Language map probe")
+          it builds the held-out set), map (the language map probe over its scored
+          subset, as built and trimmed; README "Language map probe"), or parakeet
+          (PK and its Whisper baselines on the in-set cases; README "Parakeet probe")
         required: false
         type: choice
         default: dev-smoke
@@ -30,6 +31,7 @@ on:
           - heldout-2
           - heldout-3
           - map
+          - parakeet
       only:
         description: >-
           speech-cpu: restrict every arm to these space-separated case ids; splits a
@@ -96,7 +98,7 @@ jobs:
     # The CPU half of the held-out decision run (driver-heldout.sh runs the GPU half
     # locally and dispatches here). Serialized so each arm's CPU figures compare
     # against its baseline on one machine.
-    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'speech-cpu'
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'speech-cpu' && inputs.cases != 'parakeet'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -155,5 +157,73 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.cases == 'map' && 'speech-map-runs' || 'speech-cpu-runs' }}
+          path: /tmp/speech-languages/runs/
+          retention-days: 30
+
+  speech-parakeet:
+    name: speech languages Parakeet probe (${{ matrix.part }})
+    # PK and the Whisper arms it is judged against, on the cases inside Parakeet's
+    # languages. The base code decodes Whisper on CPU sequentially, so one build
+    # form with both baselines would pass the timeout: each job runs PK and the
+    # baseline of one row, and scores them itself. The CER comparison does not
+    # need one machine, so the jobs run in parallel outside the speech-cpu group.
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'speech-cpu' && inputs.cases == 'parakeet'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {part: heldout-2-A0, form: heldout-2, baselines: A0}
+          - {part: heldout-2-OracleIsolated, form: heldout-2, baselines: OracleIsolated}
+          - {part: heldout-2-trim-A0, form: heldout-2-trim, baselines: A0}
+          - {part: heldout-2-trim-OracleIsolated, form: heldout-2-trim, baselines: OracleIsolated}
+          - {part: dev-A0, form: dev, baselines: A0}
+          - {part: dev-OracleIsolated, form: dev, baselines: OracleIsolated}
+    timeout-minutes: 355 # under GitHub's 360; BUDGET_MINUTES stops the running arm first
+    steps:
+      # The setup steps repeat the speech-cpu job's, so a run here builds the same cases.
+      - uses: actions/checkout@v4
+        with:
+          # the stand-in copy's product code is the merge base with origin/main
+          fetch-depth: 0
+      - name: Fetch main for the base commit
+        run: git fetch origin main
+      - name: Install ffmpeg
+        timeout-minutes: 9
+        run: scripts/ci-apt-install.sh ffmpeg
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Cache model downloads and FLEURS audio
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+            /tmp/speech-languages/fleurs/cache
+            /tmp/speech-languages/fleurs/audio
+          key: speech-cpu-${{ hashFiles('benchmarks/speech_languages/recipes-*.json', 'uv.lock') }}
+          restore-keys: speech-cpu-
+      - name: Install the media extra
+        # uv.lock pins onnx-asr and onnxruntime, which the media extra installs for arm PK
+        run: uv sync --frozen --extra media
+      - name: Run PK and its baselines
+        env:
+          CASE_SET: parakeet
+          FORM: ${{ matrix.form }}
+          BASELINES: ${{ matrix.baselines }}
+          BUDGET_MINUTES: "320"
+          ONLY: ${{ inputs.only }}
+          THREADS: ${{ inputs.threads }}
+          XDG_STATE_HOME: /tmp/speech-languages/xdg-state
+        run: benchmarks/speech_languages/ci-cpu.sh /tmp/speech-languages/runs
+      - name: Upload run files and scores
+        # after a timeout the completed case records still ship as evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: speech-parakeet-${{ matrix.part }}
           path: /tmp/speech-languages/runs/
           retention-days: 30

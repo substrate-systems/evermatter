@@ -10,7 +10,7 @@
 #
 # Environment (defaults in brackets):
 #   WORKTREE   checkout under test                     [this script's repository]
-#   CASE_SET   dev-smoke | dev-cpu | heldout | heldout-2 | heldout-3 | map (required)
+#   CASE_SET   dev-smoke | dev-cpu | heldout | heldout-2 | heldout-3 | map | parakeet (required)
 #   ONLY       space-separated case ids; restricts every arm in every built dir
 #              (split a long case set over several dispatches; decide merges the
 #              disjoint same-label files into one draw)
@@ -18,6 +18,11 @@
 #   SETTINGS   map set only: map-settings.json names        [every setting in the grid]
 #   MAP_BASELINE  map set only: rerun | skip; rerun runs S0-cpu on the heldout-2 CPU
 #              scope as built, the part 4 baseline of the CPU class   [skip]
+#   FORM       parakeet set only: heldout-2 | heldout-2-trim | dev (required)
+#   BASELINES  parakeet set only: the stand-in arms that run after PK [A0 OracleIsolated]
+#   BUDGET_MINUTES  parakeet set only: stop the arm that is running this many minutes
+#              after the script starts, so its records are scored before the job
+#              timeout                                   [no limit]
 #   THREADS    fixed thread count for every CPU arm    [4]
 #   ROOT       FLEURS download cache and the built cases [/tmp/speech-languages/fleurs]
 #   STANDIN    the base-code copy (README "Stand-in arms") [$ROOT/standin]
@@ -48,11 +53,16 @@
 #               each map in MAPS over the scored subset (and, as built, over the
 #               heldout-2 CPU scope, the part 4 timing cases), all SETTINGS in one
 #               process per directory, then map-score writes map-summary.json
+#   parakeet    the Parakeet probe (README "Parakeet probe"): builds FORM, where dev
+#               is recipes-dev and recipes-mono-long with one-language cases only, and
+#               runs PK on every build, then each of BASELINES as <arm>-cpu, on the
+#               cases inside parakeet-languages.json. It scores a build after each arm
+#               on it, so a stopped arm still ships the scores of the arms before it
 set -euo pipefail
 
 RUNS=${1:?"usage: ci-cpu.sh RUNS_DIR"}
 WORKTREE=${WORKTREE:-$(git -C "$(dirname "$0")/../.." rev-parse --show-toplevel)}
-CASE_SET=${CASE_SET:?"set CASE_SET to dev-smoke, dev-cpu, heldout, heldout-2, heldout-3 or map"}
+CASE_SET=${CASE_SET:?"set CASE_SET to dev-smoke, dev-cpu, heldout, heldout-2, heldout-3, map or parakeet"}
 ONLY=${ONLY:-}
 THREADS=${THREADS:-4}
 ROOT=${ROOT:-/tmp/speech-languages/fleurs}
@@ -110,6 +120,15 @@ case "$CASE_SET" in
             build "recipes-$name.json" "$ROOT/cases/$name"
             build_trim "recipes-$name.json" "$ROOT/cases/$name-trim"
         done ;;
+    parakeet)
+        case "${FORM:?set FORM to heldout-2, heldout-2-trim or dev for the parakeet case set}" in
+            heldout-2) build recipes-heldout-2.json "$ROOT/cases/heldout-2" ;;
+            heldout-2-trim) build_trim recipes-heldout-2.json "$ROOT/cases/heldout-2-trim" ;;
+            dev)
+                build recipes-dev.json "$ROOT/cases/dev"
+                build recipes-mono-long.json "$ROOT/cases/mono-long" ;;
+            *) die "unknown FORM $FORM" ;;
+        esac ;;
     *) die "unknown CASE_SET $CASE_SET" ;;
 esac
 
@@ -153,6 +172,55 @@ run_arm() { # bench arm label cases-dir ids extra...
 }
 
 mkdir -p "$RUNS"
+if [ "$CASE_SET" = parakeet ]; then
+    BASELINES=${BASELINES:-"A0 OracleIsolated"}
+    SELECT=(--within "$BENCH/parakeet-languages.json")
+    [ "$FORM" = dev ] && SELECT+=(--one-language)  # the development cases enter only as one-language recordings
+    # Arms outer, builds inner: PK, the cheap arm, finishes on every build before a slow baseline starts.
+    for arm in PK $BASELINES; do
+        label=$([ "$arm" = PK ] && echo PK || echo "$arm-cpu")
+        for dir in "${BUILT_DIRS[@]}"; do
+            name=$(basename "$dir")
+            ids=$(ids_in_dir "$dir")
+            [ -n "$ids" ] || { log "$name: no case in ONLY, skipping"; continue; }
+            limit=()
+            if [ -n "${BUDGET_MINUTES:-}" ]; then
+                left=$(( BUDGET_MINUTES * 60 - SECONDS ))  # SECONDS: bash counts them from the script start
+                [ "$left" -gt 0 ] || { log "budget spent; $label on $name does not start"; continue; }
+                # SIGINT stops run.py between cases or inside one; a record line is written whole or not at all
+                limit=(timeout --signal=INT --kill-after=120 "$left")
+            fi
+            log "run $arm as $label on $name"
+            # PK runs from the stand-in too: it decodes with no product code. A stopped arm keeps the records it wrote.
+            "${limit[@]}" "$PY" -I "$STANDIN_BENCH/run.py" run --arm "$arm" --label "$label" --cases "$dir" \
+                --out "$RUNS/$name-$label.jsonl" --device cpu --threads "$THREADS" --only $ids "${SELECT[@]}" \
+                || log "$label on $name stopped or failed; scoring what it wrote"
+            # Score every run file this build has so far; PK is paired with each baseline that has one.
+            run_files=() pairs=()
+            for scored in PK $BASELINES; do
+                scored=$([ "$scored" = PK ] && echo PK || echo "$scored-cpu")
+                [ -f "$RUNS/$name-$scored.jsonl" ] || continue
+                run_files+=("$RUNS/$name-$scored.jsonl")
+                [ "$scored" = PK ] || pairs+=("PK:$scored")
+            done
+            [ -f "$RUNS/$name-PK.jsonl" ] || pairs=()
+            [ "${#run_files[@]}" -gt 0 ] || continue
+            "$PY" -I "$BENCH/run.py" score --cases "$dir" --runs "${run_files[@]}" "${SELECT[@]}" \
+                ${pairs[0]:+--pair "${pairs[@]}"} --out "$RUNS/$name-score.json" > "$RUNS/$name-score.md" 2>&1 \
+                || log "score on $name failed; see $name-score.md"
+        done
+    done
+    CASE_SET="$CASE_SET" FORM="$FORM" BASELINES="$BASELINES" ONLY="$ONLY" THREADS="$THREADS" \
+        HEAD="$HEAD" BASE="$BASE" python3 - "$RUNS/suite.json" <<'EOF'
+import json, os, sys
+env = os.environ
+json.dump({"case_set": env["CASE_SET"], "form": env["FORM"], "baselines": env["BASELINES"].split(),
+           "only": env["ONLY"] or None, "threads": int(env["THREADS"]), "head": env["HEAD"], "base": env["BASE"]},
+          open(sys.argv[1], "w"), indent=1)
+EOF
+    log "parakeet runs and scores under $RUNS"
+    exit 0
+fi
 if [ "$CASE_SET" = map ]; then
     # The map runs from the checkout under test: the base code's policy has no batched.vad.
     MAPS=${MAPS:-"EW E"}

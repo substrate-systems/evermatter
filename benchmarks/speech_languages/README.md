@@ -24,10 +24,12 @@ the arms before the product changes.
 | `map-parts.json` | The kill parts: which categories or case ids each part scores, its bar, and the report categories |
 | `ecapa-labels.json` | The ECAPA language model, pinned by revision, and its labels that differ from Whisper's codes |
 | `ascend.json` | The ASCEND test split, pinned by revision, and its labels as Whisper codes |
+| `parakeet-languages.json` | The languages of Parakeet TDT 0.6B v3 (arm `PK`) from its model card, pinned by revision |
 
 Python standard library, numpy and the checkout's own environment (faster-whisper, ctranslate2,
 `huggingface_hub`). The language map's ECAPA screen also needs speechbrain, from the checkout's
-`diarization` extra. The harness adds no dependency. Nothing here ships in the wheel.
+`diarization` extra. Arm `PK` needs onnx-asr and onnxruntime, which the `media` extra installs at the
+versions `uv.lock` pins. The harness adds no dependency. Nothing here ships in the wheel.
 
 ## Licences and data
 
@@ -98,8 +100,9 @@ example loudness normalisation or a routing rule, is one function and one row.
 | `A1RHS` | A1RH, but a weak change is held back only when the next main chunk of the same batch returns to the language before it, an isolated flip. A tail looks ahead to the main chunk after its own. A batch's last chunk has no look-ahead and keeps its own top-1 language. The capture item adds `confirmed`, and the run check counts `switch_confirmations`. Batched path only |
 | `OracleIsolated` | Each speech region decoded alone with its true language forced. It measures isolated decoding as well as language, so it is the ceiling for transcript quality, not for routing. `Oracle` is its old name; `run --arm Oracle` still works and run files written under that name still score |
 | `OracleRouting` | The A1 decode of the whole file (same VAD chunks, same product decode) with each chunk's language detection replaced by its truth language: the language with the most speech time in the chunk. It isolates the language decision from isolated decoding. It cannot name a language that is not the majority of a chunk, so a short utterance inside a host-language chunk stays in the host language. Needs `--cases`, for the truth, and the batched path: CUDA, or `--force-batched` for a wiring check |
+| `PK` | Parakeet TDT 0.6B v3 (int8) through onnx-asr on CPU. onnx-asr cuts the file at Silero's speech segments and transcribes each one. The model has no language token, so no segment has a language. It uses no product code. See "Parakeet probe" |
 
-Every arm except `P` is a stand-in: it calls the product's own `_start_decoding` with the policy from
+Every Whisper arm except `P` is a stand-in: it calls the product's own `_start_decoding` with the policy from
 `media_models.json` (`speech` → `faster_whisper`), on the model `_get_whisper()` loads, and adds the
 harness's capture, tail resume and switch rule. `P` calls the product's speech backend as a default
 request does (`product_arm.py`). Each run records the decoding path
@@ -290,6 +293,40 @@ and trimmed, then runs maps `EW` and `E` over the scored subset and the heldout-
 
 `-f only="<case ids>"` splits the work over several dispatches; `map-score` then reads their files together.
 
+## Parakeet probe
+
+The probe asks whether a recogniser with no language token transcribes recordings in its languages as well
+as Whisper. Arm `PK` decodes with Parakeet TDT 0.6B v3. Its segments carry no language, so the score gives
+`PK` no wrong-language share, no switch metrics and no capture check. Each of them reads as not applicable,
+never as 0.
+
+`parakeet-languages.json` holds the model's languages. `--within <file>` on `run` and `score` keeps the
+cases whose every truth speech language is in the file's `languages`. A case without speech is left out.
+`--one-language` keeps the cases with one truth speech language. Edit the file, not the code, to change the set.
+
+1. Make a stand-in copy (see "Stand-in arms"). `PK`, `A0` and `OracleIsolated` all run from it.
+2. Run `PK` on a build's in-set cases:
+
+   `.venv/bin/python -I /tmp/speech-languages/standin/benchmarks/speech_languages/run.py run --arm PK --cases /tmp/speech-languages/fleurs/cases/heldout-2 --device cpu --threads 4 --within benchmarks/speech_languages/parakeet-languages.json --out /tmp/speech-languages/parakeet/heldout-2-PK.jsonl`
+
+3. Run `A0` and `OracleIsolated` with the same flags, labelled `A0-cpu` and `OracleIsolated-cpu`.
+4. Score the three runs with the same selection:
+
+   `.venv/bin/python -I benchmarks/speech_languages/run.py score --cases /tmp/speech-languages/fleurs/cases/heldout-2 --runs heldout-2-PK.jsonl heldout-2-A0-cpu.jsonl heldout-2-OracleIsolated-cpu.jsonl --within benchmarks/speech_languages/parakeet-languages.json --pair PK:A0-cpu PK:OracleIsolated-cpu --out heldout-2-score.json`
+
+Expected result: the score tables show CER and passage CER per category for each arm. The pair
+`PK - A0-cpu` gives the one-language comparison in the `monolingual` rows. The pair `PK - OracleIsolated-cpu`
+gives the passage comparison.
+
+The CI dispatch runs six jobs in parallel, one for each build form and baseline. The forms are the
+heldout-2 build as built, the heldout-2 build trimmed, and the dev and mono-long builds on their
+one-language cases only. The baselines are `A0` and `OracleIsolated`. Each job runs `PK` on its builds
+first, then its baseline, and scores a build after each arm. `BUDGET_MINUTES` stops a running arm before
+the job timeout, and the score then reads the records it wrote. The artifacts are `speech-parakeet-<part>`, each with `<build>-score.json`, `<build>-score.md` and
+the run files.
+
+`gh workflow run heavy-media.yml --ref <branch> -f suite=speech-cpu -f cases=parakeet`
+
 ## Metrics
 
 The text normalisation is the same for every language: Unicode NFKC, casefold, drop every character whose
@@ -299,7 +336,8 @@ category starts with `P` or `S`, collapse whitespace.
 |---|---|
 | CER, WER | Levenshtein distance over characters or words between the case's whole transcript and its whole reference. The transcript is every segment's text in time order, whatever the segment overlaps. The reference is every speech region's text in order, joined by a space. Noise regions have no reference, so text emitted in them counts as insertions. A case's CER is its edits over the reference's characters, so a segment that spans two utterances costs nothing |
 | per-region CER, WER | The same alignment, each edit given to one region. A substitution or a deletion goes to the region of the reference item it touches. An insertion goes to the region of the next reference item, and the last region takes the ones after the end. A region owns the space that follows it, so `ref_chars` counts it. `char_ops` splits a region's edits into `sub`, `del` and `ins`. An edit next to identical characters can land on either neighbouring region, so read a single region's figure as indicative. The case figures are exact |
-| wrong-language share | Share of a speech region's time that segments of another language overlap. An A0 segment takes the file language |
+| passage CER | The per-region character edits of the regions outside the case's host language, over their reference characters. The host language has the most speech time; on a tie, the one heard first. Unknown, not 0, for a case in one language |
+| wrong-language share | Share of a speech region's time that segments of another language overlap. An A0 segment takes the file language. Not applicable, not 0, for an arm that names no segment language (`PK`) |
 | switch error (s) | For each true switch, the distance from the gap between the two utterances to the nearest predicted boundary into the new language. 0 inside the gap. Unknown, not 0, when the arm never labels that language (`switch_found_rate` shows how often) |
 | repetitions | Consecutive segments with the same normalised text |
 | high compression | Segments whose text has a zlib compression ratio above 2.4 |
@@ -308,7 +346,8 @@ category starts with `P` or `S`, collapse whitespace.
 
 The summary holds each metric per case, per category and for all cases, and the paired difference
 between arms with a bootstrap 95% interval over cases (seed 20261205, 10,000 resamples). An interval that
-contains zero means no measured change. A failed or missing case stays in the denominator and shows in `n_failed`.
+contains zero means no measured change. Each difference also carries `protocol_interval`, the protocol's
+per-category interval: Student-t under 20 cases, the same bootstrap from 20. A failed or missing case stays in the denominator and shows in `n_failed`.
 
 ## Recipes
 
