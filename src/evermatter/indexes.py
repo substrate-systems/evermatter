@@ -957,8 +957,24 @@ def _entities_plain_row_re(folders: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile(rf"^- (?P<folder>{folder_pattern})(?P<tail>[^\n]*)$", re.IGNORECASE)
 
 
+def _drop_trailing_count(description: str) -> str:
+    """Drop a ` (digits)` at the end of a description."""
+    if not description.endswith(")"):
+        return description
+    open_paren = description.rfind("(")
+    if open_paren <= 0 or description[open_paren - 1] not in " \t":
+        return description
+    if not description[open_paren + 1:-1].isdecimal():
+        return description
+    return description[:open_paren].rstrip(" \t")
+
+
 def _handwritten_entity_description(tail: str) -> str | None:
-    """Accept folder-row tails: bare, `— description`, `(N)`, and `(N) — description`."""
+    """Accept folder-row tails: bare, `— description`, `(N)`, `(N) — description` and `— description (N)`.
+
+    A number in brackets that ends a row with no leading count is the row's old count, as the Sources index writes
+    its rows (`- name — description (count)`). It is dropped, never kept as description, because a restricted
+    reader would otherwise read the owner's count of withheld pages out of the description."""
     tail = tail.rstrip(" \t\r")
     if not tail:
         return ""
@@ -966,7 +982,9 @@ def _handwritten_entity_description(tail: str) -> str | None:
         return None
     tail = tail.lstrip(" \t")
 
+    count_before = False
     if tail.startswith("("):
+        count_before = True
         close = tail.find(")")
         if close < 2 or not tail[1:close].isdecimal():
             return None
@@ -979,7 +997,8 @@ def _handwritten_entity_description(tail: str) -> str | None:
         return ""
     if not tail.startswith("—"):
         return None
-    return tail[1:].strip(" \t")
+    description = tail[1:].strip(" \t")
+    return description if count_before else _drop_trailing_count(description)
 
 
 _BY_TYPE_HEADING_WORDS = tuple(
@@ -1326,11 +1345,14 @@ def _refresh_entities_subindex_text(
             description = _handwritten_entity_description(handwritten.group("tail"))
             definition = registry.by_folder.get(handwritten.group("folder").casefold())
             if description is not None and definition is not None:
-                if in_section:
-                    present.add(definition.folder.casefold())
                 # A hand-written row names a type like a plain one, so a restricted view decides it the same way.
                 if shown_types is not None and definition.id not in shown_types:
                     return None
+                if not in_section:
+                    # A bullet under another heading (`- People — follow up`) is the owner's prose, not a type row.
+                    # Giving it a count would make it a row that a restricted reader's filter keeps.
+                    return line
+                present.add(definition.folder.casefold())
                 actual = counts_by_type.get(definition.id, 0)
                 return _plain_row(definition.folder, actual, f"— {description}" if description else "")
         if plain is not None and shown_types is not None:

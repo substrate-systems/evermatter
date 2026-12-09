@@ -347,24 +347,55 @@ def test_entities_refresh_rewrites_handwritten_row_with_count_after_description(
 
     once = _refresh_entities_rows(text)
 
-    assert "- Decisions (7) — lightweight ADRs (9)\n" in once, once
+    assert "- Decisions (7) — lightweight ADRs\n" in once, once
     assert once.count("- Decisions") == 1, once
     assert _refresh_entities_rows(once) == once
 
 
-def test_entities_refresh_keeps_trailing_numbers_in_handwritten_descriptions() -> None:
+def test_a_hand_written_row_keeps_a_bracketed_number_inside_its_description_but_not_at_its_end() -> None:
+    """A number that ends a row with no leading count is the old count (the Sources index writes its rows that way),
+    so it is replaced by the current one; a number inside the description is the owner's text and stays."""
     text = _entities_index_with({
-        "Decisions": "- Decisions — architecture choices since (2024)",
-        "Libraries": "- Libraries — see RFC (42)",
+        "Decisions": "- Decisions — see RFC (42) for the format (9)",
+        "Libraries": "- Libraries — vendored (2024) copies",
     })
 
     once = _refresh_entities_rows(text)
 
-    assert "- Decisions (7) — architecture choices since (2024)\n" in once, once
-    assert "- Libraries (1) — see RFC (42)\n" in once, once
-    assert once.count("- Decisions") == 1, once
-    assert once.count("- Libraries") == 1, once
+    assert "- Decisions (7) — see RFC (42) for the format\n" in once, once
+    assert "- Libraries (1) — vendored (2024) copies\n" in once, once
     assert _refresh_entities_rows(once) == once
+
+
+def test_an_owners_prose_bullet_outside_by_type_is_never_given_a_count() -> None:
+    text = "# Entities\n\n## Notes\n\n- People — follow up\n\n## By type\n\n- People (2)\n"
+
+    owner = indexes._refresh_entities_subindex_text(text, counts_by_type={"person": 2})
+    restricted_shown = indexes._refresh_entities_subindex_text(
+        text, counts_by_type={"person": 1}, shown_types=frozenset({"person"}),
+    )
+    restricted_withheld = indexes._refresh_entities_subindex_text(
+        text, counts_by_type={"person": 0}, shown_types=frozenset(),
+    )
+
+    assert "- People — follow up\n" in owner
+    assert "- People — follow up\n" in restricted_shown  # no count added, so no filter will mistake it for a row
+    assert "follow up" not in restricted_withheld
+
+
+def test_a_count_typed_after_a_hand_written_description_never_reaches_a_restricted_reader() -> None:
+    """The owner's number counts pages that the reader may not see, so a restricted view shows the current released
+    count, and the old number is gone from the row the owner's refresh writes."""
+    text = "# Entities\n\n## By type\n\n- People — contacts (2)\n- Organizations — partners (4)\n"
+
+    owner = indexes._refresh_entities_subindex_text(text, counts_by_type={"person": 2, "organization": 1})
+    restricted = indexes._refresh_entities_subindex_text(
+        text, counts_by_type={"person": 0, "organization": 1}, shown_types=frozenset({"organization"}),
+    )
+
+    assert "- People (2) — contacts\n" in owner and "(2)" not in owner.split("- People", 1)[1].split("\n")[0][8:]
+    assert "contacts" not in restricted and "- Organizations (1) — partners\n" in restricted
+    assert "(4)" not in restricted
 
 
 def test_entities_refresh_leaves_prose_bullets_starting_with_folder_names_untouched() -> None:
