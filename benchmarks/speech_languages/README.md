@@ -155,7 +155,8 @@ neighbour). Each group entry holds `start` and `end` in original file seconds, `
 `[language, probability]` pairs, and `chosen_probability`, the probability that group's detection gave the window's
 chosen language. Group detection reads only encoder-output frames covering the group's speech; CTranslate2 batches
 rectangularly, so groups batch with other groups of exactly the same frame count. Neither the switch rule nor the
-scoring reads `groups`.
+scoring reads `groups`. The shipped policy declares neither `slice_seconds` nor `group_min_seconds`, so both fields
+are empty unless a run passes them through `decode_product`'s policy patch.
 
 Each case record carries `capture_check`. On the batched path the number of per-chunk detections must
 equal the number of chunks (plus the number of tail decodes, in A1R and A1Rq), and no segment may lack a language. On the sequential path every segment must

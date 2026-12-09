@@ -202,7 +202,7 @@ def _product_windows(session, report, decoding, records, observed) -> list[dict]
                 "held_back": bool(item.get("overridden")),
                 "confirmed": confirmed,
                 "routed": False,
-                "dropped": False,
+                "dropped": bool(item.get("dropped")),
                 "slices": [list(s) for s in item["slices"]] if item.get("slices") else None,
                 "groups": _group_records(item),
                 "n_segments": n_segments.get(index, 0),

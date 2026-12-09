@@ -1056,6 +1056,7 @@ def _tag_segments(segments: Iterable, detections: _WindowDetections | None):
             segment.window = index
             segment.window_slices = item["slices"]
             segment.window_redecoded = bool(item.get("redecoded"))
+            segment.window_loops = bool(item.get("loops"))
             segment.text_dropped = bool(item.get("dropped"))
         yield segment
 
@@ -1102,13 +1103,15 @@ def _per_window_pipeline(
         def _redecode(self, features, tokenizer, chunks_metadata, options, outputs, main):
             """Decode a looping window once more in the other candidate language.
 
-            A held window decodes again in its own top-1; a window taken in its top-1
-            decodes again in the previous window's language. The second decode runs the
+            A held window decodes again in its own top-1 when that top-1 is confident; a window
+            taken in its top-1 decodes again in the previous window's language when the window
+            scores that language at least the hold floor. The second decode runs the
             window alone through the same `forward`, with the recorder forcing the chosen
             language, so it adds no window record.
             """
             timestamp_begin = getattr(tokenizer, "timestamp_begin", None)
             precision = getattr(self.model, "time_precision", 0.02)
+            hold_floor = float(policy.get("hold_min_probability") or 0.0)
             for position, index in enumerate(main):
                 item = detections.items[index]
                 output = outputs[position]
@@ -1123,6 +1126,8 @@ def _per_window_pipeline(
                     not item.get("overridden")
                     and _loops(output, compression_ratio_threshold)
                     and item.get("before") not in (None, item.get("chosen"))
+                    # A fluent decode in a language the window barely hears is a translation; the loop keeps its `repetition` flag instead.
+                    and float(item.get("before_probability") or 0.0) >= hold_floor
                 ):
                     forced = item["before"]
                 else:
@@ -1268,8 +1273,10 @@ def _per_window_pipeline(
                     _window_speech_chunks(getattr(options, "clip_timestamps", None), meta, rate)
                     for meta in chunks_metadata
                 ]
-            for meta in chunks_metadata:
-                for clip in meta.get("segments") or ():
+            clips = getattr(options, "clip_timestamps", None)
+            if not detections.speech and isinstance(clips, list) and all(isinstance(c, dict) for c in clips):
+                # The whole recording's VAD list, once: faster-whisper 1.2.1 leaves each later window's first chunk out of `meta["segments"]`.
+                for clip in clips:
                     interval = (clip["start"] / rate, clip["end"] / rate)
                     detections.speech.append(interval)
                     detections.speech_ends.append(interval[1])
@@ -1289,6 +1296,9 @@ def _per_window_pipeline(
                     detections.by_seek.setdefault(int(meta["offset"] * self.model.frames_per_second), index)
                 if detections.switch and new and (repeats or compression_ratio_threshold is not None):
                     self._redecode(features, tokenizer, chunks_metadata, options, outputs, new)
+                for position, index in enumerate(new):
+                    # Read before tails extend the output: the flag follows the loop rule the re-decode used.
+                    detections.items[index]["loops"] = _loops(outputs[position], compression_ratio_threshold)
                 if new and tail_min > 0 and tail_rounds > 0 and not options.word_timestamps:
                     self.resume_tails(features, tokenizer, chunks_metadata, options, outputs, new)
                 return outputs
@@ -1898,6 +1908,9 @@ class _Heard:
     window: tuple[str, object] | None = None
     window_slices: object = None
     text_dropped: bool = False
+    detected_language: str | None = None
+    window_redecoded: bool = False
+    window_loops: bool = False
 
 
 def _diarize_track(path: Path, track: Track, sample_rate: int) -> list[tuple[float, float, str]] | None:
@@ -1971,6 +1984,9 @@ def _transcribe_tracks(
                     window=None if getattr(seg, "window", None) is None else (track.key, seg.window),
                     window_slices=getattr(seg, "window_slices", None),
                     text_dropped=bool(getattr(seg, "text_dropped", False)),
+                    detected_language=getattr(seg, "detected_language", None),
+                    window_redecoded=bool(getattr(seg, "window_redecoded", False)),
+                    window_loops=bool(getattr(seg, "window_loops", False)),
                 )
                 for seg in segments
             ]

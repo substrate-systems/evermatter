@@ -42,7 +42,8 @@ ENGINE_FAMILIES = (ENGINE_FASTER_WHISPER, ENGINE_ONNX, ENGINE_MLX)
 FLAG_REPETITION = "repetition"
 FLAG_LANGUAGE_UNCERTAIN = "language_uncertain"
 FLAG_LANGUAGE_MIXED = "language_mixed"
-FLAG_REASONS = frozenset({FLAG_REPETITION, FLAG_LANGUAGE_UNCERTAIN, FLAG_LANGUAGE_MIXED})
+FLAG_TEXT_DROPPED = "text_dropped"
+FLAG_REASONS = frozenset({FLAG_REPETITION, FLAG_LANGUAGE_UNCERTAIN, FLAG_LANGUAGE_MIXED, FLAG_TEXT_DROPPED})
 
 
 @dataclass
@@ -318,6 +319,8 @@ class _Window:
     end: float
     held_back: bool = False
     redecoded: bool = False
+    loops: bool = False  # the decoder's whole-window loop check held for the decode it kept
+    repetition: bool = False  # a segment of the window already carries a `repetition` flag
 
 
 def language_spans(
@@ -372,12 +375,14 @@ def language_flags(
 ) -> tuple[list[dict], bool]:
     """The passages a reader should doubt, in recording order: `[{reason, start, end}]`.
 
-    `repetition` marks a segment over the decoder's compression threshold;
+    `repetition` marks a segment over the decoder's compression threshold, and a
+    window whose kept decode loops by the decoder's whole-window rule;
     `language_uncertain` marks a window whose top detection was below the language
     threshold, and a window the switch rule held back — its top detection differed
     from the language it decoded in (its span is the extent of that window's
     segments); `language_mixed` marks a window whose slices detected different
-    languages, each at least at the slice probability. None of them changes the text.
+    languages, each at least at the slice probability; `text_dropped` marks a span whose
+    decode kept looping, so the transcript holds no text there. None of them changes the text.
     """
     compression = policy.get("compression_ratio_threshold")
     language_threshold = policy.get("language_threshold")
@@ -387,11 +392,16 @@ def language_flags(
     for segment, (start, end, _language) in zip(segments, entries, strict=True):
         blank = _blank_text(segment)
         if _tag(segment, "text_dropped"):
-            flags.append({"reason": FLAG_LANGUAGE_UNCERTAIN, "start": start, "end": end})
+            flags.append({"reason": FLAG_TEXT_DROPPED, "start": start, "end": end})
         if compression is not None and not blank:
             ratio = _tag(segment, "compression_ratio")
             if isinstance(ratio, int | float) and ratio > compression:
                 flags.append({"reason": FLAG_REPETITION, "start": start, "end": end})
+                repeated = True
+            else:
+                repeated = False
+        else:
+            repeated = False
         window_id = _tag(segment, "window")
         if window_id is None or blank:
             continue
@@ -405,19 +415,25 @@ def language_flags(
         chosen = _tag(segment, "language")
         held_back = detected is not None and chosen is not None and detected != chosen
         redecoded = bool(_tag(segment, "window_redecoded"))
+        loops = bool(_tag(segment, "window_loops"))
         window = windows.get(window_id)
         if window is None:
-            windows[window_id] = _Window(probability, slices, start, end, held_back, redecoded)
+            windows[window_id] = _Window(probability, slices, start, end, held_back, redecoded, loops, repeated)
         else:
             window.end = end
             window.held_back = window.held_back or held_back
             window.redecoded = window.redecoded or redecoded
+            window.loops = window.loops or loops
+            window.repetition = window.repetition or repeated
             if probability is not None:
                 window.probability = probability
             if slices is not None:
                 window.slices = slices
     for window in windows.values():
         span = {"start": window.start, "end": window.end}
+        # One line repeated over short segments loops by the decoder's joined-text rule while no single segment does.
+        if window.loops and not window.repetition:
+            flags.append({"reason": FLAG_REPETITION, **span})
         if window.held_back or window.redecoded or (
             language_threshold is not None and window.probability is not None and window.probability < language_threshold
         ):

@@ -31,13 +31,13 @@ Unless listed here, every section and amendment of `protocol-heldout-2.md` appli
 The commit under test holds these changes on top of the second run's candidate. Each is checked on the development cases that exposed it before this protocol freezes (section 4):
 
 - **A tail decodes in its own confident language.** A resumed tail compares with the language its own window decoded in, and takes its own top language when it detects that language confidently.
-- **A looping decode gets one repair.** A held window or a held tail that loops decodes once more in its top language. A window that loops in its own top language decodes once more in the previous window's language, and keeps whichever decode does not loop. A tail that still loops keeps no text over its region, claims no language and carries the `language_uncertain` flag.
-- **Segment starts skip removed speech.** A segment starts at its first timestamp. A start that voice activity restoration leaves just before a removed span moves to the next speech interval.
-- **The hold floor moves a window only to a confident language.** The switch rule never holds a window to a language that the window scores under a floor. Below that floor, the window leaves the previous language only when its top language is confident.
+- **A looping decode gets one repair, never into a language the window barely scores.** A held window or a held tail that loops decodes once more in its top language when that language is confident. A window that loops in its own top language decodes once more in the previous window's language only when it scores that language at least the hold floor, and keeps whichever decode does not loop; otherwise the loop stays with its `repetition` flag. A tail that still loops keeps no text over its region, claims no language and carries the `text_dropped` flag.
+- **Segment starts skip removed speech.** A segment starts at its first timestamp. A start that voice activity restoration leaves just before a removed span moves to the next interval of the recording's whole voice-activity list.
+- **The hold floor moves a window only to a confident language.** When a window scores the previous language under a floor, it leaves that language only when its own top language is confident. When both are weak, it keeps the previous language with its `language_uncertain` flag.
 - **A held window decodes again only in a confident top language.**
 - **The recording's last window needs a confidence floor to change language.**
 - **Tails get one round.** A window resumes its tail at most once.
-- **Voice-activity groups are recorded.** Each group's language distribution goes into the diagnostics and has no effect on the decode.
+- **Slice and voice-activity-group detection are off.** The shipped policy declares neither, so no `language_mixed` flag is written and gate F has nothing to report. A benchmark policy patch can turn either on for diagnostics.
 - **The capture check accepts a dropped tail.** A blank placeholder for a dropped tail passes the check without a language.
 
 Each label still covers one whole window; no window is split between languages.

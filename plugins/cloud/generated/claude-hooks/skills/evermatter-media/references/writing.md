@@ -409,7 +409,8 @@ A transcript is the engine's reading of speech, so compile it with its language 
    was heard, and where.
 2. Keep the original line next to any translation of it, so a reader can check the words.
 3. Treat a passage listed in `asr_flags` as doubtful: keep its words as transcribed, mark them as uncertain
-   where you cite them, and build no claim on that passage alone.
+   where you cite them, and build no claim on that passage alone. A `text_dropped` span holds speech that was
+   never transcribed: say that part of the recording is missing, and never fill it in.
 4. A compile proposal that warns the transcript's languages were never checked gets a `media.reprocess` with
    `"check_languages": true` before you rely on the transcript.
 5. A note that the coverage finding lists as `outdated` was compiled before its Source's text was replaced.

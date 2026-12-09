@@ -2067,6 +2067,34 @@ def test_group_recording_does_not_change_segments_languages_or_flags(monkeypatch
     assert with_groups[0][0][3:] == ("en", "en", 0.8)
 
 
+def test_a_start_at_a_window_boundary_snaps_to_the_chunk_the_library_left_out_of_its_window(monkeypatch) -> None:
+    """faster-whisper 1.2.1 leaves a later window's first VAD chunk out of `meta["segments"]`;
+    the snap must still land on that chunk, not skip its speech to the one after."""
+    import numpy as np
+    from faster_whisper.transcribe import collect_chunks
+
+    _fake_ctranslate2(monkeypatch)
+    rate = 16000
+    clips = [{"start": s * rate, "end": (s + 1) * rate} for s in (0, 2, 4, 6)]
+    _audio, metas = collect_chunks(np.zeros(8 * rate, dtype=np.float32), clips, max_duration=2.0)
+    detections = extract._WindowDetections({"start_snap_seconds": 0.1}, window_seconds=30.0, switch=True)
+    real = SimpleNamespace(detect_language=lambda _encoded: [[("<|en|>", 0.9)]] * 2)
+    segment = _AttrSegment(text="words.", start=2.98, end=6.5, tokens=[1], compression_ratio=1.0)
+    model = _FakeSpeechModel(detections, real, [[[segment], []]])
+    model.feature_extractor = SimpleNamespace(time_per_frame=0.02, nb_max_frames=1500, sampling_rate=rate)
+    pipeline = extract._per_window_pipeline(_FakePipelineBase, detections, {})(model)
+    outputs = pipeline.forward(
+        np.zeros((2, 3, 1500), dtype=np.float32),
+        SimpleNamespace(language_code="en"),
+        metas,
+        SimpleNamespace(word_timestamps=False, clip_timestamps=clips),
+    )
+
+    tagged = list(extract._tag_segments(outputs[0], detections))
+
+    assert tagged[0].start == pytest.approx(4.0)
+
+
 def test_a_flip_at_a_batchs_last_window_is_held_by_the_next_batchs_first(monkeypatch) -> None:
     """Two forwards of batch size 4: the first batch's last window flips weakly and is
 
@@ -2268,7 +2296,7 @@ def test_a_decode_starts_at_its_first_timestamp_not_the_window_offset() -> None:
     assert outputs[0][0]["start"] == pytest.approx(36.0)
 
 
-def _looping_window_pipeline(looping_redecode: bool):
+def _looping_window_pipeline(looping_redecode: bool, policy: dict | None = None):
     import numpy as np
 
     detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
@@ -2302,7 +2330,7 @@ def _looping_window_pipeline(looping_redecode: bool):
         ],
     )
     pipeline = extract._per_window_pipeline(
-        _FakePipelineBase, detections, {}, compression_ratio_threshold=2.4
+        _FakePipelineBase, detections, policy or {}, compression_ratio_threshold=2.4
     )(model)
     features = np.stack([np.full((3, 8), i, dtype=np.float32) for i in range(3)])
     metas = [{"offset": float(30 * i), "duration": 30.0} for i in range(3)]
@@ -2323,6 +2351,39 @@ def test_a_looping_window_decodes_again_in_the_previous_language_and_keeps_a_cle
 
 def test_a_looping_window_keeps_its_original_decode_when_the_previous_language_still_loops() -> None:
     outputs, detections, looping, _redone, _calls = _looping_window_pipeline(True)
+
+    item = detections.items[1]
+    assert outputs[1] is looping
+    assert item["chosen"] == "en" and "redecoded" not in item
+
+
+def test_a_window_whose_short_segments_repeat_one_line_is_marked_as_looping() -> None:
+    """No segment passes the compression threshold, but the joined text does; the flag must follow the decoder's rule."""
+    import numpy as np
+
+    detections = extract._WindowDetections({}, window_seconds=30.0, switch=True)
+    real = SimpleNamespace(detect_language=lambda _enc: _batch(("de", 0.95)))
+    repeated = [
+        {"text": " Thank you.", "start": float(i), "end": i + 1.0, "tokens": [1], "compression_ratio": 0.6}
+        for i in range(12)
+    ]
+    model = _FakeSpeechModel(detections, real, [[repeated]])
+    pipeline = extract._per_window_pipeline(_FakePipelineBase, detections, {}, compression_ratio_threshold=2.4)(model)
+    outputs = pipeline.forward(
+        np.stack([np.zeros((3, 8), dtype=np.float32)]),
+        SimpleNamespace(language_code="de"),
+        [{"offset": 0.0, "duration": 30.0}],
+        SimpleNamespace(word_timestamps=False),
+    )
+    tagged = list(extract._tag_segments(iter([SimpleNamespace(**s, seek=0) for s in outputs[0]]), detections))
+
+    assert detections.items[0]["loops"] is True
+    assert all(segment.window_loops for segment in tagged)
+
+
+def test_a_looping_window_keeps_its_decode_when_it_barely_hears_the_previous_language() -> None:
+    """A clean second decode in a language the window scores under the hold floor is a translation."""
+    outputs, detections, looping, _redone, _calls = _looping_window_pipeline(False, {"hold_min_probability": 0.5})
 
     item = detections.items[1]
     assert outputs[1] is looping

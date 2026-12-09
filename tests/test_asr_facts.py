@@ -34,6 +34,7 @@ class _Seg:
         window=None,
         window_slices=None,
         window_redecoded=None,
+        window_loops=None,
         text=None,
         text_dropped=None,
     ):
@@ -46,6 +47,7 @@ class _Seg:
         self.window = window
         self.window_slices = window_slices
         self.window_redecoded = window_redecoded
+        self.window_loops = window_loops
         if text is not None:
             self.text = text
         if text_dropped is not None:
@@ -301,14 +303,42 @@ def test_a_blank_text_segment_counts_no_language_seconds_spans_or_repetition() -
     assert report.flags == []
 
 
-def test_a_dropped_tail_region_is_flagged_uncertain_and_counts_no_language_seconds() -> None:
+def test_a_window_that_loops_over_short_segments_is_flagged_once_over_its_span() -> None:
+    """One line repeated over short segments loops by the decoder's joined-text rule while no segment does."""
+    policy = {"compression_ratio_threshold": 2.4, "flag_limit": 60}
+    looping = [
+        _Seg(10.0 + i, 11.0 + i, language="aa", language_probability=0.9, compression_ratio=0.6, window=1, window_loops=True)
+        for i in range(10)
+    ]
+    segments = [_Seg(0.0, 10.0, language="aa", language_probability=0.9, compression_ratio=1.2, window=0), *looping]
+    entries = [(s.start, s.end, s.language) for s in segments]
+
+    flags, _truncated = language_flags(segments, entries, policy)
+
+    assert flags == [{"reason": "repetition", "start": 10.0, "end": 20.0}]
+
+
+def test_a_looping_window_with_a_flagged_segment_gets_no_second_repetition_flag() -> None:
+    policy = {"compression_ratio_threshold": 2.4, "flag_limit": 60}
+    segments = [
+        _Seg(0.0, 5.0, language="aa", language_probability=0.9, compression_ratio=3.1, window=0, window_loops=True),
+        _Seg(5.0, 9.0, language="aa", language_probability=0.9, compression_ratio=1.0, window=0, window_loops=True),
+    ]
+    entries = [(s.start, s.end, s.language) for s in segments]
+
+    flags, _truncated = language_flags(segments, entries, policy)
+
+    assert flags == [{"reason": "repetition", "start": 0.0, "end": 5.0}]
+
+
+def test_a_dropped_tail_region_is_flagged_as_dropped_text_and_counts_no_language_seconds() -> None:
     report = _report()
     segments = [_Seg(5.0, 30.0, language="aa", language_probability=0.9, window=0, text="", text_dropped=True)]
 
     derive_language_facts(report, segments)
 
     assert report.language is None and report.language_seconds is None and report.language_spans is None
-    assert report.flags == [{"reason": "language_uncertain", "start": 5.0, "end": 30.0}]
+    assert report.flags == [{"reason": "text_dropped", "start": 5.0, "end": 30.0}]
 
 
 def test_the_hold_floor_lets_a_weak_change_count_in_other_languages_heard() -> None:
