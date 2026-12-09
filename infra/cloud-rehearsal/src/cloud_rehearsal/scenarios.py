@@ -403,7 +403,10 @@ class Context:
             aws_secret_access_key=store.secret_key, region_name="us-east-1",
             verify=str(store.ca_path) if store.ca_path else True,
             # proxies={} keeps an ambient HTTP(S)_PROXY off the S3 double.
-            config=Config(s3={"addressing_style": "path"}, proxies={}),
+            # Matches the production writer (cloud_export_storage._CONFIG): the SDK's default aws-chunked upload leaves
+            # this S3 double storing a non-identity Content-Encoding, which the protected readback refuses.
+            config=Config(s3={"addressing_style": "path"}, proxies={},
+                          request_checksum_calculation="when_required", response_checksum_validation="when_required"),
         )
 
     def s3_keys(self, prefix: str, bucket: str = BACKUP_BUCKET) -> list[str]:
