@@ -5,6 +5,46 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.233.0](https://github.com/substrate-systems/evermatter/compare/v0.232.0...v0.233.0) (2026-12-09)
+
+
+### Features
+
+* **chart:** write EVERMATTER_ setting names from the chart and cellctl ([#3923](https://github.com/substrate-systems/evermatter/issues/3923)) ([7d046c8](https://github.com/substrate-systems/evermatter/commit/7d046c84decf304086d1ad22b2d58e72f704d2c3))
+* **install:** let a seamless install move to the Evermatter names on request ([#3920](https://github.com/substrate-systems/evermatter/issues/3920)) ([c16435e](https://github.com/substrate-systems/evermatter/commit/c16435ee55b2ca6642ced3f17f522f25845a1d0b))
+* **release:** keep stored Cloud names, move provenance assets and accept both image-family predicate types ([#3919](https://github.com/substrate-systems/evermatter/issues/3919)) ([6f47330](https://github.com/substrate-systems/evermatter/commit/6f473302438738f6e40aa5118e287361cccbe7cc))
+* **skills:** give vault skills the reach of a client's own skills ([#3703](https://github.com/substrate-systems/evermatter/issues/3703)) ([c460082](https://github.com/substrate-systems/evermatter/commit/c460082689aa8aa6e9ae439276665b864f1ab38d))
+* **store:** start and migrate vaults in store mode behind unreleased capabilities ([#3878](https://github.com/substrate-systems/evermatter/issues/3878)) ([4be3b22](https://github.com/substrate-systems/evermatter/commit/4be3b228d24f6ae16169ec175111e7aba42adca2))
+
+
+### Bug Fixes
+
+* **budget:** bound the cold census walk and keep budget-cut packets out of the cache ([#3925](https://github.com/substrate-systems/evermatter/issues/3925)) ([03e9feb](https://github.com/substrate-systems/evermatter/commit/03e9feb4cc2dfd4946d383d5245f7326e89fa21c))
+* **budget:** keep partial activation reads honest at manifest cuts ([#3868](https://github.com/substrate-systems/evermatter/issues/3868)) ([33e7ef5](https://github.com/substrate-systems/evermatter/commit/33e7ef5d7c0514991b206404155437eee7fdb7f9))
+* **catalogue:** fold store writes after a standby makes the kb registry live ([#3823](https://github.com/substrate-systems/evermatter/issues/3823)) ([f968eb6](https://github.com/substrate-systems/evermatter/commit/f968eb6071a3f4e04019c037f4210182e622509a))
+* **cloud:** alert on stopped etcd snapshots and quote export advice for PowerShell ([#3909](https://github.com/substrate-systems/evermatter/issues/3909)) ([2146822](https://github.com/substrate-systems/evermatter/commit/2146822d6f21ca3388e10db29aafbb30cd8c302a))
+* **cloud:** close review follow-ups for cell labels, export advice and the relay rehearsal ([#3921](https://github.com/substrate-systems/evermatter/issues/3921)) ([1d5b52d](https://github.com/substrate-systems/evermatter/commit/1d5b52d45392a1fa13986575e28aa85b7b122ba9))
+* **cloud:** count every webhook that can stop a cell write in the upgrade check ([#3910](https://github.com/substrate-systems/evermatter/issues/3910)) ([783d836](https://github.com/substrate-systems/evermatter/commit/783d8361b895df7dad809180e7ce5a0d8de65ec5))
+* **episodes:** link a page that save_episode's about names by its short id ([#3929](https://github.com/substrate-systems/evermatter/issues/3929)) ([f82a95f](https://github.com/substrate-systems/evermatter/commit/f82a95f8ec8f905cb8765aabb323cef2f6bc3090))
+* **episodes:** save a recap whose about names no page, and name what it skipped ([#3915](https://github.com/substrate-systems/evermatter/issues/3915)) ([e58ee1b](https://github.com/substrate-systems/evermatter/commit/e58ee1b92edae3b706e5ad44ef25d79115c7d81f))
+* **intake:** stop short store locks hiding the failed-save count ([#3906](https://github.com/substrate-systems/evermatter/issues/3906)) ([cfa518d](https://github.com/substrate-systems/evermatter/commit/cfa518dc60dba2df71ccc136f38523848efa7748))
+* **layout:** hide withheld folders from restricted index pages ([#3901](https://github.com/substrate-systems/evermatter/issues/3901)) ([4f11560](https://github.com/substrate-systems/evermatter/commit/4f115602bcfe059405f2efe10944eb778cc25319))
+* **layout:** keep hand-written Entities index rows and decide them for restricted readers ([#3916](https://github.com/substrate-systems/evermatter/issues/3916)) ([253f516](https://github.com/substrate-systems/evermatter/commit/253f516c6a081d6a8be949abafa9a31a6da9dc4e))
+* **media:** follow-ups to Cloud image views ([#3898](https://github.com/substrate-systems/evermatter/issues/3898)) ([02ad4c2](https://github.com/substrate-systems/evermatter/commit/02ad4c247136d86f8e680a3a70e607a260177ea0))
+* **query:** order groups by aggregates and name the fix in collection refusals ([#3852](https://github.com/substrate-systems/evermatter/issues/3852)) ([cbaf61a](https://github.com/substrate-systems/evermatter/commit/cbaf61a50cbe1001367a29b283b8e13b13967800))
+* **recall:** build the recall index in batches as it walks the vault ([#3911](https://github.com/substrate-systems/evermatter/issues/3911)) ([3b0902c](https://github.com/substrate-systems/evermatter/commit/3b0902cae06b57996c3fa86858f7ed2e871ea74c))
+* **store:** build a restricted reader's index pages from the scaffold and released counts ([#3928](https://github.com/substrate-systems/evermatter/issues/3928)) ([7e303ae](https://github.com/substrate-systems/evermatter/commit/7e303aeea9f62973c431243dd58cac87a94d2818))
+* **store:** close and archive the store page-visibility change ([#3876](https://github.com/substrate-systems/evermatter/issues/3876)) ([f0fe664](https://github.com/substrate-systems/evermatter/commit/f0fe6649e0fc5b170b4d5f949ecfc8155a2345db))
+* **store:** finish a service stop under load and steady six flaky tests ([#3926](https://github.com/substrate-systems/evermatter/issues/3926)) ([57ce9ef](https://github.com/substrate-systems/evermatter/commit/57ce9efdee5eb999c7cf4a6d43b3cebe0c7ce606))
+* **store:** return a save's details while the store thread is busy ([#3894](https://github.com/substrate-systems/evermatter/issues/3894)) ([28920fa](https://github.com/substrate-systems/evermatter/commit/28920fa27ef218137355108175390997631d9431))
+
+
+### Performance
+
+* **query:** spend less CPU per row in analytics scans ([#3930](https://github.com/substrate-systems/evermatter/issues/3930)) ([844f7fc](https://github.com/substrate-systems/evermatter/commit/844f7fcb5a29ca5d0ff1da3d13589c454a32fbd4))
+* **store:** keep view decisions for every reader of a writer tenure ([#3914](https://github.com/substrate-systems/evermatter/issues/3914)) ([e43875e](https://github.com/substrate-systems/evermatter/commit/e43875ea43cbf6e9a174752f3d90a77ba6da4127))
+* **store:** let the periodic file sweep give way to requests ([#3815](https://github.com/substrate-systems/evermatter/issues/3815)) ([e189c8c](https://github.com/substrate-systems/evermatter/commit/e189c8c2a3abe7656067f4851e89f8eee0eafc00))
+
 ## [0.232.0](https://github.com/substrate-systems/evermatter/compare/v0.231.0...v0.232.0) (2026-12-09)
 
 

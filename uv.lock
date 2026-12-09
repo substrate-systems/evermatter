@@ -922,7 +922,7 @@ wheels = [
 
 [[package]]
 name = "evermatter"
-version = "0.232.0" # x-release-please-version
+version = "0.233.0" # x-release-please-version
 source = { editable = "." }
 dependencies = [
     { name = "aiofile" },
