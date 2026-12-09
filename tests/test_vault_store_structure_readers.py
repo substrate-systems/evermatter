@@ -792,8 +792,9 @@ def test_a_restricted_listing_omits_a_plain_entity_type_row_whose_entities_are_a
 def test_a_restricted_listing_carries_no_hand_written_text_of_the_stored_page(stored, writer):  # noqa: F811
     """Each Markdown construct that a line filter misread let owner text through: prose that looks like a row, a fence,
     a comment, a blockquote, a continuation line, a deep heading, an unregistered heading, a row whose name holds a
-    count, a lower-case `By type` and a home-key count row. A restricted reader's listing is built from the scaffold
-    and the released counts, so none of them reaches it; a recent entry that names a released page still does."""
+    count, a lower-case `By type`, a home-key count row, and text beside a released name in a recent item (an alias,
+    a Markdown link, HTML, a trailing note), in log.md and in frontmatter. A restricted reader's listing is built from
+    the scaffold, the released counts and the released names, so none of them reaches it; the released names do."""
     kb = "Knowledge Base"
     secret = b"---\ntags: [secret]\n---\n# Withheld\n"
     restrict_external(stored, 'tags: ["secret"]')
@@ -809,8 +810,17 @@ def test_a_restricted_listing_carries_no_hand_written_text_of_the_stored_page(st
     ).format(kb=kb)
     listings = {
         f"{kb}/index.md": (
+            "---\nsummary: LEAKFM about Withheld study\n---\n"
             f"# Index\n\n{hostile}## Counts\n\n- Notes (home:LEAKHOME): 3\n- Notes: 3\n\n## Recent activity\n\n"
-            '- 2026-01-01 — `Sources/Papers/Open study` (source, papers) — "Open study"\n'
+            '- 2026-01-01 — `Sources/Papers/Open study` (source, papers) — "Open study" LEAKTRAIL Withheld study\n'
+            f"- [[{kb}/Sources/Papers/Open study|LEAKALIAS Withheld study]]\n"
+            f"- [[{kb}/Sources/Papers/Open study]] [LEAKMD](Sources/Papers/Withheld%20study.md)\n"
+            f"- [[{kb}/Sources/Papers/Open study]] <span>LEAKHTML</span>\n"
+        ),
+        f"{kb}/log.md": (
+            "# Log LEAKLOGHEAD\n\nLEAKLOGPRE the merger plan\n\n---\n\nLEAKLOGBEFORE\n\n"
+            "## Notes about the merger LEAKLOGSECTION\n\nmore\n\n"
+            "## [2026-01-01] add | Sources/Papers/Open study\n\n> LEAKLOGBODY see Withheld study\n"
         ),
         f"{kb}/Sources/index.md": (
             f"# Sources\n\n## by type\n\n- Papers — LEAKCASE (2)\n\n{hostile}## Recent captures\n\n"
@@ -834,10 +844,14 @@ def test_a_restricted_listing_carries_no_hand_written_text_of_the_stored_page(st
     with request_scope(EXTERNAL):
         external = {path: invoke_command(read_memory, stored, path=path)["body"] for path in listings}
 
+    with request_scope(EXTERNAL):
+        raw = invoke_command(read_memory, stored, path=f"{kb}/index.md", include_raw=True)
     for path, body in external.items():
-        assert "LEAKPROSE" in owner[path]
+        assert "LEAK" in owner[path]
         assert "LEAK" not in body, (path, body)
+    assert "LEAK" not in raw["content"] and "LEAK" not in str(raw.get("frontmatter")), raw
     assert "Open study" in external[f"{kb}/index.md"] and "Open study" in external[f"{kb}/Sources/index.md"]
+    assert "## [2026-01-01] add | Sources/Papers/Open study" in external[f"{kb}/log.md"]
     assert "- Papers — academic papers (1)" in external[f"{kb}/Sources/index.md"]
     assert "- Open Project (1)" in external[f"{kb}/Notes/index.md"]
 
@@ -858,7 +872,7 @@ def test_a_restricted_caller_reads_a_root_vault_listings_without_withheld_pages(
     )
     listings = {
         "index.md": (
-            "# Index\n\n## Recent activity\n\n"
+            "# Index\n\nOWNERPROSE kept for the owner\n\n## Recent activity\n\n"
             '- 2026-01-02 — `Sources/Sealed/Withheld study` (article) — "Withheld study"\n'
             '- 2026-01-01 — `Sources/Papers/Open study` (article) — "Open study"\n'
         ),
@@ -888,3 +902,6 @@ def test_a_restricted_caller_reads_a_root_vault_listings_without_withheld_pages(
         assert "Withheld study" not in external[path], path
         assert "Open study" in external[path], path
         assert "Withheld study" in owner[path], path
+    # The writer is bound here as the service binds it, which gives the owner a release filter too. The owner's cut
+    # withholds nothing, so the owner reads the stored text, prose included, and not the restricted build.
+    assert "OWNERPROSE" in owner["index.md"] and "OWNERPROSE" not in external["index.md"]
