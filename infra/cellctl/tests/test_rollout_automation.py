@@ -623,6 +623,30 @@ async def test_an_attempt_past_every_barrier_restores_as_before(cell_db: CellDat
         await fleet.close()
 
 
+def _setting_prefixes(cluster: FakeClusterGateway, cell_id: str) -> set[str]:
+    pod = _statefulset(cluster, cell_id)["spec"]["template"]["spec"]
+    names = {entry["name"] for container in pod["initContainers"] + pod["containers"] for entry in container["env"]}
+    return {name.split("_", 1)[0] + "_" for name in names if name.startswith(("EXOMEM_", "EVERMATTER_"))}
+
+
+async def test_an_upgrade_to_a_release_that_reads_evermatter_names_switches_the_cells_names(
+    cell_db: CellDatabase,
+) -> None:
+    # Catches a render that ignores the image history, so no cell ever gets the new names, or a fleet-wide switch.
+    fleet = await Fleet.start(cell_db, TENANT)
+    try:
+        await _history_table(fleet.admin, {IMAGE_A: "v0.205.0", IMAGE_B: "v0.206.0"})
+        await _set_cell_image(cell_db, IMAGE_B)
+
+        await fleet.to_target_applied(OWNER, NOON)
+
+        assert _image(fleet.cluster, OWNER) == IMAGE_B
+        assert _setting_prefixes(fleet.cluster, OWNER) == {"EVERMATTER_"}
+        assert _setting_prefixes(fleet.cluster, TENANT) == {"EXOMEM_"}
+    finally:
+        await fleet.close()
+
+
 async def test_a_withdrawal_across_a_one_way_barrier_is_refused(cell_db: CellDatabase) -> None:
     # Catches a withdrawal that moves cells back across a one-way change.
     fleet = await _barrier_fleet(cell_db, {IMAGE_A: "v1.5.0", IMAGE_B: "v1.4.0"})

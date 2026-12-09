@@ -16,6 +16,7 @@ import logging
 import math
 import re
 import shlex
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
@@ -42,6 +43,7 @@ from .backup_source import (
     media_storage_command,
 )
 from .backup_source import SNAPSHOT_ID_RE as SNAPSHOT_ID_RE
+from .barriers import image_release
 from .cell_readiness import CELL_HEALTH_PORT, CELL_HEALTH_PORT_ENV, CELL_READINESS_PATH
 from .export_layout import (
     ARCHIVE_BOUND,
@@ -55,7 +57,7 @@ from .export_layout import (
     staging_claim_name,
     verification_secret_name,
 )
-from .setting_alias import canonical_name
+from .setting_alias import canonical_name, emitted_name, emitted_prefix
 from .storage.topolvm import FamilyRequest
 from .storage_config import GROWTH_THRESHOLD_PERCENT, LEGACY_CLASS
 
@@ -489,6 +491,9 @@ class CellManifestSpec:
     # draining or retained. Only the backup Job receives the URL, the credential and egress to the edge.
     media_collector_url: str = ""
     media_collector_credential: str = ""
+    # The image history's release tags by digest (db.read_image_releases). They choose the prefix of the
+    # setting names rendered for `image`, so a spec copied onto another image renders that image's names.
+    image_releases: Mapping[str, str] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         check_artifact_broker_url(self.artifact_broker_url)
@@ -516,6 +521,10 @@ class CellManifestSpec:
     def media_store(self) -> bool:
         """Whether the cell's runtime gets a media store configuration, served or retained."""
         return bool(self.media_edge_url) or self.media_store_retained
+
+    def env_name(self, name: str) -> str:
+        """`name`, a setting name, as the cell's image reads it: EVERMATTER_ from release S1, else EXOMEM_."""
+        return emitted_name(name, emitted_prefix(image_release(self.image, self.image_releases)))
 
     @property
     def namespace(self) -> str:
@@ -1040,13 +1049,13 @@ def _cell_command(
 
 def _runtime_env(spec: CellManifestSpec) -> list[dict]:
     env = [
-        {"name": "EXOMEM_CLOUD_CELL", "value": "1"},
-        {"name": "EXOMEM_CLOUD_CELL_ID", "value": spec.cell_id},
+        {"name": spec.env_name("EXOMEM_CLOUD_CELL"), "value": "1"},
+        {"name": spec.env_name("EXOMEM_CLOUD_CELL_ID"), "value": spec.cell_id},
         {
-            "name": "EXOMEM_CLOUD_CELL_TOKEN",
+            "name": spec.env_name("EXOMEM_CLOUD_CELL_TOKEN"),
             "valueFrom": {"secretKeyRef": {"name": spec.secret_name, "key": "cell-token"}},
         },
-        {"name": CELL_HEALTH_PORT_ENV, "value": str(CELL_HEALTH_PORT)},
+        {"name": spec.env_name(CELL_HEALTH_PORT_ENV), "value": str(CELL_HEALTH_PORT)},
     ]
     if spec.bearer_previous:
         # Optional: inside a hold the StatefulSet is applied even when this
@@ -1054,7 +1063,7 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
         # live Secret lacks would keep the pod from starting at all.
         env.append(
             {
-                "name": "EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS",
+                "name": spec.env_name("EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS"),
                 "valueFrom": {
                     "secretKeyRef": {
                         "name": spec.secret_name,
@@ -1065,29 +1074,29 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
             }
         )
     if spec.read_only:
-        env.append({"name": "EXOMEM_CLOUD_READ_ONLY", "value": "1"})
+        env.append({"name": spec.env_name("EXOMEM_CLOUD_READ_ONLY"), "value": "1"})
     if spec.artifact_broker_url:
-        env.append({"name": "EXOMEM_CLOUD_ARTIFACT_BROKER_URL", "value": spec.artifact_broker_url})
+        env.append({"name": spec.env_name("EXOMEM_CLOUD_ARTIFACT_BROKER_URL"), "value": spec.artifact_broker_url})
     if spec.media_store:
-        env.append({"name": MEDIA_STORE_CONFIG_ENV, "value": f"{MEDIA_DIR}/{MEDIA_FILES[MEDIA_STORE_CONFIG_KEY]}"})
+        env.append({"name": spec.env_name(MEDIA_STORE_CONFIG_ENV), "value": f"{MEDIA_DIR}/{MEDIA_FILES[MEDIA_STORE_CONFIG_KEY]}"})
     if spec.media_edge_url:
         env.extend([
-            {"name": MEDIA_EDGE_URL_ENV, "value": spec.media_edge_url},
-            {"name": MEDIA_EDGE_CREDENTIAL_ENV, "value": f"{MEDIA_DIR}/{MEDIA_FILES[MEDIA_CREDENTIAL_KEY]}"},
+            {"name": spec.env_name(MEDIA_EDGE_URL_ENV), "value": spec.media_edge_url},
+            {"name": spec.env_name(MEDIA_EDGE_CREDENTIAL_ENV), "value": f"{MEDIA_DIR}/{MEDIA_FILES[MEDIA_CREDENTIAL_KEY]}"},
         ])
     if spec.media_slot_url:
-        env.append({"name": "EXOMEM_CLOUD_MEDIA_SLOT_URL", "value": spec.media_slot_url})
+        env.append({"name": spec.env_name("EXOMEM_CLOUD_MEDIA_SLOT_URL"), "value": spec.media_slot_url})
     if spec.upload_public_key:
-        env.append({"name": "EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY", "value": spec.upload_public_key})
+        env.append({"name": spec.env_name("EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY"), "value": spec.upload_public_key})
     if spec.proof_public_key:
-        env.append({"name": "EXOMEM_CLOUD_PROOF_PUBLIC_KEY", "value": spec.proof_public_key})
+        env.append({"name": spec.env_name("EXOMEM_CLOUD_PROOF_PUBLIC_KEY"), "value": spec.proof_public_key})
     if spec.proof_next_public_key:
-        env.append({"name": "EXOMEM_CLOUD_PROOF_NEXT_PUBLIC_KEY", "value": spec.proof_next_public_key})
+        env.append({"name": spec.env_name("EXOMEM_CLOUD_PROOF_NEXT_PUBLIC_KEY"), "value": spec.proof_next_public_key})
     env.extend(
         [
-            {"name": "EXOMEM_VAULT_PATH", "value": CELL_VAULT_PATH},
+            {"name": spec.env_name("EXOMEM_VAULT_PATH"), "value": CELL_VAULT_PATH},
             {"name": "TMPDIR", "value": "/data/scratch/tmp"},
-            {"name": "EXOMEM_LOG_DIR", "value": "/tmp/exomem-logs"},
+            {"name": spec.env_name("EXOMEM_LOG_DIR"), "value": "/tmp/exomem-logs"},
         ]
     )
     # Defence in depth: settings load already refused these (main.py).
@@ -1096,18 +1105,18 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
     # replaces the default as well; two entries would leave the value to the order of the list.
     if not any(canonical_name(key) == PASSAGE_MATRIX_BYTES_ENV for key in spec.model_env):
         budget_mib = _memory_mib(spec.resources.passage_matrix_budget)
-        env.append({"name": PASSAGE_MATRIX_BYTES_ENV, "value": str(budget_mib * 1024 * 1024)})
+        env.append({"name": spec.env_name(PASSAGE_MATRIX_BYTES_ENV), "value": str(budget_mib * 1024 * 1024)})
     for key, value in sorted(spec.model_env.items()):
         if spec.faces_hosted and canonical_name(key) == canonical_name(DISABLE_CLIP_ENV):
             continue
         env.append({"name": key, "value": value})
     if spec.media_engines:
-        env.append({"name": MEDIA_ENGINES_ENV, "value": spec.media_engines})
+        env.append({"name": spec.env_name(MEDIA_ENGINES_ENV), "value": spec.media_engines})
     if spec.source_erasure_policy:
-        env.append({"name": SOURCE_ERASURE_POLICY_ENV, "value": spec.source_erasure_policy})
+        env.append({"name": spec.env_name(SOURCE_ERASURE_POLICY_ENV), "value": spec.source_erasure_policy})
     if spec.faces_hosted:
         env.extend([
-            {"name": FACES_HOSTED_ENV, "value": "1"},
+            {"name": spec.env_name(FACES_HOSTED_ENV), "value": "1"},
             # The face step runs alongside CLIP. An empty value overrides the image default.
             {"name": DISABLE_CLIP_ENV, "value": ""},
         ])
@@ -1118,15 +1127,15 @@ def _init_env(spec: CellManifestSpec) -> list[dict]:
     env = [
         # Cloud mode makes cell-init create the /data/host
         # custody root and redact its own output.
-        {"name": "EXOMEM_CLOUD_CELL", "value": "1"},
-        {"name": "EXOMEM_CLOUD_CELL_ID", "value": spec.cell_id},
+        {"name": spec.env_name("EXOMEM_CLOUD_CELL"), "value": "1"},
+        {"name": spec.env_name("EXOMEM_CLOUD_CELL_ID"), "value": spec.cell_id},
         {"name": "TMPDIR", "value": "/data/scratch/tmp"},
     ]
     if spec.local_volume:
         # D5: optional, and present from the cell's first render, so the key
         # appearing after the first backup changes nothing here.
         env.append({
-            "name": "EXOMEM_CLOUD_CELL_BACKED_UP",
+            "name": spec.env_name("EXOMEM_CLOUD_CELL_BACKED_UP"),
             "valueFrom": {"secretKeyRef": {"name": spec.secret_name, "key": BACKED_UP_KEY, "optional": True}},
         })
     return env
@@ -1141,7 +1150,7 @@ def _containment_env(spec: CellManifestSpec) -> list[dict]:
         "EXOMEM_CLOUD_GRANT_PUBLIC_KEY": spec.grant_public_key,
         "EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY": spec.grant_next_public_key,
     }
-    return [{"name": name, "value": value} for name, value in anchors.items() if value]
+    return [{"name": spec.env_name(name), "value": value} for name, value in anchors.items() if value]
 
 
 def _media_mounts(spec: CellManifestSpec) -> list[dict]:
@@ -1192,9 +1201,9 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
         registration_account = {"serviceAccountName": "exomem-import-serving"}
         serving_labels[IMPORT_REGISTRATION_LABEL] = "true"
         registration_env = [
-            {"name": "EXOMEM_CLOUD_SERVING_POD_UID",
+            {"name": spec.env_name("EXOMEM_CLOUD_SERVING_POD_UID"),
              "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}}},
-            {"name": "EXOMEM_CLOUD_IMPORT_REGISTRATION_URL", "value": spec.import_registration_url},
+            {"name": spec.env_name("EXOMEM_CLOUD_IMPORT_REGISTRATION_URL"), "value": spec.import_registration_url},
         ]
         registration_mounts = [
             {"name": "import-recipient", "mountPath": "/run/exomem/import-recipient", "readOnly": True},
@@ -1754,8 +1763,8 @@ def _with_media_collector(pod_spec: dict, spec: CellManifestSpec) -> dict:
     running and collecting nothing, where a required key would keep the pod from starting."""
     container = pod_spec["containers"][0]
     container["env"] = [*container["env"],
-                        {"name": MEDIA_EDGE_URL_ENV, "value": spec.media_collector_url},
-                        {"name": MEDIA_COLLECTOR_CREDENTIAL_ENV, "value": f"{MEDIA_COLLECTOR_DIR}/{MEDIA_COLLECTOR_FILE}"}]
+                        {"name": spec.env_name(MEDIA_EDGE_URL_ENV), "value": spec.media_collector_url},
+                        {"name": spec.env_name(MEDIA_COLLECTOR_CREDENTIAL_ENV), "value": f"{MEDIA_COLLECTOR_DIR}/{MEDIA_COLLECTOR_FILE}"}]
     container["volumeMounts"] = [*container["volumeMounts"],
                                  {"name": MEDIA_COLLECTOR_VOLUME, "mountPath": MEDIA_COLLECTOR_DIR, "readOnly": True}]
     pod_spec["volumes"] = [*pod_spec["volumes"], {
@@ -1823,11 +1832,11 @@ def render_catalogue_build_job(spec: CellManifestSpec, *, deadline_seconds: int,
 def _with_backup_anchors(pod: dict, spec: CellManifestSpec, backup_endpoint: str, backup_bucket: str) -> None:
     """The cell id and the independent report-mode anchors that `exomem.cloud_grant.check_repository` reads."""
     env = pod["containers"][0]["env"]
-    env.append({"name": "EXOMEM_CLOUD_CELL_ID", "value": spec.cell_id})
+    env.append({"name": spec.env_name("EXOMEM_CLOUD_CELL_ID"), "value": spec.cell_id})
     if backup_endpoint:
-        env.append({"name": "EXOMEM_CLOUD_BACKUP_ENDPOINT", "value": backup_endpoint})
+        env.append({"name": spec.env_name("EXOMEM_CLOUD_BACKUP_ENDPOINT"), "value": backup_endpoint})
     if backup_bucket:
-        env.append({"name": "EXOMEM_CLOUD_BACKUP_BUCKET", "value": backup_bucket})
+        env.append({"name": spec.env_name("EXOMEM_CLOUD_BACKUP_BUCKET"), "value": backup_bucket})
 
 
 def render_original_offer_job(
@@ -2190,8 +2199,8 @@ def render_import_job(spec: CellManifestSpec, item, phase: str, *, deadline_seco
     container["command"] = _cell_command(command)
     # A closed workload uses the image's import defaults. Older installations keep their render contract.
     limits = [] if spec.enforce_pod_templates else [
-        {"name": "EXOMEM_IMPORT_MAX_MEMBERS", "value": str(MAX_MEMBERS)},
-        {"name": "EXOMEM_IMPORT_RESERVE_BYTES", "value": str(RESERVE_BYTES)},
+        {"name": spec.env_name("EXOMEM_IMPORT_MAX_MEMBERS"), "value": str(MAX_MEMBERS)},
+        {"name": spec.env_name("EXOMEM_IMPORT_RESERVE_BYTES"), "value": str(RESERVE_BYTES)},
     ]
     container["env"] = _init_env(spec) + limits + _containment_env(spec)
     labels = {**_selector_labels(spec), JOB_KIND_LABEL: JOB_KIND_IMPORT}
@@ -2237,7 +2246,7 @@ def _protect_export_pod(spec: CellManifestSpec, pod: dict, container: dict) -> N
     if not spec.export_executor_url:
         raise ValueError("a protected export requires the protected executor URL")
     pod["serviceAccountName"] = EXPORT_WORKER_ACCOUNT
-    container["env"] = [*container["env"], {"name": EXPORT_EXECUTOR_URL_ENV, "value": spec.export_executor_url}]
+    container["env"] = [*container["env"], {"name": spec.env_name(EXPORT_EXECUTOR_URL_ENV), "value": spec.export_executor_url}]
     container["volumeMounts"] = [*container["volumeMounts"],
                                  {"name": EXPORT_AUTHORITY_VOLUME, "mountPath": EXPORT_AUTHORITY_DIR, "readOnly": True}]
     pod["volumes"] = [*pod["volumes"], {
@@ -2268,8 +2277,8 @@ def render_export_job(spec: CellManifestSpec, item, step: str, *, deadline_secon
     staging = staging_claim_name(item.export_id)
     protected = item.protected
     command = ["exomem", "cell-export", "--export-id", item.export_id]
-    log_env = {"name": "EXOMEM_LOG_DIR", "value": "/tmp/exomem-logs"}
-    config_env = {"name": MEDIA_STORE_CONFIG_ENV, "value": f"{MEDIA_DIR}/{MEDIA_FILES[MEDIA_STORE_CONFIG_KEY]}"}
+    log_env = {"name": spec.env_name("EXOMEM_LOG_DIR"), "value": "/tmp/exomem-logs"}
+    config_env = {"name": spec.env_name(MEDIA_STORE_CONFIG_ENV), "value": f"{MEDIA_DIR}/{MEDIA_FILES[MEDIA_STORE_CONFIG_KEY]}"}
     if step == VERIFY:
         if protected:
             raise ValueError("a protected export is read back by its pack, not by a verification Job")
@@ -2280,10 +2289,10 @@ def render_export_job(spec: CellManifestSpec, item, step: str, *, deadline_secon
         pod = _job_pod_spec(spec, job_kind=JOB_KIND_EXPORT, command=[], data_read_only=False, repo="")
         container = pod["containers"][0]
         container["command"] = _cell_command(command, scratch=False)
-        container["env"] = [{"name": "EXOMEM_CLOUD_CELL", "value": "1"},
-                            {"name": "EXOMEM_CLOUD_CELL_ID", "value": spec.cell_id},
+        container["env"] = [{"name": spec.env_name("EXOMEM_CLOUD_CELL"), "value": "1"},
+                            {"name": spec.env_name("EXOMEM_CLOUD_CELL_ID"), "value": spec.cell_id},
                             {"name": "TMPDIR", "value": "/tmp"},
-                            {"name": "EXOMEM_EXPORT_VERIFY_URL", "valueFrom": {"secretKeyRef": {
+                            {"name": spec.env_name("EXOMEM_EXPORT_VERIFY_URL"), "valueFrom": {"secretKeyRef": {
                                 "name": verification_secret_name(item.export_id), "key": "get-url"}}},
                             *_containment_env(spec)]
         container["volumeMounts"] = [{"name": "tmp", "mountPath": "/tmp"}]
@@ -2326,8 +2335,8 @@ def render_export_job(spec: CellManifestSpec, item, step: str, *, deadline_secon
             # The key bundle reads evicted originals and the credential admits the
             # edge; the name key, which names new objects, stays with the runtime.
             keys = (MEDIA_STORE_CONFIG_KEY, MEDIA_IDENTITY_KEY, MEDIA_CREDENTIAL_KEY)
-            env += [config_env, {"name": MEDIA_EDGE_URL_ENV, "value": spec.media_edge_url},
-                    {"name": MEDIA_EDGE_CREDENTIAL_ENV, "value": f"{MEDIA_DIR}/{MEDIA_FILES[MEDIA_CREDENTIAL_KEY]}"}]
+            env += [config_env, {"name": spec.env_name(MEDIA_EDGE_URL_ENV), "value": spec.media_edge_url},
+                    {"name": spec.env_name(MEDIA_EDGE_CREDENTIAL_ENV), "value": f"{MEDIA_DIR}/{MEDIA_FILES[MEDIA_CREDENTIAL_KEY]}"}]
         elif spec.media_store:
             # A retained store's pause already refused an evicted original; its pack reads only staging.
             keys = (MEDIA_STORE_CONFIG_KEY,)

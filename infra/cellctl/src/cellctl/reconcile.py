@@ -28,7 +28,7 @@ from kubernetes.client.rest import ApiException
 
 from . import alerts, cell_readiness, db
 from .backup_source import MEDIA_COLLECTION_COMPLETE
-from .barriers import crosses_backward, crosses_forward, image_digest, needs_history, parse_release
+from .barriers import crosses_backward, crosses_forward, image_release, needs_history
 from .break_glass import BreakGlassSettings, OpeningBinding, overdue_bindings
 from .capacity import (
     GIB,
@@ -414,6 +414,9 @@ class LoopMemory:
     # automate-cloud-releases D4: when to read again a cell's traffic history that
     # did not answer, so an unreadable cell is not read every pass.
     history_retry_at: dict[str, datetime] = field(default_factory=dict)
+    # The image history's release tags by digest, from the last read that worked. A pass whose read fails
+    # renders from it, so a cell's setting names stay put; empty, every image gets the old names.
+    image_releases: dict[str, str] = field(default_factory=dict)
     # D8: the cells each rollout alert last named in the log.
     rollout_logged: dict[str, list[str]] = field(default_factory=dict)
     # The cell-originals-damaged alert, judged from the same readiness answers:
@@ -1433,14 +1436,6 @@ def _select_relocation_candidates(
     return {row.cell_id for row in due[: max(0, room)]}
 
 
-def _release(image: str | None, releases: dict[str, str]):
-    """automate-cloud-releases D3: the release an image maps to through the image
-    history, or None when it maps to none."""
-
-    digest = image_digest(image)
-    return parse_release(releases.get(digest)) if digest else None
-
-
 def _serving(row: CellRow) -> bool:
     return row.desired_state in ("running", "read_only")
 
@@ -2450,24 +2445,33 @@ async def reconcile_once(
         render_digest_candidate = _select_render_digest_candidate(
             non_deleted_rows, observations, render_digests, now, config, parked, statefulset_blocked, due=due
         )
+    # Every render names a cell's settings from its image's release (CellManifestSpec.env_name), so the image
+    # history is read on every pass. It holds one row per release, so the read stays small.
+    history_error: asyncpg.PostgresError | None = None
+    try:
+        memory.image_releases = await db.read_image_releases(connection)
+    except asyncpg.PostgresError as error:
+        history_error = error
     # automate-cloud-releases D3: map the images of every attempt to releases, only
     # when a one-way `cell` barrier makes the releases matter.
     releases: dict[str, str] | None = {}
     if needs_history(config.upgrade_barriers) and (any_upgrading or upgrade_candidates):
-        try:
-            releases = await db.read_image_releases(connection)
-        except asyncpg.PostgresError as error:
+        releases = memory.image_releases
+        if history_error is not None:
             # Fail closed: no attempt starts, and a running attempt that misses holds instead of restoring.
             logger.error("cellctl: the image history could not be read; no upgrade starts this pass: %s",
-                         _describe_error(error))
+                         _describe_error(history_error))
             releases = None
             upgrade_candidates = set()
+    elif history_error is not None:
+        logger.warning("cellctl: the image history could not be read; renders keep the setting names of the "
+                       "last read: %s", _describe_error(history_error))
     if upgrade_candidates and releases is not None:
         for candidate in set(upgrade_candidates):
             candidate_row = next(row for row in non_deleted_rows if row.cell_id == candidate)
             candidate_observation = observations[candidate]
-            if crosses_backward(_release(current_image(candidate_row, candidate_observation), releases),
-                                _release(target_image(candidate_row, cell_image), releases),
+            if crosses_backward(image_release(current_image(candidate_row, candidate_observation), releases),
+                                image_release(target_image(candidate_row, cell_image), releases),
                                 config.upgrade_barriers):
                 logger.error("cellctl: the target of cell %s lies before a one-way barrier that its image is past; "
                              "the rollout pauses with %s", candidate, UPGRADE_BACKWARD_CROSSING)
@@ -2480,8 +2484,8 @@ async def reconcile_once(
                 break
     crossing = {
         row.cell_id: releases is None or crosses_forward(
-            _release(observations[row.cell_id].statefulset_previous_image or row.observed_image, releases),
-            _release(observations[row.cell_id].statefulset_upgrade_target or target_image(row, cell_image),
+            image_release(observations[row.cell_id].statefulset_previous_image or row.observed_image, releases),
+            image_release(observations[row.cell_id].statefulset_upgrade_target or target_image(row, cell_image),
                      releases),
             config.upgrade_barriers,
         )
@@ -4071,6 +4075,9 @@ async def _reconcile_row(
             cell_id=row.cell_id,
             image=decision.image,
             replicas=decision.replicas,
+            # D3 of rename-agent-surfaces-to-evermatter: the image's release chooses the setting names. A
+            # changed prefix leaves the render digest alone, so each cell switches at its next upgrade.
+            image_releases=memory.image_releases,
             read_only=decision.read_only,
             # Local claims keep backup growth; attachable claims follow desired storage.
             storage_gib=(max(row.size_gib, decision.grow_storage_gib or 0) if guarded else row.size_gib)
