@@ -11865,9 +11865,8 @@ def op_read_media(
 
         if cloud_cell.cloud_mode_enabled() and not _cloud_images_selected():
             raise ValueError(
-                "IMAGE_VIEW_UNAVAILABLE: this cell is not running the image-view engine, so it cannot "
-                "show images. Download the original with `evermatter cloud download`, or ask the "
-                "operator to check the cell's media engine selection"
+                "IMAGE_VIEW_UNAVAILABLE: images are not shown here yet. Download the original with "
+                "`evermatter cloud download -- <path>`, or ask the operator to turn images on."
             )
         return _show_images(vault_root, path=path, paths=paths, max_side=max_side, region=region)
     if path is None or paths is not None:
