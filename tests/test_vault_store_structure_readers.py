@@ -816,10 +816,13 @@ def test_a_restricted_listing_carries_no_hand_written_text_of_the_stored_page(st
             f"- [[{kb}/Sources/Papers/Open study|LEAKALIAS Withheld study]]\n"
             f"- [[{kb}/Sources/Papers/Open study]] [LEAKMD](Sources/Papers/Withheld%20study.md)\n"
             f"- [[{kb}/Sources/Papers/Open study]] <span>LEAKHTML</span>\n"
+            # Resolution reads a name only up to `#`, so the text after it decides nothing.
+            "- 2026-01-02 — `Sources/Papers/Open study#LEAKHASH see Withheld study`\n"
         ),
         f"{kb}/log.md": (
             "# Log LEAKLOGHEAD\n\nLEAKLOGPRE the merger plan\n\n---\n\nLEAKLOGBEFORE\n\n"
             "## Notes about the merger LEAKLOGSECTION\n\nmore\n\n"
+            "## [2026-01-02] leakop | Sources/Papers/Open study#LEAKLOGHASH Withheld study\n\n"
             "## [2026-01-01] add | Sources/Papers/Open study\n\n> LEAKLOGBODY see Withheld study\n"
         ),
         f"{kb}/Sources/index.md": (
@@ -851,7 +854,8 @@ def test_a_restricted_listing_carries_no_hand_written_text_of_the_stored_page(st
         assert "LEAK" not in body, (path, body)
     assert "LEAK" not in raw["content"] and "LEAK" not in str(raw.get("frontmatter")), raw
     assert "Open study" in external[f"{kb}/index.md"] and "Open study" in external[f"{kb}/Sources/index.md"]
-    assert "## [2026-01-01] add | Sources/Papers/Open study" in external[f"{kb}/log.md"]
+    assert "## [2026-01-01] Sources/Papers/Open study\n" in external[f"{kb}/log.md"]
+    assert "leakop" not in external[f"{kb}/log.md"]
     assert "- Papers — academic papers (1)" in external[f"{kb}/Sources/index.md"]
     assert "- Open Project (1)" in external[f"{kb}/Notes/index.md"]
 
@@ -882,6 +886,8 @@ def test_a_restricted_caller_reads_a_root_vault_listings_without_withheld_pages(
             "## [2026-01-01] add | Sources/Papers/Open study\n\n> Captured a study.\n"
         ),
     }
+    # `init` creates every area folder, so a real vault holds empty counted folders until a page lands in each.
+    (stored_root / "Sources" / "Empty").mkdir(parents=True)
     bound = preview._BOUND.get()[1]
     write.commit(bound, write.StoreChange(
         write.Origin.GOVERNED, "test",
@@ -905,3 +911,4 @@ def test_a_restricted_caller_reads_a_root_vault_listings_without_withheld_pages(
     # The writer is bound here as the service binds it, which gives the owner a release filter too. The owner's cut
     # withholds nothing, so the owner reads the stored text, prose included, and not the restricted build.
     assert "OWNERPROSE" in owner["index.md"] and "OWNERPROSE" not in external["index.md"]
+    assert "Captured a study." in owner["log.md"] and "Captured a study." not in external["log.md"]

@@ -83,8 +83,8 @@ In store mode, a read by a caller that a filter applies to SHALL return the resu
 
 #### Scenario: A restricted listing is built from released pages
 
-- **WHEN** in store mode a filtering caller from whom a listed page is withheld reads a generated listing: the top index, the Sources, Notes or Entities index, or `log.md`
-- **THEN** the caller reads the listing built from the shipped scaffold page of its kind: its counts and its type and folder rows cover released pages only, a recent list keeps only the entries whose every name is a released page, rebuilt as the entry's date and those names, and `log.md` keeps only the headings of such entries
+- **WHEN** in store mode a restricted caller reads a generated listing: the top index, the Sources, Notes or Entities index, or `log.md`
+- **THEN** the caller reads the listing built from the shipped scaffold page of its kind: its counts and its type and folder rows cover released pages only, a recent list keeps only the entries whose every name is a released page, rebuilt as the entry's date and those names, and `log.md` keeps only the date and the page of such entries
 - **AND** no hand-written text of the stored listing reaches the caller: no prose, heading, description, frontmatter, entry body or text beside a name
 - **AND** a caller whom only a bound store's filter restricts, and from whom no listed page is withheld, reads the listing as stored
 - **AND** this is part of the listing exception: a listing is free text that the store cannot tie to released pages, so the restricted listing is built from what the store can tie, and it errs toward leaving out entries and text that the vault without the withheld pages could still show

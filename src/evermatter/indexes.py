@@ -1743,7 +1743,7 @@ def released_listing(
     *,
     keep: Callable[[str], bool],
     withholds: Callable[[str], bool],
-    undecided: Callable[[Iterable[tuple[str, ...]]], bool],
+    released_path: Callable[[tuple[str, ...]], str | None],
     unrestricted: bool = False,
 ) -> str | None:
     """A generated listing's text as a restricted reader may read it, or None when ``rel_path`` is not one or the
@@ -1752,15 +1752,18 @@ def released_listing(
 
     The generated listings are the top ``index.md``, ``log.md`` and the ``index.md`` of Sources, Notes and Entities.
     Each is built, not filtered: a filter over the stored text has to understand every Markdown construct the owner
-    can type, and each one it missed leaked. ``log.md`` is the scaffold's head and the heading of each stored entry
-    that ``withholds`` passes and whose names ``undecided`` finds released (`_released_log`).
+    can type, and each one it missed leaked. Every page name the reader gets is the path that ``released_path`` resolved
+    it to, never the stored text: a name can carry text that resolution ignores, such as everything after a `#`.
+    ``log.md`` is the scaffold's head and the heading of each stored entry that ``withholds`` passes and whose names
+    are released (`_released_log`).
 
     An index is the shipped scaffold page of its kind, refreshed with counts over only the pages that ``keep`` admits,
     so that its rows name only types and folders that hold such a page. The stored page adds only the list items of
     the sections that the scaffold leaves empty (the recent lists): an item that names a page by wikilink or inline
-    code, names no folder, and that ``withholds`` and ``undecided`` pass (`_names_released_pages_only`), rebuilt as its
-    leading date and those names (`_rebuilt_item`). Hand-written text never reaches the reader.
-    ``undecided`` takes each name as written and under the managed root. ``keep`` decides vault-relative paths.
+    code, names no folder, and that ``withholds`` passes, with every name released, rebuilt as its leading date and
+    those names (`_released_item`). Hand-written text never reaches the reader. ``released_path`` takes a name's
+    spellings, as written and under the managed root, and returns the released page it answers to, or None.
+    ``keep`` decides vault-relative paths.
     In file mode the listing stays as stored: file mode has no page cut, and D15 retires it (task 6.2).
     """
     from .vault_store import mode
@@ -1768,6 +1771,9 @@ def released_listing(
     kind = generated_listing_kind(vault_root, rel_path)
     if kind is None or not mode.store_mode_for_reads(vault_root):
         return None
+    if kind == "log" and not unrestricted:
+        # Only the stored-or-built decision below reads the folder counts, and a restricted caller's log is built.
+        return _built_log(text, vault_root, withholds=withholds, released_path=released_path)
 
     home_set = homes.load(vault_root)
     owners = _notes_owners(home_set, vault_root)
@@ -1778,15 +1784,12 @@ def released_listing(
     if released is None or every is None:
         # Without the folder counts nothing here can be decided, so a filtering caller reads no entry and no count.
         return ""
-    if unrestricted and released == every:
+    if unrestricted and _holding(released) == _holding(every):
         # Nothing that a listing counts is withheld. A page outside the counted areas that the cut leaves out, such as
         # the layout record under `_Schema/`, is machinery that no listing lists.
         return None
     if kind == "log":
-        head = _scaffold_listing(kind, vault_root)
-        return _rewritten_in_place(
-            text, lambda logical: _released_log(logical, head=head, withholds=withholds, undecided=undecided)
-        )
+        return _built_log(text, vault_root, withholds=withholds, released_path=released_path)
     shown_folders = _folders_holding_pages(vault_root, released)
     hidden_folders = _folders_holding_pages(vault_root, every) - shown_folders
     registry = load_entity_types(vault_root)
@@ -1808,14 +1811,14 @@ def released_listing(
     )
 
     frame = _scaffold_listing(kind, vault_root)
-    admits = _names_released_pages_only(
-        withholds=withholds, undecided=undecided, folders=shown_folders | hidden_folders,
+    rebuild = _released_item(
+        withholds=withholds, released_path=released_path, folders=shown_folders | hidden_folders,
         hidden_folders=hidden_folders,
     )
 
     def _rewrite(logical: str) -> str:
         built = _render_listing(
-            kind, _with_stored_entries(frame, logical, admits=admits), counts,
+            kind, _with_stored_entries(frame, logical, rebuild=rebuild), counts,
             vault_root=vault_root, owners=owners, registry=registry,
         )
         if kind == "notes":
@@ -1825,30 +1828,48 @@ def released_listing(
     return render_wikilinks_for_vault(_rewritten_in_place(text, _rewrite), vault_root)
 
 
+def _holding(folders: Mapping[Path, Mapping[str, int]]) -> dict[Path, dict[str, int]]:
+    """Folder counts without the folders that hold no counted page: a count over every page lists an empty folder
+    with 0, and a count over released pages leaves it out, so only the folders that hold pages compare."""
+    return {area: {folder: count for folder, count in direct.items() if count} for area, direct in folders.items()}
+
+
+def _built_log(
+    text: str, vault_root: Path, *, withholds: Callable[[str], bool],
+    released_path: Callable[[tuple[str, ...]], str | None],
+) -> str:
+    head = _scaffold_listing("log", vault_root)
+    return _rewritten_in_place(
+        text, lambda logical: _released_log(logical, head=head, withholds=withholds, released_path=released_path)
+    )
+
+
 def _scaffold_listing(kind: str, vault_root: Path) -> str:
     """The scaffold page of a generated listing's kind, as a new vault of this vault's layout holds it."""
     from . import layout
 
     # `layout.of` reads the layout without binding it: a read must not move the process's managed root.
-    return _scaffold_page(_SCAFFOLD_LISTINGS[kind], layout.of(vault_root))
+    return _scaffold_page(_SCAFFOLD_LISTINGS[kind], layout.of(vault_root), managed_join(""))
 
 
 @cache
-def _scaffold_page(page: str, vault_layout: Any) -> str:
-    # The scaffold is package data, so its text for a layout is the same for the life of the process.
+def _scaffold_page(page: str, vault_layout: Any, managed_prefix: str) -> str:
+    # The scaffold is package data, so its text is fixed for a layout and the managed prefix that a `nested` vault's
+    # links name (`scaffold_markdown` reads it through `managed_join`); both are the key.
+    del managed_prefix
     from . import init
 
     return init.scaffold_page(page, vault_layout)
 
 
-def _with_stored_entries(frame: str, stored: str, *, admits: Callable[[str], bool]) -> str:
-    """``frame`` with the stored list items that ``admits`` keeps, each in the frame's level-2 section of its title.
+def _with_stored_entries(frame: str, stored: str, *, rebuild: Callable[[str], str | None]) -> str:
+    """``frame`` with the stored list items that ``rebuild`` keeps, each in the frame's level-2 section of its title.
 
     Only a frame section that holds no list item of its own takes stored items: those are the lists that writers fill
     (recent activity, captures, entities). A section with the scaffold's own items (`By type`, `Counts`, the links of
-    `Sections`) is the product's, and the refresh writes its rows from the released counts. An item keeps one line
-    is rebuilt from its parts (`_rebuilt_item`): a continuation line, an alias and any other text on the line are the
-    owner's, and ``admits`` decides only the names."""
+    `Sections`) is the product's, and the refresh writes its rows from the released counts. Each item is
+    rebuilt from its released names (`_released_item`): a continuation line, an alias and any other text on the
+    line are the owner's."""
     lines = frame.split("\n")
     open_sections = [
         (title, start, end) for title, start, end in _level2_sections(lines)
@@ -1861,7 +1882,7 @@ def _with_stored_entries(frame: str, stored: str, *, admits: Callable[[str], boo
         key = markdown_relations.heading_key(title)
         if key in wanted:
             items.setdefault(key, []).extend(
-                _rebuilt_item(line) for line in stored_lines[start:end] if _is_list_item(line) and admits(line)
+                item for line in stored_lines[start:end] if _is_list_item(line) and (item := rebuild(line)) is not None
             )
     # From the last section back, so that an insertion leaves the earlier sections' line numbers in place.
     for title, start, end in reversed(open_sections):
@@ -1884,14 +1905,6 @@ def _item_names(line: str) -> tuple[list[str], list[str]]:
 
     links = [match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0].strip() for match in find_body_wikilinks(line)]
     return [link for link in links if link], _code_spans(line)
-
-
-def _rebuilt_item(line: str) -> str:
-    """An admitted recent item as a restricted reader reads it: its leading date and its page names, nothing else."""
-    links, spans = _item_names(line)
-    date = _ITEM_DATE.match(line.strip())
-    names = " ".join([*(f"[[{link}]]" for link in links), *(f"`{span}`" for span in spans)])
-    return f"- {date.group(1)} — {names}" if date else f"- {names}"
 
 
 def _level2_sections(lines: list[str]) -> list[tuple[str, int, int]]:
@@ -1966,17 +1979,21 @@ def _folders_holding_pages(vault_root: Path, folders: Mapping[Path, Mapping[str,
     return holding
 
 
-def _names_released_pages_only(
+def _released_item(
     *,
     withholds: Callable[[str], bool],
-    undecided: Callable[[Iterable[tuple[str, ...]]], bool],
+    released_path: Callable[[tuple[str, ...]], str | None],
     folders: set[str],
     hidden_folders: set[str],
-) -> Callable[[str], bool]:
-    """Whether a stored list item may reach a restricted reader: it names at least one page, as a wikilink or inline
-    code (`add`, `note` and `preserve` write a page's path in backticks), and every name is a page that the reader may
-    read. An item that names a counted folder (``folders``) is refused too: its text carries the owner's count of the
-    folder's pages, withheld ones included, as `adopt` writes it (`copied 2 selected file(s)`)."""
+) -> Callable[[str], str | None]:
+    """A stored list item as a restricted reader may read it, or None: its leading date and its page names, each
+    written as the path that ``released_path`` resolved it to.
+
+    An item must name at least one page, as a wikilink or inline code (`add`, `note` and `preserve` write a page's
+    path in backticks), and every name must be a page that the reader may read. An item that names a counted folder
+    (``folders``) is refused: its text carries the owner's count of the folder's pages, withheld ones included, as
+    `adopt` writes it (`copied 2 selected file(s)`)."""
+
     def _folder(target: str) -> str:
         target = target.strip().rstrip("/")
         return target if target.startswith(managed_join("")) else managed_join(target)
@@ -1989,17 +2006,33 @@ def _names_released_pages_only(
         for spelling in {folder, folder.removeprefix(managed_join(""))}
     }
 
-    def admits(line: str) -> bool:
+    def rebuild(line: str) -> str | None:
         links, spans = _item_names(line)
-        targets = links + spans
-        return bool(targets) and not (
-            any(path in line for path in hidden_paths)
-            or any(_folder(target) in folders for target in targets)
+        if (
+            not (links or spans)
+            or any(path in line for path in hidden_paths)
+            or any(_folder(target) in folders for target in (*links, *spans))
             or withholds(line)
-            or undecided(_spellings(target) for target in targets)
-        )
+        ):
+            return None
+        # One entry for each page, in the form it first appears: a wikilink or inline code.
+        names: dict[str, str] = {}
+        for name, link in (*((name, True) for name in links), *((name, False) for name in spans)):
+            path = released_path(_spellings(name))
+            if path is None:
+                return None
+            shown = _listing_name(path)
+            names.setdefault(shown, f"[[{shown}]]" if link else f"`{shown}`")
+        date = _ITEM_DATE.match(line.strip())
+        listed = " ".join(names.values())
+        return f"- {date.group(1)} — {listed}" if date else f"- {listed}"
 
-    return admits
+    return rebuild
+
+
+def _listing_name(path: str) -> str:
+    """A resolved page's name as the listings write it: its path below the managed root, without `.md`."""
+    return managed_relative(path).removesuffix(".md")
 
 
 def _raw_heading_level(line: str) -> int | None:
@@ -2033,9 +2066,12 @@ def _spellings(name: str) -> tuple[str, ...]:
     return (name,) if name == rooted or name.startswith(managed_join("")) else (name, rooted)
 
 
-# The heading that `vault.prepend_log_entry` writes, `## [<stamp>] <op> | <title>`: a check of the module's own closed
-# format, not of meaning. Any other line that starts a section is the owner's text.
-_LOG_ENTRY_HEADING = re.compile(r"## \[[0-9T:.+\-Z ]+\] [a-z_\-]+ \| [^\n]+")
+# The heading that the log writers produce, `## [<stamp>] <op> | <title>` (`vault.prepend_log_entry`, and the
+# `_prepend_log_entry` of `edit`, `link`, `note` and `preserve`, and `_update_log` here): a check of that closed format's
+# shape, not of meaning. Any other line that starts a section is the owner's text. A stamp outside the date shape thins
+# a restricted reader's log, never widens it.
+_LOG_ENTRY_HEADING = re.compile(r"## \[(?P<stamp>[^\]\n]+)\] (?P<op>[a-z_\-]+) \| (?P<title>[^\n]+)")
+_LOG_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
 
 
 def _released_log(
@@ -2043,30 +2079,29 @@ def _released_log(
     *,
     head: str,
     withholds: Callable[[str], bool],
-    undecided: Callable[[Iterable[tuple[str, ...]]], bool],
+    released_path: Callable[[tuple[str, ...]], str | None],
 ) -> str:
-    """``log.md`` as a restricted reader reads it: the scaffold's ``head`` and the heading of each entry that names
-    only pages the caller may read.
+    """``log.md`` as a restricted reader reads it: the scaffold's ``head`` and, for each entry that names only pages
+    the caller may read, its date and the page that ``released_path`` resolved its title to (`## [<date>] <page>`).
+    The op word is left out with the rest of the owner's text: the writers' op names are open-ended, so no closed set
+    can tell one from a word typed into a heading of the same shape.
 
-    An entry is a ``## [<stamp>] <op> | <title>`` section, as ``vault.prepend_log_entry`` writes it. Its title is the
-    page's path, and its body's wikilinks are escaped as inline code (``escape_wikilinks_for_log``). The body is left
-    out: it is free text and an operation record, which name more than the filter decides. So is the stored text
-    before the first entry and every section whose heading is not an entry's.
+    An entry is a ``## [<stamp>] <op> | <title>`` section. Its title is the page's path, and its body's wikilinks are
+    escaped as inline code (``escape_wikilinks_for_log``); each must be released. The body is left out: it is free
+    text and an operation record, which name more than the filter decides. So is the stored text before the first
+    entry and every section whose heading is not an entry's.
     """
     sep = text.find(LOG_SEPARATOR)
     rest = text if sep == -1 else text[sep + len(LOG_SEPARATOR):]
     kept = []
-    for section in re.split(r"(?m)^(?=## )", rest)[1:]:  # The log's own entry heading, which `prepend_log_entry` writes.
+    for section in re.split(r"(?m)^(?=## )", rest)[1:]:  # The log's own entry heading.
         heading, _, body = section.partition("\n")
-        heading = heading.rstrip()
-        if _LOG_ENTRY_HEADING.fullmatch(heading) is None:
+        entry = _LOG_ENTRY_HEADING.fullmatch(heading.rstrip())
+        if entry is None or _LOG_STAMP.fullmatch(entry.group("stamp")) is None or withholds(section):
             continue
-        title = heading.partition(" | ")[2].strip()
-        # The heading names the entry's page, and its body's escaped wikilinks are inline code
-        # (`escape_wikilinks_for_log`). Each name must answer as a page the caller may read: a span that names no
-        # page, such as other code, withholds the entry too, which only thins a restricted caller's log.
-        names = [title, *_code_spans(body)]
-        if withholds(section) or undecided(_spellings(name) for name in names):
+        path = released_path(_spellings(entry.group("title").strip()))
+        # A span that names no page, such as other code, withholds the entry too, which only thins the log.
+        if path is None or any(released_path(_spellings(name)) is None for name in _code_spans(body)):
             continue
-        kept.append(heading)
+        kept.append(f"## [{entry.group('stamp')}] {_listing_name(path)}")
     return head.rstrip("\n") + "\n" + "".join(f"\n{heading}\n" for heading in kept)
