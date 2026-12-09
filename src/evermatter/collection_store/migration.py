@@ -464,7 +464,7 @@ LIVE_REWRITTEN = "live_store_rewritten"
 
 
 def _carried(root, directory, *, supersede=False, deadline=None, verified=None, ownership_proof=None,
-             create_empty=False):
+             accept_empty=False):
     """The report for staging that still matches every input it was built from, or why it does not.
 
     Each collection is compared by its own basis, so an unrelated activity-log write does
@@ -505,12 +505,9 @@ def _carried(root, directory, *, supersede=False, deadline=None, verified=None, 
                 return None, LIVE_REWRITTEN, []
         rows, pending, store_ids = preflight.candidates(root, ownership_proof=ownership_proof)
         if basis.get("empty"):
-            # An empty store serves only a caller that asked for one while a collection still blocks;
-            # anyone else, or a vault whose collections all pass now, restages from the files.
-            if not create_empty:
-                return None, SET_CHANGED, []
-            proved = rows + (preflight._prove_all(root, pending) if pending else [])
-            if not any(row["status"] == "blocked" for row in proved):
+            # An empty staging is only the run that staged it: its final checks pass ``accept_empty``.
+            # Every other carry restages, so a later run's report names each blocked collection again.
+            if not accept_empty:
                 return None, SET_CHANGED, []
             rows, pending = [], []
         recorded = basis["collections"]
@@ -1051,7 +1048,9 @@ def cutover(session, manager, fence_client, *, deadline=None, create_empty=False
     fence, and on an enrolled vault the store it superseded is restored first. Otherwise,
     under the mutation boundary, staging is carried forward or rebuilt; a blocked
     collection leaves no store, no marker and an unenrolled fence, and the report names
-    it with its failed check.
+    it with its failed check. With ``create_empty`` (the default migration's step, D16) a
+    blocked collection instead publishes a store that routes no collection; the report
+    still names it, and every file collection waits in files for the service's import.
 
     A managed handoff passes ``deadline`` (absolute monotonic), its self-imposed budget
     (D3). It rebuilds staging only within that budget and abandons, publishing nothing,
@@ -1131,8 +1130,7 @@ def cutover(session, manager, fence_client, *, deadline=None, create_empty=False
                 report, reason, directory = None, BASIS_CHANGED, None
             else:
                 report, reason, changed = _carried(root, directories[0], deadline=deadline,
-                                                   ownership_proof=ownership_proof,
-                                                   create_empty=create_empty) if len(directories) == 1 else (
+                                                   ownership_proof=ownership_proof) if len(directories) == 1 else (
                     None, NO_STAGING if not directories else SEVERAL_STAGINGS, [])
                 directory = directories[0] if len(directories) == 1 else None
             if report is None:
@@ -1160,7 +1158,7 @@ def cutover(session, manager, fence_client, *, deadline=None, create_empty=False
                     verified = {}
                     rechecked, why, rechanged = _carried(root, directory, supersede=supersede, deadline=deadline,
                                                        verified=verified, ownership_proof=ownership_proof,
-                                                       create_empty=create_empty)
+                                                       accept_empty=create_empty)
                     if rechecked is None:
                         final.close()
                         if deadline is not None and why == LIVE_CHANGED:
@@ -1178,7 +1176,7 @@ def cutover(session, manager, fence_client, *, deadline=None, create_empty=False
                             proved_version = _proved_version(directory, staged_file)
                         rechecked, why, rechanged = _carried(root, directory, supersede=supersede, deadline=deadline,
                                                            verified=verified, ownership_proof=ownership_proof,
-                                                           create_empty=create_empty)
+                                                           accept_empty=create_empty)
                         if rechecked is None:
                             if deadline is not None:
                                 return _abandoned(coordinator, DEADLINE if _expired(deadline) else why, rechanged)
@@ -1290,7 +1288,8 @@ def settle_handoff(vault_root, *, deadline) -> dict:
         outcome = result["status"]
     # nosemgrep: ep-word-membership -- preflight.report's closed verdicts that publish nothing.
     elif result.get("verdict") in ("blocked", "nothing_to_migrate"):
-        # A blocked or empty report published nothing either; its verdict says which.
+        # A blocked or empty report published nothing either; its verdict says which. This holds
+        # because a handoff never passes ``create_empty``, which publishes an empty store when blocked.
         outcome = result["verdict"]
     else:
         outcome = UNFINISHED
