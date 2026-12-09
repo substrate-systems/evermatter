@@ -19,9 +19,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 from duplicate_fixtures import index
-from test_agent_upload_handoff import _ASGISyncTransport, _mcp_client, upload_env  # noqa: F401 - the fixture is used by name
+from test_agent_upload_handoff import (  # noqa: F401 - the fixture is used by name
+    _ASGISyncTransport,
+    _mcp_client,
+    upload_env,
+)
 
-from evermatter import held_uploads, link_providers, state_paths, upload_handoff, upload_sessions
+from evermatter import held_uploads, link_providers, state_paths, upload_sessions
 from evermatter.__main__ import _save_main
 from evermatter.governance import raw_protection
 from evermatter.vault import parse_frontmatter
@@ -187,7 +191,7 @@ def site(monkeypatch, tmp_path):
 @pytest.fixture
 def service(upload_env, monkeypatch, tmp_path):  # noqa: F811
     """The real tool surface and upload routes, with the one-shot limit lowered so the file goes in resumable parts."""
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 1024)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "1024")
     monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 4096)
     monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(1_000_000))
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))

@@ -117,7 +117,7 @@ def seed_sources(vault: Path, work: Path, sources: list[dict]) -> list[dict]:
     A file goes through a held upload, so the Source holds its original as an attachment does. A failed
     capture raises: a case whose seed is missing would measure nothing.
     """
-    from evermatter import commands, held_uploads, upload_handoff
+    from evermatter import commands, held_uploads, upload_sessions
     from evermatter.governance.principal import (
         ClientBinding,
         OriginSessionBinding,
@@ -146,7 +146,7 @@ def seed_sources(vault: Path, work: Path, sources: list[dict]) -> list[dict]:
                     lane="source",
                     filename=path.name,
                     content_type=mimetypes.guess_type(path.name)[0],
-                    max_bytes=upload_handoff.MAX_BYTES,
+                    max_bytes=upload_sessions.max_bytes_from_env(),
                 )
                 files = [held["file"]]
             result = commands.op_capture_source(

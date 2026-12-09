@@ -35,7 +35,7 @@ import shutil
 import tempfile
 import time
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -192,10 +192,11 @@ def _sweep(store: Path, now: float) -> None:
             _remove(leftover)
 
 
-def _usage(store: Path, binding: str) -> tuple[int, int]:
-    """Live holds and held bytes of one binding, after a sweep."""
+def _usage_state(store: Path, binding: str) -> tuple[int, int, bool]:
+    """Live holds and held bytes of one binding after a sweep, and whether one came in parts."""
     count = 0
     size = 0
+    part_sent = False
     for meta_path in store.glob("*.json"):
         try:
             record = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -204,10 +205,23 @@ def _usage(store: Path, binding: str) -> tuple[int, int]:
             ):
                 continue
             size += int(record.get("size") or 0)
+            part_sent = part_sent or record.get("part_sent") is True
         except (OSError, ValueError, KeyError, TypeError):
             continue
         count += 1
+    return count, size, part_sent
+
+
+def _usage(store: Path, binding: str) -> tuple[int, int]:
+    """Live holds and held bytes of one binding, after a sweep."""
+    count, size, _part_sent = _usage_state(store, binding)
     return count, size
+
+
+def _pending_state(store: Path, binding: str) -> tuple[int, int, bool]:
+    with FileLock(store / ".lock"):
+        _sweep(store, _now())
+        return _usage_state(store, binding)
 
 
 def pending_count(store: Path, binding: str) -> tuple[int, int]:
@@ -217,17 +231,16 @@ def pending_count(store: Path, binding: str) -> tuple[int, int]:
     waiting until the next writer sweeps them, and reads can race a mid-write
     record — so this takes the FileLock and sweeps first, as `hold`/`redeem` do.
     """
-    with FileLock(store / ".lock"):
-        _sweep(store, _now())
-        return _usage(store, binding)
+    count, size, _part_sent = _pending_state(store, binding)
+    return count, size
 
 
 def hold_limit(*, session: bool, ticket_max_bytes: int | None = None) -> int:
-    """The per-file limit that a hold applies, which is also the cap on the session's held total.
+    """The per-file limit that a hold applies.
 
-    A one-shot ticket's send holds under the ticket's own ``ticket_max_bytes``. A held resumable session holds under
-    the session maximum, because its ticket's limit is the size of its one file. Every caller that holds, checks the
-    hold quota or issues a ticket for a hold takes the limit from here, so that a check never differs from the hold.
+    A one-shot ticket's send holds one file under the ticket's own ``ticket_max_bytes``. A held resumable session
+    holds its file under the session maximum. The cap on the binding's held total is not always this per-file limit:
+    `quota_refusal` and `_hold` derive it from whether a part-sent file is involved, so issue and send use one rule.
     """
     if session:
         from . import upload_sessions
@@ -238,32 +251,56 @@ def hold_limit(*, session: bool, ticket_max_bytes: int | None = None) -> int:
     return ticket_max_bytes
 
 
-def quota_refusal(vault_root: Path, binding: str, size: int, limit: int, *, count: int = 1) -> HeldUploadError | None:
-    """The refusal that `hold` would give ``count`` files of ``size`` bytes together, or None when they fit.
+def _quota_cap(limit: int, part_sent: bool) -> int:
+    """The held-bytes cap: the session cap once a part-sent file is involved, otherwise the ticket's own."""
+    if part_sent:
+        from . import upload_sessions
 
-    A ticket checks it at issue and before its claim, so that a send the hold would refuse leaves the ticket usable.
-    ``limit`` is the `hold_limit` of the ticket's kind, which the session's held total shares. Files that are held
-    together meet the cap on all held bytes at once, so a batch of ``count`` files is checked as a whole.
-    """
-    held_count, held_bytes = pending_count(_store(vault_root), binding)
-    if held_count + count > HOLD_MAX_COUNT or held_bytes + size > limit:
-        return _quota(batch=(count, size, limit) if count > 1 else None)
+        return upload_sessions.max_bytes_from_env()
+    return limit
+
+
+def _quota_refusal(
+    held_count: int, held_bytes: int, held_part_sent: bool,
+    size: int, limit: int, *, count: int = 1, part_sent: bool = False,
+) -> HeldUploadError | None:
+    cap = _quota_cap(limit, part_sent or held_part_sent)
+    if held_count + count > HOLD_MAX_COUNT or held_bytes + size > cap:
+        return _quota(count=count, size=size, limit=cap, held_count=held_count, held_bytes=held_bytes)
     return None
 
 
-def _quota(*, batch: tuple[int, int, int] | None = None) -> HeldUploadError:
-    """The refusal for a session at its hold quota; a batch's refusal names the cap on the files held together."""
-    if batch is None:
-        return HeldUploadError(
-            "HELD_UPLOAD_QUOTA",
-            "this session holds too many uploads; redeem or let some expire first",
-        )
-    count, size, limit = batch
-    return HeldUploadError(
-        "HELD_UPLOAD_QUOTA",
-        f"these {count} files, {size:,} bytes together, do not fit what one session holds at once: at most "
-        f"{HOLD_MAX_COUNT} files and {limit:,} bytes in all. Redeem or let held uploads expire, or ask for fewer files",
-    )
+def quota_refusal(
+    vault_root: Path, binding: str, size: int, limit: int, *, count: int = 1, part_sent: bool = False,
+) -> HeldUploadError | None:
+    """The refusal that `hold` would give ``count`` files of ``size`` bytes together, or None when they fit.
+
+    A ticket checks it at issue and before its claim, so that a send the hold would refuse leaves the ticket usable.
+    ``limit`` is the `hold_limit` of the ticket's kind. Once the binding holds or is issued a part-sent file, the
+    held bytes share the session cap; otherwise they share that ticket limit. Files held together meet the cap as a whole.
+    """
+    held_count, held_bytes, held_part_sent = _pending_state(_store(vault_root), binding)
+    return _quota_refusal(
+        held_count, held_bytes, held_part_sent, size, limit, count=count, part_sent=part_sent)
+
+
+def _quota(*, count: int, size: int, limit: int, held_count: int, held_bytes: int) -> HeldUploadError:
+    """The refusal for a session at its hold quota, naming whether the count or the bytes are the cause."""
+    if held_count + count > HOLD_MAX_COUNT:
+        if count == 1:
+            reason = (f"this session already holds {held_count} files; one more would pass its hold quota of at most "
+                      f"{HOLD_MAX_COUNT} files. Redeem or let some expire first")
+        else:
+            reason = (f"these {count} files would bring this session past its hold quota of at most {HOLD_MAX_COUNT} "
+                      f"files; it already holds {held_count}. Redeem or let held uploads expire, or ask for fewer files")
+    elif count == 1:
+        reason = (f"this session already holds {held_bytes:,} bytes; this file's {size:,} bytes would pass its hold "
+                  f"quota of at most {limit:,} bytes in all. Redeem or let held uploads expire, or ask for fewer files")
+    else:
+        reason = (f"this session already holds {held_bytes:,} bytes; these {count} files, {size:,} bytes together, "
+                  f"would pass its hold quota of at most {limit:,} bytes in all. Redeem or let held uploads expire, "
+                  "or ask for fewer files")
+    return HeldUploadError("HELD_UPLOAD_QUOTA", reason)
 
 
 def _write_record(store: Path, key: str, record: dict) -> None:
@@ -305,6 +342,7 @@ def hold(
     secret: str | None = None,
     import_key: str | None = None,
     status: str | None = None,
+    part_sent: bool = False,
 ) -> dict:
     """Hold one upload for the verified session and return its file handle.
 
@@ -313,6 +351,61 @@ def hold(
     `status` names the upload status record of the ticket that sent the bytes, which a kept save
     updates.
     """
+    return _hold(vault_root, stream, None, lane=lane, filename=filename, content_type=content_type,
+                 max_bytes=max_bytes, expected_sha256=expected_sha256, secret=secret, import_key=import_key,
+                 status=status, part_sent=part_sent)
+
+
+def hold_verified_file(
+    vault_root: Path,
+    path: Path,
+    *,
+    sha256: str,
+    lane: str,
+    filename: str,
+    content_type: str | None,
+    max_bytes: int,
+    secret: str,
+    import_key: str | None = None,
+    status: str | None = None,
+    part_sent: bool = False,
+) -> dict:
+    """Hold a file that the caller verified against `sha256` and writes no more, without a second copy.
+
+    The store links the file under its own name, so the hold and the caller's name share one copy, and
+    redeeming the hold hashes the bytes again. Where the store cannot link it, on another volume or one
+    without links, the hold copies the file and first checks the room for that copy, as `hold` does.
+    No handle to the file is open while it is linked and renamed: Windows refuses to rename an open file.
+    """
+    return _hold(vault_root, None, path, lane=lane, filename=filename, content_type=content_type,
+                 max_bytes=max_bytes, expected_sha256=sha256, secret=secret, import_key=import_key,
+                 status=status, part_sent=part_sent)
+
+
+def _linked(source: Path, target: Path) -> bool:
+    """Give `source` the new name `target`; False where the volume cannot, so the caller copies instead."""
+    try:
+        os.link(source, target)
+    except OSError:
+        return False
+    return True
+
+
+def _hold(
+    vault_root: Path,
+    stream: BinaryIO | None,
+    verified: Path | None,
+    *,
+    lane: str,
+    filename: str,
+    content_type: str | None,
+    max_bytes: int,
+    expected_sha256: str | None,
+    secret: str | None,
+    import_key: str | None,
+    status: str | None,
+    part_sent: bool,
+) -> dict:
     binding = _binding()
     if binding is None:
         raise HeldUploadError(
@@ -328,51 +421,69 @@ def hold(
           media_capacity.upload_room(vault_root, device=store.stat().st_dev) as room):
         now = _now()
         _sweep(store, now)
-        held_count, held_bytes = _usage(store, binding)
-        if held_count >= HOLD_MAX_COUNT:
-            raise _quota()
-        # The route spools the body before it runs, so its length is known before a byte is copied.
-        start = stream.tell()
-        length = stream.seek(0, os.SEEK_END) - start
-        stream.seek(start)
-        if room is not None:
-            room.require(length)
-        if length > shutil.disk_usage(store).free:
-            raise HeldUploadError("HELD_UPLOAD_NO_SPACE", "not enough free disk space to hold this upload")
+        held_count, held_bytes, held_part_sent = _usage_state(store, binding)
+        if verified is not None:
+            length = verified.stat().st_size
+        else:
+            # The route spools the body before it runs, so its length is known before a byte is copied.
+            start = stream.tell()
+            length = stream.seek(0, os.SEEK_END) - start
+            stream.seek(start)
+        if length > max_bytes:
+            raise HeldUploadError("TOO_LARGE", "upload exceeds the configured limit")
+        cap = _quota_cap(max_bytes, part_sent or held_part_sent)
+        if (refusal := _quota_refusal(
+                held_count, held_bytes, held_part_sent, length, max_bytes, part_sent=part_sent)) is not None:
+            raise refusal
         secret = secret if secret is not None else secrets.token_urlsafe(32)
         if _SECRET.fullmatch(secret) is None:
             raise HeldUploadError("INVALID_UPLOAD", "a hold secret is 43 URL-safe characters")
         key = _key(secret)
         if (store / f"{key}{_CANCELLING_SUFFIX}").exists():
             raise _unavailable()  # A committed cancellation still owns this payload identity.
-        fd, raw = tempfile.mkstemp(prefix=f"{key}.", suffix=".part", dir=store)
-        part = Path(raw)
-        digest = hashlib.sha256()
-        size = 0
+        part = store / f"{key}.{secrets.token_hex(8)}.part"
         try:
-            with os.fdopen(fd, "wb") as sink:
-                while chunk := stream.read(_CHUNK):
-                    size += len(chunk)
-                    if size > max_bytes:
-                        raise HeldUploadError("TOO_LARGE", "upload exceeds the configured limit")
-                    # The session's held total is the largest single hold, so one such hold always fits.
-                    if held_bytes + size > max_bytes:
-                        raise _quota()
-                    digest.update(chunk)
-                    sink.write(chunk)
-            if expected_sha256 is not None and not hmac.compare_digest(digest.hexdigest(), expected_sha256):
-                raise HeldUploadError("SOURCE_HASH_MISMATCH", "upload bytes do not match expected_sha256")
+            if verified is not None and _linked(verified, part):
+                if length > max_bytes:
+                    raise HeldUploadError("TOO_LARGE", "upload exceeds the configured limit")
+                if held_bytes + length > cap:
+                    raise _quota(count=1, size=length, limit=cap, held_count=held_count, held_bytes=held_bytes)
+                size, sha256 = length, expected_sha256
+            else:
+                if room is not None:
+                    room.require(length)
+                if length > shutil.disk_usage(store).free:
+                    raise HeldUploadError("HELD_UPLOAD_NO_SPACE", "not enough free disk space to hold this upload")
+                digest = hashlib.sha256()
+                size = 0
+                # A verified file is opened only to copy it, after the link has failed.
+                with verified.open("rb") if verified is not None else nullcontext(stream) as reader:
+                    fd, raw = tempfile.mkstemp(prefix=f"{key}.", suffix=".part", dir=store)
+                    part = Path(raw)
+                    with os.fdopen(fd, "wb") as sink:
+                        while chunk := reader.read(_CHUNK):
+                            size += len(chunk)
+                            if size > max_bytes:
+                                raise HeldUploadError("TOO_LARGE", "upload exceeds the configured limit")
+                            if held_bytes + size > cap:
+                                raise _quota(count=1, size=size, limit=cap, held_count=held_count, held_bytes=held_bytes)
+                            digest.update(chunk)
+                            sink.write(chunk)
+                sha256 = digest.hexdigest()
+                if expected_sha256 is not None and not hmac.compare_digest(sha256, expected_sha256):
+                    raise HeldUploadError("SOURCE_HASH_MISMATCH", "upload bytes do not match expected_sha256")
             os.replace(part, store / f"{key}.bin")
             record = {
                 "binding": binding,
                 "lane": lane,
-                "sha256": digest.hexdigest(),
+                "sha256": sha256,
                 "size": size,
                 "content_type": kind,
                 "filename": name,
                 "expires": now + HOLD_TTL_SECONDS,
                 **({"import_key": import_key} if import_key is not None else {}),
                 **({"status": status} if status is not None else {}),
+                **({"part_sent": True} if part_sent else {}),
             }
             _write_record(store, key, record)
         except BaseException:
@@ -540,10 +651,11 @@ def redeem(
     if not bindings or _SECRET.fullmatch(secret) is None or lane is None:
         raise _unavailable()
     store = _store(vault_root)
+    key = _key(secret)
+    meta_path = store / f"{key}.json"
+    payload = store / f"{key}.bin"
     with FileLock(store / ".lock"):
         _sweep(store, _now())
-        key = _key(secret)
-        meta_path = store / f"{key}.json"
         try:
             record = json.loads(meta_path.read_text(encoding="utf-8"))
             bound = str(record["binding"])
@@ -552,7 +664,6 @@ def redeem(
             raise _unavailable() from None
         if not any(hmac.compare_digest(bound.encode("utf-8"), binding.encode("utf-8")) for binding in bindings):
             raise _unavailable()
-        payload = store / f"{key}.bin"
         if expires <= _now():
             _remove(meta_path, payload)
             raise _unavailable()
@@ -565,27 +676,40 @@ def redeem(
             )
         if admit is not None:
             admit(int(record.get("size") or 0))
+    # A large hold takes long to read, so it is hashed without the store's lock, which every hold and redemption takes.
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with payload.open("rb") as source:
+            hashed = os.fstat(source.fileno())
+            while chunk := source.read(_CHUNK):
+                size += len(chunk)
+                digest.update(chunk)
+    except OSError:
+        raise _unavailable() from None
+    changed = size != record.get("size") or digest.hexdigest() != record.get("sha256")
+    with FileLock(store / ".lock"):
+        try:
+            # The hold is claimed only if no other redemption or cancellation touched it since the read.
+            current = os.stat(payload)
+            unchanged = (json.loads(meta_path.read_text(encoding="utf-8")) == record
+                         and (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
+                         == (hashed.st_dev, hashed.st_ino, hashed.st_size, hashed.st_mtime_ns))
+        except (OSError, ValueError):
+            unchanged = False
+        if not unchanged or float(record["expires"]) <= _now():
+            raise _unavailable()
+        if changed:
+            _remove(meta_path, payload)
+            raise HeldUploadError(
+                "HELD_UPLOAD_CHANGED", "the held bytes no longer match what was held"
+            )
         claimed = store / f"{key}.claimed-{secrets.token_hex(8)}"
         try:
             os.rename(payload, claimed)  # exactly one redemption wins
         except OSError:
             raise _unavailable() from None
         _remove(meta_path)
-        digest = hashlib.sha256()
-        size = 0
-        try:
-            with claimed.open("rb") as source:
-                while chunk := source.read(_CHUNK):
-                    size += len(chunk)
-                    digest.update(chunk)
-        except OSError:
-            _remove(claimed)
-            raise _unavailable() from None
-        if size != record.get("size") or digest.hexdigest() != record.get("sha256"):
-            _remove(claimed)
-            raise HeldUploadError(
-                "HELD_UPLOAD_CHANGED", "the held bytes no longer match what was held"
-            )
         return Redeemed(
             path=claimed,
             size=size,

@@ -69,11 +69,17 @@ on Evermatter Cloud.
    from the file into a shell variable, such as
    `TOKEN=$(python3 -c 'import json; print(json.load(open("handoff.json"))["token"])')`.
    For a batch, that line sends every file: read `<token N>` from `tickets[N-1]` and put each file's path
-   at `<file N>`. Add no other field: the service refuses it. A refusal that says the upload still works
+   at `<file N>`. A batch with a file larger than one request has no batch line: each ticket carries its own steps. Add no other field: the service refuses it. A refusal that says the upload still works
    means nothing was kept and the ticket came back: fix the cause and send again, up to five sends. A
    refusal that says the upload is used, or any send after the file arrived, needs a new `upload_files`
    call.
-6. Check that each send reply says `held`, with the digest and size of the file. Then pass its `file`
+   A file larger than one request gets `open`, `send` and `check` steps instead, which send it in
+   parts: run their `shell` lines in order. Proof with `scope` and `category`, and a Source without
+   `hold`, is saved as its last part arrives: read the `status` step until it says `saved`, or
+   `check` until it says `committed`, and skip step 6. Otherwise the committed `receipt` stands for
+   the send reply, and the step 6 save of a large file can take a while.
+6. Check that each send reply says `held`, with the digest and size of the file, or that the committed
+   receipt carries the same digest and size. Then pass its `file`
    object unchanged, in the same session and within the hour:
    `save_source(title="<title>", source_kind="<kind>", files=[file], options={"expected_sha256": "<digest>"})`,
    or `save_evidence(scope="<scope>", category="<category>", files=[file])`, where `file` is that object.
