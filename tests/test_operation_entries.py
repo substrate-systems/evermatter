@@ -110,7 +110,13 @@ def test_an_operation_the_rendering_does_not_carry_is_refused_naming_the_sibling
         resolve_invocation(name, _nested(kind, {"collection": "c"}), commands.PRODUCT_COMMANDS)
 
     assert refusal.value.code in {"INVALID_RECORD_ARGUMENTS", "INVALID_PLAN_ARGUMENTS"}
-    assert f"send it to {sibling}" in refusal.value.message
+    rendering = next(
+        rendering for command in commands.PRODUCT_COMMANDS for rendering in command.renderings
+        if rendering.name == name
+    )
+    assert refusal.value.message.endswith(
+        f"{kind} is not a {rendering.effect} operation: send it to {sibling}"
+    )
 
 
 @pytest.mark.parametrize(

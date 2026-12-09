@@ -49,8 +49,8 @@ from . import (
 )
 from .clip_index import CLIP_DIM as CLIP_DIM
 from .clip_index import ClipIndex
+from .embedding_index import EMPTY_STORED_STATE, EmbeddingIndex, PageScorer, expected_parent_state
 from .embedding_index import VECTOR_DIM as VECTOR_DIM  # the legacy width, re-exported
-from .embedding_index import EmbeddingIndex, PageScorer, expected_parent_state
 from .perceptual_hash import average_hash as _avg_hash
 from .perceptual_hash import hamming as _hamming
 from .perceptual_hash import hash_bits as _hash_bits
@@ -2309,6 +2309,16 @@ def _upsert_after_write_status(
         )
     from . import freshness, vault
 
+    state_rels = [
+        rel for path in md_paths if (rel := index_paths.rel_to_vault(vault_root, path)) is not None
+    ]
+    try:
+        stored = index.stored_states(state_rels)
+        stored_before_encode = {rel: stored.get(rel, EMPTY_STORED_STATE) for rel in state_rels}
+    except Exception as e:  # noqa: BLE001 - a sidecar read failure must not end the refresh
+        log.warning("embedding stored-state read failed: %s", e)
+        # With no trustworthy token, keep a drifted page's rows rather than delete a newer publication.
+        stored_before_encode = {rel: object() for rel in state_rels}
     captured_policy_identity = recall_policy.recall_policy_identity(vault_root)
     per_file: list[tuple[Path, Any, list[str], float, freshness.FileSignature, Any]] = []
     failure_code: str | None = None
@@ -2412,7 +2422,8 @@ def _upsert_after_write_status(
             else:
                 failure_code = failure_code or "embedding_input_drifted"
                 try:
-                    index.purge_paths_if_present([replacement[0]])
+                    # Drop a moved page's stale rows, but keep rows a newer publication wrote.
+                    index.purge_paths_if_present([replacement[0]], unless_changed_from=stored_before_encode)
                 except Exception as error:  # noqa: BLE001
                     log.warning("embedding drift purge failed: %s", error)
         if current:
@@ -2457,7 +2468,10 @@ def _upsert_after_write_status(
                 log.warning("embedding batch publication failed: %s", error)
                 if drifted:
                     try:
-                        index.purge_paths_if_present([item[1][0] for item in current])
+                        # Drop a moved page's stale rows, but keep rows a newer publication wrote.
+                        index.purge_paths_if_present(
+                            [item[1][0] for item in current], unless_changed_from=stored_before_encode
+                        )
                     except Exception as purge_error:  # noqa: BLE001
                         log.warning("embedding drift purge failed: %s", purge_error)
         prepared.clear()
@@ -2481,7 +2495,8 @@ def _upsert_after_write_status(
 
         if not still_current():
             try:
-                index.purge_paths_if_present([rel_path])
+                # Drop a moved page's stale rows, but keep rows a newer publication wrote.
+                index.purge_paths_if_present([rel_path], unless_changed_from=stored_before_encode)
             except Exception as error:  # noqa: BLE001
                 log.warning("embedding drift purge failed for %s: %s", rel_path, error)
             failure_code = failure_code or "embedding_input_drifted"

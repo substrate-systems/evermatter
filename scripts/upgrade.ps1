@@ -21,7 +21,7 @@
 #   pwsh -File scripts/upgrade.ps1 -SkipRestart             # stage it, restart later
 
 param(
-    [string]$ServiceName = "exomem",
+    [string]$ServiceName = "",
     [ValidateSet("lean", "hybrid", "standard", "media")]
     [string]$Profile = "standard",
     [string]$PackageVersion = "",
@@ -96,7 +96,8 @@ trap {
 # --- Locate ---------------------------------------------------------------------
 $resolved = Resolve-ExomemServiceName -ServiceName $ServiceName
 if (-not $resolved) {
-    throw "No exomem service is registered (looked for: $ServiceName, kb-mcp). Install one first: pwsh -File scripts/install-service.ps1 -Release"
+    $lookedFor = if ($ServiceName) { $ServiceName } else { $script:ExomemServiceNames -join ", " }
+    throw "No exomem service is registered (looked for: $lookedFor). Install one first: pwsh -File scripts/install-service.ps1 -Release"
 }
 $ServiceName = $resolved
 

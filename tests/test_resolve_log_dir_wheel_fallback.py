@@ -159,7 +159,7 @@ def test_wheel_install_fallback_lands_in_a_per_platform_location(
             or _os.environ.get("ALLUSERSPROFILE")
             or "C:" + r"\ProgramData"
         )
-        assert result == Path(program_data) / "exomem" / "logs"
+        assert result == Path(program_data) / "evermatter" / "logs"
     elif sys.platform == "darwin":
         assert result == Path.home() / "Library" / "Logs" / "Exomem"
     else:
@@ -180,7 +180,7 @@ def test_win32_fallback_uses_programdata_when_set(monkeypatch: pytest.MonkeyPatc
 
     result = logging_config._user_log_dir()
 
-    assert result == Path("C:" + r"\CustomProgramData") / "exomem" / "logs"
+    assert result == Path("C:" + r"\CustomProgramData") / "evermatter" / "logs"
 
 
 def test_win32_fallback_uses_alluserprofile_when_programdata_unset(
@@ -192,7 +192,7 @@ def test_win32_fallback_uses_alluserprofile_when_programdata_unset(
 
     result = logging_config._user_log_dir()
 
-    assert result == Path("C:" + r"\Users\All Users") / "exomem" / "logs"
+    assert result == Path("C:" + r"\Users\All Users") / "evermatter" / "logs"
 
 
 def test_win32_fallback_uses_hardcoded_programdata_when_both_env_vars_unset(
@@ -204,7 +204,7 @@ def test_win32_fallback_uses_hardcoded_programdata_when_both_env_vars_unset(
 
     result = logging_config._user_log_dir()
 
-    assert result == Path("C:" + "\\ProgramData") / "exomem" / "logs"
+    assert result == Path("C:" + "\\ProgramData") / "evermatter" / "logs"
 
 
 def test_win32_fallback_never_touches_the_user_profile(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -226,20 +226,19 @@ def test_win32_fallback_never_touches_the_user_profile(monkeypatch: pytest.Monke
     result = logging_config._user_log_dir()
 
     assert "systemprofile" not in str(result)
-    assert result == Path("C:" + r"\ProgramData") / "exomem" / "logs"
+    assert result == Path("C:" + r"\ProgramData") / "evermatter" / "logs"
 
 
 def test_win32_fallback_directory_name_matches_mode_config_path_lowercase(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Matches `mode.config_path()`'s `%PROGRAMDATA%/exomem/config.json`
-    convention exactly -- lowercase `exomem`, not `Exomem`."""
+    """Matches `mode.config_path()`'s machine-wide folder decision exactly; a fresh machine takes `evermatter`."""
     monkeypatch.setattr(logging_config.sys, "platform", "win32")
     monkeypatch.setenv("PROGRAMDATA", "C:" + r"\ProgramData")
 
     result = logging_config._user_log_dir()
 
-    assert result.parent.name == "exomem"
+    assert result.parent.name == "evermatter"
     assert result.name == "logs"
 
 

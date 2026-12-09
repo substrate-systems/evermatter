@@ -894,7 +894,7 @@ _NOTES_H3_COUNT = re.compile(
     re.MULTILINE,
 )
 
-# Subfolder bullet in Notes/index.md:
+# Legacy subfolder bullet in Notes/index.md:
 # `- [[<KB>/Notes/Research/Project Alpha/|Project Alpha]] (2) — desc`
 # Only the `nested` hub has a `Notes/index.md` (`refresh_subindexes` builds it behind `has_notes_hub`), so
 # the `Notes/` in this pattern is that hub's parent folder and a `root` vault never reaches it.
@@ -907,7 +907,7 @@ def _notes_subfolder_bullet_re(kb_prefix_str: str) -> re.Pattern[str]:
         re.MULTILINE,
     )
 
-# Entities/index.md top-level bullet:
+# Legacy Entities/index.md top-level bullet:
 # `- [[<KB>/Entities/People/|People]] (12)` (optional description)
 @cache
 def _entities_bullet_re(
@@ -924,6 +924,23 @@ def _entities_bullet_re(
         r"( \((?P<count>\d+)\))?(?P<rest>(?:\s+—[^\n]*)?)\s*$",
         re.MULTILINE,
     )
+
+
+# The row format this module writes: `- <folder> (<count>)` with an optional ` — description` tail.
+_PLAIN_FOLDER_BULLET = re.compile(
+    r"^- (?P<name>[^\[\n]*?) \((?P<count>\d+)\)(?P<rest>(?: —[^\n]*)?)[ \t]*\r?$"
+)
+
+
+def _is_by_type_title(title: str) -> bool:
+    """Whether a level-2 heading opens the index's `By type` section.
+
+    Matches `By type` case-insensitively, plus the spellings hand edits produce:
+    a trailing colon (`By type:`) or a qualifier (`By type of entity`). A heading
+    that merely starts with the words (`By typeface`) is not the section.
+    """
+    words = markdown_relations.heading_key(title).split("_")
+    return len(words) >= 2 and words[0] == "by" and words[1].rstrip(":") == "type"
 
 
 def _count_notes_by_subfolder(
@@ -1001,12 +1018,15 @@ def _refresh_notes_subindex_text(
     counts_by_type: dict[str, int],
     counts_by_subfolder: dict[str, dict[str, int]],
     owners: tuple[_NotesOwner, ...] | None = None,
+    shown_rows: frozenset[tuple[str, str]] | None = None,
 ) -> str:
     """Rewrite count numbers in `Notes/index.md` without touching descriptions.
 
+    With ``shown_rows``, a plain subfolder bullet is kept only when its (counts dict key, row key) is in it.
+
     Counts are rewritten in two places:
     - H3 section headers `### Research — desc (43)` → updates `(43)` from `counts_by_type`.
-    - Subfolder bullets `- [[link|Project Alpha]] (2) — desc` → updates `(2)` from `counts_by_subfolder`.
+    - Subfolder bullets `- Project Alpha (2) — desc` → updates `(2)` from `counts_by_subfolder`.
 
     Descriptions and section ordering are left untouched. A home without a section gets one
     at the end of `## By type`. Subfolders that appear on disk but aren't already represented
@@ -1029,22 +1049,62 @@ def _refresh_notes_subindex_text(
         desc = m.group(3) or ""  # ` — description`
         return f"{prefix}{desc} ({actual})"
 
-    def _bullet(m: re.Match[str]) -> str:
-        type_folder = m.group("typef")
-        sub = m.group("sub")
-        rest = m.group("rest") or ""
-        # `Research`-style: sub is the project folder (`Project Alpha`, `Work`).
-        # For flat types where the bullet might not have a sub, we leave alone.
-        per_type = counts_by_subfolder.get(type_folder, {})
-        actual = per_type.get(sub)
-        if actual is None:
-            return m.group(0)
-        return f"{m.group(1)} ({actual}){rest}"
+    legacy_bullet = _notes_subfolder_bullet_re(managed_join(""))
+    # (counts dict key, row name the count is pinned to): a home below a compiled
+    # area counts only the row naming the home itself, never a sibling's row.
+    current_section: tuple[str, str | None] | None = None
+
+    def _section_for_header(line: str) -> tuple[str, str | None] | None:
+        match = _NOTES_H3_COUNT.match(line)
+        if match is None:
+            return None
+        owner = _owner_titled(match.group("name"))
+        if owner is not None:
+            pinned = owner.parts[-1] if len(owner.parts) > 1 else None
+            return owner.parts[0], pinned
+        title = match.group("name")
+        return (title, None) if title in counts_by_subfolder else None
+
+    def _bullet_line(line: str) -> str | None:
+        nonlocal current_section
+        if line.startswith("## "):
+            current_section = None
+            return line
+        if line.startswith("### "):
+            current_section = _section_for_header(line)
+            return line
+
+        legacy = legacy_bullet.match(line)
+        if legacy is not None:
+            type_folder = legacy.group("typef")
+            sub = legacy.group("sub")
+            rest = legacy.group("rest") or ""
+            actual = counts_by_subfolder.get(type_folder, {}).get(sub)
+            count = actual if actual is not None else legacy.group("count")
+            counted = f" ({count})" if count is not None else ""
+            return f"- {sub}{counted}{rest}"
+
+        plain = _PLAIN_FOLDER_BULLET.fullmatch(line)
+        if plain is not None and shown_rows is not None:
+            # A restricted view keeps a count row only when a released page backs the folder it names.
+            if current_section is None:
+                return None
+            folder, pinned = current_section
+            sub = plain.group("name")
+            if (pinned is not None and sub != pinned) or (folder, pinned or sub) not in shown_rows:
+                return None
+        if plain is not None and current_section is not None:
+            folder, pinned = current_section
+            sub = plain.group("name")
+            if pinned is None or sub == pinned:
+                actual = counts_by_subfolder.get(folder, {}).get(pinned or sub)
+                if actual is not None:
+                    return f"- {sub} ({actual}){plain.group('rest') or ''}"
+        return line
 
     text = _NOTES_H3_COUNT.sub(_h3, text)
     text = _add_home_sections(text, owners, counts_by_type, _owner_titled)
-    text = _notes_subfolder_bullet_re(managed_join("")).sub(_bullet, text)
-    return text
+    return "\n".join(kept for line in text.split("\n") if (kept := _bullet_line(line)) is not None)
 
 
 def _add_home_sections(
@@ -1097,8 +1157,11 @@ def _refresh_entities_subindex_text(
     *,
     counts_by_type: dict[str, int],
     registry: EntityTypeRegistry | None = None,
+    shown_types: frozenset[str] | None = None,
 ) -> str:
-    """Refresh registered entity rows while preserving hand-authored prose."""
+    """Refresh registered entity rows while preserving hand-authored prose.
+
+    With ``shown_types``, a plain row of any other entity type is left out, and no other type is added as missing."""
     registry = registry or core_registry()
     pattern = _entities_bullet_re(
         managed_join(""),
@@ -1107,43 +1170,74 @@ def _refresh_entities_subindex_text(
         tuple(item.folder for item in registry.active_definitions),
     )
 
-    def _bullet(m: re.Match[str]) -> str:
-        folder = m.group("folder")
-        definition = registry.by_folder.get(folder.casefold())
-        if definition is None:
-            return m.group(0)
-        actual = counts_by_type.get(definition.id, 0)
-        rest = m.group("rest") or ""
-        return f"{m.group(1)} ({actual}){rest}"
+    lines = text.split("\n")
+    headings = list(markdown_relations.iter_headings(lines))
+    section_start = next(
+        (
+            line
+            for line, level, title in headings
+            if level == 2 and _is_by_type_title(title)
+        ),
+        None,
+    )
+    section_end = next(
+        (
+            line
+            for line, level, _title in headings
+            if section_start is not None and line > section_start and level <= 2
+        ),
+        len(lines),
+    )
 
-    refreshed = pattern.sub(_bullet, text)
-    present = {match.group("folder").casefold() for match in pattern.finditer(refreshed)}
+    present: set[str] = set()
+
+    def _bullet_line(index: int, line: str) -> str | None:
+        legacy = pattern.match(line)
+        if legacy is not None:
+            folder = legacy.group("folder")
+            definition = registry.by_folder.get(folder.casefold())
+            if definition is None:
+                return line
+            present.add(definition.folder.casefold())
+            actual = counts_by_type.get(definition.id, 0)
+            rest = legacy.group("rest") or ""
+            return f"- {folder} ({actual}){rest}"
+        if section_start is None or not (section_start < index < section_end):
+            return line
+
+        plain = _PLAIN_FOLDER_BULLET.fullmatch(line)
+        if plain is not None:
+            definition = registry.by_folder.get(plain.group("name").casefold())
+            if definition is None and shown_types is not None:
+                return None
+            if definition is not None:
+                present.add(definition.folder.casefold())
+                if shown_types is not None and definition.id not in shown_types:
+                    return None
+                actual = counts_by_type.get(definition.id, 0)
+                return f"- {definition.folder} ({actual}){plain.group('rest') or ''}"
+        return line
+
+    # A left-out row stays as None until the end, so that section_end still indexes the lines.
+    refreshed_lines = [_bullet_line(i, line) for i, line in enumerate(lines)]
     missing = [
         definition
         for definition in registry.active_definitions
         if definition.folder.casefold() not in present
+        and (shown_types is None or definition.id in shown_types)
     ]
-    if not missing:
-        return refreshed
+    if not missing or section_start is None:
+        return "\n".join(line for line in refreshed_lines if line is not None)
 
-    header = "## By type"
-    section_start = refreshed.find(header)
-    if section_start == -1:
-        return refreshed
-    section_end = refreshed.find("\n## ", section_start + len(header))
-    if section_end == -1:
-        section_end = len(refreshed)
     rows = [
-        f"- [[{managed_join(f'Entities/{definition.folder}/')}|{definition.folder}]] "
+        f"- {definition.folder} "
         f"({counts_by_type.get(definition.id, 0)})"
         for definition in missing
     ]
-    prefix = refreshed[:section_end].rstrip()
-    suffix = refreshed[section_end:].lstrip("\n")
-    joined = f"{prefix}\n" + "\n".join(rows) + "\n"
-    if suffix:
-        joined += f"\n{suffix}"
-    return joined
+    insert = section_end
+    while insert > section_start + 1 and (refreshed_lines[insert - 1] or "").strip() == "":
+        insert -= 1
+    return "\n".join(line for line in refreshed_lines[:insert] + rows + refreshed_lines[insert:] if line is not None)
 
 
 def compute_subindex_writes(
@@ -1370,6 +1464,11 @@ class _ListingCounts:
     notes: dict[str, int]
     entities: dict[str, int]
     notes_by_subfolder: dict[str, dict[str, int]]
+    # A restricted view keeps only the rows that a released page backs: a plain row links no folder for the page
+    # filter to decide, and a row that no counted folder answers (a renamed or hand-typed one) must not stay either.
+    # None is the owner's view, which keeps every row. The keys are (type folder, row key) and the entity type id.
+    shown_notes_rows: frozenset[tuple[str, str]] | None = None
+    shown_entity_types: frozenset[str] | None = None
 
 
 def _listing_counts(
@@ -1427,8 +1526,11 @@ def _render_listing(
     if kind == "notes":
         return _refresh_notes_subindex_text(
             logical, counts_by_type=counts.notes, counts_by_subfolder=counts.notes_by_subfolder, owners=owners,
+            shown_rows=counts.shown_notes_rows,
         )
-    return _refresh_entities_subindex_text(logical, counts_by_type=counts.entities, registry=registry)
+    return _refresh_entities_subindex_text(
+        logical, counts_by_type=counts.entities, registry=registry, shown_types=counts.shown_entity_types,
+    )
 
 
 def _update_log(
@@ -1543,6 +1645,11 @@ def released_listing(
             {folder: _ReleasedCounts(inner) for folder, inner in owned.notes_by_subfolder.items()},
             missing=_ReleasedCounts({}),
         ),
+        shown_notes_rows=frozenset(
+            (folder, row) for folder, inner in owned.notes_by_subfolder.items() for row, count in inner.items()
+            if row and count
+        ),
+        shown_entity_types=frozenset(entity_type for entity_type, count in owned.entities.items() if count),
     )
 
     def _rewrite(logical: str) -> str:

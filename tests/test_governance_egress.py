@@ -3168,6 +3168,8 @@ def test_every_mixed_selector_uses_one_complete_receipt_registry() -> None:
             "capture-metadata": True,
             "convert-originals": True,
             "markdown-originals": True,
+            "rewrite-identity": True,
+            "rollback-identity": True,
             # A job read is a structure read; its cancel flags a job and is a write.
             "maintenance-job": True,
             "maintenance-job-cancel": False,
@@ -3180,7 +3182,7 @@ def test_every_mixed_selector_uses_one_complete_receipt_registry() -> None:
             # Preview unless `apply=true`, like structured-files.
             "tag-variants": True,
             "path-variants": True,
-            # The migration preflight is read-only and takes no fields.
+            # Preview unless `dry_run=false`, which imports the previewed plan as a job.
             "collections-store": True,
             "collections-store-adopt-local": True,
             # Preview unless `apply=true`, which only the offline owner runs.

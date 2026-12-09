@@ -21,10 +21,10 @@ from . import (
 from .governance import egress
 from .published_admission import admission_of
 
-MAX_COUNTERPARTS = 4
-#: Bound extra graph work before the context packet allocates lines.
 log = logging.getLogger(__name__)
 
+MAX_COUNTERPARTS = 4
+#: Bound extra graph work before the context packet allocates lines.
 REPLACEMENT_EDGE_LIMIT = 64
 REPLACEMENT_SOURCE_LIMIT = 32
 REPLACEMENT_SECONDS = 0.1
@@ -336,6 +336,6 @@ def replaced_units(root: Path, predecessors: Mapping[str, tuple[str, str]]) -> f
         return frozenset()
     found = discover(root, (), replacement_nodes=predecessors, deadline=time.monotonic() + REPLACEMENT_SECONDS)
     if found.get("replaced") is None:
-        # The caller serves its whole block as unavailable; the status says whether time or graph currency failed.
+        # The caller serves its whole block as unavailable; the status names the cause: time, graph currency or a cut lookup.
         log.warning("replacement coverage unproven: %s", found["status"])
     return found.get("replaced")

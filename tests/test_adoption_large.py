@@ -173,6 +173,8 @@ def test_apply_stops_before_a_chunk_that_does_not_fit_the_free_space_and_a_later
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reserve, size = 100_000, 4000
+    # A served cell with no owner floor leaves the free-space check to the import's own reserve, which this test is about.
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(reserve))
     monkeypatch.setattr(adoption_run, "APPLY_CHUNK_ITEMS", 1)
     vault = _vault(tmp_path)
@@ -212,6 +214,8 @@ def test_a_continuation_that_stopped_before_removing_a_chunk_s_staged_copies_rem
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reserve, size = 100_000, 4000
+    # A served cell with no owner floor leaves the free-space check to the import's own reserve, which this test is about.
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(reserve))
     monkeypatch.setattr(adoption_run, "APPLY_CHUNK_ITEMS", 1)
     vault = _vault(tmp_path)

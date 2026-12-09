@@ -19,7 +19,9 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 SUBSTRATE_HOST = "substrate.rehearsal.test"
-MCP_HOST = "mcp.rehearsal.test"
+# The pinned gateway accepts an MCP resource only on or below an app origin, so the
+# rehearsal's MCP name sits below the Substrate app origin rather than beside it.
+MCP_HOST = "mcp.substrate.rehearsal.test"
 
 
 @dataclass(frozen=True)

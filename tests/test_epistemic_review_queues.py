@@ -312,6 +312,9 @@ def test_default_attention_union_is_pinned() -> None:
     `attention-queue` delta: a held view correction is the owner's own edit waiting
     on the owner, which neither expires nor is inferred.
 
+    `collection_import_gaps` follows it: held files that a store-mode vault's import of a
+    file collection did not take stay on disk until the owner acknowledges them.
+
     `original_fixity` joins after it by the verify-stored-originals contract: a
     missing or damaged original is what every note citing it rests on.
 
@@ -346,6 +349,7 @@ def test_default_attention_union_is_pinned() -> None:
         "artifact_role_promotion",
         "transient_state_review",
         "collection_view_corrections",
+        "collection_import_gaps",
         "original_fixity",
         "source_identity_conflict",
         "ownership_review",

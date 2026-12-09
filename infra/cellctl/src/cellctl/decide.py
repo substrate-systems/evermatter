@@ -20,6 +20,7 @@ from .backup_source import MAX_FIGURE, PRUNE_FAILED, SNAPSHOT_ID_RE
 from .backup_window import DEFAULT_BACKUP_WINDOW, within_backup_window
 from .barriers import Barrier
 from .capacity import GIB, pool_takes
+from .cell_readiness import REBUILD_FAILED, REBUILD_PROGRESS
 from .manifests import SNAPSHOT_NAME, snapshot_backup_name
 from .rollout import current_image, target_image
 from .state import (
@@ -87,6 +88,10 @@ class ReconcileConfig:
     # via main.build_reconcile_config) and never uses this value; it is the default of
     # the tests that build a ReconcileConfig() directly.
     upgrade_ready_deadline: timedelta = timedelta(minutes=30)
+    # automate-cloud-releases D10: the longest an attempt waits, from the target's start, while the target shows
+    # catalogue rebuild progress past upgrade_ready_deadline. Production reads it from the chart
+    # (cellctl.upgradeRebuildDeadlineMinutes, via main.build_reconcile_config).
+    upgrade_rebuild_deadline: timedelta = timedelta(minutes=240)
     # D6 step 5: an attempt whose target was never applied within this long
     # of the hold starting ends the same way as a refused target.
     upgrade_stall_bound: timedelta = timedelta(minutes=30)
@@ -153,6 +158,9 @@ def _identity_conflict(row: CellRow, observation: ClusterObservation, storage: S
     # same apply, so an unlabelled-but-existing namespace was never its own.
     # PersistentVolumes are never labelled (nothing copies a PVC's labels to
     # its PV), so the PV check uses the claimRef binding identity instead.
+    # D7 twin: either name may hold the cell's data. Only cluster admins and cellctl, confined by its scope admission, create one.
+    if observation.namespace_twin_exists:
+        return True
     if observation.namespace_exists and (
         observation.namespace_cell_label is None or observation.namespace_cell_label != row.cell_id
     ):
@@ -668,6 +676,43 @@ def _restart_on_previous_image(
     )
 
 
+# automate-cloud-releases D10: how long the last progress read keeps a waiting target's extension. It spans many
+# passes (5 to 30 s) at the 3 s read timeout, so one slow or lost read during a CPU-bound rebuild does not end it.
+REBUILD_PROGRESS_TOLERANCE = timedelta(minutes=5)
+# How often a waiting target's progress time is rewritten on its StatefulSet; well inside the tolerance.
+REBUILD_SEEN_REFRESH = timedelta(minutes=1)
+
+
+def _rebuild_seen_at(observation: ClusterObservation, now: datetime) -> datetime | None:
+    """When the waiting target last showed rebuild progress, with this pass's read folded in."""
+    prior = observation.statefulset_rebuild_seen_at
+    if observation.target_rebuild_evidence != REBUILD_PROGRESS:
+        return prior
+    return now if prior is None or now - prior >= REBUILD_SEEN_REFRESH else prior
+
+
+def _readiness_missed(observation: ClusterObservation, now: datetime, anchor: datetime,
+                      config: ReconcileConfig) -> bool:
+    """Whether a target that is not ready has missed its deadline (D6 step 4, D10).
+
+    Past the readiness deadline the attempt keeps waiting only on positive evidence that the target is
+    rebuilding its catalogue: progress read within the tolerance, no failed repair read this pass, and no
+    restart of the target pod. The rebuild deadline bounds every wait. Anything else, an unread answer
+    included, misses as before."""
+
+    waited = now - anchor
+    if waited <= config.upgrade_ready_deadline:
+        return False
+    if waited > config.upgrade_rebuild_deadline:
+        return True
+    if observation.target_rebuild_evidence == REBUILD_FAILED or (observation.target_pod_restarts or 0) > 0:
+        return True
+    seen = _rebuild_seen_at(observation, now)
+    # The recorded time lags the last progress read by under REBUILD_SEEN_REFRESH, so a wait can end up to that much
+    # before the tolerance; the spec's 5 minutes is an upper bound, and adding the refresh would exceed it.
+    return seen is None or now - seen > REBUILD_PROGRESS_TOLERANCE
+
+
 def _continue_upgrade(
     row: CellRow,
     rollout: RolloutRow,
@@ -695,6 +740,7 @@ def _continue_upgrade(
     desired_replicas = 0 if row.desired_state == "stopped" else 1
 
     def hold(**fields: object) -> Decision:
+        fields.setdefault("rebuild_seen_at", _rebuild_seen_at(observation, now))
         return Decision(apply_manifests=True, read_only=read_only, hold_kind="upgrade",
                         hold_started_at=hold_started_at, previous_image=previous_image,
                         upgrade_target=target, **fields)
@@ -841,7 +887,7 @@ def _continue_upgrade(
         # actually applied, not from the hold's start, because the backup
         # can take most of the backup deadline on its own.
         deadline_anchor = observation.statefulset_target_applied_at or hold_started_at
-        if (now - deadline_anchor) > config.upgrade_ready_deadline and crossing:
+        if _readiness_missed(observation, now, deadline_anchor, config) and crossing:
             # automate-cloud-releases D3: the target may have changed state that
             # the previous image cannot read, so the cell stays stopped under its
             # upgrade hold, keeps the attempt's restore point, and waits for a person.
@@ -854,7 +900,7 @@ def _continue_upgrade(
                 row_updates={"observed_state": "stopping", "last_error_code": UPGRADE_FORWARD_ONLY},
                 rollout_updates={"paused": True, "error_code": UPGRADE_FORWARD_ONLY, "held_cell_id": row.cell_id},
             )
-        if (now - deadline_anchor) > config.upgrade_ready_deadline:
+        if _readiness_missed(observation, now, deadline_anchor, config):
             return Decision(
                 apply_manifests=True,
                 replicas=0,
@@ -1016,7 +1062,7 @@ def _continue_upgrade_local(
         # Step 4/6: the readiness deadline runs from when the target was
         # actually applied, as on the restic path.
         deadline_anchor = observation.statefulset_target_applied_at or hold_started_at
-        if (now - deadline_anchor) > config.upgrade_ready_deadline and crossing:
+        if _readiness_missed(observation, now, deadline_anchor, config) and crossing:
             # automate-cloud-releases D3: the forward-only hold keeps the
             # attempt's whole restore point -- snapshot and clone included.
             return step(
@@ -1027,7 +1073,7 @@ def _continue_upgrade_local(
                 rollout_updates={"paused": True, "error_code": UPGRADE_FORWARD_ONLY,
                                  "held_cell_id": row.cell_id},
             )
-        if (now - deadline_anchor) > config.upgrade_ready_deadline:
+        if _readiness_missed(observation, now, deadline_anchor, config):
             if restic_id is None and vol_name is None:
                 # No restore point at all: never switch an unrestored volume
                 # toward an image; hold stopped and pause the rollout.
