@@ -16,10 +16,13 @@ uv run --frozen exomem-cloud-rehearsal run --report cloud-rehearsal-report.json
 ```
 
 It needs Docker (privileged containers), Node 24 with npm, git, and the
-pinned `uv`. Set `CELLCTL_SUBSTRATE_CONTRACT_ROOT` to a Substrate checkout that
-holds the commits in `infra/cellctl/tests/fixtures/substrate-contract.json`, as
-the cellctl live suite needs. It needs egress to GitHub, Docker Hub, the npm registry, PyPI and
-Hugging Face for the builds. The stack itself has no egress.
+pinned `uv`. The standard run builds the control database with Substrate's own
+migrator at the pin. The local-storage drill and the cellctl live suite use
+cellctl's disposable-database fixtures, which also need
+`CELLCTL_SUBSTRATE_CONTRACT_ROOT` set to a Substrate checkout that holds the
+commits in `infra/cellctl/tests/fixtures/substrate-contract.json`. It needs
+egress to GitHub, Docker Hub, the npm registry, PyPI and Hugging Face for the
+builds. The stack itself has no egress.
 
 The `Cloud rehearsal` workflow runs the same command on a GitHub runner.
 Trigger it by hand before P4.
@@ -48,9 +51,9 @@ With `--harness-check`, a failing step passes the check only when `known-finding
 | Piece | How it runs |
 |---|---|
 | Kubernetes | The pinned K3s image (the same gate contract the cellctl live suite reads), privileged in Docker. Traefik, servicelb and metrics-server are off, and secrets are encrypted at rest. |
-| Control database | PostgreSQL 17 with the four control-database roles. It runs Substrate's real `scripts/migrate.ts`, which also applies Substrate's real `scripts/exomem-cloud-grants.sql`. It then runs the Substrate migrations that cellctl requires and the pin lacks, read from their own commits (`artifact_refs` in `infra/cellctl/tests/fixtures/substrate-contract.json`), with the same SQL as the cellctl live suite. |
+| Control database | PostgreSQL 17 with the four control-database roles. It runs Substrate's real `scripts/migrate.ts`, which also applies Substrate's real `scripts/exomem-cloud-grants.sql`. The pin carries every migration and grant cellctl requires, so the runner's schema needs nothing more. |
 | Substrate | Cloned at a pinned commit (`substrate.SUBSTRATE_COMMIT`) and built with `next build`. `next start` runs in the gateway's pinned Node image on an `--internal` Docker network, so it can reach PostgreSQL and nothing else. A Traefik edge terminates TLS for `substrate.rehearsal.test`. |
-| Gateway | Built from Substrate's `Dockerfile.exomem-gateway`. It is deployed by the platform chart's `cloud-gateway.yaml` behind a Traefik stand-in that terminates TLS for `mcp.rehearsal.test`. |
+| Gateway | Built from Substrate's `Dockerfile.exomem-gateway`. It is deployed by the platform chart's `cloud-gateway.yaml` behind a Traefik stand-in that terminates TLS for `mcp.substrate.rehearsal.test`. |
 | cellctl | Deployed by the platform chart's `cellctl.yaml`, with its RBAC, admission policy and NetworkPolicies. It runs the real `run_loop`, under the chart's static seccomp profile (`cellctl.seccompProfile=Localhost`). The run copies the profile into the node and labels the node, as the k3s role does. After cellctl rolls out, a probe in its Pod requires `Seccomp: 2`, `EPERM` for splice, ptrace, `msgget`, `memfd_create`, `modify_ldt`, an `AF_TIPC` socket and a netlink socket with the audit protocol, and a working `AF_INET` socket and netlink route socket. |
 | Cell | Built from this repository's `Dockerfile --target cloud`. The run builds three variants. `v2` is the same source rebuilt with a later build time, so it has a new digest. `broken` runs `cell-init` for real but never serves. |
 | Object storage | An S3 double (Versity Gateway) on the Docker network. The real backup and restore Jobs run restic against it. |
@@ -203,6 +206,12 @@ cleanup observations. It records failures without provider URLs or credentials.
 The pinned Versity store supplies TLS, multipart requests, versions and cleanup.
 It does not implement provider encryption at rest. Use the separate B2 task 4.2
 receipt for that proof; this stage makes no encryption or per-cell key claim.
+
+## Protected-export relay throughput
+
+`--relay-throughput` adds one reporting-only measurement after provisioning. It builds the protected-executor image, installs the chart-rendered executor at its chart resources (500m CPU and 384 MiB limits), seeds a generated 64 MiB object in the staging bucket, and reads it back from one pack-shaped Pod in sequential 8 MiB ranges through the executor's authenticated `range` route. The stage writes `stages.relay_throughput.evidence`: archive size, relayed bytes, seconds, range count, throughput in bytes and MiB per second, completion, any measurement error, and `largest_archive_bytes_at_deadline`/`largest_archive_mib_at_deadline`, the largest whole-8MiB object the measured rate projects into the 120-second measurement deadline.
+
+The measurement never gates a node or the rehearsal: a slow or partial measurement is recorded as evidence. A pod line with an error, or with no byte relayed, sets `status` to `failed`: the report keeps the bytes, seconds, ranges and error, carries no throughput number, and the printed line reads `relay throughput: not measured (<error>)`. Harness setup failure still fails the rehearsal stage because the measurement did not run. Its boundary is explicit: it measures the protected relay and executor CPU/memory shape, not pause-copy, multipart upload, encryption, sealing or owner download. The disposable executor uses rehearsal PKI instead of cert-manager; the workload, Service, RBAC, NetworkPolicy and resource limits render from the platform chart. Dispatch `Cloud rehearsal` with mode `relay-throughput`; the live measurement itself can run only in that CI/K3s environment.
 
 ## Interrupted operator restore
 
@@ -404,7 +413,8 @@ for a seeded Hetzner-class cell would rehearse the move between classes.
 ## Private-link rehearsal (k3s-link)
 
 `move-cloud-cells-to-local-storage` tasks 6.5 (flannel MTU), 5.7 (agent-token
-rotation) and 5.8 (client-CA rotation), and `encrypt-cloud-pod-traffic` task
+rotation) and 5.8 (client-CA rotation), `harden-k3s-credential-custody` task
+4.1 (server-token rotation through token files), and `encrypt-cloud-pod-traffic` task
 1.2 (the flannel backend switch and its rollback). It runs a K3s server with
 embedded etcd and one agent, with no cell images. It
 needs privileged Docker, `uvx` and the `wireguard` kernel module loaded; the
@@ -430,7 +440,9 @@ that image in a node's network namespace.
 
 The pinned ansible-core renders the k3s role's flannel configuration for each
 backend, and the values the checks expect, from the role's own template and
-defaults. It uses the role's `k3s_flannel_mtu` once it is set. While it is unset, before the rollout
+defaults. Those values include the role's token-file paths. The server and agent
+configs bind mount root-only token files at those paths and carry no token value,
+as the hardened role renders them. It uses the role's `k3s_flannel_mtu` once it is set. While it is unset, before the rollout
 commit, the rehearsal uses the smallest dedicated link the role declares
 (`k3s_vswitch_mtu`, `k3s_wireguard_mtu`), the value that commit sets. The run
 stops before any node starts if the K3s image does not report the role's
@@ -451,7 +463,8 @@ contract tests cover its rules.
 
 The checks run in order. A failed 6.5 check blocks the later 6.5 and 1.2
 checks. A failed 5.7 or 5.8 check blocks the later 5.8 checks. A failed 1.2
-check blocks the later 1.2 checks. The client-CA rotation runs on the agent
+check blocks the later 1.2 checks. The 4.1 checks are appended after them but
+build on no earlier check. The client-CA rotation runs on the agent
 token that 5.7 rotates, as the runbook requires. The 1.2 checks run last, on
 the cluster that 5.8 leaves, so the switch also restarts a server whose client
 CA was rotated:
@@ -526,6 +539,21 @@ CA was rotated:
     `flannel.1` at the VXLAN pod MTU with no `flannel-wg`, and every Node's
     annotation must read `vxlan`. After the workload restart, a full-size pod
     ping crosses the link both ways.
+18. **4.1:** the role's server-token guard, taken from `validate.yml`, accepts
+    the token the server runs.
+19. **4.1:** the rotation script rotates the server token through the rehearsal
+    transport; the token file is converged to it and the server starts ready.
+    This catches a pinned K3s that ignores `token-file`, and a rotation
+    transport that cannot rotate through the server's own binary and API.
+20. **4.1:** the script's re-save step runs, the server starts again ready, and
+    no `newer than datastore` fatal appears since that restart. This catches
+    bootstrap data left unreadable by the rotated token.
+21. **4.1:** the script's probe exits 0 with `old 401, new 200`, and the
+    runner's independent probe sees the same for user `server`. This catches a
+    rotation that leaves the old server token valid.
+22. **4.1:** the guard refuses the stale v1 selection with its correction
+    message and accepts v2, without printing either token. This catches a guard
+    that compares the wrong value or leaks the tokens it handles.
 
 The report (`exomem-k3s-link-rehearsal-report-v1`) records each check's
 evidence and the rendered configuration. Its `cross_node_http_request`

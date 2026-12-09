@@ -1195,6 +1195,37 @@ def _check_collection_store(vault_root: Path | None) -> DoctorCheck | None:
     return _check("collection_store", "pass", f"This vault has store collections. {connection.UNSUPPORTED_WRITERS}")
 
 
+def _check_collection_import(vault_root: Path | None) -> DoctorCheck | None:
+    """A store-mode vault's unfinished import of file collections, and the import gaps nobody acknowledged."""
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from .collection_store import served_import
+    from .vault_store import mode as store_mode
+
+    in_store_mode, unreadable = store_mode.store_mode_or_unreadable(vault_root)
+    if not in_store_mode or unreadable is not None:
+        return None
+    try:
+        found = served_import.status(vault_root)
+    except Exception as error:  # noqa: BLE001 - an unreadable store is this check's own finding
+        return _check("collection_import", "warn", "The collection import state is unreadable.",
+                      details={"error": type(error).__name__})
+    if found["pending"] is None and not found["gaps"]:
+        return None
+    lines, remedies = [], []
+    if found["pending"] is not None:
+        pending = found["pending"]
+        lines.append(f"The import of {', '.join(pending['collections'])} (request {pending['request_id']}) has not "
+                     f"finished ({pending['code']}): {pending['reason']}.")
+        remedies.append(f"Fix that cause, then call `manage_memory` with operation `{served_import.OPERATION}` and "
+                        "its preview's plan_id; the service also retries it on its own.")
+    if found["gaps"]:
+        lines.extend(f"Collection {gap['collection_id']}: {gap['message']}." for gap in found["gaps"])
+        remedies.append(f"Review those files, then call `manage_memory` with operation `{served_import.OPERATION}`, "
+                        "acknowledge_skipped=true, the collection and the plan_id its preview names.")
+    return _check("collection_import", "warn", " ".join(lines), " ".join(remedies), details=found)
+
+
 def _workspace_age_and_size(path: Path) -> tuple[float | None, int | None]:
     """The newest modification time under ``path`` and its file bytes; None for a part that cannot be read."""
     failed = False
@@ -3306,7 +3337,10 @@ def _check_ocr_second_reader() -> list[DoctorCheck]:
         "extra": f"Install the `{ocr_second_reader.EXTRA}` extra of the Evermatter package (a managed service gets it with the `media` profile), then restart.",
         "version": f"Install the `{ocr_second_reader.EXTRA}` extra, which pins the RapidOCR version the entry was measured on, then restart.",
         "model-file": f"Reinstall the `{ocr_second_reader.EXTRA}` extra so the RapidOCR wheel's model files are the pinned ones.",
-        "artifact": "Run `evermatter warm` to fetch the served Cyrillic artifact now; otherwise the reader fetches it for the first picture that needs it.",
+        "artifact": (
+            "Run `evermatter warm` to fetch the served artifact now; otherwise the reader fetches it for the first picture "
+            f"that needs it. If this host cannot reach the served-model release, set {variable} to name only the scripts that run."
+        ),
         "always-read": f"Set {always} to installed Tesseract models, because the second reader reads after that pass.",
         "cloud": f"Remove {variable} from the cell's environment.",
     }
@@ -4368,11 +4402,13 @@ def _printable(value: object) -> str:
 
 
 def _check_mcp_clients() -> DoctorCheck:
-    """Which protocol revision and extensions each client declared, per tool call, in the last 24 hours.
+    """Which protocol revision, capabilities and extensions each client declared, per tool call, in the last 24 hours.
 
     Reads the live ledger and its archived generations newest first and stops at the first
     row older than the window or at the row bound, so the read does not grow with the ledger.
     When the rows do not reach the window's start, the message says from when it counts.
+    A failed ledger append inside the window starts the count there (the failed-append floor,
+    `call_ledger.last_append_failure()`), so the result then says from when it counts.
     Informational: an unreadable ledger is a warning, never a failure of the install.
     """
     import datetime as dt
@@ -5058,6 +5094,9 @@ def _doctor_report(
     collection_store = _check_collection_store(vault_root)
     if collection_store is not None:
         checks.append(collection_store)
+    collection_import = _check_collection_import(vault_root)
+    if collection_import is not None:
+        checks.append(collection_import)
     kept_workspaces = _check_kept_replica_workspaces(vault_root)
     if kept_workspaces is not None:
         checks.append(kept_workspaces)

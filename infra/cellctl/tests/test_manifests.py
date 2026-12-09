@@ -772,3 +772,18 @@ def test_only_the_jobs_that_run_a_target_image_ask_for_the_release_image_check()
     for job in cell_image:
         assert JOB_IMAGE_CHECK_LABEL not in job["metadata"]["labels"]
 
+
+
+def test_a_clone_restore_receives_no_bucket_key_because_it_never_reads_the_object_store() -> None:
+    """Defect: the clone restore's shared Job template hands it the cell-data key, so a local copy job can read
+    or delete backup objects it never needs."""
+    storage = dict(bucket_name="b", endpoint="https://s3.example")
+    spec = _spec(hold_started_at="2026-01-01T00:00:00+00:00", hold_kind="restore")
+    clone = manifests.render_clone_restore_job(spec, snapshot_claim="claim")
+    restic = manifests.render_restore_job(spec, snapshot_id="a" * 64, **storage)
+
+    def key_names(job: dict) -> set[str]:
+        return {entry["name"] for entry in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+
+    assert {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}.isdisjoint(key_names(clone))
+    assert {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"} <= key_names(restic)

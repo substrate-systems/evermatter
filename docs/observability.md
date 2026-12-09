@@ -13,9 +13,10 @@ All under the resolved log directory (`logging_config.resolve_log_dir()`):
 `$EVERMATTER_LOG_DIR` when set (the Docker image sets it to `/data/logs`), else
 `<checkout>/logs` when running from a genuine source checkout, else a
 per-platform location for a packaged (wheel) install with no override:
-`%ProgramData%\exomem\logs` on Windows (machine-wide, since the service
-commonly runs as `LocalSystem` while the `evermatter` CLI runs as the logged-in
-user), `~/Library/Logs/Exomem` on macOS, `$XDG_STATE_HOME/evermatter/logs`
+`%ProgramData%\evermatter\logs` on Windows (`%ProgramData%\exomem\logs` on an
+install that has not moved; machine-wide, since the service commonly runs as
+`LocalSystem` while the `evermatter` CLI runs as the logged-in user),
+`~/Library/Logs/Exomem` on macOS, `$XDG_STATE_HOME/evermatter/logs`
 (falling back to `~/.local/state/evermatter/logs`) on Linux, or the same path under
 `exomem` on a machine set up before the rename, until `evermatter move-state` renames
 it (the move runs on Linux, macOS and Windows and re-pins every service that uses

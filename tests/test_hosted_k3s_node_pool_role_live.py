@@ -270,15 +270,17 @@ def test_node_pool_join_rerun_second_agent_preflight_removal_and_rejoin_refusal(
     # and its host never received the server token or etcd credentials.
     server_side = _exec(SERVER, "cat", "/var/lib/rancher/k3s/server/agent-token").stdout.strip()
     agent_config = yaml.safe_load(_exec(AGENT_1, "cat", "/etc/rancher/k3s/config.yaml").stdout)
-    assert agent_config["token"] == server_side
-    assert agent_config["token"].startswith("K10") and agent_config["token"].endswith(
+    join_token = _exec(AGENT_1, "cat", "/etc/rancher/k3s/join-token").stdout.strip()
+    assert agent_config["token-file"] == "/etc/rancher/k3s/join-token"
+    assert join_token == server_side
+    assert join_token.startswith("K10") and join_token.endswith(
         "::node:" + AGENT_TOKEN
     )
     agent_files = _exec(AGENT_1, "sh", "-c", "cat /etc/rancher/k3s/config.yaml").stdout
     assert SERVER_TOKEN not in agent_files
     assert "etcd" not in agent_files
     ca = _exec(SERVER, "cat", "/var/lib/rancher/k3s/server/tls/server-ca.crt").stdout.encode()
-    assert agent_config["token"][3:67] == hashlib.sha256(ca).hexdigest()
+    assert join_token[3:67] == hashlib.sha256(ca).hexdigest()
 
     # 2. Rerun: nothing changes, K3s is not restarted.
     code, stats, stderr = _playbook(one_agent, "site.yml")

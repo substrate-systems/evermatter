@@ -32,8 +32,12 @@ OCR = "ocr"
 SPEECH = "speech"
 FRAMES = "frames"
 PREVIEWS = "previews"
+# Not an extractor: `images` selects the bounded decode child an image read runs on Cloud
+# (`show-preserved-images-to-agents`). It is never a personal default: a personal install
+# decodes views in its own process, so this engine exists only for a Cloud cell to select.
+IMAGES = "images"
 _PERSONAL_DEFAULTS = (DOCUMENTS, OCR, SPEECH, FRAMES)
-ENGINES = (*_PERSONAL_DEFAULTS, PREVIEWS)
+ENGINES = (*_PERSONAL_DEFAULTS, PREVIEWS, IMAGES)
 #: The engines that run a model. Their text takes minutes to produce again, so a repair
 #: never reruns them (`extraction_parts.sweep`).
 MODEL_ENGINES = frozenset({OCR, SPEECH})
@@ -71,11 +75,12 @@ def only(engines: Iterable[str]) -> Iterator[None]:
 
 def enabled_engines(env: Mapping[str, str] | None = None) -> frozenset[str]:
     narrowed = _ONLY.get()
-    enabled = _deployed_engines(env)
+    enabled = deployed_engines(env)
     return enabled if narrowed is None else enabled & narrowed
 
 
-def _deployed_engines(env: Mapping[str, str] | None) -> frozenset[str]:
+def deployed_engines(env: Mapping[str, str] | None = None) -> frozenset[str]:
+    """The engines this deployment runs, before any `only` narrowing of one block of work."""
     values = os.environ if env is None else env
     raw = values.get(ENGINES_ENV)
     if raw is None:
@@ -113,6 +118,17 @@ def preview_generation_enabled() -> bool:
     return PREVIEWS in enabled_engines() and preview_worker_available()
 
 
+def image_view_worker_available(env: Mapping[str, str] | None = None) -> bool:
+    """The view child sets its own RLIMITs; it needs no durable consumer or worker mode."""
+    if os.name != "posix":
+        return False
+    try:
+        import resource
+    except ImportError:
+        return False
+    return all(hasattr(resource, name) for name in ("RLIMIT_DATA", "RLIMIT_AS", "RLIMIT_FSIZE"))
+
+
 def stage_available(media_type: str | None) -> bool:
     """Enabled, and the extractor's dependencies are installed. Loads no model."""
     from . import extract
@@ -133,12 +149,14 @@ def status(env: Mapping[str, str] | None = None) -> dict[str, str]:
         kinds = [kind for kind in sorted(media_types.KINDS) if engine_for(kind) == engine]
         if engine not in enabled:
             out[engine] = DISABLED
-        elif engine in (FRAMES, PREVIEWS):
+        elif engine in (FRAMES, PREVIEWS, IMAGES):
             from importlib.util import find_spec
 
-            # These are the codec modules of the shipped frame reader, not model engines.
+            # These are the codec modules of the shipped frame/image readers, not model engines.
             available = find_spec("PIL") and (
-                preview_worker_available(env) if engine == PREVIEWS else find_spec("av")
+                image_view_worker_available(env) if engine == IMAGES
+                else preview_worker_available(env) if engine == PREVIEWS
+                else find_spec("av")
             )
             out[engine] = ENABLED if available else UNAVAILABLE
         elif kinds and all(extract.dependencies_present(kind) for kind in kinds):

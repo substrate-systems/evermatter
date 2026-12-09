@@ -340,8 +340,11 @@ def _overlay_in_store(vault_root: Path) -> dict:
                 (meta.path[len(entities):] for meta in view.pages(entities)), entity_registry
             )
             refreshed = render_wikilinks_for_vault(
-                indexes._refresh_entities_subindex_text(
-                    text, counts_by_type=counts, registry=entity_registry
+                indexes._rewritten_in_place(
+                    text,
+                    lambda body: indexes._refresh_entities_subindex_text(
+                        body, counts_by_type=counts, registry=entity_registry
+                    ),
                 ),
                 vault_root,
             )

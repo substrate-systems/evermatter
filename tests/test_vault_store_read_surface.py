@@ -54,6 +54,7 @@ from evermatter import vault as vaults
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import import_modes
 from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.collection_store.import_operation import OPERATION as IMPORT_OPERATION
 from evermatter.governance import egress, operations
 from evermatter.governance.principal import request_scope
 from evermatter.governance.transaction import GovernanceError
@@ -227,6 +228,8 @@ SAMPLES = {
     "maintain_memory:capture-metadata": {"mode": "capture-metadata"},
     "maintain_memory:convert-originals": {"mode": "convert-originals"},
     "maintain_memory:markdown-originals": {"mode": "markdown-originals"},
+    "maintain_memory:rewrite-identity": {"mode": "rewrite-identity"},
+    "maintain_memory:rollback-identity": {"mode": "rollback-identity"},
     "maintain_memory:maintenance-job": {"mode": "maintenance-job"},
     "maintain_memory:structured-files": {"mode": "structured-files", "collection": DATASET},
     "maintain_memory:tag-variants": {"mode": "tag-variants"},
@@ -710,7 +713,12 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
     # still use the file-mode baseline, and all samples must pass the same store access checks.
     if sample in ("govern_memory:explain", "govern_memory:simulate"):
         expected["external"] = {"refusal": "GovernanceError", "reason": "INVALID_INSPECTION_PATH: path must be canonical"}
-    elif sample in ("maintain_memory:fix", "maintain_memory:backfill-ids"):
+    elif sample in (
+        "maintain_memory:fix",
+        "maintain_memory:backfill-ids",
+        "maintain_memory:rewrite-identity",
+        "maintain_memory:rollback-identity",
+    ):
         expected["external"] = {"available": False, "reason": "audience_restricted"}
     elif sample == "adopt_vault:scan-only":
         expected["external"]["semantic_census"] = {"available": False, "reason": "audience_restricted"}
@@ -756,6 +764,14 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
         for value in expected.values():
             if value.get("graph_generation") is not None:
                 value["graph_generation"] = revision
+    if sample == "maintain_memory:collections-store":
+        # A store-mode preview adds the served import's state, empty here, and names the service route, not the CLI it refuses.
+        owner = expected["owner"]
+        file_route = "ask the running service, or run `evermatter collections migrate --dry-run` on the host"
+        assert file_route in owner["outcome"], owner
+        owner["outcome"] = owner["outcome"].replace(
+            file_route, f"call `inspect_memory` with operation `{IMPORT_OPERATION}` on the running service")
+        owner.update(plan_id=None, pending_import=None, import_gaps=[])
     if sample == "review_memory:held":
         # Only a store-mode vault keeps a held queue; file mode answers that it has none.
         for value in expected.values():

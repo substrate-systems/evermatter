@@ -11,8 +11,74 @@
 #
 # The rendered launchd plist / systemd unit is the source of truth, so ask it.
 
-exomem_label() { echo "com.exomem"; }
-exomem_service_name() { echo "exomem"; }
+# The installer-owned POSIX name decision: the installed unit anchors it, because the CLI bin
+# directory already uses `$XDG_DATA_HOME/evermatter` and macOS application support is case-insensitive.
+# A shell mirror of evermatter.install_names.posix_name, kept in step by tests/test_install_names.py.
+_exomem_unit_file_for_name() {
+    local name="$1"
+    case "$(uname -s)" in
+        Darwin) printf '%s/Library/LaunchAgents/com.%s.plist\n' "$HOME" "$name" ;;
+        Linux)  printf '%s/systemd/user/%s.service\n' "${XDG_CONFIG_HOME:-$HOME/.config}" "$name" ;;
+        *)      return 1 ;;
+    esac
+}
+
+_exomem_config_root_for_name() {
+    local name="$1"
+    local capitalized
+    case "$name" in
+        exomem) capitalized="Exomem" ;;
+        evermatter) capitalized="Evermatter" ;;
+        *) return 1 ;;
+    esac
+    case "$(uname -s)" in
+        Darwin) printf '%s/Library/Application Support/%s\n' "$HOME" "$capitalized" ;;
+        Linux)  printf '%s/%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}" "$name" ;;
+        *)      return 1 ;;
+    esac
+}
+
+_exomem_default_service_root_for_name() {
+    local name="$1"
+    case "$(uname -s)" in
+        Darwin) printf '%s/service\n' "$(_exomem_config_root_for_name "$name")" ;;
+        Linux)  printf '%s/%s/service\n' "${XDG_DATA_HOME:-$HOME/.local/share}" "$name" ;;
+        *)      return 1 ;;
+    esac
+}
+
+_exomem_unlinked_install_path() {
+    local path="$1"
+    [[ ( -e "$path" || -L "$path" ) && ! -L "$path" && ! -L "${path%/*}" ]]
+}
+
+exomem_installer_name() {
+    local new_unit old_unit old_config old_service_root
+    new_unit="$(_exomem_unit_file_for_name evermatter)" || return 1
+    old_unit="$(_exomem_unit_file_for_name exomem)" || return 1
+    old_config="$(_exomem_config_root_for_name exomem)" || return 1
+    old_service_root="$(_exomem_default_service_root_for_name exomem)" || return 1
+    if [[ -e "$new_unit" || -L "$new_unit" ]]; then
+        printf 'evermatter\n'
+    elif [[ -e "$old_unit" || -L "$old_unit" ]] \
+        || _exomem_unlinked_install_path "$old_config/service.env" \
+        || _exomem_unlinked_install_path "$old_service_root"; then
+        printf 'exomem\n'
+    else
+        printf 'evermatter\n'
+    fi
+}
+
+exomem_config_root() {
+    _exomem_config_root_for_name "$(exomem_installer_name)"
+}
+
+exomem_default_service_root() {
+    _exomem_default_service_root_for_name "$(exomem_installer_name)"
+}
+
+exomem_label() { printf 'com.%s\n' "$(exomem_installer_name)"; }
+exomem_service_name() { exomem_installer_name; }
 
 EXOMEM_SERVICE_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXOMEM_TRANSITION_RECEIPT_TOOL="$EXOMEM_SERVICE_COMMON_DIR/service-transition-receipt.py"
@@ -108,7 +174,7 @@ exomem_transition_receipt_path() {
     if [[ -n "${EVERMATTER_TRANSITION_RECEIPT_ROOT:-}" ]]; then
         root="$EVERMATTER_TRANSITION_RECEIPT_ROOT"
     elif [[ "$(uname -s)" == "Darwin" ]]; then
-        root="$HOME/Library/Application Support/Exomem/transitions"
+        root="$(exomem_config_root)/transitions"
     else
         root="$(exomem_state_home)/transitions"
     fi
@@ -909,9 +975,9 @@ exomem_managed_manifest_path() {
     if [[ -n "${EVERMATTER_MANAGED_INSTALL_MANIFEST:-}" ]]; then
         printf '%s\n' "$EVERMATTER_MANAGED_INSTALL_MANIFEST"
     elif [[ "$(uname -s)" == "Darwin" ]]; then
-        printf '%s\n' "$HOME/Library/Application Support/Exomem/managed-install.json"
+        printf '%s\n' "$(exomem_config_root)/managed-install.json"
     else
-        printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/exomem/managed-install.json"
+        printf '%s\n' "$(exomem_config_root)/managed-install.json"
     fi
 }
 

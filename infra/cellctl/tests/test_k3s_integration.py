@@ -4945,6 +4945,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         return all(dry_run(workload).returncode == 0 for workload in (backup, operations[1], registration_workload))
 
     _wait_for(policy_settled, timeout=60, description="admission to accept the current closed backup template")
+    clone_result = dry_run(clone_restore)
+    assert clone_result.returncode == 0, ("the rendered clone restore is refused as cellctl", clone_result.stderr)
     for operation in operations:
         result = dry_run(operation)
         assert result.returncode == 0, (operation["metadata"]["name"], result.stderr)

@@ -344,6 +344,9 @@ def test_post_start_unit_encode_failure_degrades_without_raising(
         def delete_semantic_units(self, _rel_path):
             raise AssertionError("current unit rows must remain for freshness rejection")
 
+        def stored_states(self, _paths):
+            return {}
+
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: _Index())
 
     status = embeddings.upsert_after_write_status(tmp_path, [page_path])
