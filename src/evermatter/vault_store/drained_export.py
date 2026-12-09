@@ -82,11 +82,6 @@ def prepare(vault_root: Path, scratch: Path, *, operator: bool = False) -> Drain
     return Drained(drained.proof, {**drained.replaced, replica_member: copy}, drained.dropped)
 
 
-def drain_into(vault_root: Path, writer, scratch: Path) -> Drained:
-    """Drain and stage under a writer that the caller holds, for a store that only the caller can reach."""
-    return _drain(Path(vault_root), writer.connection, writer, scratch)
-
-
 def _drain(root: Path, conn: sqlite3.Connection, writer, scratch: Path) -> Drained:
     unsettled = projector.drain(root, writer)
     found = rollback.inspect(root, conn)
