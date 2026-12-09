@@ -285,8 +285,10 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
             raise unavailable()
         return Proof((placement, None), None)
     entries = marker["collections"]
-    if not entries and not active and intent is None and not recorded and restored is None:
-        # Only an enrolment backs an empty store; a private read of an incidental empty file stays file-only.
+    if (not entries and not active and intent is None and restored is None
+            and not (recorded & state_migration._COLLECTION_STORE_COMPATIBILITY_IDS)):
+        # Only a collection-store enrolment backs an empty store; the page store's enrolment does not,
+        # and a private read of an incidental empty file stays file-only.
         return Proof((placement, None), None)
     admitted = {entry["collection_id"] for entry in entries} if active or private else set()
     transition = None
