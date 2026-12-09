@@ -266,52 +266,52 @@ spec:
           image: {{ $executor.image | quote }}
           imagePullPolicy: IfNotPresent
           env:
-            - name: EXOMEM_EXECUTOR_URL
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_URL
               value: {{ include "exomem.protectedExecutorUrl" . | quote }}
-            - name: EXOMEM_EXECUTOR_DATABASE_DSN
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_DATABASE_DSN
               valueFrom:
                 secretKeyRef:
                   name: {{ $executor.databaseDsnSecretName }}
                   key: {{ $executor.databaseDsnSecretKey }}
-            - name: EXOMEM_EXECUTOR_SUBSTRATE_ORIGIN
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_SUBSTRATE_ORIGIN
               value: {{ $executor.substrateOrigin | quote }}
-            - name: EXOMEM_CLOUD_RESTORE_EXECUTOR_SECRET
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_RESTORE_EXECUTOR_SECRET
               valueFrom:
                 secretKeyRef:
                   name: {{ $executor.restoreSecretName }}
                   key: {{ $executor.restoreSecretKey }}
-            - name: EXOMEM_CLOUD_GRANT_PUBLIC_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_GRANT_PUBLIC_KEY
               value: {{ first .Values.cellOperations.grantPublicKeys | quote }}
             {{- if eq (len .Values.cellOperations.grantPublicKeys) 2 }}
-            - name: EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_GRANT_NEXT_PUBLIC_KEY
               value: {{ last .Values.cellOperations.grantPublicKeys | quote }}
             {{- end }}
-            - name: EXOMEM_EXECUTOR_CELL_NAMESPACE_PREFIX
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_CELL_NAMESPACE_PREFIX
               value: {{ include "exomem.cellNamespacePrefix" . | quote }}
-            - name: EXOMEM_EXECUTOR_NEW_CELL_NAMESPACE_PREFIX
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_NEW_CELL_NAMESPACE_PREFIX
               value: {{ include "exomem.newCellNamespacePrefix" . | quote }}
-            - name: EXOMEM_EXECUTOR_TLS_DIR
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_TLS_DIR
               value: {{ $tlsDir }}
             {{- if .Values.cellOperations.allowProtectedExports }}
             # Owner exports: only this executor holds the staging key. The key fields follow the cellctl staging Secret's names.
-            - name: EXOMEM_EXECUTOR_STAGING_ENDPOINT
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_STAGING_ENDPOINT
               value: {{ .Values.cellData.endpoint | quote }}
-            - name: EXOMEM_EXECUTOR_STAGING_BUCKET
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_STAGING_BUCKET
               value: {{ .Values.cellData.stagingBucketName | quote }}
-            - name: EXOMEM_EXECUTOR_STAGING_KEY_ID
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_STAGING_KEY_ID
               valueFrom:
                 secretKeyRef:
                   name: {{ $executor.stagingSecretName }}
                   key: keyId
                   optional: true
-            - name: EXOMEM_EXECUTOR_STAGING_APPLICATION_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_STAGING_APPLICATION_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ $executor.stagingSecretName }}
                   key: applicationKey
                   optional: true
             # One value feeds this and cellctl's own setting, so a link never outlives the cellctl export row.
-            - name: EXOMEM_EXPORT_TTL_HOURS
+            - name: {{ include "exomem.settingPrefix" $ }}EXPORT_TTL_HOURS
               value: {{ .Values.cellctl.exportTtlHours | quote }}
             {{- end }}
           ports:

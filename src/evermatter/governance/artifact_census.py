@@ -27,6 +27,8 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
@@ -707,23 +709,63 @@ def published_view(vault_root: Path) -> CensusView | None:
     return CensusView(base, overlay, published=True)
 
 
+def _demand_publication(vault_root: Path) -> None:
+    """Wake the publisher, once per vault, after a request found no published census."""
+    key = _vault_key(vault_root)
+    with _CENSUS_LOCK:
+        feed = _feed_locked(key)
+        if not feed.demanded:
+            feed.demanded = True
+            if feed.demand_wake is not None:
+                feed.demand_wake.set()
+
+
+#: The allowance a caller that handles a cut gives the cold walks of its block (`walks_within_request_budget`).
+#: A context variable and not a bound checkpoint: `postfilter` rebinds the checkpoint to its own argument, and a bound
+#: one would also make every other checkpoint inside the filter live.
+_WALK_ALLOWANCE: ContextVar[request_budget.ReadCheckpoint | None] = ContextVar(
+    "exomem_census_walk_allowance", default=None
+)
+
+
+@contextmanager
+def walks_within_request_budget() -> Iterator[None]:
+    """Stop a cold census walk made inside this block at the request's deadline, unless a checkpoint is bound already.
+
+    A tool call binds a budget but no read checkpoint, so every `request_budget.checkpoint()` in a walk is inert and a
+    cold walk of a large vault runs past the deadline. The cut is a `BaseException`: open this block only where the
+    caller turns `ReadBudgetExhausted` into its own refusal, as a read's terminal filter does. A write's reply and a
+    write's error filter treat a bare cut as an escape, so they keep the unbounded walk.
+    """
+    budget = request_budget.current()
+    if budget is None or request_budget.current_checkpoint() is not None:
+        yield
+        return
+    token = _WALK_ALLOWANCE.set(request_budget.ReadCheckpoint(budget))
+    try:
+        yield
+    finally:
+        _WALK_ALLOWANCE.reset(token)
+
+
 def request_census(vault_root: Path) -> CensusView:
     """What a request resolves against: the published census, else a walk of the vault."""
     published = published_view(vault_root)
     if published is not None:
         return published
+    check = request_budget.current_checkpoint() or _WALK_ALLOWANCE.get()
+    if check is not None:
+        # A walk the deadline cuts stores no census (`_walk_census` stores only a completed one), so wake the publisher
+        # now: a cut request leaves nothing behind, and the publisher is the walk that can finish.
+        _demand_publication(vault_root)
     try:
-        return CensusView(_walk_census(vault_root, store_paths=_store_page_paths(vault_root)))
+        with request_budget.checking(check):
+            return CensusView(_walk_census(vault_root, store_paths=_store_page_paths(vault_root)))
     finally:
-        # Wake the publisher after the first fallback. It can reuse the walk's
-        # listings and aliases, and it cannot compete with that first walk.
-        key = _vault_key(vault_root)
-        with _CENSUS_LOCK:
-            feed = _feed_locked(key)
-            if not feed.demanded:
-                feed.demanded = True
-                if feed.demand_wake is not None:
-                    feed.demand_wake.set()
+        if check is None:
+            # Wake the publisher after the first fallback. It can reuse the walk's
+            # listings and aliases, and it cannot compete with that first walk.
+            _demand_publication(vault_root)
 
 
 def rebuild_published(

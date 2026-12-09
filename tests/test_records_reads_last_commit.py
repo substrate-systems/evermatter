@@ -1682,6 +1682,31 @@ def settling(server, seconds):
         assert drained.result(timeout=seconds + 10) is False
 
 
+def test_a_stop_while_background_work_holds_the_vault_boundary_waits_and_hands_off(
+        service, monkeypatch):
+    """Defect: a service stopped while its store thread held the vault boundary for background
+    work, with the takeover still pending, tried to release the lease once without waiting and
+    failed the stop with COLLECTION_STORE_FLUSH_PENDING."""
+    server = runtime._server(service.root)
+    pending_takeover(server, monkeypatch)
+    held, finish = threading.Event(), threading.Event()
+
+    def background_work():
+        with server.manager._mutation_coordinator_for(service.root).hold(
+                operation="reconcile_views", holder_kind="background"):
+            held.set()
+            finish.wait(0.3)
+
+    worker = threading.Thread(target=background_work)
+    worker.start()
+    try:
+        assert held.wait(5)
+        service.stop()
+    finally:
+        finish.set()
+        worker.join(5)
+
+
 def test_a_settlement_whose_drain_outlasts_its_bound_waits_before_it_runs_again(
         service, monkeypatch):
     """Defect: once a takeover's settlement found the writer still borrowed at the end of its

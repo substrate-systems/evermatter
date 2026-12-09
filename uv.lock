@@ -922,7 +922,7 @@ wheels = [
 
 [[package]]
 name = "evermatter"
-version = "0.232.0" # x-release-please-version
+version = "0.233.0" # x-release-please-version
 source = { editable = "." }
 dependencies = [
     { name = "aiofile" },
@@ -1052,6 +1052,7 @@ vision = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "cryptography" },
     { name = "pytest" },
     { name = "pytest-split" },
     { name = "pytest-timeout" },
@@ -1150,6 +1151,7 @@ provides-extras = ["image-codecs", "frame-codecs", "link", "cloud-executor", "em
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "cryptography", specifier = ">=44" },
     { name = "pytest", specifier = ">=8.0" },
     { name = "pytest-split", specifier = ">=0.11,<1" },
     { name = "pytest-timeout", specifier = ">=2.3" },

@@ -427,6 +427,29 @@ def test_cell_init_runs_in_cloud_mode_like_the_server() -> None:
     assert env["EXOMEM_CLOUD_CELL_ID"] == _spec().cell_id
 
 
+@pytest.mark.parametrize(("release", "prefix"), [
+    ("v0.206.0", "EVERMATTER_"),  # settings release S1: the first cell image that reads EVERMATTER_ names
+    ("v0.205.9", "EXOMEM_"),
+    (None, "EXOMEM_"),  # the history does not map the image, which may predate S1
+])
+def test_a_cell_gets_the_setting_names_its_image_reads(release: str | None, prefix: str) -> None:
+    # Catches a cell given names its image cannot read: it would start outside Cloud mode, with no cell ID.
+    digest = "sha256:" + "1" * 64
+    spec = _spec(image="registry.example/exomem-cell@" + digest, image_releases={digest: release} if release else {},
+                 model_env={"EXOMEM_EMBED_BACKEND": "onnx"}, faces_hosted=True, local_volume=True)
+    item = ImportRow(str(uuid.uuid4()), spec.cell_id, "adopt", 23, 1, "uploaded", datetime(2026, 1, 1, tzinfo=UTC),
+                     ciphertext_sha256="a" * 64, ciphertext_bytes=256)
+    pods = [render_statefulset(spec)["spec"]["template"]["spec"],
+            render_import_job(spec, item, "import", deadline_seconds=120, url="https://storage.example/c")["spec"]["template"]["spec"]]
+    names = {e["name"] for pod in pods for c in pod.get("initContainers", []) + pod["containers"] for e in c["env"]}
+    settings = {name for name in names if name.startswith(("EXOMEM_", "EVERMATTER_", "KB_MCP_"))}
+
+    assert {prefix + "CLOUD_CELL_ID", prefix + "CLOUD_CELL", prefix + "CLOUD_CELL_BACKED_UP"} <= settings
+    # The operator's model setting keeps the name the operator gave it, and the face-search CLIP override is written
+    # under EVERMATTER_ for every image (manifests.DISABLE_CLIP_ENV).
+    assert {name for name in settings if not name.startswith(prefix)} <= {"EXOMEM_EMBED_BACKEND", "EVERMATTER_DISABLE_CLIP"}
+
+
 def test_no_container_sets_governance_session_env_vars() -> None:
     # D3 (orchestrator ruling): cell-init no longer runs the governance
     # v3->v4 migration, it only does init + migrate-state -- so neither the
