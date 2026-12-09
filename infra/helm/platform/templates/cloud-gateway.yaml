@@ -105,7 +105,7 @@ spec:
             {{- if and .Values.cloudGateway.uploadSessions .Values.cloudGateway.uploadSessions.cellIds }}
             # add-cloud-upload-sessions: the gateway serves /upload/sessions
             # once any cell serves sessions; a cell outside the list answers them 404 itself.
-            - name: EXOMEM_CLOUD_UPLOAD_SESSIONS_ENABLED
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_UPLOAD_SESSIONS_ENABLED
               value: "true"
             {{- end }}
             {{- end }}

@@ -162,6 +162,10 @@ A rule that refuses a name lists every prefix a cell reads, because a cell reads
 {{- end }}
 {{- $uploadAnchors := merge (dict "CLOUD_UPLOAD_PUBLIC_KEY" (get $servingAnchors "CLOUD_PROOF_PUBLIC_KEY")) $servingAnchors }}
 {{- $publicAnchorSuffixes := concat (keys $uploadAnchors $operationAnchors) (list $nextProofName $nextGrantName) | uniq | sortAlpha }}
+{{- /* add-cloud-upload-sessions: the switch and the cap cellctl renders for a listed session cell, by suffix. */ -}}
+{{- $uploadSessions := .Values.cloudGateway.uploadSessions | default dict }}
+{{- $sessionCellIds := $uploadSessions.cellIds | default list }}
+{{- $sessionSettings := dict "CLOUD_UPLOAD_SESSIONS" "1" "UPLOAD_SESSION_MAX_BYTES" (mul ($uploadSessions.maxGiB | default 0) 1073741824 | toString) }}
 {{- /*
 The cell Job roles of the controller's manifest contract, grouped by the rules that pin each group's environment and
 volumes. The role rule admits only the union of the groups and each pin rule reads its own group, so no role is
@@ -1121,6 +1125,12 @@ spec:
             (variables.protectedExport && variables.podSpec.containers[0].name == 'export-pack')
           ? {{ include "exomem.celSettings" $operationAnchors }}
           : {}
+    # A listed session cell may carry the session switch and the chart's cap, at exactly those values; no other cell
+    # may carry either, so a controller cannot open sessions on another cell or raise a cell's cap.
+    - name: sessionSettings
+      expression: >-
+        request.resource.resource == 'statefulsets' && variables.namespaceName.substring(9) in {{ $sessionCellIds | toJson }}
+          ? {{ include "exomem.celSettings" $sessionSettings }} : {}
     - name: anchorNames
       expression: >-
         {{ $publicAnchorSuffixes | toJson }}.map(name, variables.settingPrefix + name)
@@ -1737,7 +1747,10 @@ spec:
         !variables.checksPodTemplate || request.resource.resource != 'statefulsets' ||
         (variables.servingContainer.env.all(e,
           e.name in variables.servingEnvironment || e.name in variables.cellBearerFields ||
-          e.name in variables.modelEnvironmentNames || e.name in variables.facesEnvironment) &&
+          e.name in variables.modelEnvironmentNames || e.name in variables.facesEnvironment ||
+          e.name in variables.sessionSettings) &&
+        variables.servingContainer.env.all(e, !(e.name in variables.sessionSettings) ||
+          (!has(e.valueFrom) && e.?value.orValue('') == variables.sessionSettings[e.name])) &&
         variables.modelEnvironmentNames.all(name, variables.servingContainer.env.exists(e,
           e.name == name && !has(e.valueFrom) && e.?value.orValue('') == variables.modelEnvironment[name])) &&
         variables.servingContainer.env.all(e, !(e.name in variables.modelEnvironmentNames) ||

@@ -464,7 +464,7 @@ class CellManifestSpec:
     # that does not serve the upload handoff. Public material, so it renders as a value.
     upload_public_key: str = ""
     # add-cloud-upload-sessions D4: the session cap in bytes, or 0 for a cell that serves no
-    # session routes. Renders as the switch and EXOMEM_UPLOAD_SESSION_MAX_BYTES together.
+    # session routes. Renders as the switch and UPLOAD_SESSION_MAX_BYTES together, under spec.env_name().
     upload_session_max_bytes: int = 0
     # contain-cloud-controller-compromise D1: the same public key, for the proof the gateway signs for every
     # cell. It selects no feature, so every cell receives it and the upload key still marks the upload cells.

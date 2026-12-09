@@ -20,6 +20,7 @@
 
 - [x] 4.1 Add `cloudGateway.uploadSessions` to the chart, render the cell and gateway settings, and add the ingress rule for `/upload/sessions`. Verify: chart tests render the listed cells only, nothing by default, and cellctl refuses a listed cell that is not an upload cell.
 - [x] 4.2 Update `docs/runbooks/cloud-upload-handoff.md`: the cell list, the canary-first rollout, the undo order and key rotation. Verify: the runbook check passes.
+- [x] 4.3 Under closed pod templates, admit the session switch and cap in the cell admission policy on a listed session cell only, at the chart's values. Verify: the closed-template k3s case admits a session cell and refuses a raised cap and the switch on an unlisted cell.
 
 ## 5. Proof
 

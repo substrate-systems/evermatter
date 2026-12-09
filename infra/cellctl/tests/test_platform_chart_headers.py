@@ -1626,7 +1626,7 @@ SESSION_ARGS = (*UPLOAD_ARGS, "--set-json",
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_upload_sessions_render_the_switch_the_cap_and_the_routes() -> None:
     documents = _helm_template(*SESSION_ARGS)
-    assert _container_env(documents, "exomem-cloud-gateway")["EXOMEM_CLOUD_UPLOAD_SESSIONS_ENABLED"]["value"] == "true"
+    assert _container_env(documents, "exomem-cloud-gateway")["EVERMATTER_CLOUD_UPLOAD_SESSIONS_ENABLED"]["value"] == "true"
     cellctl_env = _container_env(documents, "cellctl")
     assert json.loads(cellctl_env["CELLCTL_UPLOAD_SESSION_CELL_IDS"]["value"]) == [UPLOAD_CELLS[0]]
     assert cellctl_env["CELLCTL_UPLOAD_SESSION_MAX_BYTES"]["value"] == str(10 * 2**30)
@@ -1641,7 +1641,8 @@ def test_upload_sessions_render_the_switch_the_cap_and_the_routes() -> None:
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_upload_sessions_render_nothing_by_default() -> None:
     documents = _helm_template(*UPLOAD_ARGS)
-    assert "EXOMEM_CLOUD_UPLOAD_SESSIONS_ENABLED" not in _container_env(documents, "exomem-cloud-gateway")
+    gateway_env = _container_env(documents, "exomem-cloud-gateway")
+    assert not any(name.endswith("CLOUD_UPLOAD_SESSIONS_ENABLED") for name in gateway_env)
     cellctl_env = _container_env(documents, "cellctl")
     assert "CELLCTL_UPLOAD_SESSION_CELL_IDS" not in cellctl_env
     assert "CELLCTL_UPLOAD_SESSION_MAX_BYTES" not in cellctl_env

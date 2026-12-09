@@ -4841,6 +4841,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     bucket = "cell-backups"
     staging_bucket = "cell-staging"
     cell_id, ordinary_cell_id, registration_cell_id = _cell_id(), _cell_id(), _cell_id()
+    session_cell_id = _cell_id()
     registration_url = (
         "https://exomem-protected-executor.exomem-protected-executor.svc:8770/internal/v1/import-recipient/register"
     )
@@ -4871,6 +4872,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         "--set-string", "cellctl.b2Endpoint=https://older-backup.example",
         "--set-string", "cellctl.b2BucketName=older-backups",
         "--set-json", _cell_repositories(STANDIN_REPOSITORY),
+        "--set-json", f"cloudGateway.uploadCellIds={json.dumps([session_cell_id])}",
+        "--set-json", f'cloudGateway.uploadSessions={{"cellIds":["{session_cell_id}"],"maxGiB":4}}',
     )
     documents = _render_platform("templates/cellctl.yaml", settings=settings)
     _apply_server_side(k3s.name, [doc for doc in documents if doc["kind"] != "Deployment"])
@@ -4894,15 +4897,18 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     registration_spec = replace(ordinary_spec, cell_id=registration_cell_id,
                                 import_registration_url=registration_url,
                                 protected_executor_namespace=env["CELLCTL_PROTECTED_EXECUTOR_NAMESPACE"])
+    # The chart pins an upload cell's upload key to the proof key; the cap is maxGiB in bytes.
+    session_spec = replace(ordinary_spec, cell_id=session_cell_id, upload_public_key=proof_key,
+                           upload_session_max_bytes=4 * 2**30)
     registration_namespace = render_namespace(registration_spec)
     registration_namespace["metadata"]["labels"]["exomem.io/import-registration"] = "true"
     *registration_baseline, registration_egress = render_network_policies(registration_spec)
     _apply_server_side(k3s.name, [
-        render_namespace(spec), render_namespace(ordinary_spec), registration_namespace,
+        render_namespace(spec), render_namespace(ordinary_spec), registration_namespace, render_namespace(session_spec),
         {"apiVersion": "v1", "kind": "ServiceAccount",
          "metadata": {"name": "exomem-import-serving", "namespace": registration_spec.namespace},
          "automountServiceAccountToken": False},
-        *render_network_policies(spec), *render_network_policies(ordinary_spec),
+        *render_network_policies(spec), *render_network_policies(ordinary_spec), *render_network_policies(session_spec),
         *registration_baseline,
     ])
     controller = "--as=system:serviceaccount:exomem-cloud:cellctl"
@@ -4924,7 +4930,9 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     export_item = ExportRow(str(uuid.uuid4()), cell_id, "requested", now,
                             archive_bytes=64, archive_sha256="a" * 64, archive_version_id="example-version")
     registration_workload = render_statefulset(registration_spec)
+    session_workload = render_statefulset(session_spec)
     operations = [render_statefulset(spec), render_statefulset(ordinary_spec), registration_workload, registration_egress,
+                  session_workload,
                   render_prepare_job(spec, node=k3s.name, image=image),
                   render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore, clone_restore,
                   render_restic_verify_job(spec, bucket_name=bucket, endpoint=endpoint, **verification),
@@ -4953,6 +4961,14 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     for operation in operations:
         result = dry_run(operation)
         assert result.returncode == 0, (operation["metadata"]["name"], result.stderr)
+
+    # Only a listed session cell may carry the session settings, and only at the chart's cap.
+    for described, workload in (
+        ("a raised cap", render_statefulset(replace(session_spec, upload_session_max_bytes=8 * 2**30))),
+        ("sessions on an unlisted cell", render_statefulset(replace(ordinary_spec, upload_session_max_bytes=4 * 2**30))),
+    ):
+        denied = dry_run(workload)
+        assert denied.returncode != 0 and "only the serving and init environment" in denied.stderr, (described, denied.stderr)
 
     serving_manifest = copy.deepcopy(registration_workload)
     serving_manifest["spec"]["replicas"] = 1
