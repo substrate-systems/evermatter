@@ -33,11 +33,19 @@ A completed export SHALL preserve the exact bytes and vault-relative paths of ca
 ## ADDED Requirements
 
 ### Requirement: Cloud restore proves collection data before publication
-Cloud restore SHALL validate the replica's integrity, supported schema, chain, marker bindings and pure adoptability conditions in private staging. It SHALL import and prove file-routed collections through the existing preflight helpers before any destination rename. Validation SHALL leave archived bytes unchanged and SHALL NOT restamp an instance or grant destination writer authority. Generic ZIP restore SHALL retain its existing invalid-file preservation. Cloud restore SHALL recognize the existing single `vault/` wrapper and refuse mixed roots. Its receipt SHALL describe restored bytes; it SHALL NOT claim collection admission without separate proof.
+Cloud restore SHALL validate the replica's integrity, supported schema, chain, marker bindings and pure adoptability conditions in private staging. It SHALL import and prove file-routed collections through the existing preflight helpers before any destination rename. Validation SHALL leave archived bytes unchanged and SHALL NOT restamp an instance or grant destination writer authority. Generic ZIP restore SHALL retain its existing invalid-file preservation. Cloud restore SHALL recognize the existing single `vault/` wrapper and refuse mixed roots. Its receipt SHALL describe restored bytes; it SHALL NOT claim collection admission without separate proof. Restoration SHALL release a store claim that the incoming vault carries only on a drained-export proof whose page list matches staging; otherwise it SHALL refuse before any destination rename and name the paths that differ. Restoration SHALL change no collection marker. A generation-1 marker on a fresh coordinator MAY take the first fence cut.
 
 #### Scenario: Invalid collection proof leaves the destination untouched
 - **WHEN** an incoming Cloud vault has invalid canonical history or fails its file collection proof
 - **THEN** restoration refuses before moving the existing vault or state
+
+#### Scenario: A carried store claim without a matching proof
+- **WHEN** an incoming vault carries a store claim and its drained-export proof is absent or lists a path whose bytes differ from staging
+- **THEN** restoration refuses before any destination rename and names the differing paths
+
+#### Scenario: A carried store claim with a matching proof
+- **WHEN** an incoming vault's drained-export proof matches staging page for page
+- **THEN** restoration releases the claim and changes no collection marker
 
 #### Scenario: A supported older schema remains byte-preserved
 - **WHEN** staging validates a supported earlier store schema
