@@ -6441,9 +6441,25 @@ def ensure_fresh(vault_root: Path) -> bool:
     it. No-op only when the sidecar is disabled outright (the ``python`` kill
     switch): the normal-table catalog builds even on an FTS5-less SQLite.
     Returns whether the pass ran to its end."""
+    return refresh(vault_root) == REFRESH_CURRENT
+
+
+#: `refresh` outcomes. Only `current` means the catalogue now matches the files.
+REFRESH_CURRENT = "current"
+#: This process may not rebuild now (a managed stop holds the work); the serving worker's repair was asked to.
+REFRESH_SCHEDULED = "scheduled"
+#: Another writer held the catalogue; the next reconcile retries.
+REFRESH_DEFERRED = "deferred"
+REFRESH_FAILED = "failed"
+#: The lexical catalogue is switched off, or this vault's pages are in the store, so there is nothing to refresh.
+REFRESH_NOT_APPLICABLE = "not_applicable"
+
+
+def refresh(vault_root: Path) -> str:
+    """`ensure_fresh`, returning which of the `REFRESH_*` outcomes the pass reached."""
     if not _catalog_usable():
-        return False
-    return get_store(vault_root).ensure_fresh()
+        return REFRESH_NOT_APPLICABLE
+    return get_store(vault_root).refresh()
 
 
 def cache_token(vault_root: Path) -> str:
@@ -10875,32 +10891,39 @@ class LexicalStore:
         Returns whether the pass ran to its end, which a caller that needs the result
         (the duplicate lookup) must know and a declined or failed pass does not give.
         """
-        if self._failed or not _catalog_usable():
-            return False
+        return self.refresh() == REFRESH_CURRENT
+
+    def refresh(self) -> str:
+        """`ensure_fresh`, returning which of the `REFRESH_*` outcomes the pass reached."""
+        if not _catalog_usable():
+            return REFRESH_NOT_APPLICABLE
+        if self._failed:
+            return REFRESH_FAILED
         from . import managed_stop
         from .vault import VaultLockError
 
         permit = managed_stop.claim_work()
         if permit is None:
-            if not _file_repair_is_moot(self.vault_root):
-                # The dispatcher records the fallback before dispatch. A withdrawn
-                # stop leaves this claim for the serving worker's recovery loop.
-                _schedule_repair(self.vault_root)
-            return False
+            if _file_repair_is_moot(self.vault_root):
+                return REFRESH_NOT_APPLICABLE
+            # The dispatcher records the fallback before dispatch. A withdrawn
+            # stop leaves this claim for the serving worker's recovery loop.
+            _schedule_repair(self.vault_root)
+            return REFRESH_SCHEDULED
 
         try:
             with contextlib.closing(permit), self._publication_lock():
                 self._ensure_fresh_locked()
         except VaultLockError as e:
             log.info("lexical ensure_fresh deferred (%s); live sidecar preserved", e)
-            return False
+            return REFRESH_DEFERRED
         except sqlite3.Error as e:
             self._note_query_failure(
                 e,
                 "lexical sidecar failed (%s); this process serves the in-process lexical paths",
             )
-            return False
-        return not self._failed
+            return REFRESH_FAILED
+        return REFRESH_FAILED if self._failed else REFRESH_CURRENT
 
     def _ensure_fresh_locked(self) -> None:
         """`ensure_fresh` body with the publication barrier already held."""
