@@ -616,6 +616,11 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
     filters = []
     filter_busy = release_route == "started_filter_busy"
     replay_cut = filter_busy and detail == "compact"
+    # This test checks where the reply is filtered, not how fast the snapshot opens: a slow open or
+    # a replica publication landing on the save would send it to the store thread by design.
+    monkeypatch.setattr(runtime, "_TERMINAL_SNAPSHOT_OPEN_SECONDS", 1.0)
+    monkeypatch.setattr(runtime, "PUBLISH_SETTLE_SECONDS", 3600)
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 3600)
 
     def invoke(manager, command, injected, *args, **kwargs):
         if command.name == "remember":
@@ -630,7 +635,7 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
             assert read.page_exists(root, result["path"])
             filters.append(runtime.on_store_thread(root))
             if release_route == "snapshot":
-                time.sleep(0.12)
+                time.sleep(runtime._TERMINAL_SNAPSHOT_OPEN_SECONDS + 0.02)
                 # The connection's progress handler still has a reference to the open checkpoint.
                 assert writer.connection.execute(
                     "WITH RECURSIVE ticks(step) AS (VALUES(0) UNION ALL "
@@ -1343,6 +1348,11 @@ def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
 
     monkeypatch.setattr(write_advice.Run, "inside", observed_inside)
     monkeypatch.setattr(due_state, "apply_observation_write_delta", observed_delta)
+    # This test checks where advice runs, not how fast the snapshot opens: a slow open or a replica
+    # publication after the collection's revise would send the save to the store thread by design.
+    monkeypatch.setattr(runtime, "_TERMINAL_SNAPSHOT_OPEN_SECONDS", 1.0)
+    monkeypatch.setattr(runtime, "PUBLISH_SETTLE_SECONDS", 3600)
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 3600)
     # The description names the census that the Work collection claims.
     arguments = {
         "scope": "fauna", "category": "counts", "filename": "census.txt",
@@ -1596,7 +1606,8 @@ def test_a_missing_projection_publishes_while_pages_keep_landing(stored, monkeyp
 
         def read_coverage():
             with request_scope(owner_principal(surface="mcp")):
-                return server.read_beside(coverage, initial=None, progress=False, queue=False)
+                # A foreground read: it waits for the writer's admission, which a fresh store lacks.
+                return server.read_beside(coverage, initial=None, progress=False)
 
         def read_due_state():
             with bound_writer(stored).read_snapshot():
@@ -1609,7 +1620,7 @@ def test_a_missing_projection_publishes_while_pages_keep_landing(stored, monkeyp
         while rebuilds < 3 and due_state.load(stored) is None:
             # The reader finds the projection missing and starts its rebuild in the background.
             with request_scope(owner_principal(surface="mcp")):
-                server.read_beside(read_due_state, initial=None, progress=False, queue=False)
+                server.read_beside(read_due_state, initial=None, progress=False)
             landed = rebuilding.get(timeout=60)
             rebuilds += 1
             # Another client's save commits while that rebuild is still running.
@@ -4415,6 +4426,7 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
     measurements."""
     intents = int(os.environ.get("EVERMATTER_SERVED_DRILL_INTENTS", "40"))
     holds: dict[str, list[float]] = {}
+    releases = [0]
     real = projector._holding_boundary
 
     @contextmanager
@@ -4428,6 +4440,7 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
         finally:
             if held:
                 holds.setdefault(operation, []).append(time.monotonic() - began)
+                releases[0] += 1
 
     monkeypatch.setattr(projector, "_holding_boundary", timed)
 
@@ -4447,13 +4460,14 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
 
     def waits():
         """What a foreground write waits for that the drain can hold: the vault boundary, taken as
-        a command takes it, and a store request's turn on the store thread."""
-        began = time.monotonic()
+        a command takes it, and a store request's turn on the store thread, and how many drain holds
+        ended while it waited for the boundary."""
+        began, before = time.monotonic(), releases[0]
         with get_manager().mutation_guard(stored, operation="a_foreground_write"):
-            boundary = time.monotonic() - began
+            boundary, spanned = time.monotonic() - began, releases[0] - before
         began = time.monotonic()
         server.call(lambda: None, wake_maintenance=False)
-        return boundary, time.monotonic() - began
+        return boundary, time.monotonic() - began, spanned
 
     drained_pages = [f"{NOTES}/Drained/Page {n:04d}.md" for n in range(intents)]
     commit(stored, puts=tuple(write.PagePut(rel, f"# {rel}\n".encode()) for rel in drained_pages))
@@ -4495,8 +4509,8 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
     def ms(values, how):
         return round(how(values) * 1000, 1)
 
-    b_idle, q_idle = zip(*baseline_waits, strict=True)
-    b_busy, q_busy = zip(*during_waits, strict=True)
+    b_idle, q_idle, _ = zip(*baseline_waits, strict=True)
+    b_busy, q_busy, spans = zip(*during_waits, strict=True)
     figures = {
         "intents": intents,
         "drain_seconds": round(drain_seconds, 1),
@@ -4523,10 +4537,11 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
         Path(report).write_text(json.dumps(figures, indent=1), encoding="utf-8")
     assert [r.getMessage() for r in caplog.records if r.name.startswith("evermatter.vault_store")] == []
     assert sorted(imported.imported) == sorted(batch)
-    # A hold is one record or one batch: far inside the timeout that a foreground writer waits.
-    timeout = get_manager()._mutation_timeout_seconds
-    assert max(max(times) for times in holds.values()) < timeout / 4
-    assert max(b_busy) < timeout / 4 and max(q_busy) < timeout / 4
+    # The figures above are a report: on a loaded host one fsync can stall a single hold or wait
+    # for a second, which says nothing about the drain. The check is structural. Holds are per
+    # record (asserted above), and a foreground write waits out the hold in progress and at most
+    # one that the drain took again before the waiter woke, never a run of the queue.
+    assert max(spans) <= 2, spans
 
 
 def test_an_http_upload_commits_on_the_store_thread(stored, upload_env, monkeypatch):  # noqa: F811
