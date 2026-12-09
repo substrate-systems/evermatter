@@ -99,7 +99,11 @@ class _AuthenticatedReadback:
         return None
 
     async def read(self, offset: int, length: int) -> bytes:
-        if type(offset) is not int or type(length) is not int or not 1 <= length <= VERIFY_BLOCK_BYTES:
+        if type(offset) is not int:
+            raise ReadbackRefused("range offset is not an integer")
+        if type(length) is not int:
+            raise ReadbackRefused("range length is not an integer")
+        if not 1 <= length <= VERIFY_BLOCK_BYTES:
             raise ReadbackRefused("range length is out of bounds")
         if not 0 <= offset <= self.archive.ciphertext_bytes - length:
             raise ReadbackRefused("range offset is outside the object")
