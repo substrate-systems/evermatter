@@ -157,6 +157,47 @@ def _default_resolver(root: Path):
     return find.shared_resolver(root)
 
 
+def _owners_for_head(root: Path, head: str, *, serve_stale: bool) -> dict[str, str]:
+    """The stored ids whose head is `head`, each with the path of the page this caller may see.
+
+    The ids come from the store or the identity projection, never from a page's file, so a page the
+    store holds before its file is written still answers.
+    """
+    # The head holds the first 35 bits of an id, and its first 8 hex digits are all inside them, so
+    # they narrow the owners before each survivor is checked in full.
+    leading = base64.b32decode((head + "a").upper()).hex()[:8]
+    found: dict[str, str] = {}
+    stored = memory_refs.store_owners_by_prefix(root, leading)
+    with egress.decide_without_receipt(root):
+        for owner in _identity_owners(root, serve_stale) if stored is None else stored:
+            if not owner.startswith(leading) or page_ids.id_head(owner, "") != head:
+                continue
+            try:
+                found[owner] = egress.resolve_visible_identifier(
+                    root, memory_refs.memory_ref(owner), serve_stale=serve_stale
+                )
+            except memory_refs.ReferenceError as exc:
+                if exc.code == "AMBIGUOUS_REFERENCE":
+                    raise ValueError(f"{exc.code}: {exc.reason}") from exc
+                # Held only by pages this caller may not see, or by none that exists now.
+                continue
+    return found
+
+
+def memory_ref_of_id(root: Path, value: str) -> str | None:
+    """The memory ref of the one page this caller may see whose short id `value` names, else None.
+
+    None covers an id that names no such page, or several (a shared 35-bit head), and a page with no
+    stored id, which has no memory ref to give. While pending identity cannot be proven the lookup
+    raises `RetrievalIndexWarming`, so the caller can say that it could not tell.
+    """
+    raw = str(value or "").strip()
+    if not page_ids.is_page_id(raw):
+        return None
+    owners = _owners_for_head(Path(root), raw.split(".", 1)[0], serve_stale=False)
+    return memory_refs.memory_ref(next(iter(owners))) if len(owners) == 1 else None
+
+
 def _paths_for_head(
     root: Path, head: str, *, serve_stale: bool, resolver_for: Callable[[], Any | None] | None = None
 ) -> list[str]:
@@ -165,26 +206,8 @@ def _paths_for_head(
     A page that holds no id is found through the broad resolver, which `resolver_for` supplies as for a
     title (see `resolve_page`); when it gives none, such a page stays unresolved.
     """
-    # The head holds the first 35 bits of an id, and its first 8 hex digits are all inside them, so
-    # they narrow the owners before each survivor is checked in full.
-    leading = base64.b32decode((head + "a").upper()).hex()[:8]
-    paths: set[str] = set()
-    stored = memory_refs.store_owners_by_prefix(root, leading)
+    paths = set(_owners_for_head(root, head, serve_stale=serve_stale).values())
     with egress.decide_without_receipt(root):
-        for owner in _identity_owners(root, serve_stale) if stored is None else stored:
-            if not owner.startswith(leading) or page_ids.id_head(owner, "") != head:
-                continue
-            try:
-                paths.add(
-                    egress.resolve_visible_identifier(
-                        root, memory_refs.memory_ref(owner), serve_stale=serve_stale
-                    )
-                )
-            except memory_refs.ReferenceError as exc:
-                if exc.code == "AMBIGUOUS_REFERENCE":
-                    raise ValueError(f"{exc.code}: {exc.reason}") from exc
-                # Held only by pages this caller may not see, or by none that exists now.
-                continue
         if paths:
             return sorted(paths)
         # A page with no id of its own is named by a hash of its path.
