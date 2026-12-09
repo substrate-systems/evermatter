@@ -383,7 +383,7 @@ Locally, a reduced run takes a built image and smaller sizes, for example:
 uv run --frozen exomem-cloud-rehearsal store-mode-measure --job c --report-recipient <age public key> --report c.json.age --branch-image <tag> --pages 400 --small-pages 100
 ```
 
-Exit codes: 0 when every judged gate passes and every phase kept its budget; 1 for a failed, incomplete or mix-dependent gate or an overrun phase; 2 for a harness failure. Job C does not run the import release under its Job limit: that run needs the Cloud import client's archive and an https origin, so G7 reports it as incomplete.
+Exit codes: 0 when every judged gate passes and every phase kept its budget; 1 for a failed, incomplete or mix-dependent gate or an overrun phase; 2 for a harness failure. Job C's import release restores the store-mode volume's Cloud export into a new file-mode claim of the same cell. The pause's staging is packed by the product's own export streamer, then tarred and encrypted by the Cloud import client's code to the recipient from cellctl's rendered `prepare` Job. A container on the import's own Docker network serves the archive over https with a run-made certificate (`tls.py`), and the import Job runs on the branch image with that CA added (`build.trust_rehearsal_ca`). G7 counts the run only when the import wrote its store-release intent.
 
 ## Local-storage node-loss drill
 

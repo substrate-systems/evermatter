@@ -43,16 +43,22 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
-from cellctl.export_layout import PAUSE, staging_claim_name
-from cellctl.manifests import render_backup_job, render_export_job, render_restore_job
+from cellctl.export_layout import ARCHIVE_BOUND, PAUSE, staging_claim_name
+from cellctl.imports import ImportRow
+from cellctl.manifests import (
+    render_backup_job,
+    render_export_job,
+    render_import_job,
+    render_restore_job,
+)
 from markdown_it import MarkdownIt
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from . import build, images
+from . import build, images, tls
 from . import store_measure_gates as gates
 from .mcp_client import MeasuredSession, ToolResult
-from .shell import run
+from .shell import run, wait_for
 from .store_measure_docker import (
     ARM_ENV,
     Arm,
@@ -609,8 +615,9 @@ def init_limit(arm: Arm) -> int:
     return memory_bytes(init["resources"]["limits"]["memory"])
 
 
-def export_pause(job: Job, arm: Arm, volume: str, phase: gates.PhaseRun) -> dict[str, Any]:
-    """cellctl's export pause Job on a stopped store-mode volume: it drains the store, then stages the export."""
+def export_pause(job: Job, arm: Arm, volume: str, phase: gates.PhaseRun) -> tuple[dict[str, Any], str, str]:
+    """cellctl's export pause Job on a stopped store-mode volume: it drains the store, then stages the export.
+    Returns the run, the staging volume and the export id, which the import release packs."""
 
     spec = arm.spec()
     item = SimpleNamespace(export_id=str(uuid.uuid4()), protected=False)
@@ -623,8 +630,7 @@ def export_pause(job: Job, arm: Arm, volume: str, phase: gates.PhaseRun) -> dict
                                  volumes=Volumes(claims={spec.pvc_name: volume, staging_claim_name(item.export_id): staging}))
     outcome = run_wrapped(job.docker, job.docker.name("export-pause"), arm.image, flags, env, argv,
                           timeout=phase.remaining())
-    job.docker.remove_volume(staging)
-    return job_outcome(outcome, container)
+    return job_outcome(outcome, container), staging, item.export_id
 
 
 def job_outcome(outcome: Mapping[str, Any], container: Mapping[str, Any]) -> dict[str, Any]:
@@ -634,6 +640,123 @@ def job_outcome(outcome: Mapping[str, Any], container: Mapping[str, Any]) -> dic
     return {**{key: outcome[key] for key in ("exit", "peak_rss_bytes", "cgroup_peak_bytes", "seconds")},
             "limit_bytes": memory_bytes(container["resources"]["limits"]["memory"]),
             "termination": outcome["termination"] if outcome["exit"] else None}
+
+
+# The pack step's archive, unzipped and encrypted as a restore import: the export's ZIP from the product's own
+# streamer, its tree without the export manifest (the shape the product's import-release test restores), and the
+# Cloud import client's tar and age encryption. Prints the counts and digest the import request declares.
+IMPORT_ARCHIVE = r'''
+import hashlib, json, sys, zipfile
+from pathlib import Path
+from evermatter import cloud_export_steps, cloud_import_client, vault_portability
+from evermatter.cli_progress import Progress
+export_id, cell_id, max_bytes, recipient = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+out = Path("/out")
+zipped, tree, ciphertext = out / "export.zip", out / "tree", out / "archive.age"
+with zipped.open("wb") as sink:
+    cloud_export_steps.stream_staged_export(Path("/data/vault"), Path("/staging") / cloud_export_steps.EXPORT_DIR, sink,
+                                            export_id=export_id, cell_id=cell_id, max_bytes=max_bytes)
+with zipfile.ZipFile(zipped) as archive:
+    archive.extractall(tree)
+zipped.unlink()
+(tree / vault_portability.MANIFEST_NAME).unlink()
+progress = Progress()
+plan = cloud_import_client._inventory(tree, None, include_hidden=True, use_gitignore=False, progress=progress)
+cloud_import_client._ciphertext(tree, ciphertext, recipient, None, plan, progress)
+with ciphertext.open("rb") as stream:
+    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+print(json.dumps({"files": plan.files, "bytes": plan.bytes, "ciphertext_bytes": ciphertext.stat().st_size,
+                  "ciphertext_sha256": digest}))
+'''
+# Serves the archive over https with the run's leaf certificate, on the import's own network.
+ARCHIVE_SERVER = r'''
+import functools, http.server, ssl, sys
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="/archive")
+server = http.server.ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain("/tls/leaf.pem", "/tls/leaf.key")
+server.socket = context.wrap_socket(server.socket, server_side=True)
+print("serving", flush=True)
+server.serve_forever()
+'''
+ARCHIVE_HOST = "archive.rehearsal.test"
+ARCHIVE_PORT = 8443
+# Whether the import wrote its release intent: the claim it carried was admitted and released after the swap.
+RELEASE_INTENT = (
+    "import sys; from pathlib import Path; from evermatter.vault_store import import_release; "
+    "print(Path('/data/.restore-prior-' + sys.argv[1], import_release.INTENT_NAME).is_file())"
+)
+
+
+def import_job(job: Job, arm: Arm, image: str, rendered: Mapping[str, Any], name: str, phase: gates.PhaseRun,
+               flags: Sequence[str] = ()) -> tuple[dict[str, Any], Mapping[str, Any]]:
+    pod = rendered["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+    spec_flags, env, argv = translate(pod, container, secrets_by_name=arm.secrets(arm.spec()),
+                                      volumes=Volumes(claims={arm.spec().pvc_name: arm.data}))
+    return run_wrapped(job.docker, job.docker.name(name), image, [*spec_flags, *flags], env, argv,
+                       timeout=phase.remaining()), container
+
+
+def archive_server(job: Job, image: str, archive: str, network: str, pki: tls.RehearsalPki) -> str:
+    leaf = pki.leaves[ARCHIVE_HOST]
+    directory = pki.ca_path.parent
+    (directory / "leaf.pem").write_text(leaf.cert_pem, encoding="ascii")
+    (directory / "leaf.key").write_text(leaf.key_pem, encoding="ascii")
+    (directory / "leaf.key").chmod(0o600)
+    name = job.docker.name("archive-server")
+    # Root reads the run's private key directory; the server runs nothing of the cell.
+    job.docker.start(name, image, ["--network", network, "--network-alias", ARCHIVE_HOST, "--user", "0:0",
+                                   "--read-only", "-v", f"{archive}:/archive:ro", "-v", f"{directory}:/tls:ro"],
+                     {}, ["python3", "-c", ARCHIVE_SERVER, str(ARCHIVE_PORT)])
+    wait_for(lambda: "serving" in run(["docker", "logs", name], check=False).stdout, timeout=120, interval=1.0,
+             description="the archive server to listen")
+    return name
+
+
+def import_release(job: Job, source: Arm, kept: str, staging: str, export_id: str,
+                   phase: gates.PhaseRun) -> dict[str, Any]:
+    """cellctl's import Job releasing a store claim, under its Job limit: the store-mode volume's Cloud export,
+    restored into a new file-mode claim of the same cell, from an https origin the cell's image trusts."""
+
+    target = job.arm("import-target", source.image, cell_id=source.cell_id, token=source.token,
+                     backup_password=source.backup_password)
+    target.init(timeout=phase.remaining())  # cell-init creates the file-mode vault the import replaces
+    pki = tls.make_pki(job.settings.workdir / "import", (ARCHIVE_HOST,))
+    trusted = build.trust_rehearsal_ca(source.image, pki.ca_path, job.settings.workdir, run_id=job.settings.run_id)
+    # The render reads only the row's id, request, protection and grant; the states are the controller's.
+    item = ImportRow(import_id=str(uuid.uuid4()), cell_id=target.cell_id, kind="restore", declared_bytes=0,
+                     declared_files=0, requested_state="import", created_at=dt.datetime.now(dt.UTC))
+    spec = held(target.spec(), "import")
+    prepared, _ = import_job(job, target, trusted, render_import_job(spec, item, "prepare",
+                             deadline_seconds=int(phase.remaining())), "import-prepare", phase)
+    if prepared["exit"] != 0:
+        return {"exit": prepared["exit"], "peak_rss_bytes": None, "limit_bytes": None, "stage": "prepare",
+                "termination": prepared["termination"]}
+    recipient = json.loads(prepared["termination"])["recipient"]
+    archive = job.docker.volume("import-archive")
+    source.own(archive)
+    packed = json.loads(job.docker.helper(
+        source.image, [f"{kept}:/data:ro", f"{staging}:/staging:ro", f"{archive}:/out"],
+        ["python3", "-c", IMPORT_ARCHIVE, export_id, source.cell_id, str(ARCHIVE_BOUND), recipient],
+        user="10001:10001", timeout=phase.remaining()).strip().splitlines()[-1])
+    item = replace(item, declared_bytes=packed["bytes"], declared_files=packed["files"],
+                   ciphertext_bytes=packed["ciphertext_bytes"], ciphertext_sha256=packed["ciphertext_sha256"])
+    network = job.docker.network("import")
+    server = archive_server(job, source.image, archive, network, pki)
+    try:
+        rendered = render_import_job(spec, item, "import", deadline_seconds=int(phase.remaining()),
+                                     url=f"https://{ARCHIVE_HOST}:{ARCHIVE_PORT}/archive.age")
+        outcome, container = import_job(job, target, trusted, rendered, "import", phase, ["--network", network])
+    finally:
+        job.docker.remove(server)
+        job.docker.remove_network(network)
+        job.docker.remove_volume(archive)
+    released = None
+    if outcome["exit"] == 0:
+        released = job.docker.helper(source.image, [f"{target.data}:/data:ro"],
+                                     ["python3", "-c", RELEASE_INTENT, item.import_id]).strip() == "True"
+    return {**job_outcome(outcome, container), "released": released, "declared_files": packed["files"]}
 
 
 def preparer_pod(image: str, timeout_seconds: int) -> dict[str, Any]:
@@ -686,10 +809,13 @@ async def job_c(job: Job) -> dict[str, Any]:
         scratch = job.docker.volume("preparer-scratch")
         full.own(scratch)
         full.docker.helper(full.image, [f"{kept}:/source:ro", f"{scratch}:/target"], ["sh", "-c", "cp -a /source/. /target/"])
-        memory["export_pause_drain"] = export_pause(job, full, kept, phase)
+        memory["export_pause_drain"], staging, export_id = export_pause(job, full, kept, phase)
         memory["operator_preparer"] = operator_preparer(job, full, scratch, phase)
-        memory["import_release"] = {"peak_rss_bytes": None, "limit_bytes": None,
-                                    "not_run": "needs the Cloud import client's archive and an https origin"}
+        if memory["export_pause_drain"]["exit"] == 0:
+            memory["import_release"] = import_release(job, full, kept, staging, export_id, phase)
+        else:
+            memory["import_release"] = {"peak_rss_bytes": None, "limit_bytes": None, "not_run": "the export pause failed"}
+        job.docker.remove_volume(staging)
     report["job_memory"] = memory
     runs = {}
     for name in ("cell_init_full", "cell_init_125m"):
@@ -697,7 +823,9 @@ async def job_c(job: Job) -> dict[str, Any]:
             init = report[name][action]["init"]
             runs[f"{name}_{action}"] = {"peak_rss_bytes": init["peak_rss_bytes"], "limit_bytes": init_limit(full)}
     for name, value in memory.items():
-        runs[name] = {"peak_rss_bytes": value["peak_rss_bytes"] if value.get("exit", 0) == 0 else None,
+        # An import that carried no claim to release did not run what G7 names, so its peak is not a sample.
+        measured = value.get("exit", 0) == 0 and value.get("released", True) is not False
+        runs[name] = {"peak_rss_bytes": value["peak_rss_bytes"] if measured else None,
                       "limit_bytes": value["limit_bytes"]}
     inputs = [{"vault": name, "pages": report[name]["pages"], "cpu_limit": report[name]["cpu_limit"],
                "action": action, "seconds_to_ready": report[name][action]["seconds_to_ready"],

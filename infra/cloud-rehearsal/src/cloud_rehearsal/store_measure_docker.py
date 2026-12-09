@@ -171,6 +171,7 @@ class Docker:
     workdir: Path
     containers: list[str] = field(default_factory=list)
     volumes: list[str] = field(default_factory=list)
+    networks: list[str] = field(default_factory=list)
 
     def name(self, suffix: str) -> str:
         return f"store-measure-{self.run_id}-{suffix}"
@@ -180,6 +181,17 @@ class Docker:
         run(["docker", "volume", "create", *docker_labels(self.run_id), name])
         self.volumes.append(name)
         return name
+
+    def network(self, suffix: str) -> str:
+        name = self.name(suffix)
+        run(["docker", "network", "create", *docker_labels(self.run_id), name])
+        self.networks.append(name)
+        return name
+
+    def remove_network(self, name: str) -> None:
+        run(["docker", "network", "rm", name], check=False, timeout=600)
+        if name in self.networks:
+            self.networks.remove(name)
 
     def remove_volume(self, name: str) -> None:
         run(["docker", "volume", "rm", "-f", name], check=False, timeout=600)
@@ -227,10 +239,11 @@ class Docker:
         return result.stdout
 
     def cleanup(self) -> None:
-        """Remove every container, then every volume; one that fails does not keep the others."""
+        """Remove every container, then every volume and network; one that fails does not keep the others."""
 
         failed: list[str] = []
-        for remove, names in ((self.remove, list(self.containers)), (self.remove_volume, list(self.volumes))):
+        for remove, names in ((self.remove, list(self.containers)), (self.remove_volume, list(self.volumes)),
+                              (self.remove_network, list(self.networks))):
             for name in names:
                 try:
                     remove(name)
