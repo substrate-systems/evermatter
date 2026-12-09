@@ -85,6 +85,20 @@ A `VIEW_INVALID` edit kept in place, or a `VIEW_DELETED` view, resolves when the
 view or when you discard it. Discarding an invalid view that is still in place renders the view from the store
 again.
 
+## Collection import gaps
+
+`collection_import_gaps` lists held files that the service's import of a file collection did not take. Only a
+store-mode vault imports in the service. The files stay on disk, and only the owner's acknowledgement closes the
+item. Each finding carries `meta.collection_id` and the held files in `paths`. A connector surface names no path in
+the sentence; `evermatter store-mode status` names them on the host. The category is part of the default review
+surface. An unreadable store reports the category's coverage as unknown, never as empty.
+
+1. Show the owner the held files and ask whether any of them belongs in the collection.
+2. If a file belongs there, fix it so the import can take it, then rerun the import with `manage_memory` operation
+   `maintenance.collections`.
+3. If the owner accepts that the files stay out, preview `maintenance.collections` for that collection, then apply
+   it with `acknowledge_skipped=true`, the collection and the `plan_id` that the preview names.
+
 ## Duplicate content and source URLs
 
 Both categories are opt-in. The default audit and the default review surface skip them, and every finding is
