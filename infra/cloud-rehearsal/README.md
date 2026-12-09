@@ -413,7 +413,8 @@ for a seeded Hetzner-class cell would rehearse the move between classes.
 ## Private-link rehearsal (k3s-link)
 
 `move-cloud-cells-to-local-storage` tasks 6.5 (flannel MTU), 5.7 (agent-token
-rotation) and 5.8 (client-CA rotation), and `encrypt-cloud-pod-traffic` task
+rotation) and 5.8 (client-CA rotation), `harden-k3s-credential-custody` task
+4.1 (server-token rotation through token files), and `encrypt-cloud-pod-traffic` task
 1.2 (the flannel backend switch and its rollback). It runs a K3s server with
 embedded etcd and one agent, with no cell images. It
 needs privileged Docker, `uvx` and the `wireguard` kernel module loaded; the
@@ -439,7 +440,9 @@ that image in a node's network namespace.
 
 The pinned ansible-core renders the k3s role's flannel configuration for each
 backend, and the values the checks expect, from the role's own template and
-defaults. It uses the role's `k3s_flannel_mtu` once it is set. While it is unset, before the rollout
+defaults. Those values include the role's token-file paths. The server and agent
+configs bind mount root-only token files at those paths and carry no token value,
+as the hardened role renders them. It uses the role's `k3s_flannel_mtu` once it is set. While it is unset, before the rollout
 commit, the rehearsal uses the smallest dedicated link the role declares
 (`k3s_vswitch_mtu`, `k3s_wireguard_mtu`), the value that commit sets. The run
 stops before any node starts if the K3s image does not report the role's
@@ -460,7 +463,8 @@ contract tests cover its rules.
 
 The checks run in order. A failed 6.5 check blocks the later 6.5 and 1.2
 checks. A failed 5.7 or 5.8 check blocks the later 5.8 checks. A failed 1.2
-check blocks the later 1.2 checks. The client-CA rotation runs on the agent
+check blocks the later 1.2 checks. The 4.1 checks are appended after them but
+build on no earlier check. The client-CA rotation runs on the agent
 token that 5.7 rotates, as the runbook requires. The 1.2 checks run last, on
 the cluster that 5.8 leaves, so the switch also restarts a server whose client
 CA was rotated:
@@ -535,6 +539,21 @@ CA was rotated:
     `flannel.1` at the VXLAN pod MTU with no `flannel-wg`, and every Node's
     annotation must read `vxlan`. After the workload restart, a full-size pod
     ping crosses the link both ways.
+18. **4.1:** the role's server-token guard, taken from `validate.yml`, accepts
+    the token the server runs.
+19. **4.1:** the rotation script rotates the server token through the rehearsal
+    transport; the token file is converged to it and the server starts ready.
+    This catches a pinned K3s that ignores `token-file`, and a rotation
+    transport that cannot rotate through the server's own binary and API.
+20. **4.1:** the script's re-save step runs, the server starts again ready, and
+    no `newer than datastore` fatal appears since that restart. This catches
+    bootstrap data left unreadable by the rotated token.
+21. **4.1:** the script's probe exits 0 with `old 401, new 200`, and the
+    runner's independent probe sees the same for user `server`. This catches a
+    rotation that leaves the old server token valid.
+22. **4.1:** the guard refuses the stale v1 selection with its correction
+    message and accepts v2, without printing either token. This catches a guard
+    that compares the wrong value or leaks the tokens it handles.
 
 The report (`exomem-k3s-link-rehearsal-report-v1`) records each check's
 evidence and the rendered configuration. Its `cross_node_http_request`
