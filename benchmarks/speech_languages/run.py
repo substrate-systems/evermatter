@@ -16,7 +16,9 @@ from __future__ import annotations
 import argparse
 import copy
 import dataclasses
+import functools
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -327,8 +329,13 @@ def make_noise(kind: str, seconds: float, level_db: float, rng: np.random.Genera
     return signal * (10 ** (level_db / 20) / math.sqrt(float(np.mean(signal**2))))
 
 
-def synthesize_case(case: dict, picks: list, audio_dir: Path) -> tuple[np.ndarray, dict]:
-    """The case audio (int16) and its truth: speech and noise regions in seconds, gaps of digital silence between."""
+def synthesize_case(case: dict, picks: list, audio_dir: Path,
+                    trim: Callable[[np.ndarray], list[dict]] | None = None) -> tuple[np.ndarray, dict]:
+    """The case audio (int16) and its truth: speech and noise regions in seconds, gaps of digital silence between.
+
+    With `trim` (a speech finder over one levelled utterance, see `silero_speech`) each utterance keeps only
+    its first to last speech sample; the caller sets the case's gap to 0 for a trimmed build.
+    """
     gap = np.zeros(int(round(case["gap_seconds"] * SAMPLE_RATE)))
     pieces: list[np.ndarray] = [gap]
     regions = []
@@ -363,6 +370,15 @@ def synthesize_case(case: dict, picks: list, audio_dir: Path) -> tuple[np.ndarra
             raw = read_wav(source)
             source_level = speech_level_db(raw)
             samples = raw * 10 ** ((SPEECH_LEVEL_DB - source_level + gain_db) / 20)
+            trimmed = None
+            if trim is not None:
+                speech = trim(samples)
+                if not speech:
+                    fail(f"{case['id']}: the speech filter finds no speech in {utterance.file_name}; it cannot be trimmed")
+                first, last = speech[0]["start"], speech[-1]["end"]
+                trimmed = {"source_seconds": round(len(samples) / SAMPLE_RATE, 3),
+                           "kept_from": round(first / SAMPLE_RATE, 3), "kept_to": round(last / SAMPLE_RATE, 3)}
+                samples = samples[first:last]
             place(
                 samples,
                 {
@@ -372,6 +388,7 @@ def synthesize_case(case: dict, picks: list, audio_dir: Path) -> tuple[np.ndarra
                     "raw_text": utterance.raw_text, "gender": utterance.gender, "gain_db": gain_db,
                     "source_level_db": round(source_level, 2), "level_db": round(SPEECH_LEVEL_DB + gain_db, 2),
                     "scored_wer": part.get("wer", True), "source_sha256": sha256_file(source),
+                    **({"trim": trimmed} if trimmed is not None else {}),
                 },
             )
     audio = np.concatenate(pieces)
@@ -379,15 +396,84 @@ def synthesize_case(case: dict, picks: list, audio_dir: Path) -> tuple[np.ndarra
         "case_id": case["id"], "category": case["category"], "seed": case["seed"],
         "gap_seconds": case["gap_seconds"], "sample_rate": SAMPLE_RATE, "clipped_samples": clipped,
         "duration_seconds": round(len(audio) / SAMPLE_RATE, 3), "regions": regions,
+        **({"trimmed": True} if trim is not None else {}),
     }
     return np.round(audio * 32768).astype(np.int16), truth
+
+
+#: The trimmed build (`build --trim`): Silero at zero padding finds each utterance's first and last speech sample.
+#: The library default pads 400 ms on each side, which leaves a pause at every join, so the zero is the point.
+TRIM_VAD = {"speech_pad_ms": 0}
+#: Its build check: a cut of the product's own speech filter this close to a join hands the map a pause there.
+JOIN_CUT_RADIUS_SECONDS = 0.2
+#: The share of joins that must have no such cut, or the build fails.
+JOIN_CHECK_SHARE = 0.95
+
+
+def silero_speech(samples: np.ndarray, options: dict) -> list[dict]:
+    """Speech pieces as {start, end} samples, from faster-whisper's own Silero filter under `options` (VadOptions)."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    return get_speech_timestamps(samples.astype(np.float32), VadOptions(**options))
+
+
+def product_vad_options() -> dict:
+    """The product's own speech cuts (`extract.vad_parameters`: the policy's `batched.vad`, the model's window length).
+
+    Read from this checkout's src/, so a run measures the policy under test. The window length is the library's
+    feature extractor's, which is what large-v3 loads with.
+    """
+    sys.path.insert(0, str(REPO / "src"))
+    from faster_whisper.feature_extractor import FeatureExtractor
+
+    from evermatter import extract, media_models
+
+    policy = media_models.model_spec("speech")["faster_whisper"]
+    if "vad" not in policy.get("batched", {}):
+        fail(f"policy {policy.get('revision')} has no batched.vad; run from a checkout whose product cuts speech with it")
+    return extract.vad_parameters(policy, FeatureExtractor().chunk_length)
+
+
+def join_check(regions: list[dict], pieces: list[dict], duration: float) -> list[dict]:
+    """Per join of two neighbouring speech regions: whether a pause of `pieces` (VAD speech, samples) lies near it.
+
+    A pause is any stretch outside the pieces, including before the first and after the last. A join is cut when
+    a pause reaches within JOIN_CUT_RADIUS_SECONDS of it.
+    """
+    bounds = [(piece["start"] / SAMPLE_RATE, piece["end"] / SAMPLE_RATE) for piece in pieces]
+    pauses = [(0.0, bounds[0][0]) if bounds else (0.0, duration)]
+    pauses += [(left[1], right[0]) for left, right in itertools.pairwise(bounds)]
+    if bounds:
+        pauses.append((bounds[-1][1], duration))
+    joins = []
+    for left, right in itertools.pairwise(regions):
+        if left["kind"] != "speech" or right["kind"] != "speech":
+            continue
+        at = right["start"]
+        cut = any(start - JOIN_CUT_RADIUS_SECONDS <= at <= end + JOIN_CUT_RADIUS_SECONDS for start, end in pauses)
+        joins.append({"at": at, "cut": cut, "switch": left["language"] != right["language"]})
+    return joins
+
+
+def join_check_summary(joins_by_case: dict[str, list[dict]], vad: dict) -> dict:
+    """The trimmed build's check over every join of the build: share without a cut, and whether it holds."""
+    joins = [join for case in joins_by_case.values() for join in case]
+    clean = sum(1 for join in joins if not join["cut"])
+    share = clean / len(joins) if joins else None
+    return {
+        "product_vad": vad, "radius_seconds": JOIN_CUT_RADIUS_SECONDS, "required_share": JOIN_CHECK_SHARE,
+        "joins": len(joins), "joins_without_cut": clean, "share": None if share is None else round(share, 4),
+        "passed": share is not None and share >= JOIN_CHECK_SHARE,
+        "cut_joins": {case: [join["at"] for join in case_joins if join["cut"]]
+                      for case, case_joins in sorted(joins_by_case.items()) if any(join["cut"] for join in case_joins)},
+    }
 
 
 def cmd_build(args: argparse.Namespace) -> None:
     recipes_path = Path(args.recipes).resolve()
     recipes = load_recipes(recipes_path)
     root = Path(args.root)
-    out = Path(args.out) if args.out else root / "cases" / recipes["name"]
+    out = Path(args.out) if args.out else root / "cases" / (recipes["name"] + ("-trim" if args.trim else ""))
     only = set(args.only or [])
     unknown = only - {case["id"] for case in recipes["cases"]}
     if unknown:
@@ -412,9 +498,22 @@ def cmd_build(args: argparse.Namespace) -> None:
         extract_utterances(tar_path, names, audio_dir / config / split)
 
     out.mkdir(parents=True, exist_ok=True)
+    trim = vad = None
+    joins: dict[str, list[dict]] = {}
+    if args.trim:
+        import faster_whisper
+
+        vad = product_vad_options()
+        (out / "manifest.json").unlink(missing_ok=True)  # a trimmed build whose check fails leaves no usable directory
+        trim = functools.partial(silero_speech, options=TRIM_VAD)
     manifest_cases = {}
     for case in cases:
-        samples, truth = synthesize_case(case, plan[case["id"]], audio_dir)
+        if args.trim:
+            case = {**case, "gap_seconds": 0}
+        samples, truth = synthesize_case(case, plan[case["id"]], audio_dir, trim)
+        if args.trim:
+            pieces = silero_speech(samples.astype(np.float64) / 32768, vad)
+            truth["join_check"] = joins[case["id"]] = join_check(truth["regions"], pieces, truth["duration_seconds"])
         write_wav(out / f"{case['id']}.wav", samples)
         dump_json(out / f"{case['id']}.truth.json", truth)
         manifest_cases[case["id"]] = {
@@ -424,18 +523,26 @@ def cmd_build(args: argparse.Namespace) -> None:
             "truth_sha256": sha256_file(out / f"{case['id']}.truth.json"),
         }
         print(f"{case['id']:<34} {case['category']:<12} {truth['duration_seconds']:>7.1f} s", file=sys.stderr)
-    dump_json(
-        out / "manifest.json",
-        {
-            "recipes": recipes["name"],
-            "recipes_sha256": sha256_file(recipes_path),
-            "excluded_sentence_ids": len(recipes.get("exclude", [])),
-            "fleurs": {"repo": FLEURS_REPO, "revision": FLEURS_REVISION, "license": "CC BY 4.0"},
-            "source_files": dict(sorted(sources.items())),
-            "speech_level_db": SPEECH_LEVEL_DB,
-            "cases": manifest_cases,
-        },
-    )
+    manifest = {
+        "recipes": recipes["name"],
+        "recipes_sha256": sha256_file(recipes_path),
+        "excluded_sentence_ids": len(recipes.get("exclude", [])),
+        "fleurs": {"repo": FLEURS_REPO, "revision": FLEURS_REVISION, "license": "CC BY 4.0"},
+        "source_files": dict(sorted(sources.items())),
+        "speech_level_db": SPEECH_LEVEL_DB,
+        "cases": manifest_cases,
+    }
+    if args.trim:
+        check = join_check_summary(joins, vad)
+        manifest["trim"] = {"silero": TRIM_VAD, "silero_other_options": "library defaults",
+                            "faster_whisper": faster_whisper.__version__, "gap_seconds": 0, "join_check": check}
+        if not check["passed"]:
+            dump_json(out / "join-check.json", check)
+            fail(f"trimmed build check: {check['joins_without_cut']} of {check['joins']} joins have no cut of the "
+                 f"product's speech filter within {JOIN_CUT_RADIUS_SECONDS} s; {JOIN_CHECK_SHARE:.0%} are required. "
+                 f"No manifest written; the cut joins are in {out / 'join-check.json'}")
+        print(f"join check: {check['joins_without_cut']} of {check['joins']} joins without a cut", file=sys.stderr)
+    dump_json(out / "manifest.json", manifest)
     print(f"built {len(cases)} cases into {out}")
 
 
@@ -2724,6 +2831,10 @@ def main() -> None:
     build.add_argument("--out", help="case directory (default: <root>/cases/<recipe name>)")
     build.add_argument("--root", default=str(DEFAULT_ROOT), help="download cache, extracted audio and cases")
     build.add_argument("--only", nargs="+", metavar="CASE_ID", help="build only these cases (the picks match a full build)")
+    build.add_argument("--trim", action="store_true",
+                       help="keep each utterance from its first to its last speech sample (Silero, zero padding), join "
+                            "with no gap, and fail unless the product's speech filter leaves the joins uncut "
+                            "(default out: <root>/cases/<recipe name>-trim)")
     build.set_defaults(handler=cmd_build)
 
     run = commands.add_parser("run", help="decode every case with one arm; one JSONL record per case")
