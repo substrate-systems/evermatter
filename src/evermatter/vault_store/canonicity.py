@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from sqlite3 import Connection
 
 from .. import originals
+from ..governance import trusted_views
 from . import ownership
 
 TABLE = "store_canonicity"
@@ -330,8 +331,10 @@ def true_original(conn: Connection, rel: str) -> Resolution | None:
     """
     if not present(conn):
         return None
+    # A request reads this on its snapshot, so page reads go through the trusted view the store guard allows.
+    pages = trusted_views.source(conn, "store_pages")
     page = conn.execute(
-        "SELECT frontmatter_json FROM store_pages WHERE path = ?", (rel,)
+        f"SELECT frontmatter_json FROM {pages} WHERE path = ?", (rel,)  # noqa: S608
     ).fetchone()
     binding = originals.binary_binding(_frontmatter(None if page is None else page[0]))
     cited_binary = binding.path if binding is not None else rel
@@ -396,7 +399,7 @@ def true_original(conn: Connection, rel: str) -> Resolution | None:
     if binding is not None:
         companion_path = originals.sidecar_key(current)
         exists = conn.execute(
-            "SELECT 1 FROM store_pages WHERE path = ?", (companion_path,)
+            f"SELECT 1 FROM {pages} WHERE path = ?", (companion_path,)  # noqa: S608
         ).fetchone()
         if exists is not None:
             original_path = companion_path

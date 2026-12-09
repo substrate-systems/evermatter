@@ -124,10 +124,9 @@ def still_needed(vault_root: Path, view, advice: dict[str, Any]) -> bool:
     path = advice["path"]
     kind = advice["kind"]
     suggested = advice["suggested"]
-    row = view.connection.execute(
-        "SELECT body FROM store_pages WHERE path = ?", (path,),
-    ).fetchone()
-    if row is None:
+    # The snapshot's page read goes through the trusted view; a raw store_pages read is refused by the store guard.
+    stored = view.page(path)
+    if stored is None:
         return False
     if kind == "folder":
         parent = PurePosixPath(path).parent.as_posix()
@@ -138,7 +137,7 @@ def still_needed(vault_root: Path, view, advice: dict[str, Any]) -> bool:
     if kind == "vocabulary":
         current = {
             key: decode(payload)
-            for key, payload in vocabulary_advice(vault_root, path, row[0])
+            for key, payload in vocabulary_advice(vault_root, path, stored.body)
         }
         return any(
             item is not None and item["kind"] == kind and item["suggested"] == suggested
