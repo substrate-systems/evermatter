@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from contextlib import suppress
+from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -17,6 +18,8 @@ from evermatter.__main__ import main
 
 CELL = "abcdefghijklmnop"
 SNAPSHOT = "a" * 64
+# The restic tag the hosted-tenant-cell retention protocol names.
+RESTORE_POINT_TAG = "store-migration-restore-point"
 CAPTURED = "2026-01-01T00:00:00+00:00"
 ENDPOINT = "https://s3.example.test:8443"
 REPOSITORY = f"s3:{ENDPOINT}/backups/cells/{CELL}"
@@ -38,6 +41,8 @@ import sys
 command = sys.argv[1]
 with open(os.environ["CALLS"], "a") as calls:
     print(json.dumps({"argv": sys.argv[1:], "env": sorted(os.environ)}), file=calls)
+if command == "snapshots" and "--json" in sys.argv:
+    print(os.environ.get("RESTIC_LISTING", "[]"))
 if command == "backup":
     print(json.dumps({"message_type": "status", "snapshot_id": "b" * 64}))
     if os.environ.get("RESTIC_NO_SUMMARY") != "1":
@@ -116,7 +121,8 @@ def test_backup_keeps_its_scoped_argv_and_report(job, monkeypatch, capsys, reten
     monkeypatch.setenv(cell_backup.MEDIA_EDGE_URL_ENV, ENDPOINT)
     assert main(["cell-backup", "--retention", retention, "--captured-at", CAPTURED]) == 0
     run = calls(job)
-    assert [entry["argv"][0] for entry in run] == (["snapshots", "backup", "forget"] if keep else ["snapshots", "backup"])
+    assert [entry["argv"][0] for entry in run] == (
+        ["snapshots", "backup", "snapshots", "forget"] if keep else ["snapshots", "backup"])
     backup = run[1]["argv"]
     assert backup[:4] == ["backup", "--json", "--host", CELL]
     assert backup[-3:] == [str(job / "data" / "vault"), str(job / "data" / "host"), str(job / "media-manifest.json")]
@@ -126,7 +132,8 @@ def test_backup_keeps_its_scoped_argv_and_report(job, monkeypatch, capsys, reten
         assert backup[4] == "--tag"
         tag = backup[5]
         assert UUID(tag).version == 4
-        assert run[2]["argv"] == ["forget", "--group-by", "", *keep, "--keep-tag", tag, "--prune"]
+        assert run[3]["argv"] == ["forget", "--group-by", "", *keep, "--keep-tag", tag,
+                                  "--keep-tag", RESTORE_POINT_TAG, "--prune"]
     else:
         assert "--tag" not in backup
     stats = os.statvfs(job / "data")
@@ -155,6 +162,7 @@ def test_a_later_prune_keeps_only_its_own_backup_tag(job):
     operations = [entry["argv"] for entry in calls(job)]
     backup_tags = [argv[argv.index("--tag") + 1] for argv in operations if argv[0] == "backup"]
     keep_tags = [argv[argv.index("--keep-tag") + 1] for argv in operations if argv[0] == "forget"]
+    assert all(argv.count("--keep-tag") == 2 for argv in operations if argv[0] == "forget")
     assert keep_tags == backup_tags
     assert len(set(backup_tags)) == 2
 
@@ -164,11 +172,67 @@ def test_a_later_prune_keeps_only_its_own_backup_tag(job):
     ("RESTIC_FAIL", "backup", "BACKUP_FAILED"),
     ("RESTIC_NO_SUMMARY", "1", "BACKUP_SNAPSHOT_ID_FAILED"),
     ("RESTIC_FAIL", "forget", f"BACKUP_PRUNE_FAILED {SNAPSHOT}"),
+    # An unreadable restore-point listing must not guess which points expired.
+    ("RESTIC_LISTING", "not a listing", f"BACKUP_PRUNE_FAILED {SNAPSHOT}"),
 ])
 def test_failed_backup_steps_leave_only_their_code(job, monkeypatch, name, value, code):
     monkeypatch.setenv(name, value)
     assert main(["cell-backup", "--retention", "daily", "--captured-at", CAPTURED]) == 1
     assert (job / "report").read_text() == code
+
+
+def test_a_restore_point_backup_tags_its_snapshot_and_never_prunes(job):
+    assert main(["cell-backup", "--retention", "restore-point", "--captured-at", CAPTURED]) == 0
+    run = [entry["argv"] for entry in calls(job)]
+    assert [argv[0] for argv in run] == ["snapshots", "backup"]
+    assert run[1][4:6] == ["--tag", RESTORE_POINT_TAG]
+    assert (job / "report").read_text().split()[0] == SNAPSHOT
+
+
+@pytest.fixture
+def repository(job, restic_binary, monkeypatch):
+    """The job's volume backed up by the real restic into a repository under the test's folder."""
+    (job / "bin" / "restic").unlink()
+    monkeypatch.setenv("RESTIC_REPOSITORY", str(job / "repository"))
+    monkeypatch.setenv("RESTIC_CACHE_DIR", str(job / "restic-cache"))
+    return job / "repository"
+
+
+def restic_snapshots():
+    listed = subprocess.run(["restic", "snapshots", "--json"], capture_output=True, check=True).stdout
+    return json.loads(listed)
+
+
+def backed_up(job, retention):
+    assert main(["cell-backup", "--retention", retention, "--captured-at", CAPTURED]) == 0
+    return (job / "report").read_text().split()[0]
+
+
+def test_a_restore_point_survives_a_prune_in_the_same_hour(job, repository):
+    # In one hour, retention keeps only the newest and the oldest snapshot; the dropped one shows the prune ran.
+    oldest = backed_up(job, "none")
+    point = backed_up(job, "restore-point")
+    dropped = backed_up(job, "none")
+    newest = backed_up(job, "hourly")
+    tags = {snapshot["id"]: snapshot.get("tags", []) for snapshot in restic_snapshots()}
+    assert dropped not in tags
+    assert set(tags) == {oldest, point, newest}
+    assert tags[point] == [RESTORE_POINT_TAG]
+
+
+def test_a_prune_after_fourteen_days_removes_the_restore_point_tag(job, repository):
+    subprocess.run(["restic", "init"], capture_output=True, check=True)
+    now = datetime.now()
+    for days in (15, 2):
+        taken = (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        subprocess.run(["restic", "backup", "--host", CELL, "--tag", RESTORE_POINT_TAG, "--time", taken,
+                        str(job / "data" / "vault")], capture_output=True, check=True)
+    backed_up(job, "daily")
+    age = {round((now.astimezone() - datetime.fromisoformat(snapshot["time"])).total_seconds() / 86400):
+           snapshot.get("tags", []) for snapshot in restic_snapshots()}
+    # Fifteen days back is the newest of its week, so weekly retention keeps it without the tag.
+    assert RESTORE_POINT_TAG not in age[15]
+    assert age[2] == [RESTORE_POINT_TAG]
 
 
 def test_prune_times_out_with_sigterm_and_keeps_the_snapshot_id(job, monkeypatch):
