@@ -238,15 +238,57 @@ async def _current_export(api: httpx2.AsyncClient, base: str) -> dict:
     return body["export"]
 
 
+# PowerShell expands `$` and backticks inside double quotes, so list2cmdline's quoting is not safe
+# to paste there. A single-quoted literal is inert; only its own quote characters need doubling.
+# These are closed sets fixed by PowerShell's grammar, not a reading of what the owner meant.
+_POWERSHELL_BARE = frozenset(string.ascii_letters + string.digits + "-_./:=\\")
+# PowerShell reads the typographic single quotes as quotes too, so each is doubled like `'`.
+_POWERSHELL_SINGLE_QUOTES = frozenset("'‘’‚‛")
+# A line break would submit half a command and NUL cannot be pasted. A double quote inside a
+# native argument reaches the program differently across PowerShell versions.
+_POWERSHELL_REFUSED = frozenset('\0\r\n"')
+
+
+def _quote_powershell(token: str) -> str:
+    """One command token as a PowerShell literal; ValueError when no safe form exists.
+
+    It stays apart from install_hook._quote_windows: that one quotes for cmd.exe, and its
+    tests pin its output.
+    """
+    if _POWERSHELL_REFUSED & set(token):
+        raise ValueError("token cannot be written safely for PowerShell")
+    if token and set(token) <= _POWERSHELL_BARE:
+        return token
+    doubled = "".join(char * 2 if char in _POWERSHELL_SINGLE_QUOTES else char for char in token)
+    return f"'{doubled}'"
+
+
 def _quote_arg(token: str) -> str:
     """Quote one command token for the shell this machine's terminal runs."""
-    return subprocess.list2cmdline([token]) if os.name == "nt" else shlex.quote(token)
+    return _quote_powershell(token) if os.name == "nt" else shlex.quote(token)
 
 
-def _export_command(out_dir: Path, endpoint: list[str], prog: str, *args: str) -> str:
-    """The command line a refusal prints, with values quoted for a shell."""
+def _command_advice(out_dir: Path, endpoint: list[str], prog: str, *args: str) -> str:
+    """The command a refusal suggests, as inline code that a sentence can end on.
+
+    A value this shell cannot take safely becomes `<OPTION>`, and the advice tells the owner to
+    fill in the value they gave that option.
+    """
     tokens = ["--out", str(out_dir), *args, *endpoint]
-    return prog + " " + " ".join(_quote_arg(token) for token in tokens)
+    quoted: list[str] = []
+    fill_in: list[str] = []
+    for position, token in enumerate(tokens):
+        try:
+            quoted.append(_quote_arg(token))
+        except ValueError:
+            option = tokens[position - 1]  # a value always follows its option; `--out` itself is safe
+            quoted.append(f"<{option.lstrip('-').upper()}>")
+            fill_in.append(f"<{option.lstrip('-').upper()}> with the value you gave `{option}`")
+    advice = f"`{prog} {' '.join(quoted)}`"
+    if fill_in:
+        advice += (f" (fill in {', '.join(fill_in)}; that value has a character "
+                   "that cannot be pasted safely into PowerShell)")
+    return advice
 
 
 def _given_endpoint_args(actions: list[argparse.Action], args: argparse.Namespace) -> list[str]:
@@ -294,16 +336,16 @@ def _request_predecessor(display: dict, *, export_id: str, origin: str, out_dir:
         # A failed export has no archive, so the download alternative would only loop.
         alternatives = ("It has no archive to download.\n"
                         f"To pack a fresh export in its place, run "
-                        f"`{_export_command(out_dir, endpoint, prog, '--replace', newest)}`.")
+                        f"{_command_advice(out_dir, endpoint, prog, '--replace', newest)}.")
     elif _managed_key(origin, newest) is not None:
         alternatives = (f"This machine holds its key. To download it, run "
-                        f"`{_export_command(out_dir, endpoint, prog, '--export-id', newest)}`.\n"
+                        f"{_command_advice(out_dir, endpoint, prog, '--export-id', newest)}.\n"
                         f"To destroy it and pack a fresh export instead, run "
-                        f"`{_export_command(out_dir, endpoint, prog, '--replace', newest)}`.")
+                        f"{_command_advice(out_dir, endpoint, prog, '--replace', newest)}.")
     else:
         alternatives = ("Only a device that holds its key can download it.\n"
                         f"To destroy it and pack a fresh export, run "
-                        f"`{_export_command(out_dir, endpoint, prog, '--replace', newest)}`.")
+                        f"{_command_advice(out_dir, endpoint, prog, '--replace', newest)}.")
     raise CloudExportError(
         "REPLACE_NEEDS_CONFIRMATION",
         f"Your newest export is {newest} ({state}); nothing was requested.\n"
@@ -318,7 +360,7 @@ def _export_key_missing(export_id: str, display: dict, out_dir: Path, endpoint: 
         lead,
         "Run this command on the device that requested it, or pass that device's key file with `--identity FILE`.",
         f"To destroy it and pack a fresh export with a new key on this machine, run "
-        f"`{_export_command(out_dir, endpoint, prog, '--replace', export_id)}`.",
+        f"{_command_advice(out_dir, endpoint, prog, '--replace', export_id)}.",
         *effects,
     ])
     return CloudExportError("EXPORT_KEY_NOT_ON_THIS_MACHINE", message, status=status)
@@ -348,9 +390,9 @@ def _ended_advice(state: str, display: dict, out_dir: Path, endpoint: list[str],
         return f"the export {state}; request a new one"
     if state == "failed":
         return (f"export {export_id} failed and has no archive to download; to pack a fresh export "
-                f"in its place, run `{_export_command(out_dir, endpoint, prog, '--replace', export_id)}`")
+                f"in its place, run {_command_advice(out_dir, endpoint, prog, '--replace', export_id)}")
     return (f"export {export_id} expired; to request a fresh protected export, run "
-            f"`{_export_command(out_dir, endpoint, prog, '--request')}`")
+            f"{_command_advice(out_dir, endpoint, prog, '--request')}")
 
 
 def _unconfirmed_replace(out_dir: Path, endpoint: list[str], prog: str, export_id: str, replaces: str) -> CloudExportError:
@@ -358,7 +400,7 @@ def _unconfirmed_replace(out_dir: Path, endpoint: list[str], prog: str, export_i
     return CloudExportError(
         "EXPORT_UNCONFIRMED",
         f"The Cloud did not confirm the request, so export {replaces} may already be replaced. "
-        f"Run `{_export_command(out_dir, endpoint, prog, '--replace', replaces, '--export-id', export_id)}` to finish; "
+        f"Run {_command_advice(out_dir, endpoint, prog, '--replace', replaces, '--export-id', export_id)} to finish; "
         "it never replaces twice.")
 
 
@@ -374,7 +416,7 @@ async def _replacement_refused(api: httpx2.AsyncClient, base: str, error: CloudE
         if display.get("format") != PROTECTED_FORMAT:
             return CloudExportError(
                 "EXPORT_NOTHING_TO_REPLACE",
-                f"You have no export to replace. Run `{_export_command(out_dir, endpoint, prog, '--request')}`.",
+                f"You have no export to replace. Run {_command_advice(out_dir, endpoint, prog, '--request')}.",
                 status=error.status)
         newest = str(uuid.UUID(display["export_id"]))
         if newest == export_id:
@@ -387,13 +429,13 @@ async def _replacement_refused(api: httpx2.AsyncClient, base: str, error: CloudE
                 "EXPORT_ALREADY_REPLACED",
                 f"Export {replaces} is no longer your current export; {newest} is {display.get('state')}. "
                 f"Nothing was replaced. To replace {newest}, run "
-                f"`{_export_command(out_dir, endpoint, prog, '--replace', newest)}`.",
+                f"{_command_advice(out_dir, endpoint, prog, '--replace', newest)}.",
                 status=error.status)
         # OLD is still the open export, so the conflict means the new id is taken by another export.
         return CloudExportError(
             "EXPORT_ID_TAKEN",
             f"Export id {export_id} is already taken by another request; nothing was replaced. "
-            f"Rerun `{_export_command(out_dir, endpoint, prog, '--replace', replaces)}` "
+            f"Rerun {_command_advice(out_dir, endpoint, prog, '--replace', replaces)} "
             "— without `--export-id` it mints a fresh id.",
             status=error.status)
     if error.code == "RATE_LIMITED":
@@ -451,7 +493,7 @@ async def _request_export(api: httpx2.AsyncClient, base: str, *, export_id: str,
                     raise CloudExportError(
                         "EXPORT_ID_TAKEN",
                         f"Export id {export_id} is already taken by another request; nothing was requested. "
-                        f"Rerun `{_export_command(out_dir, endpoint, prog, '--request')}` "
+                        f"Rerun {_command_advice(out_dir, endpoint, prog, '--request')} "
                         "— without `--export-id` it mints a fresh id.",
                         status=error.status) from error
                 error.message = ("another export is already being packed; nothing was requested"
@@ -680,7 +722,7 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
             else:
                 await _request_export(api, base, export_id=export_id, origin=origin, out_dir=out_dir,
                                       endpoint=endpoint, prog=prog, identity_file=identity_file)
-        finish = _export_command(out_dir, endpoint, prog, "--export-id", export_id) if managed_identity else None
+        finish = _command_advice(out_dir, endpoint, prog, "--export-id", export_id) if managed_identity else None
         try:
             display = await _wait_until_ready(
                 api, base, export_id, poll_seconds, packing_deadline,
@@ -713,7 +755,7 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
             if finish is not None and (error.code == "EXPORT_STILL_PACKING" or error.code == "LINK_PENDING"):
                 verb = "the export is still packing" if error.code == "EXPORT_STILL_PACKING" \
                     else "the download link was not issued in time"
-                error.message = f"{verb}; to finish, run `{finish}`"
+                error.message = f"{verb}; to finish, run {finish}"
             raise
     finally:
         if own_api:

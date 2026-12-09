@@ -8,9 +8,11 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import zipfile
 from dataclasses import replace
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -1013,3 +1015,63 @@ def test_a_protected_export_without_its_key_is_refused_on_the_first_get(tmp_path
     assert "only on this machine" in error.message
     assert api_requests == [("GET", "/api/evermatter/cloud/exports")] and storage_requests == []
     assert list((tmp_path / "out").iterdir()) == []
+
+
+def _powershell_advice(monkeypatch, out_dir: Path, endpoint: list[str] | None = None) -> str:
+    """The advice this host would print on Windows. `os.name` flips only around the string build."""
+    with monkeypatch.context() as windows:
+        windows.setattr(os, "name", "nt")
+        return cloud_export_client._command_advice(
+            out_dir, endpoint or [], cloud_export_client.PROG, "--replace", EXPORT_ID)
+
+
+@pytest.mark.parametrize(("out_dir", "shown"), [
+    (r"C:\Users\me\exports", r"C:\Users\me\exports"),
+    (r"C:\Users\me\My Exports", r"'C:\Users\me\My Exports'"),
+    (r"C:\Users\o'brien\exports", r"'C:\Users\o''brien\exports'"),
+], ids=["plain-path", "path-with-spaces", "path-with-a-single-quote"])
+def test_windows_advice_quotes_the_output_folder_for_powershell(monkeypatch, out_dir, shown):
+    advice = _powershell_advice(monkeypatch, Path(out_dir))
+
+    assert advice == f"`evermatter cloud export --out {shown} --replace {EXPORT_ID}`"
+
+
+@pytest.mark.parametrize(("out_dir", "endpoint", "placeholder", "option"), [
+    ("C:\\exports\nnext", [], "<OUT>", "--out"),
+    ("C:\\exports", ["--api-base-url", "https://cloud.example\r/"], "<API-BASE-URL>", "--api-base-url"),
+], ids=["output-folder", "endpoint-value"])
+def test_windows_advice_leaves_out_a_value_it_cannot_quote_and_says_which_to_fill_in(
+        monkeypatch, out_dir, endpoint, placeholder, option):
+    advice = _powershell_advice(monkeypatch, Path(out_dir), endpoint)
+
+    assert f"{option} {placeholder}" in advice and f"--replace {EXPORT_ID}" in advice
+    assert f"(fill in {placeholder} with the value you gave `{option}`;" in advice
+    assert "\n" not in advice and "\r" not in advice
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the POSIX suggestion is only produced off Windows")
+def test_posix_advice_keeps_its_shell_quoting():
+    advice = cloud_export_client._command_advice(
+        Path("/tmp/it's here"), [], cloud_export_client.PROG, "--replace", EXPORT_ID)
+
+    assert advice == f"`evermatter cloud export --out '/tmp/it'\"'\"'s here' --replace {EXPORT_ID}`"
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is not installed")
+@pytest.mark.parametrize("out_dir", [
+    "plain-folder", "a folder with spaces", "it's here", "it\u2019s here",
+    "$(calc) `x` ; & | <>", "trailing-dollar$",
+], ids=["plain", "spaces", "single-quote", "typographic-quote", "metacharacters", "dollar"])
+def test_windows_advice_reaches_a_program_unchanged_through_pwsh(tmp_path, monkeypatch, out_dir):
+    """The suggested command, pasted into PowerShell, hands the program the exact values it was built from."""
+    echo = tmp_path / "echo_args.py"
+    echo.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+    endpoint = ["--api-base-url", "https://cloud.example"]
+    advice = _powershell_advice(monkeypatch, Path(out_dir), endpoint).strip("`")
+    command = advice.replace(cloud_export_client.PROG, f"& '{sys.executable}' '{echo}'", 1)
+
+    result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+                            capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == ["--out", out_dir, "--replace", EXPORT_ID, *endpoint]
