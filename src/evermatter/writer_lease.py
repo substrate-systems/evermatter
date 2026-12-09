@@ -9353,7 +9353,10 @@ class LeaseManager:
         while True:
             retry = closing and deadline is not None
             wait = max(0, min(0.25, deadline - time.monotonic())) if retry else 0
-            released = self._try_release_unadmitted_store(token, closing=closing, wait=wait)
+            # A refused try is expected while the store thread finishes; only the close's outcome
+            # is reported, so the retries do not log a busy refusal each.
+            with mutation_lock.absorbing_busy() if retry else nullcontext():
+                released = self._try_release_unadmitted_store(token, closing=closing, wait=wait)
             if released is not None:
                 return released
             if (not retry or time.monotonic() >= deadline

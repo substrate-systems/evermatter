@@ -4426,13 +4426,14 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
     measurements."""
     intents = int(os.environ.get("EVERMATTER_SERVED_DRILL_INTENTS", "40"))
     holds: dict[str, list[float]] = {}
+    hold_cpu: list[float] = []
     releases = [0]
     real = projector._holding_boundary
 
     @contextmanager
     def timed(root, operation):
         """From the take to the release of one hold; a busy miss is no hold."""
-        began, held = time.monotonic(), False
+        began, cpu, held = time.monotonic(), time.thread_time(), False
         try:
             with real(root, operation):
                 held = True
@@ -4440,6 +4441,7 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
         finally:
             if held:
                 holds.setdefault(operation, []).append(time.monotonic() - began)
+                hold_cpu.append(time.thread_time() - cpu)
                 releases[0] += 1
 
     monkeypatch.setattr(projector, "_holding_boundary", timed)
@@ -4461,13 +4463,13 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
     def waits():
         """What a foreground write waits for that the drain can hold: the vault boundary, taken as
         a command takes it, and a store request's turn on the store thread, and how many drain holds
-        ended while it waited for the boundary."""
+        ended during each wait."""
         began, before = time.monotonic(), releases[0]
         with get_manager().mutation_guard(stored, operation="a_foreground_write"):
             boundary, spanned = time.monotonic() - began, releases[0] - before
-        began = time.monotonic()
+        began, before = time.monotonic(), releases[0]
         server.call(lambda: None, wake_maintenance=False)
-        return boundary, time.monotonic() - began, spanned
+        return boundary, time.monotonic() - began, (spanned, releases[0] - before)
 
     drained_pages = [f"{NOTES}/Drained/Page {n:04d}.md" for n in range(intents)]
     commit(stored, puts=tuple(write.PagePut(rel, f"# {rel}\n".encode()) for rel in drained_pages))
@@ -4537,11 +4539,15 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
         Path(report).write_text(json.dumps(figures, indent=1), encoding="utf-8")
     assert [r.getMessage() for r in caplog.records if r.name.startswith("evermatter.vault_store")] == []
     assert sorted(imported.imported) == sorted(batch)
-    # The figures above are a report: on a loaded host one fsync can stall a single hold or wait
-    # for a second, which says nothing about the drain. The check is structural. Holds are per
-    # record (asserted above), and a foreground write waits out the hold in progress and at most
-    # one that the drain took again before the waiter woke, never a run of the queue.
-    assert max(spans) <= 2, spans
+    # The wall figures above are a report: on a loaded host one fsync can stall a single hold or
+    # wait for a second, which says nothing about the drain. The checks use what load does not
+    # stretch. Holds are per record (asserted above); each one's own CPU stays far inside the
+    # timeout that a foreground writer waits; and each foreground wait, for the boundary and for
+    # the store thread's turn, outlasts the hold in progress and at most one that the drain took
+    # again before the waiter woke, never a run of the queue.
+    timeout = get_manager()._mutation_timeout_seconds
+    assert max(hold_cpu) < timeout / 4, max(hold_cpu)
+    assert max(max(span) for span in spans) <= 2, spans
 
 
 def test_an_http_upload_commits_on_the_store_thread(stored, upload_env, monkeypatch):  # noqa: F811
