@@ -158,15 +158,16 @@ def test_a_blocked_collection_waits_in_files_and_never_keeps_the_vault_in_file_m
     assert mode.store_mode_active(root)
     assert result["collection_store"] == {"created": True, "collections_migrated": 0}
     assert [row["path"] for row in result["collections"]["collections"] if row["status"] == "blocked"] == [X3]
+    assert not [row["path"] for row in result["collections"]["collections"] if row["status"] == "ready"]
+    assert {WORK, PLANNING} <= {row["path"] for row in result["collections"]["collections"] if row["status"] == "skipped"}
     assert authority.parse_marker(root, authority.read_marker(root))["collections"] == []
     assert {WORK, PLANNING, X3} <= set(result["migration"]["file_collections"]["waiting"])
 
 
-def test_an_empty_staging_left_by_a_stopped_default_migration_never_publishes_for_another_migration(
-    vault_root, monkeypatch
-):
-    """The empty store staged for a blocked collection is only the default migration's: once the
-    collection passes again, `collections migrate --apply` restages from the files and moves every one."""
+def test_a_stopped_default_migration_discards_its_empty_staging_and_never_publishes_it(vault_root, monkeypatch):
+    """The empty store staged for a blocked collection is only the default migration's. A run that stops
+    discards it, so a managed handoff does not request the collections step for it; once the collection
+    passes again, `collections migrate --apply` stages from the files and moves every one."""
     from evermatter.collection_store import migration
 
     root = legacy_vault(vault_root)
@@ -185,6 +186,8 @@ def test_an_empty_staging_left_by_a_stopped_default_migration_never_publishes_fo
     with pytest.raises((CollectionStoreError, OpError)):
         default_migration.migrate_by_default(root, why="stopped before publication")
     assert not connection.store_path(root).exists()
+    # The supervisor requests a handoff's collections step while any staging directory exists.
+    assert connection.migration_staging_directories(root) == []
     log.write_bytes(original)
 
     result = collection_admission.migrate_route(root, step="apply")
@@ -219,6 +222,24 @@ def test_a_rerun_after_a_stopped_default_migration_still_names_the_blocked_colle
     assert mode.store_mode_active(root)
     assert result["collections"]["blocked"] == [X3]
     assert authority.parse_marker(root, authority.read_marker(root))["collections"] == []
+
+
+def test_a_default_migration_beside_a_collection_store_names_a_collection_that_discovery_blocks(
+    vault_root, monkeypatch
+):
+    """With a store and nothing to move, the collections step does not run, and its result still names the
+    copied collection folder that discovery blocks, so the owner learns what stays in files and why."""
+    root = legacy_vault(vault_root)
+    assert collection_admission.migrate_route(root, step="apply")["status"] == "marker_admitted"
+    copy = root / "Knowledge Base" / "Records" / "Work copy" / "_collection.md"
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes((root / WORK).read_bytes())
+    _recording_backup(monkeypatch, [])
+
+    result = default_migration.migrate_by_default(root, why="blocked copy drill")
+
+    assert mode.store_mode_active(root)
+    assert result["collections"]["blocked"] == [copy.relative_to(root).as_posix()]
 
 
 def test_a_backup_refusal_is_first_and_leaves_file_mode_untouched(vault_root, monkeypatch):

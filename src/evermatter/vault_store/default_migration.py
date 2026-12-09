@@ -102,6 +102,10 @@ def _migrate_store_contents(root: Path, *, why: str, plan: dict) -> dict:
             root, step="apply", create_empty=not store_exists
         )
         collections_migrated = len(collections_result.get("collection_ids") or ())
+    elif plan["collections"]["blocked"]:
+        # No collection can move, so the step does not run; its result still names each blocked collection.
+        rows, _pending, store_ids = preflight.candidates(root)
+        collections_result = {**preflight.report(rows, store_ids), "step": "skipped"}
 
     migration = vault_migrate.apply_route(root, why=why)
     return {

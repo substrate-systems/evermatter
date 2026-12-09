@@ -54,6 +54,8 @@ _STAGING = "staging.sqlite"
 #: The staging store's record of what it was built from; dropped before it goes live.
 _BASIS = "migration_basis"
 _ACTOR = "collections-store-migration"
+#: Why a collection that proved stays in files when another one blocks the default migration (D16).
+_WAITS_FOR_IMPORT = f"another collection blocked, so this one stays in files for {IMPORT_OPERATION}"
 
 
 def _staging_directories(root):
@@ -135,8 +137,11 @@ def _proved_version(directory, database):
     return database.version()
 
 
-def _discard(directory):
-    """Remove only a recognized, closed staging database; preserve unknown or changed entries."""
+def _discard(directory, *, empty_only=False):
+    """Remove only a recognized, closed staging database; preserve unknown or changed entries.
+
+    ``empty_only`` removes a staging database only when it is an empty store that the default migration staged.
+    """
     try:
         with held_fs.acquire(directory.parent.parent).require() as filesystem, \
                 filesystem.parent(f"{directory.parent.name}/{directory.name}", access="mutate").require() as staging:
@@ -153,6 +158,8 @@ def _discard(directory):
                 basis = _read_basis(reader)
                 pending = authority.pending_create(reader)
                 if basis is None and (pending is None or pending["kind"] != authority.MIGRATE):
+                    return False
+                if empty_only and not (isinstance(basis, dict) and basis.get("empty") is True):
                     return False
                 chain.verify_store_chain(reader)
             check()
@@ -296,6 +303,11 @@ def _stage(root, *, base=True, deadline=None, donor=None, ownership_proof=None, 
     if create_empty and directory is None and report["blocked"]:
         _empty, directory = _stage_once(root, base=base, deadline=deadline, ownership_proof=ownership_proof,
                                         create_empty=True, empty_only=True)
+        if directory is not None:
+            # The empty store carries none of the collections that proved, so none of them is ready.
+            report = {**report, "collections": [
+                {**row, "status": "skipped", "reason": _WAITS_FOR_IMPORT} if row["status"] == "ready" else row
+                for row in report["collections"]]}
     return report, directory
 
 
@@ -1057,6 +1069,29 @@ def cutover(session, manager, fence_client, *, deadline=None, create_empty=False
     when the budget runs out first or a live S1 store's head moved since the standby
     copied it (D4); a cutover that published its store always finishes.
     """
+    try:
+        return _cutover(session, manager, fence_client, deadline=deadline, create_empty=create_empty)
+    finally:
+        if create_empty:
+            _discard_empty_staging(session.root)
+
+
+def _discard_empty_staging(root):
+    """Remove the empty staging that a stopped default migration left; nothing else would ever carry it.
+
+    A handoff's collections step restages instead of carrying an empty staging, so one left behind would
+    have the supervisor request that step at every handoff. A published store's intent keeps it, as
+    `discard_staging` does, and a failure here leaves it in place rather than hide the run's own outcome.
+    """
+    if not _staging_directories(root):
+        return
+    with suppress(OpError, CollectionStoreError, OSError), _migration_scope(root):
+        if _require_stageable(root) is None:
+            for directory in _staging_directories(root):
+                _discard(directory, empty_only=True)
+
+
+def _cutover(session, manager, fence_client, *, deadline, create_empty) -> dict:
     capability.require_collections_migrate()
     root = session.root
     session.verify_custody()
