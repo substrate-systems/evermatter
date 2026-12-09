@@ -1153,8 +1153,12 @@ def test_a_cell_workload_with_evermatter_names_needs_a_release_that_reads_them(k
     apply("workload-qualification.yaml")
     apply("workload-qualification-bindings.yaml")
 
-    def workload(kind: str, image: str, cell_id_name: str) -> dict[str, Any]:
-        spec = {"containers": [{"name": "cell", "image": image, "env": [{"name": cell_id_name, "value": "fixture"}]}]}
+    def workload(kind: str, image: str, cell_id_name: str, init_image: str | None = None) -> dict[str, Any]:
+        spec: dict[str, Any] = {
+            "containers": [{"name": "cell", "image": image, "env": [{"name": cell_id_name, "value": "fixture"}]}]}
+        if init_image:
+            spec["initContainers"] = [{"name": "cell-init", "image": init_image,
+                                       "env": [{"name": cell_id_name, "value": "fixture"}]}]
         metadata = {"name": "settings-fixture", "namespace": namespace}
         if kind == "Pod":
             return {"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": spec}
@@ -1172,6 +1176,11 @@ def test_a_cell_workload_with_evermatter_names_needs_a_release_that_reads_them(k
         for kind in ("Pod", "Job"):
             result = create(workload(kind, older, "EVERMATTER_CLOUD_CELL_ID"))
             assert _denied_by(IMAGE_POLICY, refusal, binding=IMAGE_POLICY)(result), _errors(result)
+            # An older cell-init beside a reader serving container would start outside Cloud mode the same way.
+            result = create(workload(kind, reader, "EVERMATTER_CLOUD_CELL_ID", init_image=older))
+            assert _denied_by(IMAGE_POLICY, refusal, binding=IMAGE_POLICY)(result), _errors(result)
+            result = create(workload(kind, reader, "EVERMATTER_CLOUD_CELL_ID", init_image=reader))
+            assert result.returncode == 0, _errors(result)
             for image, cell_id_name in ((older, "EXOMEM_CLOUD_CELL_ID"), (reader, "EVERMATTER_CLOUD_CELL_ID"),
                                         (reader, "EXOMEM_CLOUD_CELL_ID")):
                 result = create(workload(kind, image, cell_id_name))

@@ -75,10 +75,13 @@ spec:
     # the prefix of its first container's cell ID, so an older image named that way would start outside Cloud mode.
     # Only the release verifier writes the release map, so cellctl cannot choose the names for an image on its own.
     # An image missing from the map is refused by the first rule, so this one skips it rather than fail on the lookup.
+    # The floor covers init containers too: the platform policy holds cell-init to the same prefix, and no rule ties
+    # its image to the serving container's.
     - expression: >-
         !variables.pod.containers[0].?env.orValue([]).exists(e, e.name == 'EVERMATTER_CLOUD_CELL_ID') ||
-        !(variables.pod.containers[0].image in params.spec.images) ||
-        semver(params.spec.images[variables.pod.containers[0].image]).compareTo(semver('0.206.0')) >= 0
+        (variables.pod.containers + variables.pod.?initContainers.orValue([])).all(c,
+          !(c.image in params.spec.images) ||
+          semver(params.spec.images[c.image]).compareTo(semver('0.206.0')) >= 0)
       message: A cell workload that names its settings EVERMATTER_ needs an image qualified at release 0.206.0 or later.
     # Under the floor, a container that holds the repository credential may run only the fixed backup, restore,
     # original-offer or verification command, with no retention other than hourly or none. The vectors and checks
