@@ -143,7 +143,7 @@ async def bootstrap_database(stack: Stack) -> None:
         await database.execute("CREATE EXTENSION IF NOT EXISTS citext")
         await database.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")
         await database.execute("REVOKE ALL ON SCHEMA public FROM PUBLIC")
-        for role in ("substrate_app", "exomem_gateway", "exomem_cellctl"):
+        for role in ("substrate_app", "exomem_gateway", "exomem_cellctl", "exomem_executor"):
             await database.execute(f"GRANT USAGE ON SCHEMA public TO {role}")
         await database.execute(f"REVOKE CONNECT ON DATABASE {PG_DATABASE} FROM PUBLIC")
         for role in PG_ROLES:

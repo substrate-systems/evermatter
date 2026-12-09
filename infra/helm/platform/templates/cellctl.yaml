@@ -1181,6 +1181,8 @@ spec:
     - name: backupOrRestore
       expression: >-
         request.resource.resource == 'jobs' && variables.servingContainer.name in {{ include "exomem.celNames" $recoveryRoles }}
+    # A clone restore has an empty RESTIC_REPOSITORY and reads no object store; its closed environment therefore
+    # excludes the bucket key explicitly. Every other restic Job must carry that key.
     - name: cloneRestore
       expression: >-
         variables.servingContainer.name == 'restore' && '--from-clone' in variables.jobCommand
@@ -1257,7 +1259,8 @@ spec:
     # This is the environment of the fixed restic entry points. Other AWS and process settings are outside it.
     - name: resticEnvironment
       expression: >-
-        ['RESTIC_REPOSITORY', 'RESTIC_PASSWORD', 'RESTIC_CACHE_DIR', 'TMPDIR', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'] +
+        ['RESTIC_REPOSITORY', 'RESTIC_PASSWORD', 'RESTIC_CACHE_DIR', 'TMPDIR'] +
+        (variables.cloneRestore ? [] : ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY']) +
         (variables.servingContainer.name == 'restic-verify' ? [] : ['EXOMEM_CLOUD_CELL_ID'] + variables.backupAnchors.map(name, name))
     {{- end }}
     # add-cloud-media-store D8: the media keys of the cell Secret, and the ones each pod
@@ -1462,6 +1465,13 @@ spec:
         variables.podSpec.?serviceAccountName.orValue('') != 'exomem-export-worker'
         {{- end }}
       message: Only a protected export Job in a namespace that enrolment labelled may take the export worker account and its executor credential.
+    # Enrolment replaces the plaintext export path in a labelled namespace. A Job labelled as the legacy upload
+    # there may exist only as the protected upload, which the export worker account and projection already pin.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        !variables.protectedExportsNamespace || variables.protectedExport ||
+        variables.podLabels[?'exomem.io/cell-job'].orValue('') != 'export'
+      message: A namespace enrolled for protected exports admits no legacy plaintext export Job.
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
         !(variables.servingContainer.name in {{ include "exomem.celNames" $preparationRoles }}) ||
@@ -1715,11 +1725,14 @@ spec:
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
         !(variables.servingContainer.name in {{ include "exomem.celNames" $resticRoles }}) ||
-        (variables.backupCredentialSecret in variables.backupRepositories &&
+        (variables.cloneRestore ?
           variables.servingContainer.env.all(e,
-            (e.name != 'AWS_SECRET_ACCESS_KEY' || e.valueFrom.secretKeyRef.name == variables.backupCredentialSecret) &&
-            (e.name != 'RESTIC_REPOSITORY' || (!has(e.valueFrom) &&
-              (variables.cloneRestore ? e.?value.orValue('') == '' :
+            !(e.name in ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY']) &&
+            (e.name != 'RESTIC_REPOSITORY' || (!has(e.valueFrom) && e.?value.orValue('') == ''))) :
+          (variables.backupCredentialSecret in variables.backupRepositories &&
+            variables.servingContainer.env.all(e,
+              (e.name != 'AWS_SECRET_ACCESS_KEY' || e.valueFrom.secretKeyRef.name == variables.backupCredentialSecret) &&
+              (e.name != 'RESTIC_REPOSITORY' || (!has(e.valueFrom) &&
                 e.value == variables.backupRepositories[variables.backupCredentialSecret] + variables.namespaceName.substring(9))))))
       message: A cell backup, restore or verification must pair its own configured repository with the corresponding credentials.
     - expression: >-

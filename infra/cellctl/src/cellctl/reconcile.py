@@ -761,7 +761,7 @@ class ClusterConfig:
     def export_executor_for(self, observation: ClusterObservation) -> str:
         """The executor URL for a cell's protected exports; "" until the switch is on and enrolment labelled the
         namespace. It is not part of the render digest: only an export applies the policy and Jobs that use it."""
-        return self.export_executor_url if observation.namespace_protected_exports else ""
+        return (self.export_executor_url if observation.namespace_protected_exports and self.enforce_pod_templates else "")
 
     def media_slot_for_cell(self, cell_id: str) -> str:
         selected = self.media_slot_all_cells or cell_id in self.media_slot_cell_ids

@@ -1,12 +1,10 @@
 """The label sets a cell write can carry, for admission tooling that must match a selector against them.
 
 `python -m cellctl.cell_labels` prints `{"objects": [...], "namespaces": [...]}`: the labels of every
-object cellctl renders for a cell's StatefulSet and Jobs — serving, backup, restore and clone-restore,
-restic verification, prepare, catalogue build, original offer, import, and every export step (pause,
-pack, upload, verify) — and of each namespace shape `render_cell_namespace` produces. cellctl renders no
-other Namespace kind, so the cell namespace is the only namespace a cell write can land in. The list of
-builders below is the enumeration of cell writes; there is no narrower registry of `exomem.io/cell-job`
-kinds to derive it from.
+object a cell write renders for a cell's StatefulSet and Jobs — serving, backup, restore and clone-restore,
+the scratch restore, restic verification, prepare, catalogue build, original offer, import, and every export
+step (pause, pack, upload, verify) — and of the cell and scratch namespace shapes. The Job kinds come from
+the one registry in `cellctl.manifests`; the restore tooling reuses those renderers for its scratch writes.
 """
 
 from __future__ import annotations
@@ -73,11 +71,20 @@ def _documents(spec: CellManifestSpec) -> list[dict]:
                            archive_bytes=1, archive_sha256="a" * 64, archive_version_id="v1")
     size = ExportSize(max_bytes=GIB, part_bytes=GIB, parts=1)
     job_store = {"bucket_name": "backups", "endpoint": _ENDPOINT}
+    namespace = render_cell_namespace(spec.cell_id, media_edge_access=True)
+    scratch_namespace = json.loads(json.dumps(namespace))
+    scratch_namespace["metadata"]["name"] = f"exo-scratch-{spec.cell_id}-01234567"
+    scratch_namespace["metadata"]["labels"].pop("exomem.io/cloud-cell")
+    scratch_namespace["metadata"]["labels"]["exomem.io/scratch-of"] = spec.cell_id
+    scratch_restore = json.loads(json.dumps(render_restore_job(spec, **job_store, snapshot_id="a" * 64)))
+    scratch_restore["metadata"]["namespace"] = scratch_namespace["metadata"]["name"]
     return render_cell_manifests(spec) + [
-        render_cell_namespace(spec.cell_id, media_edge_access=True),
+        namespace,
+        scratch_namespace,
         render_backup_job(spec, **job_store),
         render_restore_job(spec, **job_store, snapshot_id="a" * 64),
         render_clone_restore_job(spec, snapshot_claim="snapshot-claim"),
+        scratch_restore,
         render_restic_verify_job(spec, **job_store, attempt_id="a" * 32, part=1, total=1,
                                  download_kib_per_second=1, deadline_seconds=60, start_before=0,
                                  statefulset_uid=_UUID),

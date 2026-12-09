@@ -168,3 +168,20 @@ async def test_a_request_beyond_the_routes_capacity_is_told_to_come_back() -> No
         await asyncio.gather(*calls)
 
     assert [(reply.status_code, reply.headers["retry-after"]) for reply in busy] == [(429, "1")]
+
+
+async def test_a_missing_staging_secret_leaves_the_executor_up_and_refuses_only_the_export_steps() -> None:
+    config = service.ExecutorConfig.from_env(_env(**{
+        service.STAGING_ENDPOINT_ENV: "https://s3.example.test",
+        service.STAGING_BUCKET_ENV: "staging-bucket",
+        service.EXPORT_TTL_ENV: "24",
+    }))
+
+    assert config.staging is not None and not config.staging.available
+    app = service.executor_app(*service.unavailable_export_routes(CollectorRegistry()))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://executor") as client:
+        health = await client.get("/healthz")
+        refused = await client.post("/internal/v1/export/admit", json={})
+
+    assert health.status_code == 200
+    assert refused.status_code == 503 and refused.json() == {"code": "EXPORT_EXECUTOR_STAGING_UNAVAILABLE"}

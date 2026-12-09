@@ -425,11 +425,16 @@ class ProtectedExports:
         part = _integer(call.body["part"], 1, MAX_PARTS)
         if attempt.captured_at is None:
             raise _Stop(Outcome.UNAVAILABLE)  # the pause has not finished its copy: ask again
-        bound = await self._store.bind_upload(call.export_id, call.pod_uid)
-        if bound is None:
-            raise _Stop(Outcome.ENDED)
-        if bound.upload_pod_uid != call.pod_uid:
-            raise PodRefused("another upload Pod already sent this export's parts")
+        if attempt.upload_pod_uid == call.pod_uid:
+            # One attempt's upload binding is immutable, so the remaining thousand parts reread it rather than
+            # rewrite the same row. The first part, or one whose first answer was lost before this read, still binds.
+            bound = attempt
+        else:
+            bound = await self._store.bind_upload(call.export_id, call.pod_uid)
+            if bound is None:
+                raise _Stop(Outcome.ENDED)
+            if bound.upload_pod_uid != call.pod_uid:
+                raise PodRefused("another upload Pod already sent this export's parts")
         upload_id = bound.upload_id
         if upload_id is None:
             created = await self._storage.create(call.cell_id, str(call.export_id))

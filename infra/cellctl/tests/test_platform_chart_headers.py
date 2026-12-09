@@ -1768,6 +1768,35 @@ def test_closed_workloads_admit_a_job_role_only_with_the_rules_that_pin_its_envi
         assert (pins_environment and pins_volumes) == (role in admitted), (role, pins_environment, pins_volumes)
 
 
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_clone_restore_alone_drops_the_bucket_key_from_the_closed_restic_environment() -> None:
+    """The failure: cloneRestore stops meaning the fixed --from-clone command, or a duplicate variable shadows it,
+    and admission either refuses the real clone restore or admits any other restore with an empty repository."""
+    documents = _helm_template(
+        *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+    )
+    spec = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")["spec"]
+    names = [variable["name"] for variable in spec["variables"]]
+    assert len(names) == len(set(names))
+    variables = {variable["name"]: "".join(variable["expression"].split()) for variable in spec["variables"]}
+    assert "variables.servingContainer.name=='restore'&&'--from-clone'invariables.jobCommand" in variables["cloneRestore"]
+    assert "(variables.cloneRestore?[]:['AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY'])+" in variables["resticEnvironment"]
+    credential_rule = "".join(next(
+        rule["expression"] for rule in spec["validations"]
+        if "pair its own configured repository" in rule["message"]
+    ).split())
+    assert ("variables.cloneRestore?variables.servingContainer.env.all(e,"
+            "!(e.namein['AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY'])") in credential_rule
+    assert "e.?value.orValue('')==''" in credential_rule
+
+
 def _cel_vectors(expression: str) -> list[list[str]]:
     """The JSON list literals of a CEL expression, as data. The chart writes `&` as `\\u0026`; decoding removes the difference."""
     decoder, vectors, index = json.JSONDecoder(), [], 0

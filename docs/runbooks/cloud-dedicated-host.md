@@ -1047,7 +1047,7 @@ on a disposable cluster.
    - for the first selection of an agent token, the old credential is the selected server token's escrow file, for example `k3s-server-token.v1.sops.json`, because agents used the server token until an agent token was set. The new token is `k3s-agent-token.v1.sops.json`.
 
    ```bash
-   escrow=infra/secrets/escrow/k3s-agent-token.v1.sops.json
+   escrow=infra/secrets/escrow/k3s-agent-token.v2.sops.json
    sops decrypt --extract '["token"]' "$escrow" \
      | ssh exomem-admin@<server> 'read -r token; printf "user = \"node:%s\"\n" "$token" \
        | sudo curl -sS -o /dev/null -w "%{http_code}\n" -K - \

@@ -155,6 +155,7 @@ class Context:
     report: Report
     cli_image: str | None = None
     owner_export_image: str | None = None
+    relay_throughput: bool = False
     operator_restore_abort: bool = False
     # The large-import mode (large_import.py): the plan to run after provisioning, which
     # also sets the cell's volume size on the local storage class.
@@ -1388,6 +1389,15 @@ async def run_steps(ctx: Context, *, only: set[int] | None = None) -> None:
 
             with stage(ctx.report, "owner_export"):
                 await run_export(ctx, ctx.owner_export_image)
+        if number == 2 and ctx.relay_throughput:
+            from .relay_throughput import run_measurement
+
+            with stage(ctx.report, "relay_throughput"):
+                if record.status != PASSED:
+                    raise StepFailure("the relay measurement needs the provisioned cell, and step 2 did not pass")
+                if ctx.images.protected_executor is None:
+                    raise StepFailure("the relay measurement needs the protected executor image")
+                await run_measurement(ctx, ctx.images.protected_executor)
         if number == 2 and ctx.large_import is not None:
             from .large_import import run_large_import
 
