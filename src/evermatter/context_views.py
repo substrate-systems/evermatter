@@ -170,6 +170,8 @@ _MATCH_OF_STATUS = {  # nosemgrep: ep-word-set -- Fixed anchor statuses of the a
 
 #: The current-state resolver's wire fields, with the statement first and its attribution after it.
 STATE_FIELDS = ("statement", "as_of", "source", "path")  # nosemgrep: ep-word-set -- Fixed current-state wire fields.
+#: A row's state that the request budget kept this call from reading: unknown, not a proved absence of state.
+STATE_UNREAD_FOR_BUDGET = {"state": "unavailable", "reason": "budget"}
 
 _TOKEN_VERSION = 1
 _NOT_FOUND = "NOT_FOUND: memory identifier is unavailable"
@@ -973,6 +975,9 @@ def map_item_line(item: Mapping[str, Any]) -> str:
         details = [f"{key}: {state[key]}" for key in STATE_FIELDS[1:] if state.get(key)]
         if details:
             text += " (" + "; ".join(details) + ")"
+    elif isinstance(state, Mapping) and state.get("state") == STATE_UNREAD_FOR_BUDGET["state"] and state.get("reason"):
+        # The hook renders this marker too (`_map_item_parts`), so the line is charged for it here.
+        text += f"; state unavailable ({state['reason']})"
     ref = item.get("profile") if item["kind"] == KIND_ANCHOR and not item.get("path") else item["ref"]
     return f"{text} [{ref or item['ref']}]"
 
@@ -2045,8 +2050,9 @@ def _slice_within(
         if row.kind not in (KIND_ANCHOR, KIND_COLLECTION):
             return
         if not readable:
-            if budget_cut:
-                states.setdefault(row.entry_id, {"state": "unavailable", "reason": "budget"})
+            # Only a row with an anchor could have had a state, so only it is marked unread.
+            if budget_cut and anchors is not None and anchors.get(row.entry_id) is not None:
+                states.setdefault(row.entry_id, dict(STATE_UNREAD_FOR_BUDGET))
             return
         try:
             if anchors is None:
@@ -2055,13 +2061,15 @@ def _slice_within(
             if anchor is not None:
                 states.update(_anchor_states(prepared.root, (anchor,), prepared.caller, index.token()))
         except working_set_index.ManifestReadBudgetExhausted:
-            states[row.entry_id] = {"state": "unavailable", "reason": "budget"}
+            # The states already read stay: each was decided by its own read and the clock says nothing against it.
+            states[row.entry_id] = dict(STATE_UNREAD_FOR_BUDGET)
             budget_cut = True
             readable = False
         except (
             egress.ReaderViewUnavailable,
             lifecycle_statuses.ClassificationUnavailable,
         ):
+            # What a caller may see is now undecided, so a state read under the earlier view is no longer vouched for.
             states.clear()
             readable = False
 
