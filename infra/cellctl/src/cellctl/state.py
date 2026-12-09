@@ -292,6 +292,15 @@ NODE_CORE_ABSENT = "absent"
 
 
 @dataclass(frozen=True)
+class NewestEtcdSnapshots:
+    """When the newest usable K3s etcd snapshot of each kind was taken: one held on a node, and one copied to the
+    snapshot bucket. None means no usable record of that kind exists, which is not the same as an old one."""
+
+    node_local: datetime | None
+    bucket: datetime | None
+
+
+@dataclass(frozen=True)
 class NodeCustody:
     """The swap and core dump state of the node that runs a cell's pod, as that node's role last
     converged it. Both are "unknown" when the pod is unscheduled, its node is gone, or the node
@@ -411,6 +420,14 @@ class ClusterObservation:
     ready_pod_image: str | None = None
     # The ready pod's own address: cellctl reads the cell's health-only port there.
     ready_pod_ip: str | None = None
+    # automate-cloud-releases D10: the current revision's pod's address and its containers' restart total, whatever
+    # its readiness; None without such a pod.
+    target_pod_ip: str | None = None
+    target_pod_restarts: int | None = None
+    # automate-cloud-releases D10: what this pass read of the waiting target's catalogue rebuild
+    # (cell_readiness.rebuild_evidence; None unread), and when it last showed progress (from the StatefulSet).
+    target_rebuild_evidence: str | None = None
+    statefulset_rebuild_seen_at: datetime | None = None
     init_running: bool = False
     # N5/D4: this pod's cell-init already completed once, in an earlier pod
     # sandbox (a node reboot recreates the sandbox and re-runs it), and
@@ -495,6 +512,9 @@ class Decision:
     # automate-cloud-releases D4/D3: the attempt's pinned target, and its phase.
     upgrade_target: str | None = None
     upgrade_phase: str | None = None
+    # automate-cloud-releases D10: when the waiting target last showed catalogue rebuild progress, kept on the
+    # StatefulSet so a cellctl restart keeps it.
+    rebuild_seen_at: datetime | None = None
 
     # D6/D8 backup backoff (exomem.io/backup-retry-after): set to start a new
     # backoff, or clear_backup_retry_after=True to reset it on success. When

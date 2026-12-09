@@ -89,9 +89,13 @@ def build_reconcile_config() -> ReconcileConfig:
     # vault's catalogue can answer "warming" for many minutes, and a deadline missed
     # restores the cell and pauses the rollout, so a guessed value would do harm. The
     # chart owns the number and its bounds; cellctl refuses to start without it.
-    kwargs: dict[str, object] = {
-        "upgrade_ready_deadline": timedelta(minutes=_positive_integer_env("CELLCTL_UPGRADE_READY_DEADLINE_MINUTES"))
-    }
+    ready_deadline = timedelta(minutes=_positive_integer_env("CELLCTL_UPGRADE_READY_DEADLINE_MINUTES"))
+    # automate-cloud-releases D10: the cap on a wait that a catalogue rebuild extends, from the chart too. A cap
+    # below the readiness deadline would end every attempt at the cap and never extend one.
+    rebuild_deadline = timedelta(minutes=_positive_integer_env("CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES"))
+    if rebuild_deadline < ready_deadline:
+        raise SystemExit("cellctl: CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES is below CELLCTL_UPGRADE_READY_DEADLINE_MINUTES")
+    kwargs: dict[str, object] = {"upgrade_ready_deadline": ready_deadline, "upgrade_rebuild_deadline": rebuild_deadline}
     # D3: the init deadline stays a 10-minute default (not pinned exactly by the
     # design), but is configurable per the coordinator's ruling rather than hardcoded.
     minutes_raw = os.environ.get("CELLCTL_INIT_DEADLINE_MINUTES")
@@ -246,7 +250,7 @@ def build_alert_thresholds() -> AlertThresholds:
     observability contract (`alerts.pending_operation_warn_seconds`,
     `alerts.pvc_reserved_free_bytes`, `alerts.recall_lag_warn_seconds`,
     `alerts.rollout_held_warn_seconds`, `alerts.rollout_stalled_warn_seconds`,
-    `alerts.canary_wait_warn_seconds`). A missing or invalid value fails cellctl at
+    `alerts.canary_wait_warn_seconds`, `alerts.etcd_snapshot_warn_age_seconds`). A missing or invalid value fails cellctl at
     startup: with no default in code, the contract is the only place each number
     lives, and a guessed one would alert wrongly."""
 
@@ -258,6 +262,7 @@ def build_alert_thresholds() -> AlertThresholds:
         rollout_held_after=timedelta(seconds=_positive_integer_env("CELLCTL_ROLLOUT_HELD_WARN_SECONDS")),
         rollout_stalled_after=timedelta(seconds=_positive_integer_env("CELLCTL_ROLLOUT_STALLED_WARN_SECONDS")),
         canary_wait_after=timedelta(seconds=_positive_integer_env("CELLCTL_CANARY_WAIT_WARN_SECONDS")),
+        etcd_snapshot_stale_after=timedelta(seconds=_positive_integer_env("CELLCTL_ETCD_SNAPSHOT_WARN_AGE_SECONDS")),
     )
 
 

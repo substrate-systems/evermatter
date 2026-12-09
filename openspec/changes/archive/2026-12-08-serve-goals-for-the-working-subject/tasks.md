@@ -39,7 +39,7 @@
   - a double listing is refused at bind;
   - a hand-edited double listing loads, matches neither project, keeps every other project's domains and raises a finding in the audit.
 - [x] 5.2 Hook tests: two remote spellings give one key; no `origin` sends none; the remote never appears in the attribution; a refused session fetch retries once without `repository` and the folder key, and a second refusal injects the activation text alone.
-- [ ] 5.3 Latency: the change's added server-side cost on the empty-turn `recall_context` call, paired in one process with and without `repository` (the profile served), on the load drill's 20,000-page vault. The bar is an upper bound of at most 25 ms on the 95% bootstrap interval of the paired difference.
+- [x] 5.3 Latency: the change's added server-side cost on the empty-turn `recall_context` call, paired in one process with and without `repository` (the profile served), on the load drill's 20,000-page vault. The bar is an upper bound of at most 25 ms on the 95% bootstrap interval of the paired difference.
 - [x] 5.4 Real models: Claude Code (Sonnet, subscription) with the installed hook, two repeats per arm, judged blind against one constraint per case, held-out half, per-case difference with a bootstrap interval.
   - Repository and folder cases: unbound before, bound after.
   - Named-subject cases: profile served in both arms, framing only.

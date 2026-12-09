@@ -2464,6 +2464,7 @@ def test_cellctl_is_given_the_upgrade_window_and_rollout_alert_values_the_chart_
     assert thresholds.rollout_held_after == timedelta(seconds=alerts["rollout_held_warn_seconds"])
     assert thresholds.rollout_stalled_after == timedelta(seconds=alerts["rollout_stalled_warn_seconds"])
     assert thresholds.canary_wait_after == timedelta(seconds=alerts["canary_wait_warn_seconds"])
+    assert thresholds.etcd_snapshot_stale_after == timedelta(seconds=alerts["etcd_snapshot_warn_age_seconds"])
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
@@ -2488,6 +2489,13 @@ def test_cellctl_is_given_the_upgrade_readiness_deadline_the_chart_sets(monkeypa
 
     changed = _cellctl_env(_helm_template("--set", "cellctl.upgradeReadyDeadlineMinutes=45"))
     assert changed[name] == "45"
+    # automate-cloud-releases D10: the rebuild cap reaches cellctl too.
+    assert build_reconcile_config().upgrade_rebuild_deadline == ReconcileConfig().upgrade_rebuild_deadline
+    rebuild = _cellctl_env(_helm_template("--set", "cellctl.upgradeRebuildDeadlineMinutes=300"))
+    assert rebuild["CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES"] == "300"
+    refused = _helm_render("--set", "cellctl.upgradeReadyDeadlineMinutes=60",
+                           "--set", "cellctl.upgradeRebuildDeadlineMinutes=45")
+    assert refused.returncode != 0 and "upgradeRebuildDeadlineMinutes must not be below" in refused.stderr
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")

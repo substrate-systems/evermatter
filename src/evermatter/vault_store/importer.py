@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
 from .. import (
+    foreground_priority,
     held_fs,
     lexstore,
     media_capacity,
@@ -344,7 +345,9 @@ class Importer:
             seen: set[str] = set()
             clean: dict[str, tuple[held_fs.FileVersion, str]] = {}
             differing: list[str] = []
-            for owned in ownership.iter_owned(self._root, on_skip=skipped.append, include_relations=True):
+            owned_files = ownership.iter_owned(self._root, on_skip=skipped.append, include_relations=True)
+            # Inside a periodic sweep's bulk pass, give way to requests between files (file_watcher).
+            for owned in foreground_priority.yielding_in_bulk(owned_files):
                 rel = owned.rel
                 seen.add(rel)
                 binary = ownership.classify(rel) is ownership.Ownership.BINARY
@@ -1271,7 +1274,7 @@ class Importer:
                 row[0] for row in view.connection.execute("SELECT path FROM store_pages")
             )
         judged: set[str] = set()
-        for rel, content_hash in rows:
+        for rel, content_hash in foreground_priority.yielding_in_bulk(rows):
             if self._owned_or_not_markdown(rel, held):
                 continue
             judged.add(rel)
@@ -1287,7 +1290,7 @@ class Importer:
         report.corpus_seconds = time.monotonic() - started
         report.corpus_files = len(corpus)
         walked = [vault.relative_posix(path, self._root) for path in corpus]
-        for rel in (*walked, *self._layer_pages()):
+        for rel in foreground_priority.yielding_in_bulk((*walked, *self._layer_pages())):
             if rel in judged or self._owned_or_not_markdown(rel, held):
                 continue
             judged.add(rel)  # both walks reach a layer page that the corpus holds

@@ -639,6 +639,34 @@ says how an opening ends. Run this procedure on the node with its admin kubeconf
 Expected result: the reaper logs `deleted <n> binding(s)`, step 1 lists no overdue binding,
 and a `RESOLVED: break-glass-overdue` email follows within a few minutes.
 
+## Etcd snapshots stale
+
+cellctl emails `etcd-snapshots-stale` while the newest usable K3s etcd snapshot on a node, or the newest copy in the
+snapshot bucket, is older than `alerts.etcd_snapshot_warn_age_seconds` in `infra/contracts/observability-v1.json`.
+It also fires while no usable record of either kind exists. The bound is 7200 seconds, four of K3s's 30-minute
+snapshot intervals, so one restart or one slow upload alone does not fire it. A usable record has `readyToUse` and a
+creation time. A failed snapshot or upload leaves a record that does not count. The email names neither kind. When
+cellctl cannot list the records, it leaves the alert as it stands and logs the error. A lost server restores from the
+newest snapshot ([cloud-node-loss.md](cloud-node-loss.md)), so each stale hour widens what a restore loses. A new
+cluster raises the alert until its first snapshot and upload finish, up to 30 minutes after K3s starts; step 5 takes
+that snapshot at once. Run steps 2 to 5 on the K3s server.
+
+1. Read what cellctl saw: `kubectl -n exomem-cloud logs deployment/cellctl | grep etcd-snapshots-stale`. A line with `could not be listed` names the API error to fix first.
+2. List the newest records. Each line shows the creation time, `bucket` or `node`, readiness and the error.
+
+   ```bash
+   k3s kubectl --kubeconfig "${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}" get etcdsnapshotfiles.k3s.cattle.io -o json |
+   jq -r '.items | sort_by(.status.creationTime) | .[-12:][] |
+     [.status.creationTime, (if .spec.s3 then "bucket" else "node" end), (.status.readyToUse | tostring), (.status.error.message // "")] | @tsv'
+   ```
+
+3. If no new record appears, the schedule stopped. Read `systemctl status k3s` and `journalctl -u k3s --since "3 hours ago" | grep -i snapshot`.
+4. If `node` records are new and `bucket` records are not ready, the upload fails. Read the error column, then check the bucket, its endpoint and the upload key in `/etc/rancher/k3s/etcd-s3.env`. [Rotate the server token and etcd upload key](#rotate-the-server-token-and-etcd-upload-key) replaces the key.
+5. After the fix, take a snapshot now: `sudo /usr/local/sbin/exomem-k3s-etcd-snapshot save --name alert-check`.
+
+Expected result: step 2 lists a new `node` and a new `bucket` record, both with `true`. A
+`RESOLVED: etcd-snapshots-stale` email follows within about ten minutes.
+
 ## Move a cell to a new claim
 
 A planned move takes a serving cell off its volume without losing a write.
@@ -711,7 +739,10 @@ readiness deadline (`cellctl.upgradeReadyDeadlineMinutes` in
 rolls back a cell that is not ready within it after its start. Compare it with
 the time from the restore's end to `ready`, which `kubectl -n "$NS" get events`
 shows. If the restart comes close to the deadline, raise it (the chart accepts
-5 to 120) before the next upgrade.
+5 to 120) before the next upgrade. A target that is still rebuilding its
+catalogue at the deadline keeps waiting, up to
+`cellctl.upgradeRebuildDeadlineMinutes` (240 by default), while its readiness
+answer shows the rebuild under way; cellctl's log has one line for each step.
 No alert fires while a cell waits out this deadline: `cell-unavailable` skips a
 cell under a hold, so a broken image stays down until the restore with only the
 rollout pause to show it.

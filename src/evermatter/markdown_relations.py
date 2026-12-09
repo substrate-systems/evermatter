@@ -46,6 +46,12 @@ def bullet_marker_length(line: str) -> int:
     return max(0, line.find(content)) if content else 0
 
 
+def opens_list_item(line: str) -> bool:
+    """Whether CommonMark reads ``line`` as a list item, including one whose content is itself code."""
+    tokens = _LIST_PARSER.parse(line)
+    return bool(tokens) and tokens[0].type in ("bullet_list_open", "ordered_list_open")
+
+
 def retype_relation(line: str, relation_type: str) -> str:
     """Replace only a parsed relation token, retaining the authored link and spacing."""
     match = _LEGACY_RE.match(line)

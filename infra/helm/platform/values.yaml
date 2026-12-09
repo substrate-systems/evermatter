@@ -25,7 +25,7 @@ scheduler:
       servesCloud: true
 
 observability:
-  contractSha256: a9061af1bd2708b8d653a6f3b39d16696fc1131650b0f69c37dbe06253d13130
+  contractSha256: 3f555d74a4db259929244aed0316948af888e90a84c93d236033f77b515eefd4
   alertDeliverySecretName: exomem-hosted-alert-delivery
   alertDeliverySecretKey: url
 
@@ -228,6 +228,13 @@ cellctl:
   # cell, longer on a larger vault. A broken image keeps the canary cell down for the
   # whole deadline. The schema allows 5 to 120.
   upgradeReadyDeadlineMinutes: 30
+  # automate-cloud-releases D10: past upgradeReadyDeadlineMinutes, an attempt keeps waiting while its target's
+  # readiness answer shows a catalogue rebuild in progress, no failed repair and no restart; this caps that
+  # wait, counted from the target's start. 240 covers a rebuild of a vault several times the 20,000-page load
+  # target on a node slower than the one it was measured on; task 6.1 of automate-cloud-releases revisits it from
+  # a production attempt's step log. The schema allows 30 to 720, and cellctl refuses a value below
+  # upgradeReadyDeadlineMinutes.
+  upgradeRebuildDeadlineMinutes: 240
   # warm-cell-catalogue D2: the rehearsal measured 12,000-note builds at 129 to 223 s, a CPU
   # peak of 1.0 to 1.5 cores and 117 MB of anonymous memory (memory.peak 1.9 GB with page cache).
   # Requests cover steady progress and non-reclaimable memory with headroom; the limits cover the
