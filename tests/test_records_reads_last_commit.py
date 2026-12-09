@@ -1689,21 +1689,35 @@ def test_a_stop_while_background_work_holds_the_vault_boundary_waits_and_hands_o
     failed the stop with COLLECTION_STORE_FLUSH_PENDING."""
     server = runtime._server(service.root)
     pending_takeover(server, monkeypatch)
-    held, finish = threading.Event(), threading.Event()
+    held, retried = threading.Event(), threading.Event()
+    try_release, refusals = writer_lease.LeaseManager._try_release_unadmitted_store, []
+
+    def observed_release(self, *args, **kwargs):
+        released = try_release(self, *args, **kwargs)
+        if released is None and kwargs["closing"]:  # the stop's own try met the busy boundary
+            refusals.append(released)
+            if len(refusals) == 2:
+                retried.set()
+        return released
+
+    monkeypatch.setattr(writer_lease.LeaseManager, "_try_release_unadmitted_store", observed_release)
 
     def background_work():
         with server.manager._mutation_coordinator_for(service.root).hold(
                 operation="reconcile_views", holder_kind="background"):
             held.set()
-            finish.wait(0.3)
+            # Hold until the stop has tried again after a refusal: a stop that tries once never
+            # does, and fails while the hold stands. A timer could end first on a slow runner.
+            retried.wait(5)
 
     worker = threading.Thread(target=background_work)
     worker.start()
     try:
         assert held.wait(5)
         service.stop()
+        assert retried.is_set()
     finally:
-        finish.set()
+        retried.set()
         worker.join(5)
 
 
