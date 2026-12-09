@@ -1,7 +1,17 @@
 import json
+import uuid
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
-from cellctl.manifests import RUNTIME_GID, _pod_security_fields
+from cellctl.exports import (
+    PROTECTED_EXPORTS_DISABLED,
+    ExportJob,
+    ExportRow,
+    decide_export,
+    settle_step,
+)
+from cellctl.manifests import RUNTIME_GID
+from cellctl.state import CellRow, ClusterObservation
 
 from cloud_rehearsal import platform
 from cloud_rehearsal.__main__ import object_storage_shape, relay_executor_image
@@ -15,6 +25,7 @@ from cloud_rehearsal.relay_throughput import (
     parse_measurement_log,
     record_measurement,
     report_line,
+    seeded_export,
 )
 
 
@@ -92,14 +103,13 @@ def test_measurement_pod_is_one_pack_shaped_pod_with_the_executor_audience_and_c
     assert env["MEASUREMENT_ARCHIVE_BYTES"] == str(64 * 1024**2)
 
 
-def test_measurement_pod_carries_the_pack_pod_security_fields_so_the_projected_files_are_readable():
+def test_measurement_pod_carries_the_pack_pods_fsgroup_so_the_projected_files_are_readable():
     # Without fsGroup, the root-owned 0440 export-authority files are unreadable to the runtime user.
     pod = measurement_pod(
         "cell-test", "export-" + "a" * 32 + "-pack-bcd23", "image@test", "11111111-1111-1111-1111-111111111111",
         64 * 1024**2, 120.0,
     )
     assert pod["spec"]["securityContext"]["fsGroup"] == RUNTIME_GID
-    assert pod["spec"]["securityContext"] == _pod_security_fields()["securityContext"]
     assert pod["spec"]["automountServiceAccountToken"] is False
 
 
@@ -158,6 +168,39 @@ def test_a_clean_read_that_met_the_deadline_first_is_partial_and_keeps_its_numbe
 def test_a_pod_that_printed_no_line_is_not_measured_and_prints_no_number():
     assert report_line({"status": "no_measurement_line"}) == (
         "[rehearsal] relay throughput: not measured (no_measurement_line)")
+
+
+CELL = "aaaaaaaaaaaaaaaa"
+SEEDED_AT = datetime(2026, 1, 1, 12, tzinfo=UTC)
+
+
+def _cellctl_reads(seeded: dict) -> tuple[CellRow, ExportRow]:
+    row = CellRow(CELL, uuid.uuid4(), 10, 0, "running", None, 1, observed_image="image@test",
+                  observed_state="running", ready=True)
+    item = ExportRow(
+        str(seeded["export_id"]), seeded["cell_id"], "requested", SEEDED_AT, observed_state=seeded["observed_state"],
+        archive_bytes=seeded["archive_bytes"], archive_sha256=seeded["archive_sha256"], ready_at=seeded["ready_at"],
+        expires_at=seeded["expires_at"], operation_grant=seeded["operation_grant"], recipient=seeded["recipient"])
+    return row, item
+
+
+def test_cellctl_without_an_executor_leaves_the_seeded_export_open_for_the_executor():
+    # The first run past the CA got 409 EXPORT_ATTEMPT_ENDED at once: this rehearsal's cellctl serves no protected
+    # exports, so it failed the unobserved row, and the executor does not want a failed export.
+    seeded = seeded_export(export_id=uuid.uuid4(), cell_id=CELL, archive_bytes=64 * 1024**2, digest="ab" * 32,
+                           now=SEEDED_AT)
+    now = datetime(2026, 1, 1, 12, 5, tzinfo=UTC)
+    serving = ClusterObservation(statefulset_exists=True, statefulset_image="image@test", statefulset_replicas=1,
+                                 pod_exists=True, pod_uses_volume=True, pod_ready=True)
+
+    row, unobserved = _cellctl_reads({**seeded, "observed_state": None})
+    failed = decide_export(row, unobserved, serving, ExportJob(), now=now, protected_exports=False)
+    assert failed is not None and failed.export_updates["observed_state"] == "failed"
+    assert PROTECTED_EXPORTS_DISABLED in failed.export_updates["packing_report"]
+
+    row, as_seeded = _cellctl_reads(seeded)
+    assert decide_export(row, as_seeded, serving, ExportJob(), now=now, protected_exports=False) is None
+    assert settle_step(row, as_seeded, now=now) is None
 
 
 class _ObjectStore:

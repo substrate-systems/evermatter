@@ -273,16 +273,38 @@ def measurement_pod(namespace: str, pod_name: str, image: str, export_id: str, a
     }
 
 
+# The seeded request and attempt stay open for this long: far past the measurement's own deadline.
+ATTEMPT_WINDOW = timedelta(hours=1)
+
+
+def seeded_export(*, export_id: uuid.UUID, cell_id: str, archive_bytes: int, digest: str,
+                  now: datetime) -> dict[str, Any]:
+    """The export row the measurement seeds, as the columns it sets.
+
+    It is `ready`, not left unobserved: this rehearsal's cellctl serves no protected exports, so it fails a
+    protected row it finds unobserved (exports.decide_export, PROTECTED_EXPORTS_DISABLED). The executor then
+    answers every call 409 EXPORT_ATTEMPT_ENDED, because a failed export is no longer wanted
+    (cloud_export_executor._wanted, _open_attempt). A `ready` row is one cellctl leaves alone until its
+    `expires_at` (exports.settle_step), and the executor still wants it while its attempt is unpublished."""
+    return {
+        "export_id": export_id, "cell_id": cell_id, "recipient": "age1" + "q" * 58,
+        "operation_grant": "rehearsal-measurement-grant", "observed_state": "ready",
+        "archive_bytes": archive_bytes, "archive_sha256": digest, "ready_at": now, "expires_at": now + ATTEMPT_WINDOW,
+    }
+
+
 async def seed_attempt(ctx: Context, *, cell_id: str, export_id: uuid.UUID, pod_uid: str, version_id: str,
                        archive_bytes: int, digest: str) -> None:
     binding_id = uuid.uuid4()
     now = datetime.now(UTC)
+    export = seeded_export(export_id=export_id, cell_id=cell_id, archive_bytes=archive_bytes, digest=digest, now=now)
     await ctx.execute(
         "UPDATE exomem_cloud_cells SET encrypted_exports_enrolled_at = COALESCE(encrypted_exports_enrolled_at, now())"
         " WHERE cell_id = $1", cell_id)
+    # The column names are this module's own constants, never a request's value.
     await ctx.execute(
-        "INSERT INTO exomem_cloud_exports(export_id,cell_id,recipient,operation_grant)"
-        " VALUES($1,$2,$3,$4)", export_id, cell_id, "age1" + "q" * 58, "rehearsal-measurement-grant")
+        f"INSERT INTO exomem_cloud_exports({', '.join(export)})"
+        f" VALUES({', '.join(f'${number}' for number in range(1, len(export) + 1))})", *export.values())
     await ctx.execute(
         "INSERT INTO exomem_cloud_storage_bindings(storage_binding_id,cell_id,provider,csi_volume_handle,"
         " namespace_uid,claim_uid,volume_uid) VALUES($1,$2,'hetzner',$3,$4,$5,$6)",
@@ -291,7 +313,7 @@ async def seed_attempt(ctx: Context, *, cell_id: str, export_id: uuid.UUID, pod_
         "INSERT INTO exomem_cloud_export_attempts(export_id,cell_id,source_binding_id,authority_until,"
         " pause_pod_uid,captured_at,upload_id,pack_pod_uid,sealed_bytes,sealed_sha256,sealed_parts,version_id,completed_at)"
         " VALUES($1,$2,$3,$4,$5,now(),$6,$7,$8,$9,$10,$11,now())",
-        export_id, cell_id, binding_id, now + timedelta(hours=1), uuid.uuid4(), "measurement-upload",
+        export_id, cell_id, binding_id, now + ATTEMPT_WINDOW, uuid.uuid4(), "measurement-upload",
         uuid.UUID(pod_uid), archive_bytes, digest, max(1, math.ceil(archive_bytes / BLOCK_BYTES)), version_id)
 
 
