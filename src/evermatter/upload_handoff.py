@@ -417,8 +417,9 @@ def _session_steps(
     """The curl steps that send a file in parts through an upload session, for a client with only a shell.
 
     As in `_send_step`, the token stays out of the lines: the agent fills it in. The open line keeps the
-    session's location and secret in a private file in the current directory, and the send and check lines
-    read them from there, so the agent never copies them (a Cloud secret runs to about 1,600 characters).
+    session's location and secret in private files under `.evermatter-upload/` in the current directory, and
+    the send and check lines read them from there, so the agent never copies them (a Cloud secret runs to about
+    1,600 characters).
     Run again, the send step asks the server where it stopped and resumes there. `last` says what the
     committed state's `receipt` is, and `arrival` what the server does when the last part arrives.
     `destination` and `hold` are what the ticket carries about where the file goes.
@@ -429,9 +430,13 @@ def _session_steps(
     # every curl whose headers a line reads drops that block, and a status a line branches on comes from `-w`.
     headers_only = "--suppress-connect-headers"
     # Everything the ticket fixes about the upload names its file, so a rerun resumes only the same upload:
-    # the same bytes for another destination, lane or name get a session of their own.
-    ticket = {"lane": lane, "destination": destination, "hold": hold, "filename": filename, "sha256": digest}
-    kept = f".evermatter-upload-{hashlib.sha256(json.dumps(ticket, sort_keys=True).encode()).hexdigest()[:16]}"
+    # the same bytes for another server, destination, lane or name get a session of their own.
+    ticket = {"target": base, "lane": lane, "destination": destination, "hold": hold, "filename": filename,
+              "sha256": digest}
+    # The files that hold a live secret sit in one directory that only the agent's user can open, and its
+    # `.gitignore` keeps a `git add .` in the agent's working tree from committing them.
+    store = ".evermatter-upload"
+    kept = f"{store}/{hashlib.sha256(json.dumps(ticket, sort_keys=True).encode()).hexdigest()[:16]}"
 
     # `h NAME...` prints the first of the named headers from a header dump on its input: the name matches in any
     # case, and a trailing CR is dropped.
@@ -439,11 +444,13 @@ def _session_steps(
               "v = substr($0, n + 1); sub(/^ */, \"\", v); sub(/\\r$/, \"\", v) } "
               "n && index(want, \" \" k \" \") { print v; exit }'; }; ")
     secret_names = " ".join(name.lower() for name in wire_headers.spellings(upload_sessions.SECRET_HEADER))
-    # Each line that needs the session reads it from the kept file, or says how to get one and stops.
-    session = (f'{reader}f={kept}; [ -f "$f" ] && l=$(h location < "$f") && s=$(h {secret_names} < "$f") '
-               '&& [ -n "$l" ] && [ -n "$s" ] || { echo \'No upload is open in this directory: run the open '
+    # Each line that needs the session reads it from the kept files, or says how to get one and stops.
+    session = (f'{reader}f={kept}; [ -f "$f" ] && [ -f "$f.h" ] && l=$(h location < "$f") '
+               '&& [ -n "$l" ] || { echo \'No upload is open in this directory: run the open '
                'step first, here.\' >&2; exit 1; }; ')
-    secret = f'-H "{upload_sessions.SECRET_HEADER}: $s"'
+    # curl reads the secret's header from its file (`-H @file`, curl 7.55), so the secret never sits in a
+    # process's arguments, which every local user can list.
+    secret = '-H @"$f.h"'
     url = shlex.quote(base) + '"$l"'
 
     def encoded(word: str) -> str:
@@ -467,33 +474,37 @@ def _session_steps(
     return [
         {"step": "open",
          "text": (f"From a POSIX shell, open the upload once. {fill}. The line prints the server's HTTP status, and "
-                  f"keeps the upload's location and secret in the file {kept} in the current directory, which only "
+                  f"keeps the upload's location and secret under {store}/ in the current directory, which only "
                   "you can read: run the send and check lines in the same directory. While that upload is open, "
                   "running this line again sends nothing and points to the send line, which finishes it, or to the "
                   "check line once every byte has arrived. "
                   "A refusal with `handoff_spent` used up this upload, so ask upload_files again; any other "
                   f"refusal leaves it unspent, so fix what its `reason` names and open again.{arrival}{instead}"),
          # A rerun after an interruption resumes: while the kept upload still answers, the line spends no token.
-         # Only an answer that the upload is gone (a 4xx other than busy or rate-limited) drops the kept file; no
-         # answer, busy, rate-limited or a server error keeps it, because a live upload's secret cannot be recovered
-         # once the file is gone.
-         "shell": (f"({reader}umask 077; f={kept}; "
-                   f'if [ -f "$f" ]; then l=$(h location < "$f"); s=$(h {secret_names} < "$f"); '
-                   f'if [ -n "$l" ] && [ -n "$s" ]; then '
+         # Only 404 or 410, which say the upload is gone, drop the kept files; every other answer keeps them,
+         # because a live upload's secret cannot be recovered once its file is gone.
+         "shell": (f"({reader}umask 077; d={store}; f={kept}; "
+                   'mkdir -p "$d" && chmod 700 "$d" && { [ -f "$d/.gitignore" ] || echo \'*\' > "$d/.gitignore"; } '
+                   "|| exit 1; "
+                   f'if [ -f "$f" ]; then l=$(h location < "$f"); '
+                   'if [ -n "$l" ] && [ -f "$f.h" ]; then '
                    f"r=$(curl -sS -I {headers_only} -w '%{{http_code}}' {tus} {secret} {url}) || exit 1; "
                    "c=$(printf '%s\\n' \"$r\" | tail -n 1); "
                    'o=$(printf %s "$r" | h upload-offset); n=$(printf %s "$r" | h upload-length); '
                    f'case "$c" in 2??) if [ -n "$o" ] && [ "$o" = "$n" ]; then echo {shlex.quote(ALL_SENT)}; '
-                   f"else echo {shlex.quote(ALREADY_OPEN)}; fi; exit 0;; "
-                   "409|429|5??) echo \"The server cannot say yet whether the upload open here is still open (HTTP $c): "
+                   f"else echo {shlex.quote(ALREADY_OPEN)}; fi; exit 0;; 404|410) ;; "
+                   "*) echo \"The server cannot say yet whether the upload open here is still open (HTTP $c): "
                    "run this line again in a minute.\" >&2; exit 1;; esac; fi; "
-                   'rm -f "$f"; fi; '
+                   'rm -f "$f" "$f.h"; fi; '
                    f"b=$(curl -sS {headers_only} -D \"$f.new\" -X POST -H \"Authorization: Bearer <token>\" "
                    f"{tus} -H 'Upload-Length: {size}' "
                    f'-H "Upload-Metadata: filename {name},sha256 {encoded(digest)}" '
                    f"{shlex.quote(base + upload_sessions.SESSIONS_PATH)}) || exit 1; head -n 1 \"$f.new\"; "
                    '[ -z "$b" ] || printf \'%s\\n\' "$b"; '
-                   f'if [ -n "$(h location < "$f.new")" ]; then mv "$f.new" "$f"; else rm -f "$f.new"; fi)')},
+                   # The printf is a shell builtin, so the secret reaches its header file without entering argv.
+                   f'if [ -n "$(h location < "$f.new")" ] && s=$(h {secret_names} < "$f.new") && [ -n "$s" ]; then '
+                   f'printf \'%s: %s\\n\' {upload_sessions.SECRET_HEADER} "$s" > "$f.h" && mv "$f.new" "$f"; '
+                   'else rm -f "$f.new"; fi)')},
         {"step": "send",
          "text": (f"Send the file in parts of {upload_sessions.PART_BYTES:,} bytes, from the directory where the open "
                   "ran. Replace <file> with its path. After an interruption, run the same line "
@@ -512,13 +523,13 @@ def _session_steps(
                   f"`state` is `committed`; then its `receipt` {last}. A `failed` state names why in `code` and "
                   f"`reason`. A `receiving` state whose `offset` stays below `length` is still waiting for parts: run "
                   "the send line again, which prints why the server refuses a part. Once the state is `committed` or "
-                  f"`failed`, the line deletes {kept}.{end_states}"),
+                  f"`failed`, the line deletes the upload's files under {store}/.{end_states}"),
          # The agent's shell may have no JSON parser. The state's own key and its closed tokens are matched with
          # spaces removed; a quote inside a JSON string is escaped, so a string value cannot match.
          "shell": (f"({session}r=$(curl -sS {tus} {secret} {url}) || exit 1; printf '%s\\n' \"$r\"; "
                    "case $(printf %s \"$r\" | tr -d ' ') in "
                    f"*'\"state\":\"{upload_sessions.COMMITTED}\"'*|*'\"state\":\"{upload_sessions.FAILED}\"'*) "
-                   "rm -f \"$f\";; esac)")},
+                   "rm -f \"$f\" \"$f.h\";; esac)")},
     ]
 
 

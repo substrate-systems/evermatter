@@ -915,7 +915,7 @@ def _redeemed_later(target: dict) -> bool:
 
 def commit_copy_count(vault_root: Path, target: dict) -> int:
     """Count the stages that coexist on the vault volume before a session's commit installs."""
-    from . import add, preserve, vault
+    from . import add, original_pool, preserve, vault
 
     if target.get("archive") is not None:
         # A member upload meters the actual compressed output and can reuse existing blobs.
@@ -926,8 +926,9 @@ def commit_copy_count(vault_root: Path, target: dict) -> int:
         # the room for the vault's copy; on a Cloud cell `require_commit_room` fences its copies instead.
         return 0
     if target.get("lane") == "source" and not target.get("filename"):
-        # A ticket that names no file cannot say whether it pools, and the suffix of no name is refused: count the pool.
-        pooled = True
+        # A ticket that names no file cannot say whether its name will pool, and the suffix of no name is refused:
+        # count it as pooled wherever the vault pools named originals.
+        pooled = original_pool.enabled(vault_root)
     elif target.get("lane") == "source":
         pooled = add.pools_named_original(vault_root, f"artifact{add.source_artifact_suffix(target['filename'])}")
     else:

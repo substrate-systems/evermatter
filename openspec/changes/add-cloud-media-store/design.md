@@ -643,7 +643,7 @@ Options considered:
 | B: windows, store-backed stage, filing by reference | 3 per window | not required: the upload finishes before filing | stored before filing, never copied | alternative when the upload must finish before filing |
 | A: windows, files copied | 3 per window | required | copied; members above the 200 MiB ceiling stay in the residual | rejected: each window needs twice its bytes, and F files the same members with no copy |
 | R: the runtime streams one archive from the media bucket through the edge | about 0 | no | stored, never copied | follow-up if holds hurt |
-| P: per-file gateway upload (tus) | 0 | no | caps of 100 MiB and 2 GiB | rejected for now; depends on the paused gateway work (task 5.3) |
+| P: per-file gateway upload (tus) | 0 | no | the session cap (`maxGiB`) | rejected: it lands each file on the volume at about three times its size, and F files by rename |
 | One archive unpacked in parts | n | not applicable | not applicable | rejected: a resume decrypts the prefix again, and the client holds the whole ciphertext |
 
 B needs a stage reference in cell-local state, an exception to D2, stage offload, filing by reference, a retention-manifest change and a drain rule for stored staged members. R needs a new C5 transport, media-bucket multipart in cellctl, a D9 import object and a runtime unpacker.

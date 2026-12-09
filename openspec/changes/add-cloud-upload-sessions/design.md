@@ -20,7 +20,7 @@ Inside a request, `prepare_upload`, `claim_upload(resumable=True)` and `source_p
 
 ### D4. A cell list, one cap
 
-`cloudGateway.uploadSessions.cellIds` lists the upload cells that also serve sessions; it is empty by default, and cellctl refuses a listed cell that is not an upload cell. `maxGiB` (default 4) is a ceiling, not a promise: a file needs about three times its size free on the cell's volume (D6) on a cell that keeps shared originals, which every new Cloud cell does: its parts and two copies, from a save or from a pooled Source's commit. Twice applies only to a Source that commits itself, when its name has no suffix or the cell keeps no shared originals; a held file needs three times on every cell. The cell's room bounds a file to about a third of its free bytes, whatever this cap allows. It renders `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` with the cell switch `EVERMATTER_CLOUD_UPLOAD_SESSIONS=1` on each listed cell, and the gateway's flag turns on once the list is not empty. A listed cell issues session handoffs at once, and an older gateway answers them 404, so a cell is listed only after the gateway release. A list rather than a switch lets the canary serve sessions alone until task 5.1 passes. Undo empties the list first, then rolls the gateway back.
+`cloudGateway.uploadSessions.cellIds` lists the upload cells that also serve sessions; it is empty by default, and cellctl refuses a listed cell that is not an upload cell. `maxGiB` (default 4) is a ceiling, not a promise: a file needs about three times its size free on the cell's volume (D6) on a cell that keeps shared originals, which every new Cloud cell does: its parts and two copies, from a save or from a pooled Source's commit. Twice applies only to a Source that commits itself, when it names its file and that name has no suffix or the cell keeps no shared originals; a held file needs three times on every cell. The cell's room bounds a file to about a third of its free bytes, whatever this cap allows. It renders `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` with the cell switch `EVERMATTER_CLOUD_UPLOAD_SESSIONS=1` on each listed cell, and the gateway's flag turns on once the list is not empty. A listed cell issues session handoffs at once, and an older gateway answers them 404, so a cell is listed only after the gateway release. A list rather than a switch lets the canary serve sessions alone until task 5.1 passes. Undo empties the list first, then rolls the gateway back.
 
 ### D5. Held files and pulls keep separate limits
 
@@ -29,7 +29,8 @@ With sessions on, a Cloud cell's `fetch_budget()` admits one call's files up to 
 - `stage_artifact`: a held file redeems up to the cap; a broker pull still meets `pull_cap`.
 - The upload handoff's limit (`upload_handoff.py`) and a hold's own cap (`server_transfer.py`): a session would be useless without them.
 - The fetched-Source intake allowance (`write_intake.py`): it bounds the same held files.
-- The text-copy ceiling of `adopt.py`: it reads a whole text in memory, as it already does on a personal server; that read is old debt, not this change's.
+
+`copy-as-sources` keeps the broker cap on a Cloud cell. It reads a text file whole only up to 4 MiB, but it hashes a larger selected file whole inside the request before it skips it as not text. That hash at the session cap on other servers is old debt.
 
 ### D6. Room for the commit peak
 
@@ -61,7 +62,7 @@ A busy answer is a 429 with `Retry-After`. A part that the idle bound ends keeps
 
 ## Risks
 
-- The cell's room bounds a file to about a third of the volume's free bytes, less other open sessions' unsent bytes, because a file needs about three times its size on a cell that keeps shared originals, which every new Cloud cell does; twice applies only to a Source that commits itself, when its name has no suffix or the cell keeps no shared originals; `maxGiB` is only a ceiling that caps it further. A refused upload writes nothing, so it never makes the cell grow. The refusal names the largest file the cell can take now.
+- The cell's room bounds a file to about a third of the volume's free bytes, less other open sessions' unsent bytes, because a file needs about three times its size on a cell that keeps shared originals, which every new Cloud cell does; twice applies only to a Source that commits itself, when it names its file and that name has no suffix or the cell keeps no shared originals; `maxGiB` is only a ceiling that caps it further. A refused upload writes nothing, so it never makes the cell grow. The refusal names the largest file the cell can take now.
 - A session file above the media store's offload bound stays resident on the cell volume (`add-cloud-media-store` D12): it is never offloaded, so it keeps taking room that later uploads need.
 - D6 fences only session uploads. A Cloud vault write outside a session checks no room on the volume; that is old debt outside this change.
 - On a Cloud cell a session file's save copies it twice under the cell's write boundary, so other writes wait for those copies. Redeeming a hold by renaming it into a stage is a named follow-up.

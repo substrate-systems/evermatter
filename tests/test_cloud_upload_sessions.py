@@ -14,6 +14,13 @@ import base64
 import hashlib
 import json
 import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -21,6 +28,7 @@ import jwt
 import pytest
 from test_cloud_upload_bridge import (
     LOGIN_A,
+    LOGIN_B,
     UPLOAD_URL,
     _configure_cell,
     _run,
@@ -28,7 +36,7 @@ from test_cloud_upload_bridge import (
     _tool,
 )
 
-from evermatter import cloud_origin, server, upload_sessions
+from evermatter import cloud_origin, server, upload_handoff, upload_sessions, wire_headers
 from evermatter.__main__ import _attach_main
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,9 +103,24 @@ def _session_capsule(key, login, session_id):
 class _SessionGateway(httpx.BaseTransport):
     """The gateway's session relay: verify the capsules, sign the proofs, split the composite secret."""
 
-    def __init__(self, key, app):
+    def __init__(self, key, app, *, spellings=("legacy",)):
         self.key, self.app = key, app
         self.cell_tickets = []
+        # Which spellings of each internal header the relay writes: the contract's gateway writes both.
+        self.spellings = spellings
+
+    def _spelled(self, headers):
+        written = {}
+        for name, value in headers.items():
+            renamed = wire_headers.alias(name)
+            if renamed is None:
+                written[name] = value
+                continue
+            if "legacy" in self.spellings:
+                written[name] = value
+            if "renamed" in self.spellings:
+                written[renamed] = value
+        return written
 
     def _login_from_envelope(self, token):
         capsule_hex = token.removeprefix(cloud_origin.RESUMABLE_TOKEN_PREFIX).split(":")[0]
@@ -124,7 +147,7 @@ class _SessionGateway(httpx.BaseTransport):
         self.cell_tickets.append(cell_ticket)
         response = self._forward(
             "POST", upload_sessions.SESSIONS_PATH,
-            {
+            self._spelled({
                 "x-exomem-cloud-upload-ticket": cell_ticket,
                 "x-exomem-cloud-origin": _sign(
                     self.key,
@@ -135,7 +158,7 @@ class _SessionGateway(httpx.BaseTransport):
                 "tus-resumable": request.headers.get("tus-resumable", ""),
                 "upload-length": request.headers.get("upload-length", ""),
                 "upload-metadata": request.headers.get("upload-metadata", ""),
-            },
+            }),
             b"",
         )
         if response.status_code == 201:
@@ -147,11 +170,13 @@ class _SessionGateway(httpx.BaseTransport):
             response.headers[upload_sessions.SECRET_HEADER] = (
                 capsule.encode("ascii").hex() + ":" + response.headers[upload_sessions.SECRET_HEADER]
             )
+            for name, value in self._spelled({upload_sessions.SECRET_HEADER: response.headers[upload_sessions.SECRET_HEADER]}).items():
+                response.headers[name] = value
         return response
 
     def _session(self, request):
         session_id = request.url.path.removeprefix(upload_sessions.SESSIONS_PATH + "/")
-        composite = request.headers.get(upload_sessions.SECRET_HEADER, "")
+        composite = wire_headers.read(request.headers.get, upload_sessions.SECRET_HEADER) or ""
         capsule_hex, _, cell_secret = composite.partition(":")
         claims = jwt.decode(
             bytes.fromhex(capsule_hex), self.key.public_key(), algorithms=["EdDSA"],
@@ -159,14 +184,14 @@ class _SessionGateway(httpx.BaseTransport):
         )
         assert claims["session_id"] == session_id
         login = {name: claims[name] for name in LOGIN_A}
-        headers = {
+        headers = self._spelled({
             "x-exomem-cloud-origin": _sign(
                 self.key, {**login, "purpose": "upload-session", "session_id": session_id},
                 "exomem-cloud-origin", 60,
             ),
             upload_sessions.SECRET_HEADER: cell_secret,
             "tus-resumable": request.headers.get("tus-resumable", ""),
-        }
+        })
         for name in ("upload-offset", "content-type"):
             if name in request.headers:
                 headers[name] = request.headers[name]
@@ -206,6 +231,23 @@ def test_proof_field_sets_equal_the_contract():
             set(cloud_origin._PROOF_FIELDS) | extra), purpose
     assert set(contract["session_capsule"]["fields"]) == common | {"session_id"}
     assert contract["composite_secret"]["grammar"] == "<session capsule as lowercase hex>:<cell secret>"
+
+
+def test_paths_headers_prefixes_and_ids_equal_the_contract():
+    """Catches a cell constant that drifts from the wire contract the gateway reads, so the two stop meeting."""
+    contract = json.loads((ROOT / "infra/contracts/cloud-upload-sessions-v1.json").read_text())
+    assert contract["paths"]["create"] == upload_sessions.SESSIONS_PATH
+    assert contract["paths"]["session"] == upload_sessions.SESSIONS_PATH + "/{id}"
+    assert contract["headers"]["session_secret"] == upload_sessions.SECRET_HEADER
+    assert (contract["headers"]["origin_proof"], contract["headers"]["route_capsule"], contract["headers"]["cell_ticket"]) == (
+        cloud_origin.ORIGIN_HEADER, cloud_origin.ROUTE_HEADER, cloud_origin.TICKET_HEADER)
+    assert [(envelope["envelope_prefix"], envelope["ticket_prefix"]) for envelope in contract["envelopes"]] == [
+        (cloud_origin.TOKEN_PREFIX, upload_handoff.TOKEN_PREFIX),
+        (cloud_origin.RESUMABLE_TOKEN_PREFIX, upload_handoff.RESUMABLE_PREFIX)]
+    pattern = re.compile(contract["session_id_pattern"])
+    for session_id in ("ab" * 16, upload_sessions.SOURCE_ID_PREFIX + "ab" * 16, "AB" * 16, "ab" * 15,
+                       "other-" + "ab" * 16, upload_sessions.SOURCE_ID_PREFIX + "ab" * 17):
+        assert upload_sessions.valid_session_id(session_id) == bool(pattern.fullmatch(session_id)), session_id
 
 
 def test_session_routes_and_handoff_absent_without_the_switch(plain_cell):
@@ -492,6 +534,138 @@ def test_a_source_ticket_that_names_no_file_is_issued(session_cell, monkeypatch)
     descriptor = _run(app, lambda client: _tool(client, "upload_files", arguments, _mcp(key)))
     assert "token" in descriptor, descriptor
     assert any(step["step"] == "open" for step in descriptor["next"]), descriptor
+
+
+def test_a_session_open_reads_its_ticket_under_the_renamed_spelling(session_cell):
+    """Catches a create that reads only the `x-exomem-` ticket header, so a gateway on the new spelling is refused."""
+    key, app, _ = session_cell
+    descriptor = _run(app, lambda client: _prepare(client, key, len(DATA)))
+    with httpx.Client(transport=_SessionGateway(key, app, spellings=("renamed",))) as client:
+        created = client.post(SESSIONS_URL, headers=_open_request(descriptor["token"]))
+    assert created.status_code == 201, created.text
+
+
+def test_a_session_open_with_two_different_tickets_is_refused_and_spends_neither(session_cell):
+    """Catches a create that lets one spelling win a conflicting ticket pair instead of refusing the request."""
+    key, app, _ = session_cell
+    descriptor = _run(app, lambda client: _prepare(client, key, len(DATA)))
+    ticket = upload_handoff.RESUMABLE_PREFIX + cloud_origin.resumable_envelope_nonce(descriptor["token"])
+    request = _open_request(descriptor["token"])
+    headers = {
+        cloud_origin.TICKET_HEADER: ticket,
+        wire_headers.alias(cloud_origin.TICKET_HEADER): upload_handoff.RESUMABLE_PREFIX + "0" * 64,
+        cloud_origin.ORIGIN_HEADER: _sign(
+            key, {**LOGIN_A, "purpose": "upload", "ticket_sha256": hashlib.sha256(ticket.encode()).hexdigest()},
+            "exomem-cloud-origin", 60),
+        **{name: request[name] for name in ("Tus-Resumable", "Upload-Length", "Upload-Metadata")},
+    }
+
+    refused = _run(app, lambda client: client.post(upload_sessions.SESSIONS_PATH, headers=headers))
+    assert (refused.status_code, refused.json()["code"]) == (401, "UPLOAD_HANDOFF_UNAVAILABLE"), refused.text
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        created = client.post(SESSIONS_URL, headers=request)
+    assert created.status_code == 201, created.text
+
+
+def test_another_login_cannot_reach_a_session_with_its_real_id_and_secret(session_cell):
+    """Catches a session that answers any login whose gateway proof names its id, not only the login that opened it."""
+    key, app, _ = session_cell
+    descriptor = _run(app, lambda client: _prepare(client, key, len(DATA)))
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        created = client.post(SESSIONS_URL, headers=_open_request(descriptor["token"]))
+    assert created.status_code == 201, created.text
+    path = created.headers["location"]
+    session_id = path.removeprefix(upload_sessions.SESSIONS_PATH + "/")
+    cell_secret = created.headers[upload_sessions.SECRET_HEADER].partition(":")[2]
+
+    def as_login(login, **extra):
+        return {**_session_headers(key, session_id, login), upload_sessions.SECRET_HEADER: cell_secret,
+                "tus-resumable": upload_sessions.TUS_VERSION, **extra}
+
+    async def scenario(client):
+        answers = {}
+        for method in ("HEAD", "GET", "PATCH", "DELETE"):
+            extra = ({"upload-offset": "0", "content-type": "application/offset+octet-stream"}
+                     if method == "PATCH" else {})
+            response = await client.request(method, path, headers=as_login(LOGIN_B, **extra),
+                                            content=DATA[:1024] if method == "PATCH" else None)
+            answers[method] = response.status_code
+        owner = await client.head(path, headers=as_login(LOGIN_A))
+        return answers, owner
+
+    answers, owner = _run(app, scenario)
+    assert answers == {"HEAD": 404, "GET": 404, "PATCH": 404, "DELETE": 404}, answers
+    assert owner.status_code == 200 and owner.headers["upload-offset"] == "0", owner.headers
+
+
+class _GatewayListener(BaseHTTPRequestHandler):
+    """A loopback listener in front of the gateway double, so curl reaches it as an agent's shell reaches a gateway."""
+
+    gateway: _SessionGateway
+
+    def _relay(self):
+        length = int(self.headers.get("content-length") or 0)
+        body = self.rfile.read(length) if length else b""
+        request = httpx.Request(self.command, "https://cloud.example" + self.path,
+                                headers=list(self.headers.items()), content=body)
+        response = self.gateway.handle_request(request)
+        self.send_response(response.status_code)
+        for name, value in response.headers.multi_items():
+            if name.lower() not in ("content-length", "transfer-encoding", "connection"):
+                self.send_header(name, value)
+        content = response.content
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(content)
+
+    do_POST = do_HEAD = do_PATCH = do_GET = do_DELETE = _relay
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.mark.skipif(sys.platform == "win32" or shutil.which("sh") is None or shutil.which("curl") is None,
+                    reason="the reply's steps are POSIX shell lines that run curl")
+def test_the_served_lines_carry_the_composite_secret_through_the_gateway_to_committed(
+        session_cell, tmp_path, monkeypatch):
+    """Catches served lines that break on the gateway's long composite secret or on its two header spellings."""
+    key, app, _ = session_cell
+    original = tmp_path / "recording.bin"
+    original.write_bytes(DATA)
+    shell = tmp_path / "shell"
+    shell.mkdir()
+    monkeypatch.chdir(shell)
+    descriptor = _run(app, lambda client: _prepare(client, key, len(DATA)))
+    steps = {step["step"]: step for step in descriptor["next"]}
+    listener = type("Listener", (_GatewayListener,), {"gateway": _SessionGateway(key, app, spellings=("legacy", "renamed"))})
+    server_ = ThreadingHTTPServer(("127.0.0.1", 0), listener)
+    thread = threading.Thread(target=server_.serve_forever, daemon=True)
+    thread.start()
+    base = "http://{}:{}".format(*server_.server_address)
+
+    def run(line, **values):
+        line = line.replace(UPLOAD_URL.removesuffix("/upload"), base)
+        for name, value in values.items():
+            line = line.replace(f"<{name}>", value)
+        return subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=120, check=True).stdout
+
+    try:
+        opened = run(steps["open"]["shell"], token=descriptor["token"])
+        assert opened.split(None, 2)[1] == "201", opened
+        [header] = (shell / ".evermatter-upload").glob("*.h")
+        # The composite secret: the session capsule as hex, a colon, then the cell secret.
+        assert len(header.read_text().split(": ", 1)[1].strip()) > 1000
+        sent = run(steps["send"]["shell"], file=str(original))
+        assert sent.strip() == f"sent {len(DATA)} of {len(DATA)} bytes"
+        deadline = time.monotonic() + 60
+        while (state := json.loads(run(steps["check"]["shell"])))["state"] != upload_sessions.COMMITTED:
+            assert state["state"] != upload_sessions.FAILED and time.monotonic() < deadline, state
+            time.sleep(0.05)
+    finally:
+        server_.shutdown()
+        server_.server_close()
+    assert [kept.name for kept in (shell / ".evermatter-upload").iterdir()] == [".gitignore"]
 
 
 def test_a_session_that_fits_alone_is_refused_beside_an_open_sessions_unsent_bytes(session_cell, monkeypatch):

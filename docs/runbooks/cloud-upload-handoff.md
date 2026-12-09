@@ -93,9 +93,9 @@ serve sessions; each must also be in `uploadCellIds`. It is empty by default.
 not a promise: a file needs about three times its size free on the cell's
 volume, for its parts and two copies, on a cell that keeps shared originals,
 which every new Cloud cell does. Twice applies only to a Source that commits
-itself, when its name has no suffix or the cell keeps no shared originals; a
-held file needs three times on every cell. So the cell's room bounds a file
-to about a third of its free bytes:
+itself, when it names its file and that name has no suffix or the cell keeps no
+shared originals; a held file needs three times on every cell. So the cell's
+room bounds a file to about a third of its free bytes:
 
 | Consumer | What the chart renders |
 |---|---|
@@ -104,8 +104,8 @@ to about a third of its free bytes:
 | Listed cell | `EXOMEM_CLOUD_UPLOAD_SESSIONS=1` and `EXOMEM_UPLOAD_SESSION_MAX_BYTES`. |
 | Ingress | `PathPrefix(/upload/sessions)` with only the trusted-ingress header — no body limit or buffering, the `/upload` rule's shape. |
 
-The served shell lines need curl 7.54 or later on the agent's side, for
-`--suppress-connect-headers`.
+The served shell lines need curl 7.55 or later on the agent's side, for
+`--suppress-connect-headers` and `-H @file`.
 
 A listed cell issues session handoffs at once, and an older gateway answers
 them 404, so the agent's upload fails. Roll out in this order:

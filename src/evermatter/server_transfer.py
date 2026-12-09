@@ -1981,7 +1981,7 @@ async def _serve_session_create(
 
 
 async def _serve_upload_session(
-    vault_root: Path, request: Request, *, session_max_bytes: int
+    vault_root: Path, request: Request, *, session_max_bytes: int, cloud: bool = False
 ) -> Response:
     """HEAD/PATCH/GET/DELETE on one session after its caller's credential or proof check."""
     source_lifecycle = lifecycle.ReceiptLifecycle(vault_root)
@@ -2006,6 +2006,13 @@ async def _serve_upload_session(
         except upload_handoff.SourceOriginBusy:
             return _tus_refusal("UPLOAD_ORIGIN_BUSY", "the issuing login cannot be checked yet", 503)
         except ValueError:
+            return _tus_refusal("UPLOAD_SESSION_NOT_FOUND", "no upload session answers this request", 404)
+    # A Cloud session answers only the login that opened it; `source_principal` checks that only while an origin
+    # is bound, so the route requires it here and a dropped binding refuses instead of skipping the check.
+    if cloud:
+        from . import cloud_origin
+
+        if who is None or not cloud_origin.matches(who):
             return _tus_refusal("UPLOAD_SESSION_NOT_FOUND", "no upload session answers this request", 404)
     # A commit that a stop interrupted, or that can be retried, resumes when its session is read.
     await run_in_threadpool(upload_sessions.start_commit, session, commit)
@@ -2108,7 +2115,8 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
     async def _cloud_create_upload_session(request: Request) -> Response:
         if request.method == "OPTIONS":
             return _tus_options(session_max_bytes)
-        ticket = request.headers.get(cloud_origin.TICKET_HEADER, "")
+        # Accepted under the `x-evermatter-` spelling too, as `/upload` reads it; a conflicting pair reads empty.
+        ticket = wire_headers.read(request.headers.get, cloud_origin.TICKET_HEADER) or ""
         if upload_handoff.parse_ticket(ticket, resumable=True) is None:
             return _handoff_unavailable()
         request_origin = cloud_origin.verify_request(request.headers, ticket=ticket)
@@ -2140,7 +2148,7 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
         if cloud_cell.cloud_read_only_enabled():
             return _read_only()
         with cloud_origin.bound(request_origin):
-            return await _serve_upload_session(vault_root, request, session_max_bytes=session_max_bytes)
+            return await _serve_upload_session(vault_root, request, session_max_bytes=session_max_bytes, cloud=True)
 
 
 def register_transfer_routes(

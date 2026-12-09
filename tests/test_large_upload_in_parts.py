@@ -60,6 +60,10 @@ needs_shell = pytest.mark.skipif(
 _DATA = b"".join(hashlib.sha256(index.to_bytes(4, "big")).digest() for index in range(6400))
 
 
+#: The open line's kept session file: its 16-hex key, beside the `.h` file that holds the secret's header.
+_KEPT = ".evermatter-upload/" + "?" * 16
+
+
 @pytest.fixture(autouse=True)
 def _shell_directory(tmp_path, monkeypatch):
     """Run each test's shell lines in its own directory, where the open line keeps the upload's session file."""
@@ -129,8 +133,8 @@ def _send_in_parts(upload_env, monkeypatch, path, arguments):  # noqa: F811
         while (state := json.loads(_shell(steps["check"]["shell"], listener)))["state"] != "committed":
             assert state["state"] != "failed" and time.monotonic() < deadline, state
             time.sleep(0.05)
-    # The check that reads `committed` deletes the file that kept the session's secret.
-    assert not list(Path.cwd().glob(".evermatter-upload-*"))
+    # The check that reads `committed` deletes the files that kept the session's location and secret.
+    assert [kept.name for kept in (Path.cwd() / ".evermatter-upload").iterdir()] == [".gitignore"]
     return reply, steps, state["receipt"]
 
 
@@ -577,7 +581,7 @@ def test_an_open_run_again_after_its_upload_is_gone_opens_a_new_one(upload_env, 
         _shell(first_steps["open"]["shell"], listener, token=first["token"])
         # The first upload is cancelled out of band; its kept file stays in the directory.
         _shell(first_steps["check"]["shell"].replace("curl -sS", "curl -sS -X DELETE", 1), listener)
-        assert list(Path.cwd().glob(".evermatter-upload-*"))
+        assert list(Path.cwd().glob(_KEPT))
 
         second = _ask(destination, _DATA)
         second_steps = {step["step"]: step for step in second["next"]}
@@ -635,7 +639,7 @@ def test_an_open_for_the_same_file_to_another_destination_opens_its_own_upload(u
         opened = _shell(other_steps["open"]["shell"], listener, token=other["token"])
 
     assert opened.split(None, 2)[1] == "201", opened
-    assert len(list(Path.cwd().glob(".evermatter-upload-*"))) == 2
+    assert len(list(Path.cwd().glob(_KEPT))) == 2
 
 
 @needs_shell
@@ -652,7 +656,7 @@ def test_an_open_run_again_while_the_server_is_busy_keeps_the_open_upload(upload
         first = _ask(destination, _DATA)
         first_steps = {step["step"]: step for step in first["next"]}
         _shell(first_steps["open"]["shell"], listener, token=first["token"])
-        kept = next(Path.cwd().glob(".evermatter-upload-*"))
+        kept = next(Path.cwd().glob(_KEPT))
         before = kept.read_bytes()
 
         again = _ask(destination, _DATA)
@@ -666,6 +670,68 @@ def test_an_open_run_again_while_the_server_is_busy_keeps_the_open_upload(upload
     with principal.request_scope(who):
         status = commands.op_transfer_artifact(vault, operation="status", status=again["status"])
     assert status["state"] == "not_received", status
+
+
+@needs_shell
+def test_an_open_run_again_on_an_answer_that_does_not_prove_the_upload_gone_keeps_it(upload_env, monkeypatch):  # noqa: F811
+    """Catches a rerun of the open line that drops a live upload's only secret on a refusal such as a gateway's 403."""
+    vault, who, *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    destination = {"lane": "evidence", "scope": "Case", "category": "Recordings"}
+
+    def forbidden(*args, **kwargs):
+        raise upload_sessions.SessionError("UPLOAD_ORIGIN_FORBIDDEN", "the login cannot be checked now", 403)
+
+    with _listening(receiver) as listener:
+        first = _ask(destination, _DATA)
+        first_steps = {step["step"]: step for step in first["next"]}
+        _shell(first_steps["open"]["shell"], listener, token=first["token"])
+        kept = next(Path.cwd().glob(_KEPT))
+        before = kept.read_bytes()
+
+        again = _ask(destination, _DATA)
+        again_steps = {step["step"]: step for step in again["next"]}
+        monkeypatch.setattr(upload_sessions, "held_offset", forbidden)
+        with pytest.raises(subprocess.CalledProcessError) as refused:
+            _shell(again_steps["open"]["shell"], listener, token=again["token"])
+
+    assert "(HTTP 403)" in refused.value.stderr and "run this line again" in refused.value.stderr
+    assert kept.read_bytes() == before
+    with principal.request_scope(who):
+        status = commands.op_transfer_artifact(vault, operation="status", status=again["status"])
+    assert status["state"] == "not_received", status
+
+
+@needs_shell
+@pytest.mark.skipif(shutil.which("git") is None, reason="stages the agent's directory with git")
+def test_an_open_upload_keeps_its_secret_out_of_git_and_out_of_curls_arguments(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a session secret that a `git add .` commits, or that any local user reads from curl's command line."""
+    *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+    # A curl on PATH that records its arguments before it runs the real one.
+    wrapper = tmp_path / "bin"
+    wrapper.mkdir()
+    arguments = tmp_path / "curl-arguments"
+    (wrapper / "curl").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> {arguments}\nexec {shutil.which("curl")} "$@"\n')
+    (wrapper / "curl").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{wrapper}{os.pathsep}{os.environ['PATH']}")
+    subprocess.run(["git", "init", "-q"], check=True)
+
+    with _listening(receiver) as listener:
+        reply = _ask({"lane": "evidence", "scope": "Case", "category": "Recordings"}, _DATA)
+        steps = {step["step"]: step for step in reply["next"]}
+        _shell(steps["open"]["shell"], listener, token=reply["token"])
+        [header] = Path.cwd().glob(_KEPT + ".h")
+        secret = header.read_text().split(": ", 1)[1].strip()
+        sent = _shell(steps["send"]["shell"], listener, file=str(original))
+        assert sent.strip() == f"sent {len(_DATA)} of {len(_DATA)} bytes"
+        staged = subprocess.run(["git", "add", "--dry-run", "-A", "."], capture_output=True, text=True, check=True)
+
+    assert secret and secret not in arguments.read_text()
+    assert ".evermatter-upload" not in staged.stdout, staged.stdout
+    assert (Path.cwd() / ".evermatter-upload").stat().st_mode & 0o777 == 0o700
 
 
 @contextlib.contextmanager

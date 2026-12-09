@@ -197,7 +197,7 @@ def upload_enabled() -> bool:
 
 def upload_sessions_enabled() -> bool:
     """Whether this upload cell serves resumable sessions: the upload key plus an explicit switch (D4)."""
-    return upload_enabled() and os.environ.get(UPLOAD_SESSIONS_ENV, "").strip() in cloud_cell._TRUE
+    return upload_enabled() and cloud_cell.flag_on(os.environ.get(UPLOAD_SESSIONS_ENV, ""))
 
 
 def validate_configuration() -> None:
