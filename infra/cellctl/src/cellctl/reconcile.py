@@ -130,6 +130,7 @@ from .manifests import (
     render_restore_job,
     render_volume_snapshot,
     restic_verification_repository,
+    setting_prefix,
     snapshot_backup_name,
     upgrade_start_annotations,
 )
@@ -167,6 +168,7 @@ from .rollout import (
 )
 from .schema_check import SchemaGap, check_schema
 from .secrets import derive_cell_bearer, unwrap_secret, wrap_secret
+from .setting_alias import CANONICAL_PREFIX
 from .state import (
     BACKUP_FAILED,
     BACKUP_OUTCOME_FAILED,
@@ -415,7 +417,7 @@ class LoopMemory:
     # did not answer, so an unreadable cell is not read every pass.
     history_retry_at: dict[str, datetime] = field(default_factory=dict)
     # The image history's release tags by digest, from the last read that worked. A pass whose read fails
-    # renders from it, so a cell's setting names stay put; empty, every image gets the old names.
+    # renders from it, so a cell's setting names and render digest stay put; empty, every image gets the old names.
     image_releases: dict[str, str] = field(default_factory=dict)
     # D8: the cells each rollout alert last named in the log.
     rollout_logged: dict[str, list[str]] = field(default_factory=dict)
@@ -1113,6 +1115,7 @@ def _compute_render_digest(
     storage_class: str = STORAGE_CLASS,
     media_credential_version: int | None = None,
     import_registration_url: str = "",
+    env_prefix: str = CANONICAL_PREFIX,
 ) -> str:
     """D4: a SHA-256 over the non-secret render inputs -- the renderer
     version, chart-level cell settings, the set of cell_token_key versions
@@ -1144,6 +1147,10 @@ def _compute_render_digest(
         material["media_slot_url"] = slot_url
     if import_registration_url:
         material["import_registration_url"] = import_registration_url
+    if env_prefix != CANONICAL_PREFIX:
+        # A cell whose image reads EVERMATTER_ names restarts onto them once, through the digest re-apply and its
+        # window; a cell that keeps the old names keeps its digest.
+        material["setting_prefix"] = env_prefix
     if cluster_config.upload_public_key:
         # Every cell sees its digest move when the key is first configured, and a changed signing pair restarts it.
         material["proof_public_key"] = cluster_config.upload_public_key
@@ -2327,11 +2334,20 @@ async def reconcile_once(
     # The image-view engine's budget raise is scheduler-visible; a cell whose pinned
     # node cannot fit the raise gets the engine refused rather than a pod stuck Pending.
     cluster_config = await _refuse_unfittable_image_cells(cluster, cluster_config, rows, observations)
+    # Every render names a cell's settings from its image's release (CellManifestSpec.env_name), and the names
+    # are part of the render digest, so the image history is read on every pass. It holds one row per release.
+    history_error: asyncpg.PostgresError | None = None
+    try:
+        memory.image_releases = await db.read_image_releases(connection)
+    except asyncpg.PostgresError as error:
+        history_error = error
+    image_releases = memory.image_releases
     render_digests = {
         row.cell_id: _compute_render_digest(
             row, cluster_config, secrets_config, _claim_class(cluster_config, observations[row.cell_id]),
             _media_credential_version(cluster_config, media_active, row),
             cluster_config.import_registration_for(observations[row.cell_id]),
+            setting_prefix(current_image(row, observations[row.cell_id]), image_releases),
         )
         for row in rows
     }
@@ -2445,18 +2461,11 @@ async def reconcile_once(
         render_digest_candidate = _select_render_digest_candidate(
             non_deleted_rows, observations, render_digests, now, config, parked, statefulset_blocked, due=due
         )
-    # Every render names a cell's settings from its image's release (CellManifestSpec.env_name), so the image
-    # history is read on every pass. It holds one row per release, so the read stays small.
-    history_error: asyncpg.PostgresError | None = None
-    try:
-        memory.image_releases = await db.read_image_releases(connection)
-    except asyncpg.PostgresError as error:
-        history_error = error
     # automate-cloud-releases D3: map the images of every attempt to releases, only
     # when a one-way `cell` barrier makes the releases matter.
     releases: dict[str, str] | None = {}
     if needs_history(config.upgrade_barriers) and (any_upgrading or upgrade_candidates):
-        releases = memory.image_releases
+        releases = image_releases
         if history_error is not None:
             # Fail closed: no attempt starts, and a running attempt that misses holds instead of restoring.
             logger.error("cellctl: the image history could not be read; no upgrade starts this pass: %s",
@@ -4032,6 +4041,7 @@ async def _reconcile_row(
             storage_class,
             media_version,
             registration_url,
+            setting_prefix(decision.image, memory.image_releases),
         )
         # D6/D8: the backup-retry-after backoff must survive a hold ending,
         # so unless this decision explicitly changes it, the currently
@@ -4075,8 +4085,7 @@ async def _reconcile_row(
             cell_id=row.cell_id,
             image=decision.image,
             replicas=decision.replicas,
-            # D3 of rename-agent-surfaces-to-evermatter: the image's release chooses the setting names. A
-            # changed prefix leaves the render digest alone, so each cell switches at its next upgrade.
+            # D3 of rename-agent-surfaces-to-evermatter: the image's release chooses the setting names.
             image_releases=memory.image_releases,
             read_only=decision.read_only,
             # Local claims keep backup growth; attachable claims follow desired storage.

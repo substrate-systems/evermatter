@@ -303,6 +303,11 @@ def check_operation_key_rotation(*, proof: str, proof_next: str, grant: str, gra
         raise ValueError("cell proof and grant keys must all be distinct")
 
 
+
+def setting_prefix(image: str | None, image_releases: Mapping[str, str]) -> str:
+    """The prefix of the setting names a cell on `image` reads, from the image history's release for it."""
+    return emitted_prefix(image_release(image, image_releases))
+
 @dataclass(frozen=True)
 class ResourceSettings:
     cpu_request: str = "125m"
@@ -524,7 +529,7 @@ class CellManifestSpec:
 
     def env_name(self, name: str) -> str:
         """`name`, a setting name, as the cell's image reads it: EVERMATTER_ from release S1, else EXOMEM_."""
-        return emitted_name(name, emitted_prefix(image_release(self.image, self.image_releases)))
+        return emitted_name(name, setting_prefix(self.image, self.image_releases))
 
     @property
     def namespace(self) -> str:

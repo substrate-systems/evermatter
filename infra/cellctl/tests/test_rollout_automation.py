@@ -562,6 +562,10 @@ async def test_a_held_tenant_resumes_toward_its_canaried_target_after_a_person_c
     fleet = await Fleet.start(cell_db, TENANT, config=ReconcileConfig(upgrade_barriers=ONE_WAY_CELL))
     try:
         await _history_table(fleet.admin, {IMAGE_A: "v1.4.0", IMAGE_B: "v1.6.0", IMAGE_C: "v1.7.0"})
+        # IMAGE_A now maps past settings release S1, so each cell re-applies once onto EVERMATTER_ names.
+        for minutes in (20, 10):
+            await fleet.run(NOON - timedelta(minutes=minutes))
+            _observe(fleet.cluster, OWNER, TENANT)
         await _set_cell_image(cell_db, IMAGE_B)
         now = await fleet.finish(OWNER, await fleet.to_target_applied(OWNER, NOON))
         now = await fleet.to_target_applied(TENANT, now)
@@ -643,6 +647,29 @@ async def test_an_upgrade_to_a_release_that_reads_evermatter_names_switches_the_
         assert _image(fleet.cluster, OWNER) == IMAGE_B
         assert _setting_prefixes(fleet.cluster, OWNER) == {"EVERMATTER_"}
         assert _setting_prefixes(fleet.cluster, TENANT) == {"EXOMEM_"}
+    finally:
+        await fleet.close()
+
+
+async def test_a_converged_cell_whose_image_reads_evermatter_names_switches_through_a_digest_reapply(
+    cell_db: CellDatabase,
+) -> None:
+    # Catches a pod template that changes with no render digest change: windows and backups would not see it.
+    fleet = await Fleet.start(cell_db, TENANT)
+    try:
+        before = {cell: _annotations(fleet.cluster, cell)["exomem.io/render-digest"] for cell in (OWNER, TENANT)}
+        await _history_table(fleet.admin, {IMAGE_A: "v0.206.0"})
+        await _set_cell_image(cell_db, IMAGE_A)
+
+        for seconds in (0, 5, 10):
+            await fleet.run(NOON + timedelta(seconds=seconds))
+            _observe(fleet.cluster, OWNER, TENANT)
+
+        switched = [cell for cell in (OWNER, TENANT)
+                    if _annotations(fleet.cluster, cell)["exomem.io/render-digest"] != before[cell]]
+        assert switched
+        assert all(_setting_prefixes(fleet.cluster, cell) == {"EVERMATTER_"} for cell in switched)
+        assert _image(fleet.cluster, OWNER) == _image(fleet.cluster, TENANT) == IMAGE_A
     finally:
         await fleet.close()
 
