@@ -191,6 +191,9 @@ def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[Au
     """The folder findings of the live skills: one per skill the skills extension's limits keep unlisted, one per
     Claude client limit a served skill breaks, and one when more skills are live than a client lists per server.
 
+    The per-server count compares live skills, not the skills the extension lists: the listed set needs each skill's
+    egress verdict and built manifest, which the audit does not compute, and it is never larger than the live set.
+
     What they prevent: an owner who sees a skill in recall and never in the client's skill list. They only report.
     The folders are walked and released in chunks of the extension's page size, with the budget checked between
     chunks, so a long audit ends inside its deadline instead of after one pass over every skill.
@@ -202,7 +205,7 @@ def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[Au
             category=CATEGORY, severity="warn", path=live[limits.skills_per_server][0],
             detail=(
                 f"{len(live)} live skills are more than the {limits.skills_per_server} skills a Claude client lists "
-                "per server, so it shows only part of them. Recall and read_page still offer them."
+                "per server, so it may show only part of them. Recall and read_page still offer them."
             ),
             proposed_fix="Switch skills off by their status, or serve some of them from another server.",
             meta={"class": CLIENT_LIMIT, "limit": "skills_per_server"},
@@ -239,6 +242,9 @@ def _client_findings(
 ) -> None:
     """One finding per Claude client limit a served skill breaks.
 
+    These limits hold only on a connector the client scans, such as a Directory connector on claude.ai; a server
+    added with `claude mcp add` is not scanned and loads the skill. So each finding is information, not a warning.
+
     The manifest's own files are judged: a file the client never sees cannot break its limits. Unscanned types and
     dependency lock files pass free and count nothing; every other file is scanned, so its text is sniffed once
     (kept by `is_text` while the file's size and modification time stand) and counted. `SKILL.md` is itself a
@@ -249,18 +255,16 @@ def _client_findings(
     scanned = 0
     md_bytes = _skill_page_bytes(root, path)
     if md_bytes is not None:
-        if _blocked_text(path, limits):
-            refused.append(vault_skills.SKILL_FILE)
-        else:
-            scanned += md_bytes
-            if md_bytes > limits.text_file_bytes:
-                over.append(vault_skills.SKILL_FILE)
+        # `SKILL.md` sits at the skill folder's root, so no folder the client refuses text in can hold it.
+        scanned += md_bytes
+        if md_bytes > limits.text_file_bytes:
+            over.append(vault_skills.SKILL_FILE)
     for file in files:
         name = file.path.rpartition("/")[2]
         if (f".{name.rpartition('.')[2].casefold()}" in limits.unscanned_suffixes
                 or name.casefold() in limits.dependency_lock_files):
             continue
-        if _blocked_text(file.ref, limits) or not skill_files.is_text(root, file):
+        if _blocked_text(file.path, limits) or not skill_files.is_text(root, file):
             refused.append(file.path)
             continue
         scanned += file.size
@@ -268,37 +272,42 @@ def _client_findings(
             over.append(file.path)
     if over:
         out.append(AuditFinding(
-            category=CATEGORY, severity="warn", path=path,
+            category=CATEGORY, severity="info", path=path,
             detail=(
                 f"{len(over)} of the skill's files {'has' if len(over) == 1 else 'have'} more than "
-                f"{_size_text(limits.text_file_bytes)} of text, a limit a scanned Claude connector sets per text "
-                "file, so such a client does not load it. Recall and read_page still offer it."
+                f"{_size_text(limits.text_file_bytes)} of text, a limit a scanned connector sets per text file, so "
+                f"{_SCANNED_ONLY}"
             ),
             proposed_fix="Split the file, or move it out of the skill's folder.",
             paths=over[:_SHOWN], meta={"class": CLIENT_LIMIT, "limit": "text_file"},
         ))
     if scanned > limits.skill_bytes:
         out.append(AuditFinding(
-            category=CATEGORY, severity="warn", path=path,
+            category=CATEGORY, severity="info", path=path,
             detail=(
                 f"The skill's scanned files total more than {_size_text(limits.skill_bytes)}, a limit a scanned "
-                "Claude connector sets per skill, so such a client does not load it. Recall and read_page still "
-                "offer it."
+                f"connector sets per skill, so {_SCANNED_ONLY}"
             ),
             proposed_fix="Move the files the skill does not need out of its folder.",
             meta={"class": CLIENT_LIMIT, "limit": "skill_bytes"},
         ))
     if refused:
         out.append(AuditFinding(
-            category=CATEGORY, severity="warn", path=path,
+            category=CATEGORY, severity="info", path=path,
             detail=(
-                f"The skill holds {len(refused)} {'file' if len(refused) == 1 else 'files'} a scanned Claude "
-                "connector refuses — an archive or another binary, or text in a folder such as `dist/` — so the "
-                "skill does not load there. Recall and read_page still offer it."
+                f"The skill holds {len(refused)} {'file' if len(refused) == 1 else 'files'} a scanned connector "
+                f"refuses — an archive or another binary, or text in a folder such as `dist/` — so {_SCANNED_ONLY}"
             ),
             proposed_fix="Move the files the skill does not need out of its folder, or serve them another way.",
             paths=refused[:_SHOWN], meta={"class": CLIENT_LIMIT, "limit": "unsupported_file"},
         ))
+
+
+#: The end of each scanned-connector finding: the limit holds only where the client scans the skill.
+_SCANNED_ONLY = (
+    "a scanned connector, such as a Directory connector on claude.ai, refuses the skill, while a server added with "
+    "`claude mcp add` loads it. Recall and read_page still offer it."
+)
 
 
 def _size_text(byte_count: int) -> str:
@@ -306,14 +315,16 @@ def _size_text(byte_count: int) -> str:
     return f"{byte_count // 1000} KB" if byte_count >= 1000 else f"{byte_count} bytes"
 
 
-def _blocked_text(ref: str, limits: claude_skill_limits.ClientLimits) -> bool:
-    """A file under a folder such as `dist/`, where a scanned connector loads no text."""
-    return any(part.casefold() in limits.blocked_text_folders for part in ref.split("/")[:-1])
+def _blocked_text(path: str, limits: claude_skill_limits.ClientLimits) -> bool:
+    """A file under a folder such as `dist/`, where a scanned connector loads no text; `path` is relative to the
+    skill's folder, as the client sees it, so a skill that itself sits under such a folder is not caught."""
+    return any(part.casefold() in limits.blocked_text_folders for part in path.split("/")[:-1])
 
 
 def _skill_page_bytes(root: Path, path: str) -> int | None:
-    """The served `SKILL.md`'s size in bytes when it can be told cheaply: the file's own size, else the body's
-    length in the corpus cache, else None (the byte checks then cover only the folder's files)."""
+    """The size in bytes of the `SKILL.md` file on disk, else the body's length in the corpus cache, else None (the
+    byte checks then cover only the folder's files). The served page is a little larger: the extension appends the
+    skill-block trailer, which this does not count."""
     try:
         return (root / path).stat().st_size
     except OSError:

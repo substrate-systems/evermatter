@@ -269,7 +269,8 @@ def _put_file(root: Path, rel: str, data: bytes) -> None:
 
 
 def test_a_skill_past_a_client_limit_is_reported(skills_vault, monkeypatch):
-    """A scanned connector takes at most 100 KB a text file and 400 KB a skill, sizes the extension does not set."""
+    """A scanned connector takes at most 100 KB a text file and 400 KB a skill, sizes the extension does not set.
+    A server added with `claude mcp add` is not scanned, so the finding is information, not a warning."""
     _client_limits(monkeypatch, text_file_bytes=400, skill_bytes=600)
     zeta = f"{KB}/Skills/zeta"
     _put_file(skills_vault, f"{zeta}/references/big-table.md", b"x" * 500)
@@ -279,9 +280,9 @@ def test_a_skill_past_a_client_limit_is_reported(skills_vault, monkeypatch):
     (text,) = _client(skills_vault, "text_file")
     (skill,) = _client(skills_vault, "skill_bytes")
 
-    assert (text.path, text.severity, text.paths) == (f"{zeta}/SKILL.md", "warn", ["references/big-table.md"])
-    assert "Recall and read_page" in text.detail and text.proposed_fix
-    assert (skill.path, skill.severity) == (f"{zeta}/SKILL.md", "warn")
+    assert (text.path, text.severity, text.paths) == (f"{zeta}/SKILL.md", "info", ["references/big-table.md"])
+    assert "Recall and read_page" in text.detail and "claude mcp add" in text.detail and text.proposed_fix
+    assert (skill.path, skill.severity) == (f"{zeta}/SKILL.md", "info")
 
 
 def test_a_binary_a_scanned_connector_refuses_is_reported(skills_vault):
@@ -299,6 +300,15 @@ def test_a_binary_a_scanned_connector_refuses_is_reported(skills_vault):
     assert alpha.paths == ["dist/built.md"]
 
 
+def test_a_skill_whose_own_folder_sits_under_a_dist_folder_is_not_refused(skills_vault):
+    """The client sees paths relative to the skill's folder, so a `dist` folder above the skill refuses nothing."""
+    _skill_page(skills_vault, f"{KB}/Skills/dist/omega/SKILL.md", "omega")
+    _put_file(skills_vault, f"{KB}/Skills/dist/omega/references/steps.md", b"# Steps\n")
+    _refresh(skills_vault)
+
+    assert _client(skills_vault, "unsupported_file") == []
+
+
 def test_a_skill_within_every_client_limit_is_not_reported(skills_vault):
     _put_file(skills_vault, f"{KB}/Skills/zeta/references/checklist.md", b"# Checklist\n- passport\n")
     _refresh(skills_vault)
@@ -307,7 +317,8 @@ def test_a_skill_within_every_client_limit_is_not_reported(skills_vault):
 
 
 def test_an_unscanned_file_a_scanned_connector_passes_is_not_reported(skills_vault):
-    """Images, PDF, fonts and media are not scanned or counted, nor are dependency lock files."""
+    """The types `claude_skill_limits.json` lists as unscanned are not scanned or counted, nor are dependency lock
+    files."""
     _put_file(skills_vault, f"{KB}/Skills/zeta/assets/map.png", b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4)
     _put_file(skills_vault, f"{KB}/Skills/zeta/package-lock.json", b'{"lockfileVersion": 3}\n')
     _refresh(skills_vault)
