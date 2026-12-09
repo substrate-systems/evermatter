@@ -35,7 +35,7 @@ The save on arrival runs in the session's background commit, outside any MCP req
 
 A resumable ticket requires `expected_sha256` and the owner's unrestricted login, as a large Source did before. A caller that passes its own `max_bytes` keeps a one-request ticket.
 
-The active change `add-link-capture` also modifies the requirement "A personal Source handoff can carry a large original". This delta starts from that change's text and changes only the import identity scenario. Whichever change archives second refreshes its block so that both edits remain.
+This delta starts from the requirement "A personal Source handoff can carry a large original" as `add-link-capture` left it, and changes only the import identity scenario.
 
 ### D4. The reply's steps are plain shell lines
 

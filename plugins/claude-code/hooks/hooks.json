@@ -1,5 +1,5 @@
 {
-  "description": "Evermatter capture, retrieval, and continuation hooks.",
+  "description": "Evermatter capture, retrieval, continuation and upload-line hooks.",
   "hooks": {
     "Stop": [
       {
@@ -58,6 +58,17 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/evermatter-sign-in-notice.sh\""
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/evermatter-upload-line-approval.sh\""
           }
         ]
       }

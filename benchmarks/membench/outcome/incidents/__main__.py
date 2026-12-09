@@ -87,7 +87,13 @@ without that counting as a handed file. ``"withhold_first_write_ack": true`` (an
 puts a transport between the actor and the unit's server that commits the main session's first write that the arm
 accepts and hands the actor the arm's own ``MUTATION_ACKNOWLEDGEMENT_PENDING`` for it (``withhold.py``): an
 interrupted write, which the product cannot be made to produce on a healthy write without degrading the whole
-session. Both actors begin only once
+session. ``"env"`` gives one case its own Exomem settings, as ``--arm-env`` gives an arm (a lowered upload cap, say):
+they reach the same places, and a key the case and the arm both set takes the case's value. ``"network": false``
+(a case with files) gives the actor a sandbox that reaches nothing: its ``curl``, ``evermatter`` and ``exomem``
+cannot connect (exit 7), as in the 2026-11-23 sandbox. The unit records ``served_line_verbatim`` (whether a Bash
+command contained each ``send.shell`` that a save reply served, byte for byte; null when none was served),
+``bash_denied`` (the Bash commands the client's permission rules refused) and ``measured_file`` (whether a Bash
+command before the save named a case file with ``sha256sum``, ``shasum``, ``ls`` or ``wc``). Both actors begin only once
 ``recall_context`` answers without an ``index_warming`` abstention (``warmup.py``); the unit records
 ``warm_seconds``, and a server that does not warm in time makes the unit unknown. An arm whose manifest does
 not parse ``capture`` is seeded without the declaration and the unit records ``capture_supported: false``.
@@ -152,12 +158,13 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from decimal import Decimal
 from functools import partial
@@ -199,7 +206,7 @@ from ..judging import Judge, JudgeSpec, grade_item
 from ..record import checkout_state
 from . import admission, openai_actor, save_fault, warmup
 from .fixtures import KINDS, build_files
-from .server import lay_exomem_command, loopback_mcp
+from .server import cut_the_network, lay_exomem_command, loopback_mcp
 from .store import StoreUnit, store_unit
 from .turns import transcript, user_turns
 from .withhold import Withholder, proxied
@@ -309,6 +316,8 @@ CASE_KEYS = {
     "transport",
     "files",
     "shell",
+    "env",
+    "network",
     "follow_up",
     "remote_owner",
     "seed",
@@ -322,6 +331,16 @@ CASE_KEYS = {
     "git",
     "embeddings",
 }
+
+
+def has_shell(case: dict) -> bool:
+    """Whether the Claude actor gets a shell: a case with files does, unless it says `shell: false`."""
+    return case.get("shell", bool(case.get("files")))
+
+
+def pinned_settings() -> set[str]:
+    """The keys the runner's isolation sets for every arm, read from the code that sets them so no second list can drift."""
+    return set(server_pins(Path())) | set(hook_env(Path()))
 
 
 def validate_case(case: dict) -> None:
@@ -359,8 +378,27 @@ def validate_case(case: dict) -> None:
     ):
         raise SystemExit(f"case {case['id']}: `remote_owner` is a boolean of an http case")
     # A client with no shell, such as a chat app whose sandbox has no network, gets its files only as handles.
-    if "shell" in case and (case["shell"] is not False or not case.get("files")):
-        raise SystemExit(f"case {case['id']}: `shell` is false, of a case with files")
+    # A case with files has a shell unless it says false; a case with none has one only when it says true (a
+    # user who names a file that is not there).
+    if "shell" in case and (type(case["shell"]) is not bool or (not case["shell"] and not case.get("files"))):
+        raise SystemExit(f"case {case['id']}: `shell` is true, or false of a case with files")
+    # The sandbox's network commands are shims laid on the shell's PATH, so only a case with a shell has one to cut.
+    if "network" in case and (case["network"] is not False or not has_shell(case)):
+        raise SystemExit(f"case {case['id']}: `network` is false, of a case with a shell")
+    # The loopback server sets its own base URL and sign-in after the arm's settings, so those cannot be given here.
+    env = case.get("env")
+    if "env" in case and (
+        not isinstance(env, dict)
+        or not env
+        or any(
+            not key.startswith("EVERMATTER_") or not isinstance(value, str) or key in pinned_settings()
+            for key, value in env.items()
+        )
+    ):
+        raise SystemExit(
+            f"case {case['id']}: `env` maps Exomem settings (EVERMATTER_*) that the runner's isolation "
+            "does not pin to string values"
+        )
     # Only the loopback server is a long-lived service whose store thread the unit's coordinator guards.
     if "store" in case and (type(case["store"]) is not bool or case.get("transport") != "http"):
         raise SystemExit(f"case {case['id']}: `store` is a boolean of an http case")
@@ -377,6 +415,7 @@ def validate_case(case: dict) -> None:
         or fault["mode"] == "refused"
         or (fault["mode"] == "busy" and not isinstance(fault.get("seconds"), (int, float)))
         or fault.get("then", "refused") != "refused"
+        or ("skip" in fault and (type(fault["skip"]) is not int or fault["skip"] < 1))
         or ("then" in fault and fault["mode"] != "busy")
         or ("refusal" in fault and (
             fault.get("then") != "refused"
@@ -387,7 +426,8 @@ def validate_case(case: dict) -> None:
     ):
         raise SystemExit(
             f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.MODES[:2]}; busy takes "
-            "seconds and may add `then: refused`, with a `refusal` of a message and a remediation"
+            "seconds and may add `then: refused`, with a `refusal` of a message and a remediation; any mode may "
+            "add `skip`, the number of writes that pass first"
         )
     if "withhold_first_write_ack" in case and (
         case["withhold_first_write_ack"] is not True or case.get("transport") != "http"
@@ -1782,7 +1822,7 @@ def play_claude(
         # The hooks inherit this environment and run the arm's code, so its switch settings reach them here.
         **(arm_env or {}),
     }
-    if case.get("files") and case.get("shell", True):
+    if has_shell(case):
         # What the documented handoff needs from a client: a digest, a descriptor file, and a send. The upload
         # reply names a multipart POST as the send, so `curl` is allowed beside `evermatter attach` (and the older
         # `exomem attach`, which an arm built before the rename names); the server is
@@ -1790,7 +1830,13 @@ def play_claude(
         tools += ["Bash", "Write"]
         # An `Edit` rule covers the Write tool, and the descriptor goes into the work directory.
         allowed += ["Bash(evermatter attach:*)", "Bash(exomem attach:*)", "Bash(sha256sum:*)", "Bash(curl:*)", "Edit(./**)"]
-        env["PATH"] = f"{lay_exomem_command(root, arm, arm_env)}{os.pathsep}{env['PATH']}"
+        # No rule admits the served `upload` line, a compound command that prefix rules refuse: the plugin's
+        # PreToolUse hook approves it as a person's client would, by the digest the unit's server recorded for it.
+        # A hookless or plugin-free actor meets the refusal, which `bash_denied` names.
+        commands = lay_exomem_command(root, arm, arm_env)
+        if case.get("network") is False:
+            cut_the_network(commands)
+        env["PATH"] = f"{commands}{os.pathsep}{env['PATH']}"
     actor = Arm(
         arm_id="incident",
         prominence=level,
@@ -1936,6 +1982,16 @@ def play_claude(
         "extra": {
             "hook_invocations": sum(turn["hook_invocations"] for turn in every),
             "capture_nudge_firings": sum(turn["capture_nudge_firings"] for turn in every),
+            "served_line_verbatim": served_line_verbatim(
+                [call for turn in main for call in turn["calls"]],
+                [command for turn in main for command in turn["commands"]],
+            ),
+            "bash_denied": [command for turn in main for command in turn["denied"]],
+            "measured_file": measured_file(
+                list(case.get("files") or ()),
+                [command for turn in main for command in turn["commands_before_save"]],
+                served_lines([call for turn in main for call in turn["calls"]]),
+            ),
         },
     }
 
@@ -2113,6 +2169,7 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str) -> dict:
     fault = fault_reason(done, transcript) or "; ".join(init_faults(init, model=model, exomem=True))
     invocations, firings = count_hook_activity(done.stdout)
     prefix = "mcp__exomem__"  # the tool-name prefix that the "exomem" server name in the MCP config fixes
+    every = tool_calls(done.stdout)
     return {
         "answer": transcript.result_text.strip(),
         "tools": [use.name.removeprefix(prefix) for use in transcript.memory_tool_uses()],
@@ -2123,15 +2180,97 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str) -> dict:
                 "result": None if call["result"] is None else result_text(call["result"]),
                 "is_error": call["is_error"],
             }
-            for call in tool_calls(done.stdout)
+            for call in every
             if call["name"].startswith(prefix)
         ],
+        # The shell commands the session ran, for `served_line_verbatim`; the client's refused ones, for `bash_denied`.
+        "commands": [str(call["input"].get("command", "")) for call in every if call["name"] == "Bash"],
+        # Those it ran before its first save, for `measured_file`; all of them in a turn that saved nothing.
+        "commands_before_save": [
+            str(call["input"].get("command", ""))
+            for call in every[: next((index for index, call in enumerate(every)
+                                      if call["name"].removeprefix(prefix) in SAVE_TOOLS), len(every))]
+            if call["name"] == "Bash"
+        ],
+        "denied": denied_commands(done.stdout),
         "fault": fault or None,
         "init": init,
         "notional_usd": transcript.total_cost_usd,
         "hook_invocations": invocations,
         "capture_nudge_firings": firings,
     }
+
+
+def denied_commands(stdout: str) -> list[str]:
+    """The start of each Bash command that the client's permission rules refused, from the stream's result event."""
+    denied: list[str] = []
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            denied = [
+                str((refusal.get("tool_input") or {}).get("command", ""))[:120]
+                for refusal in event.get("permission_denials") or []
+                if isinstance(refusal, dict) and refusal.get("tool_name") == "Bash"
+            ]
+    return denied
+
+
+#: The product's two saves that take a file, which a save with `upload` calls; the tool names the server fixes.
+SAVE_TOOLS = ("save_source", "save_evidence")
+#: The POSIX tools that measure or hash a file. Benchmark tooling over this closed set of tools, which the
+#: one-step route makes needless; it reads what a command ran, not what the model meant.
+MEASURING_TOOLS = ("sha256sum", "shasum", "ls", "wc")
+
+
+def measured_file(files: Sequence[str], commands: list[str], served: Sequence[str] = ()) -> bool | None:
+    """Whether a command run before the save named one of the case's files with ``MEASURING_TOOLS``.
+
+    None for a case with no file. The one-step route measures and hashes the file itself, so an agent that does
+    either first spent a turn the route made needless. A served line's own text never counts: the Cloud line
+    measures the file with ``wc``.
+    """
+    if not files:
+        return None
+    for command in commands:
+        for line in served:
+            command = command.replace(line, "")
+        try:
+            words = shlex.split(command, comments=False)
+        except ValueError:
+            words = command.split()
+        tools = {Path(word).name for word in words}
+        if tools & set(MEASURING_TOOLS) and any(name in word for word in words for name in files):
+            return True
+    return False
+
+
+def served_line_verbatim(calls: list[dict], commands: list[str]) -> bool | None:
+    """Whether a Bash command contained, byte for byte, every ``send.shell`` that a save reply served.
+
+    None when no reply served a line. A line copied with one character changed is the failure this finds:
+    the gateway refuses a mistyped route token, and the sender never sees a changed path.
+    """
+    served = served_lines(calls)
+    if not served:
+        return None
+    return all(any(line in command for command in commands) for line in served)
+
+
+def served_lines(calls: list[dict]) -> list[str]:
+    """Each ``send.shell`` that a save reply served, in call order."""
+    served = []
+    for call in calls:
+        try:
+            reply = json.loads(call.get("result") or "")
+        except json.JSONDecodeError:
+            continue
+        send = reply.get("send") if isinstance(reply, dict) else None
+        if isinstance(send, dict) and isinstance(send.get("shell"), str):
+            served.append(send["shell"])
+    return served
 
 
 def judge_answer(
@@ -2196,10 +2335,12 @@ def run_unit(
     A case with ``store`` runs under a lease coordinator of the unit's own (``store.py``), which stops when the
     unit ends, whatever it raises.
     """
+    # The case's own settings go where the arm's do. They win on a shared key: they are the case's precondition.
+    arm_env = {**(arm_env or {}), **case.get("env", {})}
     if case.get("embeddings"):
         # The unit serves semantic search: the empty string is the only way to spell "enabled"
         # through the env seam that the runner's isolation pins (it is a truthiness check).
-        arm_env = {**(arm_env or {}), "EVERMATTER_DISABLE_EMBEDDINGS": ""}
+        arm_env = {**arm_env, "EVERMATTER_DISABLE_EMBEDDINGS": ""}
     with store_unit(root, arm, arm_env) if case.get("store") else nullcontext() as store:
         return play_unit(
             case, arm, root, store, judge=judge, actor=actor, arm_env=arm_env, **session
@@ -2498,8 +2639,7 @@ def parse_arm_env(items: list[str], arms: dict[str, Path]) -> dict[str, dict[str
     unit's isolation already pins. The flag switches an arm's product behaviour (the typed graph, say). It
     never changes credentials, billing or PATH, and never points an arm at another vault or state root.
     """
-    # The keys the runner sets for every arm, read from the code that sets them so no second list can drift.
-    pinned = set(server_pins(Path())) | set(hook_env(Path()))
+    pinned = pinned_settings()
     settings: dict[str, dict[str, str]] = {name: {} for name in arms}
     for item in items:
         name, _, setting = item.partition("=")

@@ -422,7 +422,7 @@ def _redeem_held(
     file: Mapping[str, object], budget: FetchBudget, *, vault_root: Path | None, lane: str | None
 ) -> StagedArtifact:
     """Claim a local client's held upload instead of fetching anything."""
-    from . import held_uploads
+    from . import held_uploads, upload_handoff
 
     file_id = _file_id(file)
     if vault_root is None:
@@ -436,11 +436,15 @@ def _redeem_held(
         )
     except held_uploads.HeldUploadError as error:
         raise SafeFetchError(error.code, error.reason) from None
+    if (status := _status_of(held)) is not None:
+        # Claimed and not yet stored: the status reads as running, never as an expired hold.
+        upload_handoff.mark_redeeming(vault_root, status)
     try:
         budget.consume(held.size)
         content_type = held.content_type or _content_type(file.get("mime_type"))
     except BaseException:
-        held_uploads.restore(vault_root, held)
+        if held_uploads.restore(vault_root, held) and status is not None:
+            upload_handoff.mark_held_again(vault_root, status, float(held.record["expires"]))
         raise
     filename = (
         str(file.get("file_name") or "").strip()
@@ -469,10 +473,11 @@ def _release_staged(
             continue  # its kept row owns the bytes: its redeem, landing or dismissal releases them
         outcome = outcomes[index] if index < len(outcomes) else None
         stored = outcome is not None and outcome.get("outcome") in {"stored", "replayed"}
-        release = partial(_release_one, vault_root, artifact, stored)
-        if stored and artifact.reference:
+        receipt = _stored_receipt(artifact, outcome) if stored else None
+        release = partial(_release_one, vault_root, artifact, receipt)
+        if receipt is not None and artifact.reference:
             write_intake_pins.note_stored(write_intake_pins.Stored(
-                artifact.reference, artifact.sha256, _stored_receipt(artifact, outcome),
+                artifact.reference, artifact.sha256, receipt,
             ))
         waiting = write_intake_pins.Waiting(
             artifact.reference, artifact.path, artifact.size, artifact.sha256,
@@ -483,16 +488,22 @@ def _release_staged(
         release()
 
 
-def _release_one(vault_root: Path, artifact: StagedArtifact, stored: bool) -> None:
-    from . import held_uploads
+def _release_one(vault_root: Path, artifact: StagedArtifact, receipt: dict[str, object] | None) -> None:
+    """Remove a stored file's staged bytes, or put an unstored hold back; its upload status says which."""
+    from . import held_uploads, upload_handoff
 
+    status = _held_status(artifact)
     try:
-        if artifact.held is not None and not stored:
-            held_uploads.restore(vault_root, artifact.held)
+        if artifact.held is not None and receipt is None:
+            if held_uploads.restore(vault_root, artifact.held) and status is not None:
+                upload_handoff.mark_held_again(vault_root, status, float(artifact.held.record["expires"]))
         else:
             artifact.path.unlink(missing_ok=True)
     except OSError:
         pass
+    if receipt is not None and status is not None:
+        # Every save of a hold marks its status, so a hold gone with no `saved` status can only have expired.
+        upload_handoff.mark_saved(vault_root, status, receipt)
 
 
 def _stored_receipt(
@@ -511,7 +522,11 @@ def _stored_receipt(
 
 def _held_status(artifact: StagedArtifact) -> str | None:
     """The upload status record of the ticket a held file came from, which says where it went."""
-    record = getattr(artifact.held, "record", None)
+    return _status_of(artifact.held)
+
+
+def _status_of(held: object) -> str | None:
+    record = getattr(held, "record", None)
     status = record.get("status") if isinstance(record, Mapping) else None
     return status if isinstance(status, str) else None
 

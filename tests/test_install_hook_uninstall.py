@@ -83,15 +83,17 @@ def test_uninstall_removes_our_entries_and_leaves_the_rest_of_the_config(
     """
     hook_dir, settings = _install(tmp_path)
     _add_foreign(settings)
-    assert _ours(json.loads(settings.read_text(encoding="utf-8")))
+    installed = _ours(json.loads(settings.read_text(encoding="utf-8")))
+    assert installed
 
     report = hook_module.uninstall_hook(hook_dir=hook_dir, settings_path=settings)
 
     data = json.loads(settings.read_text(encoding="utf-8"))
     assert report["success"] is True
     assert report["config_changed"] is True
-    assert report["removed_entries"] == 5
+    assert report["removed_entries"] == len(installed)
     assert _ours(data) == []
+    assert "PreToolUse" not in data["hooks"]
     assert FOREIGN in _entries(data)
     assert data["hooks"]["Notification"] == [{"matcher": "*", "hooks": [FOREIGN]}]
     assert data["theme"] == "dark"
@@ -133,6 +135,7 @@ def test_uninstall_removes_the_scripts_it_deployed_and_only_those(
     assert not (hook_dir / "exomem_capture_nudge.py").exists()
     assert not (hook_dir / "exomem-retrieve-nudge.sh").exists()
     assert not (hook_dir / "exomem_continuation_checkpoint.py").exists()
+    assert not (hook_dir / "evermatter_upload_line_approval.py").exists()
     assert stranger.exists()
     assert all(row["removed"] for row in report["scripts"])
     assert hook_dir.is_dir()
@@ -422,7 +425,11 @@ def test_install_after_uninstall_wires_a_clean_config(
     hook_module.install_hook(hook_dir=hook_dir, settings_path=settings, client=client)
 
     data = json.loads(settings.read_text(encoding="utf-8"))
-    expected = len(hook_module._HOOK_SPECS) + len(hook_module._CONTINUATION_EVENTS[client])
+    expected = (
+        len(hook_module._HOOK_SPECS)
+        + len(hook_module._CONTINUATION_EVENTS[client])
+        + len(hook_module.CLIENT_HOOK_SPECS[client])
+    )
     assert len(_ours(data)) == expected
 
 
@@ -443,14 +450,15 @@ def test_a_linked_deployment_reports_the_removal_it_performed(tmp_path: Path) ->
         settings.symlink_to(source.name)
     except OSError:
         pytest.skip("symlinks unavailable")
-    assert _ours(json.loads(source.read_text(encoding="utf-8")))
+    installed = _ours(json.loads(source.read_text(encoding="utf-8")))
+    assert installed
 
     report = hook_module.uninstall_hook(hook_dir=hook_dir, settings_path=settings)
 
     assert _ours(json.loads(source.read_text(encoding="utf-8"))) == []
     assert report["settings_error"] is None
     assert report["config_changed"] is True
-    assert report["removed_entries"] == 5
+    assert report["removed_entries"] == len(installed)
     assert report["success"] is True
     assert settings.is_symlink()
 

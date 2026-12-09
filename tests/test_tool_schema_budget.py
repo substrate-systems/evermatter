@@ -120,16 +120,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The weak-relation preview wording also counts toward the wire budget.
 # `query_records.options` names `detail`, and `more` tells callers to resend the same query.
 # Each fragment reply explains how to reassemble the row.
-# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers): the wire
-# measures 36,307 B and the total rounds it up to 10.
+# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers).
 # `recall_context.repository`, the key of the session's origin remote that a hook sends so a project's goals reach a
-# session in its repository, added 78 B on 2026-12-05 (serve-goals-for-the-working-subject); the wire measures
-# 36,286 B, and the total and that ceiling round up to 10.
+# session in its repository, added 78 B on 2026-12-05 (serve-goals-for-the-working-subject).
 # The same change lets an agent bind a repository or a folder to its project without computing a hash: `repository`
 # takes the remote URL as well as the key, `workspace` says that a registered project key serves that project's
-# profiles, and the two doors list `schema.bind_project`, `schema.unbind_project` and `schema.preview_binding`. The
-# wire measures 36,412 B; the total, `recall_context` and `inspect_memory` round up to 10.
-# With `add_record.held` and the `evermatter://` save_episode wording from main, the total rounds the wire up to 10.
+# profiles, and the two doors list `schema.bind_project`, `schema.unbind_project` and `schema.preview_binding`.
 # `upload_files.uploads`, up to eight files with their own name, size, digest and caption in one call, added 457 B on
 # 2026-12-05 (keep-originals-until-the-disk-is-full) with no prose beyond the field's own line; the total rounds
 # the merged wire up to 10.
@@ -140,7 +136,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # (rename-stored-identifiers-to-evermatter); the merged wire measures 37,128 B and the total rounds it up to 10.
 # save_episode's `about` names the page-ref shape and the refs it refuses, 26 B on 2026-12-09: agents had passed
 # project anchors and map refs there. The merged wire measures 37,154 B and the total rounds it up to 10.
-TOTAL_BUDGET = 37_160
+# `upload` on `save_source` and `save_evidence`, keeping a disk file in one call plus the served send
+# line, added 1,042 B (keep-a-sandbox-file-in-one-step); the merged wire measures 38,171 B and the total rounds
+# it up to 10.
+# The same change's revision made `upload` the file's absolute `path` with an optional `filename` in place of
+# `size_bytes`, so the served line holds the path and the agent fills nothing in: +22 B. The wire measures
+# 38,193 B; the total and the `save_evidence` ceiling round up to 10.
+# Its first real-model probe showed agents hashing one file themselves, so the save descriptions name `upload`
+# and `upload_files` names itself for several files: +33 B. The wire measures 38,226 B.
+# The critic round found agents still hashing the file, so the `upload` field says that Evermatter measures and
+# hashes it: +100 B. Merged onto main, the wire measures 38,352 B; the total rounds it up to 10.
+TOTAL_BUDGET = 38_360
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -181,8 +187,8 @@ TOOL_CEILINGS: dict[str, int] = {
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.
     "save_episode": 1630,
-    "save_evidence": 1650,
-    "save_source": 1850,
+    "save_evidence": 2210,
+    "save_source": 2450,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24

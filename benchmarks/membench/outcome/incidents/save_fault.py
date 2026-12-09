@@ -11,6 +11,10 @@ Modes:
                 dispatched, as a long writer in another process would
   pending_lost  the save raises the arm's own MUTATION_ACKNOWLEDGEMENT_PENDING before it writes anything:
                 the reply cannot confirm it, and it never lands
+  A fault may carry `skip: n`: the first n writes after arming pass untouched, and the next one takes the fault.
+  A save with `upload` issues its ticket as one write and saves on arrival as the next, so `skip: 1` aims the
+  fault at the arrival save.
+
   refused       the save is refused for its value before it writes anything. A case does not author this mode:
                 `busy` with `"then": "refused"` (and an optional `refusal` wording) arms it when the hold begins, so the first save is queued by the
                 busy vault and the drainer's replay of it is the one that is refused, as a store refuses a
@@ -67,6 +71,10 @@ def _claim(mode: str) -> dict | None:
         # The rename is the claim: of two saves that read the spec, only one moves it.
         os.rename(unit / ARMED, unit / f"save-fault.claimed.{claimant}")
     except FileNotFoundError:
+        return None
+    if spec.get("skip"):
+        # This write passes; the spec goes back one write closer to the one that takes the fault.
+        (unit / ARMED).write_text(json.dumps({**spec, "skip": spec["skip"] - 1}))
         return None
     return {**spec, "fired": unit / f"save-fault.fired.{claimant}"}
 

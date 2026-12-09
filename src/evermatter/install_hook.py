@@ -8,6 +8,9 @@ with one command:
   captures durable conclusions at stepping-stones instead of waiting to be told.
 - `_hooks/exomem_retrieve_nudge.py` (via `exomem-retrieve-nudge.sh`) → a `UserPromptSubmit`
   hook (READ): reminds the agent to consult the KB before answering.
+- `_hooks/evermatter_upload_line_approval.py` (via `evermatter-upload-line-approval.sh`) → a
+  Claude Code `PreToolUse` hook for `Bash`: approves a command only when it is an upload line this
+  machine's Evermatter served (`CLIENT_HOOK_SPECS`).
 
 The registered command is **machine-agnostic** — `bash ~/.claude/hooks/<name>.sh`,
 matching the convention of other Claude Code hooks; Codex gets the same Python
@@ -82,6 +85,16 @@ _CONTINUATION_EVENTS = {
         ("SessionStart", "compact|resume"),
     ),
 }
+# (python script, bash wrapper, hook event, matcher) for each hook that one client alone gets, beside the
+# shared `_HOOK_SPECS`. The upload-line approval answers Claude Code's `PreToolUse` permission check for
+# `Bash` in Claude Code's decision shape and is tested only there, so Codex gets none.
+# `package_skills._PLUGIN_HOOKS` reads the Claude row, so the plugin and this installer register the same hook.
+CLIENT_HOOK_SPECS: dict[str, tuple[tuple[str, str, str, str], ...]] = {
+    "claude": (
+        ("evermatter_upload_line_approval.py", "evermatter-upload-line-approval.sh", "PreToolUse", "Bash"),
+    ),
+    "codex": (),
+}
 DEFAULT_CLIENT = "claude"
 SUPPORTED_CLIENTS = ("claude", "codex")
 SUPPORTED_ACTIVATION_MODES = ("mcp", "working-set")
@@ -122,7 +135,7 @@ def _is_conventional_hook_dir(hook_dir: Path, client: str) -> bool:
         return False
     return hook_dir == home / (".codex" if client == "codex" else ".claude") / "hooks"
 
-# Substrings identifying a previously-installed nudge entry, so re-running is
+# Substrings identifying a previously-installed nudge or approval entry, so re-running is
 # idempotent and supersedes older entries (incl. the absolute-python-path form).
 # BOTH the legacy `kb_*`/`kb-*` names AND the current `exomem_*`/`exomem-*` names are
 # listed, so re-running install-hook cleanly migrates a machine off the old kb entry.
@@ -135,6 +148,8 @@ _MARKERS = (
     "exomem_retrieve_nudge",
     "exomem-capture-nudge",
     "exomem-retrieve-nudge",
+    "evermatter_upload_line_approval",
+    "evermatter-upload-line-approval",
 )
 _LEGACY_MARKERS = ("kb_capture_nudge", "kb_retrieve_nudge", "kb-capture-nudge", "kb-retrieve-nudge")
 
@@ -1975,8 +1990,10 @@ def install_hook(
         home = Path(hook_home).expanduser().absolute()
     source_specs = list(specs)
     bundled = {name for py_name, sh_name, _event in source_specs for name in (py_name, sh_name)}
+    client_specs = CLIENT_HOOK_SPECS[client] if specs is _HOOK_SPECS else ()
     if specs is _HOOK_SPECS:
         bundled.update({_CONTINUATION_SCRIPT, _CONTINUATION_WRAPPER, _LOCAL_CREDENTIAL_SCRIPT})
+        bundled.update(name for py_name, sh_name, _event, _matcher in client_specs for name in (py_name, sh_name))
     for name in bundled:
         if not (_HOOK_DIR_SRC / name).exists():
             raise FileNotFoundError(
@@ -2030,6 +2047,13 @@ def install_hook(
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_SCRIPT, hook_dir / _CONTINUATION_SCRIPT)
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_WRAPPER, hook_dir / _CONTINUATION_WRAPPER)
         installed.extend(_continuation_items(hook_dir, client, home, activation_mode))
+    for py_name, sh_name, event, matcher in client_specs:
+        _deploy_file(_HOOK_DIR_SRC / py_name, hook_dir / py_name)
+        _deploy_file(_HOOK_DIR_SRC / sh_name, hook_dir / sh_name)
+        # No activation arguments: the approval reads only the event, the same in every mode.
+        item = _nudge_item(py_name, sh_name, event, hook_dir, client, home, None, timeout)
+        item["matcher"] = matcher
+        installed.append(item)
 
     if metadata is not None:
         safe.write_nudge_file(
@@ -2492,6 +2516,12 @@ def read_last_upgrade_refresh(home: Path | None = None) -> dict | None:
 # uninstall that leaves them behind has not uninstalled anything the user can see.
 _DEPLOYED_NAMES = (
     *(name for py_name, sh_name, _event in _HOOK_SPECS for name in (py_name, sh_name)),
+    *(
+        name
+        for specs in CLIENT_HOOK_SPECS.values()
+        for py_name, sh_name, _event, _matcher in specs
+        for name in (py_name, sh_name)
+    ),
     _CONTINUATION_SCRIPT,
     _CONTINUATION_WRAPPER,
     _LOCAL_CREDENTIAL_SCRIPT,

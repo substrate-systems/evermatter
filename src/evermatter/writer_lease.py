@@ -5616,6 +5616,12 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
         command.name == "transfer_artifact"
         # nosemgrep: ep-word-membership -- closed transfer operations; moved from LeaseManager.invoke.
         and kwargs.get("operation", "upload") in {"upload", "download"}
+    ) or (
+        # A save carrying `upload` issues a bearer claim or ticket instead of writing; a replayed
+        # reply would hand the spent credential to another file's send.
+        # nosemgrep: ep-word-membership -- the closed command names that take an upload declaration.
+        command.name in {"capture_source", "preserve_artifacts"}
+        and kwargs.get("upload") is not None
     )
     session_open_admission = (
         command.name == "govern_memory"

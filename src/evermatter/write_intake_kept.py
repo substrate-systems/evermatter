@@ -1030,6 +1030,10 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling:
     principal = write_intake.principal_record(principal_module.current_principal())
     if principal is None or not write_intake_access.scopes(principal):
         return None
+    if isinstance(leaf.get("upload"), Mapping):
+        # A save's `upload={path}` only issues a send ticket and the save runs when the file arrives, so a refused
+        # call has no input to redeem. imports.file's `upload` is a token string and stays a covered input.
+        return None
     custody = save_custody(command, leaf)
     if custody is None:
         return None

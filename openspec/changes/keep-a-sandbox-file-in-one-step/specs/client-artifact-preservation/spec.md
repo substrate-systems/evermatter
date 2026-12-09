@@ -1,0 +1,241 @@
+## ADDED Requirements
+
+### Requirement: save_evidence takes an upload for a file on the client's disk
+
+`save_evidence` SHALL accept the `upload` object `save_source` takes, with its one list of excluded and carried fields. `upload` SHALL exclude `files` and `content`, and each refusal SHALL name the field. The call SHALL validate `scope`, `category` and `description` at issue, with the declared file standing in for `files`. Its send SHALL save on arrival as an evidence destination send does.
+
+#### Scenario: Proof on disk with no attachment
+
+- **WHEN** an agent calls `save_evidence` with `scope`, `category` and `upload` naming a file on its disk
+- **THEN** the reply issues an Evidence-bound ticket, and the send's reply carries the stored receipt
+
+#### Scenario: upload excludes the byte fields
+
+- **WHEN** an agent calls `save_evidence` with `upload` and `files`
+- **THEN** the call is refused before any ticket and the refusal names the field
+
+### Requirement: The save-bound send accepts a sha256 form field
+
+A save-bound ticket's send SHALL accept a `sha256` form field beside `file`, `lane`, `hold` and `filename`. The server SHALL check a present `sha256` against the received bytes, and a mismatch SHALL refuse the send with `SOURCE_HASH_MISMATCH` and keep nothing. When the field is absent the server SHALL keep its own hash.
+
+#### Scenario: The declared digest is wrong
+
+- **WHEN** a send carries a `sha256` field that does not match the bytes
+- **THEN** the send is refused with `SOURCE_HASH_MISMATCH` and nothing is saved
+
+#### Scenario: A one-request send carries no digest
+
+- **WHEN** a send arrives with no `sha256` field
+- **THEN** the server keeps its own hash of the received bytes
+
+### Requirement: A no-length send on a sizeless ticket is refused before the ticket is spent
+
+On a personal server, a send with no `Content-Length` on a ticket that declares no size SHALL be refused before the ticket is spent, and it SHALL count toward none of the ticket's sends. A Cloud cell's gateway relays the body as a stream with no `Content-Length`, so such a send SHALL be admitted and the cap SHALL be enforced while the body streams.
+
+#### Scenario: A send without Content-Length on a sizeless ticket
+
+- **WHEN** a send arrives with no `Content-Length` on a personal server's ticket that declares no size
+- **THEN** it is refused before the ticket is spent and the ticket loses no send
+
+#### Scenario: A Cloud send without Content-Length
+
+- **WHEN** a send arrives with no `Content-Length` on a Cloud ticket
+- **THEN** it is admitted, and a body over the ticket's cap is cut while it streams
+
+### Requirement: Evermatter serves the sender the line runs
+
+A personal server SHALL serve the sender at `GET /upload/sessions/sender` with `Cache-Control: no-store`, filled with its caps and outcome sentences from the server's own constants. Its first line SHALL be a fixed marker. The served line SHALL run the fetched file only when its first line is that marker, and SHALL print a plain sentence and send nothing when the fetch fails or answers anything else. Its sentence SHALL tell the sandbox's failure from Evermatter's refusal.
+
+#### Scenario: The sandbox cannot reach Evermatter
+
+- **WHEN** the served line's fetch fails on the network, with curl exit 6, 7, 28, 35 or 56
+- **THEN** it prints "Not sent: this sandbox could not reach Evermatter. Nothing was kept." and exits non-zero
+
+#### Scenario: The sandbox has no curl
+
+- **WHEN** the shell that runs the served line finds no curl
+- **THEN** it prints "Not sent: this sandbox has no curl. Nothing was kept." and exits non-zero
+
+#### Scenario: Evermatter refuses, or something else answers
+
+- **WHEN** the fetch is refused, or answers with a page whose first line is not the sender's marker
+- **THEN** the line runs nothing and prints "Not sent: Evermatter refused the upload. Nothing was kept."
+
+#### Scenario: The sender is well formed
+
+- **WHEN** the server serves the sender
+- **THEN** `sh -n` accepts it and its first line is the marker
+
+### Requirement: The Claude Code plugin approves a line its machine's Evermatter served
+
+A personal server SHALL record the SHA-256 of each save-bound line it serves, with the ticket's expiry, owner-only under its state root. The `PreToolUse` hook for `Bash` that the Claude Code plugin and `install-hook` for Claude Code register SHALL answer `allow` only when the SHA-256 of the exact command names an unexpired record, and SHALL give no decision otherwise. A Cloud line and a remote server's line have no local record, so the client still asks.
+
+#### Scenario: A served line runs without a prompt
+
+- **WHEN** the agent runs the line a personal server on the same machine served, byte for byte, before its ticket expires
+- **THEN** the hook answers `allow` and the line runs without asking the person
+
+#### Scenario: A changed line keeps the prompt
+
+- **WHEN** the agent runs the served line with one byte changed, or any other command
+- **THEN** the hook gives no decision
+
+#### Scenario: An expired record keeps the prompt
+
+- **WHEN** the agent runs a served line after its record expired
+- **THEN** the hook gives no decision
+
+### Requirement: The sender measures the file and picks its route
+
+The sender SHALL measure the file before any byte moves. At or under the one-request cap it SHALL send one request with the ticket. Over it, on a personal server, it SHALL open one resumable session with the same ticket. A file over the session cap, or a file it cannot read, SHALL be refused with a plain sentence before any byte moves.
+
+#### Scenario: A small file
+
+- **WHEN** the sender measures the file at or under the one-request cap
+- **THEN** it sends one request, and the server admits its `Content-Length` before the ticket is spent
+
+#### Scenario: A file over the one-request cap
+
+- **WHEN** the sender measures the file over the one-request cap on a personal server
+- **THEN** it opens one resumable session with the ticket and sends the file in parts
+
+#### Scenario: A file over the session cap
+
+- **WHEN** the sender measures the file over the session cap
+- **THEN** it refuses before any byte moves, names the cap, and says nothing was kept
+
+### Requirement: A session accepts a save-bound ticket
+
+On a personal server `POST /upload/sessions` SHALL accept a save-bound ticket with any `Upload-Length` up to the session cap. It SHALL check the owner's authority, the session hold quota, the allowance and disk room before it spends the ticket. Each refusal SHALL be typed, say nothing was kept, and leave the ticket usable.
+
+#### Scenario: A non-owner's large file
+
+- **WHEN** a non-owner's save-bound ticket opens a session
+- **THEN** the session is refused with a typed reason before the ticket is spent, and the ticket still sends a file within the one-request cap
+
+#### Scenario: The hold quota refuses at open
+
+- **WHEN** a session's length would pass the login's session hold quota
+- **THEN** the open is refused before the ticket is spent, and the ticket still works
+
+### Requirement: An over-cap upload sends in parts that resume
+
+A parts send SHALL put the file's digest in `Upload-Metadata`; only a parts send hashes the file. The sender SHALL keep a private resume folder named from a checksum of its ticket, holding the session location, secret, size and digest, and SHALL delete it on commit. A rerun SHALL resume at the offset the server reports. The last part SHALL commit the save on arrival.
+
+#### Scenario: A send interrupted partway
+
+- **WHEN** a parts send stops before its last part and the same line is run again
+- **THEN** it resumes at the offset the server reports, and the save commits once when the last part lands
+
+#### Scenario: No digest tool
+
+- **WHEN** the sender must send parts and the sandbox has neither `sha256sum` nor `shasum`
+- **THEN** it prints a plain sentence that a large file needs one, and nothing is sent
+
+### Requirement: One run of an upload at a time
+
+The sender SHALL take a lock folder in its resume folder that records its process id. A second run while that process lives SHALL print "This upload is already running; wait for it to finish." and exit non-zero. A run that finds the recorded process gone SHALL rename the stale lock to a unique name before it takes a new one, so one rerun wins.
+
+#### Scenario: A rerun while the first run lives
+
+- **WHEN** the same line runs while its first run is still sending
+- **THEN** the second run prints "This upload is already running; wait for it to finish." and sends nothing
+
+#### Scenario: A rerun after the first run was killed
+
+- **WHEN** the first run was killed mid-parts and the line runs again
+- **THEN** the rerun takes the lock over, resumes, and the save commits
+
+### Requirement: The session's state rides in a response header
+
+A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-State` header. A bound session's committed read SHALL answer the arrival save's verdict in that header as the upload's status names it: `saved`, `held`, `kept` or `unknown`. A held, kept or uncertain save SHALL never read `failed`. The sender SHALL read the state from the header, never by matching the body, and SHALL print the `status` read for every verdict but `saved`.
+
+#### Scenario: A bound session's committed read answers the save's verdict
+
+- **WHEN** the sender polls a committed session whose arrival save ran
+- **THEN** the header answers the save's verdict, and the sender exits on it
+
+#### Scenario: A parts save that did not commit
+
+- **WHEN** a parts send's arrival save is refused or its outcome is uncertain
+- **THEN** the header reads `held` or `unknown`, never `failed`, and the sender prints the save's sentence and then the `status` read
+
+### Requirement: The send's HTTP status is its exit signal
+
+A save-bound send SHALL answer 201 only when its save committed, 202 when the bytes are held but the save was refused or its outcome is uncertain, and 4xx or 5xx when nothing was kept. Every such answer SHALL carry one JSON object that leads with `outcome`. The one-request answer SHALL carry no `Exomem-Upload-State` header. The line SHALL exit 0 only on 201.
+
+#### Scenario: A committed save
+
+- **WHEN** a one-request arrival save commits
+- **THEN** the answer is 201 with a JSON body whose `outcome` says it was saved, and the line exits 0
+- **AND** the line prints that sentence, then one diagnostics line that names the status and the saved file's page or `cite`, with no hash, size or warnings
+
+#### Scenario: A refused save keeps the bytes
+
+- **WHEN** a one-request arrival save is refused after the bytes are held
+- **THEN** the answer is 202 with the refusal's `outcome`, and the line exits non-zero
+
+### Requirement: The send's reply leads with one plain outcome sentence
+
+The sender SHALL run silent, with no progress meter and no raw HTTP. The send's reply SHALL lead with one plain outcome sentence. Ticket, hash, parts, resume and status details SHALL sit in a clearly marked diagnostics part below it.
+
+#### Scenario: The outcome sentence says nothing technical
+
+- **WHEN** the send's reply reports the outcome
+- **THEN** its leading sentence holds no hash, ticket, status name or part count
+- **AND** those details sit in a marked diagnostics part below it
+
+### Requirement: The sender's own exits print a plain sentence
+
+Each exit the sender or the Cloud line takes without a server reply SHALL print one plain sentence first: an unreachable server, a missing file, a failed part, and a timeout or dropped connection after bytes moved. The after-bytes sentence SHALL be "Whether it was saved is not known yet." Raw curl or HTTP text SHALL sit only in a marked diagnostics part, with the `status` read for an after-bytes exit.
+
+#### Scenario: The file is missing
+
+- **WHEN** the line runs against a file that is not there
+- **THEN** it prints a plain sentence saying the file was not found and nothing was kept
+
+#### Scenario: The connection drops after bytes moved
+
+- **WHEN** a send times out or the connection drops after bytes moved
+- **THEN** the line prints "Whether it was saved is not known yet." and the `status` read sits in the diagnostics part
+
+### Requirement: A spent ticket's refusal says the file may have been saved
+
+A send refused on a spent or expired save-bound ticket SHALL answer "This upload was already used or has expired; it may have been saved." and mark `handoff_spent`; it SHALL never name `upload_files` as the remedy. The line SHALL print that sentence and name the upload's `status` read in its diagnostics.
+
+#### Scenario: A rerun after the first send committed
+
+- **WHEN** the line reruns a send whose ticket was already spent
+- **THEN** the refusal says the upload was already used or has expired and may have been saved, names the `status` read, and names no `upload_files` remedy
+
+### Requirement: A Cloud cell keeps one inline one-request line
+
+A Cloud `upload` reply SHALL serve one inline line that measures the file and refuses a file over the cell's cap before any byte moves, naming the cap and the file's size. It SHALL send one request and print the answer's `outcome`. The Cloud line does not resume: its run text SHALL say that a rerun sends the whole file again.
+
+#### Scenario: A measured file over the cell's cap
+
+- **WHEN** the Cloud line measures the file over the cell's cap
+- **THEN** it refuses before any byte moves, says nothing was kept, and names the cap and the file's size
+
+### Requirement: The Cloud line names the gateway's own answers
+
+The Cloud line SHALL print a plain sentence for each answer the gateway gives itself: a refused ticket, a body too large, too many requests, a cell not ready, and a timeout. Too many requests and a cell not ready SHALL share one sentence that names no retry time. Every exit after which the file may be kept SHALL print the `status` read: a refused ticket, a timeout and an answer with no `outcome`.
+
+#### Scenario: The gateway answers for itself
+
+- **WHEN** the gateway answers 503 with a retry time in `Retry-After`
+- **THEN** the line prints "Not sent: Evermatter Cloud is unavailable; try again later. Nothing was kept."
+
+#### Scenario: The gateway refuses the ticket
+
+- **WHEN** the gateway answers 401 for the line's ticket
+- **THEN** the line says Evermatter Cloud refused the upload as used, expired or copied wrong, never that the file was sent, and prints the `status` read
+
+### Requirement: A send that streams past its cap is cut and keeps its ticket
+
+A send whose `Content-Length` exceeds its ticket's cap SHALL be refused before the ticket is spent. A body that streams past the cap with no length SHALL be cut mid-stream; the refusal SHALL name the cap, say nothing was kept and that the upload still works. The ticket SHALL take another send, up to `MAX_SENDS` sends.
+
+#### Scenario: An over-cap stream on a Cloud ticket
+
+- **WHEN** a send streams past the cell's cap with no `Content-Length`
+- **THEN** it is cut, the refusal names the cap and says nothing was kept, and the ticket still works for a send within its cap

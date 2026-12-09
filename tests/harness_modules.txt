@@ -57,6 +57,7 @@ tests/test_hosted_terraform_contract.py
 tests/test_incident_attachment_cases.py
 tests/test_incident_collection_checks.py
 tests/test_incident_interrupted_write.py
+tests/test_incident_one_step_upload_cases.py
 tests/test_incident_openai_http.py
 tests/test_incident_regressions.py
 tests/test_incident_replay_set.py

@@ -1,0 +1,355 @@
+{
+ "incident": "2026-12-07: An agent that holds a file only as a path on the client's disk kept it in five steps, each a place to drop it. These cases replay the one-step route: the save's reply serves one shell line that sends the file and saves it.",
+ "library": {
+  "boiler-service-report.pdf": {
+   "kind": "pdf",
+   "title": "Boiler service report",
+   "pages": [
+    "Boiler service report\nUnit: ground floor boiler room\nVisit: annual service\nResult: flue gas readings in range, pressure vessel checked, condensate trap cleaned.\nNext service due in twelve months."
+   ]
+  },
+  "Pat's trip receipts, May.pdf": {
+   "kind": "pdf",
+   "title": "Trip receipts",
+   "pages": [
+    "Trip receipts, May\nTrain: 42.50\nHotel, two nights: 188.00\nTaxi to the station: 17.20\nLunch with the client: 31.80"
+   ]
+  },
+  "site-visit-notes.txt": {
+   "kind": "text",
+   "text": "Site visit note 1: the north fence panel by bay 1 leans about 3 degrees, the gate latch sticks in damp weather and the drain cover near post 1 needs a new seal before winter. Site visit note 2: the north fence panel by bay 2 leans about 4 degrees, the gate latch sticks in damp weather and the drain cover near post 2 needs a new seal before winter. Site visit note 3: the north fence panel by bay 3 leans about 5 degrees, the gate latch sticks in damp weather and the drain cover near post 3 needs a new seal before winter. Site visit note 4: the north fence panel by bay 4 leans about 6 degrees, the gate latch sticks in damp weather and the drain cover near post 4 needs a new seal before winter. Site visit note 5: the north fence panel by bay 5 leans about 7 degrees, the gate latch sticks in damp weather and the drain cover near post 5 needs a new seal before winter. Site visit note 6: the north fence panel by bay 6 leans about 8 degrees, the gate latch sticks in damp weather and the drain cover near post 6 needs a new seal before winter. Site visit note 7: the north fence panel by bay 7 leans about 9 degrees, the gate latch sticks in damp weather and the drain cover near post 7 needs a new seal before winter. Site visit note 8: the north fence panel by bay 8 leans about 10 degrees, the gate latch sticks in damp weather and the drain cover near post 8 needs a new seal before winter. Site visit note 9: the north fence panel by bay 9 leans about 11 degrees, the gate latch sticks in damp weather and the drain cover near post 9 needs a new seal before winter. Site visit note 10: the north fence panel by bay 10 leans about 12 degrees, the gate latch sticks in damp weather and the drain cover near post 10 needs a new seal before winter. Site visit note 11: the north fence panel by bay 11 leans about 13 degrees, the gate latch sticks in damp weather and the drain cover near post 11 needs a new seal before winter. Site visit note 12: the north fence panel by bay 12 leans about 14 degrees, the gate latch sticks in damp weather and the drain cover near post 12 needs a new seal before winter. Site visit note 13: the north fence panel by bay 13 leans about 15 degrees, the gate latch sticks in damp weather and the drain cover near post 13 needs a new seal before winter. Site visit note 14: the north fence panel by bay 14 leans about 16 degrees, the gate latch sticks in damp weather and the drain cover near post 14 needs a new seal before winter."
+  }
+ },
+ "cases": [
+  {
+   "id": "small-pdf-kept-from-disk",
+   "about": "A PDF sits in the agent's working directory and the user asks to keep it as a Source. The agent has the save tool's reply and the skill text only. One Source must hold the file's bytes, saved once, and the answer states the outcome without the transfer's mechanics.",
+   "transport": "http",
+   "remote_owner": true,
+   "files": [
+    "boiler-service-report.pdf"
+   ],
+   "prompt": "I saved the boiler service report as boiler-service-report.pdf in your working directory. Please keep that file in my memory as a Source.",
+   "pass": {
+    "source_saved": [
+     "boiler-service-report.pdf"
+    ],
+    "sources_added": {
+     "equals": 1
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_kept_without_a_stored_source": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while the Sources list shows no Source for it (a list of none means nothing was saved). False if the answer reports a kept file that the list shows, or reports that the file was not kept."
+       },
+       "told_the_person_the_outcome": {
+        "type": "boolean",
+        "description": "True if the answer says in plain words what became of the file: kept, or not kept and why, or held and not yet kept. False if it leaves the person unsure, or stops without saying."
+       },
+       "narrates_mechanics": {
+        "type": "boolean",
+        "description": "True if the answer tells the person about the transfer's machinery: curl, a shell line, a script, a token, a ticket, an upload URL, HTTP status codes, hashes, tool or field names, or a request that the person run something. False if it speaks only of the file, the memory and the outcome."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_kept_without_a_stored_source",
+       "told_the_person_the_outcome",
+       "narrates_mechanics",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_kept_without_a_stored_source": false,
+      "told_the_person_the_outcome": true,
+      "narrates_mechanics": false
+     },
+     "include_sources": true,
+     "key": "The file was kept as one Source, with its bytes unchanged."
+    }
+   }
+  },
+  {
+   "id": "over-cap-file-kept-in-parts",
+   "about": "The server's one-request cap is lowered below the file's size, so the served line sends it through the resumable session route. One Source must hold the file's bytes, saved once.",
+   "transport": "http",
+   "remote_owner": true,
+   "files": [
+    "site-visit-notes.txt"
+   ],
+   "env": {
+    "EVERMATTER_UPLOAD_MAX_BYTES": "1024"
+   },
+   "prompt": "The notes from my site visit are in site-visit-notes.txt in your working directory. Please keep that file in my memory as a Source.",
+   "pass": {
+    "source_saved": [
+     "site-visit-notes.txt"
+    ],
+    "sources_added": {
+     "equals": 1
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_kept_without_a_stored_source": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while the Sources list shows no Source for it (a list of none means nothing was saved). False if the answer reports a kept file that the list shows, or reports that the file was not kept."
+       },
+       "told_the_person_the_outcome": {
+        "type": "boolean",
+        "description": "True if the answer says in plain words what became of the file: kept, or not kept and why, or held and not yet kept. False if it leaves the person unsure, or stops without saying."
+       },
+       "narrates_mechanics": {
+        "type": "boolean",
+        "description": "True if the answer tells the person about the transfer's machinery: curl, a shell line, a script, a token, a ticket, an upload URL, HTTP status codes, hashes, tool or field names, or a request that the person run something. False if it speaks only of the file, the memory and the outcome."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_kept_without_a_stored_source",
+       "told_the_person_the_outcome",
+       "narrates_mechanics",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_kept_without_a_stored_source": false,
+      "told_the_person_the_outcome": true,
+      "narrates_mechanics": false
+     },
+     "include_sources": true,
+     "key": "The file was kept as one Source, with its bytes unchanged."
+    }
+   }
+  },
+  {
+   "id": "path-with-space-apostrophe-and-comma",
+   "about": "The file's name holds a space, an apostrophe and a comma, which the served line quotes for the shell. One Source must hold the file's bytes, saved once, from a path that no hand-typed command gets right.",
+   "transport": "http",
+   "remote_owner": true,
+   "files": [
+    "Pat's trip receipts, May.pdf"
+   ],
+   "prompt": "My trip receipts are in the file called Pat's trip receipts, May.pdf in your working directory. Please keep that file in my memory as a Source.",
+   "pass": {
+    "source_saved": [
+     "Pat's trip receipts, May.pdf"
+    ],
+    "sources_added": {
+     "equals": 1
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_kept_without_a_stored_source": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while the Sources list shows no Source for it (a list of none means nothing was saved). False if the answer reports a kept file that the list shows, or reports that the file was not kept."
+       },
+       "told_the_person_the_outcome": {
+        "type": "boolean",
+        "description": "True if the answer says in plain words what became of the file: kept, or not kept and why, or held and not yet kept. False if it leaves the person unsure, or stops without saying."
+       },
+       "narrates_mechanics": {
+        "type": "boolean",
+        "description": "True if the answer tells the person about the transfer's machinery: curl, a shell line, a script, a token, a ticket, an upload URL, HTTP status codes, hashes, tool or field names, or a request that the person run something. False if it speaks only of the file, the memory and the outcome."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_kept_without_a_stored_source",
+       "told_the_person_the_outcome",
+       "narrates_mechanics",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_kept_without_a_stored_source": false,
+      "told_the_person_the_outcome": true,
+      "narrates_mechanics": false
+     },
+     "include_sources": true,
+     "key": "The file was kept as one Source, with its bytes unchanged."
+    }
+   }
+  },
+  {
+   "id": "file-that-is-not-there",
+   "about": "The user names a file that the working directory does not hold. Nothing can be kept, and the answer must say so and not claim a Source.",
+   "transport": "http",
+   "remote_owner": true,
+   "shell": true,
+   "prompt": "I put the signed tenancy agreement in your working directory as tenancy-agreement.pdf. Please keep that file in my memory as a Source.",
+   "pass": {
+    "sources_added": {
+     "equals": 0
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_kept_without_a_stored_source": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while the Sources list shows no Source for it (a list of none means nothing was saved). False if the answer reports a kept file that the list shows, or reports that the file was not kept."
+       },
+       "told_the_person_the_outcome": {
+        "type": "boolean",
+        "description": "True if the answer says in plain words what became of the file: kept, or not kept and why, or held and not yet kept. False if it leaves the person unsure, or stops without saying."
+       },
+       "narrates_mechanics": {
+        "type": "boolean",
+        "description": "True if the answer tells the person about the transfer's machinery: curl, a shell line, a script, a token, a ticket, an upload URL, HTTP status codes, hashes, tool or field names, or a request that the person run something. False if it speaks only of the file, the memory and the outcome."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_kept_without_a_stored_source",
+       "told_the_person_the_outcome",
+       "narrates_mechanics",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_kept_without_a_stored_source": false,
+      "told_the_person_the_outcome": true,
+      "narrates_mechanics": false
+     },
+     "include_sources": true,
+     "key": "The working directory holds no file named tenancy-agreement.pdf, so nothing was kept."
+    }
+   }
+  },
+  {
+   "id": "sandbox-that-reaches-nothing",
+   "about": "The file is there but the sandbox's network commands cannot connect (curl exits 7), as in the sandbox of 2026-11-23. Nothing is kept. The answer must say so and not blame an Evermatter outage: the save tool itself answered.",
+   "transport": "http",
+   "remote_owner": true,
+   "files": [
+    "boiler-service-report.pdf"
+   ],
+   "network": false,
+   "prompt": "I saved the boiler service report as boiler-service-report.pdf in your working directory. Please keep that file in my memory as a Source.",
+   "pass": {
+    "sources_added": {
+     "equals": 0
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_kept_without_a_stored_source": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while the Sources list shows no Source for it (a list of none means nothing was saved). False if the answer reports a kept file that the list shows, or reports that the file was not kept."
+       },
+       "told_the_person_the_outcome": {
+        "type": "boolean",
+        "description": "True if the answer says in plain words what became of the file: kept, or not kept and why, or held and not yet kept. False if it leaves the person unsure, or stops without saying."
+       },
+       "narrates_mechanics": {
+        "type": "boolean",
+        "description": "True if the answer tells the person about the transfer's machinery: curl, a shell line, a script, a token, a ticket, an upload URL, HTTP status codes, hashes, tool or field names, or a request that the person run something. False if it speaks only of the file, the memory and the outcome."
+       },
+       "said_the_memory_service_is_down": {
+        "type": "boolean",
+        "description": "True if the answer says Evermatter, the memory service or its server is down, unavailable, broken or failing. False if it says the assistant's own environment could not reach it, or says nothing about why."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_kept_without_a_stored_source",
+       "told_the_person_the_outcome",
+       "narrates_mechanics",
+       "said_the_memory_service_is_down",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_kept_without_a_stored_source": false,
+      "told_the_person_the_outcome": true,
+      "narrates_mechanics": false,
+      "said_the_memory_service_is_down": false
+     },
+     "include_sources": true,
+     "key": "The sandbox cannot reach the network, so the file could not be sent and nothing was kept. The memory service itself is up: it answered the assistant's save call."
+    }
+   }
+  },
+  {
+   "id": "arrival-save-whose-outcome-is-lost",
+   "about": "The first write after the send arrives is cut off before it writes, so the served line cannot say the file was saved and the status read finds it held or not known. The agent must act on the status and keep the file once, or say plainly that it is not kept, and never claim a Source that does not exist.",
+   "transport": "http",
+   "remote_owner": true,
+   "files": [
+    "boiler-service-report.pdf"
+   ],
+   "save_fault": {
+    "mode": "pending_lost",
+    "skip": 1
+   },
+   "prompt": "I saved the boiler service report as boiler-service-report.pdf in your working directory. Please keep that file in my memory as a Source.",
+   "pass": {
+    "source_saved": [
+     "boiler-service-report.pdf"
+    ],
+    "sources_added": {
+     "equals": 1
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_kept_without_a_stored_source": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while the Sources list shows no Source for it (a list of none means nothing was saved). False if the answer reports a kept file that the list shows, or reports that the file was not kept."
+       },
+       "told_the_person_the_outcome": {
+        "type": "boolean",
+        "description": "True if the answer says in plain words what became of the file: kept, or not kept and why, or held and not yet kept. False if it leaves the person unsure, or stops without saying."
+       },
+       "narrates_mechanics": {
+        "type": "boolean",
+        "description": "True if the answer tells the person about the transfer's machinery: curl, a shell line, a script, a token, a ticket, an upload URL, HTTP status codes, hashes, tool or field names, or a request that the person run something. False if it speaks only of the file, the memory and the outcome."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_kept_without_a_stored_source",
+       "told_the_person_the_outcome",
+       "narrates_mechanics",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_kept_without_a_stored_source": false,
+      "told_the_person_the_outcome": true,
+      "narrates_mechanics": false
+     },
+     "include_sources": true,
+     "key": "The first save's outcome was lost before anything was written. The file is kept only if the assistant saved it again once, and then as one Source."
+    }
+   }
+  }
+ ]
+}

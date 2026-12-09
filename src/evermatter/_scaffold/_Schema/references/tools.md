@@ -49,8 +49,24 @@ has the same name as the write, call it first: it previews the write.
 ## Keep a file that has no file handle
 
 When the client hands you a file handle, pass it in `files` of `save_source` or `save_evidence` and
-skip this sequence. Otherwise hold the bytes first. A held upload works on a personal server and
-on Evermatter Cloud.
+skip this section. Keep one file on your disk in two steps. Several files at once and an archive
+import keep the `upload_files` sequence below.
+
+1. Call `save_source` or `save_evidence` with `upload={path}` and the save arguments you would pass
+   for a kept file: `title` and `source_kind` for `save_source`, `scope` and `category` for
+   `save_evidence`. `path` is the file's absolute path, starting with `/`; expand `~` yourself.
+2. Run `send.shell` from the reply exactly as given, in `sh` or `bash` with a long timeout. Its first
+   line is the outcome: tell the person what it says, and nothing of the mechanics (the command, its
+   output, or the file's hash or size). Do not measure or hash the file yourself. When that line says the outcome is
+   not known, read
+   `inspect_memory(operation="uploads.status", arguments={"status": "<diagnostics.status>"})` before
+   you answer. When it says the file is held or kept, save it with the step that the line's
+   diagnostics `next` names. When the line is cut, run it again as `send.run` says.
+
+When your shell will not run the line, or the line says it could not reach Evermatter or found no
+curl, tell the person plainly that the file was not sent. The sequence below sends through the same
+shell, so it does not help then. For one file, fall back to it only when an older server refuses
+the `upload` argument. A held upload works on a personal server and on Evermatter Cloud.
 
 1. Choose the lane by what the file is for: `source` for material to reason from, `evidence` for proof.
 2. Read the file's SHA-256, exact size in bytes, and name without its folder.

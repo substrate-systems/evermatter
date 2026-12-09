@@ -92,6 +92,9 @@ DEFAULT_SINGLE_REQUEST_BYTES = DEFAULT_EDGE_REQUEST_BYTES
 SINGLE_REQUEST_ENV = "EVERMATTER_UPLOAD_MAX_BYTES"
 #: The creation fields of a session that an upload ticket opens; the ticket fixes the rest.
 TICKET_METADATA = ("filename", "sha256")
+#: A save-bound ticket also fixes the file's name at issue, so its session names only the digest.
+# nosemgrep: ep-word-set -- the creation route fixes this metadata key.
+BOUND_TICKET_METADATA = ("sha256",)
 #: Sessions one credential binding may keep open at once.
 MAX_LIVE_PER_BINDING = 4
 #: The route a session is created at; a session lives at `<SESSIONS_PATH>/<id>`.
@@ -100,6 +103,16 @@ SESSIONS_PATH = "/upload/sessions"
 TUS_VERSION = "1.0.0"
 #: The session secret travels only in this header, never in a URL.
 SECRET_HEADER = "Exomem-Upload-Secret"
+#: The response header that carries a session's state, so a reader needs no body (HEAD has none).
+STATE_HEADER = "Exomem-Upload-State"
+#: STATE_HEADER's verdicts for a save bound to the upload, the states its upload's status reads once the
+#: arrival save answered: `saved` when the save kept the file, `held` when it refused and the bytes are still
+#: held, `kept` when the save's input was kept to save later, `unknown` when its outcome is not known. None of
+#: them is `failed`, which the session's own failure keeps. An unbound session reports its record's states.
+STATE_SAVED = "saved"
+STATE_HELD = "held"
+STATE_KEPT = "kept"
+STATE_UNKNOWN = "unknown"
 #: The default lane of sessions created before lane selection was recorded.
 LANE = "evidence"
 #: `Upload-Metadata` keys that creation requires; `description`, `raw_protection` and
@@ -137,7 +150,8 @@ REATTEMPT_MAX_SECONDS = 60.0
 # These parks can resolve without another request. Other codes wait for the client, or for expiry.
 # nosemgrep: ep-word-set -- these are the vault's documented transient error codes.
 _REATTEMPT_CODES = frozenset({
-    "MUTATION_BUSY", "COLLECTION_STORE_BUSY", "MUTATION_WARMING", "UPLOAD_ORIGIN_BUSY", media_capacity.UPLOAD_SPACE_BUSY,
+    "EVIDENCE_OUTCOME_UNKNOWN", "MUTATION_BUSY", "COLLECTION_STORE_BUSY", "MUTATION_WARMING",
+    "UPLOAD_ORIGIN_BUSY", media_capacity.UPLOAD_SPACE_BUSY,
 })
 _now = time.time
 
@@ -620,16 +634,21 @@ class Session:
 
     def view(self) -> dict[str, Any]:
         """What `GET` answers: the state, and the receipt once committed."""
-        out: dict[str, Any] = {
+        out: dict[str, Any] = {}
+        receipt = self.record.get("receipt")
+        if isinstance(receipt, dict) and isinstance(receipt.get("outcome"), str):
+            # A receipt that leads with the plain sentence keeps that lead in the read.
+            out["outcome"] = receipt["outcome"]
+        out.update({
             "state": self.record["state"],
             "offset": self.offset(),
             "length": self.length,
-        }
+        })
         if self.record.get("code"):
             out["code"] = self.record["code"]
             out["reason"] = self.record.get("reason")
-        if self.record.get("receipt") is not None:
-            out["receipt"] = self.record["receipt"]
+        if receipt is not None:
+            out["receipt"] = receipt
         return out
 
 
@@ -966,15 +985,22 @@ def _ticket_key(record: dict) -> str | None:
     return key if isinstance(key, str) else None
 
 
+def _ticket_status_name(record: dict) -> str | None:
+    """The status record's name, derived from the digest of the ticket that opened the session."""
+    from . import upload_handoff
+
+    return upload_handoff.status_name_of(record, _ticket_key(record))
+
+
 def _end_ticket_arrival(record: dict, vault_root: Path | None, **outcome: str) -> None:
     """Settle the status of the ticket that opened a session which ends with nothing kept."""
-    key = _ticket_key(record)
-    if vault_root is None or key is None:
+    name = _ticket_status_name(record)
+    if vault_root is None or name is None:
         return
     # The ticket's status store belongs to the handoff module, which builds on this one.
     from . import upload_handoff
 
-    upload_handoff.end_arrival(vault_root, key, **outcome)
+    upload_handoff.end_arrival(vault_root, name, **outcome)
 
 
 def _release_credit(vault_root: Path | None, session_id: str) -> None:
@@ -1112,10 +1138,10 @@ def _commit_locked(store: Path, session_id: str, committer: Committer, running: 
         record_caller_refusal(refusal, tool="upload_session", code=code)
         running.parked = code
     _write_record(store, {**record, "state": RETRYABLE, "code": code, "reason": reason})
-    if vault_root is not None and (key := _ticket_key(record)) is not None:
+    if vault_root is not None and (name := _ticket_status_name(record)) is not None:
         from . import upload_handoff
 
-        upload_handoff.wait_for_save(vault_root, key, code=code, reason=reason)
+        upload_handoff.wait_for_save(vault_root, name, code=code, reason=reason)
 
 
 def _can_start(store: Path, record: dict) -> bool:
