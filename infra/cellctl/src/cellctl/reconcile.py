@@ -419,6 +419,9 @@ class LoopMemory:
     # The image history's release tags by digest, from the last read that worked. A pass whose read fails
     # renders from it, so a cell's setting names and render digest stay put; empty, every image gets the old names.
     image_releases: dict[str, str] = field(default_factory=dict)
+    # False until one image history read works. Before then the empty map would give every cell the old names,
+    # and a cell already on EVERMATTER_ names would restart twice: back to EXOMEM_ now, forward after a read.
+    image_releases_read: bool = False
     # D8: the cells each rollout alert last named in the log.
     rollout_logged: dict[str, list[str]] = field(default_factory=dict)
     # The cell-originals-damaged alert, judged from the same readiness answers:
@@ -1733,6 +1736,7 @@ async def _sync_catalogue_builds(
                     or catalogue_build_name(target) in cancelled):
                 continue
             resources, placement = cluster_config.workload_for_cell(row.cell_id)
+            # No image_releases: the catalogue build Job carries no Evermatter setting name to choose a prefix for.
             spec = CellManifestSpec(
                 row.cell_id, target, replicas=1, read_only=row.desired_state == "read_only",
                 resources=resources, catalogue_build_resources=config.resources,
@@ -2339,6 +2343,7 @@ async def reconcile_once(
     history_error: asyncpg.PostgresError | None = None
     try:
         memory.image_releases = await db.read_image_releases(connection)
+        memory.image_releases_read = True
     except asyncpg.PostgresError as error:
         history_error = error
     image_releases = memory.image_releases
@@ -2458,9 +2463,10 @@ async def reconcile_once(
             connection, rollout, non_deleted_rows, observations, cell_image, refused, frozenset(packing_cells),
             qualification,
         )
-        render_digest_candidate = _select_render_digest_candidate(
-            non_deleted_rows, observations, render_digests, now, config, parked, statefulset_blocked, due=due
-        )
+        if memory.image_releases_read:
+            render_digest_candidate = _select_render_digest_candidate(
+                non_deleted_rows, observations, render_digests, now, config, parked, statefulset_blocked, due=due
+            )
     # automate-cloud-releases D3: map the images of every attempt to releases, only
     # when a one-way `cell` barrier makes the releases matter.
     releases: dict[str, str] | None = {}
@@ -4455,6 +4461,7 @@ async def _sync_restic_work(
         row, observation, location = inputs[namespace]
         resources, placement = config.workload_for_cell(row.cell_id)
         # This Job refers to the same existing Secrets as backup. It does not resolve or render them.
+        # No image_releases: the verification Job carries no Evermatter setting name to choose a prefix for.
         spec = CellManifestSpec(
             cell_id=row.cell_id, image=observation.statefulset_image, replicas=1,
             read_only=row.desired_state == "read_only", bearer_current="", backup_password="",

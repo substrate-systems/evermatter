@@ -674,6 +674,30 @@ async def test_a_converged_cell_whose_image_reads_evermatter_names_switches_thro
         await fleet.close()
 
 
+async def test_a_new_process_whose_history_read_fails_keeps_a_switched_cells_names(cell_db: CellDatabase) -> None:
+    # Catches a fresh cellctl that renders from an empty history and restarts a switched cell twice.
+    fleet = await Fleet.start(cell_db)
+    try:
+        await _history_table(fleet.admin, {IMAGE_A: "v0.206.0"})
+        await _set_cell_image(cell_db, IMAGE_A)
+        for seconds in (0, 5):
+            await fleet.run(NOON + timedelta(seconds=seconds))
+            _observe(fleet.cluster, OWNER)
+        assert _setting_prefixes(fleet.cluster, OWNER) == {"EVERMATTER_"}
+        switched = _annotations(fleet.cluster, OWNER)["exomem.io/render-digest"]
+
+        await fleet.admin.execute("ALTER TABLE exomem_cloud_image_history RENAME TO image_history_away")
+        fleet.memory = LoopMemory()  # a new cellctl process
+        for seconds in (10, 15, 20):
+            await fleet.run(NOON + timedelta(seconds=seconds))
+            _observe(fleet.cluster, OWNER)
+
+        assert _setting_prefixes(fleet.cluster, OWNER) == {"EVERMATTER_"}
+        assert _annotations(fleet.cluster, OWNER)["exomem.io/render-digest"] == switched
+    finally:
+        await fleet.close()
+
+
 async def test_a_withdrawal_across_a_one_way_barrier_is_refused(cell_db: CellDatabase) -> None:
     # Catches a withdrawal that moves cells back across a one-way change.
     fleet = await _barrier_fleet(cell_db, {IMAGE_A: "v1.5.0", IMAGE_B: "v1.4.0"})
