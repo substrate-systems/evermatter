@@ -4284,7 +4284,9 @@ class IdempotencyStore:
                             leaf_returned = True
                             # The error's own `committed` is no proof: some raisers fire before or without a commit.
                             if self._commit_proven(commit_observed, commit_evidence, digest, attempt):
-                                self._persist_committed_uncertain(key, digest, attempt, commit_evidence)
+                                self._persist_committed_uncertain(
+                                    key, digest, attempt, commit_evidence, reconciled=reconcile_abandoned,
+                                )
                                 raise
                             raise _unobserved_commit_error() from operation_error
                         committed_failure = _committed_failure_payload(operation_error)
@@ -4331,7 +4333,9 @@ class IdempotencyStore:
                             result = canonical_result.result if committed_handoff else canonical_result
                     except Exception as storage_error:
                         if self._commit_proven(commit_observed, commit_evidence, digest, attempt):
-                            self._persist_committed_uncertain(key, digest, attempt, commit_evidence)
+                            self._persist_committed_uncertain(
+                                key, digest, attempt, commit_evidence, reconciled=reconcile_abandoned,
+                            )
                             raise _PostCommitOutcomeUncertain() from storage_error
                         # Nothing proves a commit, so the claim stays `executing` for the sweep's evidence check.
                         raise _unobserved_commit_error() from storage_error
@@ -5322,14 +5326,17 @@ class IdempotencyStore:
         _log_mutation_event("terminal", receipt=_receipt_tag(key))
 
     def _persist_committed_uncertain(
-        self, key: str, digest: str, attempt: _ExecutionAttempt, commit_evidence: Any,
+        self, key: str, digest: str, attempt: _ExecutionAttempt, commit_evidence: Any, *, reconciled: bool = False,
     ) -> None:
         """Record that the leaf committed and then lost its result, so a retry or a sweep reads "committed".
 
         Call it only after `_commit_proven`. Left `executing`, the claim read as outcome unknown once its owner was
         gone. A claim whose exact commit receipt exists stays as it is: the retry path resumes it from that receipt,
-        with its result. Never raises.
+        with its result. So does the claim of a run whose retry reconciles it (`reconciled`): the retry runs it again
+        to finish, which this record would refuse. Never raises.
         """
+        if reconciled:
+            return
         try:
             if self._exact_evidence(commit_evidence, digest, attempt):
                 return
