@@ -3351,6 +3351,11 @@ def _mutation_outcome_unknown_error() -> OpError:
     )
 
 
+def _lost_terminal_error(proven: bool) -> OpError:
+    """The answer when a returned leaf's terminal could not be recorded: committed only on a proven commit."""
+    return _PostCommitOutcomeUncertain() if proven else _unobserved_commit_error()
+
+
 def _unobserved_commit_error() -> OpError:
     """A live call whose outcome could not be recorded and whose commit was not observed: unsure stays unsure."""
     return OpError(
@@ -4221,17 +4226,12 @@ class IdempotencyStore:
                     try:
                         self._persist_completed_from_canonical(key, digest, terminal_result)
                     except Exception as storage_error:
-                        raise _PostCommitOutcomeUncertain() from storage_error
+                        # The terminal to record says unknown, so its loss proves no commit either.
+                        raise _lost_terminal_error(False) from storage_error
                     self._notify_waiters()
                     self._after_terminal_persisted()
                     raise _mutation_outcome_unknown_error()
                 if isinstance(terminal_result, _CanonicalCommittedFailure):
-                    try:
-                        self._persist_committed_failure(key, digest, terminal_result.payload)
-                    except Exception as storage_error:
-                        raise _PostCommitOutcomeUncertain() from storage_error
-                    self._notify_waiters()
-                    self._after_terminal_persisted()
                     # The persisted terminal must carry the proof. Resuming
                     # follow-up work cannot confirm an older requested write.
                     requested_commit = (
@@ -4239,6 +4239,12 @@ class IdempotencyStore:
                         and isinstance(stored.result, Mapping)
                         and stored.result.get("committed") is True
                     )
+                    try:
+                        self._persist_committed_failure(key, digest, terminal_result.payload)
+                    except Exception as storage_error:
+                        raise _lost_terminal_error(requested_commit) from storage_error
+                    self._notify_waiters()
+                    self._after_terminal_persisted()
                     raise _CachedCommittedFailure(terminal_result.payload, requested_commit=requested_commit)
                 try:
                     terminal_result = self._persist_completed_from_canonical(
@@ -4247,8 +4253,11 @@ class IdempotencyStore:
                 except Exception as storage_error:
                     # The canonical row remains the exact retry anchor. Never
                     # let a SQLite hiccup send an already committed leaf back
-                    # through the execution path.
-                    raise _PostCommitOutcomeUncertain() from storage_error
+                    # through the execution path. This call ran no leaf, so only
+                    # the resumed terminal itself can prove a commit.
+                    raise _lost_terminal_error(
+                        self._commit_proven(None, None, digest, None, terminal_result)
+                    ) from storage_error
                 self._notify_waiters()
                 self._after_terminal_persisted()
                 # The leaf did not run in this call: the original call, or the one that died after
@@ -4332,7 +4341,7 @@ class IdempotencyStore:
                             canonical_result = published_result
                             result = canonical_result.result if committed_handoff else canonical_result
                     except Exception as storage_error:
-                        if self._commit_proven(commit_observed, commit_evidence, digest, attempt):
+                        if self._commit_proven(commit_observed, commit_evidence, digest, attempt, result):
                             self._persist_committed_uncertain(
                                 key, digest, attempt, commit_evidence, reconciled=reconcile_abandoned,
                             )
@@ -4392,7 +4401,10 @@ class IdempotencyStore:
                     key, digest, terminal_result
                 )
             except Exception as storage_error:
-                raise _PostCommitOutcomeUncertain() from storage_error
+                # The canonical row keeps the result, so a retry resumes it; only a proven commit answers committed.
+                raise _lost_terminal_error(
+                    self._commit_proven(commit_observed, commit_evidence, digest, attempt, terminal_result)
+                ) from storage_error
             self._notify_waiters()
             self._after_terminal_persisted()
             if after_terminal_acknowledgement is None:
@@ -5482,12 +5494,22 @@ class IdempotencyStore:
 
     def _commit_proven(
         self, commit_observed: Callable[[], bool] | None, commit_evidence: Any, digest: str,
-        attempt: _ExecutionAttempt,
+        attempt: _ExecutionAttempt | None, result: Any = None,
     ) -> bool:
-        """Whether this attempt committed: the caller observed the commit, or its exact receipt exists."""
-        return bool(commit_observed is not None and commit_observed()) or self._exact_evidence(
-            commit_evidence, digest, attempt
-        )
+        """Whether a commit is proven: the call observed it, its exact receipt exists, or its terminal says it wrote.
+
+        A committed terminal is built only on an observed commit. A proof that cannot be read is no proof, so the
+        caller answers outcome unknown instead of an internal fault.
+        """
+        try:
+            if _write_effect(result) in (WriteEffect.COMPLETE, WriteEffect.PARTIAL):
+                return True
+            if commit_observed is not None and commit_observed():
+                return True
+            return attempt is not None and self._exact_evidence(commit_evidence, digest, attempt)
+        except Exception:  # noqa: BLE001 - see the docstring
+            logger.warning("could not read a mutation's commit proof", exc_info=True)
+            return False
 
     def _notify_waiters(self) -> None:
         with self._condition:

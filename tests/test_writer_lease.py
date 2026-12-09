@@ -3563,6 +3563,47 @@ def test_a_leaf_that_committed_nothing_never_reads_as_saved(
     assert calls == 1
 
 
+def test_a_no_write_result_whose_completed_terminal_is_lost_never_reads_as_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a leaf wrote nothing and returned, and recording its completed terminal failed. The call answered
+    committed, which the intake reads as "Saved", and so did a retry whose resume failed the same way."""
+    manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
+    calls = 0
+
+    def writes_nothing(vault: Path) -> dict[str, object]:
+        nonlocal calls
+        calls += 1
+        return {"status": "unchanged", "mutated": False}
+
+    persist = IdempotencyStore._persist_completed_from_canonical  # noqa: SLF001
+    failures = 0
+
+    def lose_the_terminal_twice(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        nonlocal failures
+        failures += 1
+        if failures <= 2:
+            raise sqlite3.OperationalError("disk I/O error")
+        return persist(self, *args, **kwargs)
+
+    monkeypatch.setattr(IdempotencyStore, "_persist_completed_from_canonical", lose_the_terminal_twice)
+    command = _command(writes=True, leaf=writes_nothing)
+
+    def send() -> dict[str, object]:
+        return manager.invoke(command, (tmp_path,), {}, idempotency_key="no-commit",
+                              idempotency_principal_scope="principal:alice")
+
+    answers = []
+    for _ in range(2):  # the call itself, then a retry that resumes the stored result
+        with pytest.raises(OpError) as unsure:
+            send()
+        answers.append((unsure.value.code, error_dict(unsure.value)["committed"]))
+
+    assert answers == [("MUTATION_OUTCOME_UNKNOWN", None), ("MUTATION_OUTCOME_UNKNOWN", None)]
+    assert send()["mutated"] is False
+    assert calls == 1
+
+
 def test_empty_batch_does_not_mark_a_commit(tmp_path: Path) -> None:
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
     calls = 0
