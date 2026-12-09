@@ -11714,8 +11714,11 @@ class LexicalStore:
                 structure = json.loads(structure_json or "")
             except ValueError:
                 return False
+            # Earlier incremental writes left `source_body_start` null on a reused parse; parsing such a
+            # row again is what lets a reconcile clear the store migration's verification refusal.
             return (
                 isinstance(structure, dict)
+                and type(structure.get("source_body_start")) is int
                 and structure.get("parser_version") == parser_version
                 and structure.get("parent_source_hash") == content_hash
                 and structure.get("parent_generation")
