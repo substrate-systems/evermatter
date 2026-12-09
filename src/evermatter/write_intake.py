@@ -486,7 +486,8 @@ def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: f
     reads only manifests and registry overlays, so this reads the saves from the mark to the last one that may
     change a declaration, at most `_DECLARATION_SCAN_ROWS`, and counts an edit only where it can reach one of
     those pages (`_names_an_ordinary_page`). A missing `seq` in that run is a save that was withdrawn, pruned
-    or moved, which may have changed a declaration, so the answer is unknown.
+    or moved, which may have changed a declaration, so the answer is unknown. `seconds` bounds the query and the
+    page checks together.
     """
     from .commands import PRODUCT_COMMANDS
 
@@ -497,6 +498,7 @@ def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: f
     })
     extracts = "".join(
         ", CASE WHEN i.declaration_change IS NOT 0 THEN json_extract(i.arguments, ?) END" for _ in page_arguments)
+    deadline = time.monotonic() + seconds
     rows = _declaration_query(
         vault_root, seconds,
         f"SELECT s.last_seq, i.seq, i.command, i.declaration_change{extracts} "
@@ -512,6 +514,9 @@ def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: f
     for _last, _seq, name, declares, *targets in rows:
         if declares == 0:
             continue
+        # The page checks read files, so `seconds` bounds them too; a check cut short answers unknown.
+        if time.monotonic() >= deadline:
+            return None
         command = command_named(name)
         if command is None or not command.sets_any_frontmatter_field:
             return True
