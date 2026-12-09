@@ -1444,6 +1444,207 @@ def cmd_run(args: argparse.Namespace) -> None:
     print(f"wrote {out}")
 
 
+# --------------------------------------------------------------------------------------------- map
+
+MAP_SETTINGS = HERE / "map-settings.json"
+MAP_PARTS = HERE / "map-parts.json"
+ECAPA_LABELS = HERE / "ecapa-labels.json"
+
+
+def load_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def scored_ids(cases: list[Case], parts: dict) -> list[str]:
+    """The cases of a build that a kill part scores: by category (parts 1, 2, 5) or by case id (part 3)."""
+    categories = {category for part in parts["parts"].values() for category in part.get("categories", [])}
+    ids = {case_id for part in parts["parts"].values() for case_id in part.get("case_ids", [])}
+    return [case.case_id for case in cases if case.category in categories or case.case_id in ids]
+
+
+def case_form(directory: Path) -> str:
+    """'trimmed' for a `build --trim` directory, else 'built'."""
+    return "trimmed" if "trim" in load_json(directory / "manifest.json") else "built"
+
+
+def whisper_revision(model_name: str) -> str | None:
+    """The snapshot (commit) of the converted Whisper model in the local cache, which the product loads by name."""
+    try:
+        from faster_whisper.utils import download_model
+
+        return Path(download_model(model_name, local_files_only=True)).name
+    except Exception:  # noqa: BLE001 - a model given as a path, or a cache layout this cannot read: recorded as unknown
+        return None
+
+
+def map_outputs(template: str, kind: str, device: str, names: list[str]) -> dict[str, Path]:
+    """One output file per setting: the --out template filled with {setting}, {map} and {device}."""
+    if len(names) > 1 and "{setting}" not in template:
+        fail("several --setting names write one file each; put {setting} in --out")
+    try:
+        return {name: Path(template.format(setting=name, map=kind, device=device)) for name in names}
+    except (KeyError, IndexError, ValueError) as error:
+        fail(f"--out may hold only {{setting}}, {{map}} and {{device}}: {error}")
+
+
+def cmd_map(args: argparse.Namespace) -> None:
+    import language_map
+
+    kind = args.map
+    try:
+        fixed, settings = language_map.load_settings(MAP_SETTINGS, args.setting)
+    except ValueError as error:
+        fail(str(error))
+    roles = set(language_map.MAPS[kind].values())
+    if args.a0_peak and args.device != "cuda":
+        fail("--a0-peak measures GPU memory; it needs --device cuda")
+    if args.threads is not None and args.threads < 1:
+        fail("--threads takes a positive whole number")
+    code = code_identity()
+    if code["standin_copy"]:
+        fail("the map reads the product's speech cuts under test; run it from that checkout, not from a stand-in copy")
+    cases_dir = Path(args.cases)
+    cases, manifest_sha = load_cases(cases_dir)
+    form = case_form(cases_dir)
+    if args.scored:
+        keep = set(scored_ids(cases, load_json(MAP_PARTS)))
+        cases = [case for case in cases if case.case_id in keep]
+    if args.only:
+        wanted = set(args.only)
+        cases = [case for case in cases if case.case_id in wanted]
+        if missing := sorted(wanted - {case.case_id for case in cases}):
+            fail(f"no case in {args.cases} is named {missing}" + (" among the scored cases" if args.scored else ""))
+    outs = map_outputs(args.out, kind, args.device, [setting.name for setting in settings])
+    done: dict[str, set[str]] = {}
+    for name, out in outs.items():
+        done[name] = set()
+        if out.exists():
+            if not args.resume:
+                fail(f"{out} exists; pass --resume to continue it or choose another file")
+            for line in out.read_text(encoding="utf-8").splitlines():
+                record = json.loads(line)
+                if record.get("record") == "case" and record["status"] == "ok":
+                    done[name].add(record["case_id"])
+
+    if args.threads is not None:
+        os.environ["EVERMATTER_CPU_THREADS"] = str(args.threads)  # read when the engine loads, product's own mechanism
+    instruments, load_seconds, models = {}, {}, {}
+    session = None
+    if "whisper" in roles or args.a0_peak:
+        started = time.perf_counter()
+        session = Session(args.device, args.model, None, False, threads=args.threads)
+        load_seconds["whisper"] = round(time.perf_counter() - started, 3)
+        described = session.describe()
+        models["whisper"] = {**{key: described[key] for key in ("model", "device", "compute_type", "faster_whisper",
+                                                                 "ctranslate2", "policy_revision", "threads")},
+                             "revision": whisper_revision(session.model_name)}
+        if "whisper" in roles:
+            instruments["whisper"] = language_map.WhisperInstrument(session.whisper)
+    if "ecapa" in roles:
+        labels = load_json(ECAPA_LABELS)
+        ecapa = language_map.EcapaInstrument(labels["model"]["source"], labels["model"]["revision"],
+                                             labels["to_whisper"], args.threads)
+        instruments["ecapa"] = ecapa
+        load_seconds["ecapa"] = round(ecapa.load_seconds, 3)
+        import speechbrain
+        import torch
+
+        models["ecapa"] = {**labels["model"], "device": "cpu", "torch_threads": torch.get_num_threads(),
+                           "speechbrain": speechbrain.__version__, "torch": torch.__version__,
+                           "labels_sha256": sha256_file(ECAPA_LABELS)}
+    if session is not None:
+        if "vad" not in session.policy["batched"]:
+            fail(f"policy {session.policy['revision']} has no batched.vad; run from a checkout whose product cuts speech with it")
+        vad = session.extract.vad_parameters(session.policy, session.whisper.feature_extractor.chunk_length)
+    else:
+        vad = product_vad_options()
+    load_audio = session.load_audio if session is not None else product_audio_loader()
+
+    started_utc = datetime.now(UTC).isoformat(timespec="seconds")
+    handles = {}
+    for setting in settings:
+        out = outs[setting.name]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        is_new = not out.exists()
+        handles[setting.name] = out.open("w" if is_new else "a", encoding="utf-8")
+        if is_new:
+            header = {
+                "record": "map-run", "map": kind, "map_roles": language_map.MAPS[kind], "setting": setting.name,
+                "parameters": dataclasses.asdict(setting), "fixed": dataclasses.asdict(fixed),
+                "settings_sha256": sha256_file(MAP_SETTINGS),
+                "shared_with": [other.name for other in settings if other.name != setting.name],
+                "device": args.device, "threads": args.threads, "models": models, "model_load_seconds": load_seconds,
+                "product_vad": vad, "a0_peak": args.a0_peak, "cases_dir": args.cases, "form": form,
+                "manifest_sha256": manifest_sha, "repo_head": code["harness"], "code": code, "started_utc": started_utc,
+            }
+            handles[setting.name].write(json.dumps(header, ensure_ascii=False) + "\n")
+    try:
+        for case in cases:
+            if all(case.case_id in done[setting.name] for setting in settings):
+                continue
+            records = map_one_case(session, instruments, kind, settings, fixed, vad, load_audio, case, args, form)
+            for setting in settings:
+                handle = handles[setting.name]
+                handle.write(json.dumps(records[setting.name], ensure_ascii=False) + "\n")
+                handle.flush()
+            first = records[settings[0].name]
+            state = first["status"] if first["status"] != "ok" else (
+                f"{first['main_language']} {'+'.join(first['languages'])} screen={first['passes']['screen']}")
+            print(f"{kind} {case.case_id:<34} {state}", file=sys.stderr)
+    finally:
+        for handle in handles.values():
+            handle.close()
+    for out in outs.values():
+        print(f"wrote {out}")
+
+
+def product_audio_loader() -> Callable[[Path], np.ndarray]:
+    """The product's own decoder (`extract._decode_audio_float32`) when no Whisper session is loaded."""
+    sys.path.insert(0, str(REPO / "src"))
+    from evermatter import extract
+
+    return extract._decode_audio_float32
+
+
+def map_one_case(session: Session | None, instruments: dict, kind: str, settings: list, fixed, vad: dict,
+                 load_audio: Callable[[Path], np.ndarray], case: Case, args: argparse.Namespace, form: str) -> dict[str, dict]:
+    """Every setting's record of one case: its map, its seconds per phase, and its GPU memory."""
+    import language_map
+
+    base = {"record": "case", "case_id": case.case_id, "category": case.category, "map": kind,
+            "device": args.device, "form": form}
+    try:
+        started = time.perf_counter()
+        audio = load_audio(case.wav)
+        audio_load = time.perf_counter() - started
+        with GpuPoll(args.device == "cuda") as gpu:
+            started = time.perf_counter()
+            pieces = [(piece["start"], piece["end"]) for piece in silero_speech(audio, vad)]
+            vad_seconds = time.perf_counter() - started
+            maps, shared = language_map.map_case(kind, settings, fixed, audio, pieces, instruments)
+        memory = gpu.report()
+        if memory is not None:
+            memory = {"before_mib": memory["before_mib"], "map_peak_mib": memory["peak_mib"], "a0_peak_mib": None,
+                      "a0_wall_seconds": None, "interval_seconds": memory["interval_seconds"], "scope": memory["scope"],
+                      "available": memory["available"]}
+        if args.a0_peak:
+            with GpuPoll(True) as decode_gpu:
+                started = time.perf_counter()
+                ARMS["A0"].decode(session, case, audio)
+                memory.update(a0_peak_mib=decode_gpu.peak, a0_wall_seconds=round(time.perf_counter() - started, 3))
+    except Exception as error:  # noqa: BLE001 - one failed case is recorded and stays in the denominator
+        where = [f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
+                 for frame in traceback.extract_tb(error.__traceback__)[-4:]]
+        return {setting.name: {**base, "setting": setting.name, "status": "failed",
+                               "error": f"{type(error).__name__}: {error}", "error_frames": where} for setting in settings}
+    common = {"status": "ok", "error": None, "audio_seconds": round(len(audio) / SAMPLE_RATE, 3),
+              "audio_load_seconds": round(audio_load, 3), "pieces": len(pieces),
+              "speech_seconds": round(sum(end - start for start, end in pieces) / SAMPLE_RATE, 3), "gpu": memory,
+              "shared": {"settings": [setting.name for setting in settings], **shared}}
+    return {name: {**base, "setting": name, **common, **record, "wall": {"vad": round(vad_seconds, 4), **record["wall"]}}
+            for name, record in maps.items()}
+
+
 # ------------------------------------------------------------------------------------------ score
 
 
@@ -2861,6 +3062,27 @@ def main() -> None:
     run.add_argument("--threads", type=int, metavar="N",
                      help="fixed CPU thread count (EVERMATTER_CPU_THREADS) for the CPU arms; recorded in the run header")
     run.set_defaults(handler=cmd_run)
+
+    map_parser = commands.add_parser("map", help="the language map stand-in over a case directory; one JSONL per setting")
+    map_parser.add_argument("--map", required=True, choices=("W", "EW", "E"),
+                            help="W: Whisper screens and names; EW: ECAPA screens, Whisper names; E: ECAPA only")
+    map_parser.add_argument("--setting", required=True, nargs="+", metavar="NAME",
+                            help="settings from map-settings.json; several share the readings of one process")
+    map_parser.add_argument("--cases", required=True, help="case directory from `build`, `build --trim`, "
+                                                           "`build-ascend` or `build-keyed`")
+    map_parser.add_argument("--device", required=True, choices=("cuda", "cpu"), help="where Whisper runs; ECAPA runs on CPU")
+    map_parser.add_argument("--out", required=True,
+                            help="JSONL to write; with several settings a template holding {setting} (also {map}, {device})")
+    map_parser.add_argument("--model", default="large-v3")
+    map_parser.add_argument("--threads", type=int, metavar="N",
+                            help="CPU threads for Whisper on CPU (EVERMATTER_CPU_THREADS) and for ECAPA (torch)")
+    map_parser.add_argument("--scored", action="store_true", help="only the cases a kill part scores (map-parts.json)")
+    map_parser.add_argument("--only", nargs="+", metavar="CASE_ID", help="map only these cases of the build")
+    map_parser.add_argument("--a0-peak", action="store_true",
+                            help="after each case's map, run one A0 decode in the same process and record its GPU peak "
+                                 "(part 4, GPU class)")
+    map_parser.add_argument("--resume", action="store_true", help="append to the output files, skipping cases they hold")
+    map_parser.set_defaults(handler=cmd_map)
 
     score = commands.add_parser("score", help="metrics per region, case and category; paired differences between arms")
     score.add_argument("--cases", required=True)
