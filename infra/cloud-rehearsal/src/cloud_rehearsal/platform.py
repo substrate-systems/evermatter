@@ -58,7 +58,9 @@ from .shell import run, wait_for
 
 PLATFORM_CHART = images.REPO_ROOT / "infra/helm/platform"
 # The role that each break-glass opening binds, named once in the chart's values.
-BREAK_GLASS_ROLE = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text(encoding="utf-8"))["breakGlass"]["role"]
+CHART_DEFAULT_VALUES = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text(encoding="utf-8"))
+BREAK_GLASS_ROLE = CHART_DEFAULT_VALUES["breakGlass"]["role"]
+CHART_JOB_EGRESS_EXCEPT = CHART_DEFAULT_VALUES["cells"]["jobEgressExcept"]
 CLOUD_NAMESPACE = "exomem-cloud"
 CUSTODY_NAMESPACE = "exomem-key-custody"
 PLATFORM_NAMESPACE = "exomem-platform"
@@ -165,7 +167,13 @@ def cell_data_values(stack: Stack) -> dict[str, Any]:
     }
 
 
-def _render(stack: Stack, config: PlatformConfig) -> Platform:
+def chart_values(stack: Stack, config: PlatformConfig) -> dict[str, Any]:
+    """The complete platform values the normal rehearsal renders, before template selection.
+
+    A partial render starts here rather than copying the tree, so a schema-required value
+    cannot drift away from the path that installs the platform.
+    """
+
     pg_cidr = f"{stack.postgres.ip}/32"
     cellctl = cellctl_values(stack, image=config.cellctl_image, cell_repository=config.cell_repository)
     # cellctl's whole loop runs under the static profile; `apply` installs the file and the node label.
@@ -213,6 +221,11 @@ def _render(stack: Stack, config: PlatformConfig) -> Platform:
     }
     if config.gateway_hold_budget_seconds is not None:
         values["cloudGateway"]["hold"] = {"budgetSeconds": config.gateway_hold_budget_seconds}
+    return values
+
+
+def _render(stack: Stack, config: PlatformConfig) -> Platform:
+    values = chart_values(stack, config)
     show_only = (
         "templates/cellctl.yaml", "templates/cloud-gateway.yaml", "templates/cloud-storage-class.yaml",
         "templates/namespaces.yaml",

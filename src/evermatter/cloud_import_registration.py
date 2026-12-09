@@ -34,6 +34,7 @@ from starlette.routing import Route
 
 from . import cloud_cell
 from .cloud_executor_capacity import reserve_capacity, reserve_for_key
+from .cloud_kubernetes import require_cell_namespace
 from .cloud_restore_evidence import PodExpectation, PodRefused, read_live_pod, read_mounted_pod
 from .cloud_restore_executor import PermissionRefused, PermissionUnavailable
 from .cloud_storage_binding import StoredBinding, volume_of
@@ -200,9 +201,9 @@ async def _registration_body(request: Request) -> object:
         raise WorkerNotAuthenticated from None
 
 
-def _serving_cell(pod: ReviewedPod, cell_namespace: Callable[[str], str]) -> tuple[str, UUID]:
+def _serving_cell(pod: ReviewedPod, cell_namespaces: Callable[[str], tuple[str, ...]]) -> tuple[str, UUID]:
     """The cell and Pod UID of the serving Pod that Kubernetes authenticated, or a refusal."""
-    cell_id = cell_of_namespace(pod.namespace, cell_namespace)
+    cell_id = cell_of_namespace(pod.namespace, cell_namespaces)
     pod_uid = cloud_cell.canonical_app_id(pod.pod_uid)
     if pod_uid is None or pod.service_account != SERVING_SERVICE_ACCOUNT or pod.pod_name != SERVING_POD_NAME:
         raise WorkerNotAuthenticated
@@ -213,7 +214,7 @@ def protected_import_registration_route(
     *,
     api: httpx.AsyncClient,
     audience: str,
-    cell_namespace: Callable[[str], str],
+    cell_namespaces: Callable[[str], tuple[str, ...]],
     store: ServingStore,
     concurrency: int,
     observe: Callable[[RegistrationOutcome, float], None],
@@ -238,12 +239,14 @@ def protected_import_registration_route(
                 # The key lives in the Pod's memory volume, which survives its containers. A second key is a defect.
                 return RegistrationOutcome.CONFLICT, None
             # Renewal rechecks only the Pod: its volumes are immutable, so another volume means another Pod UID.
+            await require_cell_namespace(api, cell_namespaces(cell_id), pod.namespace)
             await read_live_pod(api, pod.namespace, SERVING_POD_NAME, pod_uid)
             receipt = await store.renew(target, key=key, expires_at=expires_at)
         else:
             mounted = await read_mounted_pod(api, PodExpectation(
-                cell_id, pod.namespace, SERVING_POD_NAME, pod_uid,
-                SERVING_CONTAINER, SERVING_MOUNT_PATH, SERVING_MOUNT_READ_ONLY,
+                cell_id=cell_id, namespace=pod.namespace, namespaces=cell_namespaces(cell_id),
+                pod_name=SERVING_POD_NAME, pod_uid=pod_uid,
+                container=SERVING_CONTAINER, mount_path=SERVING_MOUNT_PATH, read_only=SERVING_MOUNT_READ_ONLY,
             ))
             if mounted.volume != volume_of(target.binding):
                 raise PermissionRefused("the volume under the serving Pod's data mount is not the one its binding names")
@@ -270,7 +273,7 @@ def protected_import_registration_route(
         verified = await verify_registration_request(
             api=api, token=token, body=await _registration_body(request), audience=audience, deadline=deadline,
         )
-        cell_id, pod_uid = _serving_cell(verified.pod, cell_namespace)
+        cell_id, pod_uid = _serving_cell(verified.pod, cell_namespaces)
         return await register_key(verified, cell_id, pod_uid)
 
     async def decide(request: Request) -> tuple[RegistrationOutcome, dict | None]:

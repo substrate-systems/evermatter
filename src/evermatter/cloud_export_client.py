@@ -34,6 +34,7 @@ CHUNK_BYTES = 1 << 20
 TRANSFER_IDLE_SECONDS = 120
 PROTECTED_FORMAT = "age-v1"
 KEY_COMMAND_TIMEOUT_SECONDS = 10
+PROG = "evermatter cloud export"
 
 
 class CloudExportError(Exception):
@@ -213,20 +214,6 @@ def _request_recipient(identity: Path) -> str:
     if not recipient.startswith("age1") or len(recipient) != 62:
         raise CloudExportError("IDENTITY_UNAVAILABLE", "the local export identity must use an age X25519 key")
     return recipient
-
-
-def _remove_created_key(identity_file: Path) -> None:
-    """Remove a key file this run minted after a definitive refusal; a failure leaves a harmless orphan."""
-    try:
-        with _private_directory(identity_file.parent, create=False) as directory:
-            mutation_lock.retained_unlink_file(directory, identity_file.name)
-    except (OSError, mutation_lock.WindowsRuntimeDaclError):
-        pass
-
-
-def _definitive(error: CloudExportError) -> bool:
-    """A 4xx refusal is a final answer; a 5xx, transport error or unknown outcome is not."""
-    return error.status is not None and 400 <= error.status < 500
 
 
 def _validate_key_directory(path: Path) -> None:
@@ -436,39 +423,43 @@ async def _request_export(api: httpx2.AsyncClient, base: str, *, export_id: str,
     """POST a protected export request, superseding only an ended export; re-decide once on a race.
 
     The key directory is qualified before the first GET, and the key is minted only after the
-    predecessor decision, so a refused run leaves nothing behind. A definitive POST refusal
-    removes a key this run minted; an unknown outcome keeps it.
+    predecessor decision. Once a POST carries the key's recipient the file is kept: the POST's
+    outcome can be unknown, and a concurrent exact retry can be the accepted use of the same key.
     """
     await asyncio.to_thread(_validate_key_directory, identity_file.parent)
     retried = False
-    created_key = False
+    raced_decision = None
     recipient = None
-    try:
-        while True:
-            supersedes = _request_predecessor(await _current_export(api, base), export_id=export_id,
-                                              origin=origin, out_dir=out_dir, endpoint=endpoint, prog=prog)
-            if recipient is None:
-                created_key = _managed_key(origin, export_id) is None
-                recipient = await asyncio.to_thread(_request_recipient, identity_file)
-            payload = {"export_id": export_id, "format": PROTECTED_FORMAT, "recipient": recipient}
-            if supersedes is not None:
-                payload["supersedes_export_id"] = supersedes
-            try:
-                await _api_json(api, "POST", base, payload=payload)
-                return
-            except CloudExportError as error:
-                if error.code != "EXPORT_IN_PROGRESS" and error.code != "EXPORT_CONFLICT":
-                    raise
-                if retried:
-                    error.message = ("another export is already being packed; nothing was requested"
-                                     if error.code == "EXPORT_IN_PROGRESS"
-                                     else "the newest export changed during the request; nothing was requested")
-                    raise
-                retried = True
-    except CloudExportError as error:
-        if created_key and _definitive(error):
-            _remove_created_key(identity_file)
-        raise
+    while True:
+        display = await _current_export(api, base)
+        decision = (display.get("export_id"), display.get("state"), display.get("format"))
+        supersedes = _request_predecessor(display, export_id=export_id,
+                                          origin=origin, out_dir=out_dir, endpoint=endpoint, prog=prog)
+        if recipient is None:
+            recipient = await asyncio.to_thread(_request_recipient, identity_file)
+        payload = {"export_id": export_id, "format": PROTECTED_FORMAT, "recipient": recipient}
+        if supersedes is not None:
+            payload["supersedes_export_id"] = supersedes
+        try:
+            await _api_json(api, "POST", base, payload=payload)
+            return
+        except CloudExportError as error:
+            if error.code != "EXPORT_IN_PROGRESS" and error.code != "EXPORT_CONFLICT":
+                raise
+            if retried:
+                if error.code == "EXPORT_CONFLICT" and decision == raced_decision:
+                    raise CloudExportError(
+                        "EXPORT_ID_TAKEN",
+                        f"Export id {export_id} is already taken by another request; nothing was requested. "
+                        f"Rerun `{_export_command(out_dir, endpoint, prog, '--request')}` "
+                        "— without `--export-id` it mints a fresh id.",
+                        status=error.status) from error
+                error.message = ("another export is already being packed; nothing was requested"
+                                 if error.code == "EXPORT_IN_PROGRESS"
+                                 else "the newest export changed during the request; nothing was requested")
+                raise
+            raced_decision = decision
+            retried = True
 
 
 async def _request_replacement(api: httpx2.AsyncClient, base: str, *, export_id: str, replaces: str,
@@ -656,7 +647,7 @@ async def _verify_then_publish(link: str, filename: str, size: int | None, sha25
 async def download_export(config: CloudImportClientConfig, out_dir: Path, *, export_id: str | None = None,
                           identity_file: Path | None = None, request_new: bool = False,
                           replaces: str | None = None, endpoint: list[str] | None = None,
-                          prog: str = "evermatter cloud export",
+                          prog: str = PROG,
                           api=None, download_transport=None,
                           poll_seconds: float = POLL_SECONDS,
                           packing_deadline: float = PACKING_DEADLINE_SECONDS,
@@ -680,17 +671,12 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
                     raise _same_id_refusal()
             identity_file = _identity_path(origin, export_id)
             if replaces is not None:
-                # The key is minted just before the POST; a definitive refusal removes it.
-                created_key = _managed_key(origin, export_id) is None
+                # The key is minted just before the POST and kept after it: a refusal can be
+                # shared with, or uncertain beside, a concurrent exact retry that the Cloud accepted.
                 recipient = await asyncio.to_thread(_request_recipient, identity_file)
-                try:
-                    await _request_replacement(api, base, export_id=export_id, replaces=replaces,
-                                               recipient=recipient, out_dir=out_dir,
-                                               endpoint=endpoint, prog=prog)
-                except CloudExportError as error:
-                    if created_key and _definitive(error):
-                        _remove_created_key(identity_file)
-                    raise
+                await _request_replacement(api, base, export_id=export_id, replaces=replaces,
+                                           recipient=recipient, out_dir=out_dir,
+                                           endpoint=endpoint, prog=prog)
             else:
                 await _request_export(api, base, export_id=export_id, origin=origin, out_dir=out_dir,
                                       endpoint=endpoint, prog=prog, identity_file=identity_file)
@@ -748,7 +734,7 @@ def _uuid_text(value: str) -> str:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        prog="evermatter cloud export",
+        prog=PROG,
         description="Download your Cloud export to a folder, verified against its recorded digest.")
     parser.add_argument("--out", type=Path, required=True, help="Folder that receives the archive.")
     parser.add_argument("--export-id", type=_uuid_text,

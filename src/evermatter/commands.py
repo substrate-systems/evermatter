@@ -13823,6 +13823,8 @@ def op_maintain_memory(
         "fix",
         "reconcile",
         "backfill-ids",
+        "rewrite-identity",
+        "rollback-identity",
         "capture-metadata",
         "convert-originals",
         "markdown-originals",
@@ -13888,8 +13890,8 @@ def op_maintain_memory(
 ) -> dict:
     """Maintain vault health; several modes write.
 
-    Audit is read-only; fix/backfill-ids/capture-metadata/convert-originals/markdown-originals default dry-run; reconcile writes.
-    A remote fix, backfill-ids, capture-metadata, convert-originals, markdown-originals or reconcile runs as a maintenance job and returns a run_id.
+    Audit is read-only; fix/backfill-ids/rewrite-identity/rollback-identity/capture-metadata/convert-originals/markdown-originals default dry-run; reconcile writes.
+    A remote fix, backfill-ids, rewrite-identity, rollback-identity, capture-metadata, convert-originals, markdown-originals or reconcile runs as a maintenance job and returns a run_id.
     The owner's preview (dry_run=true) is a job: its receipt holds the plan_id. Then repeat
     with dry_run=false, that plan_id and a why to write.
     maintenance-job reads one job's state and receipt (run_id) or lists them; the receipt's
@@ -13901,6 +13903,9 @@ def op_maintain_memory(
     the owner applies its plan_id with `evermatter collections cutover` on the host.
     held-resolve settles one held item that mode held of review_memory lists: path, choice keep-mine or
     keep-store, that item's item_version and why.
+    rewrite-identity renames each note's stored exomem_id key to evermatter_id. rollback-identity
+    renames it back in the notes that rewrite wrote and nobody edited since. Each preview lists
+    the notes whose body names the key.
     convert-originals moves an existing archive's ordinary originals into shared original storage; owner only.
     markdown-originals gives a Markdown original that an earlier release stored as `.md.bin` its searchable text; owner only.
     capture-metadata adds capture time, position, camera and size to the sidecars of photos and videos
@@ -13914,7 +13919,7 @@ def op_maintain_memory(
     Args:
         mode: Maintenance mode.
         categories: Audit category filter.
-        dry_run: Report without writing. Default true for fix/backfill-ids/capture-metadata/convert-originals/markdown-originals,
+        dry_run: Report without writing. Default true for fix/backfill-ids/rewrite-identity/rollback-identity/capture-metadata/convert-originals/markdown-originals,
             false for reconcile.
         rebuild_embeddings: fix only.
         rebuild_graph: reconcile only; quarantine unavailable derived graph lineage and
@@ -14354,7 +14359,7 @@ def op_maintain_memory(
         )
     from . import due_state as due_state_module
 
-    if mode in ("fix", "backfill-ids"):
+    if mode in ("fix", "backfill-ids", "rewrite-identity", "rollback-identity"):  # nosemgrep: ep-word-membership -- closed maintain_memory mode literals that the tool schema fixes.
         from .vault_store.mode import store_mode_for_reads
 
         _require_job_plan_arguments(mode, dry_run, plan_id, why)
@@ -14403,14 +14408,23 @@ def op_maintain_memory(
                 plan_id=plan_id,
             )
         return _carrying_batch_advisories(vault_root, report)
-    if mode == "backfill-ids":
+    if mode in ("backfill-ids", "rewrite-identity", "rollback-identity"):  # nosemgrep: ep-word-membership -- closed maintain_memory mode literals that the tool schema fixes.
+        from . import identity_rewrite
         from . import maintenance_jobs as maintenance_jobs_module
 
         with due_state_module.batch_scope(vault_root):
             try:
-                report = memory_refs_module.backfill_ids(
-                    vault_root, dry_run=True if dry_run is None else dry_run, plan_id=plan_id
-                )
+                if mode == "backfill-ids":
+                    report = memory_refs_module.backfill_ids(
+                        vault_root, dry_run=True if dry_run is None else dry_run, plan_id=plan_id
+                    )
+                else:
+                    report = identity_rewrite.run(
+                        vault_root,
+                        mode,
+                        dry_run=True if dry_run is None else dry_run,
+                        plan_id=plan_id,
+                    )
             except BaseException:
                 # A stopped job keeps the chunks it committed, so the projection learns of them too.
                 # Best effort, as in the success path: it must not hide why the job stopped.
@@ -14439,7 +14453,7 @@ def op_maintain_memory(
         return markdown_original_repair.repair(vault_root, dry_run=True if dry_run is None else dry_run, plan_id=plan_id)
     raise ValueError(
         "INVALID_MODE: maintain_memory mode must be audit, fix, reconcile, "
-        "backfill-ids, capture-metadata, convert-originals, markdown-originals, structured-files, curation, tag-variants, path-variants, maintenance-job, "
+        "backfill-ids, rewrite-identity, rollback-identity, capture-metadata, convert-originals, markdown-originals, structured-files, curation, tag-variants, path-variants, maintenance-job, "
         "maintenance-job-cancel, collections-store, collections-store-adopt-local, "
         "collections-store-export, collections-cutover, held-resolve, or unit-reference-resolve"
     )
@@ -17160,6 +17174,23 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     return operations.queues_when_busy(action, arguments)
 
 
+def receipted_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
+    """Whether the write these JSON `arguments` select gets an open receipt when its outcome is unconfirmed.
+
+    It is a write that the busy boundary never queues (`OperationEntry.receipted`), so the caller that left on
+    `MUTATION_ACKNOWLEDGEMENT_PENDING` holds a reference to read the outcome by.
+    """
+    if not command.receipted_intake:
+        return False
+    operations = operation_entries.register_operations(command.name)
+    if operations is None:
+        return False
+    action = None
+    if operations.selector is not None:
+        action = _resolved_invocation_selector(command, dict(arguments), operations.selector)
+    return operations.receipted(action, arguments)
+
+
 def save_custody(command: Command, arguments: Mapping[str, Any]) -> operation_entries.Custody | None:
     """The custody of the write these JSON `arguments` select, read from the operation entries.
 
@@ -18377,7 +18408,7 @@ def _build_product_commands() -> tuple[Command, ...]:
                 )
                 for param in params
             )
-        operation_entries.register_operations(name, params)
+        registered = operation_entries.register_operations(name, params)
         argument_rules = _ARGUMENT_RULES.get(name)
         if argument_rules is None and name in operation_entries.OPERATIONS:
             argument_rules = ArgumentRules(
@@ -18410,6 +18441,7 @@ def _build_product_commands() -> tuple[Command, ...]:
                 outcome_verb=_COMMAND_OUTCOME_VERBS.get(name),
                 names_pages=name in _PAGE_NAMING_COMMANDS,
                 busy_intake=name in _BUSY_INTAKE_COMMANDS,
+                receipted_intake=registered is not None and any(entry.receipted for entry in registered.entries),
                 sets_any_frontmatter_field=bool(meta.get("sets_any_frontmatter_field", False)),
                 prepare_arguments=meta.get("prepare_arguments"),
             )

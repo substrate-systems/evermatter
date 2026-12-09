@@ -248,8 +248,8 @@ def test_a_candidate_that_keeps_timing_out_cannot_hold_back_the_releases_behind_
         summary = run_once(record, Registry(client), client, PAIRS[:1], _settings(gh),
                            deadline=time.monotonic() + 1.2)
 
-    # Both candidates got their own slice; the run spent no more than one gh timeout on each.
-    assert (summary.refused, summary.verified) == (2, 0)
+    # Both candidates got their own slice; each timeout is unknown work for the next run, never proof failure.
+    assert (summary.pending, summary.refused, summary.verified) == (2, 0, 0)
 
 
 def test_a_run_past_its_deadline_leaves_every_candidate_pending(gh: FakeGh) -> None:

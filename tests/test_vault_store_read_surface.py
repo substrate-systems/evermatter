@@ -228,6 +228,8 @@ SAMPLES = {
     "maintain_memory:capture-metadata": {"mode": "capture-metadata"},
     "maintain_memory:convert-originals": {"mode": "convert-originals"},
     "maintain_memory:markdown-originals": {"mode": "markdown-originals"},
+    "maintain_memory:rewrite-identity": {"mode": "rewrite-identity"},
+    "maintain_memory:rollback-identity": {"mode": "rollback-identity"},
     "maintain_memory:maintenance-job": {"mode": "maintenance-job"},
     "maintain_memory:structured-files": {"mode": "structured-files", "collection": DATASET},
     "maintain_memory:tag-variants": {"mode": "tag-variants"},
@@ -711,7 +713,12 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
     # still use the file-mode baseline, and all samples must pass the same store access checks.
     if sample in ("govern_memory:explain", "govern_memory:simulate"):
         expected["external"] = {"refusal": "GovernanceError", "reason": "INVALID_INSPECTION_PATH: path must be canonical"}
-    elif sample in ("maintain_memory:fix", "maintain_memory:backfill-ids"):
+    elif sample in (
+        "maintain_memory:fix",
+        "maintain_memory:backfill-ids",
+        "maintain_memory:rewrite-identity",
+        "maintain_memory:rollback-identity",
+    ):
         expected["external"] = {"available": False, "reason": "audience_restricted"}
     elif sample == "adopt_vault:scan-only":
         expected["external"]["semantic_census"] = {"available": False, "reason": "audience_restricted"}

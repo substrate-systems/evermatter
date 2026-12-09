@@ -219,6 +219,7 @@ spec:
     - expression: >-
         request.operation == 'DELETE' || !variables.isOpening || !variables.userFormatOk ||
         variables.bindingNamespace == 'exo-cell-' + variables.cellId ||
+        variables.bindingNamespace == 'evm-cell-' + variables.cellId ||
         (variables.bindingNamespace.startsWith('exo-scratch-' + variables.cellId + '-') &&
           variables.bindingNamespace.matches('{{ include "exomem.breakGlass.cellOrScratchNamespacePattern" . }}'))
       message: a binding of {{ .Values.breakGlass.role }} belongs in the namespace of the cell that its user's name names, or in one of that cell's scratch namespaces, never in another cell's or a cluster-wide binding.
