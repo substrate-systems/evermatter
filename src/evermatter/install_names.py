@@ -169,7 +169,7 @@ def _atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
 
 
 def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, text=True, capture_output=True, check=False)
+    return subprocess.run(args, encoding="utf-8", errors="replace", capture_output=True, check=False)
 
 
 def _wait(predicate, seconds: float = 8.0) -> bool:
