@@ -263,6 +263,9 @@ dev = [
     "scipy>=1.17.1,<2",
     "tiktoken>=0.7",
     "tokenizers>=0.20",
+    # The tenant lock vector generator and its drift test derive Argon2id through it;
+    # 44 is the first release with Argon2id.
+    "cryptography>=44",
 ]
 # TUI snapshot/interaction testing. Separate group: the lean dev matrix must
 # not require the TUI stack; CI opts in explicitly alongside `--extra tui`.

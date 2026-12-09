@@ -928,6 +928,7 @@ provides-extras = ["image-codecs", "frame-codecs", "link", "cloud-executor", "em
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "cryptography", specifier = ">=44" },
     { name = "pytest", specifier = ">=8.0" },
     { name = "pytest-split", specifier = ">=0.11,<1" },
     { name = "pytest-timeout", specifier = ">=2.3" },

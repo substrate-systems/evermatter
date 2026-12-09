@@ -35,6 +35,12 @@ ROOT_KEY = bytes(range(0x20, 0x40))
 PRF_OUTPUT = bytes(range(0x40, 0x60))
 PRF_SALT = bytes(range(0xE0, 0x100))
 ARGON2_SALT = bytes(range(0x60, 0x70))
+# The version 1 enrolment parameters, defined once for every password derivation below.
+ARGON2_MEMORY_KIB = 65536
+ARGON2_ITERATIONS = 3
+ARGON2_LANES = 4
+# The upper end of the accepted bounds: a client that treats a bound as exclusive fails this case.
+ARGON2_UPPER_BOUND = {"memory_cost_kib": 262144, "iterations": 8, "lanes": 8}
 PASSWORD_CHALLENGE = bytes(range(0xC0, 0xE0))
 SIGNIN_CHALLENGE = bytes(range(0xA0, 0xC0))
 RECOVERY_CODE_BYTES = bytes(range(0x00, 0x10))
@@ -313,18 +319,26 @@ def validate_argon2_parameters(parameters: dict[str, int]) -> None:
         raise ValueError("output length must be 32 bytes")
 
 
-def derive_password(password: str) -> tuple[bytes, str]:
-    normalised = unicodedata.normalize("NFKC", password)
-    key = Argon2id(
+def argon2id_derive(
+    password_bytes: bytes,
+    memory_cost_kib: int = ARGON2_MEMORY_KIB,
+    iterations: int = ARGON2_ITERATIONS,
+    lanes: int = ARGON2_LANES,
+) -> bytes:
+    return Argon2id(
         salt=ARGON2_SALT,
         length=32,
-        iterations=3,
-        lanes=4,
-        memory_cost=65536,
+        iterations=iterations,
+        lanes=lanes,
+        memory_cost=memory_cost_kib,
         ad=None,
         secret=None,
-    ).derive(normalised.encode("utf-8"))
-    return key, normalised
+    ).derive(password_bytes)
+
+
+def derive_password(password: str) -> tuple[bytes, str]:
+    normalised = unicodedata.normalize("NFKC", password)
+    return argon2id_derive(normalised.encode("utf-8")), normalised
 
 
 def signin_vector(account_id: str, version: int) -> dict[str, object]:
@@ -508,15 +522,7 @@ def render_vectors() -> dict[str, object]:
     compatibility_nfc = unicodedata.normalize("NFC", compatibility_input)
     if compatibility_nfc.encode("utf-8") == compatibility_normalised.encode("utf-8"):
         raise ValueError("the compatibility password case no longer separates NFC from NFKC")
-    compatibility_nfc_output = Argon2id(
-        salt=ARGON2_SALT,
-        length=32,
-        iterations=3,
-        lanes=4,
-        memory_cost=65536,
-        ad=None,
-        secret=None,
-    ).derive(compatibility_nfc.encode("utf-8"))
+    compatibility_nfc_output = argon2id_derive(compatibility_nfc.encode("utf-8"))
     if compatibility_nfc_output == compatibility_output:
         raise ValueError("the compatibility password case derives the same key under NFC")
     compatibility_wrap_key = derive_cell_key(
@@ -525,6 +531,44 @@ def render_vectors() -> dict[str, object]:
     compatibility_check_seed = derive_cell_key(
         compatibility_output, "evermatter/lock/v1/check/password"
     )
+    upper_bound_output = argon2id_derive(
+        password_composed.encode("utf-8"),
+        ARGON2_UPPER_BOUND["memory_cost_kib"],
+        ARGON2_UPPER_BOUND["iterations"],
+        ARGON2_UPPER_BOUND["lanes"],
+    )
+    upper_bound_parameters = {
+        "memory_cost_kib": ARGON2_UPPER_BOUND["memory_cost_kib"],
+        "iterations": ARGON2_UPPER_BOUND["iterations"],
+        "lanes": ARGON2_UPPER_BOUND["lanes"],
+        "version": 0x13,
+        "salt_length": 16,
+        "output_length": 32,
+    }
+    validate_argon2_parameters(upper_bound_parameters)
+    upper_bound_wrap_key = derive_cell_key(upper_bound_output, "evermatter/lock/v1/wrap/password")
+    upper_bound_check_seed = derive_cell_key(
+        upper_bound_output, "evermatter/lock/v1/check/password"
+    )
+    password_upper_bound_cases = [
+        {
+            "name": "upper_bound_m262144_t8_p8",
+            "input": password_composed,
+            "normalised_utf8_hex": password_composed.encode("utf-8").hex(),
+            "salt_hex": ARGON2_SALT.hex(),
+            "memory_cost_kib": upper_bound_parameters["memory_cost_kib"],
+            "iterations": upper_bound_parameters["iterations"],
+            "lanes": upper_bound_parameters["lanes"],
+            "version": 0x13,
+            "version_hex": "13",
+            "output_length_bytes": 32,
+            "must_accept": True,
+            "argon2id_output_hex": upper_bound_output.hex(),
+            "wrap_key_hex": upper_bound_wrap_key.hex(),
+            "check_seed_hex": upper_bound_check_seed.hex(),
+            "check_public_key_hex": ed25519_public_key(upper_bound_check_seed).hex(),
+        }
+    ]
     password_compatibility_cases = [
         {
             "name": compatibility_name,
@@ -834,9 +878,9 @@ def render_vectors() -> dict[str, object]:
             "normalised_utf8_hex": normalised_password.encode("utf-8").hex(),
             "argon2id": {
                 "salt_hex": ARGON2_SALT.hex(),
-                "memory_cost_kib": 65536,
-                "iterations": 3,
-                "lanes": 4,
+                "memory_cost_kib": ARGON2_MEMORY_KIB,
+                "iterations": ARGON2_ITERATIONS,
+                "lanes": ARGON2_LANES,
                 "version": 0x13,
                 "version_hex": "13",
                 "output_length_bytes": 32,
@@ -854,6 +898,7 @@ def render_vectors() -> dict[str, object]:
             },
             "whitespace_cases": password_whitespace_cases,
             "compatibility_cases": password_compatibility_cases,
+            "upper_bound_cases": password_upper_bound_cases,
             "accepted_parameter_bounds": {
                 "memory_cost_kib": [65536, 262144],
                 "iterations": [3, 8],
