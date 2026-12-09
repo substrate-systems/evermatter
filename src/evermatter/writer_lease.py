@@ -3351,6 +3351,15 @@ def _mutation_outcome_unknown_error() -> OpError:
     )
 
 
+def _unobserved_commit_error() -> OpError:
+    """A live call whose outcome could not be recorded and whose commit was not observed: unsure stays unsure."""
+    return OpError(
+        "MUTATION_OUTCOME_UNKNOWN",
+        "this mutation's outcome could not be recorded, and no commit of it was observed",
+        details={"status": "uncertain", "committed": None},
+    )
+
+
 def _generate_owner_id() -> str:
     """`pid:nonce` — immune to PID reuse because the nonce is random per
     process, never reused across a reboot the way a bare PID can be."""
@@ -4273,8 +4282,11 @@ class IdempotencyStore:
                     except Exception as operation_error:
                         if isinstance(operation_error, _PostCommitOutcomeUncertain):
                             leaf_returned = True
-                            self._persist_committed_uncertain(key, digest, attempt, commit_evidence)
-                            raise
+                            # The error's own `committed` is no proof: some raisers fire before or without a commit.
+                            if commit_observed is not None and commit_observed():
+                                self._persist_committed_uncertain(key, digest, attempt, commit_evidence)
+                                raise
+                            raise _unobserved_commit_error() from operation_error
                         committed_failure = _committed_failure_payload(operation_error)
                         if committed_failure is None:
                             raise
@@ -4318,8 +4330,11 @@ class IdempotencyStore:
                             canonical_result = published_result
                             result = canonical_result.result if committed_handoff else canonical_result
                     except Exception as storage_error:
-                        self._persist_committed_uncertain(key, digest, attempt, commit_evidence)
-                        raise _PostCommitOutcomeUncertain() from storage_error
+                        if commit_observed is not None and commit_observed():
+                            self._persist_committed_uncertain(key, digest, attempt, commit_evidence)
+                            raise _PostCommitOutcomeUncertain() from storage_error
+                        # No commit was observed, so the claim stays `executing` for the sweep's evidence check.
+                        raise _unobserved_commit_error() from storage_error
                     canonical_persisted = True
                     self._notify_waiters()
             # The attempt lock is released only after the canonical handoff;
@@ -5311,7 +5326,8 @@ class IdempotencyStore:
     ) -> None:
         """Record that the leaf committed and then lost its result, so a retry or a sweep reads "committed".
 
-        Left `executing`, the claim read as outcome unknown once its owner was gone. A claim whose exact commit
+        Call it only after `commit_observed()` proved the commit. Left `executing`, the claim read as outcome unknown
+        once its owner was gone. A claim whose exact commit
         receipt exists stays as it is: the retry path resumes it from that receipt, with its result. Never raises.
         """
         try:
