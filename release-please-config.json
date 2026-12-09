@@ -40,7 +40,7 @@
         },
         {
           "type": "generic",
-          "path": "src/exomem/__init__.py"
+          "path": "src/evermatter/__init__.py"
         },
         {
           "type": "generic",
@@ -68,5 +68,5 @@
       ]
     }
   },
-  "last-release-sha": "addeb22700853be82efae0d2b1191d684eab0c67"
+  "last-release-sha": "d4cc66609e5ba4f5dddd04b1c5d112f807b52cee"
 }

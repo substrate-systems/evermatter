@@ -165,7 +165,10 @@ outside search, and `ocr_confidence` stays Tesseract's. The engine label then re
 hit a limit.
 
 1. Install the extra. A service that `install-service` or `upgrade` manages with the `media` profile
-   already has it, and every upgrade keeps it. In a checkout, keep the extras the install already has:
+   has it, and every upgrade keeps it. An upgrade from a release before 0.228.0 leaves it out,
+   because the older launcher chooses the extras. When `import rapidocr` fails in the serving
+   release, run `bash scripts/upgrade.sh --refresh-launcher --profile media --package-version VERSION`
+   from a checkout of the serving release. In a checkout, keep the extras the install already has:
    `uv sync --extra embeddings --extra media --extra ocr-second-reader`. Other managed profiles do not
    carry it: switch the service to the `media` profile, because a package added by hand to a managed
    release is gone after the next upgrade.
@@ -173,6 +176,9 @@ hit a limit.
    `cyrillic` for some of them. Unset or `off` keeps the reader off.
 3. Restart the service.
 4. Run `evermatter doctor`. Expected result: `ocr.second_reader` passes and names the scripts that read.
+   Until the served Cyrillic model is fetched, the check warns that the artifact is not installed. The
+   reader fetches it for the first picture that needs it; `evermatter warm`, run with the reader's
+   setting, fetches it at once.
 
 The `ocr.second_reader` check warns, and names the cause, for a missing extra, another RapidOCR version,
 a missing Cyrillic artifact, a model file that differs from the pinned one, an always-read list that does
@@ -380,7 +386,8 @@ this is a record of the intended shape rather than a route to follow.
 bash scripts/install-service.sh --release
 # Re-run after a package or .env change to update and restart the service.
 # Developer checkout mode: bash scripts/install-service.sh --repo-dev --profile standard
-# Uninstall:                 launchctl bootout gui/$(id -u)/com.exomem && rm ~/Library/LaunchAgents/com.exomem.plist
+# Uninstall (new installs): launchctl bootout gui/$(id -u)/com.evermatter && rm ~/Library/LaunchAgents/com.evermatter.plist
+# On an install that has not moved, use com.exomem and com.exomem.plist instead.
 ```
 
 **Linux (systemd --user):**
@@ -394,7 +401,8 @@ bash scripts/install-service.sh --release
 # The installer attempts to enable user linger so the service survives logout.
 # Re-run after a package or .env change to update and restart the service.
 # Developer checkout mode: bash scripts/install-service.sh --repo-dev --profile standard
-# Uninstall: systemctl --user disable --now exomem && rm ~/.config/systemd/user/exomem.service
+# Uninstall (new installs): systemctl --user disable --now evermatter.service && rm ~/.config/systemd/user/evermatter.service
+# On an install that has not moved, use exomem.service instead.
 ```
 
 **Windows (NSSM):**
@@ -411,11 +419,12 @@ pwsh -File scripts/install-service.ps1 -Release
 # place and reuses the venv the service is already installed against.
 # Developer checkout mode is still available when .venv already exists:
 #   pwsh -File scripts/install-service.ps1
-# Uninstall:
-#   nssm stop exomem && nssm remove exomem confirm
+# Uninstall (new installs):
+#   nssm stop evermatter && nssm remove evermatter confirm
+# On an install that has not moved, substitute exomem for evermatter.
 # Restart (after .env edits): elevated shell required
-#   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'stop','exomem'
-#   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'start','exomem'
+#   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'stop','evermatter'
+#   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'start','evermatter'
 ```
 
 **Upgrading after a release — run this, not a bare `uv pip install`:**
@@ -513,8 +522,8 @@ no other symptom. `doctor` now fails on that state when an NVIDIA driver is pres
 ### Renaming an existing `kb-mcp` service
 
 Boxes provisioned **before the `kb-mcp` → `exomem` rename** still run the Windows
-service under the old name `kb-mcp`. The code (and `install-service.ps1` /
-`restart.ps1`, which now default to `exomem`) are renamed, but the installed NSSM
+service under the old name `kb-mcp`. The code is renamed, and `install-service.ps1` /
+`restart.ps1` follow the machine's anchored install name, but the installed NSSM
 service isn't — it must be re-registered once per box. `restart.ps1` falls back to
 the legacy `kb-mcp` name automatically so it keeps working until you migrate; to
 finish the rename, run these in an **elevated** PowerShell (the old service must be
@@ -523,12 +532,13 @@ removed first or it collides with the new one on port 8765):
 ```powershell
 sc.exe stop kb-mcp
 nssm remove kb-mcp confirm
-pwsh -File scripts/install-service.ps1   # installs + starts 'exomem', re-grants no-UAC rights
+pwsh -File scripts/install-service.ps1   # installs + starts the anchored service, re-grants no-UAC rights
 ```
 
 The cloudflared tunnel/funnel targets the **port** (127.0.0.1:8765), not the
-service name, so it keeps working across the rename. Verify with
-`sc.exe query exomem` (RUNNING) and `sc.exe query kb-mcp` (should not exist).
+service name, so it keeps working across the rename. Verify the service the installer
+reports with `sc.exe query <service>` (RUNNING), and `sc.exe query kb-mcp` (should not exist).
+New installs use `evermatter`; an install that has not moved uses `exomem`.
 
 ## 7. Add to claude.ai
 
@@ -551,15 +561,101 @@ sidecars, due/review projections, and their rebuild scratch files — lives
 **outside the vault**, in a per-user, per-vault state root:
 
 1. `EVERMATTER_STATE_ROOT` environment override (absolute path, used verbatim), else
-2. `%LOCALAPPDATA%\exomem\state` on Windows, else
-3. `$XDG_STATE_HOME/exomem/state` (default `~/.local/state/exomem/state`) on POSIX,
+2. `%LOCALAPPDATA%\evermatter\state` on Windows, else
+3. `$XDG_STATE_HOME/evermatter/state` (default `~/.local/state/evermatter/state`) on POSIX,
 
-with one subdirectory per vault, keyed by the vault's resolved path. The vault
+with one subdirectory per vault, keyed by the vault's resolved path. A machine that
+predates the rename keeps the `exomem` directory name until `evermatter move-state`
+renames it. The machine decides its product name once, from the state directory: the
+new name when `evermatter` is a real directory or `exomem` links to it, else the old
+name when any `exomem` location exists, else the new name. The state root, the Linux
+logs, the import journals and the POSIX mode config directory (`~/.exomem`) all follow
+that one answer, so creating one folder never splits the others. `move-state` works on Linux, macOS and Windows. It renames
+each location and leaves a link at its old path — a symbolic link on POSIX, a
+junction on Windows — so an older release or a hook that still names the old path
+reaches the same data through it, or fails closed on it rather than on an empty
+store. It stops every installed service that uses the state before the move and
+starts each one again afterwards, points each service's state root setting at the
+new path, and refuses while another process or an unfinished service upgrade uses
+the data. If the command itself is killed between a location's rename and the link it
+leaves behind, that location ends up renamed with no link at its old path, and the services
+it stopped stay stopped with their state root settings unchanged. `move-state` run again
+reports nothing to move because the data already sits under the new name; `move-state --undo`
+followed by `move-state` recreates the link and points the services at the new path — start the
+stopped services only after both of those runs are done, because the first leaves the state back
+at the old name while the second renames it again. `--undo` renames everything back and leaves a link at each new path;
+`--dry-run` shows the moves and what happens to each service. The Windows
+machine-wide folder (`%PROGRAMDATA%\evermatter` on a new or moved install,
+`%PROGRAMDATA%\exomem` before the move, with the mode config, logs and
+custody root) moves through the installer path below, not this command; on Windows only the
+per-user state home and journals move here. The vault
 itself carries only user content, so a file-sync agent watching it (Syncthing,
 Dropbox, OneDrive, iCloud) has no index store, epoch file, lock, or rebuild
 scratch to hash, hold, or replace — the failure class that has caused
 whole-vault rebuild chains and warm-up stalls when live state synced between
 machines.
+
+### Moving an existing install to the new names
+
+New installs use the Evermatter names: on Linux, `$XDG_CONFIG_HOME/evermatter`
+(default `~/.config/evermatter`), `$XDG_DATA_HOME/evermatter/service` and the
+systemd user unit `evermatter.service`; on macOS, `~/Library/Application Support/Evermatter`
+and the launchd label `com.evermatter` (`~/Library/LaunchAgents/com.evermatter.plist`);
+on Windows, the NSSM service `evermatter` and `%ProgramData%\evermatter`. An install
+that has not moved keeps its `exomem` names. An ordinary install re-run or upgrade
+(`scripts/upgrade.sh`, `scripts/upgrade.ps1`, or re-running `install-service`) keeps
+an existing machine on its current names.
+
+The CLI, doctor, upgrade and service scripts find an install under either name.
+On Linux and macOS the decision is anchored on the installed unit file: the new
+unit present means the new names; otherwise the old unit present means the old
+names; otherwise an old `service.env` or the old default service root means the
+old names; otherwise the new names. On Windows the machine-wide folder decision
+is anchored on `%ProgramData%`: `%ProgramData%\evermatter` when it is a real folder
+(or `%ProgramData%\exomem` is a link to it), else `%ProgramData%\exomem` when it
+exists, else `evermatter`.
+
+Move an install only on request. On Linux and macOS run:
+
+```bash
+bash scripts/install-service.sh --move-to-new-names
+```
+
+On Windows run this in an elevated PowerShell:
+
+```powershell
+pwsh -File scripts/install-service.ps1 -MoveToNewNames
+```
+
+Undo with `--undo-move-to-new-names` or `-UndoMoveToNewNames`. These flags cannot
+be combined with other install options. The move stops the service, renames the
+paths, installs the unit under the new name, removes the old unit and starts the
+service again if it was running. If any step fails, it puts everything back and
+the install keeps running under the old names. Each renamed old path remains as a
+link to its new path (a junction on Windows), so an older release or hook that
+still names it keeps working; the undo removes those links and moves the folders
+back.
+
+On Linux the service root moves only when it is the default
+`$XDG_DATA_HOME/exomem/service`; a custom `--service-root` stays in place. On
+macOS the import journal folders (`local-imports` and `cloud-imports`) stay under
+the old Application Support folder; they belong to `evermatter move-state`. On
+Windows the service must run as LocalSystem, and the move switches the
+machine-wide folder, the service and the CLI together. Managed (`--seamless`)
+Linux installs are refused for now and keep working under their current names.
+The move refuses while a failed install transition is waiting to resume. The
+state directory that `evermatter move-state` handles and the in-vault `.exomem`
+directory are untouched by this move.
+
+These names are boundary decisions and do not move:
+
+- `%LOCALAPPDATA%\Exomem\managed-install.json`
+- `~/Library/Logs/Exomem`
+- `~/.cache/exomem`
+- the temp-dir `exomem/logs` fallback
+
+After a Windows move, update the configured service name in `cold-standby.ps1` to
+`evermatter`.
 
 The structured collection store checks this before it writes its live
 database. Store custody stays unverified while the vault or the state directory
@@ -1448,7 +1544,10 @@ model; the old sidecar is deleted by the next start. Until then both models are
 resident.
 
 - Progress: `evermatter doctor` (`embeddings.reembed`, read from disk) and
-  `evermatter status` (`recall_reembed`: pages done, seconds per 1,000 chunks, ETA).
+  `evermatter status --json` (`recall_reembed`: pages done, seconds per 1,000 chunks, ETA). A pass
+  encodes as it walks and holds one batch of pages, so the page total and pending chunks are `null`
+  until it has walked the whole vault, and the ETA until then comes from the share of files walked.
+  Doctor counts pages from disk.
 - `EVERMATTER_RECALL_REEMBED=off` builds nothing and keeps the old sidecar serving
   on a personal server.
 - On a personal server both models are resident while the build runs, in every

@@ -15,9 +15,9 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 
-from exomem import memory_refs, semantic_contract
-from exomem.governance.principal import request_scope
-from exomem.vault_store import write
+from evermatter import memory_refs, semantic_contract
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import write
 
 stored, writer, served = read_write.stored, read_write.writer, write_path.served
 
@@ -168,7 +168,7 @@ def test_a_restricted_callers_corpus_is_a_full_filtered_build_and_the_owners_mem
     # The owner's build patches what changed and enriches no other page, whatever the restricted caller built.
     assert sorted(enriched) == sorted([f"{NOTES}/target.md", secret]), enriched
 
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     with request_scope(EXTERNAL):
         full_restricted = kb.build()
     full_owner = kb.build()

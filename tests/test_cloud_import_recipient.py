@@ -7,6 +7,7 @@ import os
 import shutil
 import time
 import uuid
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 import httpx
@@ -16,21 +17,18 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from starlette.applications import Starlette
 from test_cloud_upload_bridge import CELL_ID, LOGIN_A, TOKEN, _cell_with_keys, _run, _sign
 
-from exomem import cloud_import_job, cloud_origin
-from exomem.cloud_import_registration import (
+from evermatter import cloud_import_job, cloud_origin
+from evermatter.cloud_import_registration import (
     REGISTRATION_PATH,
-    ImportRegistrationTarget,
-    RegistrationUnavailable,
     protected_import_registration_route,
     registration_request,
 )
-from exomem.cloud_import_reply import (
+from evermatter.cloud_import_reply import (
     REPLY_AUDIENCE,
     ImportReplyRegistration,
     ServingImportRegistration,
     _pod_key,
 )
-from exomem.cloud_worker_identity import BoundWorker
 
 POD_UID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
 BINDING_ID = "c799d139-d8ba-4f2d-9261-7cae6e39682e"
@@ -136,154 +134,145 @@ def test_a_restarted_serving_process_reopens_the_pod_reply_key(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600
 
 
-def test_registration_waits_for_the_independent_mount_authority():
-    executor = "https://executor.example.test"
-    worker = BoundWorker("synthetic-cell", "serving", str(uuid.uuid4()), "cell-0", POD_UID)
-    target = ImportRegistrationTarget(CELL_ID, BINDING_ID, worker, str(uuid.uuid4()))
-    expires = int(time.time()) + 600
-    token = jwt.encode({"exp": expires}, "fixture-only-token-accepted-by-fake-api", algorithm="HS256")
-    key = Ed25519PrivateKey.generate()
-    mount_current = False
-    persisted = []
+EXECUTOR = "https://executor.example.test"
+NAMESPACE = f"synthetic-{CELL_ID}"
 
-    def token_review(_request):
-        return httpx.Response(200, json={"status": {
-            "authenticated": True,
-            "audiences": [executor],
-            "user": {
-                "username": "system:serviceaccount:synthetic-cell:serving",
-                "uid": worker.service_account_uid,
-                "extra": {
-                    "authentication.kubernetes.io/pod-name": [worker.pod_name],
-                    "authentication.kubernetes.io/pod-uid": [POD_UID],
-                },
+
+def _cell_namespaces(cell_id: str) -> tuple[str, ...]:
+    return (f"synthetic-{cell_id}",)
+
+
+@dataclass(frozen=True)
+class _Reviewed:
+    """What Kubernetes' TokenReview says about the token's Pod."""
+
+    namespace: str = NAMESPACE
+    account: str = "exomem-import-serving"
+    pod_name: str = "cell-0"
+    pod_uid: str = POD_UID
+
+
+class _UntouchedStore:
+    """A store that fails the test when the route reaches the database."""
+
+    def __init__(self):
+        self.reads = []
+
+    async def target(self, cell_id):
+        self.reads.append(cell_id)
+        return None
+
+    async def install(self, *_args, **_kwargs):
+        raise AssertionError("an unauthenticated request reached the database")
+
+    renew = install
+
+
+def _review_reply(reviewed: _Reviewed) -> httpx.Response:
+    return httpx.Response(200, json={"status": {
+        "authenticated": True,
+        "audiences": [EXECUTOR + REGISTRATION_PATH],
+        "user": {
+            "username": f"system:serviceaccount:{reviewed.namespace}:{reviewed.account}",
+            "uid": str(uuid.uuid4()),
+            "extra": {
+                "authentication.kubernetes.io/pod-name": [reviewed.pod_name],
+                "authentication.kubernetes.io/pod-uid": [reviewed.pod_uid],
             },
-        }})
+        },
+    }})
 
-    def lookup(pod_uid):
-        return target if pod_uid == POD_UID else None
 
-    async def check_mount(candidate):
-        assert candidate == target
-        if not mount_current:
-            raise RegistrationUnavailable
-        return mount_current
+def _token() -> str:
+    return jwt.encode({"exp": int(time.time()) + 600, "jti": str(uuid.uuid4())},
+                      "fixture-only-token-accepted-by-fake-api", algorithm="HS256")
 
-    async def store(candidate, material):
-        persisted.append((candidate, material.expires_at))
-        return {"registration_id": REGISTRATION_ID}
+
+def _route_app(api: httpx.AsyncClient, store, *, concurrency: int = 2) -> Starlette:
+    return Starlette(routes=[protected_import_registration_route(
+        api=api, audience=EXECUTOR + REGISTRATION_PATH, cell_namespaces=_cell_namespaces, store=store,
+        concurrency=concurrency, observe=lambda _outcome, _seconds: None,
+    )])
+
+
+@pytest.mark.parametrize("reviewed, proof_pod_uid, hashed_token", [
+    (_Reviewed(), str(uuid.uuid4()), None),
+    (_Reviewed(), POD_UID, "another credential"),
+    (_Reviewed(account="default"), POD_UID, None),
+    (_Reviewed(pod_name="cell-1"), POD_UID, None),
+    (_Reviewed(namespace="kube-system"), POD_UID, None),
+], ids=["proof for another Pod", "token hash mismatch", "wrong service account", "wrong Pod name",
+        "not a cell namespace"])
+def test_a_registration_is_refused_before_it_reaches_the_database_unless_kubernetes_authenticates_the_serving_pod(
+    reviewed, proof_pod_uid, hashed_token,
+):
+    """Defect: the route trusts the Pod's own claims, or another workload's token, and reads or writes the cell row
+    for a caller that Kubernetes did not authenticate as the cell's serving Pod."""
+    token = _token()
+    store = _UntouchedStore()
+    body = registration_request(Ed25519PrivateKey.generate(), pod_uid=proof_pod_uid,
+                                token=(hashed_token or token).encode("ascii"))
 
     async def scenario():
-        nonlocal mount_current
         async with httpx.AsyncClient(
-            base_url="https://kubernetes.example.test", transport=httpx.MockTransport(token_review)
+            base_url="https://kubernetes.example.test", transport=httpx.MockTransport(lambda _request: _review_reply(reviewed)),
         ) as api:
-            app = Starlette(routes=[protected_import_registration_route(
-                api=api, audience=executor, target_for_pod=lookup,
-                mount_is_current=check_mount, store_key=store, concurrency=2,
-            )])
-            request = registration_request(key, pod_uid=POD_UID, token=token.encode("ascii"))
-            headers = {"Authorization": f"Bearer {token}"}
-            async with httpx.AsyncClient(base_url=executor, transport=httpx.ASGITransport(app=app)) as client:
-                waiting = await client.post(REGISTRATION_PATH, json=request, headers=headers)
-                assert waiting.status_code == 503
-                assert persisted == []
+            transport = httpx.ASGITransport(app=_route_app(api, store), client=("192.0.2.1", 12345))
+            async with httpx.AsyncClient(base_url=EXECUTOR, transport=transport) as client:
+                return await client.post(REGISTRATION_PATH, json=body, headers={"Authorization": f"Bearer {token}"})
 
-                mount_current = True
-                registered = await client.post(REGISTRATION_PATH, json=request, headers=headers)
-                assert registered.status_code == 200
-                assert registered.json() == {"registration_id": REGISTRATION_ID}
-                assert persisted == [(target, expires)]
+    response = asyncio.run(scenario())
 
-    asyncio.run(scenario())
+    assert response.status_code == 401
+    assert response.json() == {"code": "IMPORT_REGISTRATION_REFUSED"}
+    assert store.reads == []
 
 
-def test_slow_node_cannot_take_all_import_registration_slots():
-    executor = "https://executor.example.test"
-    slow_node, healthy_node = str(uuid.uuid4()), str(uuid.uuid4())
-    targets = [
-        ImportRegistrationTarget(
-            CELL_ID, BINDING_ID,
-            BoundWorker("synthetic-cell", "serving", str(uuid.uuid4()), "cell-0", str(uuid.uuid4())),
-            node,
-        )
-        for node in (slow_node, slow_node, healthy_node)
-    ]
-    by_pod = {target.worker.pod_uid: target for target in targets}
+def test_one_pod_cannot_take_all_registration_slots():
+    """Defect: one serving Pod that retries in a loop, or a few that hang, take every registration slot, so the
+    other cells' Pods get no answer and their recipients lapse."""
+    store = _UntouchedStore()
 
     async def scenario():
-        checking_slow_node = asyncio.Event()
-        release_slow_node = asyncio.Event()
-        sibling_in_review = asyncio.Event()
-        release_sibling_review = asyncio.Event()
+        in_review = {}
+        release = asyncio.Event()
 
         async def token_review(request):
-            token = json.loads(request.content)["spec"]["token"]
-            pod_uid = jwt.decode(token, options={"verify_signature": False})["pod"]
-            worker = by_pod[pod_uid].worker
-            if pod_uid == targets[1].worker.pod_uid:
-                sibling_in_review.set()
-                await release_sibling_review.wait()
-            return httpx.Response(200, json={"status": {
-                "authenticated": True,
-                "audiences": [executor],
-                "user": {
-                    "username": "system:serviceaccount:synthetic-cell:serving",
-                    "uid": worker.service_account_uid,
-                    "extra": {
-                        "authentication.kubernetes.io/pod-name": [worker.pod_name],
-                        "authentication.kubernetes.io/pod-uid": [pod_uid],
-                    },
-                },
-            }})
-
-        async def check_mount(target):
-            if target.node_uid == slow_node:
-                checking_slow_node.set()
-                await release_slow_node.wait()
-            return True
-
-        async def store(target, _material):
-            return {"pod_uid": target.worker.pod_uid}
+            peer = jwt.decode(json.loads(request.content)["spec"]["token"], options={"verify_signature": False})["peer"]
+            in_review.setdefault(peer, asyncio.Event()).set()
+            await release.wait()
+            return _review_reply(_Reviewed())
 
         async with httpx.AsyncClient(
-            base_url="https://kubernetes.example.test", transport=httpx.MockTransport(token_review)
+            base_url="https://kubernetes.example.test", transport=httpx.MockTransport(token_review),
         ) as api:
-            app = Starlette(routes=[protected_import_registration_route(
-                api=api, audience=executor, target_for_pod=by_pod.get,
-                mount_is_current=check_mount, store_key=store, concurrency=2,
-            )])
+            app = _route_app(api, store)
 
-            async def submit(target, peer):
-                pod_uid = target.worker.pod_uid
-                token = jwt.encode({"exp": int(time.time()) + 600, "pod": pod_uid},
+            async def submit(peer):
+                token = jwt.encode({"exp": int(time.time()) + 600, "peer": peer},
                                    "fixture-only-token-accepted-by-fake-api", algorithm="HS256")
-                body = registration_request(Ed25519PrivateKey.generate(), pod_uid=pod_uid, token=token.encode("ascii"))
+                body = registration_request(Ed25519PrivateKey.generate(), pod_uid=POD_UID, token=token.encode("ascii"))
                 transport = httpx.ASGITransport(app=app, client=(peer, 12345))
-                async with httpx.AsyncClient(base_url=executor, transport=transport) as client:
+                async with httpx.AsyncClient(base_url=EXECUTOR, transport=transport) as client:
                     return await client.post(REGISTRATION_PATH, json=body, headers={"Authorization": f"Bearer {token}"})
 
-            first = asyncio.create_task(submit(targets[0], "192.0.2.1"))
-            sibling = None
+            held = [asyncio.create_task(submit("192.0.2.1"))]
             try:
                 async with asyncio.timeout(2):
-                    await checking_slow_node.wait()
-                    same_peer = await submit(targets[2], "192.0.2.1")
-                    sibling = asyncio.create_task(submit(targets[1], "192.0.2.2"))
-                    await sibling_in_review.wait()
-                    other_node = await submit(targets[2], "192.0.2.3")
-                    release_sibling_review.set()
-                    same_node = await sibling
-                assert other_node.status_code == 200
-                for busy in (same_peer, same_node):
-                    assert busy.status_code == 429
-                    assert busy.headers["Retry-After"] == "1"
+                    await in_review.setdefault("192.0.2.1", asyncio.Event()).wait()
+                    same_peer = await submit("192.0.2.1")
+                    held.append(asyncio.create_task(submit("192.0.2.2")))
+                    await in_review.setdefault("192.0.2.2", asyncio.Event()).wait()
+                    every_slot_taken = await submit("192.0.2.3")
+                release.set()
+                answered = await asyncio.gather(*held)
             finally:
-                release_slow_node.set()
-                release_sibling_review.set()
-                if sibling is not None:
-                    await asyncio.gather(sibling, return_exceptions=True)
-                assert (await first).status_code == 200
-            assert (await submit(targets[1], "192.0.2.2")).status_code == 200
+                release.set()
+                await asyncio.gather(*held, return_exceptions=True)
+            for busy in (same_peer, every_slot_taken):
+                assert busy.status_code == 429
+                assert busy.headers["Retry-After"] == "1"
+            # Both held requests passed authentication and reached the database, which holds no binding yet.
+            assert [r.status_code for r in answered] == [503, 503]
 
     asyncio.run(scenario())

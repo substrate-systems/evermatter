@@ -10,15 +10,15 @@ import json
 
 import pytest
 
-from exomem import server as server_module
-from exomem.governance.principal import local_owner_principal, request_scope
+from evermatter import server as server_module
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 
 @pytest.fixture
 def mcp(vault, monkeypatch):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     return server_module.build_server(require_auth=False)
 
 
@@ -30,7 +30,7 @@ def test_a_read_sent_to_the_write_tool_names_the_read_tool_the_client_has(mcp):
             "collection": "00000000-0000-4000-8000-000000000000",
             "import_request": {"mode": "status", "continuation": "import-job:" + "0" * 32}}}, run_middleware=True))
     message = (result.structured_content or json.loads(result.content[0].text))["error"]["message"]
-    named = message.split("send it to ")[1].split(".")[0].split(" ")[0]
+    named = message.split("send it to ")[1].split(".")[0].split(" ")[0].rstrip(",")
     assert named in listed, message
 
 

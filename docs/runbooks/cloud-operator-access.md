@@ -41,6 +41,12 @@ Use the least identity that does the job.
   certificate lasts an hour, and the reaper restarts the pods of a namespace once
   its last binding has lapsed.
 
+## Who may hold which identity
+
+The routine reader is the only identity an agent session holds. Root SSH to a node, `exomem-admin` with sudo and the admin kubeconfig are operator-only access, used outside any agent session. Production Ansible runs are operator-only too: `site.yml`, the convergence gate and the host steps of `cloud-dedicated-host.md` log in as `exomem-admin` with become, so they run as root. Unlike the break-glass identity above, this access is not time-bounded or audited; the K3s credential-custody change does not add that. Nothing in this repository enforces it either: an agent session loses this access only when root SSH leaves agent enrolment and the SOPS age identity moves to operator-only custody, which another programme owns.
+
+The K3s server token, agent token and etcd snapshot keys live only in root-only `0600` files on the nodes: `/etc/rancher/k3s/server-token`, `/etc/rancher/k3s/agent-token`, `/etc/rancher/k3s/join-token` and `/etc/rancher/k3s/etcd-s3.env`, and in SOPS. `config.yaml` holds none of them. The operator rotates the server token and the etcd upload key with `infra/scripts/rotate_k3s_credentials.py`, as in [Rotate the server token and etcd upload key](cloud-dedicated-host.md#rotate-the-server-token-and-etcd-upload-key). The agent token keeps its own procedure, [Rotate the agent token](cloud-dedicated-host.md#rotate-the-agent-token).
+
 The metrics API grant is read-only (`get`/`list` for `metrics.k8s.io` nodes and
 pods). Use its observations with declared reservations for capacity checks;
 one sample reports current usage, not a warmed-workload or lifetime peak.
@@ -229,9 +235,9 @@ Apply them only through the selected operational packet, with the current releas
 | Node collection | Ansible `access_record_enabled` and optional `access_record_pam_enabled` | Qualified node metadata, bounded buffering and operator alerts |
 | Control plane | `EXOMEM_CLOUD_ACCESS_LOG_ENABLED` | Receipt, tenant isolation and recovery workflow checks |
 | Controller | `CELLCTL_ACCESS_RECORD_ENABLED`; chart `cellctl.accessRecord.enabled` and `readerSecretName` | Exact object-version derivation and placement history |
-| Notification receiver | `POST /api/exomem/access-record/receipts` | Configured bucket and prefix, raw-body signature and durable receipt |
-| Tenant log | `GET /api/exomem/cloud/access-log`; `/exomem/access-log` | Healthy, delayed, unknown and denied browser states |
-| Scoped deployment | Chart `operatorDeploy.enabled`; separate `EXOMEM_DEPLOY_TOKEN`; `/api/exomem/admin/cloud-release` | Correct signed family accepted; other families and non-image changes denied |
+| Notification receiver | `POST /api/evermatter/access-record/receipts` | Configured bucket and prefix, raw-body signature and durable receipt |
+| Tenant log | `GET /api/evermatter/cloud/access-log`; `/exomem/access-log` | Healthy, delayed, unknown and denied browser states |
+| Scoped deployment | Chart `operatorDeploy.enabled`; separate `EXOMEM_DEPLOY_TOKEN`; `/api/evermatter/admin/cloud-release` | Correct signed family accepted; other families and non-image changes denied |
 
 The notification receiver uses `EXOMEM_ACCESS_RECORD_BUCKET_ID`, `EXOMEM_ACCESS_RECORD_PREFIX` and `EXOMEM_ACCESS_RECORD_NOTIFICATION_SECRET`.
 Configure `EXOMEM_ACCESS_LOG_RETENTION_DAYS` and `EXOMEM_ACCESS_RECORD_HEARTBEAT_MAX_AGE_SECONDS` when the profile is enabled.

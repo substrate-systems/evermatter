@@ -9,15 +9,15 @@ import logging
 import numpy as np
 import pytest
 
-from exomem import corpus_aware, embeddings, readiness
-from exomem import note as note_module
+from evermatter import corpus_aware, embeddings, readiness
+from evermatter import note as note_module
 
 _REAL_GET_MODEL = embeddings.get_model
 
 
 @pytest.fixture
 def overlap_corpus(vault, monkeypatch):
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(readiness, "should_defer", lambda *_a: False)
     embeddings.clear_passage_vectors()
     encoded = []
@@ -236,7 +236,7 @@ def _local_bounded_encoder(*, backend="onnx", limit=512, prefix=""):
 
     from tokenizers import Tokenizer, models, pre_tokenizers, processors
 
-    from exomem import embedding_backend
+    from evermatter import embedding_backend
 
     tokenizer = Tokenizer(models.WordPiece(
         {token: n for n, token in enumerate(
@@ -366,7 +366,7 @@ def test_warming_skip_returns_status_without_warning_log(vault, overlap_corpus, 
 @pytest.mark.parametrize("reason", ["disabled", "empty"])
 def test_unscheduled_overlap_stays_silent(vault, overlap_corpus, monkeypatch, caplog, reason):
     if reason == "disabled":
-        monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     assert corpus_aware._best_cosine_per_file(vault, title="", body="") == {}
     assert "overlap advisory skipped" not in caplog.text
 
@@ -375,7 +375,7 @@ def test_unscheduled_overlap_stays_silent(vault, overlap_corpus, monkeypatch, ca
 def test_budget_guard_uses_encoder_execution_slot(monkeypatch, previous):
     from contextlib import contextmanager, nullcontext
 
-    from exomem import recall_space, runtime_resources
+    from evermatter import recall_space, runtime_resources
 
     active = []
 
@@ -406,7 +406,7 @@ def test_budget_guard_uses_encoder_execution_slot(monkeypatch, previous):
 
 @pytest.mark.parametrize("backend", ["onnx", "torch"])
 def test_budget_guard_uses_selected_previous_encoder(monkeypatch, backend):
-    from exomem import recall_space
+    from evermatter import recall_space
 
     model, _encode, _retained, _uncapped = _local_bounded_encoder(
         backend=backend, limit=8, prefix="a a ",
@@ -423,7 +423,7 @@ def test_fully_reused_sweep_takes_no_blocking_slot(
     vault, overlap_corpus, monkeypatch, backend
 ):
     from contextlib import contextmanager
-    from exomem import runtime_resources
+    from evermatter import runtime_resources
 
     index, _encoded, queries = overlap_corpus
     model, _encode, _retained, _uncapped = _local_bounded_encoder(backend=backend)
@@ -469,7 +469,7 @@ def test_reused_sweep_skips_when_encoder_is_not_resident(vault, overlap_corpus, 
 @pytest.mark.parametrize("previous", [False, True])
 def test_budget_guard_skips_busy_torch_slot(monkeypatch, previous):
     from contextlib import nullcontext
-    from exomem import recall_space, runtime_resources
+    from evermatter import recall_space, runtime_resources
 
     model, _encode, _retained, _uncapped = _local_bounded_encoder(backend="torch")
     monkeypatch.setattr(embeddings, "_MODEL", model)
@@ -488,12 +488,12 @@ def test_budget_guard_skips_busy_torch_slot(monkeypatch, previous):
 
 def test_generation_reuse_must_survive_same_width_model_cutover(vault, overlap_corpus, monkeypatch):
     from test_deferred_write_advisory import _seed_page, _fingerprint, _prepare_custody, _run
-    from exomem import index_paths, recall_space
-    from exomem.embedding_index import EmbeddingIndex
+    from evermatter import index_paths, recall_space
+    from evermatter.embedding_index import EmbeddingIndex
 
     old_index, _encoded, _queries = overlap_corpus
     target = _seed_page(vault, 'cutover-target', 'A complete unchanged conclusion.')
-    from exomem import find as find_module
+    from evermatter import find as find_module
     page = find_module._CACHE.get(vault / target, vault)
     chunks = embeddings._chunks_for_page(vault, page)
     old_row = np.zeros(embeddings.VECTOR_DIM, dtype=np.float32)
@@ -539,8 +539,8 @@ def test_generation_reuse_must_survive_same_width_model_cutover(vault, overlap_c
 
 def test_generation_space_and_vectors_share_one_read_snapshot(vault, overlap_corpus, monkeypatch):
     from test_deferred_write_advisory import _seed_page, _fingerprint
-    from exomem import find as find_module, recall_space
-    from exomem.embedding_index import EmbeddingIndex
+    from evermatter import find as find_module, recall_space
+    from evermatter.embedding_index import EmbeddingIndex
 
     index, _encoded, _queries = overlap_corpus
     target = _seed_page(vault, "space-snapshot", "A complete unchanged conclusion.")
@@ -601,8 +601,8 @@ def test_generation_space_and_vectors_share_one_read_snapshot(vault, overlap_cor
 
 
 def test_bound_empty_source_space_refuses_a_different_serving_model(vault, overlap_corpus, monkeypatch):
-    from exomem import index_paths, recall_space
-    from exomem.embedding_index import EmbeddingIndex
+    from evermatter import index_paths, recall_space
+    from evermatter.embedding_index import EmbeddingIndex
 
     old_index, _encoded, _queries = overlap_corpus
     new_index = EmbeddingIndex(vault, path=old_index.path.with_name(index_paths.space_sidecar_name("next-space")))

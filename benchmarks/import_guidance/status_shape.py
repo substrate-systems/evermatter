@@ -33,7 +33,7 @@ def _figure(value: Any) -> dict:
 
 
 def _windows(specs: list[dict]) -> list:
-    from exomem import adoption_consume, import_stage, import_windows
+    from evermatter import adoption_consume, import_stage, import_windows
 
     # A member that no run scanned: the code every residual entry needs, and a closed result key of the product.
     code = adoption_consume.OUTSIDE_RUN
@@ -80,8 +80,8 @@ def _windows(specs: list[dict]) -> list:
 
 def _budget(spec: dict, windows: list) -> dict:
     """The `window_budget` section of a cell that has room. `spec` overrides a figure, or sets it unknown."""
-    from exomem import import_windows as iw
-    from exomem import media_capacity, media_store
+    from evermatter import import_windows as iw
+    from evermatter import media_capacity, media_store
 
     bounds = media_capacity.Bounds(
         object_bytes=10 * GIB, hydration_bytes=9 * GIB, volume_bytes=100 * GIB, volume_fraction=0.25
@@ -131,7 +131,7 @@ def _budget(spec: dict, windows: list) -> dict:
 
 def status_reply(spec: dict) -> dict:
     """`inspect_memory` `imports.status` without a run ID. `spec`: `windows` (the `Window` fields) and `budget` (see `_budget`)."""
-    from exomem import import_windows as iw
+    from evermatter import import_windows as iw
 
     windows = _windows(spec.get("windows", []))
     reply: dict = {"mode": "adoption", "mutated": False, "runs": []}

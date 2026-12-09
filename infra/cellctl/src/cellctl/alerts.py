@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 
 from prometheus_client.parser import text_string_to_metric_families
 
-from .state import GROWTH_AT_CAP, GROWTH_NO_ROOM, CellRow, ClusterObservation
+from .state import GROWTH_AT_CAP, GROWTH_NO_ROOM, CellRow, ClusterObservation, NewestEtcdSnapshots
 from .storage_config import StorageConfig
 
 JOB = "exomem-cloud-cells"
@@ -85,6 +85,10 @@ ROLLOUT_CANARY_WAITING_ALERT = "cloud-rollout-canary-waiting"
 # make-cloud-cells-operator-resistant D6 amendment: a break-glass binding stays more than the grace past its
 # TTL, so the reaper that ends openings has stopped. The transition names no cell, namespace or opening.
 BREAK_GLASS_OVERDUE_ALERT = "break-glass-overdue"
+# K3s snapshots the cluster's etcd datastore on a schedule and copies each to the snapshot bucket; this alert
+# fires when either kind has gone quiet or never appeared. The platform's only copy of the cluster objects
+# (volumes, placements) is among them, and nothing else shows that the schedule or the upload has stopped.
+ETCD_SNAPSHOT_ALERT = "etcd-snapshots-stale"
 # An hourly backup missed twice, or a nightly one missed once with two hours'
 # grace for the window.
 HOURLY_ALERT_AFTER = timedelta(hours=2)
@@ -115,6 +119,11 @@ class AlertThresholds:
     rollout_held_after: timedelta | None = None  # rollout_held_warn_seconds
     rollout_stalled_after: timedelta | None = None  # rollout_stalled_warn_seconds
     canary_wait_after: timedelta | None = None  # canary_wait_warn_seconds
+    # The etcd-snapshots-stale alert. The contract sets four of K3s's 30-minute snapshot intervals
+    # (etcd-snapshot-schedule-cron in infra/ansible/roles/k3s/templates/config.yaml.j2): a server restart or one
+    # slow upload (etcd-s3-timeout) misses at most two, so a third missed snapshot is not yet an alert. main.py
+    # always sets it; None leaves the alert off.
+    etcd_snapshot_stale_after: timedelta | None = None  # etcd_snapshot_warn_age_seconds
 
 
 def stale_backups(
@@ -141,6 +150,18 @@ def stale_backups(
         if since is not None and now - since > (HOURLY_ALERT_AFTER if hourly else NIGHTLY_ALERT_AFTER):
             stale.append(row.cell_id)
     return sorted(stale)
+
+
+def etcd_snapshots_stale(
+    newest: NewestEtcdSnapshots | None, now: datetime, *, after: timedelta
+) -> bool | None:
+    """Whether the cluster's datastore snapshots have stopped: the newest node-local snapshot or the newest copy
+    in the snapshot bucket is older than `after`, or no usable record of one kind (or of either) exists. The
+    answer is unknown (None), never fresh, when the records could not be listed: `newest` is None then."""
+
+    if newest is None:
+        return None
+    return any(taken is None or now - taken > after for taken in (newest.node_local, newest.bucket))
 
 
 def unavailable_cells(unready_since: Mapping[str, datetime], now: datetime, *, after: timedelta) -> list[str]:

@@ -39,9 +39,9 @@ def _offline_profile():
     return Profile(
         name="conformance-offline",
         settings={
-            "EXOMEM_DISABLE_EMBEDDINGS": "1", "EXOMEM_DISABLE_WARMUP": "1",
-            "EXOMEM_DISABLE_FILE_WATCHER": "1", "EXOMEM_DISABLE_MODE_WATCH": "1",
-            "EXOMEM_DISABLE_CORPUS_CACHE": "1", "EXOMEM_DISABLE_CLIP": "1",
+            "EVERMATTER_DISABLE_EMBEDDINGS": "1", "EVERMATTER_DISABLE_WARMUP": "1",
+            "EVERMATTER_DISABLE_FILE_WATCHER": "1", "EVERMATTER_DISABLE_MODE_WATCH": "1",
+            "EVERMATTER_DISABLE_CORPUS_CACHE": "1", "EVERMATTER_DISABLE_CLIP": "1",
             "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
         },
     )

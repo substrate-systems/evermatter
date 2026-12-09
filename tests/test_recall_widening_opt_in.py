@@ -31,10 +31,10 @@ from typing import Any
 
 import pytest
 
-from exomem import bm25, commands, find_types, freshness, lexstore
-from exomem import find as find_module
-from exomem.governance.principal import library_scope
-from exomem.kbdir import kb_dirname, kb_prefix
+from evermatter import bm25, commands, find_types, freshness, lexstore
+from evermatter import find as find_module
+from evermatter.governance.principal import library_scope
+from evermatter.kbdir import kb_dirname, kb_prefix
 
 pytestmark = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="SQLite build lacks FTS5"
@@ -186,9 +186,9 @@ def _warm_catalogue_for_an_offline_reader(
     `maintained_content_index_enabled()` is True, so the catalogue query is
     still the rung that serves.
     """
-    from exomem import embeddings, file_watcher, memory_refs, readiness
+    from evermatter import embeddings, file_watcher, memory_refs, readiness
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(embeddings, "ranking_enabled", lambda: True)
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
     file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
@@ -671,7 +671,7 @@ def test_offline_reader_keeps_its_walk_fallback(
     vault with the sidecar rolled back to the in-process rung has no catalogue
     to consult, and must still get the out-of-KB page rather than a decline.
     """
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     monkeypatch.setattr(find_module, "_bounded_lexical_repair_allowed", lambda _key: False)
     seeded = _seed(vault)
     sentinel = walk_sentinel(*_scope_roots(vault))

@@ -28,20 +28,21 @@ from hard_kill import KILLED, kill_self
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, migrate_apply
 from test_vault_store_projector import NOTES, commit, put, rows
 
-from exomem import (
+from evermatter import (
     commands,
     extraction_parts,
     file_watcher,
+    foreground_priority,
     held_operation,
     lexstore,
     recall_policy,
     server_runtime,
 )
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, preview
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope, request_scope
-from exomem.vault_store import (
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, preview
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope, request_scope
+from evermatter.vault_store import (
     derivation,
     held,
     importer,
@@ -158,6 +159,39 @@ def test_an_ordinary_editor_list_uses_no_projection_witness(stored, importing):
     assert importing.import_paths([ALPHA]).imported == [ALPHA]
     assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(edited_page,)]
     assert not rows(stored, "SELECT path FROM store_held")
+
+
+def test_a_periodic_sweep_reads_no_file_while_a_request_runs(stored, importing, monkeypatch):
+    """Hashing every owned file is CPU-bound Python: unyielded, it slowed every request (GIL)."""
+    path = stored / ALPHA
+    edited_page = path.read_bytes() + b"\nA line written in an outside editor.\n"
+    path.write_bytes(edited_page)
+    first_read = []
+    observe = importer.Importer._observe
+
+    def stamping(filesystem, rel, report, **options):
+        first_read.append(time.monotonic())
+        return observe(filesystem, rel, report, **options)
+
+    monkeypatch.setattr(importer.Importer, "_observe", staticmethod(stamping))
+    running, request_ended = threading.Event(), []
+
+    def request():
+        with foreground_priority.foreground():
+            running.set()
+            time.sleep(0.5)
+            request_ended.append(time.monotonic())
+
+    beside = threading.Thread(target=request, daemon=True)
+    beside.start()
+    assert running.wait(timeout=5)
+
+    # The sweep runs on this thread, which owns the test's store writer.
+    assert file_watcher.FileWatcher(stored, importer=importing)._sweep_store(seed=False) is True
+    beside.join(timeout=5)
+
+    assert first_read and first_read[0] >= request_ended[0]
+    assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(edited_page,)]
 
 
 def test_an_intact_relations_block_allows_an_authored_wikilink_to_its_target(
@@ -927,7 +961,7 @@ def test_a_file_whose_rows_the_recall_policy_withholds_is_refreshed_once(
 ):
     """An importer that commits a refresh for the same bytes at every event or sweep, so that a
     file that has no rows by policy moves the store's revision without end."""
-    monkeypatch.setattr("exomem.recall_policy.admits_markdown_content", lambda *args: False)
+    monkeypatch.setattr("evermatter.recall_policy.admits_markdown_content", lambda *args: False)
     loose = stored / "Outside" / "Withheld.md"
     loose.parent.mkdir()
     loose.write_bytes(b"# Withheld\n\nA page that recall policy keeps out of the search rows.\n")
@@ -1359,7 +1393,7 @@ def test_the_service_gives_its_watcher_an_importer_only_for_a_store_mode_vault(
 ):
     """A service that sends a file-mode vault's events to the importer, or one that leaves a
     store-mode vault's events to the file-mode machinery."""
-    monkeypatch.delenv("EXOMEM_DISABLE_FILE_WATCHER", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_FILE_WATCHER", raising=False)
     assert server_runtime._create_file_watcher(vault)._importer is None
 
     assert migrate_apply(vault) == 0

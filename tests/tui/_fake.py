@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from exomem.tui.backend import (
+from evermatter.tui.backend import (
     AskOutcome,
     BackendError,
     RelationReviewRequired,

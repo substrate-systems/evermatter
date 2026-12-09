@@ -7,7 +7,7 @@ Release v0.202.0 renamed Exomem to Evermatter. Starting with that release, the s
 
 - Self-hosting stays free. Including internal use in a company, you may run, read, modify and redistribute the code for any purpose other than a competing use.
 - The product's source stays public, and code published before the change stays available.
-- The client plugins under `plugins/` and the starter skill under `src/exomem/_scaffold/` stay Apache-2.0.
+- The client plugins under `plugins/` and the starter skill under `src/evermatter/_scaffold/` stay Apache-2.0.
 
 ## What changes
 

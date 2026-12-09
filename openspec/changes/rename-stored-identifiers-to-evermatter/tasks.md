@@ -6,35 +6,40 @@
 
 ## 2. Note identity: readers and writers (D1, D2)
 
-- [ ] 2.1 Add one accessor that reads note identity and returns an integrity error for two different values, and one writer that writes `evermatter_id`. Route every read and write through them.
+- [x] 2.1 Add one accessor that reads note identity and returns an integrity error for two different values, and one writer that writes `evermatter_id`. Route every read and write through them.
 - [x] 2.2 Keep a conflicting note in the index without an identity, resolve neither value, and report it in the audit.
-- [ ] 2.3 Update the scaffold's frontmatter reference and skill text to name `evermatter_id`.
-- [ ] 2.4 Ship every comparison over reference text through the stored spelling, collection grants included, in a readers release before the writer flip. Prove a rollback from the writers release with the product E2E's compatible-application step pinned to the published readers release (it covers the collection store), and with the other-scheme unit cases for the other stores.
+- [x] 2.3 Update the scaffold's frontmatter reference and skill text to name `evermatter_id`.
+- [x] 2.4 Ship every comparison over reference text through the stored spelling, collection grants included, in a readers release before the writer flip. Prove a rollback from the writers release with the product E2E's compatible-application step pinned to the published readers release (it covers the collection store), and with the other-scheme unit cases for the other stores.
 
 ## 3. Note identity: the rewrite job (D3)
 
-- [ ] 3.1 Add the governed rewrite job on `commit_pages`: preview with a plan ID, skip pages changed since the plan, resumable, receipt, and a reverse job for rollback.
-- [ ] 3.2 List in the preview the notes whose text names `exomem_id`.
+- [x] 3.1 Add the governed rewrite job on `commit_pages`: preview with a plan ID, skip pages changed since the plan, resumable, receipt, and a reverse job for rollback.
+- [x] 3.2 List in the preview the notes whose text names `exomem_id`.
 - [ ] 3.3 Run the job and its rollback on a copy of a production-sized vault, and record the counts and the duration.
-- [ ] 3.4 After `move-cloud-to-evermatter-hosts` completes, send a notice to each cell's users, then run the job on Cloud vaults one cell at a time under a production grant.
+- [ ] 3.4 After `move-cloud-to-evermatter-hosts` completes, send a notice to each cell's users, then run the job on Cloud vaults one cell at a time under a production grant. A cell's own tools refuse the start (`IDENTITY_REWRITE_OPERATOR_ONLY`), so add the operator's start inside a cell before the first run.
 
 ## 4. Reference scheme (D4)
 
-- [ ] 4.1 Emit `evermatter://` for new references from one emitter. Resolve both schemes, and register MCP resources under both. After the flip, check that no tool result carries `exomem://` except where it echoes the caller's input.
+- [x] 4.1 Emit `evermatter://` for new references from one emitter. Resolve both schemes, and register MCP resources under both. After the flip, check that no tool result carries `exomem://` except where it echoes the caller's input.
 
 ## 5. Package and state (D5, D6)
 
-- [ ] 5.1 Rename the import package to `evermatter` in an announced freeze window. Ship the `exomem` alias package with the same module objects and `python -m` entry points, and re-target `kb_mcp`. Move the internal settings names and every in-process writer to `EVERMATTER_X` in the same commit.
-- [ ] 5.2 Add the explicit command that stops the service and renames the state directory, the mode config and the import journals. Make readers fall back to the old paths.
+- [x] 5.1 Rename the import package to `evermatter` in an announced freeze window. Ship the `exomem` alias package with the same module objects and `python -m` entry points, and re-target `kb_mcp`. Move the internal settings names and every in-process writer to `EVERMATTER_X` in the same commit.
+- [x] 5.2 Add the explicit command that renames the state directory, the mode config and the import journals on Linux, macOS and Windows, after it stops and re-pins every installed service whose pin lies inside a moving location. Every location takes its name from one decision anchored on the state home, so a machine that never runs the command keeps working.
+- [ ] 5.4 Move the installer-owned paths, `%ProgramData%\exomem` and the local unit names (`$XDG_CONFIG_HOME/exomem`, `$XDG_DATA_HOME/exomem/service`, `~/Library/Application Support/Exomem`, `exomem.service`, `com.exomem`, NSSM `exomem`) through the installer and upgrade path: readers first, new installs on the new names, and an existing machine moves only on the owner's explicit request with an undo.
 
 ## 6. Cloud infrastructure (D7)
 
 - [ ] 6.1 Move labels and annotations readers first, including the tenant isolation policy, with a second review pass.
 - [ ] 6.2 Move metric names, systemd units, the Helm release and images readers first, each under a runbook and a production grant.
 - [ ] 6.3 Give new namespaces, secrets and cellctl tables the new name, and leave existing ones unchanged.
+  - [x] 6.3.1 Make every reader of a cell namespace accept `exo-cell-` and `evm-cell-`: cellctl, the key custodian, the protected executor, the chart's admission, break-glass, operator-access and network policies, and the restore and node tooling.
+  - [ ] 6.3.2 Store each cell's namespace name in an observed column written before its first namespace apply (Substrate migration and grant), use it at every cellctl create and lookup site, then fill `exo-cell-` into every empty row once that cellctl is live and while the setting is still off.
+  - [ ] 6.3.3 Move the memory-health template, the operator runbooks and the rehearsal harness to the stored name, and document `IDENTITY_CONFLICT`.
+  - [ ] 6.3.4 Rehearse a full `evm-cell-` lifecycle, then turn the setting on.
 
 ## 7. Compatibility window (optional for archive)
 
 Archive this change after `rename-agent-surfaces-to-evermatter`, because both modify the same requirement. At archive, rename the requirement "Exomem Is the Canonical Internal Name" to "Evermatter Is the Canonical Internal Name", and update the spec's Purpose to match.
 
-- [ ] 7.1 On or after 2027-11-23, review use of the alias package and the old state-path fallback, and remove each only with evidence.
+- [ ] 7.1 On or after 2027-11-23, review use of the alias package, the old state-path fallback and the state-move links, and remove each only with evidence from every supported platform.

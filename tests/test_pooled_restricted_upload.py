@@ -17,8 +17,8 @@ import pytest
 from conftest import FIXTURE_VAULT, initialize_vault_state_offline
 from granted_writer import grant_writer
 
-from exomem import add as add_module
-from exomem import (
+from evermatter import add as add_module
+from evermatter import (
     artifact_lifecycle,
     commands,
     duplicates,
@@ -30,9 +30,9 @@ from exomem import (
     preserve,
     writer_lease,
 )
-from exomem import schema as schema_module
-from exomem.governance import connector_boundary, principal
-from exomem.kbdir import kb_dirname
+from evermatter import schema as schema_module
+from evermatter.governance import connector_boundary, principal
+from evermatter.kbdir import kb_dirname
 
 HIDDEN_SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
 INBOX = "Knowledge Base/Sources/Inbox/writer"
@@ -66,7 +66,7 @@ def _archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, *, pool
     for relative in ("index.md", "log.md", "Sources/index.md"):
         shutil.copy(FIXTURE_VAULT / kb_dirname() / relative, vault / kb_dirname() / relative)
     initialize_vault_state_offline(vault, source="restricted writer archive")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     if pooled:
         original_pool.enable(vault)
@@ -131,12 +131,12 @@ def test_a_restricted_upload_cannot_tell_a_hidden_pool_match_from_a_miss(tmp_pat
         config = tmp_path / f"media-{vault.name}.json"
         config.write_text(json.dumps({"vaults": {str(vault.resolve()): {
             "store": "synthetic", "enabled": True, "allowance_bytes": allowance}}}))
-        monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+        monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
         try:
             media_store.take_census(vault)
             return media_store.upload_refusal(vault, len(UPLOAD), "upload.png", "source")
         finally:
-            monkeypatch.delenv("EXOMEM_MEDIA_STORE_CONFIG")
+            monkeypatch.delenv("EVERMATTER_MEDIA_STORE_CONFIG")
 
     seen = {}
     for name, hidden in (("hit", UPLOAD), ("miss", OTHER)):

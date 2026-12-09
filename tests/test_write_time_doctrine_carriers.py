@@ -14,11 +14,11 @@ import pathlib
 
 import pytest
 
-import exomem
-from exomem import commands, semantic_authoring
+import evermatter
+from evermatter import commands, semantic_authoring
 
-REPO_ROOT = pathlib.Path(exomem.__file__).parents[2]
-SRC_ROOT = pathlib.Path(exomem.__file__).parent
+REPO_ROOT = pathlib.Path(evermatter.__file__).parents[2]
+SRC_ROOT = pathlib.Path(evermatter.__file__).parent
 
 SCAFFOLD_SKILL = SRC_ROOT / "_scaffold" / "_Schema" / "SKILL.md"
 PLUGIN_SKILL = REPO_ROOT / "plugins" / "claude-code" / "skills" / "evermatter" / "SKILL.md"

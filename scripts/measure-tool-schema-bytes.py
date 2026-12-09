@@ -67,7 +67,7 @@ def wire_tools() -> list[dict]:
                 for tool in tools
             ]
         finally:
-            from exomem import writer_lease
+            from evermatter import writer_lease
 
             writer_lease.reset_managers_for_tests()
 

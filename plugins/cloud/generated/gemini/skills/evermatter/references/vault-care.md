@@ -56,6 +56,20 @@ rewrite content go through `maintenance.fix` and the other maintenance operation
 `maintenance.capture_metadata` and `maintenance.convert_originals` repair media pages and original storage.
 `maintenance.markdown_originals` gives a Markdown file that an earlier release stored as `.md.bin` its
 searchable text, and its preview lists the pages it would repair.
+`maintenance.rewrite_identity` renames the stored `exomem_id` key of each older page to `evermatter_id`, and
+`maintenance.rollback_identity` renames it back in the pages that rewrite wrote and nobody has edited since.
+A page that holds both keys with one value loses the old one, and a page whose two keys differ stays as it is
+and is listed. Each preview also lists the pages whose body names the key, such as a saved query or a dashboard
+anywhere in the vault, which the job never edits.
+Before a rewrite starts, every computer that shares the vault must run the Evermatter release that writes
+`evermatter_id`, or a later one: an older computer does not read the new key. On a Cloud vault Evermatter runs
+the rewrite itself after a notice to the vault's users: the vault's own tools refuse to start it, and its
+preview says so.
+Pages that share one id are listed and left alone by both jobs; the owner fixes the duplicate first.
+A rollback undoes only what the rewrite recorded on this computer for this vault folder. Every page that holds
+only `evermatter_id` and has no record line comes back as `not_recorded`, with its count and reason: another
+computer rewrote it, the vault folder moved, the state folder was reset, or a writer created it with the new
+key. The rollback leaves those pages on the new key, so tell the user which pages stay.
 Each of these previews first: pass `dry_run=true` through `inspect_memory`, and write through `manage_memory`.
 `maintenance.reconcile` heals index-count and sidecar drift from out-of-band edits. It is idempotent and
 non-destructive, and it writes unless `dry_run=true` asks for a preview. The local CLI runs these writes in one
@@ -63,8 +77,8 @@ call. A remote client runs the whole curation workflow and the maintenance write
 
 ### Remote maintenance jobs
 
-A remote write of `maintenance.fix`, `backfill_ids`, `capture_metadata`, `markdown_originals`, `reconcile` or
-`convert_originals` runs as a background job, preview and write alike. Only the vault owner can start, read or
+A remote write of `maintenance.fix`, `backfill_ids`, `rewrite_identity`, `rollback_identity`, `capture_metadata`,
+`markdown_originals`, `reconcile` or `convert_originals` runs as a background job, preview and write alike. Only the vault owner can start, read or
 cancel one, and one job runs per vault.
 
 1. Preview with `inspect_memory`, passing `dry_run=true`. The owner gets a `run_id` at once, because a preview of
@@ -174,7 +188,7 @@ Evidence, Records, Planning and other owned trees stay untouched. Preview again 
 This operation reports whether each file Records and Planning collection would move into the collection store
 cleanly. It takes only an inventory `cursor`, is owner-only and writes nothing. Each collection reports its rows,
 legacy audit status, round-trip proof, stamped items and any blocker. A stamped item carries the vault's note
-identity (`exomem_id`), which the move sets aside. A blocker names its code and, for a failed proof, the check
+identity (`evermatter_id`, or `exomem_id` on an older page), which the move sets aside. A blocker names its code and, for a failed proof, the check
 letter. Datasets are skipped, and every copy of a duplicated collection identity is blocked.
 
 The inventory lists every collection, in the store and in files, one page at a time: pass `next_cursor` as

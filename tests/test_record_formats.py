@@ -10,8 +10,8 @@ from record_fixtures import (
     copy_x3_fixture,
 )
 
-from exomem import memory_refs, record_formats
-from exomem import structured_collections as collections
+from evermatter import memory_refs, record_formats
+from evermatter import structured_collections as collections
 
 
 def _manifest(vault: Path, fixture: Path) -> collections.CollectionManifest:
@@ -326,7 +326,7 @@ item_schema:
 
 def test_a_stored_null_natural_key_part_keeps_a_file_collection_readable(tmp_path: Path) -> None:
     # Treating null as an incomplete key on read would refuse every query of a collection that holds one such row.
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     collection = tmp_path / "Knowledge Base/Records/Meters"
     collection.mkdir(parents=True)

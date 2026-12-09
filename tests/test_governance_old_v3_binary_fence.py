@@ -17,9 +17,9 @@ from pathlib import Path
 import pytest
 import uvicorn
 
-from exomem import init as init_module
-from exomem import state_migration, state_paths, writer_lease
-from exomem.governance import (
+from evermatter import init as init_module
+from evermatter import state_migration, state_paths, writer_lease
+from evermatter.governance import (
     authorization_custody,
     legacy_v3_placement,
     policy,
@@ -28,10 +28,10 @@ from exomem.governance import (
     schema_v4,
     store,
 )
-from exomem.install_info import distribution_probe
-from exomem.lease_coordinator import create_app
+from evermatter.install_info import distribution_probe
+from evermatter.lease_coordinator import create_app
 
-OLD_V3_PYTHON_ENV = "EXOMEM_OLD_V3_PYTHON"
+OLD_V3_PYTHON_ENV = "EVERMATTER_OLD_V3_PYTHON"
 OLD_V3_VERSION = "0.57.0"
 POLICY_DOCUMENTS = (
     (
@@ -90,12 +90,12 @@ def _configure_schema_fence(
     monkeypatch: pytest.MonkeyPatch,
     coordinator_url: str,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", coordinator_url)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "old-binary-probe")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "old-binary-probe")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TOKEN", "lease-secret")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_PREFERRED", "1")
-    monkeypatch.setenv("EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN", "operator-secret")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", coordinator_url)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "old-binary-probe")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "old-binary-probe")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOKEN", "lease-secret")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_PREFERRED", "1")
+    monkeypatch.setenv("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN", "operator-secret")
     writer_lease.reset_managers_for_tests()
 
 
@@ -297,6 +297,7 @@ def _lease_server(database: Path):
         assert not thread.is_alive()
 
 
+# Release boundary: release 0.57.0 has no evermatter package and reads only EXOMEM_ settings; the D5 removal review flips it.
 def _old_environment(
     tmp_path: Path,
     vault: Path,
@@ -348,6 +349,7 @@ def _old_cli(
     *arguments: str,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
+        # Release boundary: the published release it runs has no evermatter package; the D5 removal review flips it.
         [str(old_python), "-m", "exomem", *arguments],
         env=env,
         capture_output=True,
@@ -369,6 +371,7 @@ def _old_receipt_write(
             "-c",
             (
                 "from pathlib import Path\n"
+                # Release boundary: the published release it runs has no evermatter package; the D5 removal review flips it.
                 "from exomem.governance import receipts\n"
                 "receipts.append_event(Path(__import__('sys').argv[1]), "
                 "event_type='disclosure', phase='recorded', "
@@ -385,6 +388,7 @@ def _old_receipt_write(
 
 def _old_server_starts(old_python: Path, env: dict[str, str]) -> bool:
     process = subprocess.Popen(
+        # Release boundary: the published release it runs has no evermatter package; the D5 removal review flips it.
         [str(old_python), "-m", "exomem", "--transport", "stdio"],
         env=env,
         stdin=subprocess.PIPE,

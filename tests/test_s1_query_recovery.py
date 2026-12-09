@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem.cli_ops import OpError, envelope
-from exomem.query_engine.route import details
-from exomem.query_engine.runtime import QueryError
+from evermatter.cli_ops import OpError, envelope
+from evermatter.query_engine.route import details
+from evermatter.query_engine.runtime import QueryError
 
 
 @pytest.fixture(scope="module")

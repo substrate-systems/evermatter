@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import get_type_hints
 
 import pytest
 
-from exomem import recall_canary as gate
-from exomem.request_latency_contract import load_contract
+from evermatter import recall_canary as gate
+from evermatter.request_latency_contract import load_contract
 
 
 @pytest.mark.parametrize("operation", ["sources.inventory", "files.list"])
@@ -91,7 +92,7 @@ def test_mcp_canary_proves_material_over_parsed_public_calls(tmp_path):
         assert secret not in rendered
 
 
-def test_mcp_canary_accepts_a_positive_read_page_case(tmp_path):
+def test_mcp_canary_accepts_a_positive_read_page_case(tmp_path, caplog):
     from fastmcp import FastMCP
 
     server = FastMCP("test")
@@ -107,6 +108,7 @@ def test_mcp_canary_accepts_a_positive_read_page_case(tmp_path):
         material_paths=[["body"]],
     )
     case.update(tool="read_page", arguments={"page": "private-page"})
+    caplog.set_level(logging.INFO, logger="exomem.recall_canary")
 
     report = _run_canary(tmp_path, server, [case])
 
@@ -114,6 +116,10 @@ def test_mcp_canary_accepts_a_positive_read_page_case(tmp_path):
     assert report["positive_coverage"]["read_page"]["successful_cases"] == 1
     assert report["verdict"] == "passed"
     assert "private-page" not in json.dumps(report)
+    # A pass is an event too, so the event log gives the canary's pass rate, not only its failures.
+    events = [record.event for record in caplog.records if hasattr(record, "event")]
+    assert "recall_canary_passed" in events
+    assert "recall_canary_failed" not in events
 
 
 @pytest.mark.parametrize("tool", ["search_memory", "recall_context"])
@@ -262,7 +268,7 @@ def test_mcp_typed_tools_get_a_latency_verdict_under_an_explicit_bar(tmp_path):
 def test_mcp_canary_accepts_material_from_published_recall_shapes(tmp_path, enveloped):
     from fastmcp import FastMCP
 
-    from exomem.commands import op_ask_memory
+    from evermatter.commands import op_ask_memory
 
     server = FastMCP("test")
 
@@ -317,8 +323,8 @@ def test_mcp_canary_accepts_material_from_published_recall_shapes(tmp_path, enve
 def test_mcp_fast_typed_refusal_fails_and_stops_the_series(tmp_path, caplog):
     from fastmcp import FastMCP
 
-    from exomem.cli_ops import envelope
-    from exomem.commands import op_ask_memory
+    from evermatter.cli_ops import envelope
+    from evermatter.commands import op_ask_memory
 
     server = FastMCP("test")
 
@@ -766,7 +772,7 @@ def test_mcp_cli_rejects_invalid_target_without_leaking_inputs(tmp_path, capsys)
 def test_mcp_measured_failure_retains_all_outcomes_and_unattempted_cases(tmp_path):
     from fastmcp import FastMCP
 
-    from exomem.cli_ops import envelope
+    from evermatter.cli_ops import envelope
 
     server = FastMCP("test")
     completed = 0
@@ -1051,6 +1057,29 @@ def test_mcp_cli_emits_only_content_free_json_and_structured_warning(tmp_path, m
         assert secret not in output.out + output.err
 
 
+def test_a_unit_from_an_earlier_release_finds_its_token_after_the_import_renames_it(tmp_path, monkeypatch, capsys):
+    # Units written before the rename pass --token-env EXOMEM_MCP_TOKEN; importing this package moves that value to EVERMATTER_MCP_TOKEN.
+    import fastmcp
+
+    server = fastmcp.FastMCP("test")
+
+    @server.tool
+    def search_memory(query: str) -> dict:
+        return {"ok": True, "hits": []}
+
+    real_client = fastmcp.Client
+    monkeypatch.setattr(fastmcp, "Client", lambda transport, **kwargs: real_client(server))
+    monkeypatch.delenv("EXOMEM_MCP_TOKEN", raising=False)
+    monkeypatch.setenv("EVERMATTER_MCP_TOKEN", "observer-test-token")
+    path = tmp_path / "cases.json"
+    path.write_text(json.dumps([_canary_case()]))
+    gate.main(
+        ["--mcp-url", "https://observer.invalid/mcp", "--cases", str(path), "--token-env", "EXOMEM_MCP_TOKEN",
+         "--package-mode", "source"]
+    )
+    assert json.loads(capsys.readouterr().out).get("failure") != "missing-token"
+
+
 @pytest.mark.parametrize("cause_kind", ["http", "protocol", "timeout"])
 def test_cli_preserves_typed_initialization_failure_without_private_error_data(
     tmp_path, monkeypatch, capsys, cause_kind
@@ -1289,3 +1318,53 @@ def test_cli_atomically_keeps_an_owner_only_latest_report(tmp_path, monkeypatch,
     assert json.loads(path.read_text()) == json.loads(output.out)
     assert not list(tmp_path.glob(".canary-*"))
     assert "private-token" not in path.read_text() + output.out + output.err
+
+
+def test_a_failed_report_write_turns_a_pass_into_one_failed_event(tmp_path, monkeypatch, capsys):
+    """A pass whose report file cannot be written is a failed run: the CLI logs exactly
+    one verdict event, and it names the report write as what failed."""
+    import fastmcp
+
+    server = fastmcp.FastMCP("test")
+
+    @server.tool
+    def search_memory(query: str) -> dict:
+        return {"ok": True, "hits": [{"ref": "private-reference", "text": query}]}
+
+    real_client = fastmcp.Client
+    monkeypatch.setattr(fastmcp, "Client", lambda transport, **kwargs: real_client(server))
+    monkeypatch.setenv("TEST_CANARY_TOKEN", "private-token")
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps([_canary_case()]))
+    report_file = tmp_path / "latest.json"
+
+    def fail_write(path, report):
+        raise OSError("private-write-error")
+
+    monkeypatch.setattr(gate, "_write_report", fail_write)
+    status = gate.main(
+        [
+            "--mcp-url",
+            "https://private-target.invalid/mcp",
+            "--cases",
+            str(cases),
+            "--token-env",
+            "TEST_CANARY_TOKEN",
+            "--package-mode",
+            "source",
+            "--check",
+            "availability",
+            "--report-file",
+            str(report_file),
+        ]
+    )
+    output = capsys.readouterr()
+    assert status == 1
+    [event] = [json.loads(line) for line in output.err.splitlines()]
+    assert event["event"] == "recall_canary_failed"
+    assert event["fields"]["failure"] == "report-write-failed"
+    report = json.loads(output.out)
+    assert report["verdict"] == report["check_verdict"] == "failed"
+    assert report["failure"] == "report-write-failed"
+    assert not report_file.exists()
+    assert "private-write-error" not in output.out + output.err

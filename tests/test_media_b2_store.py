@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from exomem import (
+from evermatter import (
     media_b2_store,
     media_edge_b2,
     media_replicas,
@@ -20,7 +20,7 @@ from exomem import (
     original_fixity,
     originals,
 )
-from exomem.media_b2_store import B2ReplicaStore
+from evermatter.media_b2_store import B2ReplicaStore
 from tests.fake_b2 import FakeB2
 from tests.test_media_store import _offload
 from tests.test_media_store import selected_store as selected_store

@@ -12,12 +12,12 @@ from test_cloud_upload_bridge import LOGIN_A, LOGIN_B, _mcp_origin, _run, _tool
 from test_cloud_upload_bridge import cell as cell  # noqa: F401 - the fixture, by name
 from test_write_intake_redeem import _redeem
 
-from exomem import write_intake, write_intake_settle, writer_lease
-from exomem.cli_ops import OpError
+from evermatter import write_intake, write_intake_settle, writer_lease
+from evermatter.cli_ops import OpError
 
 
 def test_cloud_keeps_and_redeems_a_record_then_supersedes_a_refused_edit(cell):
-    """The original login can redeem a kept save and a JSON version identifies the later edit."""
+    """A kept save is redeemed by its sign-in or a later one of the same client; a JSON version names the later edit."""
     key, app, vault = cell
     setup_ledger_collection(vault)
 
@@ -34,9 +34,11 @@ def test_cloud_keeps_and_redeems_a_record_then_supersedes_a_refused_edit(cell):
             "operation": "review.redeem_save", "arguments": {"ref": ref},
         }}
         redeem = _redeem(ref, {"item": ledger_item(word_count="42")})
-        refused_other = await call("manage_memory", redeem, LOGIN_B)
+        # Another client's sign-in has no reach to the save; a later sign-in of the same client does.
+        other_client = {**LOGIN_B, "client_id": "https://other.example/oauth.json"}
+        refused_other = await call("manage_memory", redeem, other_client)
         assert "error" in refused_other and "redeemed" not in refused_other
-        first = await call("manage_memory", redeem)
+        first = await call("manage_memory", redeem, LOGIN_B)
         again = await call("manage_memory", redeem)
         assert first["redeemed"] == again["redeemed"] == {"ref": ref, "state": "applied"}
 
@@ -63,8 +65,8 @@ def test_cloud_caps_count_the_login_and_cell_and_do_not_expire_kept_inputs(cell,
     """A different login can fill the cell, and the cleanup of applied receipts leaves old open rows."""
     key, app, vault = cell
     setup_ledger_collection(vault)
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_CELL_MAX_ROWS", "2")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_MAX_ROWS", "1")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_CELL_MAX_ROWS", "2")
 
     async def scenario(client):
         async def invalid(slug, login):

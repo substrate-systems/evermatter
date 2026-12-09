@@ -68,6 +68,7 @@ class BuiltImages:
     cellctl: str
     gateway_build: str
     build_seconds: dict[str, float]
+    protected_executor: str | None = None
 
 
 def _now_iso() -> str:
@@ -143,6 +144,13 @@ def build_cell_image(tag: str, *, labels: list[str] | None = None) -> None:
         ],
         timeout=3600,
     )
+
+
+def build_protected_executor_image(tag: str, *, labels: list[str] | None = None) -> None:
+    """This checkout's `Dockerfile --target protected-executor`."""
+
+    run(["docker", "build", *(labels or []), "--target", "protected-executor", "--tag", tag,
+         str(images.REPO_ROOT)], timeout=3600)
 
 
 def _derive(context: Path, base: str, tag: str, body: str, *, labels: list[str] | None = None) -> None:

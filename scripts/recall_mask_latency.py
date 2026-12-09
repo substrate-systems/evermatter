@@ -56,7 +56,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 import scratch_root  # noqa: E402
 
-from exomem import embeddings  # noqa: E402
+from evermatter import embeddings  # noqa: E402
 
 # The measured cell in #951: a 6,074-file vault whose `.embeddings.sqlite` was
 # 310 MB, which at 768-dim float32 is ~67,000 chunk rows and a ~200 MB matrix.

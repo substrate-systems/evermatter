@@ -29,7 +29,7 @@ from test_write_intake import (
     _wait_for_state,
 )
 
-from exomem import (
+from evermatter import (
     cli_ops,
     commands,
     metrics,
@@ -40,11 +40,11 @@ from exomem import (
     write_intake_capacity,
     write_intake_target,
 )
-from exomem import server as server_module
-from exomem import write_intake_kept as kept
-from exomem.cli_ops import OpError
-from exomem.governance.authorization_session_lifecycle import AuthorizationSessionContext
-from exomem.governance.principal import local_owner_principal, request_scope
+from evermatter import server as server_module
+from evermatter import write_intake_kept as kept
+from evermatter.cli_ops import OpError
+from evermatter.governance.authorization_session_lifecycle import AuthorizationSessionContext
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 drainer = test_write_intake.drainer
 managers = test_write_intake.managers
@@ -170,7 +170,7 @@ def test_a_mark_set_in_place_moves_the_charge_between_the_admission_and_kept_tot
 
 def test_the_kept_caps_hold_outside_early_receipts_mode(vault: Path, monkeypatch) -> None:
     """The admission totals are enrolled only in early receipts mode, so the kept caps keep their own totals."""
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_MAX_ROWS", "1")
     first = kept.keep(vault, _owner_attempt(title="First"))
     second = kept.keep(vault, _owner_attempt(title="Second"))
     assert (first.not_kept, first.attempts) == (None, 1)
@@ -234,7 +234,7 @@ def test_a_save_refused_at_a_full_kept_cap_names_the_owner_review_and_counts_the
         vault: Path, monkeypatch) -> None:
     """Defect: a personal install's full cap dropped inputs with no count for the alert, and the
     owner had no command to find the kept saves that fill it."""
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_MAX_ROWS", "1")
     mcp = _mcp(monkeypatch)
     first = {"collection": "Planning/Roadmap", "item": "Ship the beta", "why": "agreed at review"}
     second = {**first, "item": "Ship the release"}
@@ -310,8 +310,8 @@ def _kept_rows(vault: Path) -> list[dict]:
 
 def _mcp(monkeypatch):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     return server_module.build_server(require_auth=False)
 
 
@@ -406,13 +406,13 @@ def test_an_absorbed_retry_a_queued_save_and_a_refused_replay_keep_no_row(
     """Each of these exits already has its outcome or its own intake row; a kept row would be a second entry."""
     _writer, holder = managers
     remember = _command("remember")
-    monkeypatch.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "30")
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "30")
     hold = _Hold(holder, vault).__enter__()
     threading.Timer(0.3, hold.__exit__).start()
     absorbed = _send(remember, vault, _remember_kwargs(vault, 41), scope="principal:session-a")
     assert "queued_write" not in absorbed
 
-    monkeypatch.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "0.3")
     with _Hold(holder, vault):
         queued = _send(remember, vault, _remember_kwargs(vault, 42), scope="principal:session-b")
     _wait_for_state(vault, queued["queued_write"]["ref"], "applied")
@@ -447,8 +447,8 @@ def test_the_same_refused_save_sent_twice_keeps_one_row_that_both_replies_name(v
 def test_a_busy_save_the_intake_cannot_take_is_kept_and_never_queued(vault: Path, managers, monkeypatch) -> None:
     """Defect: with the intake switched off, a busy save was refused and its content kept nowhere."""
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0")
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "0")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0")
     with _Hold(holder, vault), pytest.raises(OpError) as refused:
         _send(_command("remember"), vault, _remember_kwargs(vault, 43))
     assert refused.value.code == "MUTATION_BUSY"

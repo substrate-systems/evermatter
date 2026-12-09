@@ -128,6 +128,10 @@ spec:
             - name: EVERMATTER_SITE_ORIGIN
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.cloudGateway.openaiAppsChallenge }}
+            - name: OPENAI_APPS_CHALLENGE
+              value: {{ . | quote }}
+            {{- end }}
             - name: EXOMEM_CELL_PROTOCOL_VERSION
               value: {{ .Values.cloudGateway.cellProtocolVersion | quote }}
             - name: EXOMEM_GATEWAY_CONTROL_HOSTNAME

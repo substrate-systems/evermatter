@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from exomem import semantic_blocks
+from evermatter import semantic_blocks
 
 _BODY = (
     "\n\nSome prose about the page.\n\n"

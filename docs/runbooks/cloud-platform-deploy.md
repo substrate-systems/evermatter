@@ -274,16 +274,234 @@ older digest stay on the nodes and do no harm.
 Keep the image qualification record and admission bindings outside the Helm release. A Helm rollback must preserve the active floor.
 
 1. Install the qualification record schema and publisher policy from `infra/image-admission`.
-2. Verify each supported serving, stopped, rollback and scratch restore image against its signed Cloud release evidence.
-3. Populate the current qualification record with the exact image references that meet the selected floor.
+2. Verify each supported serving, stopped, rollback and scratch restore image against its signed Cloud release evidence. Run the release verifier in seed mode for each release. It checks the release's signed proof, prints the record entry and writes nothing.
+
+   ```bash
+   docker run --rm "$VERIFIER_IMAGE" --repository=ghcr.io/substrate-systems/evermatter=substrate-systems/evermatter --repository=ghcr.io/artexis10/exomem=Artexis10/exomem --workflow=.github/workflows/release-please.yml --family=cloud --predicate-type=https://exomem.dev/attestations/image-family/v1 --release v0.228.0 --print
+   ```
+
+   Set `VERIFIER_IMAGE` to the digest-pinned verifier image of the release that you run, from its verifier attestation asset (step 2 of [Start the release verifier](#start-the-release-verifier)). Pass the same `--repository` pairs that `cellctl.cellImageRepositories` holds. Expected result: a JSON object that maps each `repository@digest` to its version. A pair with no image for that release stays out of the object, and the command exits non-zero when no pair verified.
+3. Populate the current qualification record with the floor and the entries that step 2 printed. The verifier cannot create the record.
 4. Install the workload qualification policy and bindings. Prove an unqualified image is refused in managed and scratch namespaces.
 5. Account for live Pods, older revisions and pending Jobs. Drain any unqualified workload before enabling closed workload enforcement.
-6. Set `operatorDeploy.minimumRelease` to the verified floor and use the platform upgrade command. It checks the independent admission resources.
+6. Set `operatorDeploy.minimumRelease` to the verified floor and use the platform upgrade command. It checks the independent admission resources. It also waits until no Kyverno webhook rule can stop a cell Pod, StatefulSet or Job while Kyverno is down: a rule counts only when it fails closed and its selectors match the labels the cell objects and namespaces render with. If such a rule stays, the command stops: wait until `deployment/kyverno-admission-controller` is Ready, then rerun it. Start no cell create or upgrade while a rule stays on a Ready Kyverno.
 
-The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
+The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. While the backup retention floor is set, the upgrade command also refuses any render that lacks `CELLCTL_ENFORCE_POD_TEMPLATES=true`, because the floor alone does not close the Pod template, and the chart's closed templates (`cellOperations.enforcePodTemplates`, off by default) keep injected code out of the containers that hold a repository credential. A manual `helm rollback` skips that check, so roll back by hand only to a revision with `cellOperations.enforcePodTemplates` on. The CI job "Scoped image admission runtime" checks that cell creation, Pod replacement, an upgrade, a cell rollback, a backup and a scratch restore are admitted while Kyverno is down. It does not check image pulls, serving, a platform rollback or a failed platform upgrade with Kyverno down. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
 
-The verifier adds an image only after its published proof qualifies. A desired image awaiting qualification leaves the current cell serving.
-To raise the floor, hold new upgrades and restores until existing attempts finish. Check their recovery images before changing the record.
+The release verifier adds an image only after its published proof qualifies. The signed family proof must name the release tag, the tag's commit, the release workflow and the builder of the configured repository pair. A desired image awaiting qualification leaves the current cell serving.
+
+### Start the release verifier
+
+The release verifier is a CronJob in `exomem-release-policy` that runs every five minutes, under the `release-verifier` account of `infra/image-admission`. It is off until you turn it on. It is a root of trust for which images run in a cell that holds the backup credential, so the admission policy below limits it to the repositories that you list.
+
+1. Apply the list of repositories, then the policy, then the binding, in this order. A binding without its list refuses every append by the verifier.
+
+   ```bash
+   kubectl apply -f infra/image-admission/release-verifier-repositories.yaml
+   ```
+
+   ```bash
+   kubectl wait --for=condition=Established crd/cellimagerepositorysets.release.exomem.io --timeout=60s
+   ```
+
+   ```bash
+   echo '{"apiVersion":"release.exomem.io/v1alpha1","kind":"CellImageRepositorySet","metadata":{"name":"current","namespace":"exomem-release-policy"},"spec":{"repositories":["ghcr.io/substrate-systems/evermatter","ghcr.io/artexis10/exomem"]}}' | kubectl apply -f -
+   ```
+
+   ```bash
+   kubectl apply -f infra/image-admission/release-verifier-policy.yaml
+   ```
+
+   ```bash
+   kubectl apply -f infra/image-admission/release-verifier-policy-binding.yaml
+   ```
+
+   ```bash
+   kubectl get validatingadmissionpolicy exomem-release-verifier-repositories -o jsonpath='{.status.typeChecking.expressionWarnings}'
+   ```
+
+   Expected result: the last command prints nothing. List here the same `ghcr.io` repositories as `cellctl.cellImageRepositories`. A repository in only one of the two lists is refused or never checked, and neither case widens the verifier's rights.
+2. Set `releaseVerifier.image` to the digest in the release's verifier attestation asset. The asset is named `exomem-image-release-verifier-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Check the digest with `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-release-verifier@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
+3. The first release that publishes the verifier image creates a new `evermatter-release-verifier` package. The verifier CronJob has no image pull secret, so set the package's visibility to public in the organisation's GitHub package settings before the first Job runs.
+4. Set `releaseVerifier.enabled` to `true` and upgrade the release.
+5. After five minutes, list the verifier's Jobs.
+
+   ```bash
+   kubectl -n exomem-release-policy get jobs -l app.kubernetes.io/name=release-verifier
+   ```
+
+   Expected result: the newest Job shows `Complete`, and `kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.images}'` lists each release at or above the floor.
+
+A failed Job alerts nobody. The one alert is the cloud-deploy canary: a release whose image the verifier never records fails the canary when `CLOUD_DEPLOY_POLL_TIMEOUT_SECONDS` ends (3600 seconds by default). When that happens, read the newest failed Job's log.
+
+- A line that starts `refused` names an image and the reason that its check failed. Any `gh` failure counts as a refusal, including a failed read of Sigstore's trusted root or log, so the cause can be an outage and not a forged proof. Check the Sigstore status, then run the check again: delete the last retry Job, if one exists, and create a new one. A refusal that repeats with the same reason on a healthy Sigstore is a proof that does not hold: do not add that image to the record by hand until you know the cause.
+
+  ```bash
+  kubectl -n exomem-release-policy delete job release-verifier-retry --ignore-not-found
+  ```
+
+  ```bash
+  kubectl -n exomem-release-policy create job --from=cronjob/release-verifier release-verifier-retry
+  ```
+- A line that starts `failed` names a lasting failure, and the Job exits non-zero. `the record exomem-release-policy/current could not be read` and `the in-cluster Kubernetes configuration could not be loaded` name what to check; `tags of <repository> could not be read` means the tag read failed. `the API server refused the entry` names the remedy: when the line names the policy `exomem-release-verifier-repositories`, list the repository in CellImageRepositorySet `current` as step 1 does; otherwise a full record (1024 entries) refuses every entry, and you raise the floor as the next section says.
+- A line that starts `pending` is normal. A release's tag exists before its image and proof, and the next run tries again. A run that reaches its deadline also leaves the unchecked releases `pending`, and the next run continues with them.
+
+### Raise the cell image floor
+
+A raise narrows the images that a compromised `cellctl` can choose. It deletes every recorded image below the new
+floor, so no cell can start, restore or roll back onto one. The command refuses the raise while a workload or
+recovery in an admitted namespace still needs a removed image, and it names each one. Run it from a checkout of the
+release that the platform runs, in an admin session.
+
+Treat a raise as irreversible. Only a cluster-admin can undo it, by deleting the record and creating it again with a
+lower floor. While the record is missing, admission refuses every cell start. Never delete the record for another reason.
+
+An etcd snapshot restore from before a raise also brings back the old floor and the removed images. After such a
+restore, run the raise again, as step 6 of
+[After restoring etcd from an older snapshot](cloud-node-loss.md#after-restoring-etcd-from-an-older-snapshot) says.
+
+1. Move the fleet `cell_image` and every cell's desired image to an image at or above the new floor.
+2. Wait until the release verifier has recorded an image at or above the new floor.
+3. Run `uv run --frozen python infra/scripts/raise_cell_image_floor.py X.Y.Z`, with the floor written without a `v`.
+4. Read the first output line.
+
+Expected result: the first line reads `Raised the cell image floor from A to X.Y.Z`, followed by `Admission refuses the
+removed images and admits the kept ones`. A `warning:` line names an image below the new floor that the control
+database can start a cell on: the fleet `cell_image`, a desired image, the rollout's last good image, or the last
+image of a cell that has no StatefulSet. Repeat step 1 for it. A `warning:` line that says the targets are unknown
+means the read failed, so none of those images was checked. Check them by hand with the steps below. A `warning:` line that says the floor stays below the configured minimum means the next platform upgrade stops until you raise the floor again. A `note:` line names an image that the record
+never held, which admission already refuses.
+
+The command reads the database through a one-off Pod that copies the live `cellctl` Deployment's pod template, so the
+read works while `cellctl` is scaled to 0. It reads before the patch and again for the report, and it deletes the Pod each
+time. To check the four images by hand, when the targets are unknown:
+
+1. Run the query that lists every image that can start a cell, with its release from the image history.
+
+   ```bash
+   psql "$EXOMEM_CELLCTL_DSN" --command "WITH images AS (SELECT 'fleet cell_image' AS source, value #>> '{}' AS image FROM exomem_cloud_settings WHERE key = 'cell_image' UNION SELECT 'last_good_image', last_good_image FROM exomem_cloud_rollout WHERE id = 1 UNION SELECT 'desired_image', desired_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted' UNION SELECT 'observed_image', observed_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted') SELECT images.source, images.image, history.release_tag FROM images LEFT JOIN exomem_cloud_image_history history ON regexp_replace(history.image, '^.*@', '') = regexp_replace(images.image, '^.*@', '') ORDER BY 1, 2"
+   ```
+
+2. List the images that the record keeps.
+
+   ```bash
+   kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.images}'
+   ```
+
+3. Move each image of step 1 that step 2 does not list onto a kept image, as step 1 of the raise says, when its
+   `release_tag` is empty or below the floor. Before you change a StatefulSet's image by hand, confirm a current backup of
+   that cell: a change by hand gets no pre-upgrade backup or barrier check. Leave an image at or above the floor that
+   step 2 does not list. It waits for the release verifier to record it.
+
+Expected result: every image of step 1 appears in the record, has a `release_tag` at or above the floor, or sits in an
+empty row.
+
+When the first line starts with `Refused`, the command changed nothing in this run. Each listed item names its next action.
+
+1. Clear each listed item, or wait for it to finish.
+2. Run the command again.
+3. If the list keeps changing or an item has no explanation, note the replica count of `cellctl`.
+4. Run `kubectl -n exomem-cloud scale deployment/cellctl --replicas=0`. Cells keep serving, but no backup, upgrade or relocation starts.
+5. Clear or wait out each listed item, then run the command again.
+6. When the command raises the floor, scale `cellctl` back to the noted replica count.
+
+Expected result: the command raises the floor, and `cellctl` runs at its noted replica count.
+
+When the first line starts with `The patch call failed`, the command could not read the record afterwards, so it does
+not know whether the floor was raised. A line that says the record still holds the old floor means it was not raised.
+The output also names one image that the raise removes.
+
+1. Run the command again with the same floor. It reads the record first.
+2. Read the first line. `The floor is already X.Y.Z` means the earlier patch took effect.
+3. If the first line starts with `Record raised, enforcement of the removed set unconfirmed`, nothing names a removed image of known release, so nothing was probed. An image of unknown release is never a probe, because every record refuses it. Run the command again with `--probe IMAGE`, using the image that the first run named.
+4. If no earlier output names one, list the image history and pick an image whose release is below the floor and that `kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.images}'` no longer lists.
+
+   ```bash
+   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT image, release_tag FROM exomem_cloud_image_history WHERE release_tag IS NOT NULL ORDER BY release_tag"
+   ```
+
+Expected result: the run probes admission with a removed image, then prints
+`The floor is already X.Y.Z. Admission refuses the removed images and admits the kept ones.`, or `The floor is X.Y.Z.` after a
+`--probe`. At the held floor, an image that the record does not hold counts as removed when its release in the image
+history is below the floor or unknown. A workload that names one makes the command exit 2 with its next action.
+An image at or above the floor that the verifier has not recorded yet only appears as a `note:` line.
+
+When the first line starts with `Record raised, but workloads or recoveries still name a removed image`, the floor is
+raised and admission refuses each listed item. A compromised `cellctl` that moved a cell onto a removed image during
+the raise leaves that cell stuck here, even after `cellctl` is honest again.
+
+1. Read each listed item. Each names its next action.
+2. If an item has no explanation, run `kubectl -n exomem-cloud scale deployment/cellctl --replicas=0` and keep it there.
+3. Clear each item, or wait for it to finish.
+4. For each removed image that a listed item names, run the command with `X.Y.Z --probe IMAGE`.
+
+Expected result: each probe prints `The floor is X.Y.Z. Admission refuses the removed images and admits the kept ones.`
+
+When the first line starts with `Record raised, enforcement unconfirmed`, no probe has shown that admission refuses a
+removed image. Treat the removed images as still admitted, and keep `cellctl` at 0 if you paused it.
+
+1. Read the lines under the first line. Each names a namespace and what its probe saw.
+2. Run the command on the `Probe again with:` line.
+3. If it still fails after five minutes, run `kubectl get validatingadmissionpolicy exomem-qualified-cell-image -o jsonpath='{.status.typeChecking}'`.
+4. Fix the cause that the probe lines or the type-checking output name, then run step 2 again.
+
+Expected result: the probe command prints `The floor is X.Y.Z. Admission refuses the removed images and admits the kept ones.`
+
+### Turn on the hourly retention floor
+
+The floor makes admission refuse every `daily` backup in a cell namespace, and every other command that holds a
+backup repository's credential, except the fixed `cell-backup` (hourly or none), `cell-restore`, `cell-original-offer`
+and restic verification commands. It also refuses a shared process namespace in a pod that holds the credential, an
+ephemeral container that targets a container that holds it, and an exec lifecycle hook or exec probe on such a container. Cells keep their daily and weekly restore points. The step
+cannot be undone: the record policy refuses a change that removes the field. The operator restore tools must come from a release that
+includes this fix: an older tool renders a restore Job with a shell fallback, and the floor refuses that Job.
+
+1. Confirm that you measured the fleet cost of hourly retention and accepted it.
+2. Confirm that `operatorDeploy.enabled` is `true`, `operatorDeploy.minimumRelease` is set and `cellOperations.enforcePodTemplates` is `true`. cellctl reads the floor only when the first two are set.
+3. Confirm that every pruning Pod runs with the source and writer fence that the `contain-cloud-controller-compromise` design requires.
+4. Apply the record schema and its policy first, from the repository root.
+
+   ```bash
+   kubectl apply -f infra/image-admission/qualification-record.yaml
+   kubectl wait --for=condition=Established crd/cellimagequalifications.release.exomem.io --timeout=60s
+   ```
+
+5. After the schema is established, apply the workload policy and its bindings.
+
+   ```bash
+   kubectl apply -f infra/image-admission/workload-qualification.yaml -f infra/image-admission/workload-qualification-bindings.yaml
+   kubectl get validatingadmissionpolicy exomem-qualified-cell-image -o jsonpath='{.status.typeChecking.expressionWarnings}'
+   ```
+
+6. Set the floor.
+
+   ```bash
+   kubectl -n exomem-release-policy patch cellimagequalification/current --type=merge -p '{"spec":{"backupRetentionFloor":"hourly"}}'
+   kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.backupRetentionFloor}'
+   ```
+
+7. Wait 16 minutes. A backup Job that began before step 6 ends within its 900 s deadline.
+8. Read the cellctl log for a failed read of the floor.
+
+   ```bash
+   kubectl -n exomem-cloud logs deployment/cellctl --since=30m | grep 'backup retention floor' || echo 'no floor read error'
+   ```
+
+Expected result: the second command of step 5 prints nothing, the second command of step 6 prints `hourly`, and step 8 prints
+`no floor read error`. Count the floor in force only after step 7. From then on cellctl renders `hourly` backups and admission refuses `daily`.
+
+Steps 4 and 5 apply on their own whenever a release changes `infra/image-admission`. Run them before the next platform upgrade: the
+upgrade command compares the live policies with this checkout and stops when they differ. They change no decision while the record has no floor.
+
+Never delete or recreate the record. A new record has no floor, and a deleted record denies every cell start until you restore it.
+The floor binds every Job and Pod that holds a cell's repository credential, stored-key cells included. It cannot stop cellctl:
+cellctl holds a stored-key cell's backup password and key, so it can prune that cell's repository without a Job. Until
+D5 and D9 of the design move stored-key cells onto the custodian's keys, only Object Lock limits cellctl there.
+
+The floor alone fixes the retention token and the command. It does not pin environment names or mounts, so
+containment of injected code under the floor relies on the chart's closed templates (`cellOperations.enforcePodTemplates`,
+step 2). While the record holds the floor, the upgrade command refuses a render with that setting off. Step 2 and a
+manual `helm rollback` are not checked: confirm the setting yourself, and roll back by hand only to a revision with it on.
 
 ### Enable the protected executor
 
@@ -298,7 +516,13 @@ Pod, claim, volume and LogicalVolume from the Kubernetes API with get-only acces
 4. Create the Secret `protectedExecutor.restoreSecretName` in the executor namespace with that secret, and give Substrate the same value.
 5. Set `protectedExecutor.substrateOrigin` to Substrate's https origin. If Substrate answers on a private address, set `protectedExecutor.substrateEgressCidrs` to it.
 6. Set `protectedExecutor.metricsScrapeNamespace` to the namespace of your metrics scraper, or leave it empty to admit none.
-7. Render and apply the release. The executor becomes Ready.
+7. When `cellOperations.allowProtectedExports` is `true`, also create the Secret `protectedExecutor.stagingSecretName`
+   in the executor namespace, with the `executor_staging` key's fields `keyId` and `applicationKey`. The Pod mounts it
+   only with the switch on. If the Secret is missing, the executor still serves restore and registration while every
+   export step answers `EXPORT_EXECUTOR_STAGING_UNAVAILABLE`; create the Secret and roll the executor again. If object
+   storage answers on a private address, set `protectedExecutor.stagingEgressCidrs` to one `/32` entry for that host,
+   never to a network range.
+8. Render and apply the release. The executor becomes Ready.
 
 A faulty kubelet or storage driver that mounts another volume than the Pod's claim names is outside this design.
 
@@ -797,7 +1021,7 @@ Load `EXOMEM_ADMIN_TOKEN` and `EXOMEM_SUBSTRATE_URL` into the shell for these st
 1. Read the rollout view:
 
    ```bash
-   curl --fail-with-body -sS -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" "$EXOMEM_SUBSTRATE_URL/api/exomem/admin/cloud-release/rollout" | jq .view
+   curl --fail-with-body -sS -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" "$EXOMEM_SUBSTRATE_URL/api/evermatter/admin/cloud-release/rollout" | jq .view
    ```
 
 2. Find the held cell and its error in cellctl's log:
@@ -809,13 +1033,13 @@ Load `EXOMEM_ADMIN_TOKEN` and `EXOMEM_SUBSTRATE_URL` into the shell for these st
 3. Fix the cause. For a broken release, fix forward: set the fixed release's image and tag with the admin token.
 
    ```bash
-   jq -n --arg image "$FIXED_IMAGE" --arg release "$FIXED_TAG" '{cellImage: $image, release: $release}' | curl --fail-with-body -sS -X PUT -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" -H 'Content-Type: application/json' --data @- "$EXOMEM_SUBSTRATE_URL/api/exomem/admin/cloud-release" | jq .success
+   jq -n --arg image "$FIXED_IMAGE" --arg release "$FIXED_TAG" '{cellImage: $image, release: $release}' | curl --fail-with-body -sS -X PUT -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" -H 'Content-Type: application/json' --data @- "$EXOMEM_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
    ```
 
 4. Clear the pause:
 
    ```bash
-   curl --fail-with-body -sS -X PUT -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" -H 'Content-Type: application/json' --data '{"clearRolloutPause":true}' "$EXOMEM_SUBSTRATE_URL/api/exomem/admin/cloud-release" | jq .success
+   curl --fail-with-body -sS -X PUT -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" -H 'Content-Type: application/json' --data '{"clearRolloutPause":true}' "$EXOMEM_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
    ```
 
 Expected result: step 4 prints `true`, step 1 then shows `"paused": false`, and `cloud-rollout-paused` resolves on
@@ -837,14 +1061,14 @@ Do one of these:
   2. Set the cell's own image. The token goes in through a header file that the shell builds from the variable, so it never appears in curl's argument list:
 
      ```bash
-     jq -n --arg cell "$CELL_ID" --arg image "$FIXED_IMAGE" '{cellId: $cell, cellDesiredImage: $image}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EXOMEM_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "$EXOMEM_SUBSTRATE_URL/api/exomem/admin/cloud-release" | jq .success
+     jq -n --arg cell "$CELL_ID" --arg image "$FIXED_IMAGE" '{cellId: $cell, cellDesiredImage: $image}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EXOMEM_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "$EXOMEM_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
      ```
 
   3. Clear the pause (step 4 of "Read and clear a paused rollout"). Wait until the cell is Ready on the fixed release.
   4. Clear the cell's own image. A `null` value returns the cell to the fleet's `cell_image`:
 
      ```bash
-     jq -n --arg cell "$CELL_ID" '{cellId: $cell, cellDesiredImage: null}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EXOMEM_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "$EXOMEM_SUBSTRATE_URL/api/exomem/admin/cloud-release" | jq .success
+     jq -n --arg cell "$CELL_ID" '{cellId: $cell, cellDesiredImage: null}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EXOMEM_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "$EXOMEM_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
      ```
 
   Expected result: steps 2 and 4 each print `true`.
@@ -886,6 +1110,15 @@ is for a stopped self-hosted server; this runbook has no Cloud procedure for it.
 | `cloud-rollout-stalled` | A cell has stayed behind its target for longer than `alerts.rollout_stalled_warn_seconds` | Find the cell in cellctl's log. A busy cell rolls only in the last `cellctl.upgradeWindow.forceMinutes` of its window: raise that value, or set `cellctl.upgradeWindow.enabled: false` for one platform upgrade |
 | `cloud-rollout-canary-waiting` | The canary has stayed behind its target for longer than `alerts.canary_wait_warn_seconds` | Check the canary's pod and readiness. A canary that is stopped or refused holds every tenant |
 
+### Respond to a protected-executor alert
+
+These alerts exist only on a cluster with the Prometheus operator's `monitoring.coreos.com/v1/PrometheusRule` API and a scrape namespace set in `protectedExecutor.metricsScrapeNamespace`.
+
+| Alert | Meaning | Step |
+|---|---|---|
+| `ExomemExecutorRouteErrors` | More than `alerts.executor_route_error_ratio` of the executor's restore, registration or export answers over `alerts.executor_alert_window_seconds` were `unavailable` or `failed` | Read the executor log (`kubectl -n exomem-protected-executor logs deployment/exomem-protected-executor`). Check the control database, the Kubernetes API and Substrate first; for export-only errors check the staging Secret and bucket as "Enable the protected executor" says. Correct the dependency, then roll the executor |
+| `ExomemExecutorRouteLatency` | The executor's p95 route latency over `alerts.executor_alert_window_seconds` is above `alerts.executor_route_latency_p95_seconds` | Check the same dependencies and the executor's CPU use. A relay under export load is capacity, not an attack: raise `protectedExecutor.resources` or reduce concurrent exports after measuring the relay |
+
 ### Find the cells pinned off the fleet image
 
 The rollout view counts these cells but does not name them.
@@ -895,7 +1128,7 @@ Load `EXOMEM_ADMIN_TOKEN`, `EXOMEM_SUBSTRATE_URL` and `EXOMEM_CELLCTL_DSN` into 
 1. Read the fleet's image from the rollout view:
 
    ```bash
-   FLEET_IMAGE=$(curl --fail-with-body -sS -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" "$EXOMEM_SUBSTRATE_URL/api/exomem/admin/cloud-release/rollout" | jq -r .view.cell_image)
+   FLEET_IMAGE=$(curl --fail-with-body -sS -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" "$EXOMEM_SUBSTRATE_URL/api/evermatter/admin/cloud-release/rollout" | jq -r .view.cell_image)
    ```
 
 2. List each running or read-only cell whose own image is another:

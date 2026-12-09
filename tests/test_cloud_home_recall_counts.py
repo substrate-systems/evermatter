@@ -10,7 +10,7 @@ from test_cloud_home_facts import _call
 from test_cloud_home_facts import cell as home_cell
 from test_governance_egress import write_rule, write_scope
 
-from exomem import call_ledger, working_set_index, working_set_runtime
+from evermatter import call_ledger, working_set_index, working_set_runtime
 
 # These tests count the `anchors` packet's delivered pages, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")
@@ -94,7 +94,7 @@ def test_home_counts_planning_items_without_counting_their_filing_home(
 
 def test_home_counts_a_map_packet_as_unknown_not_zero(activation_vault, cell, monkeypatch):
     """A map lists catalogue entries without a per-page basis, so Home cannot say how many pages it released."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
 
     async def scenario(client):
         packet = await _call(client, "activate_context", {"turn": activation_surface.TURN}, oauth_client="claude.ai")

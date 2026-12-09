@@ -15,7 +15,7 @@ import pytest
 import test_adoption_consume as consume
 from test_adoption_series import _window
 
-from exomem import (
+from evermatter import (
     cloud_import,
     export_expansion,
     export_parsers,
@@ -26,8 +26,8 @@ from exomem import (
     state_paths,
     writer_lease,
 )
-from exomem.vault import parse_frontmatter
-from exomem.vocabulary import registry
+from evermatter.vault import parse_frontmatter
+from evermatter.vocabulary import registry
 
 CHATGPT_COUNT = 40
 CLAUDE_COUNT = 6
@@ -42,7 +42,7 @@ def vault(tmp_path: Path) -> Path:
 
 @pytest.fixture(autouse=True)
 def _private_journal_folder(tmp_path, monkeypatch):
-    monkeypatch.setattr(consume.local_import, "user_state_dir", lambda name: str(tmp_path / "user-state"))
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
     yield
     writer_lease.reset_managers_for_tests()
 
@@ -125,8 +125,8 @@ def stage_export(
 
 def file_to_done(vault: Path, import_id: str, *, calls: int = 60, used: list[int] | None = None) -> dict:
     """The filer's own calls on the stage, one after another, until the stage leaves its list; the filing view after."""
-    from exomem import write_intake
-    from exomem.governance import principal as principal_module
+    from evermatter import write_intake
+    from evermatter.governance import principal as principal_module
 
     filer = import_filing.Filer(vault)
     owner = write_intake.principal_record(principal_module.owner_principal(surface="library"))
