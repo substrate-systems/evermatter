@@ -1,4 +1,4 @@
-"""Tests for the second held-out run's recipe generators."""
+"""Tests for the held-out runs' recipe generators."""
 
 import sys
 from collections import Counter
@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks" / "speech_languages"))
 
-import gen_recipes_heldout2 as gen  # noqa: E402
+import gen_recipes_heldout as gen  # noqa: E402
 
 ALLOW = [
     "cs_cz", "sk_sk", "pl_pl", "uk_ua", "it_it", "ro_ro",
@@ -28,6 +28,7 @@ def test_heldout_generator_never_repeats_a_rapid_pair_and_draws_only_allowed_lan
         ALLOW,
         _relatives(),
         {"cs", "sk", "pl", "uk", "it", "ro", "pt", "ca", "tr", "el", "hu", "sl", "az"},
+        spec=gen.RUNS["heldout-2"],
         earlier_recipes=[],
         exclude=[],
     )
@@ -60,6 +61,7 @@ def test_heldout_generator_never_reuses_an_earlier_case_id():
         ALLOW,
         _relatives(),
         {"cs", "sk", "pl", "uk", "it", "ro", "pt", "ca", "tr", "el", "hu", "sl", "az"},
+        spec=gen.RUNS["heldout-2"],
         earlier_recipes=earlier,
         exclude=[],
     )
@@ -89,6 +91,7 @@ def test_a_language_too_short_for_the_minority_window_leaves_only_that_category(
         ALLOW,
         _relatives(),
         {"cs", "sk", "pl", "uk", "it", "ro", "pt", "ca", "tr", "el", "hu", "sl", "az"},
+        spec=gen.RUNS["heldout-2"],
         earlier_recipes=[],
         exclude=[],
         tables_for=tables_for,
@@ -132,3 +135,51 @@ def test_screen_report_counts_a_misdetected_case_and_leaves_a_correct_one_out_of
     assert rows["cs_cz"]["missed_cases"] == ["screen-cs-1"]
     assert rows["en_us"]["misses"] == 0
     assert gen.run.screen_allow_list(rows) == ["en_us"]
+
+
+def test_the_run_two_spec_still_describes_the_committed_heldout_2_recipe():
+    spec = gen.RUNS["heldout-2"]
+    committed = gen.load_json(gen.HERE / "recipes-heldout-2.json")
+    drawn = gen.make_heldout_recipes(ALLOW, _relatives(), {"cs", "sk", "pl", "uk", "it", "ro", "pt", "ca", "tr",
+                                                            "el", "hu", "sl", "az"},
+                                     spec=spec, earlier_recipes=[], exclude=[])
+
+    assert (drawn["name"], drawn["description"]) == (committed["name"], committed["description"])
+    assert [case["seed"] for case in committed["cases"]] == [
+        spec.seed0 + number for number in range(1, len(committed["cases"]) + 1)]
+    assert all(case["id"].startswith(f"{spec.prefix}-") for case in committed["cases"])
+    earlier_names = {gen.load_json(gen.HERE / name)["name"] for name in spec.earlier}
+    spent_by = {name for entry in committed["exclude"] if entry["reason"].startswith("spent by ")
+                for name in entry["reason"].removeprefix("spent by ").split("+")}
+    assert spent_by == earlier_names
+
+
+def test_a_run_three_draw_never_reuses_a_run_two_sentence_id_or_case_id(monkeypatch):
+    # Synthetic FLEURS tables stand in for the download: every config offers the same 7 s ids.
+    def fake_fetch(rel_path, root, sources):
+        return Path(rel_path)
+
+    def fake_read_tsv(path):
+        return [gen.run.Utterance(sid, f"{sid}.wav", "text", "text", 7 * gen.run.SAMPLE_RATE, "FEMALE")
+                for sid in range(1, 900)]
+
+    monkeypatch.setattr(gen.run, "fetch", fake_fetch)
+    monkeypatch.setattr(gen.run, "read_tsv", fake_read_tsv)
+    root = Path("unused-root")
+    spec = gen.RUNS["heldout-3"]
+
+    run2 = gen.load_json(gen.HERE / "recipes-heldout-2.json")
+    run2_used = {(entry["config"], entry["sentence_id"]) for entry in
+                 gen.plan_entries(run2, gen.supply_check(run2, gen.load_tables(run2, root)), "run 2")}
+    exclude = gen.merge_exclude(gen.spent_entries(root, spec.earlier))
+    assert run2_used <= {(entry["config"], entry["sentence_id"]) for entry in exclude}
+
+    recipes = gen.draw_supplied(
+        ALLOW, _relatives(), {"cs", "sk", "pl", "uk", "it", "ro", "pt", "ca", "tr", "el", "hu", "sl", "az"},
+        spec=spec, earlier_recipes=gen.load_earlier_recipes(spec), exclude=exclude,
+        tables_for=lambda drawn: gen.load_tables(drawn, root))
+    run3_used = {(entry["config"], entry["sentence_id"]) for entry in
+                 gen.plan_entries(recipes, gen.supply_check(recipes, gen.load_tables(recipes, root)), "run 3")}
+
+    assert run3_used and not run3_used & run2_used
+    assert not {case["id"] for case in recipes["cases"]} & {case["id"] for case in run2["cases"]}

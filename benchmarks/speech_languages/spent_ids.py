@@ -23,16 +23,20 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import run  # noqa: E402
 
-#: The earlier recipe files whose picks this run excludes, in the order they were built.
+#: The earlier recipe files whose picks the second run excludes, in the order they were built.
+#: gen_recipes_heldout.py's RUNS names each later run's own list.
 SPENT = ("recipes-dev.json", "recipes-heldout.json", "recipes-mono-long.json")
 TARGET = HERE / "recipes-heldout-2.json"
 
 
-def spent_ids(root: Path) -> dict[tuple[str, int], set[str]]:
-    """(config, sentence_id) -> the recipe names that picked it, for every earlier build."""
+def spent_ids(root: Path, names=SPENT) -> dict[tuple[str, int], set[str]]:
+    """(config, sentence_id) -> the recipe names that picked it, for every build in `names`.
+
+    The held-out generator passes its run's own earlier recipes; the default is run 2's.
+    """
     seen: dict[tuple[str, int], set[str]] = {}
     sources: dict[str, str] = {}
-    for name in SPENT:
+    for name in names:
         path = HERE / name
         recipes = run.load_recipes(path)
         pairs = sorted(

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Generate the second held-out run's recipes and its language-screen recipe.
+"""Generate a held-out run's recipes and the language-screen recipe.
 
-The recipe shape stays data: FLEURS configs, utterance counts and per-case seeds. The
+`RUNS` holds each held-out run's name, seed and the earlier recipes it excludes; run 2's
+entry reproduces `recipes-heldout-2.json`. The recipe shape stays data: FLEURS configs, utterance counts and per-case seeds. The
 harness's own `select_utterances` makes the deterministic sentence picks at build time;
 this generator's supply check runs that selection over the cached TSVs without decoding
 or building audio.
@@ -10,6 +11,7 @@ or building audio.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import itertools
 import json
 import random
@@ -22,16 +24,36 @@ sys.path.insert(0, str(HERE))
 import run  # noqa: E402
 import spent_ids as spent_ids_module  # noqa: E402
 
-SEED = 20261207
 SCREEN_SEED = 20261208
-SEED0 = SEED * 100
 SCREEN_SEED0 = SCREEN_SEED * 100
 DEFAULT_RELATIVES = HERE / "close_relatives.json"
-DEFAULT_EARLIER = (
-    HERE / "recipes-dev.json",
-    HERE / "recipes-heldout.json",
-    HERE / "recipes-mono-long.json",
-)
+
+
+@dataclasses.dataclass(frozen=True)
+class HeldoutRun:
+    """One held-out run's draw. `earlier` names the recipe files whose case ids, per-category
+    languages and sentence ids this run may not reuse; the screen's picks join the exclude
+    list separately (`cmd_heldout`)."""
+
+    name: str
+    ordinal: str
+    prefix: str
+    seed: int
+    earlier: tuple[str, ...]
+
+    @property
+    def seed0(self) -> int:
+        return self.seed * 100
+
+
+# A run's seed is fixed here before its draw and never changes afterwards.
+RUNS = {
+    "heldout-2": HeldoutRun("heldout-2", "Second", "h2", 20261207,
+                            ("recipes-dev.json", "recipes-heldout.json", "recipes-mono-long.json")),
+    "heldout-3": HeldoutRun("heldout-3", "Third", "h3", 20261209,
+                            ("recipes-dev.json", "recipes-heldout.json", "recipes-mono-long.json",
+                             "recipes-heldout-2.json")),
+}
 
 # config -> Whisper language code where the first config component is not the code.
 LANG = {"nb_no": "no", "cmn_hans_cn": "zh", "yue_hant_hk": "yue", "jv_id": "jw"}
@@ -89,8 +111,8 @@ def load_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def load_earlier_recipes(paths=DEFAULT_EARLIER) -> list[dict]:
-    return [load_json(Path(path)) for path in paths]
+def load_earlier_recipes(spec: HeldoutRun) -> list[dict]:
+    return [load_json(HERE / name) for name in spec.earlier]
 
 
 def earlier_case_ids(earlier_recipes: list[dict]) -> set[str]:
@@ -202,74 +224,75 @@ def alternating_parts(first: str, second: str, utterances_each: int) -> list[dic
     return [speech(first if index % 2 == 0 else second, 1) for index in range(2 * utterances_each)]
 
 
-def make_heldout_recipes(allow: list[str], relatives: dict, languages: set[str], *,
+def make_heldout_recipes(allow: list[str], relatives: dict, languages: set[str], *, spec: HeldoutRun,
                          earlier_recipes: list[dict], exclude: list[dict],
                          left_out: dict[str, set[str]] | None = None) -> dict:
-    """The second held-out recipe data. Every speech config comes from `allow`.
+    """One held-out run's recipe data. Every speech config comes from `allow`.
 
     `left_out` maps a category to the configs whose utterances cannot supply it (`draw_supplied`).
     """
     left_out = left_out or {}
     if len(allow) < 12:
-        run.fail("the heldout-2 draw needs at least 12 allowed FLEURS configs for 60 distinct rapid pairs")
+        run.fail(f"the {spec.name} draw needs at least 12 allowed FLEURS configs for 60 distinct rapid pairs")
+    h = spec.prefix
 
     def pool(category: str) -> list[str]:
         return [config for config in allow if config not in left_out.get(category, set())]
 
-    rng = random.Random(SEED)
-    factory = CaseFactory(SEED0, earlier_case_ids(earlier_recipes))
+    rng = random.Random(spec.seed)
+    factory = CaseFactory(spec.seed0, earlier_case_ids(earlier_recipes))
     cases = []
 
     for first, second in take_pairs(unordered_pairs(pool("sustained")), 12, rng):
-        cases.append(factory.case(f"h2-sustained-{whisper_code(first)}-{whisper_code(second)}",
+        cases.append(factory.case(f"{h}-sustained-{whisper_code(first)}-{whisper_code(second)}",
                                   "sustained", 1.0, [speech(first, 6), speech(second, 6)]))
     for first, second in take_pairs(unordered_pairs(pool("quiet_second")), 10, rng):
-        cases.append(factory.case(f"h2-quiet-{whisper_code(first)}-{whisper_code(second)}",
+        cases.append(factory.case(f"{h}-quiet-{whisper_code(first)}-{whisper_code(second)}",
                                   "quiet_second", 1.0, [speech(first, 6), speech(second, 6, gain_db=-18)]))
     for config in repeated_draw(pool("monolingual"), 20, rng):
-        cases.append(factory.case(f"h2-mono-{whisper_code(config)}", "monolingual", 0.8,
+        cases.append(factory.case(f"{h}-mono-{whisper_code(config)}", "monolingual", 0.8,
                                   [speech(config, 12)]))
 
     split_patterns = [(5, 4), (3, 6), (6, 4), (4, 5)]
     for index, (majority, minority) in enumerate(take_pairs(ordered_pairs(pool("minority")), 60, rng), 1):
         before, after = split_patterns[(index - 1) % len(split_patterns)]
-        cases.append(factory.case(f"h2-minority-{whisper_code(majority)}-{whisper_code(minority)}-{index}",
+        cases.append(factory.case(f"{h}-minority-{whisper_code(majority)}-{whisper_code(minority)}-{index}",
                                   "minority", 0.8,
                                   [speech(majority, before), speech(minority, 1, max_seconds=9),
                                    speech(majority, after)]))
 
     for index, (first, second) in enumerate(take_pairs(unordered_pairs(pool("rapid")), 60, rng), 1):
-        cases.append(factory.case(f"h2-rapid-{whisper_code(first)}-{whisper_code(second)}-{index}",
+        cases.append(factory.case(f"{h}-rapid-{whisper_code(first)}-{whisper_code(second)}-{index}",
                                   "rapid", 0.5, alternating_parts(first, second, 6)))
 
-    cases.append(factory.case("h2-noise-white-only", "noise", 0.8,
+    cases.append(factory.case(f"{h}-noise-white-only", "noise", 0.8,
                               [noise("white", 110, -30)]))
-    cases.append(factory.case("h2-noise-pink-only", "noise", 0.8,
+    cases.append(factory.case(f"{h}-noise-pink-only", "noise", 0.8,
                               [noise("pink", 110, -26)]))
     noise_languages = shuffled(pool("noise"), rng)
     first_three, second_three = noise_languages[:3], noise_languages[3:6]
     for configs3, kinds in ((first_three, ("pink", "white")), (second_three, ("white", "pink"))):
         a, b, c = configs3
         cases.append(factory.case(
-            f"h2-noise-between-{whisper_code(a)}-{whisper_code(b)}-{whisper_code(c)}", "noise", 0.8,
+            f"{h}-noise-between-{whisper_code(a)}-{whisper_code(b)}-{whisper_code(c)}", "noise", 0.8,
             [speech(a, 4), noise(kinds[0], 25, -30), speech(b, 4), noise(kinds[1], 20, -35),
              speech(c, 4)]))
 
     for config in long_monolingual_configs(pool("monolingual_long"), earlier_recipes, relatives, languages, rng):
-        cases.append(factory.case(f"h2-monolong-{whisper_code(config)}", "monolingual_long", 1.0,
+        cases.append(factory.case(f"{h}-monolong-{whisper_code(config)}", "monolingual_long", 1.0,
                                   [speech(config, 50)]))
 
     lowconf_fresh = fresh_language_configs(pool("switch_lowconf"), earlier_recipes, "switch_lowconf")
     if len(lowconf_fresh) < 2:
         run.fail("fewer than 2 allowed languages are fresh to the low-confidence switch category")
     for host, low in take_pairs(ordered_pairs(lowconf_fresh), 2, rng):
-        cases.append(factory.case(f"h2-lowconf-{whisper_code(host)}-{whisper_code(low)}-x2",
+        cases.append(factory.case(f"{h}-lowconf-{whisper_code(host)}-{whisper_code(low)}-x2",
                                   "switch_lowconf", 1.0,
                                   [speech(host, 4), speech(low, 4), speech(host, 4), speech(low, 4)]))
 
     return {
-        "name": "heldout-2",
-        "description": ("Second held-out run: FLEURS test split, seed 20261207, languages "
+        "name": spec.name,
+        "description": (f"{spec.ordinal} held-out run: FLEURS test split, seed {spec.seed}, languages "
                         "restricted to the language screen's allow list. `exclude` lists spent "
                         "sentence ids and the screen recipe's picks."),
         "utterance_seconds": {"min": 6, "max": 20},
@@ -279,8 +302,8 @@ def make_heldout_recipes(allow: list[str], relatives: dict, languages: set[str],
     }
 
 
-def draw_supplied(allow: list[str], relatives: dict, languages: set[str], *, earlier_recipes: list[dict],
-                  exclude: list[dict], tables_for) -> dict:
+def draw_supplied(allow: list[str], relatives: dict, languages: set[str], *, spec: HeldoutRun,
+                  earlier_recipes: list[dict], exclude: list[dict], tables_for) -> dict:
     """Draw the recipe; a config that cannot supply a category leaves that category, and the draw repeats.
 
     The screen and the earlier runs spend utterances, so a small `test` split can run out of one length
@@ -289,8 +312,8 @@ def draw_supplied(allow: list[str], relatives: dict, languages: set[str], *, ear
     """
     left_out: dict[str, set[str]] = {}
     while True:
-        recipes = make_heldout_recipes(allow, relatives, languages, earlier_recipes=earlier_recipes,
-                                       exclude=exclude, left_out=left_out)
+        recipes = make_heldout_recipes(allow, relatives, languages, spec=spec,
+                                       earlier_recipes=earlier_recipes, exclude=exclude, left_out=left_out)
         try:
             supply_check(recipes, tables_for(recipes))
             return recipes
@@ -337,8 +360,8 @@ def make_screen_recipes(candidates: list[str], exclude: list[dict]) -> dict:
     }
 
 
-def spent_entries(root: Path) -> list[dict]:
-    spent = spent_ids_module.spent_ids(root)
+def spent_entries(root: Path, names=spent_ids_module.SPENT) -> list[dict]:
+    spent = spent_ids_module.spent_ids(root, names)
     return [{"config": config, "sentence_id": sentence_id,
              "reason": "spent by " + "+".join(sorted(names))}
             for (config, sentence_id), names in sorted(spent.items())]
@@ -395,12 +418,13 @@ def cmd_screen(args: argparse.Namespace) -> None:
 
 
 def cmd_heldout(args: argparse.Namespace) -> None:
+    spec = RUNS[args.run]
     allow = read_json_list(Path(args.allow), "the allow list")
     relatives = load_json(Path(args.relatives))
     if not isinstance(relatives, dict) or not all(isinstance(v, list) for v in relatives.values()):
         run.fail(f"{args.relatives}: the relatives map must be a JSON object of config -> list")
     root = Path(args.root)
-    spent = spent_entries(root)
+    spent = spent_entries(root, spec.earlier)
 
     screen_path = Path(args.screen)
     screen_recipes = run.load_recipes(screen_path)
@@ -409,24 +433,27 @@ def cmd_heldout(args: argparse.Namespace) -> None:
     screen_used = plan_entries(screen_recipes, screen_plan, "used by the language screen")
     exclude = merge_exclude(spent, screen_used)
 
-    recipes = draw_supplied(allow, relatives, model_languages(), earlier_recipes=load_earlier_recipes(),
-                            exclude=exclude, tables_for=lambda drawn: load_tables(drawn, root))
-    run.dump_json(Path(args.out), recipes)
-    print(f"wrote {args.out}: {len(recipes['cases'])} cases; exclude holds {len(exclude)} sentence ids")
+    recipes = draw_supplied(allow, relatives, model_languages(), spec=spec,
+                            earlier_recipes=load_earlier_recipes(spec), exclude=exclude,
+                            tables_for=lambda drawn: load_tables(drawn, root))
+    out = Path(args.out or HERE / f"recipes-{spec.name}.json")
+    run.dump_json(out, recipes)
+    print(f"wrote {out}: {len(recipes['cases'])} cases; exclude holds {len(exclude)} sentence ids")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
 
-    heldout = commands.add_parser("heldout", help="write recipes-heldout-2.json")
+    heldout = commands.add_parser("heldout", help="write a held-out run's recipes-<run>.json")
+    heldout.add_argument("--run", required=True, choices=sorted(RUNS), help="which held-out run to draw")
     heldout.add_argument("--allow", required=True, help="JSON list of FLEURS configs that passed the screen")
     heldout.add_argument("--relatives", default=str(DEFAULT_RELATIVES),
                          help="JSON object of config -> close-relative configs")
     heldout.add_argument("--screen", required=True,
                          help="recipes-screen.json; its deterministic picks join the exclude list")
     heldout.add_argument("--root", default=str(run.DEFAULT_ROOT), help="FLEURS download cache root")
-    heldout.add_argument("--out", default=str(HERE / "recipes-heldout-2.json"))
+    heldout.add_argument("--out", help="recipe file to write (default: recipes-<run>.json beside this script)")
     heldout.set_defaults(handler=cmd_heldout)
 
     screen = commands.add_parser("screen", help="write recipes-screen.json")
