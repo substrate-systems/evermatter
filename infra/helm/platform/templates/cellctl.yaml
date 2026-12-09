@@ -521,6 +521,11 @@ spec:
               value: {{ .Values.cellctl.initDeadlineMinutes | quote }}
             - name: CELLCTL_UPGRADE_READY_DEADLINE_MINUTES
               value: {{ .Values.cellctl.upgradeReadyDeadlineMinutes | quote }}
+            {{- if lt (int .Values.cellctl.upgradeRebuildDeadlineMinutes) (int .Values.cellctl.upgradeReadyDeadlineMinutes) }}
+            {{- fail "cellctl.upgradeRebuildDeadlineMinutes must not be below cellctl.upgradeReadyDeadlineMinutes" }}
+            {{- end }}
+            - name: CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES
+              value: {{ .Values.cellctl.upgradeRebuildDeadlineMinutes | quote }}
             {{- if .Values.cellctl.cataloguePrewarm }}
             - name: CELLCTL_CATALOGUE_PREWARM
               value: "true"
@@ -1181,6 +1186,8 @@ spec:
     - name: backupOrRestore
       expression: >-
         request.resource.resource == 'jobs' && variables.servingContainer.name in {{ include "exomem.celNames" $recoveryRoles }}
+    # A clone restore has an empty RESTIC_REPOSITORY and reads no object store; its closed environment therefore
+    # excludes the bucket key explicitly. Every other restic Job must carry that key.
     - name: cloneRestore
       expression: >-
         variables.servingContainer.name == 'restore' && '--from-clone' in variables.jobCommand
@@ -1257,7 +1264,8 @@ spec:
     # This is the environment of the fixed restic entry points. Other AWS and process settings are outside it.
     - name: resticEnvironment
       expression: >-
-        ['RESTIC_REPOSITORY', 'RESTIC_PASSWORD', 'RESTIC_CACHE_DIR', 'TMPDIR', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'] +
+        ['RESTIC_REPOSITORY', 'RESTIC_PASSWORD', 'RESTIC_CACHE_DIR', 'TMPDIR'] +
+        (variables.cloneRestore ? [] : ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY']) +
         (variables.servingContainer.name == 'restic-verify' ? [] : ['EXOMEM_CLOUD_CELL_ID'] + variables.backupAnchors.map(name, name))
     {{- end }}
     # add-cloud-media-store D8: the media keys of the cell Secret, and the ones each pod
@@ -1287,15 +1295,16 @@ spec:
               : []
   validations:
     # 1. Every write cellctl makes must land inside a namespace named
-    # exo-cell-<16 lowercase base32> (D4, D5's namespace_name convention),
-    # but for the cluster-scoped Retain patch rule 11 confines.
+    # exo-cell-<16 lowercase base32> or evm-cell-<16 lowercase base32>
+    # (D4, D5's namespace_name convention), but for the cluster-scoped Retain
+    # patch rule 11 confines.
     - expression: >-
         {{ if $relocation }}request.resource.resource == 'persistentvolumes' || {{ end -}}
         (request.resource.resource == 'configmaps' &&
           request.namespace == {{ .Values.cellctl.namespace | quote }}) ||
         variables.namespaceName.matches('{{ include "exomem.cellNamespacePattern" . }}'){{ if and $local $storage.local.reservations }} ||
         {{ include "exomem.familySecretScope" . | nindent 8 }}{{ end }}
-      message: cellctl may write only inside a cell namespace named exo-cell-<16 base32 cell id>, or the deletion grants, the verifier slot{{ if .Values.mediaEdge.enabled }} and the media edge active set{{ end }} in its own namespace{{ if and $local $storage.local.reservations }}, or an immutable family capability in the reservation namespace{{ end }}.
+      message: cellctl may write only inside a cell namespace named exo-cell-<16 base32 cell id> or evm-cell-<16 base32 cell id>, or the deletion grants, the verifier slot{{ if .Values.mediaEdge.enabled }} and the media edge active set{{ end }} in its own namespace{{ if and $local $storage.local.reservations }}, or an immutable family capability in the reservation namespace{{ end }}.
     # The named ConfigMaps have fixed data keys. Rule 6 denies all ConfigMap deletes.
     - expression: >-
         request.resource.resource != 'configmaps' || request.operation == 'DELETE' ||
@@ -1461,6 +1470,13 @@ spec:
         variables.podSpec.?serviceAccountName.orValue('') != 'exomem-export-worker'
         {{- end }}
       message: Only a protected export Job in a namespace that enrolment labelled may take the export worker account and its executor credential.
+    # Enrolment replaces the plaintext export path in a labelled namespace. A Job labelled as the legacy upload
+    # there may exist only as the protected upload, which the export worker account and projection already pin.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        !variables.protectedExportsNamespace || variables.protectedExport ||
+        variables.podLabels[?'exomem.io/cell-job'].orValue('') != 'export'
+      message: A namespace enrolled for protected exports admits no legacy plaintext export Job.
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
         !(variables.servingContainer.name in {{ include "exomem.celNames" $preparationRoles }}) ||
@@ -1714,11 +1730,14 @@ spec:
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
         !(variables.servingContainer.name in {{ include "exomem.celNames" $resticRoles }}) ||
-        (variables.backupCredentialSecret in variables.backupRepositories &&
+        (variables.cloneRestore ?
           variables.servingContainer.env.all(e,
-            (e.name != 'AWS_SECRET_ACCESS_KEY' || e.valueFrom.secretKeyRef.name == variables.backupCredentialSecret) &&
-            (e.name != 'RESTIC_REPOSITORY' || (!has(e.valueFrom) &&
-              (variables.cloneRestore ? e.?value.orValue('') == '' :
+            !(e.name in ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY']) &&
+            (e.name != 'RESTIC_REPOSITORY' || (!has(e.valueFrom) && e.?value.orValue('') == ''))) :
+          (variables.backupCredentialSecret in variables.backupRepositories &&
+            variables.servingContainer.env.all(e,
+              (e.name != 'AWS_SECRET_ACCESS_KEY' || e.valueFrom.secretKeyRef.name == variables.backupCredentialSecret) &&
+              (e.name != 'RESTIC_REPOSITORY' || (!has(e.valueFrom) &&
                 e.value == variables.backupRepositories[variables.backupCredentialSecret] + variables.namespaceName.substring(9))))))
       message: A cell backup, restore or verification must pair its own configured repository with the corresponding credentials.
     - expression: >-
@@ -1807,7 +1826,8 @@ spec:
       message: cellctl may run only pod templates whose volumes are persistentVolumeClaim, emptyDir, secret, configMap, downwardAPI or projected, with no CSI inline volume, and only the permitted projected volume sources.
     # 4d. ...and they run only in a namespace labelled for its own cell, the
     # label that puts it inside the isolation policy's namespaceSelector. An
-    # exo-cell-* namespace someone else made without it never takes a pod.
+    # exo-cell-* or evm-cell-* namespace someone else made without it never
+    # takes a pod.
     - expression: >-
         !(request.resource.resource in ['statefulsets', 'jobs']) || request.operation == 'DELETE' ||
         (namespaceObject != null && has(namespaceObject.metadata.labels) &&

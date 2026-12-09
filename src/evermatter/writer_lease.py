@@ -3872,12 +3872,34 @@ class IdempotencyStore:
         The intake may ask while it holds its own write lock, because the lookup never waits on
         this store's writer.
         """
+        return self._retained_refusal_row(scope, receipt, generation) is not None
+
+    def retained_refusal(self, scope: str, receipt: str, generation: int) -> dict[str, Any] | None:
+        """The public refusal that a queued save's attempt under this replay identity left, or None.
+
+        None means no refusal is retained or the stored one cannot be read as a definite no-effect
+        refusal; a caller that must not guess then keeps its own outcome. TimeoutError means the
+        lookup could not say in time.
+        """
+        row = self._retained_refusal_row(scope, receipt, generation)
+        if row is None:
+            return None
+        try:
+            refusal = json.loads(row[0])
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(refusal, dict) or not isinstance(refusal.get("code"), str) or refusal.get("committed") is not False:
+            return None
+        # A refusal that lets the same identity run again settles nothing, so it is no final outcome.
+        return None if refusal.pop("_intake_may_retry", False) else refusal
+
+    def _retained_refusal_row(self, scope: str, receipt: str, generation: int) -> tuple[Any, ...] | None:
         return self._foreground_row(
-            "SELECT 1 FROM mutations WHERE state = 'refused' AND refusal_scope = ? "
+            "SELECT result FROM mutations WHERE state = 'refused' AND refusal_scope = ? "
             "AND refusal_receipt = ? AND refusal_generation = ? LIMIT 1",
             (scope, receipt, generation),
             subject="the retained refusal",
-        ) is not None
+        )
 
     def _foreground_row(
         self, sql: str, parameters: tuple[Any, ...], *, subject: str,
@@ -10574,9 +10596,20 @@ def _collection_store_thread(func):
                 return func(command, *injected, **kwargs)
             from . import maintenance_jobs
 
-            if command.name == "maintain_memory" and maintenance_jobs.is_job_cancel(kwargs):
+            read_only = _invocation_reads_only(command, kwargs)
+            active_surface = capabilities_module.current_active_surface()
+            request_bound_surface = (
+                active_surface is not None and active_surface.surface in _REQUEST_BOUND_REMOTE_SURFACES
+            )
+            if command.name == "maintain_memory" and (
+                maintenance_jobs.is_job_cancel(kwargs)
+                or maintenance_jobs.is_job_start(
+                    kwargs, write_side=not read_only, request_bound_surface=request_bound_surface
+                )
+            ):
                 # A cancel flags the job's row and its stop signal, and writes no page. On the store
                 # thread it would wait behind a hold of the job that it stops.
+                # A start on the store thread waits behind the unit of the job it starts.
                 return func(command, *injected, **kwargs)
 
             from .commands import invocation_issues_ticket
@@ -10590,7 +10623,6 @@ def _collection_store_thread(func):
             # Import status is a read-only protocol mode; polling must preserve maintenance backoff.
             import_status = (command.name == "record_memory" and kwargs.get("action") == "import"
                              and isinstance(import_request, Mapping) and import_request.get("mode") == "status")
-            read_only = _invocation_reads_only(command, kwargs)
             # Keep demand visible between the routing proof and queue insertion.
             with foreground_priority.foreground(), ExitStack() as heading_turn:
                 # A title names a collection that the store may own; the request routes by the one it names.
@@ -10996,25 +11028,31 @@ def invoke_command(
         read_only = False
 
     active_surface = capabilities_module.current_active_surface()
-    job_start = False
-    if (
+    request_bound_surface = (
+        active_surface is not None and active_surface.surface in _REQUEST_BOUND_REMOTE_SURFACES
+    )
+    remote_maintenance_write = (
         command.name == "maintain_memory"
         and not read_only
         and selector_error is None
-        and active_surface is not None
-        and active_surface.surface in _REQUEST_BOUND_REMOTE_SURFACES
-    ):
+        and request_bound_surface
+    )
+    job_start = False
+    if remote_maintenance_write:
         from . import maintenance_jobs
 
+        job_start = maintenance_jobs.is_job_start(
+            kwargs, write_side=not read_only, request_bound_surface=request_bound_surface
+        )
         mode = kwargs.get("mode")
         if mode in maintenance_jobs.JOB_MODES:
             # Before the writer manager and before any job row: a remote write has no
             # run without the plan the owner previewed and a reason.
             maintenance_jobs.require_plan(mode, kwargs)
             maintenance_jobs.require_owner(injected[0])
-            job_start = True
-            # Reconcile writes by default, so a start may omit `dry_run`: the job's dispatch is explicit.
-            kwargs = {**kwargs, "dry_run": False}
+            if job_start:
+                # Reconcile writes by default, so a start may omit `dry_run`: the job's dispatch is explicit.
+                kwargs = {**kwargs, "dry_run": False}
         if not job_start and mode not in remote_admitted_maintenance_modes():
             raise OpError(
                 "MAINTENANCE_REQUIRES_CLI",

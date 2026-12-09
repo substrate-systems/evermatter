@@ -101,16 +101,6 @@ SOURCE_TYPE_TO_FOLDER: dict[str, str] = {
 }
 
 
-def folder_descriptions(vault_root: Path) -> dict[str, str]:
-    """`{folder: description}` for the source index, derived from the registry.
-
-    Replaces the hard-coded table this module used to own, and the drifted
-    duplicate in `indexes`, so a kind the product never shipped still gets a
-    description without a code change.
-    """
-    return source_taxonomy.load_taxonomy(vault_root).category_descriptions()
-
-
 #: The closed frontmatter an `episode` Source carries beyond every Source's
 #: own, in render order: (field, required). Nothing else may be added through
 #: `extra_frontmatter`, and no other kind may carry any of it, so a recap is

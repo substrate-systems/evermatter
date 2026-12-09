@@ -112,9 +112,9 @@ async def authenticate_worker(
         raise WorkerNotAuthenticated
 
 
-def cell_of_namespace(namespace: str, cell_namespace: Callable[[str], str]) -> str:
+def cell_of_namespace(namespace: str, cell_namespaces: Callable[[str], tuple[str, ...]]) -> str:
     """The cell whose own namespace this is, or a refusal. The platform's naming rule decides which namespaces count."""
     found = _NAMESPACE_CELL.search(namespace)
-    if found is None or cell_namespace(found[1]) != namespace:
+    if found is None or namespace not in cell_namespaces(found[1]):
         raise WorkerNotAuthenticated
     return found[1]

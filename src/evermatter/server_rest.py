@@ -589,8 +589,14 @@ def register_rest_facade(
                         recognized = time.monotonic()
                         from .command_surface import run_exact_receipt_work
 
+                        # The carrier gives its credential up once, and every round of the lookup verifies it again.
+                        credential = request_carrier.consume()
+
                         async def verify_reference():
-                            admission = await run_exact_receipt_work(verify_entry)
+                            admission = await run_exact_receipt_work(
+                                authorization_request.verify_authorization_context, vault_root,
+                                principal=principal, credential=credential, now=int(time.time()),
+                            )
                             rule = authorization_request.credential_rule(_cmd.name, body)
                             return authorization_request.enforce_credential_rule(admission, rule), coerce(body)
 
@@ -702,7 +708,7 @@ def register_rest_facade(
                                           principal_module.request_scope(bound_principal)):
                                         return authorization_transport.release_receipt(
                                             delivery, bound_principal, result, check_boundary=check_boundary,
-                                            name_unsettled=lambda block: write_intake.render_unsettled_writes(block, result),
+                                            rewrite=lambda change: change(result),
                                         )
 
                                 result = await run_in_threadpool(finish_receipt)
@@ -746,8 +752,8 @@ def register_rest_facade(
 
                     async def finalize():
                         def release(response):
-                            def name_unsettled(block):
-                                named = write_intake.render_unsettled_writes(block, result)
+                            def rewrite(change):
+                                named = change(result)
                                 return response if named is result else RestJSONResponse(
                                     cli_ops.envelope(True, data=named),
                                 )
@@ -756,7 +762,7 @@ def register_rest_facade(
                                   principal_module.request_scope(bound_principal)):
                                 return authorization_transport.release_receipt(
                                     delivery, bound_principal, response, check_boundary=check_boundary,
-                                    name_unsettled=name_unsettled, check=check,
+                                    rewrite=rewrite, check=check,
                                 )
 
                         try:

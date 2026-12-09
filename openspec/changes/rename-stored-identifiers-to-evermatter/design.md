@@ -84,6 +84,7 @@ An explicit command renames `<state home>/exomem` to `<state home>/evermatter` o
 - **A link stays at each old path.** After a move, a link (a symlink on POSIX, a junction on Windows) at each old path serves plain readers that still name it, such as an older release or an old hook. The undo renames back and leaves a link at each new path. Without it, a process the command missed could recreate the new state home as a real directory and flip the decision to an empty store. The links stay until the Removal review.
 - A running service never moves its own state: the command refuses while any other process of the user holds a file under a moving location. The undo is the reverse rename.
 - `%ProgramData%\exomem` on Windows, the installer-owned paths and the local unit names move through the installer and upgrade path (task 5.4), not through this command. The machine-wide folder takes its own decision, anchored on `%ProgramData%` and never on one account's state home, because the LocalSystem service and every account's CLI share it; the elevated installer switches it for all of them in one step.
+- `%LOCALAPPDATA%\Exomem\managed-install.json`, `~/Library/Logs/Exomem`, `~/.cache/exomem` and the temp-dir `exomem/logs` fallback are boundary decisions: they keep their names until the Removal review.
 
 ### D7. Cloud infrastructure: readers first per family; stateful resources keep their names
 
@@ -93,6 +94,12 @@ No user sees these names, and several hold state or enforce isolation. So each f
 - **Namespaces on local volumes, secrets and cellctl tables.** They keep their names. New resources take the new name. Renaming a live one is a migration with data risk and no visible gain.
 
 Each moving family gets a runbook and a production grant.
+
+A cell namespace is `exo-cell-<cell id>` or `evm-cell-<cell id>`; the two prefixes are a closed pair, and the readers of both stay for good, because an existing cell never moves. Readers ship first, and no cell takes `evm-cell-` until they have rolled out:
+- Readers that hold a namespace take the cell id from either prefix.
+- cellctl reads the one name it decides for a cell and treats a namespace under the other name as an identity conflict: the cell goes to `IDENTITY_CONFLICT`, and the runbook will say which namespace to remove. The key custodian, the protected executor and the restore tooling look for both names and stop when both exist. Only cellctl and a cluster admin can create a namespace that matches the cell pattern.
+- Each cell's name will be stored once, in an observed column written before its first namespace apply, the way `node` and `volume_id` are written at first placement. Once the cellctl that writes the column is live, and while the setting is still off, `exo-cell-` is filled into every empty row; from then on an empty column means a cell that has never had a namespace. One setting picks only that first name, and cellctl writes it before the apply. A stored name, not a clock, decides, so a later setting change or a recreated namespace can never move a live cell to the other name.
+- The writer change needs the column (a Substrate migration and its grant), cellctl's per-cell name at every create and lookup site, the memory-health template, the operator runbooks (canary scan, key custody count, node loss, restore, import and dedicated host), and the rehearsal harness. The setting is turned on only after a rehearsal runs a full `evm-cell-` lifecycle: create, backup, restore, export, break-glass and delete.
 
 ## Risks / Trade-offs
 

@@ -59,9 +59,8 @@ CELL_IMAGE_BUILDERS = {
 }
 RELEASE_WORKFLOW = ".github/workflows/release-please.yml"
 PLATFORM_ENVIRONMENT = "cloud-platform"
-# The release rehearsal drives these against Substrate at its pinned contract ref, which predates the evermatter routes; they flip when that pin moves.
-ROLLOUT_PATH = "/api/exomem/admin/cloud-release/rollout"
-RELEASE_PATH = "/api/exomem/admin/cloud-release"
+ROLLOUT_PATH = "/api/evermatter/admin/cloud-release/rollout"
+RELEASE_PATH = "/api/evermatter/admin/cloud-release"
 ALERT_JOB = "cloud-deploy"
 PLATFORM_NEEDED_ALERT = "cloud-release-platform-needed"
 BARRIER_ALERT = "cloud-release-barrier"

@@ -17,8 +17,10 @@ waits) rides beside it under `diagnostics`.
 
 A producer states its next call and its outcome in its own details, in command terms, so that this
 module keeps no knowledge of any producer: `retry_with` (arguments to change on the call that was
-refused), `retry_call` (the whole of a different call) and `fate` (what happened to the data). A typed
-tool refuses a call before any command exists and states no next call: it names what to fix in `message`.
+refused), `retry_call` (the whole of a different call) and `fate` (what happened to the data). A refusal
+that this module renders by code may state its cause as `lead`, which replaces the generic first sentence.
+A typed tool refuses a call before any command exists and states no next call: it names what to fix in
+`message`.
 """
 
 from __future__ import annotations
@@ -350,6 +352,8 @@ def reply(
         producer_remediation = fix or None
         _log.info("refusal %s producer message: %s", code, refusal.get("message"))
         message, default_after = _COMPOSED_REFUSALS[code]
+        # A producer that knows why, in words that the agent can repeat, says so instead of the generic sentence.
+        message = _sentence(refusal.get("lead")) or message
         fix = ""
         if write:
             fate = _sentence(refusal.get("fate")) or (

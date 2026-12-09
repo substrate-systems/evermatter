@@ -1,8 +1,9 @@
--- Mirrors the migration 0100 stanza of Substrate's scripts/exomem-cloud-grants.sql (make-cloud-cells-operator-resistant
--- task 1.5): cellctl's UPDATE on the key-expiry evidence columns. The migration itself is read from its Substrate commit
--- (`artifact_refs` in substrate-contract.json). The grants script at that commit also grants columns that later
--- migrations add, so it cannot run on a database built to the pin. This stanza stands in until the contract pin reaches
--- that commit; the pinned grants script then replaces this file.
+-- Mirror of the migration 0100 stanza of Substrate's scripts/exomem-cloud-grants.sql
+-- (make-cloud-cells-operator-resistant task 1.5): cellctl's UPDATE on the key-expiry evidence columns. The
+-- migration itself is read from its Substrate commit (`artifact_refs` in substrate-contract.json). The first
+-- pinned grants application runs before migration 0100 in this disposable build, so its guarded 0100 stanza
+-- skips these columns and this file grants them immediately. The final grants application repeats the pinned
+-- stanza, making this mirror redundant; it remains because control_test_contract.py keeps the fixture order.
 --
 -- It runs after the pinned grants script, which revokes every earlier grant on the cell table. cellctl already reads
 -- the whole table.

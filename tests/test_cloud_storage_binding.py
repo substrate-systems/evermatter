@@ -7,12 +7,16 @@ Kubernetes is a mock transport that serves provider-shaped objects, and the jour
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 
-from evermatter.cloud_restore_executor import PermissionRefused
+from evermatter.cloud_restore_executor import PermissionRefused, PermissionUnavailable
+from evermatter.cloud_restore_worker import worker_names
 from evermatter.cloud_storage_binding import (
     StorageBindings,
     VolumeIdentity,
@@ -29,9 +33,47 @@ from tests._cloud_volumes import (
     topolvm_cluster,
 )
 
+NAMESPACES = (NAMESPACE, f"evm-cell-{CELL}")
+
 
 def _read(cluster: Cluster) -> VolumeIdentity:
-    return asyncio.run(read_cell_volume(cluster.client(), CELL, namespace=NAMESPACE, claim_name="cell-data"))
+    return asyncio.run(read_cell_volume(cluster.client(), CELL, namespaces=NAMESPACES, claim_name="cell-data"))
+
+
+def _renamed(cluster: Cluster) -> Cluster:
+    """The same cell created under the new namespace name (rename-stored-identifiers-to-evermatter D7)."""
+    cluster.documents = json.loads(json.dumps(cluster.documents).replace(NAMESPACE, NAMESPACES[1]))
+    return cluster
+
+
+def test_a_cell_namespace_under_either_name_is_read_and_a_twin_is_refused() -> None:
+    legacy = _read(topolvm_cluster())
+    renamed = _read(_renamed(topolvm_cluster()))
+    assert renamed.physical_device_id == legacy.physical_device_id
+
+    twin = topolvm_cluster()
+    twin.documents[f"/api/v1/namespaces/{NAMESPACES[1]}"] = twin.documents[f"/api/v1/namespaces/{NAMESPACE}"]
+    with pytest.raises(PermissionRefused, match="both of its names"):
+        _read(twin)
+
+    absent = topolvm_cluster()
+    del absent.documents[f"/api/v1/namespaces/{NAMESPACE}"]
+    with pytest.raises(PermissionRefused, match="no namespace for the cell"):
+        _read(absent)
+
+
+def test_a_failed_namespace_read_is_never_taken_as_absent() -> None:
+    cluster = _renamed(topolvm_cluster())
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/api/v1/namespaces/{NAMESPACE}":
+            return httpx.Response(403, json={})
+        document = cluster.documents.get(request.url.path)
+        return httpx.Response(200, json=document) if document is not None else httpx.Response(404, json={})
+
+    client = httpx.AsyncClient(base_url="https://kubernetes.example", transport=httpx.MockTransport(answer))
+    with pytest.raises(PermissionUnavailable):
+        asyncio.run(read_cell_volume(client, CELL, namespaces=NAMESPACES, claim_name="cell-data"))
 
 
 def test_a_topolvm_volume_is_read_with_its_physical_uuid_and_origin_chain() -> None:
@@ -94,7 +136,7 @@ def test_a_topolvm_physical_uuid_that_is_not_an_lvm_uuid_is_refused_before_anyth
 
 
 def _bindings(cluster: Cluster, store: Store) -> StorageBindings:
-    return StorageBindings(store, cluster.client(), lambda cell_id: f"exo-cell-{cell_id}")
+    return StorageBindings(store, cluster.client(), lambda cell_id: (f"exo-cell-{cell_id}", f"evm-cell-{cell_id}"))
 
 
 @dataclass(frozen=True)
@@ -160,3 +202,10 @@ def test_a_fence_with_a_missing_or_another_cells_binding_refuses() -> None:
         _expected(store, uuid4())
     with pytest.raises(PermissionRefused, match="another cell"):
         _expected(store, binding.storage_binding_id, OTHER_CELL)
+
+
+def test_the_restore_worker_is_named_in_the_cell_namespace_that_exists() -> None:
+    fence = SimpleNamespace(cell_id=CELL, writer_id=uuid4())
+    for cluster, expected in ((topolvm_cluster(), NAMESPACE), (_renamed(topolvm_cluster()), NAMESPACES[1])):
+        names = asyncio.run(worker_names(cluster.client(), fence, lambda _cell: NAMESPACES))
+        assert names.namespace == expected

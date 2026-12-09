@@ -795,7 +795,7 @@ def test_thin_pool_metadata_grows_with_the_pool(
 
 def test_agent_configuration_carries_no_server_grade_secret() -> None:
     agent = _read(K3S_ROLE / "templates/agent-config.yaml.j2")
-    assert "token: {{ k3s_agent_join_token | to_json }}" in agent
+    assert "token-file: {{ k3s_join_token_file | to_json }}" in agent
     assert 'server: {{ ("https://" ~ k3s_server_private_ip ~ ":6443") | to_json }}' in agent
     for forbidden in (
         "k3s_server_token",
@@ -1413,7 +1413,7 @@ def test_server_gains_a_distinct_agent_token_only_when_set() -> None:
     server = _read(K3S_ROLE / "templates/config.yaml.j2")
     tasks = _role_tasks()
     assert "{% if k3s_agent_token | length > 0 %}" in server
-    assert "agent-token: {{ k3s_agent_token | to_json }}" in server
+    assert "agent-token-file: {{ k3s_agent_token_file | to_json }}" in server
     assert "k3s_agent_token != k3s_server_token" in tasks
     assert "k3s_agent_token | length >= 32" in tasks
     # Agents in the inventory make the agent token mandatory on the server.
@@ -1430,7 +1430,7 @@ def test_role_dispatches_on_node_role_and_restarts_the_right_unit() -> None:
     assert "k3s_agent_require_csi_capacity: true" in defaults
     assert "k3s_csi_driver: csi.hetzner.cloud" in defaults
     assert "k3s_remove_headroom: 5" in defaults
-    assert "k3s_cell_namespace_prefix: exo-cell-" in defaults
+    assert 'k3s_cell_namespace_pattern: "^(exo|evm)-cell-[a-z2-7]{16}$"' in defaults
     assert "k3s_node_role in ['server', 'agent']" in main
     assert "server.yml" in main and "agent.yml" in main
     assert "{{ k3s_service_name }}" in handlers
@@ -1760,7 +1760,8 @@ def test_remove_stop_kills_containers_unmounts_and_closes_volume_mappings() -> N
     assert '"*kubepods*"' in defaults
     assert "k3s_remove_pod_procs_after.stdout" in stop
     # The agent token does not outlive the removal on the host.
-    assert "path: /etc/rancher/k3s/config.yaml\n    state: absent" in stop
+    assert "- /etc/rancher/k3s/config.yaml" in stop
+    assert '- "{{ k3s_join_token_file }}"' in stop
 
 
 def test_remove_preflight_refuses_when_other_nodes_lack_attachment_slots() -> None:
@@ -1768,7 +1769,7 @@ def test_remove_preflight_refuses_when_other_nodes_lack_attachment_slots() -> No
     assert "unschedulable" in preflight
     assert "allocatable" in preflight
     assert "k3s_remove_headroom" in preflight
-    assert "k3s_cell_namespace_prefix" in preflight
+    assert "k3s_cell_namespace_pattern" in preflight
     assert "exomem.io/hold" in preflight
     assert "k3s_remove_cell_volumes | int <= k3s_remove_remaining_slots | int - k3s_remove_target_non_cell | int" in preflight
 
@@ -1825,9 +1826,13 @@ def test_agent_token_is_a_registered_sops_destination_beside_the_server_token() 
     assert destinations["escrow.k3s-agent-token.active"]["kind"] == "sops_escrow"
 
 
-def test_group_vars_example_declares_the_agent_token_placeholder() -> None:
+def test_group_vars_example_keeps_k3s_credentials_out_of_plain_group_vars() -> None:
     example = _read(ANSIBLE / "group_vars/hosted_nodes.example.yml")
-    assert "k3s_agent_token:" in example
+    assert "k3s_agent_token <- k3s-agent-token" in example
+    assert "k3s_agent_token:" not in example
+    assert "k3s_server_token:" not in example
+    assert "k3s_etcd_s3_access_key:" not in example
+    assert "k3s_etcd_s3_secret_key:" not in example
 
 
 # --- Pinned-binary checks -------------------------------------------------------
@@ -1884,7 +1889,7 @@ def test_removal_excludes_reserved_capacity_and_requires_relocation(tmp_path: Pa
         "spec": {"replicas": 0, "template": {"spec": {"nodeSelector": {key: "aaaaaaaaaaaaaaaa"}}}},
     }]
     variables = {
-        "k3s_remove_node": "target", "k3s_cell_namespace_prefix": "exo-cell-",
+        "k3s_remove_node": "target", "k3s_cell_namespace_pattern": "^(exo|evm)-cell-[a-z2-7]{16}$",
         "k3s_csi_driver": "csi.hetzner.cloud", "k3s_remove_headroom": 5, "k3s_local_storage_driver": "topolvm.io",
         "k3s_remove_nodes_doc": {"items": nodes},
         "k3s_remove_csinodes_doc": {"items": [{"metadata": {"name": n["metadata"]["name"]},
@@ -1956,7 +1961,7 @@ def test_removal_refuses_only_for_cells_whose_volume_is_on_the_target(
         "spec": {"replicas": 1, "template": {"spec": {}}},
     }]
     variables = {
-        "k3s_remove_node": "target", "k3s_cell_namespace_prefix": "exo-cell-",
+        "k3s_remove_node": "target", "k3s_cell_namespace_pattern": "^(exo|evm)-cell-[a-z2-7]{16}$",
         "k3s_csi_driver": "csi.hetzner.cloud", "k3s_remove_headroom": 5,
         "k3s_local_storage_driver": "topolvm.io", "k3s_local_storage_topology_key": "topology.topolvm.io/node",
         "k3s_snapshot_backup_hold": _yaml(K3S_ROLE / "defaults/main.yml")["k3s_snapshot_backup_hold"],
@@ -2055,7 +2060,7 @@ def test_removal_counts_each_cell_against_the_storage_it_uses(
                             "status": {"attached": True}})
     defaults = _yaml(K3S_ROLE / "defaults/main.yml")
     variables = {
-        "k3s_remove_node": "target", "k3s_cell_namespace_prefix": "exo-cell-",
+        "k3s_remove_node": "target", "k3s_cell_namespace_pattern": "^(exo|evm)-cell-[a-z2-7]{16}$",
         "k3s_csi_driver": "csi.hetzner.cloud", "k3s_remove_headroom": 5,
         **{key: defaults[key] for key in ("k3s_local_storage_driver", "k3s_local_storage_topology_key",
                                           "k3s_topolvm_device_class", "k3s_local_backup_concurrency_per_node",
@@ -2115,7 +2120,7 @@ def test_the_removal_playbook_agrees_with_cellctl_on_where_a_moved_cell_fits(tmp
               for letter, gib in zip("abcd", [case["moving_gib"], *case["other_claims_gib"]], strict=False)]
     defaults = _yaml(K3S_ROLE / "defaults/main.yml")
     variables = {
-        "k3s_remove_node": "target", "k3s_cell_namespace_prefix": "exo-cell-",
+        "k3s_remove_node": "target", "k3s_cell_namespace_pattern": "^(exo|evm)-cell-[a-z2-7]{16}$",
         "k3s_csi_driver": "csi.hetzner.cloud", "k3s_remove_headroom": 5,
         **{key: defaults[key] for key in ("k3s_local_storage_driver", "k3s_local_storage_topology_key",
                                           "k3s_topolvm_device_class", "k3s_local_backup_concurrency_per_node",
@@ -2252,6 +2257,7 @@ def test_agent_reservation_registers_and_converges_only_owned_fields(tmp_path: P
         "k3s_agent_node_label": "exomem.io/node-pool=agent", "expected_taints": expected,
         "k3s_kubelet_args": _yaml(K3S_ROLE / "defaults/main.yml")["k3s_kubelet_args"],
         "k3s_flannel_mtu": _yaml(K3S_ROLE / "defaults/main.yml")["k3s_flannel_mtu"],
+        "k3s_join_token_file": _yaml(K3S_ROLE / "defaults/main.yml")["k3s_join_token_file"],
     }, "tasks": [
         _yaml(K3S_ROLE / "tasks/validate.yml")[0],
         {"ansible.builtin.template": {"src": str(K3S_ROLE / "templates/agent-config.yaml.j2"),
@@ -2284,3 +2290,75 @@ def test_agent_reservation_rejects_wrong_role_or_inexact_id(tmp_path: Path, role
     result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
                             capture_output=True, text=True)
     assert result.returncode != 0 and "exact 16-character" in result.stdout
+
+
+def _run_server_token_guard(tmp_path: Path, state_content: str | None, selection: str) -> subprocess.CompletedProcess[str]:
+    if ANSIBLE_PLAYBOOK is None:
+        pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
+    state_file = tmp_path / "server-token-state"
+    if state_content is not None:
+        state_file.write_text(state_content, encoding="utf-8")
+        state_file.chmod(0o600)
+    validate = _yaml(K3S_ROLE / "tasks/validate.yml")
+    guard_tasks = [
+        next(task for task in validate if task["name"] == name)
+        for name in (
+            "Read the digest of the server token K3s runs on",
+            "Hash the selected server token",
+            "Refuse a server token change outside a rotation",
+        )
+    ]
+    play = tmp_path / "guard.yml"
+    play.write_text(yaml.safe_dump([{
+        "hosts": "localhost",
+        "gather_facts": False,
+        "tasks": [
+            {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+            {"ansible.builtin.set_fact": {
+                "k3s_node_role": "server",
+                "k3s_server_token": selection,
+                "k3s_server_token_state_file": str(state_file),
+            }},
+            *guard_tasks,
+        ],
+    }]), encoding="utf-8")
+    return subprocess.run(
+        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    )
+
+
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="set ANSIBLE_PLAYBOOK_BIN for local role execution")
+def test_server_token_guard_accepts_first_install_matching_and_full_forms(tmp_path: Path) -> None:
+    sentinel = "guard-token-sentinel-a_0123456789abcdef"
+    full = "K10" + "b" * 64 + "::server:" + sentinel
+
+    (tmp_path / "absent").mkdir()
+    absent = _run_server_token_guard(tmp_path / "absent", None, sentinel)
+    assert absent.returncode == 0, absent.stdout + absent.stderr
+
+    (tmp_path / "matching").mkdir()
+    matching = _run_server_token_guard(tmp_path / "matching", full + "\n", sentinel)
+    assert matching.returncode == 0, matching.stdout + matching.stderr
+
+    (tmp_path / "bare").mkdir()
+    bare_state = _run_server_token_guard(tmp_path / "bare", sentinel + "\n", full)
+    assert bare_state.returncode == 0, bare_state.stdout + bare_state.stderr
+
+
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="set ANSIBLE_PLAYBOOK_BIN for local role execution")
+def test_server_token_guard_refuses_a_stale_selection_without_printing_tokens(tmp_path: Path) -> None:
+    sentinel_a = "guard-token-sentinel-a_0123456789abcdef"
+    sentinel_b = "guard-token-sentinel-b_0123456789abcdef"
+    full_a = "K10" + "c" * 64 + "::server:" + sentinel_a
+    result = _run_server_token_guard(tmp_path, full_a + "\n", sentinel_b)
+
+    assert result.returncode != 0
+    output = result.stdout + result.stderr
+    assert "The selected k3s_server_token is not the token the server runs" in output
+    assert "infra/contracts/active-ansible-selection-v1.json" in output
+    assert "infra/scripts/rotate_k3s_credentials.py" in output
+    assert sentinel_a not in output
+    assert sentinel_b not in output

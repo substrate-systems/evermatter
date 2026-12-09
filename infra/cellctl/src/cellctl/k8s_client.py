@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import get_args
 
 import httpx
-from keycustodian.cells import NAMESPACE_PREFIX, cell_id_from_namespace
+from keycustodian.cells import cell_id_from_namespace, namespace_names
 from keycustodian.deletion_grant import DELETIONS_CONFIGMAP
 from kubernetes import client as k8s
 from kubernetes.client.rest import ApiException
@@ -68,10 +68,12 @@ from .manifests import (
     JOB_KIND_LABEL,
     JOB_KIND_RESTIC_VERIFY,
     MEDIA_EDGE_ACCESS_LABEL,
+    MEDIA_ENGINES_ENV,
     PRE_UPGRADE_SNAPSHOT_ANNOTATION,
     PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION,
     PREVIOUS_IMAGE_ANNOTATION,
     PROTECTED_EXPORTS_LABEL,
+    REBUILD_SEEN_ANNOTATION,
     RELOCATION_ANNOTATION,
     RENDER_DIGEST_ANNOTATION,
     RENDER_DIGEST_APPLIED_AT_ANNOTATION,
@@ -91,7 +93,6 @@ from .manifests import (
     clone_claim_name,
     hold_job_name,
     is_restic_verification_pod_spec,
-    namespace_name,
     restic_verification_invocation,
     snapshot_backup_name,
 )
@@ -134,6 +135,7 @@ logger = logging.getLogger(__name__)
 # liveness restarts cellctl and discards its in-memory refusal parks.
 API_REQUEST_TIMEOUT = (5, 30)
 VERIFICATION_REQUEST_SECONDS = 2
+NODE_MEMORY_REQUEST_SECONDS = 30
 VERIFICATION_CENSUS_SECONDS = 5
 VERIFICATION_SLOT_NAME = "exomem-restic-verification-slot"
 VERIFICATION_SLOT_KEY = "reservation.json"
@@ -159,9 +161,10 @@ READINESS_TIMEOUT = 3.0
 READINESS_MAX_BYTES = 64 * 1024
 
 
-async def _read_pages(urls: dict[str, str], *, timeout: float, max_bytes: int) -> dict[str, bytes]:
+async def _read_pages(urls: dict[str, str], *, timeout: float, max_bytes: int,
+                      any_status: bool = False) -> dict[str, bytes]:
     """The body of each page in `urls` (key -> URL) that answered 2xx within
-    `timeout`; the others are left out."""
+    `timeout`, or any status with `any_status`; the others are left out."""
 
     pages: dict[str, bytes] = {}
 
@@ -169,7 +172,8 @@ async def _read_pages(urls: dict[str, str], *, timeout: float, max_bytes: int) -
         try:
             async with asyncio.timeout(timeout):
                 async with client.stream("GET", url) as response:
-                    response.raise_for_status()
+                    if not any_status:
+                        response.raise_for_status()
                     body = b""
                     # Raw bytes, so the cap counts what the pod sent: a decoded
                     # stream would inflate a small compressed body before the check.
@@ -328,7 +332,7 @@ class ClusterClient:
 
     def delete_secret(self, namespace: str, name: str, *, cell_id: str) -> bool:
         """Mutate a Secret only after the namespace API proves its expected cell ownership."""
-        if namespace != namespace_name(cell_id):
+        if cell_id_from_namespace(namespace) != cell_id:
             return False
         try:
             owner = self._core.read_namespace(namespace)
@@ -504,6 +508,20 @@ class ClusterClient:
             for cell_id, address in addresses.items()
         }
         return asyncio.run(_read_pages(urls, timeout=READINESS_TIMEOUT, max_bytes=READINESS_MAX_BYTES))
+
+    def read_target_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]:
+        """automate-cloud-releases D10: each waiting target's readiness answer, read like
+        `read_cell_readiness` from its pod's health-only port, but kept whatever its status: a
+        target that is not ready answers 503 with the phase of its catalogue rebuild. A pod that does
+        not answer in time, or sends more than READINESS_MAX_BYTES, is left out. The body is the
+        caller's to parse and never to log."""
+
+        urls = {
+            cell_id: f"http://{address}:{CELL_HEALTH_PORT}{CELL_READINESS_PATH}"
+            for cell_id, address in addresses.items()
+        }
+        return asyncio.run(_read_pages(urls, timeout=READINESS_TIMEOUT, max_bytes=READINESS_MAX_BYTES,
+                                       any_status=True))
 
     def read_cell_traffic_history(self, addresses: dict[str, str]) -> dict[str, bytes]:
         """automate-cloud-releases D4: each cell's hourly counts, read from its
@@ -873,7 +891,7 @@ class ClusterClient:
         placements: dict[str, list[PodPlacement]] = {}
         for pod in self._core.list_pod_for_all_namespaces().items:
             cell_id = namespaces.get(pod.metadata.namespace)
-            if cell_id not in cells or pod.metadata.namespace != namespace_name(cell_id):
+            if cell_id not in cells or cell_id_from_namespace(pod.metadata.namespace) != cell_id:
                 continue
             owner = next((owner for owner in (pod.metadata.owner_references or [])
                           if owner.controller and owners.get((pod.metadata.namespace, owner.uid)) == owner.kind), None)
@@ -957,23 +975,29 @@ class ClusterClient:
                 family_secret_references = None
         observations: dict[str, ClusterObservation | Exception] = {}
         for cell_id, namespace in cells.items():
+            names = namespace_names(cell_id)
+            other = next((name for name in names if name != namespace), None)
+            twin_exists = other in namespaces if other is not None else False
             namespace_obj = namespaces.get(namespace)
             if namespace_obj is None:
-                observations[cell_id] = ClusterObservation()
+                observations[cell_id] = ClusterObservation(namespace_twin_exists=twin_exists)
                 continue
             pvc = pvcs.get(namespace)
             pv_name = pvc.spec.volume_name if pvc and pvc.spec else None
             try:
-                observations[cell_id] = self._observation(
-                    namespace,
-                    namespace_obj,
-                    pvc,
-                    pvs.get(pv_name) if pv_name else None,
-                    statefulsets.get(namespace),
-                    pods.get(namespace, []),
-                    node_presence,
-                    family_secret_references,
-                    node_custody,
+                observations[cell_id] = replace(
+                    self._observation(
+                        namespace,
+                        namespace_obj,
+                        pvc,
+                        pvs.get(pv_name) if pv_name else None,
+                        statefulsets.get(namespace),
+                        pods.get(namespace, []),
+                        node_presence,
+                        family_secret_references,
+                        node_custody,
+                    ),
+                    namespace_twin_exists=twin_exists,
                 )
             except Exception as error:  # noqa: BLE001 - H4: one cell's failure is that cell's alone
                 observations[cell_id] = error
@@ -1037,9 +1061,10 @@ class ClusterClient:
         update_revision = None
         hold_kind = hold_started_at = previous_image = pre_upgrade_snapshot = None
         pre_upgrade_volume_snapshot = None
-        target_applied_at = restored_snapshot = backup_retry_after = backup_outcome = relocation_volume = None
+        target_applied_at = rebuild_seen_at = restored_snapshot = backup_retry_after = backup_outcome = relocation_volume = None
         backup_family_request = restic_verification = None
         backup_retry_minutes = render_digest = render_digest_applied_at = row_generation = grow_storage_gib = None
+        media_engines_rendered = None
         upgrade_target = upgrade_phase = upgrade_window = upgrade_window_at = candidate_since = None
         started_raw = None
         patched_hold: frozenset[str] = frozenset()
@@ -1047,6 +1072,10 @@ class ClusterClient:
             containers = statefulset.spec.template.spec.containers
             statefulset_image = containers[0].image if containers else None
             statefulset_replicas = statefulset.spec.replicas
+            env_entries = (getattr(containers[0], "env", None) or []) if containers else []
+            media_engines_rendered = next(
+                (entry.value for entry in env_entries if entry.name == MEDIA_ENGINES_ENV), None
+            )
             # D4: status.updateRevision is trusted only once the controller
             # has observed the current spec; until then it names the revision
             # the pods are leaving, and a pod on it would count as Ready.
@@ -1066,6 +1095,7 @@ class ClusterClient:
                 annotations.get(PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION) or None
             )
             target_applied_at = _parse_timestamp(annotations.get(TARGET_APPLIED_ANNOTATION))
+            rebuild_seen_at = _parse_timestamp(annotations.get(REBUILD_SEEN_ANNOTATION))
             restored_snapshot = annotations.get(RESTORED_SNAPSHOT_ANNOTATION) or None
             backup_outcome = annotations.get(BACKUP_OUTCOME_ANNOTATION) or None
             relocation_volume = annotations.get(RELOCATION_ANNOTATION) or None
@@ -1103,6 +1133,15 @@ class ClusterClient:
         if ready_pod is not None and ready_pod.spec.containers:
             ready_pod_image = ready_pod.spec.containers[0].image
         ready_pod_ip = (ready_pod.status.pod_ip or None) if ready_pod is not None else None
+        # automate-cloud-releases D10: the current revision's pod whatever its readiness, so an upgrade that waits
+        # for readiness can read the target's answer and see whether its process restarted. Never a terminating pod.
+        target_pod = current_revision_pods[0] if current_revision_pods else None
+        target_pod_ip = ((target_pod.status.pod_ip or None) if target_pod is not None and target_pod.status
+                         else None)
+        target_pod_restarts = (
+            sum(status.restart_count or 0 for status in (target_pod.status.container_statuses or []))
+            if target_pod is not None and target_pod.status else None
+        )
         pod_uses_volume = pod_exists  # single PVC per namespace, ReadWriteOnce
         pod_node = next((pod.spec.node_name for pod in live_pods if pod.spec.node_name), None)
         # D4: the init deadline is measured from the current pod's creation,
@@ -1149,7 +1188,10 @@ class ClusterClient:
         if backup_family_request:
             local = self._storage_config.local
             request = FamilyRequest.parse(backup_family_request)
-            name = snapshot_backup_name(SNAPSHOT_NAME, namespace.removeprefix(NAMESPACE_PREFIX), None, request)
+            cell_id = cell_id_from_namespace(namespace)
+            if cell_id is None:
+                raise ValueError("not a cell namespace")
+            name = snapshot_backup_name(SNAPSHOT_NAME, cell_id, None, request)
             secret_referenced = (None if family_secret_references is None or local is None else
                                  (local.reservation_namespace, name) in family_secret_references)
         return ClusterObservation(
@@ -1202,6 +1244,7 @@ class ClusterClient:
             statefulset_backup_retry_after=backup_retry_after,
             statefulset_backup_retry_minutes=backup_retry_minutes,
             statefulset_render_digest=render_digest,
+            statefulset_media_engines=media_engines_rendered,
             statefulset_render_digest_applied_at=render_digest_applied_at,
             statefulset_row_generation=row_generation,
             statefulset_upgrade_target=upgrade_target,
@@ -1223,6 +1266,9 @@ class ClusterClient:
             init_error_code=init_error_code,
             ready_pod_image=ready_pod_image,
             ready_pod_ip=ready_pod_ip,
+            target_pod_ip=target_pod_ip,
+            target_pod_restarts=target_pod_restarts,
+            statefulset_rebuild_seen_at=rebuild_seen_at,
             **_job_observation(backup_job, prefix="backup_job", snapshot_id=backup_snapshot_id),
             backup_job_used_bytes=backup_used_bytes,
             backup_job_total_bytes=backup_total_bytes,
@@ -1243,7 +1289,9 @@ class ClusterClient:
         names; the clone shares the snapshot's hold digest."""
 
         request = FamilyRequest.parse(family_raw) if family_raw else None
-        cell_id = namespace.removeprefix(NAMESPACE_PREFIX)
+        cell_id = cell_id_from_namespace(namespace)
+        if cell_id is None:
+            raise ValueError("not a cell namespace")
         if volume_snapshot_name is not None:
             snapshot_name = volume_snapshot_name
             clone_name = clone_claim_name(volume_snapshot_name)
@@ -1298,14 +1346,6 @@ class ClusterClient:
                     ended.append(terminated)
         return next((terminated for terminated in ended if terminated.message), ended[0] if ended else None)
 
-    def _get_namespace(self, name: str):
-        try:
-            return self._core.read_namespace(name)
-        except ApiException as error:
-            if _not_found(error):
-                return None
-            raise
-
     def _get_job(self, namespace: str, name: str):
         try:
             return self._batch.read_namespaced_job(name, namespace)
@@ -1316,21 +1356,57 @@ class ClusterClient:
 
     # -- absence checks (D10) --
 
-    def namespace_absent(self, name: str) -> bool:
-        return self._get_namespace(name) is None
+    def cell_volumes_absent(self, cell_id: str) -> bool:
+        """True when no PersistentVolume's `claimRef` points at either of the
+        cell's namespace names (cluster-scoped list, using the existing
+        persistentvolumes get/list right — D10 amendment)."""
 
-    def pv_absent_for_namespace(self, namespace: str) -> bool:
-        """True when no PersistentVolume's `claimRef` points at `namespace`
-        (cluster-scoped list, using the existing persistentvolumes get/list
-        right — D10 amendment)."""
-
+        names = set(namespace_names(cell_id))
         volumes = self._core.list_persistent_volume().items
         return not any(
-            pv.spec and pv.spec.claim_ref and pv.spec.claim_ref.namespace == namespace
+            pv.spec and pv.spec.claim_ref and pv.spec.claim_ref.namespace in names
             for pv in volumes
         )
 
     # -- capacity (D9): Kubernetes-native, never a Hetzner server id --
+
+    def node_memory(self) -> dict[str, tuple[int, int, dict[str, int]]]:
+        """Fleet memory by node: (allocatable bytes, reserved bytes, {cell_id: serving request bytes}).
+
+        One node list and one paged fleet-wide pod list, grouped in memory — the module's
+        rule is one list per kind for the whole fleet, never a read per cell or per node.
+        Terminal phases are dropped server-side by the field selector. Every placed pod
+        counts as reserved whatever it runs; a cell's own request — the memory a re-render
+        frees — counts only its serving pods, never its Jobs: a backup or restore Job does
+        not stop when the cell's pod restarts, so it must not read as free headroom.
+        """
+        nodes: dict[str, list] = {}
+        for node in self._core.list_node(_request_timeout=NODE_MEMORY_REQUEST_SECONDS).items:
+            resources = (node.status.allocatable if node.status else {}) or {}
+            nodes[node.metadata.name] = [int(quantity(resources.get("memory", "0"))), 0, {}]
+        continuation = None
+        while True:
+            response = self._core.list_pod_for_all_namespaces(
+                field_selector="status.phase!=Succeeded,status.phase!=Failed",
+                limit=500, _continue=continuation,
+                _request_timeout=NODE_MEMORY_REQUEST_SECONDS)
+            for pod in response.items:
+                if pod.status and pod.status.phase in {"Succeeded", "Failed"}:
+                    continue
+                node = pod.spec.node_name
+                if not node or node not in nodes:
+                    continue
+                _cpu, memory = effective_pod_requests(pod)
+                memory = int(memory)
+                nodes[node][1] += memory
+                cell_id = cell_id_from_namespace(pod.metadata.namespace)
+                if cell_id and JOB_KIND_LABEL not in (pod.metadata.labels or {}):
+                    cells = nodes[node][2]
+                    cells[cell_id] = cells.get(cell_id, 0) + memory
+            continuation = response.metadata._continue if response.metadata else None
+            if not continuation:
+                break
+        return {name: (allocatable, reserved, cells) for name, (allocatable, reserved, cells) in nodes.items()}
 
     def capacity_inputs(
         self, *, csi_driver: str, shared_policy: SharedWorkerPolicy | None = None
@@ -1384,7 +1460,7 @@ class ClusterClient:
             namespace = pv_namespace.get(pv_name) if pv_name else None
             attachments.append(AttachmentReservation(node=node, volume=pv_name or attachment.metadata.name,
                                                      cell_id=cell_id_from_namespace(namespace)))
-            if namespace is None or not namespace.startswith(NAMESPACE_PREFIX):
+            if namespace is None or cell_id_from_namespace(namespace) is None:
                 non_cell_attachments[node] = non_cell_attachments.get(node, 0) + 1
 
         reserved_nodes = (set(allocatable) | set(attachments_used)) - general_nodes
