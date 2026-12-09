@@ -756,6 +756,19 @@ def test_a_namespace_selector_that_reaches_only_the_real_scratch_restore_namespa
     assert "A Ready Kyverno removes them" in capsys.readouterr().out
 
 
+def test_a_failing_cell_label_render_stops_the_upgrade_before_anything_is_applied(
+    tmp_path: Path, capsys, qualified_upgrade
+) -> None:
+    """Defect: an older tag has no `cellctl.cell_labels`, and a render that first runs after `helm upgrade`
+    leaves the cluster on the new release while the upgrade reports a failure."""
+    result, runner, _ = run_upgrade(
+        tmp_path, new_manifest=QUALIFIED_MANIFEST, failures=("cellctl.cell_labels",))
+
+    assert result == 1
+    assert "refused by the recorded failure" in capsys.readouterr().err
+    assert runner.mutating() == []
+
+
 def test_a_qualified_upgrade_goes_ahead_when_kyvernos_rules_leave_cell_workloads_alone(
     tmp_path: Path, qualified_upgrade
 ) -> None:

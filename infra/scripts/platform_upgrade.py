@@ -335,16 +335,18 @@ def cell_write_webhook_rules(runner: Runner, profile: dict, label_sets: dict) ->
             if webhook_rule_selects(rule, group, resource)]
 
 
-def verify_cell_writes_need_no_verifier(runner: Runner, checkout: Path,
-                                        render_runner: Runner | None = None) -> None:
+def verify_cell_writes_need_no_verifier(runner: Runner, checkout: Path, render_runner: Runner | None = None,
+                                        label_sets: dict | None = None) -> None:
     """With the independent image floor the API server's own policies admit a cell write, so no rule of
     Kyverno's may be able to stop a cell Pod, StatefulSet or Job. A webhook that stays registered fails
     closed when Kyverno or its registry is down, and then every cell create and upgrade stops.
 
     `render_runner` runs the cell label render (it needs `uv` in the checkout's cellctl project, which a
-    sandboxed kubectl runner does not have); it defaults to `runner` in production."""
+    sandboxed kubectl runner does not have); it defaults to `runner` in production. `label_sets` is the render
+    that the upgrade took before it applied anything; without it the render runs here."""
     profile = json.loads((checkout / IMAGE_ADMISSION_PROFILE).read_text(encoding="utf-8"))
-    label_sets = cell_write_label_sets(render_runner or runner, checkout)
+    if label_sets is None:
+        label_sets = cell_write_label_sets(render_runner or runner, checkout)
     deadline = time.monotonic() + WEBHOOK_REWRITE_SECONDS
     while rules := cell_write_webhook_rules(runner, profile, label_sets):
         if time.monotonic() >= deadline:
@@ -724,6 +726,12 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
         # whenever the release renders the CronJob — a floor need not be configured for that.
         review_release_verifier(runner, checkout, "cell-image-qualification", verifier)
     review_cellctl_seccomp_node(runner, new_manifest)
+    # The render runs the tag's own cellctl, which an older tag may lack: it must fail here, before any change,
+    # not after helm has applied the release. The post-apply webhook check reads these label sets.
+    cell_labels = None
+    if minimum:
+        print("review: rendering the label sets of the cell writes")
+        cell_labels = cell_write_label_sets(runner, checkout)
     print("review: server-side dry run")
     dry_run = run(runner, "dry-run",
                   ["helm", "upgrade", "--install", *helm_args(settings, checkout),
@@ -830,7 +838,7 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
         run(runner, "verify", ["kubectl", "get", "storageclass", STORAGE_CLASS])
         if minimum:
             print("verify: no Kyverno webhook rule selects a cell Pod, StatefulSet or Job")
-            verify_cell_writes_need_no_verifier(runner, checkout)
+            verify_cell_writes_need_no_verifier(runner, checkout, label_sets=cell_labels)
     except Stop as error:
         print(f"{error.step}: {error.message}")
         try:
