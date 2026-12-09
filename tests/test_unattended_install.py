@@ -2137,3 +2137,37 @@ def test_the_shell_names_the_report_file_as_the_reader_does() -> None:
     )
 
     assert named.stdout == managed_runtime.UNATTENDED_REPORT
+
+
+def test_an_unattended_upgrade_after_a_move_to_the_new_names_keeps_them(tmp_path: Path) -> None:
+    """The upgrade finds the unit through the installer's one name decision. Fails when it falls back to the old
+    unit name after a move, which would start or stop a unit that no longer exists."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    moved = subprocess.run(
+        [sys.executable, str(ROOT / "src" / "evermatter" / "install_names.py"), "move", "--platform", "Linux"],
+        env=world.env,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+    )
+    assert moved.returncode == 0, moved.stderr + moved.stdout
+    new_unit = world.unit.with_name("evermatter.service")
+    assert "--unit-name evermatter.service" in new_unit.read_text(encoding="utf-8")
+    world.set(control_group="/user.slice/app.slice/evermatter.service")
+    (world.root / "trace.log").write_text("", encoding="utf-8")
+
+    result = world.run("--unattended")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert world.report()["outcome"] == "completed"
+    (invocation,) = world.lines("systemd-run")
+    assert "--unit=exomem-unattended-upgrade-evermatter.service" in invocation
+    assert "systemctl --user start evermatter" in world.lines("systemctl --user")
+    old_unit_calls = [
+        line for line in world.lines("systemctl --user") if {"exomem", "exomem.service"} & set(line.split())
+    ]
+    assert old_unit_calls == []
+    assert new_unit.is_file() and not world.unit.exists()
+    assert (world.root / "config" / "exomem").is_symlink()
