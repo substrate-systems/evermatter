@@ -20,8 +20,8 @@ import wave
 
 # Use a tiny model for the gate (fast download) unless the caller pinned one — this
 # validates the Metal ASR *path*, not a specific model. Set before importing extract,
-# which reads EXOMEM_MLX_WHISPER_MODEL at import.
-os.environ.setdefault("EXOMEM_MLX_WHISPER_MODEL", "mlx-community/whisper-tiny")
+# which reads EVERMATTER_MLX_WHISPER_MODEL at import.
+os.environ.setdefault("EVERMATTER_MLX_WHISPER_MODEL", "mlx-community/whisper-tiny")
 
 
 def main() -> int:
@@ -31,7 +31,7 @@ def main() -> int:
     try:
         import torch
 
-        from exomem import accel
+        from evermatter import accel
 
         mps = getattr(torch.backends, "mps", None)
         mps_ok = bool(mps and mps.is_available() and mps.is_built())
@@ -41,21 +41,21 @@ def main() -> int:
             ok = False
             print("  WARN: MPS unavailable — bge/CLIP will run on CPU. Need an arm64 torch wheel.")
         elif device != "mps":
-            print(f"  NOTE: select_device()={device} — an override (EXOMEM_TORCH_DEVICE?) is forcing it.")
+            print(f"  NOTE: select_device()={device} — an override (EVERMATTER_TORCH_DEVICE?) is forcing it.")
     except Exception as e:  # noqa: BLE001
         ok = False
         print(f"torch/MPS check FAILED: {e}")
 
     # --- which ASR backend is active ---
     try:
-        from exomem import extract
+        from evermatter import extract
 
         backend = type(extract.get_transcriber()).__name__
         print(f"ASR backend: {backend}")
         if backend != "MlxWhisperBackend":
             ok = False
             print("  WARN: not MLX — install the extra: uv sync --extra media --extra media-mlx")
-            print("        (or set EXOMEM_ASR_BACKEND=mlx). ASR would run on CPU faster-whisper.")
+            print("        (or set EVERMATTER_ASR_BACKEND=mlx). ASR would run on CPU faster-whisper.")
     except Exception as e:  # noqa: BLE001
         ok = False
         print(f"ASR backend check FAILED: {e}")
@@ -64,7 +64,7 @@ def main() -> int:
     try:
         from pathlib import Path
 
-        from exomem import extract
+        from evermatter import extract
 
         tmp = os.path.join(tempfile.gettempdir(), "exomem_mlx_gate_silence.wav")
         with wave.open(tmp, "w") as w:

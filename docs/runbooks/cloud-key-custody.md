@@ -142,7 +142,7 @@ Do this before the purge is turned on, after "Pin the media watch". Agree the ch
    `bwsx-run EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID"' | gh secret set B2_WATCHER_BACKUP_LIST_KEY_ID --env key-watcher`
    Do the same for `EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY` into `B2_WATCHER_BACKUP_LIST_KEY`.
 8. Set the address of Substrate's deletion set. It has the same capability as `KEY_WATCHER_ALERT_URL`:
-   `bwsx-run EXOMEM_KEY_WATCHER_ALERT_URL -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_ALERT_URL"' | sed 's#/api/exomem/alerts/#/api/exomem/cell-deletions/#' | gh secret set KEY_WATCHER_DELETIONS_URL --env key-watcher`
+   `bwsx-run EXOMEM_KEY_WATCHER_ALERT_URL -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_ALERT_URL"' | sed -E 's#/api/(exomem|evermatter)/alerts/#/api/evermatter/cell-deletions/#' | gh secret set KEY_WATCHER_DELETIONS_URL --env key-watcher`
 9. Open your copy of the current pinned set.
 10. In the `cell-data` account, add the ID from `key_watcher_backup_list_application_key_id` to `pinned_key_ids`.
 11. If you planned step 3, add the ID from `cloud_media_edge_list_application_key_id` to `pinned_key_ids` in the `founder` account.
@@ -647,14 +647,17 @@ An export or import object left in the old bucket is orphaned.
 The key custodian is in release 0.157.0 and later. The cell-deletion purge is in release 0.171.0 and later.
 Take the `cellctl.image` digest from the cellctl attestation asset of the release that you choose.
 The asset is named `exomem-image-cellctl-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Check the digest with
-`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-cellctl@sha256:<digest> --owner substrate-systems --source-ref refs/tags/v<version>`.
-A release cut before the repository moved published its image as `ghcr.io/artexis10/exomem-cellctl`; verify it with `--owner artexis10`.
+`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-cellctl@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
+The command passes only when the repository's release workflow signed the image on that release tag.
+A release cut before the repository moved published its image as `ghcr.io/artexis10/exomem-cellctl`, built by `Artexis10/exomem`; verify it with
+`gh attestation verify oci://ghcr.io/artexis10/exomem-cellctl@sha256:<digest> --owner artexis10 --signer-workflow Artexis10/exomem/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
+That command names the owner, not the repository: GitHub reports the moved repository as not found when `--repo` names it.
 Use that one `cellctl.image` digest in both releases.
 
 A release has a key custodian image of its own when its assets include a file named
 `exomem-image-key-custodian-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Take the `keyCustodian.image` digest from that asset.
 Check the digest with
-`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest> --owner substrate-systems --source-ref refs/tags/v<version>`.
+`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
 A release without that asset runs the key custodian from the `cellctl` image, and its chart refuses the value `keyCustodian.image`.
 The key custodian Deployment has no image pull secret. Before a cluster first runs the key custodian image, set the `evermatter-key-custodian` package's visibility to public in the organisation's GitHub package settings.
 

@@ -1,4 +1,4 @@
-# Evermatter (formerly Exomem) — local setup (Claude Code, no cloud)
+# Evermatter — local setup (Claude Code, no cloud)
 
 `evermatter setup --vault "/path/to/your/Obsidian"` does steps 1–6 below for you in
 one command — see [Set it up in 5 minutes](README.md#set-it-up-in-5-minutes) in
@@ -613,8 +613,10 @@ are already in context before Claude decides whether to search. It tries a short
 transport ladder and never blocks on a slow path: REST first (one
 `POST /api/search_memory`, 4s timeout) — attempted when `EVERMATTER_REST_API_KEY` is set
 in the client's environment **or** persisted in the managed install's
-`service.env` (`~/.config/exomem/service.env` on Linux,
-`~/Library/Application Support/Exomem/service.env` on macOS; override the location
+`service.env` (`~/.config/evermatter/service.env` on Linux, or
+`~/.config/exomem/service.env` on an install that has not moved;
+`~/Library/Application Support/Evermatter/service.env` on macOS, or
+`~/Library/Application Support/Exomem/service.env` before the move; override the location
 with `EVERMATTER_SERVICE_ENV`). A key read from that file is only ever sent to a
 loopback host: point `EVERMATTER_HOST` elsewhere and the REST rung is skipped for it.
 Then, only if you also set `EVERMATTER_RETRIEVE_INJECT_CLI=1`, an

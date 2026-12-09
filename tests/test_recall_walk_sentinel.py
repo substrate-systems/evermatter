@@ -34,9 +34,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, memory_refs, structured_filters
-from exomem import find as find_module
-from exomem.kbdir import kb_dirname
+from evermatter import commands, memory_refs, structured_filters
+from evermatter import find as find_module
+from evermatter.kbdir import kb_dirname
 
 
 def _scope_roots(vault: Path) -> tuple[Path, ...]:

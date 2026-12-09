@@ -12,10 +12,10 @@ from types import MappingProxyType
 
 import pytest
 
-from exomem import collection_profiles, reserved_paths
-from exomem.collection_store import replica
-from exomem.vault_store import ownership as ownership_module
-from exomem.vault_store.ownership import (
+from evermatter import collection_profiles, reserved_paths
+from evermatter.collection_store import replica
+from evermatter.vault_store import ownership as ownership_module
+from evermatter.vault_store.ownership import (
     OwnedFile,
     Ownership,
     Skipped,
@@ -55,7 +55,7 @@ def test_a_path_outside_the_knowledge_base_folder_is_never_owned(rel):
 
 def test_the_knowledge_base_folder_is_the_configured_one(monkeypatch):
     """Defect: the rule names the default folder, so a vault with its own folder name owns nothing, or the wrong tree."""
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Notebook")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Notebook")
     assert classify("Notebook/idea.md") is Ownership.PAGE
     assert classify(f"{KB}/idea.md") is Ownership.NONE
 
@@ -150,7 +150,7 @@ def test_every_other_file_is_a_binary(rel):
 
 
 def _rename_the_folder(monkeypatch):
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Notebook")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Notebook")
 
 
 def _add_a_collection_layer(monkeypatch):
@@ -199,7 +199,7 @@ def test_a_batch_answers_as_the_rule_for_every_spelling_and_folder_name(monkeypa
 
     The two folder names run in one process, so the second meets layer roots prepared for the first.
     """
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", folder)
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", folder)
     spellings = [
         f"{folder}/_governance/policy.md", f"{folder}/_compiled/2026/history.md",
         f"{folder}/_Schema/registry.yaml", f"{folder}/Notes/café.md", f"{folder}/Notes/ｗｉｄｅ.md",

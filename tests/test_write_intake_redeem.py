@@ -35,7 +35,7 @@ from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 from test_write_no_loss import _command, _mcp, _mcp_call
 
-from exomem import (
+from evermatter import (
     collection_refs,
     structured_collections,
     write_intake,
@@ -45,9 +45,9 @@ from exomem import (
     write_intake_target,
     writer_lease,
 )
-from exomem import write_intake_kept as kept
-from exomem.cli_ops import OpError
-from exomem.governance.principal import local_owner_principal
+from evermatter import write_intake_kept as kept
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import local_owner_principal
 
 
 def _rows(vault: Path) -> list[tuple]:
@@ -382,7 +382,7 @@ def test_a_redeemed_save_gives_its_place_under_the_kept_row_cap_to_the_next_refu
 ) -> None:
     """Defect: an applied row held its place in the row cap until it aged out, so once a login had
     redeemed as many saves as the cap allows, no refused save of its was kept for a week."""
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_MAX_ROWS", "1")
     mcp, ref = _kept_record(vault, monkeypatch)
     assert _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))["redeemed"] == {
         "ref": ref, "state": "applied"}
@@ -417,7 +417,7 @@ def test_a_busy_redeem_is_refused_kept_and_never_queued_then_lands_once(
     """Defect: a busy redeem queued its merged call, a second copy that could write later."""
     _writer, holder = managers
     # The merged call never queues, so it waits as an unqueued save does: shorten that wait.
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     triage = _command("triage_memory")
     with pytest.raises((OpError, ValueError)) as refused:
         _send(
@@ -441,11 +441,11 @@ def test_a_busy_redeem_is_refused_kept_and_never_queued_then_lands_once(
 
 def test_a_busy_redeem_that_still_names_no_kind_is_refused_at_once(vault: Path, managers, drainer, monkeypatch) -> None:
     """Defect: the redeem skipped the early check, so its caller waited out the busy boundary for a busy answer."""
-    from exomem import schema as schema_module
+    from evermatter import schema as schema_module
 
     _writer, holder = managers
     # Set the wait long so a redeem that waits shows as a busy answer, not a refusal.
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "5")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "5")
     capture, schema = _command("capture_source"), schema_module.load_source_schema(vault)
     with pytest.raises(OpError) as refused:
         _send(capture, vault, {"title": "Pasted terms", "content": "The terms."}, injected=(schema,))
@@ -496,8 +496,8 @@ _REDEEM_THEN_DIE = dedent(
     import sys
     from pathlib import Path
 
-    from exomem import client_artifacts, commands, evidence_reuse, graph_sync, write_intake_redeem, writer_lease
-    from exomem.governance.principal import local_owner_principal, request_scope
+    from evermatter import client_artifacts, commands, evidence_reuse, graph_sync, write_intake_redeem, writer_lease
+    from evermatter.governance.principal import local_owner_principal, request_scope
 
     root, cut, ref, overrides = Path(sys.argv[1]), sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
 
@@ -837,7 +837,7 @@ def _redeem_and_die(vault: Path, cut: str, ref: str, overrides: dict | None = No
          json.dumps({"note_type": None} if overrides is None else overrides)],
         capture_output=True, text=True, check=False, timeout=120,
         env={**os.environ, "PYTHONPATH": str(Path.cwd() / "src"),
-             "EXOMEM_WRITER_LEASE_STATE_DIR": str(writer_lease.get_manager().config.state_dir)},
+             "EVERMATTER_WRITER_LEASE_STATE_DIR": str(writer_lease.get_manager().config.state_dir)},
     )
     assert stopped.returncode == 70, stopped.stdout + stopped.stderr
 

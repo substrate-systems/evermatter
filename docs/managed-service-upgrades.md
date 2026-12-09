@@ -176,8 +176,8 @@ cp -p "$unit" "$unit.before-maintenance"
 Keep the unit stopped if any proof fails. The backups preserve `service.env`'s
 owner-only permissions. Replace a reviewed `service.env` only now, using
 `install -m 600 PATH_TO_REVIEWED_ENV "$env_file"`; use
-`systemctl --user edit --full exomem.service` for
-unit changes. A changed vault or state root takes effect at this start. The
+`systemctl --user edit --full evermatter.service` (`exomem.service` on an install
+that has not moved) for unit changes. A changed vault or state root takes effect at this start. The
 supervisor proves the placement that the unit's environment gives, starts the
 worker on it and records it, and the journal notes the change. While a stop
 intent or a launcher refresh receipt is open, the supervisor keeps the recorded
@@ -191,7 +191,8 @@ the active record that a newer supervisor wrote, because the record carries
 to a release with stop reservation. To go below it, remove those two keys from
 `"$runtime_dir/active.json"` while the unit is stopped, then start the unit. Validate the edited unit with
 `systemd-analyze verify "$unit"`, then run `systemctl --user daemon-reload`
-and `systemctl --user start exomem.service`. Check managed `--status`,
+and `systemctl --user start evermatter.service` (or `exomem.service` on an install
+that has not moved). Check managed `--status`,
 `/health/ready`, and that unauthenticated `/mcp` still returns 401 before
 accepting the maintenance. Changing OAuth issuer or signing keys requires
 clients to authorize again. If startup fails, leave the unit stopped and
@@ -698,7 +699,8 @@ the CLI sync and the managed-install manifest helpers:
 
 1. Install this release in an interpreter outside the service, such as a tested checkout's venv.
 2. Read the runtime directory from the rendered unit's `--runtime-dir` argument.
-3. Read the profile from `service_profile` in `~/.config/exomem/managed-install.json`.
+3. Read the profile from `service_profile` in `~/.config/evermatter/managed-install.json`
+   (`~/.config/exomem/managed-install.json` on an install that has not moved).
 4. From the checkout root, run `<operator-python> -m exomem.service_upgrade --runtime-dir <runtime-dir> --profile <profile>`.
 5. Read the printed JSON result: it contains a `release_retention` report.
 
@@ -764,11 +766,19 @@ waited out.
       "semantic_corpus": "waiting"
     },
     "cutover_ready": false,
+    "applicable": true,
     "standby": true,
     "carried_from_standby": []
   }
 }
 ```
+
+`applicable` is true on a standby and on a worker promoted from one. A process that
+is neither, such as a Cloud cell, a one-worker service or a cold-started worker,
+never hands over to a replacement. It reports `"applicable": false`, an empty
+`components` object and `cutover_ready` false. That says only that the process has
+no cutover. Its own warm-up still shows in the readiness `reasons` and `retrieval`
+fields.
 
 Adoption is what makes the promoted worker's first governed write incremental:
 it proves the inherited sidecar against disk and makes that checkpoint this
@@ -1158,7 +1168,8 @@ fence. The supervisor reads it from one file, and only when it starts the
 migrator. It gives the credential to the migrator's environment alone, never
 to the serving worker or the standby, and never on a command line.
 
-1. Find the directory that holds the unit's `service.env`, usually `~/.config/exomem`.
+1. Find the directory that holds the unit's `service.env`, usually
+   `~/.config/evermatter` (`~/.config/exomem` on an install that has not moved).
 2. Create the file `operator.env` in that directory.
 3. Write one line in it: `EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN=<operator token>`.
 4. Run `chmod 600 operator.env`.
@@ -1217,13 +1228,14 @@ changes during every handoff, or whose collections take longer than the
 budget, migrates offline instead:
 
 1. Stop the Evermatter service.
-2. Run `(set -a; . ~/.config/exomem/operator.env; evermatter collections migrate --vault <vault> --apply)`.
+2. Run `(set -a; . ~/.config/evermatter/operator.env; evermatter collections migrate --vault <vault> --apply)`.
 3. Start the Evermatter service.
 
 Step 2 reads the operator credential from the protected file in a subshell, so
 the credential never enters your shell history or your login shell. Use the
-directory that holds your `operator.env` if it is not `~/.config/exomem`. The apply reports
-`marker_admitted` when the migration is finished. For a blocked collection,
+directory that holds your `operator.env` if it is not the install default
+(`~/.config/evermatter`, or `~/.config/exomem` on an install that has not moved).
+The apply reports `marker_admitted` when the migration is finished. For a blocked collection,
 fix its files as the report says, then repeat the steps.
 
 #### A pending migration
@@ -1428,6 +1440,10 @@ While the observer runs another release than the service, `status` reports `not-
 It reports `not-measuring` too when the last report came from an earlier observer than the installed one.
 In that state doctor's `recall.canary` check warns "not measuring the serving release" and names the command that moves the observer.
 A failed report from the observer of the serving release still fails the check.
+The upgrade of another unit, named with `--unit-file`, runs its preflight doctor with `--canary-observes-another-service`.
+With that option, a failed observer gives a warning, not a failure, because the observer watches the default service.
+The upgrade of the default unit never passes the option, and doctor without it fails on a failed observer.
+If a pinned target release has no such option, the preflight runs doctor without it.
 `serving_release` comes from the managed-install manifest; without one, `status` compares no releases.
 
 Retention keeps the environment the unit now uses and the one it used before.

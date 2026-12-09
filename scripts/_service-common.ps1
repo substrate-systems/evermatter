@@ -1,3 +1,4 @@
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
 # Shared service-location helpers. Dot-source from the other scripts:
 #   . "$PSScriptRoot\_service-common.ps1"
 #
@@ -18,7 +19,85 @@
 # Service names to try, in order, when the caller doesn't pin one. 'kb-mcp' is the
 # pre-rename name still registered on boxes provisioned before the exomem rename;
 # see docs/deployment.md "Renaming an existing kb-mcp service".
-$script:ExomemServiceNames = @("exomem", "kb-mcp")
+$script:ExomemServiceNames = @("evermatter", "exomem", "kb-mcp")
+
+
+function Get-ExomemLinkTargetPath {
+    <# One link's target as a full path, with Windows junction device prefixes stripped. #>
+    param(
+        [Parameter(Mandatory)][System.IO.FileSystemInfo]$Item
+    )
+
+    $target = [string](@($Item.Target)[0])
+    if (-not $target) { return $null }
+    if ($target.StartsWith("\\?\UNC\")) { $target = "\\" + $target.Substring(8) }
+    elseif ($target.StartsWith("\\?\")) { $target = $target.Substring(4) }
+    if (-not [System.IO.Path]::IsPathRooted($target)) {
+        $target = Join-Path $Item.Directory.FullName $target
+    }
+    return [System.IO.Path]::GetFullPath($target).TrimEnd('\', '/')
+}
+
+function Test-ExomemLinkTo {
+    param([string]$Link, [string]$Target)
+
+    $item = Get-Item -LiteralPath $Link -Force -ErrorAction SilentlyContinue
+    if (-not $item -or -not $item.LinkType) { return $false }
+    $resolved = Get-ExomemLinkTargetPath -Item $item
+    return $null -ne $resolved -and
+        $resolved -eq [System.IO.Path]::GetFullPath($Target).TrimEnd('\', '/')
+}
+
+function Test-ExomemLinksThrough {
+    <# Whether following Path's own links reaches Waypoint itself, not merely where it resolves. #>
+    param([string]$Path, [string]$Waypoint)
+
+    $waypointFull = [System.IO.Path]::GetFullPath($Waypoint).TrimEnd('\', '/')
+    $current = $Path
+    $seen = @{}
+    while ($true) {
+        $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+        if (-not $item -or -not $item.LinkType) { return $false }
+        $key = [System.IO.Path]::GetFullPath($current).TrimEnd('\', '/')
+        if ($seen.ContainsKey($key)) { return $false }
+        $seen[$key] = $true
+        $target = Get-ExomemLinkTargetPath -Item $item
+        if (-not $target) { return $false }
+        if ($target -eq $waypointFull) { return $true }
+        $current = $target
+    }
+}
+
+
+function Get-ExomemMachineDir {
+    <# The machine-wide folder's own decision, anchored on %PROGRAMDATA% and never on one account's
+       state home. A mirror of evermatter.install_names.windows_machine_dir, kept in step by
+       tests/test_install_names.py. -Root exists so the mirror test can exercise any host layout. #>
+    param([string]$Root = "")
+
+    if (-not $Root) {
+        $Root = if ($env:ProgramData) { $env:ProgramData } elseif ($env:ALLUSERSPROFILE) { $env:ALLUSERSPROFILE } else { "C:" + "\ProgramData" }
+    }
+    $new = Join-Path $Root "evermatter"
+    $old = Join-Path $Root "exomem"
+    $newItem = Get-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+    $oldItem = Get-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+    if (($newItem -and $newItem.PSIsContainer -and -not $newItem.LinkType) -or
+        ((Test-ExomemLinkTo -Link $old -Target $new) -and -not (Test-ExomemLinksThrough -Path $new -Waypoint $old))) {
+        return $new
+    }
+    if ($oldItem) { return $old }
+    return $new
+}
+
+function Get-ExomemInstallServiceName {
+    <# The service name the installer uses: an installed evermatter service wins, then an installed
+       exomem one, else a fresh install takes evermatter. Installs never adopt kb-mcp. #>
+    $serviceCommand = Get-Command Get-Service -ErrorAction SilentlyContinue
+    if ($serviceCommand -and (Get-Service -Name "evermatter" -ErrorAction SilentlyContinue)) { return "evermatter" }
+    if ($serviceCommand -and (Get-Service -Name "exomem" -ErrorAction SilentlyContinue)) { return "exomem" }
+    return "evermatter"
+}
 
 function Resolve-ExomemServiceName {
     <#
@@ -28,6 +107,8 @@ function Resolve-ExomemServiceName {
     param([string]$ServiceName = "")
 
     $candidates = if ($ServiceName) { @($ServiceName) } else { $script:ExomemServiceNames }
+    $serviceCommand = Get-Command Get-Service -ErrorAction SilentlyContinue
+    if (-not $serviceCommand) { return $null }
     foreach ($name in $candidates) {
         if (Get-Service -Name $name -ErrorAction SilentlyContinue) { return $name }
     }
@@ -89,14 +170,14 @@ function Get-ExomemServiceAppDirectory {
 function Resolve-ExomemSetting {
     <#
     .SYNOPSIS
-      Read EXOMEM_X, else EVERMATTER_X, else KB_MCP_X from one source.
+      Read EVERMATTER_X, else EXOMEM_X, else KB_MCP_X from one source.
     .DESCRIPTION
       The package (env_compat) holds this rule, and scripts/_service-common.sh keeps
       the same copy for the shell readers; tests/test_setting_names_in_step.py keeps them in
       step. A placement setting (it picks the vault or a state root) that the source
-      names both EXOMEM_X and EVERMATTER_X with different values is refused, because a
+      names both EVERMATTER_X and EXOMEM_X with different values is refused, because a
       guess runs on the wrong data. The message names both variables, never the values.
-      Any other conflict lets EXOMEM_X win. -Lookup takes one literal name and returns
+      Any other conflict lets EVERMATTER_X win. -Lookup takes one literal name and returns
       its value, or $null when the source does not set it; an empty value counts as set.
     #>
     param(
@@ -105,20 +186,20 @@ function Resolve-ExomemSetting {
         [Parameter(Mandatory)][scriptblock]$Lookup
     )
 
-    if (-not $Name.StartsWith("EXOMEM_")) { return (& $Lookup $Name) }
-    $suffix = $Name.Substring("EXOMEM_".Length)
-    $explicit = & $Lookup "EXOMEM_$suffix"
-    $evermatter = & $Lookup "EVERMATTER_$suffix"
+    if (-not $Name.StartsWith("EVERMATTER_")) { return (& $Lookup $Name) }
+    $suffix = $Name.Substring("EVERMATTER_".Length)
+    $canonical = & $Lookup "EVERMATTER_$suffix"
+    $previous = & $Lookup "EXOMEM_$suffix"
     $legacy = & $Lookup "KB_MCP_$suffix"
-    if ($null -ne $explicit) {
+    if ($null -ne $canonical) {
         # The closed set of settings that choose where data lives, defined by the package itself.
-        if (($null -ne $evermatter) -and ($evermatter -cne $explicit) -and
+        if (($null -ne $previous) -and ($previous -cne $canonical) -and
             (@("VAULT_PATH", "STATE_ROOT", "HOSTED_STATE_ROOT") -contains $suffix)) {
-            throw "EVERMATTER_$suffix and EXOMEM_$suffix are set to different values in $Source, so it is unclear which to use. Set each value once, under its EVERMATTER_ name, and remove or unset the other name, then run it again."
+            throw "EXOMEM_$suffix and EVERMATTER_$suffix are set to different values in $Source, so it is unclear which to use. Set each value once, under its EVERMATTER_ name, and remove or unset the other name, then run it again."
         }
-        return $explicit
+        return $canonical
     }
-    if ($null -ne $evermatter) { return $evermatter }
+    if ($null -ne $previous) { return $previous }
     return $legacy
 }
 
@@ -141,7 +222,7 @@ function Get-ExomemDotenvLiteral {
 }
 
 function Get-ExomemMapSetting {
-    <# Read EXOMEM_X under any of its names out of a parsed dotenv map, or $null. #>
+    <# Read EVERMATTER_X under any of its names out of a parsed dotenv map, or $null. #>
     param([System.Collections.IDictionary]$Map, [string]$Name, [string]$Source)
 
     $lookup = { param($literal) if ($Map.Contains($literal)) { [string]$Map[$literal] } else { $null } }.GetNewClosure()
@@ -149,23 +230,23 @@ function Get-ExomemMapSetting {
 }
 
 function Get-ExomemProcessSetting {
-    <# Read EXOMEM_X under any of its names out of the process environment, or $null. #>
+    <# Read EVERMATTER_X under any of its names out of the process environment, or $null. #>
     param([string]$Name)
 
     $lookup = { param($literal) [Environment]::GetEnvironmentVariable($literal, "Process") }
     return Resolve-ExomemSetting -Name $Name -Source "the process environment" -Lookup $lookup
 }
 
-# The prefixes a setting's name may carry: EXOMEM_X is the name the package reads, the others are its
+# The prefixes a setting's name may carry: EVERMATTER_X is the name the package reads, the others are its
 # aliases (the package's env_compat holds the rule).
-$script:ExomemSettingPrefixes = @("EXOMEM_", "EVERMATTER_", "KB_MCP_")
+$script:ExomemSettingPrefixes = @("EVERMATTER_", "EXOMEM_", "KB_MCP_")
 
 function Set-ExomemProcessSetting {
     <#
     .SYNOPSIS
-      Force EXOMEM_X to a value for every process this script starts.
+      Force EVERMATTER_X to a value for every process this script starts.
     .DESCRIPTION
-      Sets EXOMEM_X and removes the EVERMATTER_X and KB_MCP_X spellings from the process
+      Sets EVERMATTER_X and removes the EXOMEM_X and KB_MCP_X spellings from the process
       environment. A child that inherited both names with different values refuses to start
       (the package rule), so a forced value that left an inherited alias in place would stop it.
     #>
@@ -192,7 +273,7 @@ function Set-ExomemProcessEnvFromMap {
     .SYNOPSIS
       Load a parsed dotenv map into the process environment.
     .DESCRIPTION
-      Each setting lands as EXOMEM_X (EXOMEM_, else EVERMATTER_, else KB_MCP_; a placement
+      Each setting lands as EVERMATTER_X (EVERMATTER_, else EXOMEM_, else KB_MCP_; a placement
       conflict in the map throws) with its other spellings removed, so a value the map names
       replaces what the process inherited. Other names are set as they are.
     #>
@@ -205,7 +286,7 @@ function Set-ExomemProcessEnvFromMap {
             [Environment]::SetEnvironmentVariable([string]$key, [string]$Map[$key], "Process")
             continue
         }
-        $canonical = "EXOMEM_" + ([string]$key).Substring($prefix.Length)
+        $canonical = "EVERMATTER_" + ([string]$key).Substring($prefix.Length)
         if ($loaded.ContainsKey($canonical)) { continue }
         $loaded[$canonical] = $true
         Set-ExomemProcessSetting -Name $canonical -Value (Get-ExomemMapSetting -Map $Map -Name $canonical -Source $Source)
@@ -217,7 +298,7 @@ function ConvertTo-ExomemPublishedSettings {
     .SYNOPSIS
       A parsed dotenv map with each setting once, under its published name EVERMATTER_X.
     .DESCRIPTION
-      The value is the one the package reads (EXOMEM_X, else EVERMATTER_X, else KB_MCP_X; a
+      The value is the one the package reads (EVERMATTER_X, else EXOMEM_X, else KB_MCP_X; a
       placement conflict in the map throws), and the other spellings are dropped, so a unit
       built from the result never holds two names for one setting. Other names pass through.
     #>
@@ -232,19 +313,40 @@ function ConvertTo-ExomemPublishedSettings {
         }
         $suffix = ([string]$key).Substring($prefix.Length)
         if ($published.Contains("EVERMATTER_$suffix")) { continue }
-        $published["EVERMATTER_$suffix"] = Get-ExomemMapSetting -Map $Map -Name "EXOMEM_$suffix" -Source $Source
+        $published["EVERMATTER_$suffix"] = Get-ExomemMapSetting -Map $Map -Name "EVERMATTER_$suffix" -Source $Source
     }
     return $published
 }
 
-function Get-ExomemDefaultManagedStateRoot {
-    <# Pin the installer/operator user's platform default for LocalSystem too. #>
+function Get-ExomemStateHome {
+    <# The state home under the machine's one product name: evermatter when that state home is a
+       real directory or the exomem one links to it without the new one linking back; else exomem
+       when it exists; else evermatter. A mirror of evermatter.machine_paths.name_for, kept in step
+       by tests/test_state_move.py. #>
     $base = if ($env:LOCALAPPDATA) {
         $env:LOCALAPPDATA
     } else {
         Join-Path $env:USERPROFILE "AppData\Local"
     }
-    return Join-Path $base "exomem\state"
+    $new = Join-Path $base "evermatter"
+    $old = Join-Path $base "exomem"
+    $newItem = Get-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+    $oldItem = Get-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+    if (($newItem -and $newItem.PSIsContainer -and -not $newItem.LinkType) -or
+        ($newItem -and $newItem.PSIsContainer -and
+            (Test-ExomemLinkTo -Link $old -Target $new) -and
+            -not (Test-ExomemLinksThrough -Path $new -Waypoint $old))) {
+        return $new
+    }
+    if ($oldItem) {
+        return $old
+    }
+    return $new
+}
+
+function Get-ExomemDefaultManagedStateRoot {
+    <# Pin the installer/operator user's platform default for LocalSystem too. #>
+    return Join-Path (Get-ExomemStateHome) "state"
 }
 
 function Get-ExomemDotenvStateRootBinding {
@@ -253,9 +355,9 @@ function Get-ExomemDotenvStateRootBinding {
 
     $envPath = Join-Path $AppDirectory ".env"
     if (-not (Test-Path -LiteralPath $envPath -PathType Leaf)) {
-        throw "The managed service dotenv is missing; cannot bind EXOMEM_STATE_ROOT."
+        throw "The managed service dotenv is missing; cannot bind EVERMATTER_STATE_ROOT."
     }
-    # The binding may be named EXOMEM_, EVERMATTER_ or KB_MCP_STATE_ROOT; one name set twice
+    # The binding may be named EVERMATTER_, EXOMEM_ or KB_MCP_STATE_ROOT; one name set twice
     # to different values is its own conflict.
     $lookup = {
         param($literal)
@@ -274,10 +376,10 @@ function Get-ExomemDotenvStateRootBinding {
         }
         if ($observed.Count) { [string]$observed[-1] } else { $null }
     }.GetNewClosure()
-    $bound = Resolve-ExomemSetting -Name "EXOMEM_STATE_ROOT" -Source $envPath -Lookup $lookup
+    $bound = Resolve-ExomemSetting -Name "EVERMATTER_STATE_ROOT" -Source $envPath -Lookup $lookup
     if (-not $bound) { return "" }
     if (-not [System.IO.Path]::IsPathFullyQualified($bound)) {
-        throw "The managed EXOMEM_STATE_ROOT binding must be absolute."
+        throw "The managed EVERMATTER_STATE_ROOT binding must be absolute."
     }
     return [System.IO.Path]::GetFullPath($bound)
 }
@@ -292,7 +394,7 @@ function Resolve-ExomemDotenvStateRootBinding {
     $existing = Get-ExomemDotenvStateRootBinding -AppDirectory $AppDirectory
     $selected = if ($existing) { $existing } elseif ($PreferredRoot) { $PreferredRoot } else { Get-ExomemDefaultManagedStateRoot }
     if (-not [System.IO.Path]::IsPathFullyQualified($selected)) {
-        throw "The managed EXOMEM_STATE_ROOT binding must be absolute."
+        throw "The managed EVERMATTER_STATE_ROOT binding must be absolute."
     }
     return [System.IO.Path]::GetFullPath($selected)
 }
@@ -300,7 +402,7 @@ function Resolve-ExomemDotenvStateRootBinding {
 function Assert-ExomemHostedStateRootUnambiguous {
     <#
     .SYNOPSIS
-      Refuse an EXOMEM_/EVERMATTER_ conflict on the hosted state root, in the dotenv or the process.
+      Refuse an EVERMATTER_/EXOMEM_ conflict on the hosted state root, in the dotenv or the process.
     .DESCRIPTION
       Call it with the vault and state-root reads, before the service stops or anything is
       published: the first process that reads the hosted state root refuses a conflict, and by
@@ -308,8 +410,8 @@ function Assert-ExomemHostedStateRootUnambiguous {
     #>
     param([string]$AppDirectory)
 
-    $null = Get-ExomemDotenvValue -RepoRoot $AppDirectory -Name "EXOMEM_HOSTED_STATE_ROOT"
-    $null = Get-ExomemProcessSetting -Name "EXOMEM_HOSTED_STATE_ROOT"
+    $null = Get-ExomemDotenvValue -RepoRoot $AppDirectory -Name "EVERMATTER_HOSTED_STATE_ROOT"
+    $null = Get-ExomemProcessSetting -Name "EVERMATTER_HOSTED_STATE_ROOT"
 }
 
 function Ensure-ExomemDotenvStateRootBinding {
@@ -330,7 +432,7 @@ function Ensure-ExomemDotenvStateRootBinding {
     if ($ExpectedStateRoot) {
         $expected = [System.IO.Path]::GetFullPath($ExpectedStateRoot)
         if ($bound -ne $expected) {
-            throw "The managed EXOMEM_STATE_ROOT binding does not match the durable transition receipt."
+            throw "The managed EVERMATTER_STATE_ROOT binding does not match the durable transition receipt."
         }
     }
     if (-not $existing) {
@@ -338,7 +440,7 @@ function Ensure-ExomemDotenvStateRootBinding {
         # A binding that this writes is persisted as EVERMATTER_STATE_ROOT. An empty binding under
         # any name is filled in that name's place and the dotenv's other names for it are removed,
         # so the dotenv never holds two names for the state root.
-        $named = '(?m)^([ \t]*)(?:EXOMEM_STATE_ROOT|EVERMATTER_STATE_ROOT|KB_MCP_STATE_ROOT)[ \t]*=[^\r\n]*(\r?\n)?'
+        $named = '(?m)^([ \t]*)(?:EVERMATTER_STATE_ROOT|EXOMEM_STATE_ROOT|KB_MCP_STATE_ROOT)[ \t]*=[^\r\n]*(\r?\n)?'
         if ($raw -match $named) {
             $script:ExomemStateRootWritten = $false
             $filled = [regex]::Replace($raw, $named, {
@@ -782,8 +884,8 @@ function Sync-ExomemUvCli {
 }
 
 function Get-ExomemManagedManifestPath {
-    if ($env:EXOMEM_MANAGED_INSTALL_MANIFEST) {
-        return $env:EXOMEM_MANAGED_INSTALL_MANIFEST
+    if ($env:EVERMATTER_MANAGED_INSTALL_MANIFEST) {
+        return $env:EVERMATTER_MANAGED_INSTALL_MANIFEST
     }
     $root = if ($env:LOCALAPPDATA) {
         Join-Path $env:LOCALAPPDATA "Exomem"
@@ -957,10 +1059,10 @@ function Get-ExomemTransitionReceiptPath {
     if ($ServiceName -notmatch '^[A-Za-z0-9_.@-]+$') {
         throw "Service identity is invalid for a transition receipt."
     }
-    $root = if ($env:EXOMEM_TRANSITION_RECEIPT_ROOT) {
-        $env:EXOMEM_TRANSITION_RECEIPT_ROOT
+    $root = if ($env:EVERMATTER_TRANSITION_RECEIPT_ROOT) {
+        $env:EVERMATTER_TRANSITION_RECEIPT_ROOT
     } else {
-        Join-Path $env:LOCALAPPDATA "exomem\transitions"
+        Join-Path (Get-ExomemStateHome) "transitions"
     }
     if (-not [System.IO.Path]::IsPathFullyQualified($root)) {
         throw "Transition receipt root must be absolute."
@@ -1424,7 +1526,7 @@ function Get-ExomemLogDir {
       nothing writes to -- reporting "No log file at ..." while the service
       logged normally somewhere else.
 
-      Resolution runs in this process, so it sees this process's EXOMEM_LOG_DIR.
+      Resolution runs in this process, so it sees this process's EVERMATTER_LOG_DIR.
       That matches the service whenever the variable is unset in both (the common
       case) or set identically; it is the same assumption the doctor check makes.
     #>
@@ -1477,4 +1579,241 @@ function Get-ExomemTorchVersion {
     $version = ($out | Select-Object -First 1)
     if (-not $version) { return $null }
     return $version.Trim()
+}
+
+function Get-ExomemServiceStatus {
+    <# The service's state as Get-Service reports it ("Running", "Stopped", ...), or "" when it is not
+       registered. Read through Get-Service as the rest of these scripts do: nssm's own status output
+       is SERVICE_RUNNING-style text, written UTF-16 when redirected. #>
+    param([string]$Name)
+    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (-not $service) { return "" }
+    return [string]$service.Status
+}
+
+function Wait-ExomemNssmServiceState {
+    param([string]$Name, [string]$Target, [int]$TimeoutSec = 30)
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    do {
+        if ((Get-ExomemServiceStatus -Name $Name) -eq $Target) { return $true }
+        Start-Sleep -Milliseconds 200
+    } while ((Get-Date) -lt $deadline)
+    return ((Get-ExomemServiceStatus -Name $Name) -eq $Target)
+}
+
+function New-ExomemDirectoryLink {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Target)
+    $type = if ($IsWindows) { "Junction" } else { "SymbolicLink" }
+    New-Item -ItemType $type -Path $Path -Target $Target | Out-Null
+}
+
+function Get-ExomemRegistryKeyNode {
+    <# Copy one registry key's values and subkeys into plain hashtables, preserving value kinds. #>
+    param([Parameter(Mandatory)]$Key)
+
+    $node = @{ Entries = @{}; Subkeys = @{} }
+    foreach ($name in $Key.GetValueNames()) {
+        $node["Entries"][$name] = @{
+            Value = $Key.GetValue($name, $null, "DoNotExpandEnvironmentNames")
+            Kind = [string]$Key.GetValueKind($name)
+        }
+    }
+    foreach ($subkeyName in $Key.GetSubKeyNames()) {
+        $subkey = $Key.OpenSubKey($subkeyName, $false)
+        if ($null -eq $subkey) { throw "could not open registry subkey $subkeyName" }
+        try {
+            $node["Subkeys"][$subkeyName] = Get-ExomemRegistryKeyNode -Key $subkey
+        } finally {
+            $subkey.Close()
+        }
+    }
+    return $node
+}
+
+function Get-ExomemServiceParameterValues {
+    param([Parameter(Mandatory)][string]$ServiceName)
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
+    $item = Get-Item -Path $key -ErrorAction Stop
+    return Get-ExomemRegistryKeyNode -Key $item
+}
+
+function ConvertTo-ExomemMovedValue {
+    param($Value, [Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To)
+    if ($Value -is [string]) {
+        return [regex]::Replace($Value, "(?i)" + [regex]::Escape($From) + '(?=[\\/"''<;\s]|$)', $To.Replace('$', '$$'))
+    }
+    if ($Value -is [array]) { return ,[string[]]@($Value | ForEach-Object { ConvertTo-ExomemMovedValue -Value $_ -From $From -To $To }) }
+    return $Value
+}
+
+function ConvertTo-ExomemMovedParameterNode {
+    param([Parameter(Mandatory)][hashtable]$Node, [Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To)
+    foreach ($entry in @($Node["Entries"].GetEnumerator())) {
+        $Node["Entries"][$entry.Key].Value = ConvertTo-ExomemMovedValue -Value $entry.Value.Value -From $From -To $To
+    }
+    foreach ($entry in @($Node["Subkeys"].GetEnumerator())) {
+        $Node["Subkeys"][$entry.Key] = ConvertTo-ExomemMovedParameterNode -Node $entry.Value -From $From -To $To
+    }
+    return $Node
+}
+
+function Write-ExomemRegistryKeyNode {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][hashtable]$Node)
+
+    New-Item -Path $Path -Force | Out-Null
+    foreach ($entry in $Node["Entries"].GetEnumerator()) {
+        New-ItemProperty -Path $Path -Name $entry.Key -Value $entry.Value.Value -PropertyType $entry.Value.Kind -Force | Out-Null
+    }
+    foreach ($entry in $Node["Subkeys"].GetEnumerator()) {
+        Write-ExomemRegistryKeyNode -Path (Join-Path $Path $entry.Key) -Node $entry.Value
+    }
+}
+
+function Set-ExomemServiceParameterValues {
+    param([Parameter(Mandatory)][string]$ServiceName, [Parameter(Mandatory)][hashtable]$Node)
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
+    Write-ExomemRegistryKeyNode -Path $key -Node $Node
+}
+
+function Invoke-ExomemInstallNameMove {
+    param(
+        [Parameter(Mandatory)][string]$NssmPath,
+        [switch]$Undo,
+        [string]$Root = ""
+    )
+    $src = if ($Undo) { "evermatter" } else { "exomem" }
+    $dst = if ($Undo) { "exomem" } else { "evermatter" }
+    $base = if ($Root) { $Root } else {
+        if ($env:ProgramData) { $env:ProgramData } elseif ($env:ALLUSERSPROFILE) { $env:ALLUSERSPROFILE } else { "C:" + "\ProgramData" }
+    }
+    $srcDir = Join-Path $base $src
+    $dstDir = Join-Path $base $dst
+    $srcService = Get-Service -Name $src -ErrorAction SilentlyContinue
+    $dstService = Get-Service -Name $dst -ErrorAction SilentlyContinue
+    if ($srcService -and $dstService) {
+        Write-Host 'Both the exomem and evermatter services are registered: a move was interrupted. For an interrupted move to the new names, check that evermatter runs and finish with `nssm remove exomem confirm`; for an interrupted move back, check that exomem runs and finish with `nssm remove evermatter confirm`.'
+        return 1
+    }
+    if (-not $srcService -or $dstService) {
+        Write-Host "Cannot move this install: the source service is not registered alone."
+        return 1
+    }
+    $objectName = [string](& $NssmPath get $src ObjectName 2>$null)
+    if ($objectName -notmatch 'LocalSystem') {
+        Write-Host "Cannot move this install: the service does not run as LocalSystem, so its account cannot be copied."
+        return 1
+    }
+    if ($Undo) {
+        $oldLink = Get-Item -LiteralPath $dstDir -Force -ErrorAction SilentlyContinue
+        if (-not $oldLink -or -not $oldLink.LinkType) {
+            Write-Host "This install was not moved from the old names, so there is nothing to undo."
+            return 1
+        }
+    } elseif ((Test-Path -LiteralPath $dstDir) -and -not (Get-Item -LiteralPath $dstDir -Force).LinkType) {
+        Write-Host "Cannot move this install: destination already exists: $dstDir"
+        return 1
+    }
+    $actions = @()
+    $createdDst = $false
+    try {
+        $wasRunning = ((Get-ExomemServiceStatus -Name $src) -eq "Running")
+        if ($wasRunning) {
+            & $NssmPath stop $src | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "could not stop the service; nothing moved" }
+            if (-not (Wait-ExomemNssmServiceState -Name $src -Target "Stopped")) {
+                throw "could not stop the service; nothing moved"
+            }
+        }
+        if ($Undo) {
+            $reverse = Get-Item -LiteralPath $dstDir -Force -ErrorAction SilentlyContinue
+            if ($reverse -and $reverse.LinkType) {
+                Remove-Item -LiteralPath $dstDir -Force
+                $actions += @{Kind="link"; Path=$dstDir; Target=([string]$reverse.Target)}
+            }
+            if (Test-Path -LiteralPath $srcDir) {
+                [IO.Directory]::Move($srcDir, $dstDir)
+                $actions += @{Kind="move"; Source=$dstDir; Target=$srcDir}
+            }
+        } else {
+            $reverse = Get-Item -LiteralPath $dstDir -Force -ErrorAction SilentlyContinue
+            if ($reverse -and $reverse.LinkType) {
+                Remove-Item -LiteralPath $dstDir -Force
+                $actions += @{Kind="link"; Path=$dstDir; Target=([string]$reverse.Target)}
+            }
+            if (Test-Path -LiteralPath $srcDir) {
+                [IO.Directory]::Move($srcDir, $dstDir)
+                $actions += @{Kind="move"; Source=$dstDir; Target=$srcDir}
+                New-ExomemDirectoryLink -Path $srcDir -Target $dstDir
+                $actions += @{Kind="newlink"; Path=$srcDir}
+            }
+        }
+        $application = [string](& $NssmPath get $src Application)
+        & $NssmPath install $dst $application | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "could not register the renamed service" }
+        $createdDst = $true
+        $values = Get-ExomemServiceParameterValues -ServiceName $src
+        $values = ConvertTo-ExomemMovedParameterNode -Node $values -From $srcDir -To $dstDir
+        Set-ExomemServiceParameterValues -ServiceName $dst -Node $values
+        foreach ($property in @("Start", "Description", "DisplayName")) {
+            $value = [string](& $NssmPath get $src $property 2>$null)
+            if ($value) {
+                if ($property -eq "DisplayName" -and $value -eq $src) { $value = $dst }
+                & $NssmPath set $dst $property $value | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "could not copy service setting $property" }
+            }
+        }
+        $acl = (& sc.exe sdshow $src | Where-Object { $_ -match '^D:' } | Select-Object -First 1)
+        if ($acl) {
+            & sc.exe sdset $dst $acl | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "could not copy the service security descriptor" }
+        }
+        if ($wasRunning) {
+            & $NssmPath start $dst | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "the renamed service did not start" }
+            if (-not (Wait-ExomemNssmServiceState -Name $dst -Target "Running")) { throw "the renamed service did not start" }
+            $settleMs = if ($script:ExomemInstallNameMoveSettleMs) { [int]$script:ExomemInstallNameMoveSettleMs } else { 2000 }
+            Start-Sleep -Milliseconds $settleMs
+            if ((Get-ExomemServiceStatus -Name $dst) -ne "Running") { throw "the renamed service did not stay running" }
+        }
+        & $NssmPath remove $src confirm | Out-Null
+        if ($LASTEXITCODE -ne 0 -or (Get-Service -Name $src -ErrorAction SilentlyContinue)) { throw "could not remove the source service" }
+        if ($Undo) { Write-Host "Moved this install back to the old names." } else {
+            Write-Host "Moved this install to the new names."
+            Write-Host "Undo: pwsh -File scripts/install-service.ps1 -UndoMoveToNewNames"
+        }
+        return 0
+    } catch {
+        $rollbackErrors = @()
+        if ($createdDst) {
+            & $NssmPath stop $dst 2>$null | Out-Null
+            & $NssmPath remove $dst confirm 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                $rollbackErrors += "the renamed service could not be removed"
+            } elseif (Get-Service -Name $dst -ErrorAction SilentlyContinue) {
+                $rollbackErrors += "the renamed service is still registered"
+            }
+        }
+        $reversedActions = @($actions)
+        [array]::Reverse($reversedActions)
+        foreach ($action in $reversedActions) {
+            try {
+                if ($action.Kind -eq "newlink" -and (Test-Path -LiteralPath $action.Path)) { Remove-Item -LiteralPath $action.Path -Force }
+                elseif ($action.Kind -eq "move" -and (Test-Path -LiteralPath $action.Source)) { [IO.Directory]::Move($action.Source, $action.Target) }
+                elseif ($action.Kind -eq "link" -and -not (Test-Path -LiteralPath $action.Path)) { New-ExomemDirectoryLink -Path $action.Path -Target $action.Target }
+            } catch { $rollbackErrors += $_.Exception.Message }
+        }
+        if ($wasRunning) {
+            & $NssmPath start $src 2>$null | Out-Null
+            $startExit = $LASTEXITCODE
+            if (($startExit -ne 0) -or -not (Wait-ExomemNssmServiceState -Name $src -Target "Running")) {
+                $rollbackErrors += "the original service did not restart"
+            }
+        }
+        if ($rollbackErrors) {
+            Write-Host "The move failed and rollback also failed: $($rollbackErrors -join '; '). The service is stopped."
+            return 2
+        }
+        Write-Host "The move failed at activation: $($_.Exception.Message). Everything was put back, and the install runs under its old names."
+        return 1
+    }
 }

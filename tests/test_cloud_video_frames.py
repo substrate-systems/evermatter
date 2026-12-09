@@ -12,7 +12,7 @@ from test_media_store import (
     selected_store as _selected_store,  # noqa: F401 - shared encrypted-store fixture
 )
 
-from exomem import commands, media_engines, reserved_paths, server
+from evermatter import commands, media_engines, reserved_paths, server
 
 
 @pytest.fixture
@@ -29,25 +29,27 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="Cloud owns POSIX pro
 
 
 def test_selected_cloud_cell_lists_video_and_status(vault, monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "frame-test")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "x" * 40)
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "frames")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "frame-test")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "x" * 40)
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "frames")
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     mcp = server.build_server(require_auth=True)
     try:
         tools = asyncio.run(mcp.list_tools())
         reads = next(tool for tool in tools if tool.name == "inspect_memory")
         operations = set(reads.parameters["properties"]["operation"]["enum"])
-        assert {"media.video", "media.preview", "media.status"} <= operations
+        assert {"media.video", "media.status"} <= operations
+        # Each action follows only its own engine: no frames-only cell spells the others.
         assert "media.image" not in operations
+        assert "media.preview" not in operations
     finally:
         mcp._exomem_local_runtime_activation._shutdown.set()
 
 
 def test_cloud_video_does_not_copy_original_in_serving_process(vault, monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "frames")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "frames")
     path = "Knowledge Base/Sources/video.mp4"
     (vault / path).write_bytes(b"invalid video")
     monkeypatch.setattr(commands.egress_module, "release_allows_frames", lambda *a, **kw: True)
@@ -61,8 +63,8 @@ def test_cloud_video_does_not_copy_original_in_serving_process(vault, monkeypatc
 
 
 def test_frame_engine_never_enables_video_transcription(monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "frames")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "frames")
     assert media_engines.enabled_engines() == {"frames"}
     assert media_engines.engine_for("video") == media_engines.SPEECH
     assert not media_engines.stage_enabled("video")
@@ -70,14 +72,14 @@ def test_frame_engine_never_enables_video_transcription(monkeypatch):
 
 @pytest.fixture
 def cloud_frames(monkeypatch):
-    from exomem import media_brakes
+    from evermatter import media_brakes
 
-    monkeypatch.delenv("EXOMEM_CLOUD_MEDIA_SLOT_URL", raising=False)
-    monkeypatch.delenv("EXOMEM_MEDIA_STORE_CONFIG", raising=False)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "frame-test")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "x" * 40)
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "frames")
+    monkeypatch.delenv("EVERMATTER_CLOUD_MEDIA_SLOT_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_MEDIA_STORE_CONFIG", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "frame-test")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "x" * 40)
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "frames")
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **kw: None)
     roomy = media_brakes.CellMemory(0, 3 << 30, None, 0.0)
     monkeypatch.setattr(media_brakes, "read_cell", lambda: roomy)
@@ -90,10 +92,10 @@ def _injected_child(monkeypatch, code):
     import subprocess
     import sys
 
-    from exomem import video_frames_worker
+    from evermatter import video_frames_worker
 
     children = []
-    source = "from pathlib import Path\nimport sys, time, os\nfrom exomem import video_frames_worker as w\n" + code
+    source = "from pathlib import Path\nimport sys, time, os\nfrom evermatter import video_frames_worker as w\n" + code
     source += "\nraise SystemExit(w._child(Path(sys.argv[1])))\n"
 
     def launch(vault):
@@ -110,7 +112,7 @@ def _injected_child(monkeypatch, code):
 
 def _fake_decoder():
     return '''
-from exomem import video_frames as v
+from evermatter import video_frames as v
 
 def decode(source, relative, **kwargs):
     Path(sys.argv[1], "decoded").write_text("yes")
@@ -140,9 +142,9 @@ def test_withheld_unavailable_stored_original_matches_missing_path(vault, cloud_
     from test_governance_egress import write_rule, write_scope
     from test_media_store import _offload
 
-    from exomem import command_surface, media_store, preserve
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import command_surface, media_store, preserve
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     captured = preserve.preserve(
         vault, scope="Test", category="video", filename="sample.mp4",
@@ -173,9 +175,9 @@ def test_withheld_original_preparation_interruption_matches_missing_path(
 
     from test_governance_egress import write_rule, write_scope
 
-    from exomem import command_surface, media_brakes, request_budget, video_frames_worker
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import command_surface, media_brakes, request_budget, video_frames_worker
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     path = "Knowledge Base/Sources/video.mp4"
     (vault / path).write_bytes(b"retained video original")
@@ -183,7 +185,7 @@ def test_withheld_original_preparation_interruption_matches_missing_path(
     write_rule(vault, ceiling=egress.LEVEL_NONE)
     children = _injected_child(monkeypatch, '''
 from contextlib import contextmanager
-from exomem import media_store
+from evermatter import media_store
 original = media_store.open_original
 
 @contextmanager
@@ -266,9 +268,9 @@ w._wire = exchange
 def test_authority_revoked_after_decode_releases_no_images(vault, cloud_frames, monkeypatch):
     from test_governance_egress import write_rule, write_scope
 
-    from exomem import state_paths
-    from exomem.governance import egress, policy
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import state_paths
+    from evermatter.governance import egress, policy
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     path = "Knowledge Base/Sources/video.mp4"
     (vault / path).write_bytes(b"video bytes")
@@ -341,7 +343,7 @@ def test_broken_child_protocol_never_returns_a_partial_frame(vault, cloud_frames
 
 
 def test_media_slot_contention_starts_no_child(vault, cloud_frames, monkeypatch):
-    from exomem import media_slot_client, video_frames_worker
+    from evermatter import media_slot_client, video_frames_worker
 
     class Busy:
         released = False
@@ -361,8 +363,8 @@ def test_media_slot_contention_starts_no_child(vault, cloud_frames, monkeypatch)
 
 
 def test_vault_media_lock_contention_returns_retryable_busy(vault, cloud_frames):
-    from exomem.media_jobs import worker_lock_path
-    from exomem.media_worker_child import _VaultLock
+    from evermatter.media_jobs import worker_lock_path
+    from evermatter.media_worker_child import _VaultLock
 
     path = "Knowledge Base/Sources/video.mp4"
     (vault / path).write_bytes(b"video bytes")
@@ -379,7 +381,7 @@ def test_stalled_preparation_uses_the_existing_request_deadline(vault, cloud_fra
     import fcntl
     import time
 
-    from exomem import request_budget, video_frames_worker
+    from evermatter import request_budget, video_frames_worker
 
     path = "Knowledge Base/Sources/" + "/".join(['"' * 200] * 10) + "/video.mp4"
     children = _injected_child(monkeypatch, "time.sleep(30)")
@@ -408,7 +410,7 @@ def test_registered_cloud_cancellation_stops_child_before_slot_release(vault, cl
     import contextlib
     import time
 
-    from exomem import media_slot_client
+    from evermatter import media_slot_client
 
     path = "Knowledge Base/Sources/video.mp4"
     (vault / path).write_bytes(b"video bytes")
@@ -519,7 +521,7 @@ def test_registered_cloud_read_hydrates_retained_video_and_returns_native_jpegs(
     from PIL import Image
     from test_media_store import _offload
 
-    from exomem import (
+    from evermatter import (
         media_jobs,
         media_store,
         originals,
@@ -634,7 +636,7 @@ def test_registered_cloud_read_hydrates_retained_video_and_returns_native_jpegs(
 
 
 def test_memory_admission_starts_no_child(vault, cloud_frames, monkeypatch):
-    from exomem import media_brakes, video_frames_worker
+    from evermatter import media_brakes, video_frames_worker
 
     monkeypatch.setattr(media_brakes, "read_cell", lambda: media_brakes.CellMemory(
         int(2.3 * (1 << 30)), 3 << 30, None, 0.0))
@@ -644,7 +646,7 @@ def test_memory_admission_starts_no_child(vault, cloud_frames, monkeypatch):
 
 
 def test_pressure_stops_stalled_preparation_and_releases_slot(vault, cloud_frames, monkeypatch):
-    from exomem import media_brakes, media_slot_client
+    from evermatter import media_brakes, media_slot_client
 
     path = "Knowledge Base/Sources/video.mp4"
     (vault / path).write_bytes(b"video bytes")
@@ -668,9 +670,9 @@ def test_pressure_stops_stalled_preparation_and_releases_slot(vault, cloud_frame
 
 
 def test_default_off_cell_starts_no_frame_work(vault, cloud_frames, monkeypatch):
-    from exomem import video_frames_worker
+    from evermatter import video_frames_worker
 
-    monkeypatch.delenv("EXOMEM_MEDIA_ENGINES")
+    monkeypatch.delenv("EVERMATTER_MEDIA_ENGINES")
     monkeypatch.setattr(video_frames_worker, "_launch_child", lambda _: pytest.fail("disabled cell launched a child"))
     with pytest.raises(ValueError, match="VIDEO_UNAVAILABLE"):
         commands.op_get_video_frames(vault, "Knowledge Base/Sources/video.mp4")
@@ -678,7 +680,7 @@ def test_default_off_cell_starts_no_frame_work(vault, cloud_frames, monkeypatch)
 
 
 def test_frame_artifact_proof_reaches_both_disclosure_boundaries(vault, monkeypatch):
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     proof = object()
     observed = []
@@ -710,9 +712,9 @@ def test_request_cleanup_reaps_adopted_tools_in_its_own_process(vault, tmp_path,
     helper = textwrap.dedent('''
         import os, signal, subprocess, sys, threading
         from pathlib import Path
-        from exomem import media_brakes, video_frames_worker as w
-        from exomem.service_manager import enable_subreaper
-        from exomem.video_frames import VideoFramesError
+        from evermatter import media_brakes, video_frames_worker as w
+        from evermatter.service_manager import enable_subreaper
+        from evermatter.video_frames import VideoFramesError
 
         # Only this disposable helper adopts children, never the shared test process.
         enable_subreaper()
@@ -770,7 +772,7 @@ def test_request_cleanup_reaps_adopted_tools_in_its_own_process(vault, tmp_path,
 
 
 def test_missing_and_excluded_originals_share_not_found_refusal(vault, cloud_frames, monkeypatch):
-    from exomem import access
+    from evermatter import access
 
     excluded = "Knowledge Base/Sources/excluded.mp4"
     (vault / excluded).write_bytes(b"private video bytes")
@@ -782,7 +784,7 @@ def test_missing_and_excluded_originals_share_not_found_refusal(vault, cloud_fra
 
 @pytest.mark.frame_codecs
 def test_original_hash_failure_keeps_all_candidates_before_the_frame_cap(codec_video, monkeypatch):
-    from exomem import embeddings, video_frames
+    from evermatter import embeddings, video_frames
 
     original_hash = embeddings._avg_hash
 

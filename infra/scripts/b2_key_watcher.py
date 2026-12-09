@@ -141,7 +141,7 @@ HIDE_LATENESS_SECONDS = DAY_SECONDS
 PROVIDER_DELAY_SECONDS = 2 * DAY_SECONDS
 
 # A cell prefix is `cells/<cell id>/`. The cell id is the 16-character base32 body of
-# cellctl's namespace rule `exo-cell-[a-z2-7]{16}`. That protocol fixes the shape, so a
+# cellctl's namespace rule `(exo|evm)-cell-[a-z2-7]{16}`. That protocol fixes the shape, so a
 # regex over this closed form is sound; it checks a format, not what anyone meant.
 _CELL_ID = re.compile(r"[a-z2-7]{16}")
 _CELL_PREFIX = re.compile(rf"cells/({_CELL_ID.pattern})/")

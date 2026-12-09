@@ -17,12 +17,12 @@ from typing import Any
 
 import pytest
 
-from exomem import commands, freshness, lexstore, media_jobs, preserve
-from exomem import find as find_module
-from exomem import structured_filters as sf
-from exomem.capture_metadata import CaptureFacts
-from exomem.governance import egress
-from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+from evermatter import commands, freshness, lexstore, media_jobs, preserve
+from evermatter import find as find_module
+from evermatter import structured_filters as sf
+from evermatter.capture_metadata import CaptureFacts
+from evermatter.governance import egress
+from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
 pytestmark = pytest.mark.skipif(not lexstore.fts5_available(), reason="SQLite build lacks FTS5")
 
@@ -91,7 +91,7 @@ def _govern(vault: Path, *, pages: int, originals: int) -> None:
 
 
 def _reset(vault: Path) -> None:
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -412,7 +412,7 @@ def test_a_capture_filter_scans_a_capture_index_not_the_whole_scope(filters, ind
     lexstore.LexicalStore._create_catalog_tables(conn)
     lexstore.LexicalStore._create_catalog_indexes(conn)
     eligibility = sf.plan_index_eligibility(sf.compile_filter(filters))
-    predicate, params = lexstore._eligibility_predicate(eligibility, "in_kb", None)
+    predicate, params = lexstore._eligibility_predicate(conn, eligibility, "in_kb", None)
     plan = conn.execute(
         "EXPLAIN QUERY PLAN SELECT p.path FROM pages p WHERE "
         f"{lexstore._scope_term(eligibility, 'in_kb')} AND ({predicate})", params
@@ -472,7 +472,7 @@ def test_a_store_catalogue_with_the_capture_columns_but_no_date_source_is_not_cu
 @pytest.mark.parametrize("coordinate", [0.00005, -0.00003])
 def test_a_position_that_python_prints_in_scientific_notation_stays_a_number_in_the_sidecar(coordinate):
     """Catches a coordinate written as `5e-05`, which YAML reads as text: the page then has no position to filter."""
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     text = preserve.set_capture_fields("---\ntitle: x\n---\nbody\n", CaptureFacts(lat=coordinate, lon=coordinate))
 

@@ -20,9 +20,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import cli_ops, commands, runtime_resources
-from exomem import embeddings as embeddings_module
-from exomem import find as find_module
+from evermatter import cli_ops, commands, runtime_resources
+from evermatter import embeddings as embeddings_module
+from evermatter import find as find_module
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +36,7 @@ def test_vector_lane_failure_bumps_counter_and_sets_degraded_marker(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A post-warm vector-lane exception → counter += 1 and envelope `degraded`."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
 
     def _boom(*_a, **_k):
         raise RuntimeError("sidecar corrupt")
@@ -71,7 +71,7 @@ def test_healthy_keyword_find_has_no_degraded_marker(vault: Path) -> None:
 def test_model_busy_from_actual_find_command_is_retryable_not_degraded(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings_module,
         "embed_texts",

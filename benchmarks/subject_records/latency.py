@@ -8,7 +8,7 @@ decimals, and with one null amount and one undated row in every hundred. It time
 to an activation, in two cases: a turn that touches the ledger's claims (the block is served) and one
 that does not (the gate refuses it, the cost every other activation with a cited ledger pays). Each
 sample opens its own read session, as an activation does. Machine state goes under a temporary
-`EXOMEM_STATE_ROOT`, never the user's own.
+`EVERMATTER_STATE_ROOT`, never the user's own.
 """
 
 from __future__ import annotations
@@ -29,17 +29,17 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SCRATCH = Path(tempfile.mkdtemp(prefix="subject-records-latency-"))
 # Before exomem is imported: every state path resolves under this run's own root.
-os.environ["EXOMEM_STATE_ROOT"] = str(SCRATCH / "state")
-os.environ["EXOMEM_WRITER_LEASE_STATE_DIR"] = str(SCRATCH / "state" / "writer-lease")
-os.environ["EXOMEM_DISABLE_EMBEDDINGS"] = "1"
+os.environ["EVERMATTER_STATE_ROOT"] = str(SCRATCH / "state")
+os.environ["EVERMATTER_WRITER_LEASE_STATE_DIR"] = str(SCRATCH / "state" / "writer-lease")
+os.environ["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"
 sys.path.insert(0, str(REPO / "src"))
 
-from exomem import freshness, semantic_contract, subject_records  # noqa: E402
-from exomem.collection_store import connection  # noqa: E402
-from exomem.collection_store.writer import ITEMS_MODE_MAX_ROWS, CollectionWriter  # noqa: E402
-from exomem.governance.principal import owner_principal, request_scope  # noqa: E402
-from exomem.query_engine import runtime  # noqa: E402
-from exomem.vault import walk_vault_md  # noqa: E402
+from evermatter import freshness, semantic_contract, subject_records  # noqa: E402
+from evermatter.collection_store import connection  # noqa: E402
+from evermatter.collection_store.writer import ITEMS_MODE_MAX_ROWS, CollectionWriter  # noqa: E402
+from evermatter.governance.principal import owner_principal, request_scope  # noqa: E402
+from evermatter.query_engine import runtime  # noqa: E402
+from evermatter.vault import walk_vault_md  # noqa: E402
 
 LEDGER = "a1a1a1a1-0000-4000-8000-00000000a1a1"
 ANCHOR = "b2b2b2b2-0000-4000-8000-00000000b2b2"

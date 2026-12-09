@@ -272,8 +272,12 @@ def test_restore_places_its_source_after_the_pinned_preamble_and_omits_empty_anc
         assert script == ('ulimit -c 0 && mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export '
                           '&& exec "$@"')
     env = {entry["name"]: entry for entry in container["env"]}
-    assert env.keys() == {"EXOMEM_CLOUD_CELL_ID", "RESTIC_REPOSITORY", "RESTIC_PASSWORD", "RESTIC_CACHE_DIR",
-                          "TMPDIR", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+    expected = {"EXOMEM_CLOUD_CELL_ID", "RESTIC_REPOSITORY", "RESTIC_PASSWORD", "RESTIC_CACHE_DIR", "TMPDIR"}
+    if not from_clone:
+        expected |= {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+    assert env.keys() == expected
+    if from_clone:
+        assert env["RESTIC_REPOSITORY"]["value"] == ""
     assert env["EXOMEM_CLOUD_CELL_ID"]["value"] == spec.cell_id
     assert env["RESTIC_CACHE_DIR"]["value"] == "/data/scratch/cache"
     assert env["TMPDIR"]["value"] == "/data/scratch/tmp"

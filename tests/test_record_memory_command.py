@@ -36,7 +36,7 @@ def _activity_log(vault: Path) -> None:
 
 
 def test_record_memory_exposes_exactly_the_declared_actions() -> None:
-    from exomem import record_memory
+    from evermatter import record_memory
 
     assert record_memory.ACTIONS == frozenset(
         {
@@ -62,7 +62,7 @@ def test_record_memory_exposes_exactly_the_declared_actions() -> None:
 def test_record_memory_saved_view_validation_create_inspect_and_query_share_normalization(
     tmp_path: Path,
 ) -> None:
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     _activity_log(tmp_path)
     manifest_path = "Knowledge Base/Records/New/_collection.md"
@@ -99,8 +99,8 @@ def test_record_memory_saved_view_validation_create_inspect_and_query_share_norm
 
 def test_a_manifest_without_an_id_creates_and_the_receipt_names_the_assigned_id(tmp_path: Path) -> None:
     """A client with no shell cannot mint a UUID; refusing its manifest left it writing blank rows instead."""
-    from exomem import memory_refs, vault
-    from exomem.record_memory import record_memory
+    from evermatter import memory_refs, vault
+    from evermatter.record_memory import record_memory
 
     _activity_log(tmp_path)
     manifest_path = "Knowledge Base/Records/New/_collection.md"
@@ -120,7 +120,7 @@ def test_a_manifest_without_an_id_creates_and_the_receipt_names_the_assigned_id(
 
 def test_a_collection_created_without_an_id_revises_with_the_same_text(tmp_path: Path) -> None:
     """An agent keeps the id-less text it created from; revising with it must not ask for an id it never had."""
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     _activity_log(tmp_path)
     manifest_path = "Knowledge Base/Records/New/_collection.md"
@@ -135,8 +135,8 @@ def test_a_collection_created_without_an_id_revises_with_the_same_text(tmp_path:
 
 
 def test_a_malformed_manifest_id_is_refused_not_replaced(tmp_path: Path) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     _activity_log(tmp_path)
     manifest_text = _records_manifest().replace("44444444-4444-4444-8444-444444444444", "not-a-uuid")
@@ -153,8 +153,8 @@ def test_a_malformed_manifest_id_is_refused_not_replaced(tmp_path: Path) -> None
 
 
 def test_record_memory_rejects_invalid_saved_view_before_create(tmp_path: Path) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     _activity_log(tmp_path)
     manifest_path = "Knowledge Base/Records/New/_collection.md"
@@ -202,8 +202,8 @@ def test_record_memory_rejects_invalid_saved_view_before_create(tmp_path: Path) 
 def test_record_memory_rejects_cross_action_arguments_before_defaults(
     tmp_path: Path, kwargs: dict[str, object], code: str
 ) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     with pytest.raises(OpError, match=f"^{code}:"):
         record_memory(tmp_path, **kwargs)
@@ -212,8 +212,8 @@ def test_record_memory_rejects_cross_action_arguments_before_defaults(
 def test_record_memory_unknown_argument_refusal_lists_what_the_action_accepts(
     tmp_path: Path,
 ) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     with pytest.raises(OpError) as describe:
         record_memory(tmp_path, action="describe", collection="x")
@@ -229,8 +229,8 @@ def test_record_memory_unknown_argument_refusal_lists_what_the_action_accepts(
 def test_record_memory_missing_argument_refusal_lists_required_arguments(
     tmp_path: Path,
 ) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     with pytest.raises(OpError) as raised:
         record_memory(tmp_path, action="append", item={"title": "x"}, why="log it")
@@ -243,8 +243,8 @@ def test_record_memory_missing_argument_refusal_lists_required_arguments(
 
 def test_record_memory_update_names_the_unexpected_argument(tmp_path: Path) -> None:
     """Twin of plan_memory's update-surplus refusal: name the offending field."""
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     with pytest.raises(OpError) as raised:
         record_memory(
@@ -266,8 +266,8 @@ def test_record_memory_update_names_the_unexpected_argument(tmp_path: Path) -> N
 
 def test_record_memory_update_names_the_missing_argument(tmp_path: Path) -> None:
     """Twin of plan_memory's update-missing refusal: name the missing field."""
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     with pytest.raises(OpError) as raised:
         record_memory(
@@ -288,7 +288,7 @@ def test_record_memory_update_names_the_missing_argument(tmp_path: Path) -> None
 def test_record_memory_preserves_explicit_false_and_routes_append(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import record_memory as subject
+    from evermatter import record_memory as subject
 
     received: dict[str, object] = {}
 
@@ -331,8 +331,8 @@ def test_record_memory_preserves_explicit_false_and_routes_append(
 def test_record_memory_applies_the_query_limit_before_saved_view_execution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import query_data
-    from exomem import record_memory as subject
+    from evermatter import query_data
+    from evermatter import record_memory as subject
 
     manifest = SimpleNamespace(semantic_profile="records")
     received: dict[str, object] = {}
@@ -358,7 +358,7 @@ def test_record_memory_applies_the_query_limit_before_saved_view_execution(
 def test_record_memory_keeps_explicit_false_action_options(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import record_memory as subject
+    from evermatter import record_memory as subject
 
     create_received: dict[str, object] = {}
     query_received: dict[str, object] = {}
@@ -401,7 +401,7 @@ def test_record_memory_keeps_explicit_false_action_options(
 
 
 def test_record_memory_inspects_a_direct_legacy_tracker(tmp_path: Path) -> None:
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     tracker = tmp_path / "Knowledge Base" / "Records" / "Training Log.md"
     tracker.parent.mkdir(parents=True)
@@ -454,8 +454,8 @@ item_schema:
 def test_record_memory_refuses_planning_profile_for_noninspection_actions(
     tmp_path: Path, action: str
 ) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     manifest = tmp_path / "Knowledge Base" / "Planning" / "Work" / "_collection.md"
     manifest.parent.mkdir(parents=True)
@@ -480,8 +480,8 @@ def test_record_memory_refuses_planning_profile_for_noninspection_actions(
 
 
 def test_record_memory_refuses_creating_a_planning_profile(tmp_path: Path) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     with pytest.raises(OpError, match="^RECORDS_PROFILE_REQUIRED:"):
         record_memory(
@@ -494,7 +494,7 @@ def test_record_memory_refuses_creating_a_planning_profile(tmp_path: Path) -> No
 
 
 def test_record_memory_registry_is_selector_gated_and_conservatively_annotated() -> None:
-    from exomem.commands import commands_for, invocation_is_read_only, product_commands_for
+    from evermatter.commands import commands_for, invocation_is_read_only, product_commands_for
 
     command = next(command for command in product_commands_for("mcp") if command.name == "record_memory")
     canonical = next(command for command in commands_for("mcp") if command.name == "record_memory")
@@ -517,7 +517,7 @@ def test_record_memory_registry_is_selector_gated_and_conservatively_annotated()
     ["STALE_RECORD", "STALE_RECORD_SNAPSHOT", "RECORD_ID_CONFLICT", "CREATE_ONLY_CONFLICT"],
 )
 def test_record_conflicts_are_rest_conflicts(code: str) -> None:
-    from exomem.cli_ops import http_status_for
+    from evermatter.cli_ops import http_status_for
 
     assert http_status_for(code) == 409
 
@@ -525,9 +525,9 @@ def test_record_conflicts_are_rest_conflicts(code: str) -> None:
 def test_record_query_translates_query_data_errors_to_the_public_envelope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import query_data
-    from exomem import record_memory as subject
-    from exomem.cli_ops import OpError, error_dict
+    from evermatter import query_data
+    from evermatter import record_memory as subject
+    from evermatter.cli_ops import OpError, error_dict
 
     monkeypatch.setattr(
         subject.record_governance,
@@ -547,7 +547,7 @@ def test_record_query_translates_query_data_errors_to_the_public_envelope(
 
 
 def test_describe_states_that_item_key_is_the_internal_uuid(tmp_path: Path) -> None:
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     identity = record_memory(tmp_path, action="describe")["item_identity"]
 
@@ -556,13 +556,13 @@ def test_describe_states_that_item_key_is_the_internal_uuid(tmp_path: Path) -> N
 
 
 def test_record_memory_docstring_names_item_key_as_the_internal_uuid() -> None:
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     assert "internal UUID" in (record_memory.__doc__ or "")
 
 
 def test_hold_and_held_are_accepted_only_on_the_mutations_that_use_them() -> None:
-    from exomem.record_memory import _ACTION_FIELDS, _REQUIRED_FIELDS
+    from evermatter.record_memory import _ACTION_FIELDS, _REQUIRED_FIELDS
 
     for action in ("append", "update"):
         assert {"held", "hold"} <= _ACTION_FIELDS[action]
@@ -576,8 +576,8 @@ def test_hold_and_held_are_accepted_only_on_the_mutations_that_use_them() -> Non
 def test_hold_arguments_are_refused_by_name_on_other_actions(
     tmp_path: Path, argument: str
 ) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     value: object = True if argument == "hold" else "11111111-1111-4111-8111-111111111111"
 
@@ -594,8 +594,8 @@ def test_hold_arguments_are_refused_by_name_on_other_actions(
 
 
 def test_discard_requires_its_complete_set(tmp_path: Path) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     with pytest.raises(OpError) as raised:
         record_memory(
@@ -609,8 +609,8 @@ def test_discard_requires_its_complete_set(tmp_path: Path) -> None:
 
 
 def test_append_accepts_a_held_reference_instead_of_an_item(tmp_path: Path) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     with pytest.raises(OpError) as raised:
         record_memory(
@@ -633,8 +633,8 @@ def test_declining_the_hold_while_resuming_is_refused_by_name(
     previous attempt, which is a stale answer to a question the caller just
     asked again.
     """
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     extra: dict[str, object] = (
         {}
@@ -662,7 +662,7 @@ def test_declining_the_hold_while_resuming_is_refused_by_name(
 
 
 def test_describe_documents_held_records(tmp_path: Path) -> None:
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     held = record_memory(tmp_path, action="describe")["held_records"]
 

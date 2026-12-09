@@ -45,10 +45,10 @@ from test_collection_store_migration import (
 from test_collection_store_s1_gate import coordinator
 from test_collection_store_service import DAILY, Service, _until, call
 
-from exomem import __main__ as cli
-from exomem import record_formats, records, state_migration, state_paths, writer_lease
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter import __main__ as cli
+from evermatter import record_formats, records, state_migration, state_paths, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     authority,
     capability,
     chain,
@@ -57,8 +57,8 @@ from exomem.collection_store import (
     replica,
     schema,
 )
-from exomem.collection_store.connection import CollectionStoreError
-from exomem.governance.principal import library_scope
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.governance.principal import library_scope
 
 COLLECTIONS = "Knowledge Base/_Collections"
 #: A Records log row in the shape of the invented X3 fixture.
@@ -215,7 +215,7 @@ def _crash_before_original_replica(environment, database, released):
 
     replica.publish_replica = cut
     with coordinator(database), library_scope():
-        start_service(Path(environment["EXOMEM_VAULT_PATH"]))
+        start_service(Path(environment["EVERMATTER_VAULT_PATH"]))
     raise AssertionError("the publication cut was not reached")
 
 
@@ -262,7 +262,7 @@ def test_a_backfill_interrupted_before_replication_retries_before_stamping_origi
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {
         capability.COLLECTION_VIEWS_V1, capability.RECORDS_SUMMARY_V1})
     child = multiprocessing.get_context("spawn").Process(target=_crash_before_original_replica,
-        args=({**os.environ, "EXOMEM_WRITER_LEASE_TTL": SHORT_LEASE_TTL},
+        args=({**os.environ, "EVERMATTER_WRITER_LEASE_TTL": SHORT_LEASE_TTL},
               tmp_path / "coordinator.sqlite", capability.RELEASED))
     try:
         child.start()
@@ -457,7 +457,7 @@ def test_export_returns_a_migrated_vault_to_files_file_mode_reads_as_the_store_s
     assert {cid: rows(root, path) for cid, path in MIGRATED.items()} == served
     from test_governance_egress import _external, _through_dispatcher, write_rule, write_scope
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     write_scope(root, paths="Records/**")
     write_rule(root, ceiling=6)
@@ -478,7 +478,7 @@ def test_export_returns_a_migrated_vault_to_files_file_mode_reads_as_the_store_s
 def test_an_export_also_retires_the_store_schema_ids(env, capsys, monkeypatch):  # noqa: F811
     """Defect: an export leaves a store schema ID recorded, so the earlier release that the
     export-first downgrade path names still refuses the exported vault at its startup."""
-    from exomem.collection_store import schema
+    from evermatter.collection_store import schema
 
     # Schema 12 is the first with an ID; give the current schema one, as a store migrated to 12 would have.
     monkeypatch.setattr(schema, "FIRST_GUARDED_SCHEMA_VERSION", schema.SCHEMA_VERSION)
@@ -535,9 +535,9 @@ def test_a_copied_vault_on_fresh_state_adopts_no_tombstoned_replica(env, capsys,
     exported(root, capsys)
     copy = tmp_path / "copy"
     shutil.copytree(root, copy)
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "fresh-state"))
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(copy))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-copy"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "fresh-state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(copy))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-copy"))
     state_migration.require_vault_state_ready(copy)
     service = file_service(copy)
     try:
@@ -557,9 +557,9 @@ def test_a_host_with_a_stale_store_serves_files_and_retire_local_waits_for_the_e
     migrated_and_written(root, capsys)
     other = tmp_path / "other"
     shutil.copytree(root, other)
-    host = {"EXOMEM_STATE_ROOT": str(tmp_path / "other-state"), "EXOMEM_VAULT_PATH": str(other),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-other"),
-            "EXOMEM_WRITER_LEASE_REPLICA_ID": "other"}
+    host = {"EVERMATTER_STATE_ROOT": str(tmp_path / "other-state"), "EVERMATTER_VAULT_PATH": str(other),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-other"),
+            "EVERMATTER_WRITER_LEASE_REPLICA_ID": "other"}
     with pytest.MonkeyPatch.context() as there:
         for name, value in host.items():
             there.setenv(name, value)
@@ -614,7 +614,7 @@ def _export_and_crash(environment, database, cut, plan_id, flags):
     os.environ.clear()
     os.environ.update(environment)
     records._capture_sweep_carrier = records._due_state_carrier = lambda *a, **kw: None
-    from exomem.collection_store import admission
+    from evermatter.collection_store import admission
 
     def die(*args, **kwargs):
         os._exit(73)
@@ -643,7 +643,7 @@ def _export_and_crash(environment, database, cut, plan_id, flags):
      "before-store-tombstone": lambda: setattr(export, "_tombstone_store", die),
      "after-abandon-transaction": lambda: setattr(admission, "_publish_current_epoch", die)}[cut]()
     with coordinator(database), library_scope():
-        cli._collections_main(["export", "--vault", environment["EXOMEM_VAULT_PATH"], "--plan-id", plan_id,
+        cli._collections_main(["export", "--vault", environment["EVERMATTER_VAULT_PATH"], "--plan-id", plan_id,
                                "--why", "roll back to files", *flags])
     os._exit(0)
 
@@ -653,7 +653,7 @@ def crash_export(tmp_path, cut, plan_id, *flags):
     import multiprocessing
 
     child = multiprocessing.get_context("spawn").Process(target=_export_and_crash, args=(
-        {**os.environ, OPERATOR: "operator", "EXOMEM_WRITER_LEASE_TTL": SHORT_LEASE_TTL},
+        {**os.environ, OPERATOR: "operator", "EVERMATTER_WRITER_LEASE_TTL": SHORT_LEASE_TTL},
         tmp_path / "coordinator.sqlite", cut, plan_id, flags))
     child.start()
     child.join(120)
@@ -695,9 +695,9 @@ def another_host_writes(root, tmp_path):
     other = tmp_path / "other"
     shutil.copytree(root, other)
     with pytest.MonkeyPatch.context() as there:
-        for name, value in {"EXOMEM_STATE_ROOT": str(tmp_path / "other-state"), "EXOMEM_VAULT_PATH": str(other),
-                            "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-other"),
-                            "EXOMEM_WRITER_LEASE_REPLICA_ID": "other"}.items():
+        for name, value in {"EVERMATTER_STATE_ROOT": str(tmp_path / "other-state"), "EVERMATTER_VAULT_PATH": str(other),
+                            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-other"),
+                            "EVERMATTER_WRITER_LEASE_REPLICA_ID": "other"}.items():
             there.setenv(name, value)
         service = start_service(other)  # it adopts the replica, which carries no intent
         try:
@@ -720,9 +720,9 @@ def test_another_host_never_serves_a_store_whose_export_published_its_intent(env
     other = tmp_path / "other"
     shutil.copytree(root, other)
     with pytest.MonkeyPatch.context() as there:
-        for name, value in {"EXOMEM_STATE_ROOT": str(tmp_path / "other-state"), "EXOMEM_VAULT_PATH": str(other),
-                            "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-other"),
-                            "EXOMEM_WRITER_LEASE_REPLICA_ID": "other"}.items():
+        for name, value in {"EVERMATTER_STATE_ROOT": str(tmp_path / "other-state"), "EVERMATTER_VAULT_PATH": str(other),
+                            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-other"),
+                            "EVERMATTER_WRITER_LEASE_REPLICA_ID": "other"}.items():
             there.setenv(name, value)
         service = Service(other, writer_lease.start_server_lifecycle())
         try:
@@ -776,7 +776,7 @@ def test_an_apply_whose_lease_lapsed_after_its_intent_refuses_behind_another_hos
     row survives only in a store that retire-local later tombstones."""
     root = env
     # The paused apply's lease lapses.
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
     migrated_and_written(root, capsys)
     plan_id = preview_id(root, capsys)
     with closing(connection.open_reader(connection.store_path(root))) as reader:

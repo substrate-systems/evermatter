@@ -1,4 +1,4 @@
-"""Play the selected cases: one headless agent session per case and arm, on API credits.
+"""Play the selected cases: one headless agent session per case and arm, on API credits or a subscription.
 
 Each arm gets one working copy (``state.prepare``), put back to its prepared baseline before the arm's server
 starts (``state.restore``). The arm's server is the product's own HTTP server on a loopback port, signed in as
@@ -12,7 +12,9 @@ changed a file is unknown, and the arm's call stops there, so no later case runs
 An arm's surface is the plugin with its hooks, the documented instruction block and the learning instruction
 (``shipped``), with the retrieve hook in MCP activation mode rather than the default install's mode, or bare MCP
 (``mcp``), which serves only as a labelled ablation. Every session runs through the credits launcher
-(``billing.credit_launcher_argv``) with a cap per session, under a total cap per run. Every session keeps its
+(``billing.credit_launcher_argv``), or on the subscription login when the run declares
+``EVERMATTER_OUTCOME_BILLING=subscription`` (``subscription_declared``), with a cap per session, under a total cap
+per run. Every session keeps its
 full transcript, a compact trace (``trace.extract``) and its cost; a replayed case keeps its earlier attempts
 beside it.
 """
@@ -23,17 +25,19 @@ import asyncio
 import contextlib
 import json
 import math
+import os
 import shutil
 import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from epistemic.journeys.f27_replay import PLUGIN_DIR, actor_surface_flags, refuse_unsafe_out_dir
 
-from exomem import recall_summary
-from exomem.client_config import place_learning_instruction
-from exomem.prominence import LEARNING_INSTRUCTION
+from evermatter import recall_summary
+from evermatter.client_config import place_learning_instruction
+from evermatter.prominence import LEARNING_INSTRUCTION
 
 from .. import billing, record
 from ..clbench.run import ClaudeSession, LimitRejected, QuestionLog
@@ -71,6 +75,8 @@ RUN_KEYS = (
     "input_digests",
     "arms",
     "decision_run",
+    # A resumed call in a shell that lost the declaration would bill the other source: one run never mixes them.
+    "billing",
 )
 #: A full vault's server finishes its warm-up and then loads the corpus matrix on CPU after recall answers,
 #: so search waits on its own, longer budget; a copy whose search never settles leaves the arm's call unplayed.
@@ -81,6 +87,12 @@ SETTLING = ("warming", "degraded", "notice")
 #: The settle wait's own bound, beside the search wait's: the derivation a store-mode activation leaves
 #: can take as long as a cold search index, and a call that outlasts it plays no case on a partial recall.
 RECALL_SETTLE_SECONDS = 40 * 60
+#: How long the served copy must stay unchanged, with no request in flight, before the first case: three of the
+#: store thread's 60 s edit-back passes. A copy's views carry the source machine's file identities, so the
+#: first pass re-stamps every view, and it waits while requests arrive; settled recall does not mean it ran.
+QUIET_SECONDS = 180
+QUIET_POLL_SECONDS = 10
+QUIET_BOUND_SECONDS = 30 * 60
 #: The operational family that would register this suite's scoring for comparative runs. None is registered,
 #: so a run plays one arm: the canonical rule holds comparative execution until a family is released.
 FAMILY: str | None = None
@@ -88,6 +100,66 @@ FAMILY: str | None = None
 
 class ServeError(RuntimeError):
     """The arm's server did not start, settle or list its tools; the call plays none of the arm's cases."""
+
+
+def wait_until_copy_quiet(
+    work: Path,
+    *,
+    quiet: float = QUIET_SECONDS,
+    poll: float = QUIET_POLL_SECONDS,
+    bound: float = QUIET_BOUND_SECONDS,
+) -> dict:
+    """Send nothing until no file that a case must leave alone has changed for ``quiet`` seconds.
+
+    It reads changes as the case check does (``state.case_changes``), so the server's own background
+    writes to the served copy, such as the store thread's view census and derivation, land before the
+    settled snapshot and not inside a case. Returns the seconds waited and how many polls saw a change.
+    """
+    started = time.monotonic()
+    last, since, moved = state.snapshot(work), started, 0
+    while time.monotonic() - since < quiet:
+        if time.monotonic() - started > bound:
+            raise ServeError(f"the served copy kept changing for {bound:g} s after recall settled")
+        time.sleep(poll)
+        now = state.snapshot(work)
+        if state.case_changes(last, now):
+            last, since, moved = now, time.monotonic(), moved + 1
+    return {"seconds": round(time.monotonic() - started, 1), "changing_polls": moved}
+
+
+#: How long the server may take over the day's first ownership rotation once an instructions read starts it.
+DAILY_WORK_SECONDS = 10 * 60
+
+
+async def run_daily_work(
+    config: dict, work: Path, *, bound: float = DAILY_WORK_SECONDS, poll: float = 5.0
+) -> dict:
+    """Read the instructions once and wait until the day's ownership rotation has run, as on a used service.
+
+    The instructions read serves the due block, which starts the rotation in the background once a day
+    (``due_state.served``); it appends the pages it asks and then updates the due-state projection. A service in use ran it hours ago, so it must not land inside a case.
+    Returns the seconds waited and the day the rotation file records; a rotation that is switched off, or
+    that has not recorded today within ``bound``, is reported as such and the case check still holds.
+    """
+    from fastmcp import Client
+
+    from exomem import ownership_rotation
+
+    started = time.monotonic()
+    async with Client({"mcpServers": {SERVER: config}}) as client:
+        await client.call_tool("read_instructions", {}, raise_on_error=False)
+    today = datetime.now().date().isoformat()
+    day = None
+    while time.monotonic() - started < bound:
+        days = [
+            json.loads(path.read_text(encoding="utf-8")).get("rotated_on")
+            for path in (work / "exomem-state").rglob(ownership_rotation.ROTATION_FILENAME)
+        ]
+        day = days[0] if days else None
+        if day == today:
+            break
+        await asyncio.sleep(poll)
+    return {"seconds": round(time.monotonic() - started, 1), "rotated_on": day, "today": today}
 
 
 async def wait_until_search_answers(
@@ -102,7 +174,7 @@ async def wait_until_search_answers(
     from fastmcp import Client
     from recall_parity import capture, reach
 
-    from exomem.find import RetrievalIndexWarming
+    from evermatter.find import RetrievalIndexWarming
 
     started = time.monotonic()
     while True:
@@ -229,6 +301,42 @@ class Serving:
     turn: state.TurnRows
 
 
+def subscription_declared() -> bool:
+    """Whether the run explicitly declares the subscription login; otherwise its sessions bill API credits.
+
+    The shared declaration reads an absent variable as the subscription (``billing.declared``). This suite
+    reads only the explicit value as one, so a shell that forgets the variable never moves a credits run onto
+    the subscription, nor the reverse: dropping the key alone leaves the run on the launcher.
+    """
+    return os.environ.get(billing.ENV_VAR) == "subscription"
+
+
+def session_prefix(
+    *, subscription: bool, model: str, budget_usd: float, reason: str, cwd: Path
+) -> list[str]:
+    """The command up to the session's own surface flags: the CLI itself, or the credits launcher."""
+    if not subscription:
+        return billing.credit_launcher_argv(
+            model=model, budget_usd=budget_usd, reason=reason, cwd=cwd
+        )
+    # The flags the launcher sets itself (billing._LAUNCHER_OWNED), here set on the CLI; the session's turns
+    # arrive on stdin as the launcher's --stream-json relays them.
+    return [
+        "claude",
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        model,
+        "--no-session-persistence",
+        "--max-budget-usd",
+        f"{budget_usd:g}",
+    ]
+
+
 def agent_argv(
     serving: Serving,
     *,
@@ -238,14 +346,17 @@ def agent_argv(
     budget_usd: float,
     reason: str,
     cwd: Path,
+    subscription: bool = False,
 ) -> list[str]:
-    """The launcher's command followed by the session's own CLI flags, for the arm's surface."""
+    """The session's command (``session_prefix``) followed by its own CLI flags, for the arm's surface."""
     built_in = BUILT_IN_TOOLS[serving.surface]
     allowed = [f"mcp__{SERVER}__{name}" for name in serving.tools["read"]]
     if serving.surface == "shipped":
         allowed += ["Skill", "Read(./**)", plugin_read_allow(PLUGIN_DIR)]
     argv = [
-        *billing.credit_launcher_argv(model=model, budget_usd=budget_usd, reason=reason, cwd=cwd),
+        *session_prefix(
+            subscription=subscription, model=model, budget_usd=budget_usd, reason=reason, cwd=cwd
+        ),
         *actor_surface_flags(
             mcp_config=mcp_config,
             allowed_tools=",".join(allowed),
@@ -273,7 +384,7 @@ def session_env(serving: Serving, work: Path, case_id: str, arm_env: dict) -> di
         **hook_env(work, case_id),
         # The server's native MCP activation mode, as the incident suite's full surface: the hooks route
         # recall through the agent's tools and never call a service of their own.
-        "EXOMEM_RETRIEVE_INJECT": "mcp",
+        "EVERMATTER_RETRIEVE_INJECT": "mcp",
         # The hooks inherit this environment and run the arm's code, so its switch settings reach them here.
         **arm_env,
     }
@@ -284,6 +395,32 @@ def _mint(work: Path, arm_env: dict):
     from ..incidents.__main__ import minter
 
     return minter(REPO_ROOT, work, arm_env)
+
+
+def converge_served_copy(vault: Path, unit, arm_env: Mapping[str, str] | None) -> dict:
+    """Let the product server reconcile a copied store once, before the prepared baseline is kept.
+
+    The copied Records store and the frozen projection files come from different custodies. Only the serving
+    store thread, view publication and the store-mode importer reach their fixed point; this starts the
+    product's own server, waits for that state through ``state_side.converge``, and stops it again. The
+    measurement server then runs without the periodic watcher sweep: the sealed copy has no outside edits
+    for it to import, while its completed sweep marker is itself a store write.
+    """
+    env = unit.environment(arm_env)
+    since = datetime.now(UTC).isoformat(timespec="seconds")
+    with loopback_mcp(
+        vault.parent,
+        REPO_ROOT,
+        _mint(vault.parent, env),
+        remote_owner=True,
+        arm_env=env,
+    ):
+        return state.side(vault.parent, "converge", str(vault), since, arm_env=env)
+
+
+def measurement_env(unit, arm_env: Mapping[str, str] | None) -> dict[str, str]:
+    """The measurement server's unit environment, with no periodic watcher sweep across the sealed copy."""
+    return {**unit.environment(arm_env), "EVERMATTER_DISABLE_FILE_WATCHER": "1"}
 
 
 @contextlib.contextmanager
@@ -299,9 +436,9 @@ def serve(arm: dict, work: Path, record_: dict) -> Iterator[Serving]:
         loopback_mcp(
             work,
             REPO_ROOT,
-            _mint(work, unit.environment(arm["env"])),
+            _mint(work, measurement_env(unit, arm["env"])),
             remote_owner=True,
-            arm_env=unit.environment(arm["env"]),
+            arm_env=measurement_env(unit, arm["env"]),
         ) as config,
     ):
         record_["warm_seconds"] = asyncio.run(wait_until_warm(ask_over(config)))
@@ -313,6 +450,8 @@ def serve(arm: dict, work: Path, record_: dict) -> Iterator[Serving]:
         if not tools["read"]:
             raise ServeError("the server lists no read-only tool")
         record_["tools"] = tools
+        record_["daily_work"] = asyncio.run(run_daily_work(config, work))
+        record_["quiet"] = wait_until_copy_quiet(work)
         block = None
         if arm["surface"] == "shipped":
             block = work / "custom-instructions.txt"
@@ -410,6 +549,7 @@ def play(
             budget_usd=budget_usd,
             reason=f"{case['id']} outcome suite",
             cwd=cwd,
+            subscription=subscription_declared(),
         )
         session = ClaudeSession(
             argv,
@@ -459,7 +599,7 @@ def play(
             "graph": graph,
             "graph_moved": graph != state.graph_signature(serving.settled),
             "tokens": log.usage,
-            # The USD the launcher reports for the session: the CLI's result ``total_cost_usd``, billed to credits.
+            # The CLI's result ``total_cost_usd``: billed to credits through the launcher, notional on a subscription.
             "cost_usd": round(log.notional_cost_usd, 4),
             "budget_stop": BUDGET_STOP in traced["result_subtypes"],
             "tool_calls": sum(1 for step in traced["steps"] if step["kind"] == "tool"),
@@ -532,7 +672,7 @@ def run_arm(
         for name in ("work", "golden"):
             shutil.rmtree(arm_dir / name, ignore_errors=True)
         print(f"arm {arm['code']}: preparing the working copy", flush=True)
-        made = state.prepare(arm_dir, inputs, arm["env"])
+        made = state.prepare(arm_dir, inputs, arm["env"], settle=converge_served_copy)
         made["work_bytes"] = state.disk_bytes(arm_dir / "work")
         made["golden_bytes"] = state.disk_bytes(arm_dir / "golden")
         _write(prepared, made)
@@ -630,7 +770,8 @@ def run(
     check_usd("--total-budget-usd", total_budget_usd)
     if limit is not None and limit < 1:
         raise SystemExit(f"--limit must be a positive number of cases, not {limit}")
-    billing.declare_credit_launcher()
+    if not subscription_declared():
+        billing.declare_credit_launcher()
     the_suite = suite.load(decision_run=decision_run)
     arms = suite.arms(codes, the_suite)
     require_comparative(arms)
@@ -662,8 +803,8 @@ def run(
         "decision_run": decision_run,
         "billing": {
             "actor": billing.declared(),
-            "transport": "launcher",
-            "launcher": list(billing.CREDIT_LAUNCHER),
+            "transport": "cli" if subscription_declared() else "launcher",
+            "launcher": None if subscription_declared() else list(billing.CREDIT_LAUNCHER),
         },
         "selection": {
             "selected": [c["id"] for c in selected],

@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import catalogue_prewarm as prewarm
-from exomem import freshness, lexstore, privacy_log, reserved_paths, source_custody
-from exomem.log_events import JsonLinesFormatter
+from evermatter import catalogue_prewarm as prewarm
+from evermatter import freshness, init, kbdir, lexstore, privacy_log, reserved_paths, source_custody
+from evermatter.log_events import JsonLinesFormatter
 
 
 @pytest.fixture
@@ -55,7 +55,7 @@ def test_cli_build_leaves_every_unrelated_shared_file_byte_identical(vault):
     conn.close()
     before_vault, before_state = _tree(vault), _tree(store.path.parent)
     run = subprocess.run(
-        [sys.executable, "-m", "exomem.catalogue_prewarm", "--vault", str(vault)],
+        [sys.executable, "-m", "evermatter.catalogue_prewarm", "--vault", str(vault)],
         capture_output=True, text=True, timeout=60,
     )
     assert run.returncode == 0, run.stderr
@@ -93,7 +93,7 @@ def test_repeated_build_keeps_complete_copy_and_live_identity_gate_avoids_parsin
 
 def test_adoption_and_catalogue_route_survive_the_cloud_cells_log_redaction(vault, monkeypatch, caplog):
     """A cloud cell blanks every plain log line, so these events are the only log evidence of adoption and of a full parse."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     privacy_log.install_hosted_log_redaction()
     caplog.set_level(logging.INFO)
     _stage(vault)
@@ -114,7 +114,7 @@ def test_second_process_declines_without_replacing_stable_build_lock(vault):
         lock = store.path.parent / reserved_paths.LEXICAL_STAGED_LOCK
         inode = lock.stat().st_ino
         run = subprocess.run(
-            [sys.executable, "-m", "exomem.catalogue_prewarm", "--vault", str(vault)],
+            [sys.executable, "-m", "evermatter.catalogue_prewarm", "--vault", str(vault)],
             capture_output=True, text=True, timeout=30,
         )
         assert run.returncode == 0, run.stderr
@@ -128,8 +128,8 @@ def test_store_mode_entrypoint_changes_no_shared_file(vault):
     """A store-mode cell must not create a file catalogue or run another store's migrations."""
     from conftest import initialize_vault_state_offline
 
-    from exomem import state_migration
-    from exomem.collection_store import connection
+    from evermatter import state_migration
+    from evermatter.collection_store import connection
 
     initialize_vault_state_offline(vault, source="prewarm store-mode fixture")
     with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as writer:
@@ -284,7 +284,7 @@ def test_killed_build_never_leaves_a_torn_adoptable_copy(vault):
 
     code = """import sys, time
 from pathlib import Path
-from exomem import catalogue_prewarm, lexstore
+from evermatter import catalogue_prewarm, lexstore
 original = lexstore.LexicalStore._insert_page
 def pause(self, *args, **kwargs):
     original(self, *args, **kwargs)
@@ -355,3 +355,21 @@ def test_backup_exclusions_cover_the_registry_families_without_excluding_vault_n
             assert any(fnmatch.fnmatchcase("/data/host/.local/state/exomem/state/vault-key/" + name, pattern)
                        for pattern in CATALOGUE_BACKUP_EXCLUDES)
             assert not any(fnmatch.fnmatchcase("/data/vault/" + name, pattern) for pattern in CATALOGUE_BACKUP_EXCLUDES)
+
+
+def test_the_build_marks_a_root_vaults_pages_as_managed(tmp_path):
+    """The build runs in a process of its own. Unbound, it read a `root` vault as `nested` and catalogued every page
+    as outside the managed root; the catalogue identity is the same either way, so boot adoption served it."""
+    vault = tmp_path / "flat"
+    init.init_vault(vault, vault_layout="root")
+    kbdir.unbind()  # the build's process has resolved no vault
+
+    _store, path = _stage(vault)
+
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        flags = dict(conn.execute("SELECT path, in_kb FROM pages"))
+    finally:
+        conn.close()
+    assert flags["index.md"] == 1
+    assert set(flags.values()) == {1}
