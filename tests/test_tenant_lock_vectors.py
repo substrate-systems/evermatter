@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -105,6 +106,19 @@ def test_password_whitespace_is_not_trimmed() -> None:
         assert case["wrap_key_hex"] != case["trimmed_wrap_key_hex"]
         assert case["check_seed_hex"] != case["trimmed_check_seed_hex"]
         assert case["must_differ_from_trimmed"] is True
+
+
+def test_password_compatibility_case_separates_nfkc_from_nfc() -> None:
+    cases = vectors()["password"]["compatibility_cases"]
+    assert [case["name"] for case in cases] == ["compatibility_ligature_and_no_break_space"]
+    for case in cases:
+        nfkc_bytes = unicodedata.normalize("NFKC", case["input"]).encode("utf-8")
+        nfc_bytes = unicodedata.normalize("NFC", case["input"]).encode("utf-8")
+        assert nfkc_bytes != nfc_bytes
+        assert nfkc_bytes.hex() == case["normalised_utf8_hex"]
+        assert nfc_bytes.hex() == case["nfc_utf8_hex"]
+        assert case["argon2id_output_hex"] != case["nfc_argon2id_output_hex"]
+        assert case["must_differ_from_nfc"] is True
 
 
 def test_published_signin_vector_is_reproduced() -> None:

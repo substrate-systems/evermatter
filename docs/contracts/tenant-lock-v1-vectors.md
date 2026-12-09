@@ -8,6 +8,8 @@ The browser module and the node agent must each pass these vectors in their own 
 
 `hkdf.cell_bound_cases` are generic label and info-layout fixtures: their `input_role` is `stand_in_key`, so a wrap-label output there is not an operational wrap key. The operational chains carry `role: purpose_specific_vector` and an `input_role` naming their real input: `real_prf_output`, `real_argon2id_output` or `real_code_bytes`. Wrap negative cases name an exact `expected_failure_stage` of `length`, `format_byte` or `authentication`; an implementation must not accept a length or format refusal as an authentication failure. `wrap_envelopes.transport` is the byte transport form: unpadded base64url is accepted, and the padded form in `refused_cases` must be refused before decoding.
 
+`password.compatibility_cases` holds `compatibility_ligature_and_no_break_space`, a password whose NFC and NFKC forms differ (a U+FB01 ligature and a U+00A0 no-break space), so a client that normalises with NFC instead of NFKC derives a different key and fails.
+
 Regenerate the file from the repository root:
 
 ```

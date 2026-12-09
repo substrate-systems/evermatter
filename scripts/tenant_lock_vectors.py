@@ -501,6 +501,47 @@ def render_vectors() -> dict[str, object]:
             }
         )
 
+    # NFC and NFKC agree on every input above, so this case is what proves a client applies NFKC.
+    compatibility_name = "compatibility_ligature_and_no_break_space"
+    compatibility_input = "neutral-test-\ufb01nal\u00a0phrase"
+    compatibility_output, compatibility_normalised = derive_password(compatibility_input)
+    compatibility_nfc = unicodedata.normalize("NFC", compatibility_input)
+    if compatibility_nfc.encode("utf-8") == compatibility_normalised.encode("utf-8"):
+        raise ValueError("the compatibility password case no longer separates NFC from NFKC")
+    compatibility_nfc_output = Argon2id(
+        salt=ARGON2_SALT,
+        length=32,
+        iterations=3,
+        lanes=4,
+        memory_cost=65536,
+        ad=None,
+        secret=None,
+    ).derive(compatibility_nfc.encode("utf-8"))
+    if compatibility_nfc_output == compatibility_output:
+        raise ValueError("the compatibility password case derives the same key under NFC")
+    compatibility_wrap_key = derive_cell_key(
+        compatibility_output, "evermatter/lock/v1/wrap/password"
+    )
+    compatibility_check_seed = derive_cell_key(
+        compatibility_output, "evermatter/lock/v1/check/password"
+    )
+    password_compatibility_cases = [
+        {
+            "name": compatibility_name,
+            "input": compatibility_input,
+            "nfc_input": compatibility_nfc,
+            "nfc_utf8_hex": compatibility_nfc.encode("utf-8").hex(),
+            "normalised_input": compatibility_normalised,
+            "normalised_utf8_hex": compatibility_normalised.encode("utf-8").hex(),
+            "argon2id_output_hex": compatibility_output.hex(),
+            "nfc_argon2id_output_hex": compatibility_nfc_output.hex(),
+            "wrap_key_hex": compatibility_wrap_key.hex(),
+            "check_seed_hex": compatibility_check_seed.hex(),
+            "check_public_key_hex": ed25519_public_key(compatibility_check_seed).hex(),
+            "must_differ_from_nfc": True,
+        }
+    ]
+
     prf_wrap_key = derive_cell_key(PRF_OUTPUT, "evermatter/lock/v1/wrap/prf")
     recovery_wrap_key = derive_cell_key(RECOVERY_CODE_BYTES, "evermatter/lock/v1/wrap/code")
     contact_wrap_key = derive_cell_key(CONTACT_CODE_BYTES, "evermatter/lock/v1/wrap/code")
@@ -812,6 +853,7 @@ def render_vectors() -> dict[str, object]:
                 "signature_hex": password_signature.hex(),
             },
             "whitespace_cases": password_whitespace_cases,
+            "compatibility_cases": password_compatibility_cases,
             "accepted_parameter_bounds": {
                 "memory_cost_kib": [65536, 262144],
                 "iterations": [3, 8],
