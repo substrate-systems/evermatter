@@ -404,6 +404,10 @@ def _file_steps(endpoint: str, lane: str, *, filename: str | None = None) -> lis
     ]
 
 
+#: What a rerun of the open step says while the upload it opened in that directory is still open.
+ALREADY_OPEN = "An upload of this file is already open here: run the send line to finish it."
+
+
 def _session_steps(
     endpoint: str, *, lane: str, size: int, digest: str, filename: str | None, last: str, arrival: str,
     end_states: str = "",
@@ -456,16 +460,21 @@ def _session_steps(
         {"step": "open",
          "text": (f"From a POSIX shell, open the upload once. {fill}. The line prints the server's HTTP status, and "
                   f"keeps the upload's location and secret in the file {kept} in the current directory, which only "
-                  "you can read: run the send and check lines in the same directory. Opening again in that "
-                  "directory cancels the upload open there. "
+                  "you can read: run the send and check lines in the same directory. While that upload is open, "
+                  "running this line again sends nothing and points to the send line, which finishes it. "
                   "A refusal with `handoff_spent` used up this upload, so ask upload_files again; any other "
                   f"refusal leaves it unspent, so fix what its `reason` names and open again.{arrival}{instead}"),
-         # An upload this line opened here before is cancelled first, so its unsent bytes stop holding the room this
-         # open needs; its answer is ignored. The headers land in a new file, so a refused open keeps the old file.
+         # A rerun after an interruption resumes: while the kept upload still answers, the line spends no token.
+         # Only an answer that the upload is gone (a 4xx other than busy) drops the kept file; no answer, busy or a
+         # server error keeps it, because a live upload's secret cannot be recovered once the file is gone.
          "shell": (f"({reader}umask 077; f={kept}; "
                    f'if [ -f "$f" ]; then l=$(h location < "$f"); s=$(h {secret_names} < "$f"); '
-                   f'[ -n "$l" ] && [ -n "$s" ] && curl -sS -o /dev/null -X DELETE {tus} {secret} {url} '
-                   ">/dev/null 2>&1; fi; "
+                   f'if [ -n "$l" ] && [ -n "$s" ]; then '
+                   f"c=$(curl -sS -o /dev/null -w '%{{http_code}}' -I {tus} {secret} {url}) || exit 1; "
+                   f'case "$c" in 2??) echo {shlex.quote(ALREADY_OPEN)}; exit 0;; '
+                   f"409|5??) echo \"The server cannot say yet whether the upload open here is still open (HTTP $c): "
+                   "run this line again in a minute.\" >&2; exit 1;; esac; fi; "
+                   'rm -f "$f"; fi; '
                    f"b=$(curl -sS -D \"$f.new\" -X POST -H \"Authorization: Bearer <token>\" "
                    f"{tus} -H 'Upload-Length: {size}' "
                    f'-H "Upload-Metadata: filename {name},sha256 {encoded(digest)}" '

@@ -529,8 +529,41 @@ def test_an_open_refused_before_any_session_record_restores_its_ticket(upload_en
 
 
 @needs_shell
-def test_opening_the_same_file_again_cancels_the_upload_open_in_that_directory(upload_env, tmp_path, monkeypatch):  # noqa: F811
-    """Catches a second open that leaves the first session alive, holding its unsent bytes as room until it expires."""
+def test_an_open_run_again_while_its_upload_is_open_spends_no_ticket_and_points_to_the_send_line(
+        upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a rerun of the open line after an interruption that replaces or cancels the upload already open there."""
+    vault, who, *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+    destination = {"lane": "evidence", "scope": "Case", "category": "Recordings"}
+
+    with _listening(receiver) as listener:
+        first = _ask(destination, _DATA)
+        first_steps = {step["step"]: step for step in first["next"]}
+        opened = _shell(first_steps["open"]["shell"], listener, token=first["token"])
+        assert opened.split(None, 2)[1] == "201", opened
+
+        # The agent asks again for the same file and runs the new reply's open line in the same directory.
+        again = _ask(destination, _DATA)
+        again_steps = {step["step"]: step for step in again["next"]}
+        rerun = _shell(again_steps["open"]["shell"], listener, token=again["token"])
+        assert rerun.strip() == upload_handoff.ALREADY_OPEN
+        with principal.request_scope(who):
+            status = commands.op_transfer_artifact(vault, operation="status", status=again["status"])
+        assert status["state"] == "not_received", status
+
+        sent = _shell(first_steps["send"]["shell"], listener, file=str(original))
+        assert sent.strip() == f"sent {len(_DATA)} of {len(_DATA)} bytes"
+        deadline = time.monotonic() + 60
+        while (state := json.loads(_shell(first_steps["check"]["shell"], listener)))["state"] != "committed":
+            assert state["state"] != "failed" and time.monotonic() < deadline, state
+            time.sleep(0.05)
+
+
+@needs_shell
+def test_an_open_run_again_after_its_upload_is_gone_opens_a_new_one(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a rerun of the open line that trusts a kept file whose upload no longer exists, and so never opens."""
     *_, receiver = upload_env
     _small_requests(upload_env, monkeypatch)
     original = tmp_path / "recording.bin"
@@ -541,19 +574,14 @@ def test_opening_the_same_file_again_cancels_the_upload_open_in_that_directory(u
         first = _ask(destination, _DATA)
         first_steps = {step["step"]: step for step in first["next"]}
         _shell(first_steps["open"]["shell"], listener, token=first["token"])
-        kept = next(Path.cwd().glob(".evermatter-upload-*"))
-        headers = dict(line.split(": ", 1) for line in kept.read_text().splitlines()[1:] if ": " in line)
-        headers = {name.lower(): value for name, value in headers.items()}
-        first_url = "http://{}:{}".format(*listener) + headers["location"]
-        secret = next(value for name, value in headers.items() if name.endswith("-upload-secret"))
-        first_secret = {upload_sessions.SECRET_HEADER: secret,
-                        "Tus-Resumable": upload_sessions.TUS_VERSION}
+        # The first upload is cancelled out of band; its kept file stays in the directory.
+        _shell(first_steps["check"]["shell"].replace("curl -sS", "curl -sS -X DELETE", 1), listener)
+        assert list(Path.cwd().glob(".evermatter-upload-*"))
 
         second = _ask(destination, _DATA)
         second_steps = {step["step"]: step for step in second["next"]}
         opened = _shell(second_steps["open"]["shell"], listener, token=second["token"])
         assert opened.split(None, 2)[1] == "201", opened
-        assert httpx.head(first_url, headers=first_secret).status_code == 404
 
         sent = _shell(second_steps["send"]["shell"], listener, file=str(original))
         assert sent.strip() == f"sent {len(_DATA)} of {len(_DATA)} bytes"
