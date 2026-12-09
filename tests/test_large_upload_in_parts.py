@@ -511,8 +511,7 @@ def test_an_open_refused_before_any_session_record_restores_its_ticket(upload_en
         first = _ask(destination, _DATA)
         first_steps = {step["step"]: step for step in first["next"]}
         _shell(first_steps["open"]["shell"], listener, token=first["token"])
-        # Other bytes, so the second open keeps its own session file and leaves the first upload open.
-        second = _ask(destination, _DATA[::-1], "second.bin")
+        second = _ask(destination, _DATA, "second.bin")
         second_steps = {step["step"]: step for step in second["next"]}
         refused = _shell(second_steps["open"]["shell"], listener, token=second["token"])
 
@@ -589,6 +588,82 @@ def test_an_open_run_again_after_its_upload_is_gone_opens_a_new_one(upload_env, 
         while (state := json.loads(_shell(second_steps["check"]["shell"], listener)))["state"] != "committed":
             assert state["state"] != "failed" and time.monotonic() < deadline, state
             time.sleep(0.05)
+
+
+@needs_shell
+def test_an_open_run_again_after_every_byte_is_sent_points_to_the_check_line(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a rerun of the open line that sends the agent back to the send line when only the commit remains."""
+    *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+    destination = {"lane": "evidence", "scope": "Case", "category": "Recordings"}
+
+    with _listening(receiver) as listener:
+        first = _ask(destination, _DATA)
+        first_steps = {step["step"]: step for step in first["next"]}
+        _shell(first_steps["open"]["shell"], listener, token=first["token"])
+        sent = _shell(first_steps["send"]["shell"], listener, file=str(original))
+        assert sent.strip() == f"sent {len(_DATA)} of {len(_DATA)} bytes"
+
+        again = _ask(destination, _DATA)
+        again_steps = {step["step"]: step for step in again["next"]}
+        rerun = _shell(again_steps["open"]["shell"], listener, token=again["token"])
+        assert rerun.strip() == upload_handoff.ALL_SENT
+
+        deadline = time.monotonic() + 60
+        while (state := json.loads(_shell(first_steps["check"]["shell"], listener)))["state"] != "committed":
+            assert state["state"] != "failed" and time.monotonic() < deadline, state
+            time.sleep(0.05)
+
+
+@needs_shell
+def test_an_open_for_the_same_file_to_another_destination_opens_its_own_upload(upload_env, monkeypatch):  # noqa: F811
+    """Catches an open that resumes an upload of the same bytes bound for another destination, which saves it there."""
+    *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+
+    with _listening(receiver) as listener:
+        first = _ask({"lane": "evidence", "scope": "Case", "category": "Recordings"}, _DATA)
+        first_steps = {step["step"]: step for step in first["next"]}
+        _shell(first_steps["open"]["shell"], listener, token=first["token"])
+
+        other = _ask({"lane": "evidence", "scope": "Case", "category": "Exhibits"}, _DATA)
+        other_steps = {step["step"]: step for step in other["next"]}
+        opened = _shell(other_steps["open"]["shell"], listener, token=other["token"])
+
+    assert opened.split(None, 2)[1] == "201", opened
+    assert len(list(Path.cwd().glob(".evermatter-upload-*"))) == 2
+
+
+@needs_shell
+def test_an_open_run_again_while_the_server_is_busy_keeps_the_open_upload(upload_env, monkeypatch):  # noqa: F811
+    """Catches a rerun of the open line that drops a live upload's only secret on a rate-limited answer."""
+    vault, who, *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    destination = {"lane": "evidence", "scope": "Case", "category": "Recordings"}
+
+    def rate_limited(*args, **kwargs):
+        raise upload_sessions.SessionError("UPLOAD_SESSION_BUSY", "too many requests for this upload", 429)
+
+    with _listening(receiver) as listener:
+        first = _ask(destination, _DATA)
+        first_steps = {step["step"]: step for step in first["next"]}
+        _shell(first_steps["open"]["shell"], listener, token=first["token"])
+        kept = next(Path.cwd().glob(".evermatter-upload-*"))
+        before = kept.read_bytes()
+
+        again = _ask(destination, _DATA)
+        again_steps = {step["step"]: step for step in again["next"]}
+        monkeypatch.setattr(upload_sessions, "held_offset", rate_limited)
+        with pytest.raises(subprocess.CalledProcessError) as refused:
+            _shell(again_steps["open"]["shell"], listener, token=again["token"])
+
+    assert "(HTTP 429)" in refused.value.stderr and "run this line again" in refused.value.stderr
+    assert kept.read_bytes() == before
+    with principal.request_scope(who):
+        status = commands.op_transfer_artifact(vault, operation="status", status=again["status"])
+    assert status["state"] == "not_received", status
 
 
 @needs_shell

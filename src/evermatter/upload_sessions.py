@@ -869,13 +869,12 @@ def require_commit_room(vault_root: Path, length: int, target: dict[str, Any]) -
 
     A served cell without an upload floor keeps no room ledger, so there the parts and the commit's
     copies meet the volume's free bytes directly, less the bytes other open sessions have still to send.
-    A hold without a destination copies nothing at commit, but the save that redeems it copies the file
-    twice and checks no room on a Cloud cell, so those copies are fenced here.
+    Every Cloud session's file reaches the vault through a save that copies it at least twice and checks
+    no room on a Cloud cell: the save that redeems a hold, or the save on arrival of a destination.
     """
     if not media_capacity.managed_allocations(vault_root):
-        # The redeeming save spools the held file to TMPDIR (the vault's volume on a cell),
-        # then copies that spool into its batch or pool stage: two copies.
-        copies = 2 if _redeemed_later(target) else commit_copy_count(vault_root, target)
+        # Each save spools the file to TMPDIR (the vault's volume on a cell), then copies the spool into its stage.
+        copies = max(2, commit_copy_count(vault_root, target))
         _, unsent = _open_sessions(vault_root, _now())
         room = shutil.disk_usage(vault_root).free - unsent
         if length * (copies + 1) > room:
@@ -919,7 +918,7 @@ def commit_copy_count(vault_root: Path, target: dict) -> int:
     if _redeemed_later(target):
         # The commit links the part into the hold store and copies nothing; a hold that must copy instead,
         # across volumes, checks its own room first. Where the vault keeps an upload floor, the later save checks
-        # the room for the vault's copy; on a Cloud cell `require_commit_room` fences its two copies instead.
+        # the room for the vault's copy; on a Cloud cell `require_commit_room` fences its copies instead.
         return 0
     if target.get("lane") == "source":
         pooled = add.pools_named_original(vault_root, f"artifact{add.source_artifact_suffix(target['filename'])}")

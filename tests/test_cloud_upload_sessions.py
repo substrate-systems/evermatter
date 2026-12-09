@@ -420,6 +420,33 @@ def test_a_held_file_whose_save_copy_does_not_fit_is_refused_before_the_ticket_i
     assert retried.status_code == 201, retried.text
 
 
+def test_a_dataset_saved_on_arrival_whose_save_copies_do_not_fit_is_refused_before_the_ticket_is_spent(
+        session_cell, monkeypatch):
+    """Catches a destination session counted at the commit's one copy, whose save on arrival spools and stages it twice."""
+    key, app, vault = session_cell
+    free = _vault_free_bytes(monkeypatch, vault)
+    # A dataset is never pooled, so the commit itself counts one copy of it.
+    descriptor = _run(app, lambda client: _prepare(
+        client, key, len(DATA), lane="evidence", scope="field-notes", category="media", hold=None,
+        filename="export.csv"))
+    assert "token" in descriptor, descriptor
+    headers = {**_open_request(descriptor["token"]), "Upload-Metadata": ",".join(
+        f"{field} {base64.b64encode(value.encode()).decode()}"
+        for field, value in (("filename", "export.csv"), ("sha256", hashlib.sha256(DATA).hexdigest())))}
+
+    # The parts and one copy fit; the parts and the save's spool and stage copy do not.
+    free["bytes"] = 3 * len(DATA) - 1
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        created = client.post(SESSIONS_URL, headers=headers)
+    assert created.status_code == 507, created.text
+    assert created.json()["code"] == "UPLOAD_SESSION_NO_SPACE"
+
+    free["bytes"] = None
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        retried = client.post(SESSIONS_URL, headers=headers)
+    assert retried.status_code == 201, retried.text
+
+
 def test_a_session_that_fits_alone_is_refused_beside_an_open_sessions_unsent_bytes(session_cell, monkeypatch):
     """Catches two sessions each admitted against the whole free room, whose parts together overfill the volume."""
     key, app, vault = session_cell

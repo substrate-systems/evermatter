@@ -90,7 +90,7 @@ A file larger than the 101 MiB one-request cap goes in parts through an upload
 session. `cloudGateway.uploadSessions.cellIds` lists the upload cells that also
 serve sessions; each must also be in `uploadCellIds`. It is empty by default.
 `maxGiB` (default 4) is the largest file one session commits. It is a ceiling,
-not a promise: a held file needs about three times its size free on the cell's
+not a promise: a file needs about three times its size free on the cell's
 volume, for its parts and the two copies its save makes, so the cell's room
 bounds a file to about a third of its free bytes:
 
@@ -110,7 +110,7 @@ them 404, so the agent's upload fails. Roll out in this order:
 4. Add the other upload cells to `cellIds` and upgrade the chart.
 
 The cell's room bounds a file to about a third of the volume's free bytes, less
-the bytes that other open sessions have still to send, because a held file
+the bytes that other open sessions have still to send, because a file
 needs room for its parts and the two copies its save makes. A file above that bound is
 refused before any byte moves: the session's open answers
 `507 UPLOAD_SESSION_NO_SPACE` with the largest file the cell can take now, and

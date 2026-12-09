@@ -406,11 +406,13 @@ def _file_steps(endpoint: str, lane: str, *, filename: str | None = None) -> lis
 
 #: What a rerun of the open step says while the upload it opened in that directory is still open.
 ALREADY_OPEN = "An upload of this file is already open here: run the send line to finish it."
+#: What that rerun says once the open upload has every byte, so only its commit and the check line remain.
+ALL_SENT = "That upload already has all its bytes: run the check line."
 
 
 def _session_steps(
     endpoint: str, *, lane: str, size: int, digest: str, filename: str | None, last: str, arrival: str,
-    end_states: str = "",
+    end_states: str = "", destination: dict | None = None, hold: bool = False,
 ) -> list[dict]:
     """The curl steps that send a file in parts through an upload session, for a client with only a shell.
 
@@ -419,11 +421,14 @@ def _session_steps(
     read them from there, so the agent never copies them (a Cloud secret runs to about 1,600 characters).
     Run again, the send step asks the server where it stopped and resumes there. `last` says what the
     committed state's `receipt` is, and `arrival` what the server does when the last part arrives.
+    `destination` and `hold` are what the ticket carries about where the file goes.
     """
     base = endpoint.removesuffix("/upload")
     tus = f"-H 'Tus-Resumable: {upload_sessions.TUS_VERSION}'"
-    # The digest is known before the open, so every line names the same file without the agent's help.
-    kept = f".evermatter-upload-{digest[:16]}"
+    # Everything the ticket fixes about the upload names its file, so a rerun resumes only the same upload:
+    # the same bytes for another destination, lane or name get a session of their own.
+    ticket = {"lane": lane, "destination": destination, "hold": hold, "filename": filename, "sha256": digest}
+    kept = f".evermatter-upload-{hashlib.sha256(json.dumps(ticket, sort_keys=True).encode()).hexdigest()[:16]}"
 
     # `h NAME...` prints the first of the named headers from a header dump on its input: the name matches in any
     # case, and a trailing CR is dropped.
@@ -461,18 +466,23 @@ def _session_steps(
          "text": (f"From a POSIX shell, open the upload once. {fill}. The line prints the server's HTTP status, and "
                   f"keeps the upload's location and secret in the file {kept} in the current directory, which only "
                   "you can read: run the send and check lines in the same directory. While that upload is open, "
-                  "running this line again sends nothing and points to the send line, which finishes it. "
+                  "running this line again sends nothing and points to the send line, which finishes it, or to the "
+                  "check line once every byte has arrived. "
                   "A refusal with `handoff_spent` used up this upload, so ask upload_files again; any other "
                   f"refusal leaves it unspent, so fix what its `reason` names and open again.{arrival}{instead}"),
          # A rerun after an interruption resumes: while the kept upload still answers, the line spends no token.
-         # Only an answer that the upload is gone (a 4xx other than busy) drops the kept file; no answer, busy or a
-         # server error keeps it, because a live upload's secret cannot be recovered once the file is gone.
+         # Only an answer that the upload is gone (a 4xx other than busy or rate-limited) drops the kept file; no
+         # answer, busy, rate-limited or a server error keeps it, because a live upload's secret cannot be recovered
+         # once the file is gone.
          "shell": (f"({reader}umask 077; f={kept}; "
                    f'if [ -f "$f" ]; then l=$(h location < "$f"); s=$(h {secret_names} < "$f"); '
                    f'if [ -n "$l" ] && [ -n "$s" ]; then '
-                   f"c=$(curl -sS -o /dev/null -w '%{{http_code}}' -I {tus} {secret} {url}) || exit 1; "
-                   f'case "$c" in 2??) echo {shlex.quote(ALREADY_OPEN)}; exit 0;; '
-                   f"409|5??) echo \"The server cannot say yet whether the upload open here is still open (HTTP $c): "
+                   f"r=$(curl -sS -I {tus} {secret} {url}) || exit 1; "
+                   "c=$(printf '%s\\n' \"$r\" | awk 'NR == 1 { print $2 }'); "
+                   'o=$(printf %s "$r" | h upload-offset); n=$(printf %s "$r" | h upload-length); '
+                   f'case "$c" in 2??) if [ -n "$o" ] && [ "$o" = "$n" ]; then echo {shlex.quote(ALL_SENT)}; '
+                   f"else echo {shlex.quote(ALREADY_OPEN)}; fi; exit 0;; "
+                   "409|429|5??) echo \"The server cannot say yet whether the upload open here is still open (HTTP $c): "
                    "run this line again in a minute.\" >&2; exit 1;; esac; fi; "
                    'rm -f "$f"; fi; '
                    f"b=$(curl -sS -D \"$f.new\" -X POST -H \"Authorization: Bearer <token>\" "
@@ -723,7 +733,8 @@ def prepare_upload(
                 last = "names the kept Source"
                 arrival = "The server keeps the Source as its last part arrives."
             steps = _session_steps(endpoint, lane=lane, size=size_bytes, digest=expected, filename=filename, last=last,
-                                   arrival=arrival, end_states=_STATUS_ENDINGS if saved_to is not None else "")
+                                   arrival=arrival, end_states=_STATUS_ENDINGS if saved_to is not None else "",
+                                   destination=saved_to, hold=resumable_hold)
             if lane == held_uploads.IMPORT_LANE:
                 steps.append(_import_steps(token, endpoint)[1])
             elif resumable_hold and saved_to is None:
