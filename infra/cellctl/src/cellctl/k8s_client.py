@@ -111,6 +111,7 @@ from .state import (
     MediaCensus,
     MediaCollection,
     MediaStorage,
+    NewestEtcdSnapshots,
     NodeCustody,
     PodPlacement,
     ResticVerificationJob,
@@ -450,23 +451,42 @@ class ClusterClient:
             raise ValueError("cellctl relays grants only into its deletions ConfigMap")
         self.apply(manifest)
 
-    def list_node_snapshots(self) -> list[datetime | None]:
-        """make-cloud-cells-operator-resistant D2: the creation time of each K3s etcd snapshot record that no
-        bucket holds, None where a record shows none or an unreadable one. A record with `spec.s3` is a copy in the
-        snapshot bucket, which has its own retention window. Raises on a failed page, so a partial list never
-        passes for the whole one. The chart grants `list` on `etcdsnapshotfiles`."""
+    def _etcd_snapshot_records(self):
+        """Every K3s etcd snapshot record. Raises on a failed page, so a partial list never passes for the whole
+        one. The chart grants `list` on `etcdsnapshotfiles`."""
 
-        taken: list[datetime | None] = []
         continuation = None
         while True:
             page = self._custom.list_cluster_custom_object(
                 "k3s.cattle.io", "v1", "etcdsnapshotfiles", limit=500, _continue=continuation)
-            for record in page.get("items") or []:
-                if (record.get("spec") or {}).get("s3") is None:
-                    taken.append(_snapshot_creation_time(record))
+            yield from page.get("items") or []
             continuation = (page.get("metadata") or {}).get("continue")
             if not continuation:
-                return taken
+                return
+
+    def list_node_snapshots(self) -> list[datetime | None]:
+        """make-cloud-cells-operator-resistant D2: the creation time of each K3s etcd snapshot record that no
+        bucket holds, None where a record shows none or an unreadable one. A record with `spec.s3` is a copy in the
+        snapshot bucket, which has its own retention window."""
+
+        return [_snapshot_creation_time(record) for record in self._etcd_snapshot_records()
+                if (record.get("spec") or {}).get("s3") is None]
+
+    def newest_etcd_snapshots(self) -> NewestEtcdSnapshots:
+        """The etcd snapshot-age alert's input: when the newest usable snapshot of each kind was taken. A usable
+        record is `readyToUse` with a readable creation time: K3s also records a failed snapshot or upload, and
+        counting that would show a stopped schedule as fresh."""
+
+        node_local = bucket = None
+        for record in self._etcd_snapshot_records():
+            taken = _snapshot_creation_time(record)
+            if (record.get("status") or {}).get("readyToUse") is not True or taken is None:
+                continue
+            if (record.get("spec") or {}).get("s3") is None:
+                node_local = max(taken, node_local or taken)
+            else:
+                bucket = max(taken, bucket or taken)
+        return NewestEtcdSnapshots(node_local=node_local, bucket=bucket)
 
     def media_edge_evidence(self, url: str) -> EdgeEvidence:
         return read_edge_evidence(url)
