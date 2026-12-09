@@ -10,10 +10,14 @@
 #
 # Environment (defaults in brackets):
 #   WORKTREE   checkout under test                     [this script's repository]
-#   CASE_SET   dev-smoke | dev-cpu | heldout | heldout-2 | heldout-3 (required)
+#   CASE_SET   dev-smoke | dev-cpu | heldout | heldout-2 | heldout-3 | map (required)
 #   ONLY       space-separated case ids; restricts every arm in every built dir
 #              (split a long case set over several dispatches; decide merges the
 #              disjoint same-label files into one draw)
+#   MAPS       map set only: the maps to run                [EW E]
+#   SETTINGS   map set only: map-settings.json names        [every setting in the grid]
+#   MAP_BASELINE  map set only: rerun | skip; rerun runs S0-cpu on the heldout-2 CPU
+#              scope as built, the part 4 baseline of the CPU class   [skip]
 #   THREADS    fixed thread count for every CPU arm    [4]
 #   ROOT       FLEURS download cache and the built cases [/tmp/speech-languages/fleurs]
 #   STANDIN    the base-code copy (README "Stand-in arms") [$ROOT/standin]
@@ -39,11 +43,16 @@
 #               the CPU scope; gate O does not run, so O0 and O1 are skipped
 #   heldout-3   recipes-heldout-3.json, the third run's dispatch; protocol-heldout-3.md
 #               keeps protocol 2's gates, so it runs and decides as heldout-2 does
+#   map         the language map probe (README "Language map probe"): builds the dev,
+#               mono-long, heldout and heldout-2 recipes as built and with --trim, runs
+#               each map in MAPS over the scored subset (and, as built, over the
+#               heldout-2 CPU scope, the part 4 timing cases), all SETTINGS in one
+#               process per directory, then map-score writes map-summary.json
 set -euo pipefail
 
 RUNS=${1:?"usage: ci-cpu.sh RUNS_DIR"}
 WORKTREE=${WORKTREE:-$(git -C "$(dirname "$0")/../.." rev-parse --show-toplevel)}
-CASE_SET=${CASE_SET:?"set CASE_SET to dev-smoke, dev-cpu, heldout, heldout-2 or heldout-3"}
+CASE_SET=${CASE_SET:?"set CASE_SET to dev-smoke, dev-cpu, heldout, heldout-2, heldout-3 or map"}
 ONLY=${ONLY:-}
 THREADS=${THREADS:-4}
 ROOT=${ROOT:-/tmp/speech-languages/fleurs}
@@ -75,6 +84,12 @@ build() { # recipes-file out-dir [only ids...]
     [ -f "$out/manifest.json" ] && { log "$out exists"; return; }
     "$PY" -I "$BENCH/run.py" build --recipes "$BENCH/$recipes" --root "$ROOT" --out "$out" ${@:+--only "$@"}
 }
+build_trim() { # recipes-file out-dir: the --trim build; its join check fails the build
+    local recipes=$1 out=$2
+    BUILT_DIRS+=("$out")
+    [ -f "$out/manifest.json" ] && { log "$out exists"; return; }
+    "$PY" -I "$BENCH/run.py" build --recipes "$BENCH/$recipes" --root "$ROOT" --out "$out" --trim
+}
 PROTOCOL=1
 case "$CASE_SET" in
     dev-smoke)
@@ -90,6 +105,11 @@ case "$CASE_SET" in
     heldout-2 | heldout-3)
         build "recipes-$CASE_SET.json" "$ROOT/cases/$CASE_SET"
         PROTOCOL=2 ;;  # run 3 changes no gate (protocol-heldout-3.md section 2)
+    map)  # the recipe files the probe's scored subset and timing cases come from
+        for name in dev mono-long heldout heldout-2; do
+            build "recipes-$name.json" "$ROOT/cases/$name"
+            build_trim "recipes-$name.json" "$ROOT/cases/$name-trim"
+        done ;;
     *) die "unknown CASE_SET $CASE_SET" ;;
 esac
 
@@ -112,6 +132,15 @@ only = set(os.environ['ONLY'].split())  # a dispatch input: read here, never pas
 print(' '.join(sorted(cid for cid in ids if not only or cid in only)))"
 }
 tag_of() { echo -n "$1" | sha256sum | cut -c1-8; }
+map_ids_in_dir() { # cases-dir with-scope -> the scored ids (plus the CPU scope when with-scope is 1), by ONLY
+    ONLY="$ONLY" "$PY" -c "import os, sys; sys.path.insert(0, '$BENCH'); import run
+cases, _ = run.load_cases(run.Path('$1'))
+ids = set(run.scored_ids(cases, run.load_json(run.MAP_PARTS)))
+if '$2' == '1':
+    ids |= set(run.cpu_scope_ids(cases, '$1'))
+only = set(os.environ['ONLY'].split())  # a dispatch input: read here, never pasted into the source
+print(' '.join(sorted(cid for cid in ids if not only or cid in only)))"
+}
 
 run_arm() { # bench arm label cases-dir ids extra...
     local bench=$1 arm=$2 label=$3 dir=$4 ids=$5; shift 5
@@ -124,6 +153,47 @@ run_arm() { # bench arm label cases-dir ids extra...
 }
 
 mkdir -p "$RUNS"
+if [ "$CASE_SET" = map ]; then
+    # The map runs from the checkout under test: the base code's policy has no batched.vad.
+    MAPS=${MAPS:-"EW E"}
+    SETTINGS=${SETTINGS:-$("$PY" -c "import json; print(' '.join(json.load(open('$BENCH/map-settings.json'))['settings']))")}
+    MAP_BASELINE=${MAP_BASELINE:-skip}
+    for kind in $MAPS; do
+        for dir in "${BUILT_DIRS[@]}"; do
+            name=$(basename "$dir")
+            ids=$(map_ids_in_dir "$dir" "$([ "$name" = heldout-2 ] && echo 1 || echo 0)")
+            [ -n "$ids" ] || { log "map $kind on $name: nothing in scope, skipping"; continue; }
+            log "map $kind on $name [$ids]"
+            # one process per directory: the settings share the readings, each charged as if alone
+            "$PY" -I "$BENCH/run.py" map --map "$kind" --setting $SETTINGS --cases "$dir" --device cpu \
+                --threads "$THREADS" --only $ids --out "$RUNS/map-$name-{map}-{setting}-{device}-$(tag_of "$ids").jsonl" \
+                || log "map $kind on $name failed; the summary reports what ran"
+        done
+    done
+    baseline=()
+    case "$MAP_BASELINE" in
+        rerun)
+            dir="$ROOT/cases/heldout-2"
+            run_arm "$STANDIN_BENCH" A0 S0-cpu "$dir" "$(scope_in_dir "$dir")" --force-sequential
+            mapfile -t baseline < <(ls "$RUNS"/heldout-2-S0-cpu-*.jsonl 2>/dev/null || true) ;;
+        skip) ;;
+        *) die "MAP_BASELINE is rerun or skip, not $MAP_BASELINE" ;;
+    esac
+    MAP_FILES=$(ls "$RUNS"/map-*.jsonl 2>/dev/null || true)
+    [ -n "$MAP_FILES" ] || die "no map run files were written"
+    "$PY" -I "$BENCH/run.py" map-score --cases "${BUILT_DIRS[@]}" --runs $MAP_FILES \
+        ${baseline[@]:+--baseline "${baseline[@]}"} --out "$RUNS/map-summary.json" > "$RUNS/map-summary.txt" 2>&1 || true
+    CASE_SET="$CASE_SET" ONLY="$ONLY" THREADS="$THREADS" MAPS="$MAPS" SETTINGS="$SETTINGS" \
+        MAP_BASELINE="$MAP_BASELINE" HEAD="$HEAD" BASE="$BASE" python3 - "$RUNS/suite.json" <<'EOF'
+import json, os, sys
+env = os.environ
+json.dump({"case_set": env["CASE_SET"], "only": env["ONLY"] or None, "threads": int(env["THREADS"]),
+           "maps": env["MAPS"].split(), "settings": env["SETTINGS"].split(), "map_baseline": env["MAP_BASELINE"],
+           "head": env["HEAD"], "base": env["BASE"]}, open(sys.argv[1], "w"), indent=1)
+EOF
+    log "map runs and map-summary.json under $RUNS"
+    exit 0
+fi
 for dir in "${BUILT_DIRS[@]}"; do
     scope=$(scope_in_dir "$dir")
     all=$(ids_in_dir "$dir")

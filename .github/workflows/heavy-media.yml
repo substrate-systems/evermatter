@@ -18,7 +18,8 @@ on:
           speech-cpu case set: dev-smoke (two short dev cases, always under the
           job timeout), dev-cpu (the development counterparts of amendments 14-15),
           heldout, heldout-2 or heldout-3 (for the section 8 driver's dispatch only —
-          it builds the held-out set)
+          it builds the held-out set), or map (the language map probe over its scored
+          subset, as built and trimmed; README "Language map probe")
         required: false
         type: choice
         default: dev-smoke
@@ -28,6 +29,7 @@ on:
           - heldout
           - heldout-2
           - heldout-3
+          - map
       only:
         description: >-
           speech-cpu: restrict every arm to these space-separated case ids; splits a
@@ -38,6 +40,24 @@ on:
         description: "speech-cpu: fixed CPU thread count for every arm"
         required: false
         default: "4"
+      maps:
+        description: "speech-cpu map: the space-separated maps to run (EW, E)"
+        required: false
+        default: "EW E"
+      settings:
+        description: "speech-cpu map: space-separated map-settings.json names; empty runs every setting"
+        required: false
+        default: ""
+      map_baseline:
+        description: >-
+          speech-cpu map: rerun S0-cpu on the heldout-2 CPU scope as the part 4
+          baseline, or skip it (part 4 of the CPU class then reads untested)
+        required: false
+        type: choice
+        default: skip
+        options:
+          - skip
+          - rerun
 
 jobs:
   media-e2e:
@@ -110,12 +130,18 @@ jobs:
           key: speech-cpu-${{ hashFiles('benchmarks/speech_languages/recipes-*.json', 'uv.lock') }}
           restore-keys: speech-cpu-
       - name: Install the media extra
-        run: uv sync --frozen --extra media
+        env:
+          # the language map's ECAPA screen comes through speechbrain, in the diarization extra
+          MAP_EXTRA: ${{ inputs.cases == 'map' && '--extra diarization' || '' }}
+        run: uv sync --frozen --extra media $MAP_EXTRA
       - name: Run the CPU arms
         env:
           CASE_SET: ${{ inputs.cases }}
           ONLY: ${{ inputs.only }}
           THREADS: ${{ inputs.threads }}
+          MAPS: ${{ inputs.maps }}
+          SETTINGS: ${{ inputs.settings }}
+          MAP_BASELINE: ${{ inputs.map_baseline }}
           XDG_STATE_HOME: /tmp/speech-languages/xdg-state
         run: benchmarks/speech_languages/ci-cpu.sh /tmp/speech-languages/runs
       - name: Upload run files and decision
@@ -123,6 +149,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: speech-cpu-runs
+          name: ${{ inputs.cases == 'map' && 'speech-map-runs' || 'speech-cpu-runs' }}
           path: /tmp/speech-languages/runs/
           retention-days: 30

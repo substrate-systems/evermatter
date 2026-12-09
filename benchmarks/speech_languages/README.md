@@ -11,16 +11,23 @@ the arms before the product changes.
 
 | Path | What |
 |---|---|
-| `run.py` | One script, three subcommands: `build`, `run`, `score` |
+| `run.py` | One script; `run.py --help` lists its subcommands |
 | `recipes-dev.json` | 27 development cases (FLEURS `dev` split), four of them switching into languages the model detects with low confidence. Iterate against these |
 | `recipes-heldout.json` | 32 held-out cases (FLEURS `test` split, language pairs that dev does not use, including one close pair, two switches into languages the model may detect with low confidence, and three long one-language recordings) |
 | `recipes-mono-long.json` | 6 development cases of about ten minutes each, one language per case (category `monolingual_long`, FLEURS `dev` split, languages that held-out does not use). Build with `--out <root>/cases/mono-long` |
 | `recipes-heldout-2.json` | 171 held-out cases for the second decision run (FLEURS `test` split, seed 20261207). Its `exclude` lists every sentence id the three earlier recipes and the language screen used; `spent_ids.py` regenerates the earlier recipes' part |
 | `recipes-heldout-3.json` | 171 held-out cases for the third decision run (FLEURS `test` split, seed 20261209). Its `exclude` adds every sentence id `recipes-heldout-2.json` used |
 | `gen_recipes_heldout.py` | Draws a held-out run's recipes (`heldout --run heldout-2` or `--run heldout-3`) and the language screen's recipe (`screen`) |
+| `language_map.py` | The language map stand-in behind `run.py map`: units, screen, main language, runs and boundaries |
+| `map_score.py` | The language map's kill parts and reports behind `run.py map-score` |
+| `map-settings.json` | The map's settings grid, committed before any map ran |
+| `map-parts.json` | The kill parts: which categories or case ids each part scores, its bar, and the report categories |
+| `ecapa-labels.json` | The ECAPA language model, pinned by revision, and its labels that differ from Whisper's codes |
+| `ascend.json` | The ASCEND test split, pinned by revision, and its labels as Whisper codes |
 
 Python standard library, numpy and the checkout's own environment (faster-whisper, ctranslate2,
-`huggingface_hub`). The harness adds no dependency. Nothing here ships in the wheel.
+`huggingface_hub`). The language map's ECAPA screen also needs speechbrain, from the checkout's
+`diarization` extra. The harness adds no dependency. Nothing here ships in the wheel.
 
 ## Licences and data
 
@@ -31,6 +38,10 @@ Python standard library, numpy and the checkout's own environment (faster-whispe
 - faster-whisper and the Whisper model weights are MIT licensed.
 - The reference text is the FLEURS `transcription` column, which is source truth. The harness never takes
   an expected value from a model's output.
+- ASCEND (`CAiRE/ASCEND`, CC BY-SA 4.0) is for development only and is never redistributed.
+  `build-ascend` downloads it under `/tmp/speech-languages/ascend/`.
+- The ECAPA language model (`speechbrain/lang-id-voxlingua107-ecapa`) is Apache-2.0 licensed.
+- Keyed owner clips are private. They and the cases built from them stay outside the repository.
 
 ## Held-out rule
 
@@ -212,6 +223,62 @@ run used. The steps are the second run's, with the third set:
 2. Run the GPU half with `RECIPES=benchmarks/speech_languages/recipes-heldout-3.json`; the driver then dispatches `cases=heldout-3`, or prints that dispatch.
 3. Dispatch the CPU half with `-f cases=heldout-3`.
 4. Decide with `run.py decide --protocol 2`, because the third protocol changes no gate.
+
+## Language map probe
+
+The probe asks whether a cheap language map can find each recording's languages before any text decode.
+`run.py map` builds the map only and decodes no text. Three maps exist:
+
+| Map | Screen | Names the main language and the runs |
+|---|---|---|
+| `W` | Whisper `detect_language` on each unit | Whisper probabilities pooled over the units |
+| `EW` | ECAPA on CPU | One Whisper detection on up to 30 s of the main language, and one per run |
+| `E` | ECAPA on CPU | ECAPA probabilities pooled over the units |
+
+`map-settings.json` holds the settings grid. `map-parts.json` holds the kill parts and their bars.
+Edit those files, not the code, to change a setting or a bar.
+
+1. Build every recipe file as built and trimmed. `--trim` keeps each utterance from its first to its last
+   speech sample and joins them without a gap. Its join check fails the build when too many joins carry a
+   product VAD cut; it then writes `join-check.json` and no manifest.
+
+   `.venv/bin/python -I benchmarks/speech_languages/run.py build --recipes benchmarks/speech_languages/recipes-dev.json --trim`
+
+2. Run a map over a case directory. `--setting` takes one or more grid names; several names share one
+   process's model readings, and each setting is charged as if it ran alone. Name every setting of the grid.
+   `--scored` keeps the cases a kill part scores. `--resume` continues an interrupted run.
+
+   `.venv/bin/python -I benchmarks/speech_languages/run.py map --map W --setting max6-floor0.05 max10-floor0.05 --cases /tmp/speech-languages/fleurs/cases/dev-trim --device cuda --scored --out '/tmp/speech-languages/map-runs/dev-trim-{map}-{setting}-{device}.jsonl'`
+
+3. Time the GPU class on the heldout-2 build as built, every case, with `--a0-peak`. After each map, the
+   same process runs one A0 decode and records its GPU peak.
+4. Build the ASCEND test split with `run.py build-ascend` and map it like any build.
+5. Build keyed owner clips with `run.py build-keyed --clips <private dir> --out <private dir>`. Each clip
+   `<name>.<audio ext>` has a key file `<name>.key.txt`, one line per sentence:
+   `<start in s or m:ss> <Whisper language code> <what was said>`. The command refuses a path inside the repository.
+6. Score every map file with its case builds. `--baseline` takes the class's baseline run files: the A0
+   run on the heldout-2 build for the GPU class, S0-cpu for the CPU class.
+
+   `.venv/bin/python -I benchmarks/speech_languages/run.py map-score --cases <every case dir> --runs <map files> --baseline <A0 run file> --out map-summary.json`
+
+`map-summary.json` holds one group per device class, map and setting. Each group has one row per kill
+part, with its state (pass, fail, incomplete or untested) and failing case ids, and the reports that do
+not gate: boundary error on trimmed switches, the rapid and sustained categories, ASCEND by length, and
+the detection passes a one-language map saves. Its verdict names, per class, the maps and settings that
+pass. Part 5 reads untested until keyed clips are mapped.
+
+Each map run file starts with a `map-run` header: map, setting, its parameters, device, threads, model
+revisions, product VAD settings, `repo_head` and the case manifest's sha256. Then one record per case
+follows: its units with the screen's top five, the main language, the runs with pooled probabilities and
+admission, the boundaries, the language timeline, the passes per instrument and the seconds per phase.
+
+The CPU class runs on CI. The dispatch builds the dev, mono-long, heldout and heldout-2 recipes as built
+and trimmed, then runs maps `EW` and `E` over the scored subset and the heldout-2 CPU scope. With
+`map_baseline=rerun` it also runs S0-cpu on that scope. The artifact is `speech-map-runs`.
+
+`gh workflow run heavy-media.yml --ref <branch> -f suite=speech-cpu -f cases=map -f maps="EW E" -f map_baseline=rerun`
+
+`-f only="<case ids>"` splits the work over several dispatches; `map-score` then reads their files together.
 
 ## Metrics
 
