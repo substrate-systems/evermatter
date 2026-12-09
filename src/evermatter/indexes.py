@@ -1754,8 +1754,8 @@ def released_listing(
     Each is built, not filtered: a filter over the stored text has to understand every Markdown construct the owner
     can type, and each one it missed leaked. Every page name the reader gets is the path that ``released_path`` resolved
     it to, never the stored text: a name can carry text that resolution ignores, such as everything after a `#`.
-    ``log.md`` is the scaffold's head and the heading of each stored entry that ``withholds`` passes and whose names
-    are released (`_released_log`).
+    ``log.md`` is the scaffold's head and, for each stored entry that ``withholds`` passes and whose names are
+    released, its date and page (`_released_log`). In a `root` vault every link keeps its full path, not the short form.
 
     An index is the shipped scaffold page of its kind, refreshed with counts over only the pages that ``keep`` admits,
     so that its rows name only types and folders that hold such a page. The stored page adds only the list items of
@@ -1825,7 +1825,12 @@ def released_listing(
             built = _with_released_subfolder_rows(built, owners, owned.notes_by_subfolder)
         return built
 
-    return render_wikilinks_for_vault(_rewritten_in_place(text, _rewrite), vault_root)
+    built = _rewritten_in_place(text, _rewrite)
+    if kbdir.bound().layout is kbdir.Layout.ROOT:
+        # A `root` vault's short link is the shortest text that no other file shares, withheld files included, so its
+        # length would tell the reader that a withheld page has the same name. The full path names the page alone.
+        return built
+    return render_wikilinks_for_vault(built, vault_root)
 
 
 def _holding(folders: Mapping[Path, Mapping[str, int]]) -> dict[Path, dict[str, int]]:
@@ -2022,7 +2027,9 @@ def _released_item(
             if path is None:
                 return None
             shown = _listing_name(path)
-            names.setdefault(shown, f"[[{shown}]]" if link else f"`{shown}`")
+            # A wikilink names the vault-relative path, as the writers do, so that the listing's renderer writes the
+            # vault's own link form; inline code keeps the managed-relative name that `add` and `note` write.
+            names.setdefault(shown, f"[[{path.removesuffix('.md')}]]" if link else f"`{shown}`")
         date = _ITEM_DATE.match(line.strip())
         listed = " ".join(names.values())
         return f"- {date.group(1)} — {listed}" if date else f"- {listed}"
@@ -2067,9 +2074,9 @@ def _spellings(name: str) -> tuple[str, ...]:
 
 
 # The heading that the log writers produce, `## [<stamp>] <op> | <title>` (`vault.prepend_log_entry`, and the
-# `_prepend_log_entry` of `edit`, `link`, `note` and `preserve`, and `_update_log` here): a check of that closed format's
-# shape, not of meaning. Any other line that starts a section is the owner's text. A stamp outside the date shape thins
-# a restricted reader's log, never widens it.
+# `_prepend_log_entry` of `edit`, `link`, `note` and `preserve`, `_prepend_replace_log_entry` of `replace`, and
+# `_update_log` here): a check of that closed format's shape, not of meaning. Any other line that starts a section is
+# the owner's text. A stamp outside the date shape thins a restricted reader's log, never widens it.
 _LOG_ENTRY_HEADING = re.compile(r"## \[(?P<stamp>[^\]\n]+)\] (?P<op>[a-z_\-]+) \| (?P<title>[^\n]+)")
 _LOG_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
 
