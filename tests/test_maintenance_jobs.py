@@ -1841,6 +1841,8 @@ def test_a_reconcile_job_reads_an_unavailable_reference_sidecar_outside_the_vaul
     assert summary["semantic_unit_parents_refreshed"] == len(rels)
     assert held_during_scan and not any(held_during_scan)
     assert memory_refs.ReferenceIndex(vault).available()
+    # The rebuild before the units is the run's reference repair, as the drift check would report it.
+    assert summary["references_refreshed"] == 1
 
 
 def test_the_wide_boundary_switch_makes_a_reconcile_job_hold_the_boundary_for_its_run(

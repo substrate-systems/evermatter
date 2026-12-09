@@ -672,23 +672,27 @@ class ReferenceIndex:
             "malformed": int(malformed),
         }
 
-    def scan_if_unavailable(self, *, between: Callable[[], None] | None = None) -> ReferenceRows | None:
+    def scan_if_unavailable(
+        self, *, between: Callable[[], None] | None = None
+    ) -> ReferenceRows | None:
         """Every page's identity and prior-path rows when the sidecar is unavailable, else None.
 
-        The whole-corpus read of `rebuild_all`, for a caller that must not hold the vault boundary while
-        it runs: it takes no boundary, and `publish_if_unavailable` writes its rows in a hold. `between`
-        runs before each page is read.
+        The whole-corpus read of `rebuild_all`, for a caller that must not hold the vault boundary
+        while it runs: it takes no boundary, and `publish_if_unavailable` writes its rows in a hold.
+        `between` runs before each read of a page, in both passes.
         """
         if self.available():
             return None
         return _scan_rows(self.vault_root, between=between)
 
     def publish_if_unavailable(self, rows: ReferenceRows) -> bool:
-        """Write the rows of `scan_if_unavailable` unless the sidecar became available since; whether it wrote.
+        """Write the rows of `scan_if_unavailable` unless the sidecar became available since.
 
-        A writer that refreshes this sidecar and finds it unavailable rebuilds it from the bytes it
-        committed, so a sidecar that is available now holds that writer's rebuild, which a scan taken
-        before the write must not replace.
+        Returns whether it wrote. A writer whose `refresh_paths` finds the sidecar unavailable
+        rebuilds it, so an available sidecar may hold a rebuild newer than the scan, which must
+        not replace it. A delete (`delete_paths`) rebuilds nothing, so a page deleted during the
+        scan can leave its row here; the reconcile's reference drift check repairs that row in
+        the same run.
         """
         if self.available():
             return False
@@ -2481,8 +2485,10 @@ def replace_identity_row(
         )
 
 
-def _scan_pages(vault_root: Path) -> list[tuple[str, str | None, str, str, str]]:
-    return _scan_directory(vault_root, managed_root(Path(vault_root)))
+def _scan_pages(
+    vault_root: Path, *, between: Callable[[], None] | None = None
+) -> list[tuple[str, str | None, str, str, str]]:
+    return _scan_directory(vault_root, managed_root(Path(vault_root)), between=between)
 
 
 def _scan_rows(
@@ -2499,7 +2505,7 @@ def _scan_rows(
     from . import relayout_record
 
     root = Path(vault_root)
-    identities = _scan_pages(root)
+    identities = _scan_pages(root, between=between)
     relayout = relayout_record.load(root)
     priors: list[PriorRow] = []
     for row in identities:
@@ -2522,7 +2528,7 @@ def _identity_and_bytes(
 
 
 def _scan_directory(
-    vault_root: Path, directory: Path
+    vault_root: Path, directory: Path, *, between: Callable[[], None] | None = None
 ) -> list[tuple[str, str | None, str, str, str]]:
     entries: list[tuple[str, str | None, str, str, str]] = []
     if not directory.is_dir():
@@ -2531,6 +2537,8 @@ def _scan_directory(
     # `rglob("*.md")` matches case-sensitively on POSIX and skipped `.MD` pages.
     markdown = (path for path in directory.rglob("*") if path.suffix.lower() == ".md")
     for path in sorted(markdown):
+        if between is not None:
+            between()
         row = _read_identity(vault_root, path)
         if row is not None:
             entries.append(row)

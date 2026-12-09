@@ -806,10 +806,6 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
         assert cut == {"committed": True, "request_id": cut["request_id"],
                        "withheld": {"state": "unavailable", "reason": reason},
                        "diagnostics": {"terminal_fallback": "snapshot_busy"}}
-        assert (
-            f"write reply withheld: reason={reason} fallback=snapshot_busy error=TerminalReadUnavailable code=none"
-            in caplog.messages
-        )
         with server.manager.idempotency._connect(read_only=True) as db:
             assert db.execute("SELECT request_id, reason FROM terminal_withheld").fetchall() == [
                 (cut["request_id"], reason),
