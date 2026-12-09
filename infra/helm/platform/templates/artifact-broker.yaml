@@ -43,7 +43,7 @@ spec:
               protocol: TCP
           env:
             {{- $proofKeys := .Values.cellOperations.proofPublicKeys }}
-            - name: EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}ARTIFACT_BROKER_PUBLIC_KEY
               {{- if $proofKeys }}
               value: {{ first $proofKeys | quote }}
               {{- else }}
@@ -53,7 +53,7 @@ spec:
                   key: {{ .Values.artifactBroker.publicKeySecretKey }}
               {{- end }}
             {{- if eq (len $proofKeys) 2 }}
-            - name: EXOMEM_ARTIFACT_BROKER_NEXT_PUBLIC_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}ARTIFACT_BROKER_NEXT_PUBLIC_KEY
               value: {{ last $proofKeys | quote }}
             {{- end }}
             - name: TMPDIR

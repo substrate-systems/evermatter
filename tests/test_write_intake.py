@@ -1249,8 +1249,14 @@ def test_an_acknowledgement_pending_source_receipt_keeps_no_signed_link_and_sett
         assert receipt["state"] == "queued" and receipt["committed"] is None, receipt
         # Inspect the open receipt before the first claim lands and the drainer clears its arguments.
         ref = receipt["queued_write"]["ref"].removeprefix(write_intake.REF_PREFIX)
-        with write_intake._store(vault, mode="read") as database:
-            stored = database.execute("SELECT arguments FROM intake WHERE id = ?", (ref,)).fetchone()["arguments"]
+        # The drainer may hold the intake store right now; this read waits for it on the holder's
+        # full budget, since the dispatcher's 50 ms budget would refuse it with MUTATION_BUSY.
+        inspector = threading.current_thread()
+        with monkeypatch.context() as inspecting:
+            inspecting.setattr(writer_lease, "get_manager", lambda: holder if threading.current_thread() in (
+                other_process, inspector) else writer)
+            with write_intake._store(vault, mode="read") as database:
+                stored = database.execute("SELECT arguments FROM intake WHERE id = ?", (ref,)).fetchone()["arguments"]
         assert isinstance(stored, str)
         assert "download_url" not in stored and "files.example" not in stored, stored
     finally:
