@@ -55,7 +55,7 @@ from cellctl.manifests import (  # noqa: E402
     _container_security_context,
     _pod_security_fields,
 )
-from keycustodian.cells import namespace_name  # noqa: E402
+from keycustodian.cells import namespace_names  # noqa: E402
 from platform_upgrade import (  # noqa: E402
     CLOUD_NAMESPACE,
     PLATFORM_NAMESPACE,
@@ -504,7 +504,7 @@ def target_warnings(read: DatabaseRead | str, judge: Judge, census: Census) -> l
                              "until the release verifier records it.")
     # A cell whose StatefulSet is gone restarts on the image it last ran, so a removed image there strands it.
     stranded = [(cell_id, image) for cell_id, image in sorted(read.observed.items())
-                if namespace_name(cell_id) not in census.statefulset_namespaces]
+                if not any(name in census.statefulset_namespaces for name in namespace_names(cell_id))]
     removed = [(cell_id, image) for cell_id, image in stranded if judge.is_removed(image)]
     lines += [f"warning: cell {cell_id} last ran {image}{judge.tag(image)}, which {judge.standing(image)}, and "
               "no StatefulSet of it is in the census. cellctl restarts it on that image, and admission would refuse "

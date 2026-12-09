@@ -142,6 +142,7 @@ JOB_KIND_LABEL = "exomem.io/cell-job"
 JOB_KIND_EXPORT = "export"
 JOB_KIND_EXPORT_PAUSE = "export-pause"
 JOB_KIND_EXPORT_PACK = "export-pack"
+JOB_KIND_IMPORT = "import"
 # Closed Job kind and name protocol for warm-cell-catalogue.
 JOB_KIND_CATALOGUE_BUILD = "catalogue-build"
 CATALOGUE_BUILD_APP_LABEL = "exomem-catalogue-build"
@@ -161,6 +162,7 @@ ORIGINAL_OFFER_DEADLINE_SECONDS = 3600
 # automate-cloud-releases D9: the kubelet pulls the image; the pod needs no
 # egress of its own.
 JOB_KIND_PREPARE = "prepare"
+
 # require-attested-cloud-deploys task 4.9: the one label that asks the deploy tier's Job policy to verify
 # a Job's image. The chart's image-admission profile holds this row (`jobImageCheck`); cellctl's image does
 # not carry the chart's files, so a test pins the two equal. Only the Jobs that run a target release's
@@ -1408,6 +1410,13 @@ def render_cell_manifests(spec: CellManifestSpec) -> list[dict]:
 JOB_KIND_BACKUP = "backup"
 JOB_KIND_RESTORE = "restore"
 JOB_KIND_RESTIC_VERIFY = "restic-verify"
+
+# The closed registry of every Job kind cellctl or the operator restore tooling renders under this label.
+# Admission, egress and label tooling read this one set; a renderer added without its constant fails its test.
+CELL_JOB_KINDS = (
+    JOB_KIND_BACKUP, JOB_KIND_RESTORE, JOB_KIND_RESTIC_VERIFY, JOB_KIND_PREPARE, JOB_KIND_CATALOGUE_BUILD,
+    JOB_KIND_ORIGINAL_OFFER, JOB_KIND_IMPORT, JOB_KIND_EXPORT, JOB_KIND_EXPORT_PAUSE, JOB_KIND_EXPORT_PACK,
+)
 BACKUP_JOB_NAME = "cell-backup"
 RESTORE_JOB_NAME = "cell-restore"
 # The closed Job attempt name and annotations shared by the renderer and observer.
@@ -1431,29 +1440,33 @@ HOURLY_RETENTION_ARGS = ["--keep-hourly", "24", *RETENTION_ARGS]
 # D8: what a backup covers and a restore rewrites. The volume root, including
 # lost+found, is never in scope.
 BACKUP_PATHS = ("/data/vault", "/data/host")
+# A cell keeps its state under the old or the new name until its state moves, so every backup
+# exclude covers both homes; each state-relative name is written once and composes onto each.
+_OLD_STATE_HOME, _NEW_STATE_HOME = "/data/host/.local/state/exomem/", "/data/host/.local/state/evermatter/"
 # Closed SQLite runtime names, anchored outside the vault; no note can match them.
 # Mirrors reserved_paths' families: cellctl is a separate package; test_catalogue_build pins this boundary.
-CATALOGUE_BACKUP_EXCLUDES = tuple(
-    f"/data/host/.local/state/exomem/state/*/{name}{suffix}"
+_CATALOGUE_STATE_NAMES = tuple(
+    f"state/*/{name}{suffix}"
     for name in (".lexical-staged-*.sqlite", ".lexical.sqlite.rebuild-*.tmp")
     for suffix in ("", "-wal", "-shm", "-journal")
 )
+CATALOGUE_BACKUP_EXCLUDES = tuple(_OLD_STATE_HOME + name for name in _CATALOGUE_STATE_NAMES)
 # The face index holds face vectors, which a re-scan rebuilds and no backup may keep. Mirrors the rebuildable
 # `face-index` family; tests/test_face_store.py pins this mirror to the registry.
-FACE_INDEX_BACKUP_EXCLUDES = tuple(
-    f"/data/host/.local/state/exomem/state/*/faces/index.sqlite{suffix}"
+_FACE_INDEX_STATE_NAMES = tuple(
+    f"state/*/faces/index.sqlite{suffix}"
     for suffix in ("", "-wal", "-shm", "-journal")
 )
+FACE_INDEX_BACKUP_EXCLUDES = tuple(_OLD_STATE_HOME + name for name in _FACE_INDEX_STATE_NAMES)
 # restore-original-from-operator-offer D8: a pending kept copy holds an original's full bytes, which the backup already
 # holds in their place. Mirrors `reserved_paths.ORIGINAL_KEPT_COPY_NAMES`; tests/test_cell_original_offer.py pins it.
-ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES = ("/data/host/.local/state/exomem/state/*/original-fixity/*.kept",)
-# A cell keeps its state under the old or the new name until its state moves, so every exclude covers both.
+_KEPT_COPY_STATE_NAMES = ("state/*/original-fixity/*.kept",)
+ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES = tuple(_OLD_STATE_HOME + name for name in _KEPT_COPY_STATE_NAMES)
 # Mirrors `cell_backup`, which excludes under `machine_paths.NAME` and `LEGACY_NAME`; cellctl cannot import it.
-_OLD_STATE_HOME, _NEW_STATE_HOME = "/data/host/.local/state/exomem/", "/data/host/.local/state/evermatter/"
 STATE_BACKUP_EXCLUDES = tuple(
-    pattern.replace(_OLD_STATE_HOME, home, 1)
+    home + name
     for home in (_NEW_STATE_HOME, _OLD_STATE_HOME)
-    for pattern in (*CATALOGUE_BACKUP_EXCLUDES, *FACE_INDEX_BACKUP_EXCLUDES, *ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES)
+    for name in (*_CATALOGUE_STATE_NAMES, *_FACE_INDEX_STATE_NAMES, *_KEPT_COPY_STATE_NAMES)
 )
 
 
@@ -1599,10 +1612,8 @@ def _restic_env(spec: CellManifestSpec, repo: str) -> list[dict]:
     else:
         key_secret, key_id_field, key_secret_field = (
             OBJECT_STORE_KEY_SECRET, OBJECT_STORE_KEY_ID_FIELD, OBJECT_STORE_KEY_SECRET_FIELD)
-    return [
-        # The repository carries chart values (endpoint, bucket); it reaches
-        # restic through its environment, never through the `sh -c` string.
-        {"name": "RESTIC_REPOSITORY", "value": repo},
+    key = [] if not repo else [
+        # A clone restore reads no object store, so it gets no bucket key.
         {
             "name": "AWS_ACCESS_KEY_ID",
             "valueFrom": {"secretKeyRef": {"name": key_secret, "key": key_id_field}},
@@ -1611,6 +1622,12 @@ def _restic_env(spec: CellManifestSpec, repo: str) -> list[dict]:
             "name": "AWS_SECRET_ACCESS_KEY",
             "valueFrom": {"secretKeyRef": {"name": key_secret, "key": key_secret_field}},
         },
+    ]
+    return [
+        # The repository carries chart values (endpoint, bucket); it reaches
+        # restic through its environment, never through the `sh -c` string.
+        {"name": "RESTIC_REPOSITORY", "value": repo},
+        *key,
         {
             "name": "RESTIC_PASSWORD",
             "valueFrom": {"secretKeyRef": {"name": spec.secret_name, "key": "backup-password"}},
@@ -2171,7 +2188,7 @@ def render_import_job(spec: CellManifestSpec, item, phase: str, *, deadline_seco
         {"name": "EXOMEM_IMPORT_RESERVE_BYTES", "value": str(RESERVE_BYTES)},
     ]
     container["env"] = _init_env(spec) + limits + _containment_env(spec)
-    labels = {**_selector_labels(spec), JOB_KIND_LABEL: "import"}
+    labels = {**_selector_labels(spec), JOB_KIND_LABEL: JOB_KIND_IMPORT}
     return {
         "apiVersion": "batch/v1", "kind": "Job",
         "metadata": {"name": job_name(item.import_id, phase), "namespace": spec.namespace,

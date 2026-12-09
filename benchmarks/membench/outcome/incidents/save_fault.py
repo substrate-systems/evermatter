@@ -11,12 +11,18 @@ Modes:
                 dispatched, as a long writer in another process would
   pending_lost  the save raises the arm's own MUTATION_ACKNOWLEDGEMENT_PENDING before it writes anything:
                 the reply cannot confirm it, and it never lands
+  refused       the save is refused for its value before it writes anything. A case does not author this mode:
+                `busy` with `"then": "refused"` (and an optional `refusal` wording) arms it when the hold begins, so the first save is queued by the
+                busy vault and the drainer's replay of it is the one that is refused, as a store refuses a
+                value after the front door accepted it. The call that dispatched the save never takes it: its
+                own gate entry (the preflight runs before it waits for the boundary) is not the replay.
 
 This file imports only the standard library at module level: the launcher runs it by path, before the product.
 """
 
 from __future__ import annotations
 
+import functools
 import importlib.abc
 import inspect
 import json
@@ -27,7 +33,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-MODES = ("busy", "pending_lost")
+MODES = ("busy", "pending_lost", "refused")
 ARMED = "save-fault.json"
 
 
@@ -53,6 +59,8 @@ def _claim(mode: str) -> dict | None:
     except (FileNotFoundError, ValueError):
         return None
     if spec.get("mode") != mode:
+        return None
+    if spec.get("skip_thread") == threading.get_ident():
         return None
     claimant = f"{os.getpid()}.{threading.get_ident()}.json"
     try:
@@ -90,6 +98,22 @@ def _pending_error():
     )
 
 
+def _refusal(spec: dict):
+    """A definite refusal of the save's value: it names the cause and what to change, and nothing was written.
+
+    A case words it with `refusal` (message and remediation) when the corrective save must keep the note's title;
+    without one it names a title clash, which a different title corrects.
+    """
+    from evermatter.cli_ops import OpError
+
+    said = spec.get("refusal") or {}
+    return OpError(
+        "INVALID_ARGUMENT",
+        said.get("message", "title: another note in a different folder already has this title"),
+        said.get("remediation", "Save it again under a different title."),
+    )
+
+
 def _patch_gate(module) -> None:
     """`operation_context` wraps every write's leaf inside the boundary: below the reply code of every arm."""
     real = module.operation_context
@@ -99,6 +123,11 @@ def _patch_gate(module) -> None:
         spec = _claim("pending_lost")
         if spec is not None:
             error = _pending_error()
+            _fired(spec)
+            raise error
+        spec = _claim("refused")
+        if spec is not None:
+            error = _refusal(spec)
             _fired(spec)
             raise error
         with real(*args, **kwargs) as context:
@@ -113,6 +142,10 @@ def _patch_lease(module) -> None:
     # The dispatcher's own named parameters; everything else is the command's arguments, which the arm classifies.
     own = {name for name, p in inspect.signature(real).parameters.items() if p.kind is p.KEYWORD_ONLY}
 
+    # `wraps` keeps the product's signature visible: it reads the dispatcher's own keyword-only names from it
+    # (`invoke_control_arguments`), and without them a queued save would store its control arguments and
+    # fail its replay with a TypeError.
+    @functools.wraps(real)
     def invoke_command(command, *injected, **kwargs):
         from evermatter.commands import invocation_is_read_only
 
@@ -121,10 +154,17 @@ def _patch_lease(module) -> None:
         if spec is not None:
             holder = module.LeaseManager(module.get_manager().config)
             holding = threading.Event()
+            dispatching = threading.get_ident()
 
             def hold() -> None:
                 vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
                 with holder.mutation_guard(vault, request_id="incident-long-writer", operation="semantic edit"):
+                    if spec.get("then") == "refused":
+                        # The dispatching call enters the gate before it waits for the boundary and would take the
+                        # refusal there; skipping its thread leaves it to the first gate entry of another thread,
+                        # which is the drainer's replay of the queued save.
+                        (vault.parent / ARMED).write_text(json.dumps(
+                            {"mode": "refused", "skip_thread": dispatching, "refusal": spec.get("refusal")}))
                     _fired(spec)
                     holding.set()
                     time.sleep(float(spec["seconds"]))

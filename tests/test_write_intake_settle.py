@@ -25,17 +25,19 @@ from evermatter.governance.principal import local_owner_principal, request_scope
 _SERVICE = "https://memory.example.test"
 
 
-def _unknown_remember(vault: Path, number: int, *, target: tuple | None = ()) -> str:
+def _unknown_remember(vault: Path, number: int, *, target: tuple | None = (),
+                      arguments: dict | None = None) -> str:
     """A `remember` whose outcome nobody knows, kept with its arguments.
 
     `target` is its target key: () has none, and None reads it from the arguments as a save does.
+    `arguments` overrides them so the caller can send the identical call again.
     """
     principal = write_intake.principal_record(local_owner_principal(surface="mcp"))
     unknown = kept.keep(
         vault,
         kept.Attempt(
             command="remember",
-            arguments=_remember_kwargs(vault, number),
+            arguments=_remember_kwargs(vault, number) if arguments is None else arguments,
             form="leaf",
             principal=principal,
             surface=None,

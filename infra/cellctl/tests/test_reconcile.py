@@ -18,6 +18,7 @@ import urllib3.exceptions
 
 from cellctl import alerts, db, reconcile
 from cellctl.capacity import CapacityObservation, LocalCapacityObservation
+from cellctl.decide import _identity_conflict
 from cellctl.exports import ExportJob
 from cellctl.imports import StagedObjects
 from cellctl.manifests import STORAGE_CLASS, ResourceSettings, memory_mib, namespace_name
@@ -176,11 +177,8 @@ class FakeClusterGateway:
     def run_job(self, manifest: dict) -> None:
         self.jobs.append(manifest)
 
-    def namespace_absent(self, name: str) -> bool:
-        return name in self.deleted_namespaces
-
-    def pv_absent_for_namespace(self, namespace: str) -> bool:
-        return namespace not in self.pv_claims
+    def cell_volumes_absent(self, cell_id: str) -> bool:
+        return all(name not in self.pv_claims for name in (f"exo-cell-{cell_id}", f"evm-cell-{cell_id}"))
 
     def admission_policy_present(
         self, policy_name: str, binding_name: str, *, param_name: str | None = None, param_selects_all: bool = False
@@ -707,7 +705,7 @@ async def test_namespace_deletion_does_not_wait_for_later_absence_checks(
     def unavailable(*args: object) -> bool:
         raise RuntimeError("later deletion service unavailable")
 
-    monkeypatch.setattr(cluster, "pv_absent_for_namespace", unavailable)
+    monkeypatch.setattr(cluster, "cell_volumes_absent", unavailable)
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
     try:
         await reconcile.reconcile_once(
@@ -754,6 +752,26 @@ def test_deletion_proofs_stop_at_first_remaining_resource(
     assert observation.namespace_absent_confirmed is True
     assert observation.pv_absent_confirmed is (remaining_storage == "staging")
     assert observation.staging_objects_absent_confirmed is False
+
+
+def test_namespace_absence_requires_both_cell_namespace_names() -> None:
+    cluster = FakeClusterGateway()
+    row = _row(volume_id=None)
+
+    for remaining in (ClusterObservation(namespace_exists=True), ClusterObservation(namespace_twin_exists=True)):
+        observation = _augment_deletion_observation(remaining, row, cluster, FakeHetznerVolumeProvider())
+        assert observation.namespace_absent_confirmed is False, remaining
+        assert observation.pv_absent_confirmed is False, remaining
+    assert _augment_deletion_observation(
+        ClusterObservation(), row, cluster, FakeHetznerVolumeProvider()
+    ).namespace_absent_confirmed is True
+
+
+def test_a_twin_namespace_is_an_identity_conflict() -> None:
+    row = _row()
+    observation = ClusterObservation(namespace_exists=True, namespace_cell_label=row.cell_id, namespace_twin_exists=True)
+
+    assert _identity_conflict(row, observation, _cluster_config().storage) is True
 
 
 def test_pv_absence_check_blocks_on_a_pv_still_claimed_by_the_namespace() -> None:

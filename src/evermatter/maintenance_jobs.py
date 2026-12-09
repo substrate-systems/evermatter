@@ -77,6 +77,8 @@ JOB_FLAGS: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- closed ma
     "markdown-originals": (),
     "path-variants": (),
     "reconcile": ("rebuild_graph",),
+    "rewrite-identity": (),
+    "rollback-identity": (),
 }
 JOB_MODES = frozenset(JOB_FLAGS)
 #: Job kinds whose owner preview runs as a job too. The collections-store preview keeps its synchronous
@@ -480,6 +482,19 @@ def is_job_write(kwargs: Mapping[str, Any]) -> bool:
     )
 
 
+def is_job_start(
+    kwargs: Mapping[str, Any], *, write_side: bool, request_bound_surface: bool
+) -> bool:
+    """Whether these arguments start a plan-bound job on a request-bound surface."""
+    return (
+        write_side
+        and request_bound_surface
+        and kwargs.get("mode") in JOB_MODES
+        and kwargs.get("plan_id") is not None
+        and kwargs.get("why") is not None
+    )
+
+
 def is_job_cancel(kwargs: Mapping[str, Any]) -> bool:
     """Whether these arguments ask a job to stop. A cancel flags the job's row and its stop signal; it writes no page."""
     return kwargs.get("mode") == MODE_CANCEL
@@ -507,6 +522,8 @@ _UNKNOWN = "outcome_unknown"
 _PLANNED = "planned"
 IDENTITY_ISSUE = "identity_issue"  # a page with a duplicate or malformed exomem_id
 SKIPPED_PAGE = "skipped"  # a page the plan passes over; its value is the reason
+BODY_NAMES_KEY = "body_names_key"  # a page whose body names the key that the plan changes
+NOT_RECORDED_PAGE = "not_recorded"  # a page that a rollback cannot tell was rewritten here
 
 
 def _totals(conn: sqlite3.Connection, run_id: str | None = None) -> dict[str, dict[str, int]]:
@@ -1337,10 +1354,14 @@ def checkpoint(phase: str, done: int | None = None, total: int | None = None) ->
     raise_if_stopped()
     with _write(live.vault_root) as conn:
         row = conn.execute("SELECT cancel_requested FROM jobs WHERE run_id = ?", (live.run_id,)).fetchone()
+        # A new phase starts its own count: the previous phase's counts never carry into it. The SET
+        # expressions read the row as it was, so `phase IS ?` compares with the phase being left.
         conn.execute(
-            "UPDATE jobs SET phase = ?, done = COALESCE(?, done), total = COALESCE(?, total) "
+            "UPDATE jobs SET phase = ?, "
+            "done = CASE WHEN phase IS ? THEN COALESCE(?, done) ELSE COALESCE(?, 0) END, "
+            "total = CASE WHEN phase IS ? THEN COALESCE(?, total) ELSE ? END "
             "WHERE run_id = ? AND state = ?",
-            (phase, done, total, live.run_id, RUNNING),
+            (phase, phase, done, done, phase, total, total, live.run_id, RUNNING),
         )
     if row is not None and row["cancel_requested"]:
         # Another process (the CLI) asked; this process's own cancel set the event already.
@@ -1631,6 +1652,7 @@ def apply_in_holds(
     apply: Callable[[Sequence[Any]], bool | None],
     *,
     batch: int = BATCH_PAGES,
+    phase: str | None = None,
 ) -> None:
     """Run `apply` over `items`, `batch` at a time, in short holds of the mutation boundary.
 
@@ -1660,10 +1682,14 @@ def apply_in_holds(
         return True
 
     while position < len(items):
+        if phase is not None:
+            checkpoint(phase, done=position, total=len(items))
         # A writer that queued behind the last hold takes its turn before this job takes the next.
         foreground_priority.yield_to_foreground()
         if not in_hold(vault_root, operation, hold):
             return
+    if phase is not None:
+        checkpoint(phase, done=position, total=len(items))
 
 
 def commit_pages(

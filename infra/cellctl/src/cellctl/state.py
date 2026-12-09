@@ -310,6 +310,9 @@ class ClusterObservation:
     """
 
     namespace_exists: bool = False
+    # D7: a namespace exists under the cell's other name, labelled or not. It fails
+    # closed as an identity conflict, because either name may hold the cell's data.
+    namespace_twin_exists: bool = False
     namespace_cell_label: str | None = None
     namespace_import_registration: bool = False
     # D4: whether enrolment labelled the namespace for protected exports. The platform owns the label.
