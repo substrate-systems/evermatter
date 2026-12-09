@@ -26,7 +26,7 @@ from . import write_intake_pins
 from .cli_ops import OpError
 
 if TYPE_CHECKING:
-    from .writer_lease import WriteEffect
+    from .writer_lease import ReplayOrigin, WriteEffect
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +57,8 @@ class _PendingSettlement:
     #: that landed and the ones that did not, so a retry writes it as the redeem would have. `_take`
     #: checks access again before a retry returns it.
     incomplete: Mapping[str, Any] | None = None
+    #: The identity of the caller's fresh call of the merged save, which an applied row answers.
+    origin: ReplayOrigin | None = None
 
 
 # A redeem that finished its work but could not update the receipt leaves a retry of that update,
@@ -162,6 +164,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     kept = None
     try:
         command, injected, leaf = _merged_call(vault_root, taken, overrides or {})
+        # The guard adds its own values to the leaf; a fresh call of the same save carries only these.
+        resend_leaf = dict(leaf)
         if writer_lease._invocation_reads_only(command, leaf):  # noqa: SLF001 - share the dispatcher's classification
             raise OpError(
                 "INVALID_ARGUMENT",
@@ -244,7 +248,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
             reply = {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
                      **({"saved_before": taken.saved} if taken.saved else {})}
-            _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, reply), committed=True)
+            _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, reply), committed=True,
+                    origin=_resend_origin(command, injected, resend_leaf))
             return reply
         # An unknown outcome, or a fault past the dispatch: only the owner settles it (decision 12).
         _finish(vault_root, intake_id, claim, _unknown(error))
@@ -259,7 +264,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         # The source already had its copy, so the save is done and its input has nothing left to send.
         result = {**result, "redeemed": {"ref": ref, "state": write_intake.APPLIED}}
         outcome = write_intake._bounded_outcome(result)  # noqa: SLF001
-        _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome), committed=False)
+        _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome), committed=False,
+                origin=_resend_origin(command, injected, resend_leaf))
         return result
     if not same_row or wrote_nothing:
         if same_row:
@@ -292,8 +298,34 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         }
     # The drainer's own bound on a stored outcome.
     outcome = write_intake._bounded_outcome(result)  # noqa: SLF001
-    _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome), committed=True)
+    _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome), committed=True,
+            origin=_resend_origin(command, injected, resend_leaf))
     return result
+
+
+def _resend_origin(command: Any, injected: tuple[Any, ...], leaf: Mapping[str, Any]) -> ReplayOrigin | None:
+    """The identity that the caller's fresh MCP call of the merged save carries, as the intake derives it on admission.
+
+    An applied row filed under it answers that call within its retry window instead of saving it a second time.
+    None when the caller's call carries no MCP retry scope, or when the identity cannot be derived. A miss only
+    leaves a later identical call to run as before; it never answers a different call.
+    """
+    from pydantic_core import to_jsonable_python
+
+    from . import command_surface, writer_lease
+
+    try:
+        # The redeem's own call takes no implicit claim, so its leaf reads the scope that the MCP binding derives.
+        scope = command_surface.mcp_retry_scope()
+        if scope is None:
+            return None
+        call = command_surface.mcp_call_arguments(command, len(injected), leaf)
+        return writer_lease.replay_origin(
+            command, injected, {**to_jsonable_python(call), "implicit_idempotency_scope": scope},
+        )
+    except Exception:  # noqa: BLE001 - the row ends applied without a resend identity, as before
+        log.debug("redeem could not derive the resend identity of a %s save", command.name, exc_info=True)
+        return None
 
 
 class _Taken:
@@ -575,6 +607,7 @@ def _finish(
     restore: str | None = None,
     committed: bool | None = None,
     request_claim: str | None = None,
+    origin: ReplayOrigin | None = None,
 ) -> None:
     """Retry a failed final transition with the same claim and no prior reply content."""
     from . import write_intake
@@ -583,7 +616,7 @@ def _finish(
         if ending is None:
             _release(vault_root, intake_id, claim, restore)
         else:
-            _end(vault_root, intake_id, claim, ending)
+            _end(vault_root, intake_id, claim, ending, origin=origin)
     except (OSError, sqlite3.Error, OpError) as error:
         if claim is not None:
             identity = (Path(vault_root).resolve(), intake_id, claim)
@@ -591,7 +624,7 @@ def _finish(
             incomplete = ending[2] if ending is not None and ending[1] == write_intake.INCOMPLETE_SAVE else None
             with _PENDING_SETTLEMENTS_LOCK:
                 _PENDING_SETTLEMENTS[identity] = _PendingSettlement(
-                    claim, request_claim or claim, restore, applied, committed, incomplete,
+                    claim, request_claim or claim, restore, applied, committed, incomplete, origin,
                 )
         raise _settlement_pending(committed) from error
 
@@ -642,17 +675,20 @@ def _retry_settlement(vault_root: Path, intake_id: str, pending: _PendingSettlem
     if pending.applied:
         reply = _applied(ref, None, pending.claim)
         _finish(vault_root, intake_id, pending.claim, (write_intake.APPLIED, None, None, reply),
-                committed=pending.committed)
+                committed=pending.committed, origin=pending.origin)
         return reply
     unknown = write_intake._unproved_replay_effect("redeemed save")  # noqa: SLF001 - the same receipt refusal
     _finish(vault_root, intake_id, pending.claim, _unknown(unknown), committed=pending.committed)
     raise unknown
 
 
-def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *, unknown_row: bool = False) -> None:
+def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *, unknown_row: bool = False,
+         origin: ReplayOrigin | None = None) -> None:
     """Write the redeem's outcome onto its own row, only while this redeem still holds it.
 
     `unknown_row`: the row is one this redeem's claim left failed with an unknown outcome, which the sweep settles.
+    `origin`: an applied row is filed under the identity of the caller's fresh call of the merged save, as a queued
+    row is filed under its call's, so that call is answered with this save.
     """
     from . import write_intake, write_intake_kept
 
@@ -661,6 +697,7 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
     now = time.time()
     applied = state == write_intake.APPLIED
     returned = state == write_intake_kept.KEPT
+    resend = origin if applied else None
     pins: tuple[str, ...] = ()
     with write_intake._write(vault_root) as conn:  # noqa: SLF001
         ended = conn.execute(
@@ -668,7 +705,8 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
             "outcome = COALESCE(?, outcome), updated_at = ?, finished_at = ?, "
             "owner_attempt = NULL, owner_phase = NULL, attempt_count = attempt_count + ?, "
             "arguments = CASE WHEN ? THEN NULL ELSE arguments END, "
-            "redeem_key = CASE WHEN ? THEN NULL ELSE redeem_key END "
+            "redeem_key = CASE WHEN ? THEN NULL ELSE redeem_key END, "
+            "origin = COALESCE(?, origin), origin_ttl = COALESCE(?, origin_ttl) "
             f"WHERE id = ? AND {held} AND redeem_key IS ?",
             (
                 state,
@@ -680,6 +718,8 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
                 int(returned),
                 applied,
                 returned,
+                resend.intake_key if resend is not None else None,
+                resend.expires_after if resend is not None else None,
                 intake_id,
                 *(() if unknown_row else (write_intake_kept.REDEEMING,)),
                 claim,
@@ -689,6 +729,10 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
             # The save landed: its kept files go with its input.
             pins = write_intake_pins.drop(conn, intake_id)
     write_intake_pins.release(vault_root, pins)
+    if ended and resend is not None:
+        write_intake._note_finished(  # noqa: SLF001 - the claim index that admits a fresh call
+            vault_root, resend.intake_key, intake_id, now + resend.expires_after, state=write_intake.APPLIED,
+        )
 
 
 def _kept(error: Exception, intake_id: str, row: _Taken) -> Exception:

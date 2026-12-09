@@ -37,6 +37,7 @@ from test_write_no_loss import _command, _mcp, _mcp_call
 
 from evermatter import (
     collection_refs,
+    command_surface,
     structured_collections,
     write_intake,
     write_intake_access,
@@ -336,15 +337,15 @@ def test_a_redeem_retries_a_failed_receipt_update_without_dispatching_the_save_a
             )
             yield conn
 
-    def fail_once(root, intake_id, claim, ending):
+    def fail_once(root, intake_id, claim, ending, **kwargs):
         if ending[0] == write_intake.APPLIED and not at_receipt.is_set():
             assert ending[3]["id"]
             at_receipt.set()
             assert release.wait(10)
             with monkeypatch.context() as fault:
                 fault.setattr(write_intake, "_write", reject_final_update)
-                return end(root, intake_id, claim, ending)
-        return end(root, intake_id, claim, ending)
+                return end(root, intake_id, claim, ending, **kwargs)
+        return end(root, intake_id, claim, ending, **kwargs)
 
     @wraps(invoke)
     def record_send(command, *args, **kwargs):
@@ -779,13 +780,13 @@ def test_a_partial_redeem_whose_receipt_update_failed_ends_its_row_partial_when_
             )
             yield conn
 
-    def fail_once(root, intake_id, claim, ending):
+    def fail_once(root, intake_id, claim, ending, **kwargs):
         if ending[1] == write_intake.INCOMPLETE_SAVE and not failed:
             failed.append(True)
             with monkeypatch.context() as fault:
                 fault.setattr(write_intake, "_write", reject_final_update)
-                return end(root, intake_id, claim, ending)
-        return end(root, intake_id, claim, ending)
+                return end(root, intake_id, claim, ending, **kwargs)
+        return end(root, intake_id, claim, ending, **kwargs)
 
     @wraps(invoke)
     def record_send(command, *args, **kwargs):
@@ -942,6 +943,35 @@ def test_a_redeem_that_committed_and_lost_its_reply_ends_applied_and_its_resend_
     assert again["redeemed"] == first["redeemed"]
     assert _rows(vault) == [("applied", 1, 0)]
     assert len(_pages_titled(vault, "Queued save 66")) == 1
+
+
+@pytest.mark.parametrize("reply_lost", [False, True], ids=["answered", "reply-lost"])
+def test_the_same_save_sent_again_after_its_redeem_landed_is_answered_with_that_save(
+    vault: Path, managers, drainer, monkeypatch, reply_lost: bool,
+) -> None:
+    """Defect: a redeem filed its save under the redeem's own key only, so the agent that then sent the corrected
+    save as an ordinary call in the same session saved a second copy of the page."""
+    monkeypatch.setattr(command_surface, "mcp_retry_scope", lambda: "session:meadow")
+    mcp = _mcp(monkeypatch)
+    corrected = {"title": "Meadow notes", "unlinked_reason": "a first note about the meadow",
+                 "content": "# Meadow notes\n\n## Observations\n\n"
+                            "- [operating constraint] The north meadow floods in spring #reliability\n"}
+    ref = _mcp_call(mcp, "create_note", {**corrected, "note_type": "no-such-type"})["error"]["kept"]["ref"]
+    if reply_lost:
+        persist = writer_lease.IdempotencyStore._persist_canonically_committed  # noqa: SLF001
+
+        def lose_the_terminal(self, *args, **kwargs):
+            monkeypatch.setattr(writer_lease.IdempotencyStore, "_persist_canonically_committed", persist)
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(writer_lease.IdempotencyStore, "_persist_canonically_committed", lose_the_terminal)
+    redeemed = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": None}))
+
+    again = _mcp_call(mcp, "create_note", corrected)
+
+    assert redeemed["redeemed"] == {"ref": ref, "state": "applied"}
+    assert again["queued_write"] == {"ref": ref, "state": "applied", "status": write_intake.COMMITTED}
+    assert len(_pages_titled(vault, "Meadow notes")) == 1
 
 
 def test_a_redeem_that_died_after_a_partial_save_ends_incomplete_naming_the_row_it_left_out(
