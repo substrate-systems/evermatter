@@ -41,11 +41,11 @@ The gateway SHALL return the session secret as its signed session capsule and th
 
 ### Requirement: A Cloud session needs room for its commit
 
-Before a resumable ticket is spent, a Cloud cell SHALL require room for the commit's peak. With an upload floor, the commit's reserve function computes it. Without one, the parts and the commit's copies, or the redeeming save's copy for a hold without a destination, SHALL fit in the volume's free bytes less other open sessions' unsent bytes. A refusal SHALL say nothing was kept and name the largest file the cell can take.
+Before a resumable ticket is spent, a Cloud cell SHALL require room for the commit's peak. With an upload floor, the commit's reserve function computes it. Without one, the parts and the commit's copies, or the redeeming save's two copies for a hold without a destination, SHALL fit in the volume's free bytes less other open sessions' unsent bytes, and a refusal SHALL say nothing was kept and name the largest file the cell can take.
 
 #### Scenario: A file larger than the cell's room
 
-- **WHEN** an agent opens a session whose parts and commit, or whose parts and redeeming save, need more room than the cell has beside other open sessions' unsent bytes
+- **WHEN** an agent opens a session on a cell without an upload floor, and its parts and commit, or its parts and redeeming save, need more room than the cell has beside other open sessions' unsent bytes
 - **THEN** the open is refused before the ticket is spent and before any byte moves
 - **AND** the refusal names the largest file the cell can take now, and the ticket stays usable
 

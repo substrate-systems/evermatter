@@ -403,14 +403,16 @@ def test_a_held_file_whose_save_copy_does_not_fit_is_refused_before_the_ticket_i
     descriptor = _run(app, lambda client: _prepare(client, key, len(DATA), lane="evidence", hold=None))
     assert descriptor.get("hold") is True and "token" in descriptor, descriptor
 
-    # The parts fit, but the parts and the save's copy of the file do not.
-    free["bytes"] = 2 * len(DATA) - 1
+    # The save that redeems the hold spools the file and copies it into a stage: the parts and two copies.
+    # One byte short of that, the parts and one copy still fit, so a count of one copy admits it.
+    free["bytes"] = 3 * len(DATA) - 1
     with httpx.Client(transport=_SessionGateway(key, app)) as client:
         created = client.post(SESSIONS_URL, headers=_open_request(descriptor["token"]))
     assert created.status_code == 507, created.text
     payload = created.json()
     assert payload["code"] == "UPLOAD_SESSION_NO_SPACE"
-    assert f"at most {len(DATA) - 1:,} bytes" in payload["reason"] and "smaller file" in payload["reason"]
+    assert f"at most {len(DATA) - 1:,} bytes" in payload["reason"] and "Tell the person" in payload["reason"]
+    assert "free room" not in payload["reason"], payload["reason"]
 
     free["bytes"] = None
     with httpx.Client(transport=_SessionGateway(key, app)) as client:
@@ -428,8 +430,8 @@ def test_a_session_that_fits_alone_is_refused_beside_an_open_sessions_unsent_byt
         opened = client.post(SESSIONS_URL, headers=_open_request(first["token"]))
     assert opened.status_code == 201, opened.text
 
-    # The second held file needs its parts and its save's copy, which fit alone; the first's unsent parts take the rest.
-    free["bytes"] = 3 * len(DATA) - 1
+    # The second held file needs its parts and its save's two copies, which fit alone; the first's unsent parts take the rest.
+    free["bytes"] = 4 * len(DATA) - 1
     with httpx.Client(transport=_SessionGateway(key, app)) as client:
         created = client.post(SESSIONS_URL, headers=_open_request(second["token"]))
     assert created.status_code == 507, created.text

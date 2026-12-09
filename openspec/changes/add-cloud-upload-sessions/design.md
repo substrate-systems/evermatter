@@ -20,7 +20,7 @@ Inside a request, `prepare_upload`, `claim_upload(resumable=True)` and `source_p
 
 ### D4. A cell list, one cap
 
-`cloudGateway.uploadSessions.cellIds` lists the upload cells that also serve sessions; it is empty by default, and cellctl refuses a listed cell that is not an upload cell. `maxGiB` (default 4) is a ceiling, not a promise: a file needs about twice its size free on the cell's volume (D6), so the cell's room bounds a file to about half its free bytes, whatever this cap allows. It renders `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` with the cell switch `EVERMATTER_CLOUD_UPLOAD_SESSIONS=1` on each listed cell, and the gateway's flag turns on once the list is not empty. A listed cell issues session handoffs at once, and an older gateway answers them 404, so a cell is listed only after the gateway release. A list rather than a switch lets the canary serve sessions alone until task 5.1 passes. Undo empties the list first, then rolls the gateway back.
+`cloudGateway.uploadSessions.cellIds` lists the upload cells that also serve sessions; it is empty by default, and cellctl refuses a listed cell that is not an upload cell. `maxGiB` (default 4) is a ceiling, not a promise: a held file needs about three times its size free on the cell's volume, for its parts and its save's two copies (D6), so the cell's room bounds a file to about a third of its free bytes, whatever this cap allows. It renders `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` with the cell switch `EVERMATTER_CLOUD_UPLOAD_SESSIONS=1` on each listed cell, and the gateway's flag turns on once the list is not empty. A listed cell issues session handoffs at once, and an older gateway answers them 404, so a cell is listed only after the gateway release. A list rather than a switch lets the canary serve sessions alone until task 5.1 passes. Undo empties the list first, then rolls the gateway back.
 
 ### D5. Held files and pulls keep separate limits
 
@@ -35,9 +35,9 @@ With sessions on, a Cloud cell's `fetch_budget()` admits one call's files up to 
 
 Before the ticket is spent, the session's open requires room for the commit's peak. `prepare_upload` makes the same check when it issues the ticket, and the open repeats it because the room can change between the two. On a cell with an upload floor, the peak is computed by the function the commit reserves with, as before.
 
-A served cell sets no upload floor and keeps no room ledger. There the check fences exactly this: the session's parts, plus the commit's copies of the file, must fit in the volume's free bytes, less the bytes that other open sessions have still to send. A hold without a destination copies nothing at commit, but the save that redeems it copies the file once and checks no room on a Cloud cell, so for such a hold that one copy stands in for the commit's copies. The count of other sessions' unsent bytes is the one that session creation already uses (`_open_sessions` in `upload_sessions.py`).
+A served cell sets no upload floor and keeps no room ledger. There the check fences exactly this: the session's parts, plus the commit's copies of the file, must fit in the volume's free bytes, less the bytes that other open sessions have still to send. A hold without a destination copies nothing at commit, but the save that redeems it checks no room on a Cloud cell and copies the file twice: it spools the stream to the temporary directory, which is on the vault's volume on a cell, then copies the spool into its batch or pool stage, while the held file stays on disk. For such a hold the check counts two copies in place of the commit's copies. The count of other sessions' unsent bytes is the one that session creation already uses (`_open_sessions` in `upload_sessions.py`).
 
-The refusal is `507 UPLOAD_SESSION_NO_SPACE`. It says that nothing was kept, names the largest file the vault can take now (free bytes less the others' unsent bytes, divided by the copies plus one), and tells the agent to send a smaller file or free room in the vault first. The ticket stays usable. This turns a commit or a save that fails for room after every part has arrived into a refusal before any byte moves.
+The refusal is `507 UPLOAD_SESSION_NO_SPACE`. It says that nothing was kept, names the largest file the vault can take now (free bytes less the others' unsent bytes, divided by the copies plus one), and tells the agent to tell the person that limit. It does not invite the agent to free room or delete anything. The ticket stays usable. This turns a commit or a save that fails for room after every part has arrived into a refusal before any byte moves.
 
 ### D7. The gateway's own pool and limits
 
@@ -61,8 +61,9 @@ A busy answer is a 429 with `Retry-After`. A part that the idle bound ends keeps
 
 ## Risks
 
-- The cell's room bounds a file to about half the volume's free bytes, less other open sessions' unsent bytes; `maxGiB` is only a ceiling that caps it further. A refused upload writes nothing, so it never makes the cell grow. The refusal names the largest file the cell can take now.
+- The cell's room bounds a file to about a third of the volume's free bytes, less other open sessions' unsent bytes, because a held file needs its parts and its save's two copies; `maxGiB` is only a ceiling that caps it further. A refused upload writes nothing, so it never makes the cell grow. The refusal names the largest file the cell can take now.
 - A session file above the media store's offload bound stays resident on the cell volume (`add-cloud-media-store` D12): it is never offloaded, so it keeps taking room that later uploads need.
 - D6 fences only session uploads. A Cloud vault write outside a session checks no room on the volume; that is old debt outside this change.
+- On a Cloud cell a held file's save copies it twice under the cell's write boundary, so other writes wait for those copies. Redeeming a hold by renaming it into a stage is a named follow-up.
 - The fence is a check, not a reservation for the commit's copies: two sessions that both pass it can still collide when their commits or redeeming saves run at the same time.
 - The 900-second edge read timeout bounds one part, not the session; a 32 MiB part needs about 0.3 Mbit/s.

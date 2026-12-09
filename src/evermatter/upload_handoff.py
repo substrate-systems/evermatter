@@ -456,11 +456,17 @@ def _session_steps(
         {"step": "open",
          "text": (f"From a POSIX shell, open the upload once. {fill}. The line prints the server's HTTP status, and "
                   f"keeps the upload's location and secret in the file {kept} in the current directory, which only "
-                  "you can read: run the send and check lines in the same directory. "
+                  "you can read: run the send and check lines in the same directory. Opening again in that "
+                  "directory cancels the upload open there. "
                   "A refusal with `handoff_spent` used up this upload, so ask upload_files again; any other "
                   f"refusal leaves it unspent, so fix what its `reason` names and open again.{arrival}{instead}"),
-         # The headers land in a new file first, so a refused open never overwrites an open upload's file.
-         "shell": (f"({reader}umask 077; f={kept}; b=$(curl -sS -D \"$f.new\" -X POST -H \"Authorization: Bearer <token>\" "
+         # An upload this line opened here before is cancelled first, so its unsent bytes stop holding the room this
+         # open needs; its answer is ignored. The headers land in a new file, so a refused open keeps the old file.
+         "shell": (f"({reader}umask 077; f={kept}; "
+                   f'if [ -f "$f" ]; then l=$(h location < "$f"); s=$(h {secret_names} < "$f"); '
+                   f'[ -n "$l" ] && [ -n "$s" ] && curl -sS -o /dev/null -X DELETE {tus} {secret} {url} '
+                   ">/dev/null 2>&1; fi; "
+                   f"b=$(curl -sS -D \"$f.new\" -X POST -H \"Authorization: Bearer <token>\" "
                    f"{tus} -H 'Upload-Length: {size}' "
                    f'-H "Upload-Metadata: filename {name},sha256 {encoded(digest)}" '
                    f"{shlex.quote(base + upload_sessions.SESSIONS_PATH)}) || exit 1; head -n 1 \"$f.new\"; "

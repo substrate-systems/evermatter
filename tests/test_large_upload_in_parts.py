@@ -511,7 +511,8 @@ def test_an_open_refused_before_any_session_record_restores_its_ticket(upload_en
         first = _ask(destination, _DATA)
         first_steps = {step["step"]: step for step in first["next"]}
         _shell(first_steps["open"]["shell"], listener, token=first["token"])
-        second = _ask(destination, _DATA, "second.bin")
+        # Other bytes, so the second open keeps its own session file and leaves the first upload open.
+        second = _ask(destination, _DATA[::-1], "second.bin")
         second_steps = {step["step"]: step for step in second["next"]}
         refused = _shell(second_steps["open"]["shell"], listener, token=second["token"])
 
@@ -525,6 +526,41 @@ def test_an_open_refused_before_any_session_record_restores_its_ticket(upload_en
         opened = _shell(second_steps["open"]["shell"], listener, token=second["token"])
 
     assert opened.split(None, 2)[1] == "201"
+
+
+@needs_shell
+def test_opening_the_same_file_again_cancels_the_upload_open_in_that_directory(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a second open that leaves the first session alive, holding its unsent bytes as room until it expires."""
+    *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+    destination = {"lane": "evidence", "scope": "Case", "category": "Recordings"}
+
+    with _listening(receiver) as listener:
+        first = _ask(destination, _DATA)
+        first_steps = {step["step"]: step for step in first["next"]}
+        _shell(first_steps["open"]["shell"], listener, token=first["token"])
+        kept = next(Path.cwd().glob(".evermatter-upload-*"))
+        headers = dict(line.split(": ", 1) for line in kept.read_text().splitlines()[1:] if ": " in line)
+        headers = {name.lower(): value for name, value in headers.items()}
+        first_url = "http://{}:{}".format(*listener) + headers["location"]
+        secret = next(value for name, value in headers.items() if name.endswith("-upload-secret"))
+        first_secret = {upload_sessions.SECRET_HEADER: secret,
+                        "Tus-Resumable": upload_sessions.TUS_VERSION}
+
+        second = _ask(destination, _DATA)
+        second_steps = {step["step"]: step for step in second["next"]}
+        opened = _shell(second_steps["open"]["shell"], listener, token=second["token"])
+        assert opened.split(None, 2)[1] == "201", opened
+        assert httpx.head(first_url, headers=first_secret).status_code == 404
+
+        sent = _shell(second_steps["send"]["shell"], listener, file=str(original))
+        assert sent.strip() == f"sent {len(_DATA)} of {len(_DATA)} bytes"
+        deadline = time.monotonic() + 60
+        while (state := json.loads(_shell(second_steps["check"]["shell"], listener)))["state"] != "committed":
+            assert state["state"] != "failed" and time.monotonic() < deadline, state
+            time.sleep(0.05)
 
 
 @needs_shell
