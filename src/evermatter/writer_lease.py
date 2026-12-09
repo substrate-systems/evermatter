@@ -1796,6 +1796,22 @@ class _PostCommitOutcomeUncertain(OpError):
         )
 
 
+class _CommittedResultLost(_PostCommitOutcomeUncertain):
+    """A retry's answer for a claim that recorded its commit after its result was lost (`committed_uncertain`).
+
+    A retry cannot recover that result, so it is told the save is stored instead of to retry again.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.remediation = "Do not send it again: it is saved, and only its reply was lost. Read the page to see it."
+
+
+def result_lost(error: BaseException) -> bool:
+    """Whether `error` is a retry's answer for a save that committed and whose result no retry can recover."""
+    return isinstance(error, _CommittedResultLost)
+
+
 def post_leaf_refusal(error: BaseException) -> BaseException:
     """Report a refusal raised after a write-capable leaf returned as an unknown outcome.
 
@@ -4257,6 +4273,7 @@ class IdempotencyStore:
                     except Exception as operation_error:
                         if isinstance(operation_error, _PostCommitOutcomeUncertain):
                             leaf_returned = True
+                            self._persist_committed_uncertain(key, digest, attempt, commit_evidence)
                             raise
                         committed_failure = _committed_failure_payload(operation_error)
                         if committed_failure is None:
@@ -4301,8 +4318,7 @@ class IdempotencyStore:
                             canonical_result = published_result
                             result = canonical_result.result if committed_handoff else canonical_result
                     except Exception as storage_error:
-                        if self._exact_evidence(commit_evidence, digest, attempt):
-                            raise _PostCommitOutcomeUncertain() from storage_error
+                        self._persist_committed_uncertain(key, digest, attempt, commit_evidence)
                         raise _PostCommitOutcomeUncertain() from storage_error
                     canonical_persisted = True
                     self._notify_waiters()
@@ -4555,15 +4571,17 @@ class IdempotencyStore:
             return False
         return not _probe_owner_liveness(self.state_dir, owner)
 
-    def dead_redeem_claim(self, key: str, commit_evidence: Any) -> str:
-        """How the claim `key` of a redeem whose process is gone stands, without running anything.
+    def dead_redeem_claim(self, key: str, commit_evidence: Any) -> tuple[str, Any]:
+        """How the claim `key` of a redeem whose process is gone stands, without running anything, and its evidence.
 
-        "missing" when no claim exists, "open" while its owner may still run it, "applied" after a
-        complete save, "uncommitted" after a known no-write, and "unknown" otherwise. An open claim
-        whose owner is gone first takes the retry path's transition (`_abandon_if_dead`).
+        "missing" when no claim exists, "open" while its owner may still run it, "applied" after a complete save
+        or a commit whose result was lost, "partial" after a save that left parts unapplied, "uncommitted" after a
+        known no-write, and "unknown" otherwise. The evidence is the stored public reply for "applied" and
+        "partial", the stored refusal for a refused "uncommitted", else `None`. An open claim whose owner is gone
+        first takes the retry path's transition (`_abandon_if_dead`).
         """
         if not self.path.exists():
-            return "missing"
+            return "missing", None
         now = self.clock()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -4575,26 +4593,32 @@ class IdempotencyStore:
             if row is not None:
                 row = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
         if row is None:
-            return "missing"
+            return "missing", None
         try:
             disposition, stored = self._decode_disposition(
                 row, row[0], commit_evidence=commit_evidence
             )
         except Exception:  # noqa: BLE001 - an unreadable terminal is an outcome nobody knows
-            return "unknown"
+            return "unknown", None
         if disposition == "pending":
-            return "open"
+            return "open", None
+        if disposition == "committed_uncertain":
+            return "applied", None
+        if disposition == "refused":
+            return "uncommitted", stored
         if disposition in {"completed", "canonical_resume"}:  # nosemgrep: ep-word-membership -- closed claim dispositions
             if isinstance(stored, _CanonicalResume):
                 if getattr(stored.evidence, "canonical_disposition", None) == "success":
-                    return "applied"
+                    return "applied", None
             else:
                 effect = _write_effect(stored)
                 if effect is WriteEffect.COMPLETE:
-                    return "applied"
+                    return "applied", project_terminal(stored)
+                if effect is WriteEffect.PARTIAL:
+                    return "partial", project_terminal(stored)
                 if effect is WriteEffect.NO_WRITE:
-                    return "uncommitted"
-        return "unknown"
+                    return "uncommitted", None
+        return "unknown", None
 
     def dead_claims_with_input(
         self, receipt_root: str, *, limit: int,
@@ -4954,7 +4978,7 @@ class IdempotencyStore:
         if state == "committed_uncertain":
             if row[2] is not None:
                 raise self._reconciliation_error("cached committed mutation state")
-            return "committed_uncertain", _PostCommitOutcomeUncertain()
+            return "committed_uncertain", _CommittedResultLost()
         if state == "graph_pending":
             # A migration race must never turn an unvalidated legacy row into
             # permission to deserialize and resume derived work.
@@ -5281,6 +5305,29 @@ class IdempotencyStore:
                     "pending idempotency marker changed before committed failure update"
                 )
         _log_mutation_event("terminal", receipt=_receipt_tag(key))
+
+    def _persist_committed_uncertain(
+        self, key: str, digest: str, attempt: _ExecutionAttempt, commit_evidence: Any,
+    ) -> None:
+        """Record that the leaf committed and then lost its result, so a retry or a sweep reads "committed".
+
+        Left `executing`, the claim read as outcome unknown once its owner was gone. A claim whose exact commit
+        receipt exists stays as it is: the retry path resumes it from that receipt, with its result. Never raises.
+        """
+        try:
+            if self._exact_evidence(commit_evidence, digest, attempt):
+                return
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE mutations SET state = 'committed_uncertain', result = NULL, owner = NULL, "
+                    "arguments = NULL, receipt_root = NULL, updated_at = ? "
+                    "WHERE key = ? AND digest = ? AND state = 'executing' AND attempt_id = ?",
+                    (self.clock(), key, digest, attempt.attempt_id),
+                )
+        except Exception:  # noqa: BLE001 - the raise that follows still reports the commit
+            logger.warning("could not record a committed mutation whose result was lost", exc_info=True)
+            return
+        self._notify_waiters()
 
     @staticmethod
     def _keep_unsettled_refusal(hear: Callable[[Exception], None] | None, error: Exception) -> None:

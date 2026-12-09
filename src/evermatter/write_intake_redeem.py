@@ -240,8 +240,13 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                     raise changed from None
             _finish(vault_root, intake_id, claim, _returned(error), restore=taken.state, committed=False)
             raise _kept(error, intake_id, taken) from None
-        # A committed or unknown outcome, or a fault past the dispatch: only the owner settles it
-        # (decision 12).
+        if write_intake_kept.commit_answer(error) is True:
+            # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
+            reply = {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
+                     **({"saved_before": taken.saved} if taken.saved else {})}
+            _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, reply), committed=True)
+            return reply
+        # An unknown outcome, or a fault past the dispatch: only the owner settles it (decision 12).
         _finish(vault_root, intake_id, claim, _unknown(error))
         raise
     finally:
@@ -529,12 +534,9 @@ def _merged_call(
 
 def _uncommitted(error: Exception) -> bool:
     """Whether a refusal proves that nothing was written, read as the seam reads one it keeps."""
-    from . import cli_ops, write_intake_kept
+    from . import write_intake_kept
 
-    refusal = cli_ops.public_refusal(error)
-    if refusal is None or refusal.get("code") == write_intake_kept.OUTCOME_UNKNOWN:
-        return False
-    return write_intake_kept._committed(refusal) is False  # noqa: SLF001
+    return write_intake_kept.commit_answer(error) is False
 
 
 def _returned(error: Exception) -> _Ending:
@@ -647,10 +649,14 @@ def _retry_settlement(vault_root: Path, intake_id: str, pending: _PendingSettlem
     raise unknown
 
 
-def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending) -> None:
-    """Write the redeem's outcome onto its own row, only while this redeem still holds it."""
+def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *, unknown_row: bool = False) -> None:
+    """Write the redeem's outcome onto its own row, only while this redeem still holds it.
+
+    `unknown_row`: the row is one this redeem's claim left failed with an unknown outcome, which the sweep settles.
+    """
     from . import write_intake, write_intake_kept
 
+    held = write_intake_kept.unknown_redeem_sql() if unknown_row else "state = ?"
     state, code, error, outcome = ending
     now = time.time()
     applied = state == write_intake.APPLIED
@@ -663,7 +669,7 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending) -
             "owner_attempt = NULL, owner_phase = NULL, attempt_count = attempt_count + ?, "
             "arguments = CASE WHEN ? THEN NULL ELSE arguments END, "
             "redeem_key = CASE WHEN ? THEN NULL ELSE redeem_key END "
-            "WHERE id = ? AND state = ? AND redeem_key IS ?",
+            f"WHERE id = ? AND {held} AND redeem_key IS ?",
             (
                 state,
                 code,
@@ -675,7 +681,7 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending) -
                 applied,
                 returned,
                 intake_id,
-                write_intake_kept.REDEEMING,
+                *(() if unknown_row else (write_intake_kept.REDEEMING,)),
                 claim,
             ),
         ).rowcount
@@ -825,24 +831,88 @@ def sweep_dead(vault_root: Path, manager: Any, limit: int) -> int:
     for intake_id, claim, owner, phase in rows:
         if not manager.idempotency.process_gone(owner):
             continue
-        stands = "missing"
-        if claim is not None:
-            key_digest = hashlib.sha256(claim.encode("utf-8")).hexdigest()
-            evidence = partial(manager.exact_commit_evidence, vault_root, key_digest)
-            stands = manager.idempotency.dead_redeem_claim(claim, evidence)
+        stands, found = _claim_stands(vault_root, manager, claim)
         if stands == "open":
             continue  # its claim's owner may still run: the next pass reads it again
         if (state := _other_target_state(phase)) is not None:
             _release(vault_root, intake_id, claim, state)
         elif stands == "uncommitted" or (stands == "missing" and phase == BEFORE_CLAIM):
             _release(vault_root, intake_id, claim)
-        elif stands == "applied":
-            outcome = {"swept": True, "committed": True}
-            _end(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome))
+        elif (ending := _settled(vault_root, intake_id, stands, found)) is not None:
+            _end(vault_root, intake_id, claim, ending)
         else:
             _end(vault_root, intake_id, claim, _swept_unknown())
         ended += 1
+    return ended + _sweep_unknown(vault_root, manager, limit)
+
+
+#: Where the next pass over a vault's unknown redeem rows starts, so rows that stay unknown never starve later ones.
+_UNKNOWN_AFTER: dict[Path, int] = {}
+
+
+def _sweep_unknown(vault_root: Path, manager: Any, limit: int) -> int:
+    """Settle a redeem that ended with an unknown outcome once its claim says how the save ended.
+
+    A complete save ends applied, a save that left parts unapplied ends `SAVE_INCOMPLETE` naming them, and a
+    refusal returns the row to `kept` with that refusal. An open, missing or unreadable claim leaves it unknown.
+    """
+    from . import write_intake, write_intake_kept
+
+    after = _UNKNOWN_AFTER.get(vault_root, 0)
+    try:
+        with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
+            if not write_intake_kept.unknown_redeems_indexed(conn):
+                return 0  # the index arrives with the store's next write
+            rows = conn.execute(
+                f"SELECT seq, id, redeem_key FROM intake INDEXED BY {write_intake_kept.UNKNOWN_REDEEM_INDEX} "
+                f"WHERE {write_intake_kept.unknown_redeem_sql()} AND seq > ? ORDER BY seq LIMIT ?",
+                (after, limit),
+            ).fetchall()
+    except FileNotFoundError:
+        return 0
+    _UNKNOWN_AFTER[vault_root] = rows[-1][0] if len(rows) == limit else 0
+    ended = 0
+    for _seq, intake_id, claim in rows:
+        stands, found = _claim_stands(vault_root, manager, claim)
+        if stands == "uncommitted" and found is not None:
+            ending: _Ending | None = _returned(found)
+        else:
+            # An executing claim of an older release stays unknown: nothing proves how it ended.
+            ending = _settled(vault_root, intake_id, stands, found)
+        if ending is not None:
+            _end(vault_root, intake_id, claim, ending, unknown_row=True)
+            ended += 1
     return ended
+
+
+def _claim_stands(vault_root: Path, manager: Any, claim: str | None) -> tuple[str, Any]:
+    if claim is None:
+        return "missing", None
+    key_digest = hashlib.sha256(claim.encode("utf-8")).hexdigest()
+    evidence = partial(manager.exact_commit_evidence, vault_root, key_digest)
+    return manager.idempotency.dead_redeem_claim(claim, evidence)
+
+
+def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Ending | None:
+    """The ending that a claim's terminal proves: applied, or `SAVE_INCOMPLETE` naming what it left out."""
+    from . import write_intake
+
+    ref = write_intake.ref_for(intake_id)
+    if stands == "applied":
+        outcome: dict[str, Any] = {"swept": True, "committed": True}
+        if isinstance(found, Mapping):
+            # The claim kept the save's reply: a resend of this redeem names the saved page from it.
+            outcome = {**write_intake._bounded_outcome(found), **outcome,  # noqa: SLF001
+                       "redeemed": {"ref": ref, "state": write_intake.APPLIED}}
+        return write_intake.APPLIED, None, None, outcome
+    if stands == "partial":
+        with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
+            row = conn.execute("SELECT arguments FROM intake WHERE id = ?", (intake_id,)).fetchone()
+        arguments = json.loads(row[0]) if row is not None and row[0] else {}
+        incomplete = write_intake._incomplete_save(arguments, found)  # noqa: SLF001 - the drainer's partial receipt
+        if incomplete is not None:
+            return write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None
+    return None
 
 
 def _swept_unknown() -> _Ending:

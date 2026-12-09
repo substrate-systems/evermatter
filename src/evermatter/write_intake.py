@@ -2046,6 +2046,16 @@ def _requeue_source_rest(
     return True
 
 
+def saved_without_reply() -> dict[str, Any]:
+    """The reply for a save that committed after its result was lost (`writer_lease._PostCommitOutcomeUncertain`)."""
+    return {
+        "user_summary": "Saved. Its reply was not recorded, so this answer cannot show the saved page.",
+        "committed": True,
+        "mutated": True,
+        "reply_recorded": False,
+    }
+
+
 def _incomplete_save(
     arguments: Mapping[str, Any], result: Any, *, attached_source: bool = False,
 ) -> dict[str, Any] | None:
@@ -2099,7 +2109,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
     in a recorded outcome and the row never stays applying behind the queue.
     """
     from . import auth_sessions, cli_ops, mutation_journal
-    from .writer_lease import StoredRefusal
+    from .writer_lease import StoredRefusal, result_lost
 
     replay = _Replay(vault_root, claim, commit_reached=claim.commit_reached, stop=stop)
     token = _REPLAY.set(replay)
@@ -2166,6 +2176,9 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
                 **compact_source_outcome(result),
             })
     except Exception as error:  # noqa: BLE001 - every replay ends in a recorded outcome
+        if result_lost(error):
+            # The claim recorded the commit after its result was lost; no retry can recover that result.
+            return (APPLIED, saved_without_reply())
         refusal = cli_ops.public_refusal(error)
         code = str(refusal.get("code")) if refusal else "INTERNAL"
         proved_retry = replay.proved_retry_refusal is not None and any(
@@ -2640,14 +2653,23 @@ class OpenReceipt:
     def settle(self, result: Any, error: BaseException | None, *, answered: bool) -> None:
         """Apply the end of the request to the receipt. `answered`: the caller has not left, and answers with it.
 
-        A commit ends the receipt as applied. A refusal that proves nothing committed ends it only when the caller
-        answers with that refusal (the kept input then stands for the save); after the caller left, the drainer's
-        replay under the same identity runs the save. Any other end leaves the row open with its commit unconfirmed,
-        so the replay settles through the save's claim and never writes twice.
+        A commit ends the receipt as applied, also one whose reply was lost. A refusal that proves nothing committed,
+        raised as an `OpError` or as a "CODE: reason" error, ends it only when the caller answers with that refusal
+        (the kept input then stands for the save); after the caller left, the drainer's replay under the same
+        identity runs the save. Any other end, and a commit that left parts unapplied, leaves the row open with its
+        commit unconfirmed, so the replay settles through the save's claim, names what it left out, and never
+        writes twice.
         """
-        if error is None:
+        from . import write_intake_kept
+        from .mutation_terminal import unapplied_projection
+
+        verdict = None if error is None else write_intake_kept.commit_answer(error)
+        if error is None and not (isinstance(result, Mapping)
+                                  and unapplied_projection(result.get("unapplied")) is not None):
             self._settle_applied(result)
-        elif isinstance(error, OpError) and error.details.get("committed") is False:
+        elif verdict is True:
+            self._settle_applied(saved_without_reply())
+        elif verdict is False:
             if answered:
                 self._withdraw()
         else:

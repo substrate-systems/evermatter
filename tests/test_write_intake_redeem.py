@@ -914,3 +914,95 @@ def test_a_redeem_that_still_runs_is_left_alone(vault: Path, monkeypatch) -> Non
         release.set()
         running.join(30)
     assert _ending(vault)[0] == write_intake.APPLIED
+
+
+def test_a_redeem_that_committed_and_lost_its_reply_ends_applied_and_its_resend_writes_nothing(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: a redeem whose save committed and then lost its reply ended `MUTATION_OUTCOME_UNKNOWN`, so a save that
+    had landed waited for the owner, and the agent was told nobody knew whether it was saved."""
+    ref = _kept_remember(vault, 66)
+    persist = writer_lease.IdempotencyStore._persist_canonically_committed  # noqa: SLF001
+    lost = []
+
+    def lose_the_terminal(self, *args, **kwargs):
+        if not lost:
+            lost.append(True)
+            raise sqlite3.OperationalError("disk I/O error")
+        return persist(self, *args, **kwargs)
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, "_persist_canonically_committed", lose_the_terminal)
+    redeem = {"ref": ref, "action": "redeem-save", "overrides": {"note_type": None}}
+
+    first = _send(_command("triage_memory"), vault, redeem)
+    again = _send(_command("triage_memory"), vault, redeem)
+
+    assert lost == [True]
+    assert first["redeemed"] == {"ref": ref, "state": "applied"} and first["committed"] is True
+    assert again["redeemed"] == first["redeemed"]
+    assert _rows(vault) == [("applied", 1, 0)]
+    assert len(_pages_titled(vault, "Queued save 66")) == 1
+
+
+def test_a_redeem_that_died_after_a_partial_save_ends_incomplete_naming_the_row_it_left_out(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: the sweep read a completed claim that left a row unapplied as an unknown outcome, so the saved row
+    and the refused row were both lost from the receipt."""
+    _mcp, ref, rows = _kept_batch(vault, monkeypatch)
+    _redeem_and_die(vault, "terminal_persisted", ref, {"why": "Record the batch"})
+
+    assert write_intake_sweep.sweep(vault) == 1
+
+    row = write_intake.read(vault, ref)["queued_write"]
+    assert row["state"] == "failed" and row["error"]["code"] == "SAVE_INCOMPLETE"
+    assert row["error"]["unapplied"] == {"count": 1, "positions": [1]}
+    assert row["arguments"]["rows"] == rows
+
+
+def _unknown_redeem_row(vault: Path, number: int, claim: str) -> str:
+    """A redeem's row that ended failed with an unknown outcome, naming the claim its merged call took."""
+    principal = write_intake.principal_record(local_owner_principal(surface="mcp"))
+    unknown = kept.keep(
+        vault,
+        kept.Attempt(
+            command="remember", arguments=_remember_kwargs(vault, number), form="leaf", principal=principal,
+            surface=None, scope=write_intake_access.recorded_scope(principal), error_code=kept.OUTCOME_UNKNOWN,
+            error={"code": kept.OUTCOME_UNKNOWN, "message": "the save may have landed"},
+            state=write_intake.FAILED, outcome={"outcome_unknown": True}, ending=True,
+        ),
+    )
+    with closing(sqlite3.connect(write_intake.store_path(vault))) as conn, conn:
+        conn.execute("UPDATE intake SET redeem_key = ? WHERE id = ?", (claim, unknown.intake_id))
+    return write_intake.ref_for(unknown.intake_id)
+
+
+def _store_claim(key: str, state: str, result: bytes | None) -> None:
+    store = writer_lease.get_manager().idempotency
+    with store._connect() as conn:  # noqa: SLF001 - a claim as an earlier redeem left it
+        conn.execute("INSERT INTO mutations (key, digest, state, result, updated_at, owner, attempt_id) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     (key, "0" * 64, state, result, store.clock(), store.owner_id, "attempt-still-running"))
+
+
+def test_the_sweep_settles_an_unknown_redeem_by_its_claim_and_leaves_a_running_claim_unknown(vault: Path) -> None:
+    """Defect: a redeem row marked unknown stayed unknown after its claim recorded how the save ended, so a saved
+    page waited for the owner and a refused save could not be corrected and sent again."""
+    kwargs = _remember_kwargs(vault, 67)
+    _send(_command("remember"), vault, {**kwargs, "idempotency_key": "earlier-redeem"}, scope=None)
+    completed = writer_lease.explicit_claim_key(vault, "earlier-redeem", None)
+    applied = _unknown_redeem_row(vault, 67, completed)
+    refusal = {"code": "INVALID_NOTE_TYPE", "message": "the note type is not declared", "committed": False}
+    _store_claim("explicit:refused-redeem", "refused", json.dumps(refusal).encode())
+    refused = _unknown_redeem_row(vault, 68, "explicit:refused-redeem")
+    _store_claim("explicit:running-redeem", "executing", None)
+    running = _unknown_redeem_row(vault, 69, "explicit:running-redeem")
+
+    assert write_intake_sweep.sweep(vault) == 2
+
+    assert write_intake.read(vault, applied)["queued_write"]["state"] == "applied"
+    returned = write_intake.read(vault, refused)["queued_write"]
+    assert returned["state"] == "kept" and returned["error"]["code"] == "INVALID_NOTE_TYPE"
+    still = write_intake.read(vault, running)["queued_write"]
+    assert still["state"] == "failed" and still["error"]["code"] == kept.OUTCOME_UNKNOWN
+    assert len(_pages_titled(vault, "Queued save 67")) == 1
