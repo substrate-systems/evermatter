@@ -28,7 +28,7 @@ One command, no install, no config, no vault of your own needed:
 
 ```text
 Evermatter demo — bundled sample vault, keyword mode, fully local
-vault: /tmp/exomem-demo-XXXXXX
+vault: /tmp/evermatter-demo-XXXXXX
 
 1. doctor: PASS (0.8s)
 2. find "retrieval": PASS (0.1s)
