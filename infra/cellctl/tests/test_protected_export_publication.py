@@ -274,12 +274,12 @@ async def _scene(cell_db: CellDatabase, tmp_path: Path) -> AsyncIterator[Scene]:
     kube = Kubernetes(cell, export_id)
     async with _minio(work, ca, public, private) as (endpoint, s3), \
             asyncpg.create_pool(cell_db.dsn(role="exomem_executor"), min_size=1, max_size=6) as pool, kube.client() as api:
-        await StorageBindings(StorageBindingJournal(pool), api, lambda _cell: kube.namespace).bind(cell)
+        await StorageBindings(StorageBindingJournal(pool), api, lambda _cell: (kube.namespace,)).bind(cell)
         port = _free_port()
         executor_url = f"https://127.0.0.1:{port}{EXPORT_PATH}"
         relay = CountingTransport(httpx.AsyncHTTPTransport(verify=ssl.create_default_context(cafile=str(ca))))
         routes = ProtectedExports(
-            api=api, audience=executor_url, cell_namespace=lambda _cell: kube.namespace,
+            api=api, audience=executor_url, cell_namespaces=lambda _cell: (kube.namespace,),
             grant_env={cloud_grant.GRANT_PUBLIC_KEY_ENV: signer_pem, cloud_grant.GRANT_NEXT_PUBLIC_KEY_ENV: ""},
             store=ExportAttempts(pool),
             storage=ExportStorage(s3, BUCKET, key_id=MINIO_ACCESS_KEY, key_secret=MINIO_SECRET_KEY,  # type: ignore[arg-type]

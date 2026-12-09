@@ -1430,7 +1430,7 @@ def test_role_dispatches_on_node_role_and_restarts_the_right_unit() -> None:
     assert "k3s_agent_require_csi_capacity: true" in defaults
     assert "k3s_csi_driver: csi.hetzner.cloud" in defaults
     assert "k3s_remove_headroom: 5" in defaults
-    assert "k3s_cell_namespace_prefix: exo-cell-" in defaults
+    assert 'k3s_cell_namespace_pattern: "^(exo|evm)-cell-[a-z2-7]{16}$"' in defaults
     assert "k3s_node_role in ['server', 'agent']" in main
     assert "server.yml" in main and "agent.yml" in main
     assert "{{ k3s_service_name }}" in handlers
@@ -1768,7 +1768,7 @@ def test_remove_preflight_refuses_when_other_nodes_lack_attachment_slots() -> No
     assert "unschedulable" in preflight
     assert "allocatable" in preflight
     assert "k3s_remove_headroom" in preflight
-    assert "k3s_cell_namespace_prefix" in preflight
+    assert "k3s_cell_namespace_pattern" in preflight
     assert "exomem.io/hold" in preflight
     assert "k3s_remove_cell_volumes | int <= k3s_remove_remaining_slots | int - k3s_remove_target_non_cell | int" in preflight
 
@@ -1884,7 +1884,7 @@ def test_removal_excludes_reserved_capacity_and_requires_relocation(tmp_path: Pa
         "spec": {"replicas": 0, "template": {"spec": {"nodeSelector": {key: "aaaaaaaaaaaaaaaa"}}}},
     }]
     variables = {
-        "k3s_remove_node": "target", "k3s_cell_namespace_prefix": "exo-cell-",
+        "k3s_remove_node": "target", "k3s_cell_namespace_pattern": "^(exo|evm)-cell-[a-z2-7]{16}$",
         "k3s_csi_driver": "csi.hetzner.cloud", "k3s_remove_headroom": 5, "k3s_local_storage_driver": "topolvm.io",
         "k3s_remove_nodes_doc": {"items": nodes},
         "k3s_remove_csinodes_doc": {"items": [{"metadata": {"name": n["metadata"]["name"]},
@@ -1956,7 +1956,7 @@ def test_removal_refuses_only_for_cells_whose_volume_is_on_the_target(
         "spec": {"replicas": 1, "template": {"spec": {}}},
     }]
     variables = {
-        "k3s_remove_node": "target", "k3s_cell_namespace_prefix": "exo-cell-",
+        "k3s_remove_node": "target", "k3s_cell_namespace_pattern": "^(exo|evm)-cell-[a-z2-7]{16}$",
         "k3s_csi_driver": "csi.hetzner.cloud", "k3s_remove_headroom": 5,
         "k3s_local_storage_driver": "topolvm.io", "k3s_local_storage_topology_key": "topology.topolvm.io/node",
         "k3s_snapshot_backup_hold": _yaml(K3S_ROLE / "defaults/main.yml")["k3s_snapshot_backup_hold"],
@@ -2055,7 +2055,7 @@ def test_removal_counts_each_cell_against_the_storage_it_uses(
                             "status": {"attached": True}})
     defaults = _yaml(K3S_ROLE / "defaults/main.yml")
     variables = {
-        "k3s_remove_node": "target", "k3s_cell_namespace_prefix": "exo-cell-",
+        "k3s_remove_node": "target", "k3s_cell_namespace_pattern": "^(exo|evm)-cell-[a-z2-7]{16}$",
         "k3s_csi_driver": "csi.hetzner.cloud", "k3s_remove_headroom": 5,
         **{key: defaults[key] for key in ("k3s_local_storage_driver", "k3s_local_storage_topology_key",
                                           "k3s_topolvm_device_class", "k3s_local_backup_concurrency_per_node",
@@ -2115,7 +2115,7 @@ def test_the_removal_playbook_agrees_with_cellctl_on_where_a_moved_cell_fits(tmp
               for letter, gib in zip("abcd", [case["moving_gib"], *case["other_claims_gib"]], strict=False)]
     defaults = _yaml(K3S_ROLE / "defaults/main.yml")
     variables = {
-        "k3s_remove_node": "target", "k3s_cell_namespace_prefix": "exo-cell-",
+        "k3s_remove_node": "target", "k3s_cell_namespace_pattern": "^(exo|evm)-cell-[a-z2-7]{16}$",
         "k3s_csi_driver": "csi.hetzner.cloud", "k3s_remove_headroom": 5,
         **{key: defaults[key] for key in ("k3s_local_storage_driver", "k3s_local_storage_topology_key",
                                           "k3s_topolvm_device_class", "k3s_local_backup_concurrency_per_node",

@@ -58,7 +58,7 @@ RESCUE_ACCOUNTS = ("cell-data", "media")
 # version, "hide" a hide marker, and "start" an upload that was never finished.
 UPLOAD, HIDE, START = "upload", "hide", "start"
 
-# An operator types this id. Its form is fixed by cellctl's namespace rule `exo-cell-[a-z2-7]{16}`
+# An operator types this id. Its form is fixed by cellctl's namespace rule `(exo|evm)-cell-[a-z2-7]{16}`
 # (the key watcher keeps the same copy), so a regex over it checks a format, not a meaning.
 _CELL_ID = re.compile(r"[a-z2-7]{16}")
 

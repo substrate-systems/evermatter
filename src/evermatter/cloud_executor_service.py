@@ -81,6 +81,9 @@ DATABASE_DSN_ENV = "EVERMATTER_EXECUTOR_DATABASE_DSN"
 SUBSTRATE_ORIGIN_ENV = "EVERMATTER_EXECUTOR_SUBSTRATE_ORIGIN"
 SECRET_ENV = "EVERMATTER_CLOUD_RESTORE_EXECUTOR_SECRET"
 NAMESPACE_PREFIX_ENV = "EVERMATTER_EXECUTOR_CELL_NAMESPACE_PREFIX"
+# rename-stored-identifiers-to-evermatter D7: the prefix of cells created after the cutover. Optional, so this
+# executor still starts under a chart that predates it; a cell namespace under either prefix is then found.
+NEW_NAMESPACE_PREFIX_ENV = "EVERMATTER_EXECUTOR_NEW_CELL_NAMESPACE_PREFIX"
 TLS_DIR_ENV = "EVERMATTER_EXECUTOR_TLS_DIR"
 # The owner exports' staging bucket and the `executor_staging` key, which only this executor holds.
 STAGING_ENDPOINT_ENV = "EVERMATTER_EXECUTOR_STAGING_ENDPOINT"
@@ -112,8 +115,8 @@ _CLIENT_TIMEOUT = httpx.Timeout(2.0, connect=1.0)
 _SECRET_SHAPE = re.compile(r"[\x21-\x7e]{32,}")
 # S3 fixes the shape of a bucket name: 3 to 63 lowercase letters, digits, dots and hyphens.
 _BUCKET_SHAPE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
-# A cell namespace is the prefix and a 16-character cell ID, inside the 63-character limit of a name.
-_NAMESPACE_PREFIX_SHAPE = re.compile(r"(?=.{1,47}$)[a-z0-9][-a-z0-9]*-")
+# The chart's closed pair (_cell-namespace.tpl); any other value would widen what counts as a cell namespace.
+CELL_NAMESPACE_PREFIXES = ("exo-cell-", "evm-cell-")
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +169,7 @@ class ExecutorConfig:
     secret: str
     grant_public_key: str
     grant_next_public_key: str
-    namespace_prefix: str
+    namespace_prefixes: tuple[str, ...]
     tls_dir: Path
     kubernetes_origin: str
     staging: StagingConfig | None = None
@@ -176,9 +179,13 @@ class ExecutorConfig:
         # The secret keeps its bytes: trimming it would hide a mismatch with Substrate's copy.
         if not _SECRET_SHAPE.fullmatch(env.get(SECRET_ENV, "")):
             raise ServiceConfigError(f"{SECRET_ENV} must be 32 or more printable ASCII characters without whitespace")
-        namespace_prefix = setting(env, NAMESPACE_PREFIX_ENV)
-        if not _NAMESPACE_PREFIX_SHAPE.fullmatch(namespace_prefix):
-            raise ServiceConfigError(f"{NAMESPACE_PREFIX_ENV} is not a cell namespace prefix")
+        namespace_prefixes = (setting(env, NAMESPACE_PREFIX_ENV),)
+        if namespace_prefixes[0] != CELL_NAMESPACE_PREFIXES[0]:
+            raise ServiceConfigError(f"{NAMESPACE_PREFIX_ENV} must be {CELL_NAMESPACE_PREFIXES[0]!r}")
+        if new_prefix := env.get(NEW_NAMESPACE_PREFIX_ENV, ""):
+            if new_prefix != CELL_NAMESPACE_PREFIXES[1]:
+                raise ServiceConfigError(f"{NEW_NAMESPACE_PREFIX_ENV} must be {CELL_NAMESPACE_PREFIXES[1]!r}")
+            namespace_prefixes = (*namespace_prefixes, new_prefix)
         host, kube_port = env.get("KUBERNETES_SERVICE_HOST", ""), env.get("KUBERNETES_SERVICE_PORT", "")
         if not host or not (kube_port.isascii() and kube_port.isdecimal()):
             raise ServiceConfigError("the Pod has no in-cluster Kubernetes address")
@@ -192,14 +199,15 @@ class ExecutorConfig:
                 setting(env, cloud_grant.GRANT_PUBLIC_KEY_ENV).strip(), cloud_grant.GRANT_PUBLIC_KEY_ENV,
             ),
             grant_next_public_key=_grant_key(grant_next, cloud_grant.GRANT_NEXT_PUBLIC_KEY_ENV) if grant_next else "",
-            namespace_prefix=namespace_prefix,
+            namespace_prefixes=namespace_prefixes,
             tls_dir=Path(setting(env, TLS_DIR_ENV)),
             kubernetes_origin=f"https://{f'[{host}]' if ':' in host else host}:{kube_port}",
             staging=StagingConfig.from_env(env),
         )
 
-    def cell_namespace(self, cell_id: str) -> str:
-        return f"{self.namespace_prefix}{cell_id}"
+    def cell_namespaces(self, cell_id: str) -> tuple[str, ...]:
+        """Every name the cell's namespace may have; Kubernetes holds at most one of them."""
+        return tuple(f"{prefix}{cell_id}" for prefix in self.namespace_prefixes)
 
 
 class ServiceAccountAuth(httpx.Auth):
@@ -388,7 +396,7 @@ def build_registration_route(
     registry: prometheus_client.CollectorRegistry,
 ) -> Route:
     return protected_import_registration_route(
-        api=kubernetes_api, audience=config.url + REGISTRATION_PATH, cell_namespace=config.cell_namespace,
+        api=kubernetes_api, audience=config.url + REGISTRATION_PATH, cell_namespaces=config.cell_namespaces,
         store=ServingRegistrations(pool), concurrency=_REGISTRATION_CAPACITY,
         observe=_RegistrationMetrics(registry).observe,
     )
@@ -404,7 +412,7 @@ def build_export_routes(
     )
     metrics = _ExportMetrics(registry)
     exports = ProtectedExports(
-        api=kubernetes_api, audience=config.url + EXPORT_PATH, cell_namespace=config.cell_namespace,
+        api=kubernetes_api, audience=config.url + EXPORT_PATH, cell_namespaces=config.cell_namespaces,
         grant_env={
             cloud_grant.GRANT_PUBLIC_KEY_ENV: config.grant_public_key,
             cloud_grant.GRANT_NEXT_PUBLIC_KEY_ENV: config.grant_next_public_key,
@@ -418,8 +426,8 @@ def build_export_routes(
 def build_issuer(
     config: ExecutorConfig, *, pool: asyncpg.Pool, kubernetes_api: httpx.AsyncClient, substrate: httpx.AsyncClient,
 ) -> RestorePermissionIssuer:
-    def names(fence):
-        return worker_names(fence, config.cell_namespace)
+    async def names(fence):
+        return await worker_names(kubernetes_api, fence, config.cell_namespaces)
 
     return RestorePermissionIssuer(
         journal=WriterFenceJournal(pool),
@@ -430,7 +438,7 @@ def build_issuer(
         grant_next_public_key=config.grant_next_public_key,
         worker_names=names,
         physical_device_id=MountEvidenceReader(
-            kubernetes_api=kubernetes_api, store=StorageBindingJournal(pool), worker_names=names,
+            kubernetes_api=kubernetes_api, store=StorageBindingJournal(pool),
             container=WORKER_CONTAINER, mount_path=WORKER_MOUNT_PATH, read_only=WORKER_MOUNT_READ_ONLY,
         ),
     )

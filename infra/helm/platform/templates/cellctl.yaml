@@ -1287,15 +1287,16 @@ spec:
               : []
   validations:
     # 1. Every write cellctl makes must land inside a namespace named
-    # exo-cell-<16 lowercase base32> (D4, D5's namespace_name convention),
-    # but for the cluster-scoped Retain patch rule 11 confines.
+    # exo-cell-<16 lowercase base32> or evm-cell-<16 lowercase base32>
+    # (D4, D5's namespace_name convention), but for the cluster-scoped Retain
+    # patch rule 11 confines.
     - expression: >-
         {{ if $relocation }}request.resource.resource == 'persistentvolumes' || {{ end -}}
         (request.resource.resource == 'configmaps' &&
           request.namespace == {{ .Values.cellctl.namespace | quote }}) ||
         variables.namespaceName.matches('{{ include "exomem.cellNamespacePattern" . }}'){{ if and $local $storage.local.reservations }} ||
         {{ include "exomem.familySecretScope" . | nindent 8 }}{{ end }}
-      message: cellctl may write only inside a cell namespace named exo-cell-<16 base32 cell id>, or the deletion grants, the verifier slot{{ if .Values.mediaEdge.enabled }} and the media edge active set{{ end }} in its own namespace{{ if and $local $storage.local.reservations }}, or an immutable family capability in the reservation namespace{{ end }}.
+      message: cellctl may write only inside a cell namespace named exo-cell-<16 base32 cell id> or evm-cell-<16 base32 cell id>, or the deletion grants, the verifier slot{{ if .Values.mediaEdge.enabled }} and the media edge active set{{ end }} in its own namespace{{ if and $local $storage.local.reservations }}, or an immutable family capability in the reservation namespace{{ end }}.
     # The named ConfigMaps have fixed data keys. Rule 6 denies all ConfigMap deletes.
     - expression: >-
         request.resource.resource != 'configmaps' || request.operation == 'DELETE' ||
@@ -1807,7 +1808,8 @@ spec:
       message: cellctl may run only pod templates whose volumes are persistentVolumeClaim, emptyDir, secret, configMap, downwardAPI or projected, with no CSI inline volume, and only the permitted projected volume sources.
     # 4d. ...and they run only in a namespace labelled for its own cell, the
     # label that puts it inside the isolation policy's namespaceSelector. An
-    # exo-cell-* namespace someone else made without it never takes a pod.
+    # exo-cell-* or evm-cell-* namespace someone else made without it never
+    # takes a pod.
     - expression: >-
         !(request.resource.resource in ['statefulsets', 'jobs']) || request.operation == 'DELETE' ||
         (namespaceObject != null && has(namespaceObject.metadata.labels) &&

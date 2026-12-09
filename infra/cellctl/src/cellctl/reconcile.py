@@ -22,6 +22,7 @@ from pathlib import Path
 
 import asyncpg
 import urllib3.exceptions
+from keycustodian.cells import namespace_names
 from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
 
@@ -818,8 +819,7 @@ class ClusterGateway:
     def retain_volume(self, name: str) -> None: ...  # pragma: no cover
     def delete_claim(self, namespace: str) -> None: ...  # pragma: no cover
     def run_job(self, manifest: dict) -> None: ...  # pragma: no cover
-    def namespace_absent(self, name: str) -> bool: ...  # pragma: no cover
-    def pv_absent_for_namespace(self, namespace: str) -> bool: ...  # pragma: no cover
+    def cell_volumes_absent(self, cell_id: str) -> bool: ...  # pragma: no cover
     def source_logical_volume(self, local: LocalStorage, volume_id: str, node: str | None) -> dict: ...  # pragma: no cover
     def logical_volume(self, local: LocalStorage, name: str) -> dict: ...  # pragma: no cover
     def patch_logical_volume(self, local: LocalStorage, name: str, spec: dict) -> None: ...  # pragma: no cover
@@ -927,8 +927,8 @@ def _augment_deletion_observation(
     instead of) the existing Hetzner-volume-by-id check.
     """
 
-    namespace_absent_confirmed = not observation.namespace_exists
-    namespace = namespace_name(row.cell_id)
+    # D7: neither of the cell's namespace names may remain.
+    namespace_absent_confirmed = not observation.namespace_exists and not observation.namespace_twin_exists
     # Probe in deletion order: an unavailable later service must not block
     # an earlier cleanup action. Unreached proofs stay false (fail closed).
     if storage.local is not None:
@@ -936,13 +936,17 @@ def _augment_deletion_observation(
         # the PVs claimed from the namespace, the cell's logical volume, its
         # snapshots and their clones must all be gone, unless they sit on a
         # node confirmed destroyed. The Hetzner check below still applies.
-        no_pv_claims_namespace = namespace_absent_confirmed and cell_data_absent(
-            _with_recent_absences(cluster.local_volume_state(storage.local), now or datetime.now(UTC),
-                                  memory or LoopMemory()),
-            namespace=namespace, volume_id=row.volume_id,
-        )
+        # Read local storage only once both namespaces are gone: deletion order, as before D7.
+        no_pv_claims_namespace = False
+        if namespace_absent_confirmed:
+            local_state = _with_recent_absences(cluster.local_volume_state(storage.local), now or datetime.now(UTC),
+                                                memory or LoopMemory())
+            no_pv_claims_namespace = all(
+                cell_data_absent(local_state, namespace=name, volume_id=row.volume_id)
+                for name in namespace_names(row.cell_id)
+            )
     else:
-        no_pv_claims_namespace = namespace_absent_confirmed and cluster.pv_absent_for_namespace(namespace)
+        no_pv_claims_namespace = namespace_absent_confirmed and cluster.cell_volumes_absent(row.cell_id)
     # Hetzner is asked only once the namespace and every PV claim are gone,
     # since the volume cannot be released before that.
     hetzner_volume_absent = row.volume_id is None or (

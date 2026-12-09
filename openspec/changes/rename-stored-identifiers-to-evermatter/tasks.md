@@ -33,6 +33,10 @@
 - [ ] 6.1 Move labels and annotations readers first, including the tenant isolation policy, with a second review pass.
 - [ ] 6.2 Move metric names, systemd units, the Helm release and images readers first, each under a runbook and a production grant.
 - [ ] 6.3 Give new namespaces, secrets and cellctl tables the new name, and leave existing ones unchanged.
+  - [x] 6.3.1 Make every reader of a cell namespace accept `exo-cell-` and `evm-cell-`: cellctl, the key custodian, the protected executor, the chart's admission, break-glass, operator-access and network policies, and the restore and node tooling.
+  - [ ] 6.3.2 Store each cell's namespace name in an observed column written before its first namespace apply (Substrate migration and grant), use it at every cellctl create and lookup site, then fill `exo-cell-` into every empty row once that cellctl is live and while the setting is still off.
+  - [ ] 6.3.3 Move the memory-health template, the operator runbooks and the rehearsal harness to the stored name, and document `IDENTITY_CONFLICT`.
+  - [ ] 6.3.4 Rehearse a full `evm-cell-` lifecycle, then turn the setting on.
 
 ## 7. Compatibility window (optional for archive)
 
