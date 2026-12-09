@@ -79,7 +79,8 @@ spec:
     # its image to the serving container's.
     - expression: >-
         !variables.pod.containers[0].?env.orValue([]).exists(e, e.name == 'EVERMATTER_CLOUD_CELL_ID') ||
-        (variables.pod.containers + variables.pod.?initContainers.orValue([])).all(c,
+        (variables.pod.containers + variables.pod.?initContainers.orValue([]) +
+         variables.pod.?ephemeralContainers.orValue([])).all(c,
           !(c.image in params.spec.images) ||
           semver(params.spec.images[c.image]).compareTo(semver('0.206.0')) >= 0)
       message: A cell workload that names its settings EVERMATTER_ needs an image qualified at release 0.206.0 or later.

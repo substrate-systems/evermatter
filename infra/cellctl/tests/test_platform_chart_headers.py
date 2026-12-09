@@ -647,7 +647,8 @@ def test_image_admission_accepts_each_family_predicate_type_and_checks_a_payload
 
     profile = json.loads((PLATFORM_CHART / "files/image-admission-v1.json").read_text(encoding="utf-8"))
     accepted = profile["acceptedFamilyPredicateTypes"]
-    assert profile["familyPredicateType"] in accepted
+    # An older verifier image reads the last type, and the policy checks the last type first.
+    assert accepted[-1] == profile["familyPredicateType"]
     documents = _helm_template(
         "--set", "operatorDeploy.enabled=true",
         "--set-string", "operatorDeploy.sourceRepository=substrate-systems/evermatter",
@@ -663,6 +664,8 @@ def test_image_admission_accepts_each_family_predicate_type_and_checks_a_payload
             rf"extractPayload\(image,attestations\.family{index}\)\.predicate\.family ==", built)
         assert len(bound) == sources
     assert built.count(".predicate.family ==") == sources * len(accepted)
+    # Kyverno caches only a successful verification: the signer's current type must be tried before a missing one.
+    assert built.index(f"attestations.family{len(accepted) - 1}") < built.index("attestations.family0")
 
 
 def test_cellctl_labels_its_target_image_jobs_with_the_key_and_value_the_chart_selects_on() -> None:

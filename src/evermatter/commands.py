@@ -12387,14 +12387,18 @@ def _require_job_plan_arguments(mode: str, dry_run: bool | None, plan_id: str | 
     """
     from . import maintenance_jobs
 
+    # Outside a job, name the local route first: a `why` alone must not get the job's message, which asks
+    # for the plan_id that the next refusal then rejects.
+    if not maintenance_jobs.active():
+        if plan_id is not None or why is not None:
+            raise ValueError(
+                "INVALID_ARGUMENTS: plan_id and why belong to a remote maintenance job; "
+                f"the local command applies {mode} with dry_run=false alone, so leave out plan_id and why"
+            )
+        return
     if (plan_id is None) != (why is None) or (plan_id is not None and dry_run is not False):
         raise ValueError(
             f"INVALID_ARGUMENTS: {mode} applies a reviewed plan with dry_run=false, plan_id and why together"
-        )
-    if plan_id is not None and not maintenance_jobs.active():
-        raise ValueError(
-            "INVALID_ARGUMENTS: plan_id names the plan of a remote maintenance job; "
-            "the local command applies with dry_run=false alone"
         )
 
 

@@ -45,7 +45,7 @@ New Cloud resources SHALL take the `evermatter` name, except that a new label or
 #### Scenario: Verification accepts either predicate type
 
 - **WHEN** an image carries a family attestation under either image-family predicate type
-- **THEN** the release verifier and the image admission policies accept it, and an image with neither is refused
+- **THEN** the release verifier and the image admission policies accept it, and an image with neither is never qualified by the release verifier and is refused by admission
 
 ## MODIFIED Requirements
 
