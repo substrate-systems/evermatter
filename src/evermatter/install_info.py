@@ -8,6 +8,7 @@ service installation.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import stat
@@ -137,10 +138,11 @@ def managed_manifest_path() -> Path:
         if root:
             return Path(root) / "Exomem" / "managed-install.json"
         return Path.home() / "AppData" / "Local" / "Exomem" / "managed-install.json"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "Exomem" / "managed-install.json"
-    root = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    return (Path(root) if root else Path.home() / ".config") / "exomem" / "managed-install.json"
+    # imported here: `--version` stays dependency-light until it needs this path
+    machine_paths = importlib.import_module(".machine_paths", __package__)
+    install = machine_paths.installer()
+    assert install is not None  # the Windows branch returned above
+    return install.config_root / "managed-install.json"
 
 
 def _manifest() -> tuple[dict[str, Any], str]:
@@ -268,8 +270,6 @@ def print_version(*, as_json: bool) -> int:
 def package_identity(package_mode: str, *, role: str) -> dict:
     import hashlib
     import subprocess
-
-    import importlib
 
     try:
         package = importlib.import_module("evermatter")

@@ -84,6 +84,7 @@ An explicit command renames `<state home>/exomem` to `<state home>/evermatter` o
 - **A link stays at each old path.** After a move, a link (a symlink on POSIX, a junction on Windows) at each old path serves plain readers that still name it, such as an older release or an old hook. The undo renames back and leaves a link at each new path. Without it, a process the command missed could recreate the new state home as a real directory and flip the decision to an empty store. The links stay until the Removal review.
 - A running service never moves its own state: the command refuses while any other process of the user holds a file under a moving location. The undo is the reverse rename.
 - `%ProgramData%\exomem` on Windows, the installer-owned paths and the local unit names move through the installer and upgrade path (task 5.4), not through this command. The machine-wide folder takes its own decision, anchored on `%ProgramData%` and never on one account's state home, because the LocalSystem service and every account's CLI share it; the elevated installer switches it for all of them in one step.
+- `%LOCALAPPDATA%\Exomem\managed-install.json`, `~/Library/Logs/Exomem`, `~/.cache/exomem` and the temp-dir `exomem/logs` fallback are boundary decisions: they keep their names until the Removal review.
 
 ### D7. Cloud infrastructure: readers first per family; stateful resources keep their names
 
