@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 import sqlite3
 import subprocess
 import sys
@@ -1036,3 +1037,30 @@ def test_the_sweep_settles_an_unknown_redeem_by_its_claim_and_leaves_a_running_c
     still = write_intake.read(vault, running)["queued_write"]
     assert still["state"] == "failed" and still["error"]["code"] == kept.OUTCOME_UNKNOWN
     assert len(_pages_titled(vault, "Queued save 67")) == 1
+
+
+def test_the_sweep_returns_an_unknown_redeem_that_wrote_nothing_and_stops_reading_a_gone_claim(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a redeem whose claim proved it wrote nothing stayed "outcome unknown", and one whose claim was gone was
+    read again on every pass for as long as its row lived, each read taking the claim store's write lock."""
+    _store_claim("explicit:no-write-redeem", "completed", pickle.dumps({"status": "unchanged", "mutated": False}))
+    wrote_nothing = _unknown_redeem_row(vault, 70, "explicit:no-write-redeem")
+    gone = _unknown_redeem_row(vault, 71, "explicit:expired-redeem")
+    reads = []
+    read_claim = writer_lease.IdempotencyStore.dead_redeem_claim
+
+    def counted(store, key, evidence):  # noqa: ANN001, ANN202
+        reads.append(key)
+        return read_claim(store, key, evidence)
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, "dead_redeem_claim", counted)
+
+    assert write_intake_sweep.sweep(vault) == 1
+    write_intake_sweep.sweep(vault)
+
+    returned = write_intake.read(vault, wrote_nothing)["queued_write"]
+    assert returned["state"] == "kept" and returned.get("error") is None
+    still = write_intake.read(vault, gone)["queued_write"]
+    assert still["state"] == "failed" and still["error"]["code"] == kept.OUTCOME_UNKNOWN
+    assert reads.count("explicit:expired-redeem") == 1

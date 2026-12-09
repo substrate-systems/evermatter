@@ -897,8 +897,9 @@ _UNKNOWN_AFTER: dict[Path, int] = {}
 def _sweep_unknown(vault_root: Path, manager: Any, limit: int) -> int:
     """Settle a redeem that ended with an unknown outcome once its claim says how the save ended.
 
-    A complete save ends applied, a save that left parts unapplied ends `SAVE_INCOMPLETE` naming them, and a
-    refusal returns the row to `kept` with that refusal. An open, missing or unreadable claim leaves it unknown.
+    A complete save ends applied, a save that left parts unapplied ends `SAVE_INCOMPLETE` naming them, a
+    refusal returns the row to `kept` with that refusal, and a completion that wrote nothing returns it to `kept`.
+    An open or unreadable claim leaves it unknown; a missing one leaves it unknown and out of later passes.
     """
     from . import write_intake, write_intake_kept
 
@@ -918,7 +919,16 @@ def _sweep_unknown(vault_root: Path, manager: Any, limit: int) -> int:
     ended = 0
     for _seq, intake_id, claim in rows:
         stands, found = _claim_stands(vault_root, manager, claim)
-        if stands == "uncommitted" and found is not None:
+        if stands == "missing":
+            # Without this, every pass would read the gone claim again for as long as the row lives.
+            _retire(vault_root, intake_id, claim)
+            continue
+        if stands == "uncommitted" and found is None:
+            # A completion that wrote nothing proves the save did not land, as `sweep_dead` reads it.
+            _release(vault_root, intake_id, claim, unknown_row=True)
+            ended += 1
+            continue
+        if stands == "uncommitted":
             ending: _Ending | None = _returned(found)
         else:
             # An executing claim of an older release stays unknown: nothing proves how it ended.
@@ -967,14 +977,34 @@ def _swept_unknown() -> _Ending:
     return state, code, error, {"swept": True, "outcome_unknown": True}
 
 
-def _release(vault_root: Path, intake_id: str, claim: str | None, state: str | None = None) -> None:
-    """Give up the redeem's claim on the row, preserving its previous state where known."""
+def _release(
+    vault_root: Path, intake_id: str, claim: str | None, state: str | None = None, *, unknown_row: bool = False,
+) -> None:
+    """Give up the redeem's claim on the row, preserving its previous state where known.
+
+    `unknown_row`: the row is one the sweep settles, whose claim proved nothing was written, so its unknown
+    outcome goes with the claim.
+    """
     from . import write_intake, write_intake_kept
 
     returned = state or write_intake_kept.KEPT
+    held = write_intake_kept.unknown_redeem_sql() if unknown_row else "state = ?"
+    cleared = ", error_code = NULL, error = NULL, finished_at = NULL" if unknown_row else ""
     with write_intake._write(vault_root) as conn:  # noqa: SLF001
         conn.execute(
-            "UPDATE intake SET state = ?, redeem_key = NULL, owner_attempt = NULL, "
-            "owner_phase = NULL, updated_at = ? WHERE id = ? AND state = ? AND redeem_key IS ?",
-            (returned, time.time(), intake_id, write_intake_kept.REDEEMING, claim),
+            f"UPDATE intake SET state = ?, redeem_key = NULL, owner_attempt = NULL, owner_phase = NULL{cleared}, "
+            f"updated_at = ? WHERE id = ? AND {held} AND redeem_key IS ?",
+            (returned, time.time(), intake_id, *(() if unknown_row else (write_intake_kept.REDEEMING,)), claim),
+        )
+
+
+def _retire(vault_root: Path, intake_id: str, claim: str) -> None:
+    """Take an unknown row whose claim is gone out of the sweep: nothing can settle it now, so only the owner can."""
+    from . import write_intake, write_intake_kept
+
+    with write_intake._write(vault_root) as conn:  # noqa: SLF001
+        conn.execute(
+            f"UPDATE intake SET redeem_key = NULL WHERE id = ? AND {write_intake_kept.unknown_redeem_sql()} "
+            "AND redeem_key IS ?",
+            (intake_id, claim),
         )
