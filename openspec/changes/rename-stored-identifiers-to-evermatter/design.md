@@ -14,20 +14,20 @@
 | Installer-owned paths and local unit names | `$XDG_CONFIG_HOME/exomem` (the service config that holds the pin), `$XDG_DATA_HOME/exomem/service` (the service venv), `~/Library/Application Support/Exomem`, units `exomem.service`, `com.exomem` and NSSM `exomem` | Move through the installer and upgrade path, which already stops, re-renders and restarts the unit (D6, task 5.4) |
 | Protocol and derivation constants | HKDF salts such as `exomem-session-storage-v1`, the cell bearer tag `exomem-cloud-cell-token-v1:`, token audiences and the issuer, hash domains behind derived ids and backups, the `exomem-operation-v1` fence in log notes, schema ids | Keep their bytes (D0) |
 | In-vault directory | `.exomem` inside the vault, shared through sync by machines on different versions | Keeps its name (D0) |
-| Cloud infrastructure | Helm release, `exomem.io/*` labels and annotations, metric names, systemd unit names, images, namespaces, secrets, cellctl tables | Readers first per family; stateful resources keep their names (D7) |
+| Cloud infrastructure | Helm release, `exomem.io/*` labels and annotations, metric names, host unit names, images and their provenance assets, the image-family predicate type, namespaces, secrets, cellctl tables | Stored and contract names stay; images, provenance assets, the predicate type, product metrics and new resources take the new name (D7) |
 
 The design follows the rule of the agent-facing rename, which cites "Writing effective tools for agents" on namespacing: every reader accepts both names before any writer emits the new one, and stored data moves last, on an explicit request.
 
 ## Goals / Non-Goals
 
 **Goals**
-- After this change, new notes, references, paths, imports and new Cloud resources carry the `evermatter` name.
+- After this change, new notes, references, paths, imports and new Cloud resources carry the `evermatter` name. A new Cloud label or annotation key is the one exception: it joins `exomem.io/` (D7).
 - No note, reference, sign-in, derived id or stored state is lost, and each step can be undone until the next one starts.
 
 **Non-Goals**
 - Rewriting references that users or agents wrote into note text. A reference is content, and the old scheme resolves forever instead.
 - Changing any protocol or derivation constant (D0).
-- Renaming the `exomem` names on PyPI and the container registry. `rename-to-evermatter` already publishes under both names.
+- Renaming the `exomem` name on PyPI. The release publishes the package under both names. It publishes container images only under `ghcr.io/substrate-systems/evermatter*`, and the chart still allows the old repository for running cells and rollback targets.
 
 ## Decisions
 
@@ -36,6 +36,8 @@ The design follows the rule of the agent-facing rename, which cites "Writing eff
 A salt, token tag, audience, issuer, hash domain, stored fence or schema id is part of the data it protects or identifies. Changing one makes every stored session record unreadable, every cell token invalid, every derived id different or every old backup unverifiable. Such a constant therefore keeps its bytes, whatever name it carries. Each one gets a one-line comment that says so, and the package rename leaves it unchanged.
 
 A stored key that holds a reference keeps the `exomem://` spelling for the same reason: tombstones, unit identities, aliases, erasure progress and every other store or cache keyed by a reference. Every reader and writer of such a key maps a reference in either scheme to that stored spelling through one function in `context_refs`. The writer flip in D4 then changes only emitted text and needs no data migration. A hash, digest or comparison over reference text also takes the stored spelling, so its value is the same before and after the flip. A collection link value is stored data too: the writer stores its reference in the stored spelling, the natural key hashes that spelling, and a read emits it in the new scheme (D4), so rows, group keys and filters agree on one page whichever scheme wrote it. A field that holds a reference to another item, which a type's named validator follows, such as a Planning item's area or parent, takes the same three steps, and a filter literal on it matches either scheme. This includes a collection grant's identity and subject references, so an open grant survives the upgrade and a rollback. The other-scheme cases in `tests/test_identity_readers.py` and the collection grant case in `tests/test_collection_store_governance.py` simulate the flip in process. The product E2E's compatible-application step, pinned to the published readers release, proves that the release before the flip runs on collection store state that the writers release wrote. It does not cover the other stores. A comparison that no test pins would drift without an error, so a new store or digest over reference text adds its own other-scheme case.
+
+The image-family predicate type `https://exomem.dev/attestations/image-family/v1` is the one exception among these. The release workflow signs it into every public release attestation, so people see it, and old attestations keep it for good. It moves readers first (D1, D7): the release verifier and the admission policies accept it and `https://evermatter.ai/attestations/image-family/v1`, and the signer flips later.
 
 The in-vault `.exomem` directory keeps its name for a related reason. Machines that share a vault through sync run different versions, and an older machine would recreate the old directory beside the new one.
 
@@ -46,7 +48,7 @@ Each moving name changes in three steps, and each step ships in its own release:
 2. Every writer emits the new name.
 3. Stored data moves on an explicit request.
 
-A client, vault or cell then never holds a name that the running code cannot read. For note identity and references, step 1 ships in two releases. v0.217.0 reads both names. A second readers release maps every comparison over reference text through the stored spelling. The writers release then changes only what Evermatter emits, so a rollback to the release before it keeps every record readable and matching.
+A client, vault or cell then never holds a name that the running code cannot read. For note identity and references, step 1 ships in two releases. v0.217.0 reads both names. A second readers release maps every comparison over reference text through the stored spelling. The writers release then changes only what Evermatter emits, so a rollback to the release before it keeps every record readable and matching. A writer and its only reader may ship in one release when that reader runs from the same commit, as release recovery does from the release workflow's own revision.
 
 ### D2. One accessor for note identity
 
@@ -86,14 +88,23 @@ An explicit command renames `<state home>/exomem` to `<state home>/evermatter` o
 - `%ProgramData%\exomem` on Windows, the installer-owned paths and the local unit names move through the installer and upgrade path (task 5.4), not through this command. The machine-wide folder takes its own decision, anchored on `%ProgramData%` and never on one account's state home, because the LocalSystem service and every account's CLI share it; the elevated installer switches it for all of them in one step.
 - `%LOCALAPPDATA%\Exomem\managed-install.json`, `~/Library/Logs/Exomem`, `~/.cache/exomem` and the temp-dir `exomem/logs` fallback are boundary decisions: they keep their names until the Removal review.
 
-### D7. Cloud infrastructure: readers first per family; stateful resources keep their names
+### D7. Cloud infrastructure: stored names stay; what people see moves
 
-No user sees these names, and several hold state or enforce isolation. So each family moves only where it is safe:
-- **Labels and annotations.** Readers, including the tenant isolation policy, accept both `exomem.io/*` and `evermatter.ai/*` before any writer emits the new one. The isolation label change gets a second review pass.
-- **Metric names, systemd units, the Helm release and images.** Each moves readers first: alerts read both metric names, and the new unit replaces the old one in one converge run.
-- **Namespaces on local volumes, secrets and cellctl tables.** They keep their names. New resources take the new name. Renaming a live one is a migration with data risk and no visible gain.
+Most Cloud names live in stored objects, in selectors that Kubernetes cannot change, or in contracts with other systems. Those keep their spelling, and new resources take the `evermatter` name. The names that people see move: image provenance assets, the image-family predicate type and the product metrics.
 
-Each moving family gets a runbook and a production grant.
+Kept names and their reasons:
+- **Label and annotation keys under `exomem.io/`.** The tenant isolation policy, the image qualification bindings, the NetworkPolicies and Kyverno's object selector read these keys. Each cell StatefulSet's selector holds `exomem.io/cell`, and Kubernetes refuses a change to a selector. A new key also goes under `exomem.io/`, so that every selector and admission rule reads one domain. The `release.exomem.io` API group keeps its bytes (D0).
+- **The four `exomem_hosted_scheduler_*` metric names.** The v1 hosted-schedules contract with the control plane names them, and the scheduler chart refuses to render unless they match. They move with a v2 of that contract.
+- **The Helm release and chart `exomem-platform`.** The release history holds the rollback targets. Every chart object carries the release name in its ownership annotations, and the subcharts use it as a workload label.
+- **Host units that the Ansible roles install.** The K3s agent on a dedicated host requires `exomem-cells-ready.service`, so a wrong step in a rename stops every cell on that host. A unit for a new purpose takes the `evermatter-` prefix.
+- **Namespaces on local volumes, secrets and cellctl tables.** Renaming a live one is a migration with data risk and no visible gain.
+
+Moved names:
+- **Images and their provenance assets.** The release pipeline publishes every image under `ghcr.io/substrate-systems/evermatter*`. The old repository stays allowed while a running cell or a rollback target uses it. New releases name their provenance assets `evermatter-image-*`, and release recovery reads both prefixes, because a published release never changes.
+- **The image-family predicate type.** It moves readers first (D1). The chart, the admission policies and the release verifier code accept both types from this change on. The verifier CronJob runs the image that the platform values pin, and an older verifier image checks only the last type it is given, so the old type stays last until the signer flips. The signer flips only under the conditions of task 6.2.3, because admission refuses an image it cannot verify and a wrong flip stops every cell upgrade.
+- **Product and executor metrics.** Every install serves the product metrics at `/metrics.json`, and the public docs list them, so they move to `evermatter_*`. The metrics snapshot restores old names to new ones, and the executor's alert rules read both names for one release.
+
+Each kept name moves only through its own change, with its own trigger: a fleet rebuild that recreates every cell for the labels, the Helm release and the host units, and a schedules v2 contract for the four scheduler metrics. A label key moves by dual-write only. Writers set both keys with equal values, and admission accepts the new key only as an exact copy of the old one. A cell StatefulSet keeps its selector, because Kubernetes refuses a change to it. A selector change needs the StatefulSet deleted with `kubectl delete --cascade=orphan` and recreated, so a later label move names that step for each cell or leaves StatefulSets on the old key. Other selectors switch after a census shows every object carries both keys. Writers then drop the old key.
 
 A cell namespace is `exo-cell-<cell id>` or `evm-cell-<cell id>`; the two prefixes are a closed pair, and the readers of both stay for good, because an existing cell never moves. Readers ship first, and no cell takes `evm-cell-` until they have rolled out:
 - Readers that hold a namespace take the cell id from either prefix.

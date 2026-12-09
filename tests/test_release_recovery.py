@@ -900,6 +900,63 @@ def test_compat_pyproject_names_exomem_in_its_own_extras():
     assert any(Requirement(r).name == "exomem" for r in requirements)
 
 
+def _write_signed_receipt(directory, prefix, commit, digest, run_id):
+    """Write a receipt whose signed statement names the run that its filename claims."""
+    import base64
+    import json
+
+    statement = {
+        "subject": [{"name": "ghcr.io/example/runtime", "digest": {"sha256": digest}}],
+        "predicate": {"runDetails": {"metadata": {
+            "invocationId": f"https://github.com/example/runtime/actions/runs/{run_id}/attempts/1"
+        }}},
+    }
+    bundle = directory / f"{prefix}cloud-{commit}-{digest}-{run_id}-1.sigstore.json"
+    bundle.write_text(json.dumps({
+        "dsseEnvelope": {"payload": base64.b64encode(json.dumps(statement).encode()).decode()}
+    }))
+    return bundle, statement
+
+
+def _verify_each_bundle_by_its_own_statement(monkeypatch, statements):
+    import json
+
+    def run(*args):
+        bundle = args[args.index("--bundle") + 1]
+        return json.dumps([{"verificationResult": {"statement": statements[bundle]}}])
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/runtime")
+    monkeypatch.setattr(recovery, "run", run)
+    monkeypatch.setattr(recovery, "verify_build_target", lambda *args: None)
+
+
+@pytest.mark.parametrize("prefix", ["evermatter-image-", "exomem-image-"])
+def test_recovery_finds_and_verifies_a_receipt_under_either_prefix(tmp_path, monkeypatch, prefix):
+    """A tag cut before the asset prefix moved must recover like a tag cut after it."""
+    commit, digest = "a" * 40, "b" * 64
+    bundle, statement = _write_signed_receipt(tmp_path, prefix, commit, digest, "123")
+    _verify_each_bundle_by_its_own_statement(monkeypatch, {str(bundle): statement})
+
+    found = recovery.recovered_image("cloud", "ghcr.io/example/runtime", "v1.2.3", commit, tmp_path)
+
+    assert found == ("sha256:" + digest, [bundle])
+
+
+def test_two_verified_digests_under_the_two_prefixes_still_leave_the_release_incomplete(
+    tmp_path, monkeypatch
+):
+    """Rebuilding an old tag after the switch must not let a second receipt choose the digest."""
+    commit = "a" * 40
+    old, old_statement = _write_signed_receipt(tmp_path, "exomem-image-", commit, "b" * 64, "123")
+    new, new_statement = _write_signed_receipt(tmp_path, "evermatter-image-", commit, "c" * 64, "124")
+    _verify_each_bundle_by_its_own_statement(
+        monkeypatch, {str(old): old_statement, str(new): new_statement}
+    )
+
+    with pytest.raises(ValueError, match="multiple verified digests"):
+        recovery.recovered_image("cloud", "ghcr.io/example/runtime", "v1.2.3", commit, tmp_path)
+
+
 def test_a_release_cut_before_a_repository_move_verifies_against_the_repository_that_built_it(
     tmp_path, monkeypatch
 ):

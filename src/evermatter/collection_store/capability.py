@@ -41,6 +41,8 @@ COLLECTIONS_MIGRATE_V1 = "collections-migrate-v1"
 MIGRATION_UNAVAILABLE = "COLLECTION_STORE_MIGRATION_UNAVAILABLE"
 COLLECTION_VIEWS_V1 = "collection-views-v1"
 VAULT_STORE_V1 = state_migration.VAULT_STORE_COMPATIBILITY_ID
+VAULT_STORE_DEFAULT_V1 = "vault-store-default-v1"
+VAULT_STORE_FIRST_START_V1 = "vault-store-first-start-v1"
 
 #: The store capabilities this build enables.
 RELEASED: frozenset[str] = frozenset(
@@ -147,6 +149,17 @@ def vault_store_enabled() -> bool:
     return VAULT_STORE_V1 in RELEASED
 
 
+
+
+def vault_store_default_enabled() -> bool:
+    """Whether this build makes store mode the initial mode of a new vault."""
+    return VAULT_STORE_DEFAULT_V1 in RELEASED
+
+def vault_store_first_start_enabled() -> bool:
+    """Whether this build migrates a file-mode vault before its first serve."""
+    return VAULT_STORE_FIRST_START_V1 in RELEASED
+
+
 def vault_store_migration_platform_refusal() -> str | None:
     """Return the platform refusal code for entering store mode, if any."""
     # These Python platform identifiers cover native Windows, Cygwin, and old and new
@@ -167,7 +180,12 @@ def offline_migrations() -> tuple[str, ...]:
     A supervisor of an earlier or later release reads this from the candidate interpreter, so
     only the release that will run the migration decides whether a handoff may run it.
     """
-    return (COLLECTIONS_MIGRATE_V1,) if collections_migrate_enabled() else ()
+    migrations = (COLLECTIONS_MIGRATE_V1,) if collections_migrate_enabled() else ()
+    if vault_store_default_enabled():
+        migrations = (*migrations, VAULT_STORE_DEFAULT_V1)
+    if vault_store_first_start_enabled():
+        migrations = (*migrations, VAULT_STORE_FIRST_START_V1)
+    return migrations
 
 
 def require_collections_migrate() -> None:
