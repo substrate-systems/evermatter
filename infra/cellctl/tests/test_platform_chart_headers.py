@@ -1874,7 +1874,7 @@ def test_the_admission_floor_vectors_equal_the_chart_literals() -> None:
     assert [vector for vector in floor_vectors if vector not in chart_vectors] == [offer_command]
     # The chart adds the slice and deadline checks, which the credential holder's vector does not need.
     assert set().union(*(_cel_patterns(rule) for rule in chart_rules)) <= _cel_patterns(floor_rule)
-    assert "['hourly', 'none']" in floor_rule and "daily" not in floor_rule
+    assert "['hourly', 'none', 'restore-point']" in floor_rule and "daily" not in floor_rule
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
@@ -2144,6 +2144,44 @@ def test_the_face_search_cell_list_is_validated_and_delivered_to_cellctl() -> No
     for bad in (["not-a-cell"], {"records": ["aaaaaaaaaaaaaaaa"]}):
         result = _helm_render("--set-json", "cellctl.facesHostedCellIds=" + json.dumps(bad))
         assert result.returncode != 0 and "facesHostedCellIds" in result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(monkeypatch) -> None:
+    """Catches a value that never reaches cellctl, so a listed canary never migrates or a listed rollback cell
+    keeps migrating, and a default that admits a cell before the operator names one."""
+    from cellctl import main
+
+    def cellctl_env(*settings: str) -> dict[str, str]:
+        deployment = _find(_helm_template(*settings), "Deployment", "cellctl")
+        return {entry["name"]: entry.get("value")
+                for entry in deployment["spec"]["template"]["spec"]["containers"][0]["env"]
+                if entry["name"].startswith("CELLCTL_STORE_MIGRATION_")}
+
+    for name, value in {"CELLCTL_B2_BUCKET_NAME": "bucket", "CELLCTL_B2_ENDPOINT": "https://s3.example",
+                        "CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME": "backup-bucket",
+                        "CELLCTL_CELL_DATA_STAGING_BUCKET_NAME": "staging-bucket",
+                        "CELLCTL_CELL_DATA_ENDPOINT": "https://s3.cell-data.example"}.items():
+        monkeypatch.setenv(name, value)
+    for name, value in cellctl_env().items():
+        monkeypatch.setenv(name, value)
+    dark = main.build_cluster_config()
+    assert (dark.store_migration_cell_ids, dark.store_migration_fleet_default,
+            dark.store_migration_rollback_cell_ids) == ((), False, ())
+
+    canary, rollback = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    for name, value in cellctl_env("--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}",
+                                   "--set", "cellctl.storeMigrationFleetDefault=true",
+                                   "--set-json", f"cellctl.storeMigrationRollbackCellIds={json.dumps([rollback])}",
+                                   ).items():
+        monkeypatch.setenv(name, value)
+    listed = main.build_cluster_config()
+    assert (listed.store_migration_cell_ids, listed.store_migration_fleet_default,
+            listed.store_migration_rollback_cell_ids) == ((canary,), True, (rollback,))
+    for value, bad in (("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
+                       ("storeMigrationRollbackCellIds", [canary, canary])):
+        result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(bad)}")
+        assert result.returncode != 0 and value in result.stderr, (value, result.stderr)
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")

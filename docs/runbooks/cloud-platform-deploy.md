@@ -450,7 +450,7 @@ Expected result: the probe command prints `The floor is X.Y.Z. Admission refuses
 ### Turn on the hourly retention floor
 
 The floor makes admission refuse every `daily` backup in a cell namespace, and every other command that holds a
-backup repository's credential, except the fixed `cell-backup` (hourly or none), `cell-restore`, `cell-original-offer`
+backup repository's credential, except the fixed `cell-backup` (hourly, none or restore-point), `cell-restore`, `cell-original-offer`
 and restic verification commands. It also refuses a shared process namespace in a pod that holds the credential, an
 ephemeral container that targets a container that holds it, and an exec lifecycle hook or exec probe on such a container. Cells keep their daily and weekly restore points. The step
 cannot be undone: the record policy refuses a change that removes the field. The operator restore tools must come from a release that

@@ -4910,6 +4910,9 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
 
     backup = render_backup_job(spec, bucket_name=bucket, endpoint=endpoint, retention="none",
                                backup_endpoint=endpoint, backup_bucket=bucket)
+    # hosted-tenant-cell: a store migration's tagged pre-upgrade backup.
+    restore_point = render_backup_job(spec, bucket_name=bucket, endpoint=endpoint, retention="restore-point",
+                                      backup_endpoint=endpoint, backup_bucket=bucket)
     restore = render_restore_job(spec, bucket_name=bucket, endpoint=endpoint, snapshot_id="a" * 64,
                                  backup_endpoint=endpoint, backup_bucket=bucket)
     clone = hold_job_name("cell-clone", now.isoformat())
@@ -4923,7 +4926,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     registration_workload = render_statefulset(registration_spec)
     operations = [render_statefulset(spec), render_statefulset(ordinary_spec), registration_workload, registration_egress,
                   render_prepare_job(spec, node=k3s.name, image=image),
-                  render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore, clone_restore,
+                  render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore_point, restore,
+                  clone_restore,
                   render_restic_verify_job(spec, bucket_name=bucket, endpoint=endpoint, **verification),
                   render_restic_verify_job(replace(spec, b2_key_id="older-key"), bucket_name="older-backups",
                                            endpoint="https://older-backup.example", **verification)]
@@ -4993,6 +4997,28 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         edit(changed["spec"]["template"]["spec"])
         result = dry_run(changed)
         assert result.returncode != 0 and message in result.stderr, (message, result.stderr)
+
+    # hosted-tenant-cell: every rendered StatefulSet above gives cell-init the store migration key. No other
+    # container may hold it, and cell-init may take it only from its own Secret field, never as a literal.
+    key_reference = {"name": "EXOMEM_CLOUD_STORE_MIGRATION", "valueFrom": {
+        "secretKeyRef": {"name": "cell-credentials", "key": "store-migration", "optional": True}}}
+    literal_key = {"name": "EXOMEM_CLOUD_STORE_MIGRATION", "value": "migrate:" + "a" * 64}
+    borrowed_key = {"name": "EXOMEM_CLOUD_STORE_MIGRATION", "valueFrom": {
+        "secretKeyRef": {"name": "cell-credentials", "key": "cell-token"}}}
+    for containers, entry in (("containers", key_reference), ("initContainers", literal_key),
+                              ("initContainers", borrowed_key)):
+        changed = copy.deepcopy(operations[1])
+        env = changed["spec"]["template"]["spec"][containers][0]["env"]
+        env[:] = [item for item in env if item["name"] != "EXOMEM_CLOUD_STORE_MIGRATION"] + [entry]
+        result = dry_run(changed)
+        assert result.returncode != 0 and "named Secret fields" in result.stderr, (containers, entry, result.stderr)
+    for job in (operations[-1], render_import_job(spec, import_item, PHASES[0], deadline_seconds=60,
+                                                  url="https://backup.example/import")):
+        changed = copy.deepcopy(job)
+        changed["spec"]["template"]["spec"]["containers"][0]["env"].append(key_reference)
+        result = dry_run(changed)
+        assert result.returncode != 0 and ("named Secret fields" in result.stderr
+                                           or "declared environment" in result.stderr), result.stderr
 
     premature = render_statefulset(replace(ordinary_spec, import_registration_url=registration_url))
     result = dry_run(premature)

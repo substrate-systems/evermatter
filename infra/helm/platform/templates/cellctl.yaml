@@ -503,6 +503,12 @@ spec:
               value: {{ .Values.cellctl.sourceErasureCellIds | toJson | quote }}
             - name: CELLCTL_FACES_HOSTED_CELL_IDS
               value: {{ .Values.cellctl.facesHostedCellIds | toJson | quote }}
+            - name: CELLCTL_STORE_MIGRATION_CELL_IDS
+              value: {{ .Values.cellctl.storeMigrationCellIds | toJson | quote }}
+            - name: CELLCTL_STORE_MIGRATION_FLEET_DEFAULT
+              value: {{ .Values.cellctl.storeMigrationFleetDefault | toJson | quote }}
+            - name: CELLCTL_STORE_MIGRATION_ROLLBACK_CELL_IDS
+              value: {{ .Values.cellctl.storeMigrationRollbackCellIds | toJson | quote }}
             - name: CELLCTL_LOG_LEVEL
               value: INFO
             - name: CELLCTL_HEARTBEAT_PATH
@@ -1521,7 +1527,7 @@ spec:
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
         variables.servingContainer.name != 'backup' ||
-        (variables.jobCommand.size() == 10 && variables.jobCommand[7] in ['daily', 'hourly', 'none'] &&
+        (variables.jobCommand.size() == 10 && variables.jobCommand[7] in ['daily', 'hourly', 'none', 'restore-point'] &&
           variables.jobCommand[9].matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$') &&
           variables.jobCommand == {{ concat $cellDirectCommand (list "exomem" "cell-backup" "--retention") | toJson }} +
             [string(variables.jobCommand[7]), '--captured-at', string(variables.jobCommand[9])])
@@ -1670,13 +1676,15 @@ spec:
           c.?env.orValue([]).all(e, e.name != 'EXOMEM_CLOUD_CELL_ID' ||
             (!has(e.valueFrom) && e.value == variables.namespaceName.substring(9))))
       message: A cell workload's cell ID must match its namespace.
+    # The store migration key (hosted-tenant-cell) reaches cell-init alone. Kubernetes keeps container names unique
+    # across init and app containers, so a container named cell-init that an init container also names is that one.
     - expression: >-
         !variables.checksPodTemplate ||
         (variables.podSpec.containers +
           (has(variables.podSpec.initContainers) ? variables.podSpec.initContainers : [])).all(c,
           c.?env.orValue([]).all(e,
             (!has(e.valueFrom) && !(e.name in variables.cellBearerFields || e.name in variables.custodiedObjectFields ||
-              e.name in ['EXOMEM_CLOUD_CELL_BACKED_UP', 'EXOMEM_CLOUD_SERVING_POD_UID',
+              e.name in ['EXOMEM_CLOUD_CELL_BACKED_UP', 'EXOMEM_CLOUD_STORE_MIGRATION', 'EXOMEM_CLOUD_SERVING_POD_UID',
                          'RESTIC_PASSWORD', 'EXOMEM_EXPORT_VERIFY_URL'])) ||
             (e.name == 'EXOMEM_CLOUD_SERVING_POD_UID' && request.resource.resource == 'statefulsets' &&
               c.name == 'exomem' && e.?valueFrom.?fieldRef.?apiVersion.orValue('') == 'v1' &&
@@ -1685,7 +1693,10 @@ spec:
             ((e.valueFrom.secretKeyRef.name == 'cell-credentials' &&
               ((request.resource.resource == 'statefulsets' && c.name == 'exomem' &&
                 e.name in variables.cellBearerFields && e.valueFrom.secretKeyRef.key == variables.cellBearerFields[e.name]) ||
-               (e.name == 'EXOMEM_CLOUD_CELL_BACKED_UP' && e.valueFrom.secretKeyRef.key == 'backed-up'))) ||
+               (e.name == 'EXOMEM_CLOUD_CELL_BACKED_UP' && e.valueFrom.secretKeyRef.key == 'backed-up') ||
+               (request.resource.resource == 'statefulsets' && c.name == 'cell-init' &&
+                variables.podSpec.?initContainers.orValue([]).exists(i, i.name == 'cell-init') &&
+                e.name == 'EXOMEM_CLOUD_STORE_MIGRATION' && e.valueFrom.secretKeyRef.key == 'store-migration'))) ||
              (request.resource.resource == 'jobs' && c.name in {{ include "exomem.celNames" $resticRoles }} &&
               ((e.valueFrom.secretKeyRef.name == 'cell-credentials' &&
                 ((e.name == 'RESTIC_PASSWORD' && e.valueFrom.secretKeyRef.key == 'backup-password') ||
@@ -1728,7 +1739,8 @@ spec:
         variables.servingContainer.env.exists(e, e.name == 'EXOMEM_MEDIA_EDGE_URL') ==
           ('media-edge-credential' in variables.workloadMediaFiles) &&
         variables.podSpec.initContainers[0].env.all(e,
-          e.name in ['EXOMEM_CLOUD_CELL', 'EXOMEM_CLOUD_CELL_ID', 'TMPDIR', 'EXOMEM_CLOUD_CELL_BACKED_UP'] &&
+          e.name in ['EXOMEM_CLOUD_CELL', 'EXOMEM_CLOUD_CELL_ID', 'TMPDIR', 'EXOMEM_CLOUD_CELL_BACKED_UP',
+                     'EXOMEM_CLOUD_STORE_MIGRATION'] &&
           (e.name != 'TMPDIR' || e.?value.orValue('') == variables.servingPaths['TMPDIR'])))
       message: A cell StatefulSet may use only the serving and init environment and the model settings supplied by the platform.
     - expression: >-
