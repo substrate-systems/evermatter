@@ -19,6 +19,7 @@ from .errors import PackError
 
 RECORD_FILE = "installed-packs.json"
 SOURCES_DIR = "sources"
+EXPORTS_DIR = "exports"
 RECORD_VERSION = 1
 
 # The four states of a pack's life that design D4 names: a closed set the record format fixes.
@@ -96,6 +97,11 @@ def source_rel(pack_id: str, version: str) -> str:
     return kbdir.managed_join(f"{knowledge_packs.PACK_SELECTION_DIR}/{SOURCES_DIR}/{pack_id}-{version}.zip")
 
 
+def export_rel(pack_id: str, version: str) -> str:
+    """Where an export of ``pack_id`` at ``version`` lands, apart from the kept sources."""
+    return kbdir.managed_join(f"{knowledge_packs.PACK_SELECTION_DIR}/{EXPORTS_DIR}/{pack_id}-{version}.zip")
+
+
 def read(root: Path) -> Record:
     path = Path(root) / record_rel()
     if not path.is_file():
@@ -141,7 +147,12 @@ def write(root: Path, record: Record, *also: vault.PlannedWrite) -> Record:
 
 def source_write(root: Path, pack_id: str, version: str, data: bytes) -> vault.PlannedWrite:
     """The kept source zip. A zip is no ``SKILL.md`` page, so a kept source exposes no skill."""
-    path = Path(root) / source_rel(pack_id, version)
+    return zip_write(root, source_rel(pack_id, version), data)
+
+
+def zip_write(root: Path, rel: str, data: bytes) -> vault.PlannedWrite:
+    """A create-only write of a zip at ``rel``, which must not exist."""
+    path = Path(root) / rel
     content = vault.PreparedBinaryContent(io.BytesIO(data), len(data), hashlib.sha256(data).hexdigest())
     # A binary batch member must be a create-only write of a missing file; a kept source is never overwritten.
     return vault.PlannedWrite(path, content, create_only=True, expected_hash=vault.MISSING_CONTENT_HASH, ensure_directories=(path.parent,))

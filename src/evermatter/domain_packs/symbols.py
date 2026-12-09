@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import copy
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import yaml
@@ -98,6 +98,52 @@ def resolve_prose(text: str, links: Mapping[str, str]) -> str:
             start, end = match.span(1)
             text = f"{text[:start]}{links[part_id_of(page)]}{anchor}{text[end:]}"
     return text
+
+
+def symbolise_prose(text: str, part_of: Callable[[str], str | None]) -> tuple[str, list[tuple[int, str]]]:
+    """``text`` with each link to a selected part written ``[[@id]]``, and each other link as ``(line, target)``.
+
+    ``part_of`` gives the part id that a link target names, or None. The anchor and the alias stay. A link that
+    names no selected part stays as written, because it cannot travel; the caller refuses the pack for it.
+    """
+    outside: list[tuple[int, str]] = []
+    for match in reversed(vault.find_body_wikilinks(text)):
+        page, anchor = vault.split_wikilink_target(match.group(1))
+        part_id = part_of(page)
+        if part_id is None:
+            outside.append((text.count("\n", 0, match.start()) + 1, page))
+            continue
+        start, end = match.span(1)
+        text = f"{text[:start]}{symbol_of(part_id)}{anchor}{text[end:]}"
+    return text, outside[::-1]
+
+
+def symbolise_manifest(
+    frontmatter: Mapping[str, Any], identity_of: Callable[[str], str | None], method_of: Callable[[str], str | None],
+) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+    """A copy of a manifest's frontmatter with each reference and capture method written as a symbol.
+
+    ``identity_of`` and ``method_of`` give the part id that a value names, or None. A value that names no selected
+    part stays as written and comes back as ``(location, value)``.
+    """
+    symbolised = copy.deepcopy(dict(frontmatter))
+    outside: list[tuple[str, str]] = []
+    for location, spec in reference_holders(symbolised):
+        declared = spec.get("references")
+        if isinstance(declared, dict) and isinstance(declared.get(_REFERENCE_KEY), str):
+            part_id = identity_of(declared[_REFERENCE_KEY])
+            if part_id is None:
+                outside.append((f"{location}.references.{_REFERENCE_KEY}", declared[_REFERENCE_KEY]))
+            else:
+                declared[_REFERENCE_KEY] = symbol_of(part_id)
+    capture = symbolised.get("capture")
+    if isinstance(capture, dict) and isinstance(capture.get(_METHOD_KEY), str):
+        part_id = method_of(capture[_METHOD_KEY])
+        if part_id is None:
+            outside.append((f"capture.{_METHOD_KEY}", capture[_METHOD_KEY]))
+        else:
+            capture[_METHOD_KEY] = symbol_of(part_id)
+    return symbolised, outside
 
 
 def resolve_manifest(

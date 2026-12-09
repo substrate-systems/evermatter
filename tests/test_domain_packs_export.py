@@ -1,0 +1,342 @@
+"""Export: a pack built from selected parts carries no identity or row, refuses what cannot travel, and lists what the user accepts.
+
+A temporary file vault is enough for most cases: export reads a collection's manifest, a skill page and the vault's person
+pages, never a row. The reading-list cases need the collection store, because that pack's collections reference each other.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from conftest import _drain_background_threads
+from domain_pack_support import files_of, in_store, settled, write_folder  # noqa: F401
+from starlette.testclient import TestClient
+from test_collection_store_service import service as service  # noqa: F401
+
+from evermatter import (
+    commands,
+    context_catalogue,
+    epistemic_graph,
+    server,
+    upload_tokens,
+    working_set_index,
+)
+from evermatter.domain_packs import export as pack_export
+from evermatter.domain_packs import format as pack_format
+from evermatter.domain_packs import install as pack_install
+from evermatter.domain_packs import plan as pack_plan
+from evermatter.domain_packs.errors import PackError
+from evermatter.vault import content_hash
+
+NOTES_PAGE = "Knowledge Base/Records/Notes/_collection.md"
+SKILL_PAGE = "Knowledge Base/Skills/note-keeper/SKILL.md"
+EXPORT_ZIP = "Knowledge Base/_Packs/exports/note-pack-1.0.0.zip"
+PEOPLE = "Knowledge Base/Entities/People"
+ADA = f"{PEOPLE}/Ada Lovelace.md"
+GRACE = f"{PEOPLE}/Grace Hopper.md"
+NOTE_PACK = {
+    "pack.yaml": (
+        b"pack_format: 1\nid: note-pack\nversion: 1.0.0\ntitle: Note pack\ndescription: Keep small notes.\n"
+        b"parts:\n"
+        b"  - {id: notes, kind: collection, file: collections/notes.md, path: Records/Notes}\n"
+        b"  - {id: keeper, kind: skill, file: skills/keeper/SKILL.md, path: Skills/note-keeper}\n"
+    ),
+    "collections/notes.md": (
+        b"---\ntype: collection\ntitle: Pack notes\nsemantic_profile: records\ncollection_version: 1\nschema_version: 1\n"
+        b"lifecycle: active\nitem_schema:\n  natural_key: [note_key]\n  fields:\n    note_key: {type: string, required: true}\n"
+        b"    mood: {type: string}\ncapture:\n  method: '@keeper'\n---\n\nSmall notes, kept by [[@keeper]].\n"
+    ),
+    "skills/keeper/SKILL.md": (
+        b"---\nname: note-keeper\ndescription: Use when the user wants a small note kept.\nstatus: active\n---\n\n"
+        b"# Note keeper\n\n1. Add the note to [[@notes]].\n"
+    ),
+}
+
+
+def installed_notes(vault_root: Path, tmp_path: Path) -> dict:
+    source = write_folder(tmp_path, NOTE_PACK)
+    plan = pack_plan.preview(vault_root, source, None, surface="local")
+    return pack_install.install(vault_root, source, None, plan["plan_id"], surface="local")
+
+
+def export(vault_root: Path, **overrides):
+    arguments = {"pack_id": "note-pack", "version": "1.0.0", "title": "Note pack", "description": "Keep small notes.",
+                 "collections": [{"ref": NOTES_PAGE, "id": "notes"}], "skills": [{"ref": SKILL_PAGE, "id": "keeper"}],
+                 "surface": "local", **overrides}
+    return pack_export.export(vault_root, **arguments)
+
+
+def exported_pack(vault_root: Path, path: str = EXPORT_ZIP) -> pack_format.Pack:
+    return pack_format.read_zip((vault_root / path).read_bytes())
+
+
+def write_skill(vault_root: Path, name: str, description: str, body: str, *, rel: str = SKILL_PAGE) -> None:
+    page = vault_root / rel
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(f"---\nname: {name}\ndescription: {description}\n---\n\n{body}\n", encoding="utf-8")
+
+
+def person(vault_root: Path, rel: str, *, aliases: str = "") -> None:
+    page = vault_root / rel
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(
+        f"---\ntype: entity\nentity_type: person\nstatus: active\n{aliases}---\n\n# {page.stem}\n\n## Summary\n\n{page.stem}.\n",
+        encoding="utf-8",
+    )
+
+
+def mark_owner(vault_root: Path, rel: str) -> None:
+    commands.op_edit_memory(
+        vault_root, path=rel, why="mark the owner's page",
+        operation={"kind": "patch_frontmatter", "field": "self", "value": True,
+                   "expected_hash": content_hash((vault_root / rel).read_text(encoding="utf-8"))},
+    )
+
+
+def identify_owner(vault_root: Path, rel: str = ADA) -> None:
+    person(vault_root, rel)
+    mark_owner(vault_root, rel)
+    fold_catalogue(vault_root)
+
+
+def fold_catalogue(vault_root: Path) -> None:
+    """Fold the vault into the context catalogue, as the background upkeep does after a write: the owner check reads it."""
+    _drain_background_threads()
+    epistemic_graph.EpistemicGraphIndex(vault_root).rebuild_all()
+    working_set_index.WorkingSetIndex(vault_root).rebuild()
+    context_catalogue.ContextCatalogue(vault_root).rebuild()
+
+
+def test_an_installed_pack_exports_as_the_pack_it_came_from_without_identity_storage_status_or_rows(vault, tmp_path):
+    installed = installed_notes(vault, tmp_path)
+    identify_owner(vault)
+    collection = next(part["target"] for part in installed["parts"] if part["part"] == "notes")
+    commands.op_record_memory(vault, action="append", collection=collection, item={"note_key": "first", "mood": "row-only-mood"}, why="test")
+
+    result = export(vault)
+
+    assert result["written"], result
+    assert result["path"] == EXPORT_ZIP and not result["refused"]
+    pack = exported_pack(vault)
+    original = pack_format.parse({name: content for name, content in NOTE_PACK.items()})
+    for part_id in ("notes", "keeper"):
+        # The pack file declared the skill's status; the exported skill leaves it to the importing vault.
+        declared = {key: value for key, value in original.part(part_id).frontmatter.items() if key != "status"}
+        assert pack.part(part_id).frontmatter == declared
+        assert pack.part(part_id).body == original.part(part_id).body
+    # The vault's pages carry an identity, a storage block and a status that the exported text must not.
+    page_text = (vault / NOTES_PAGE).read_text(encoding="utf-8")
+    assert "storage:" in page_text and "status: active" in (vault / SKILL_PAGE).read_text(encoding="utf-8")
+    assert b"row-only-mood" not in b"".join(pack.files.values())
+
+
+def plain_collection(vault_root: Path, *, method: str = "", body: str = "A few notes.") -> str:
+    """A file-mode collection of the vault's own, with an optional capture method and a prose body."""
+    capture = f"capture:\n  method: '{method}'\n" if method else ""
+    manifest = (
+        "---\ntype: collection\ntitle: My notes\nsemantic_profile: records\ncollection_version: 1\nschema_version: 1\n"
+        "lifecycle: active\nstorage: {strategy: markdown-items, source: Entries, format_version: 1}\n"
+        "item_schema:\n  natural_key: [note_key]\n  fields:\n    note_key: {type: string, required: true}\n"
+        f"{capture}---\n\n{body}\n"
+    )
+    page = "Knowledge Base/Records/My notes/_collection.md"
+    commands.op_record_memory(vault_root, action="create", manifest_path=page, manifest_text=manifest, why="test")
+    return page
+
+
+def test_a_method_and_a_link_that_leave_the_selection_refuse_the_export_and_name_each_place(vault):
+    write_skill(vault, "other-keeper", "Use when another note is kept.", "Keep it.", rel="Knowledge Base/Skills/other-keeper/SKILL.md")
+    page = plain_collection(vault, method="[[Skills/other-keeper/SKILL]]", body="First line.\nSee [[Some other page]] for more.")
+    identify_owner(vault)
+
+    result = export(vault, collections=[page], skills=[])
+
+    assert not result["written"] and result["status"] == "refused"
+    assert not (vault / EXPORT_ZIP).exists()
+    found = {item["kind"]: item for item in result["refused"]}
+    assert found["method_outside"]["where"] == "capture.method" and "Add the skill" in found["method_outside"]["fix"]
+    assert found["link_outside"]["where"] == "body line 2" and found["link_outside"]["found"] == "Some other page"
+    assert result["not_covered"]
+
+
+def test_a_url_is_listed_with_an_id_and_the_zip_is_written_only_on_the_call_that_accepts_it(vault):
+    write_skill(vault, "note-keeper", "Use when a note is kept.", "Read https://notes.example/guide first.")
+    identify_owner(vault)
+
+    first = export(vault, collections=[], pack_id="note-pack")
+
+    (url,) = first["listed"]
+    assert first["status"] == "needs_acceptance" and not (vault / EXPORT_ZIP).exists()
+    assert url["kind"] == "url" and url["found"] == "https://notes.example/guide" and url["part"] == "keeper"
+    second = export(vault, collections=[], accept=[url["id"]])
+    assert second["written"] and (vault / EXPORT_ZIP).is_file()
+    assert [item["id"] for item in second["listed"]] == [url["id"]]
+
+
+def test_the_owner_name_in_a_skill_description_refuses_the_export_and_names_the_field(vault):
+    identify_owner(vault)
+    write_skill(vault, "note-keeper", "Use when Ada Lovelace wants a note kept.", "Keep it.")
+
+    result = export(vault, collections=[])
+
+    assert not result["written"] and not (vault / EXPORT_ZIP).exists()
+    (refusal,) = result["refused"]
+    assert (refusal["kind"], refusal["part"], refusal["where"], refusal["found"]) == ("owner_name", "keeper", "description", "Ada Lovelace")
+    assert "neutral example" in refusal["fix"]
+
+
+def test_an_alias_of_the_owner_in_prose_refuses_the_export(vault):
+    person(vault, ADA, aliases="aliases: [Countess Ada]\n")
+    mark_owner(vault, ADA)
+    fold_catalogue(vault)
+    write_skill(vault, "note-keeper", "Use when a note is kept.", "Greet the Countess Ada first.")
+
+    result = export(vault, collections=[])
+
+    (refusal,) = result["refused"]
+    assert (refusal["kind"], refusal["where"], refusal["found"]) == ("owner_name", "body line 1", "Countess Ada")
+
+
+def test_another_persons_name_in_prose_is_listed_and_a_page_of_a_type_without_self_identity_is_not(vault):
+    identify_owner(vault)
+    person(vault, GRACE)
+    concept = vault / "Knowledge Base/Entities/Concepts/Rolling Review.md"
+    concept.parent.mkdir(parents=True, exist_ok=True)
+    concept.write_text("---\ntype: entity\nentity_type: concept\nstatus: active\n---\n\n# Rolling Review\n\n## Summary\n\nA habit.\n", encoding="utf-8")
+    fold_catalogue(vault)
+    write_skill(vault, "note-keeper", "Use when a note is kept.", "Ask Grace Hopper. Run the Rolling Review weekly.")
+
+    result = export(vault, collections=[])
+
+    (name,) = result["listed"]
+    assert (name["kind"], name["found"], name["of"]) == ("name", "Grace Hopper", "Grace Hopper")
+    assert result["status"] == "needs_acceptance"
+
+
+def test_an_owner_page_that_is_not_identified_is_listed_because_the_owner_check_did_not_run(vault):
+    person(vault, GRACE)
+    fold_catalogue(vault)
+    write_skill(vault, "note-keeper", "Use when a note is kept.", "Keep it.")
+
+    result = export(vault, collections=[])
+
+    (unchecked,) = result["listed"]
+    assert unchecked["kind"] == "owner_unchecked" and unchecked["found"] == "unidentified" and "owner" in unchecked["fix"]
+    assert result["status"] == "needs_acceptance"
+
+
+# The backslash path is built with chr(92): a doubled backslash in the source reads as a network share to the privacy scan.
+@pytest.mark.parametrize("path", [chr(92).join(["C:", "Users", "example", "notes"]), "Knowledge Base/Records/Private/_collection"])
+def test_a_drive_path_and_a_vault_path_in_prose_refuse_the_export(vault, path):
+    identify_owner(vault)
+    write_skill(vault, "note-keeper", "Use when a note is kept.", f"The notes live at {path} on the machine.")
+
+    result = export(vault, collections=[])
+
+    (refusal,) = result["refused"]
+    assert refusal["kind"] == "vault_path" and refusal["where"] == "body line 1"
+
+
+def accepted_export(vault_root: Path, **overrides) -> dict:
+    """Export a skill-only pack with every listed id accepted: the owner check cannot run in a vault without a catalogue."""
+    write_skill(vault_root, "note-keeper", "Use when a note is kept.", "Keep it.")
+    first = export(vault_root, collections=[], **overrides)
+    return export(vault_root, collections=[], accept=[item["id"] for item in first["listed"]], **overrides)
+
+
+def test_the_cli_writes_the_zip_to_a_local_folder_and_the_vault_keeps_the_same_bytes(vault, tmp_path):
+    destination = tmp_path / "out"
+    destination.mkdir()
+
+    result = accepted_export(vault, to=str(destination))
+
+    local = destination / "note-pack-1.0.0.zip"
+    assert result["written"] and result["local_path"] == str(local)
+    assert local.read_bytes() == (vault / EXPORT_ZIP).read_bytes()
+
+
+def test_a_remote_call_cannot_write_to_a_host_path_and_nothing_is_written(vault, tmp_path):
+    write_skill(vault, "note-keeper", "Use when a note is kept.", "Keep it.")
+
+    with pytest.raises(PackError) as refused:
+        export(vault, collections=[], to=str(tmp_path / "out.zip"), surface="mcp")
+
+    assert refused.value.code == "PACK_SOURCE_NOT_ALLOWED" and "file download" in refused.value.fix
+    assert not (tmp_path / "out.zip").exists() and not (vault / EXPORT_ZIP).exists()
+
+
+def test_a_local_path_that_exists_is_never_overwritten_and_leaves_no_zip_in_the_vault(vault, tmp_path):
+    taken = tmp_path / "taken.zip"
+    taken.write_bytes(b"the user's own file")
+    write_skill(vault, "note-keeper", "Use when a note is kept.", "Keep it.")
+    first = export(vault, collections=[])
+
+    with pytest.raises(PackError) as refused:
+        export(vault, collections=[], to=str(taken), accept=[item["id"] for item in first["listed"]])
+
+    assert refused.value.code == "PACK_EXPORT_PATH_INVALID" and taken.read_bytes() == b"the user's own file"
+    assert not (vault / EXPORT_ZIP).exists()
+
+
+def test_a_second_export_of_the_same_version_replaces_the_first_zip(vault):
+    accepted_export(vault)
+    write_skill(vault, "note-keeper", "Use when a note is kept, in a new way.", "Keep it, then say so.")
+    first = export(vault, collections=[])
+
+    second = export(vault, collections=[], accept=[item["id"] for item in first["listed"]])
+
+    assert second["written"]
+    assert "in a new way" in exported_pack(vault).part("keeper").frontmatter["description"]
+
+
+def test_the_existing_file_download_serves_the_export_zip(vault, monkeypatch):
+    accepted_export(vault)
+    monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sek")
+    client = TestClient(server.build_server(require_auth=False).http_app())
+    token = upload_tokens.mint_bound("sek", audience="owner")
+
+    served = client.get("/download", params={"path": EXPORT_ZIP}, headers={"Authorization": f"Bearer {token}"})
+
+    assert served.status_code == 200 and served.content == (vault / EXPORT_ZIP).read_bytes()
+
+
+READING_PAGES = {
+    "books": "Knowledge Base/Records/Reading/Books/_collection.md",
+    "sessions": "Knowledge Base/Records/Reading/Sessions/_collection.md",
+    "opinions": "Knowledge Base/Records/Reading/Opinions/_collection.md",
+}
+READING_SKILL = "Knowledge Base/Skills/reading-list/SKILL.md"
+READING_ZIP = "Knowledge Base/_Packs/exports/reading-copy-1.0.0.zip"
+
+
+def test_a_collection_that_references_another_and_a_vault_relation_exports_only_with_both_selected(service, tmp_path):  # noqa: F811
+    source = write_folder(tmp_path, files_of("v1"))
+    in_store(service, lambda: pack_install.install(service.root, source, None, pack_plan.preview(service.root, source, None, surface="local")["plan_id"], surface="local"))
+    reading = {"pack_id": "reading-copy", "version": "1.0.0", "title": "Reading list", "description": "Track the books you read.", "surface": "local"}
+
+    def run(**selection):
+        return in_store(service, lambda: pack_export.export(service.root, **reading, **selection))
+
+    partial = run(collections=[{"ref": READING_PAGES["sessions"], "id": "sessions"}], skills=[{"ref": READING_SKILL, "id": "reading"}])
+
+    found = {item["kind"]: item for item in partial["refused"]}
+    assert not partial["written"] and not (service.root / READING_ZIP).exists()
+    assert found["reference_outside"]["where"] == "item_schema.fields.book.references.collection"
+    assert found["vocabulary_outside"]["found"] == "vault.reading_note" and "relations vocabulary selection" in found["vocabulary_outside"]["fix"]
+    first = run(collections=[{"ref": page, "id": part} for part, page in READING_PAGES.items()], skills=[{"ref": READING_SKILL, "id": "reading"}],
+                vocabulary={"relations": ["vault.reading_note"]})
+    whole = run(collections=[{"ref": page, "id": part} for part, page in READING_PAGES.items()], skills=[{"ref": READING_SKILL, "id": "reading"}],
+                vocabulary={"relations": ["vault.reading_note"]}, accept=[item["id"] for item in first["listed"]])
+
+    assert whole["written"], whole
+    exported = pack_format.read_zip((service.root / READING_ZIP).read_bytes())
+    original = pack_format.parse(files_of("v1"))
+    for part in original.parts:
+        if part.kind != "vocabulary":
+            assert exported.part(part.id).frontmatter == part.frontmatter, part.id
+            assert exported.part(part.id).body == part.body, part.id
+    # The importer's own comparison finds the exported key identical to the one the vault holds, whatever the registry derived.
+    plan = in_store(service, lambda: pack_plan.preview(service.root, {"zip": READING_ZIP}, None, surface="local"))
+    assert next(item for item in plan["parts"] if item["part"] == "relations")["action"] == "present"

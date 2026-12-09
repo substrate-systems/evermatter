@@ -32,9 +32,10 @@
 
 ## 4. Export
 
-- [ ] 4.1 Implement `pack.export`. It reads only the selected parts, strips identities, system-written keys, `storage` and skill `status`, writes symbols for selected parts and writes `pack.yaml`. It never reads rows.
-- [ ] 4.2 Run the refused and listed checks over every exported text, with ids for listed findings. Run `name_mentions.py` over prose and every string value in frontmatter and manifest YAML, skill descriptions included, for entity types that carry the `self_identity` attribute. Report the owner states `unidentified`, `ambiguous` and `unknown`. State in every result the cases that the check does not cover, shared names and `name_mentions: skip` pages included.
-- [ ] 4.3 Write the zip at `_Packs/exports/<id>-<version>.zip`, and to a local path from the CLI. Check that the existing file download serves that path, or extend the download to serve it.
+- [x] 4.1 Implement `pack.export`. It reads only the selected parts, strips identities, system-written keys, `storage` and skill `status`, writes symbols for selected parts and writes `pack.yaml`. It never reads rows.
+- [x] 4.2 Run the refused and listed checks over every exported text, with ids for listed findings. Run `name_mentions.py` over prose and every string value in frontmatter and manifest YAML, skill descriptions included, for entity types that carry the `self_identity` attribute. Report the owner states `unidentified`, `ambiguous` and `unknown`. State in every result the cases that the check does not cover, shared names and `name_mentions: skip` pages included.
+- [x] 4.3 Write the zip at `_Packs/exports/<id>-<version>.zip`, and to a local path from the CLI. Check that the existing file download serves that path, or extend the download to serve it.
+  Checked: the self-hosted `/download?path=` route serves the export zip as it serves any vault file. The Cloud-cell download and `transfer_artifact` serve only recorded originals, so they do not serve it (open item for the agent surface, task 6).
 
 ## 5. Upgrade (deferrable: may ship in a later batch of this change when no second version of a real pack exists once groups 1 to 4 ship)
 

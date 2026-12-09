@@ -1,0 +1,367 @@
+"""Export (design D11; tasks 4.1 to 4.3): build a pack from the selected parts, check every text, write one zip.
+
+Export reads each selected collection's manifest, each selected skill page and each selected vocabulary entry, and nothing
+else: no row, no other page. It writes only when no finding is refused and the caller accepts every listed finding.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .. import (
+    capture_method,
+    memory_refs,
+    record_memory,
+    relation_registry,
+    reserved_paths,
+    structured_collections,
+    vault,
+    vault_skills,
+)
+from .. import vocabulary as vocabularies
+from ..cli_ops import OpError
+from ..vocabulary import registry
+from . import build, export_checks, source, symbols
+from . import format as pack_format
+from . import record as record_mod
+from .errors import PackError
+from .export_checks import LISTED, REFUSED, Finding, Text
+
+WRITTEN, NEEDS_ACCEPTANCE, REFUSED_STATUS = "written", "needs_acceptance", "refused"
+#: The pack file's own name in a finding, where a part id would say which part holds the text.
+PACK_PART = pack_format.PACK_FILE
+# A part id from a title: format shaping (the slug form `symbols.SLUG` fixes), not a reading of the title's meaning.
+_NOT_SLUG = re.compile(r"[^a-z0-9]+")
+
+
+@dataclass(slots=True)
+class _Part:
+    """One selected part as read from the vault, before its symbols are written."""
+
+    id: str
+    kind: str
+    title: str
+    front: dict[str, Any] = field(default_factory=dict)
+    body: str = ""
+    #: The vault path of the manifest or skill page, and the identity the vault gave the collection or the skill.
+    page: str | None = None
+    identity: str | None = None
+    registry: str | None = None
+    entries: dict[str, Any] = field(default_factory=dict)
+    #: A collection's item schema as the vault holds it, for the link relations its fields use.
+    schema: Any = None
+    #: The file the part is written to and its text, set once the part has its id and its symbols.
+    file: str = ""
+    text: str = ""
+
+    @property
+    def path(self) -> str | None:
+        """The folder below the managed root that the part's page lives in."""
+        return None if self.page is None else build.link_target(self.page).rpartition("/")[0]
+
+
+def export(
+    root: Path, *, pack_id: str, version: str, title: str, description: str,
+    collections: Sequence[str | Mapping[str, str]] = (), skills: Sequence[str | Mapping[str, str]] = (),
+    vocabulary: Mapping[str, Sequence[str]] | None = None,
+    capabilities: Sequence[Mapping[str, Any]] = (), accept: Sequence[str] = (), to: str | None = None, surface: str,
+) -> dict[str, Any]:
+    """Build the pack from the selection and write its zip, or say what must change first."""
+    root = Path(root)
+    if to is not None and surface != source.LOCAL:
+        raise PackError("PACK_SOURCE_NOT_ALLOWED", "a remote call cannot write to a path on the host.",
+                        "Leave out the path and take the zip from the vault with the existing file download.")
+    parts = [*_collections(root, collections), *_skills(root, skills), *_vocabulary(root, vocabulary or {})]
+    if not parts:
+        raise PackError("PACK_EXPORT_EMPTY", "nothing is selected.", "Select at least one collection, skill or vocabulary key to export.")
+    _name_parts(parts)
+    _check_capabilities(capabilities, parts)
+    refused = _symbolise(root, parts)
+    manifest = _manifest(pack_id, version, title, description, parts, capabilities)
+    findings = [*refused, *_vocabulary_findings(root, parts), *_checks(root, parts, manifest)]
+    refusals = [item for item in findings if item.effect == REFUSED]
+    if refusals:
+        return _result(REFUSED_STATUS, findings, parts, (
+            f"Nothing was written: {len(refusals)} finding{'s' if len(refusals) != 1 else ''} cannot travel in a pack. "
+            "Fix each one named in refused, then export again."))
+    files = {pack_format.PACK_FILE: _dump(manifest).encode(), **{item.file: item.text.encode() for item in parts}}
+    data = source.zip_bytes(files)
+    # The importer's own reader is the last check: the pack that would be written is one that preview can read.
+    pack_format.read_zip(data)
+    listed = [item for item in findings if item.effect == LISTED]
+    accepted = set(accept)
+    waiting = [item for item in listed if item.id not in accepted]
+    if waiting:
+        return _result(NEEDS_ACCEPTANCE, findings, parts, (
+            f"Nothing was written yet: {len(waiting)} item{'s' if len(waiting) != 1 else ''} need the user's say. "
+            "Show the user each item in listed, then export again with accept set to the ids the user accepts."))
+    written = _write(root, pack_id, version, data, to)
+    return _result(WRITTEN, findings, parts, (
+        f"Exported {title} {version} to {written['path']}. The name check misses the cases in not_covered, "
+        "so check the pack before the user shares it."), files=files, written=written)
+
+
+# --- reading the selection -------------------------------------------------------------------------------------------
+
+
+def _selection(item: str | Mapping[str, str]) -> tuple[str, str]:
+    """A selected collection or skill as ``(reference, part id)``: the part id is empty when the export derives it."""
+    if isinstance(item, Mapping):
+        return str(item.get("ref", "")), str(item.get("id", ""))
+    return item, ""
+
+
+def _collections(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Part]:
+    found = []
+    for item in selected:
+        reference, part_id = _selection(item)
+        try:
+            manifest, text = record_memory.collection_manifest(root, reference)
+        except (structured_collections.CollectionError, OpError) as error:
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{reference} is no collection of this vault.",
+                            "Select a collection by its identity or the path of its manifest.", selected=reference) from error
+        front, body, _block = vault.parse_frontmatter(text, strict=False)
+        found.append(_Part(part_id, pack_format.KIND_COLLECTION, manifest.title, dict(front), body, manifest.path, manifest.collection_id, schema=manifest.schema))
+    return found
+
+
+def _skills(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Part]:
+    found = []
+    for item in selected:
+        reference, part_id = _selection(item)
+        page = capture_method.locate(root, reference)
+        if page is None or not vault_skills.is_skill_file(page):
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{reference} is no skill page of this vault.",
+                            "Select a skill by the path of its SKILL.md page.", selected=reference)
+        text, _guard = vault.read_guarded_text(root, root / page)
+        front, body, _block = vault.parse_frontmatter(text, strict=False)
+        identity = next((memory_refs.normalize_id(front[key]) for key in memory_refs.IDENTITY_KEYS if key in front), None)
+        found.append(_Part(part_id, pack_format.KIND_SKILL, str(front.get("name") or ""), dict(front), body, page, identity))
+    return found
+
+
+def _vocabulary(root: Path, selected: Mapping[str, Sequence[str]]) -> list[_Part]:
+    found = []
+    for name, keys in selected.items():
+        try:
+            spec = vocabularies.registry_spec(name)
+        except registry.RegistryError as error:
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{name!r} is no vocabulary registry of this vault.",
+                            "Name a registry such as relations.", selected=name) from error
+        entries = registry.load(spec, root).entries
+        upserts = {}
+        for key in keys:
+            entry = entries.get(key)
+            # A shipped key exists in every vault already, so a pack that carried it would only collide.
+            if entry is None or entry.origin != "vault" or entry.status != "active":
+                raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{key!r} is no active key that this vault added to {name}.",
+                                "Select only the active keys this vault defined itself; shipped keys need no pack.", selected=key)
+            upserts[key] = {item: value for item, value in entry.as_dict().items() if item not in {"key", "status", "origin", "replaced_by"}}
+        found.append(_Part("", pack_format.KIND_VOCABULARY, name, registry=name, entries=upserts))
+    return found
+
+
+def _name_parts(parts: list[_Part]) -> None:
+    """Give each part its id and its file. A part without a chosen id takes a slug of its title, numbered when it repeats."""
+    taken = [part.id for part in parts if part.id]
+    if len(set(taken)) != len(taken):
+        raise PackError("PACK_EXPORT_SELECTION_INVALID", "two selected parts share an id.", "Give each selected part its own id.")
+    taken_set = set(taken)
+    for part in parts:
+        if part.id:
+            continue
+        stem = _NOT_SLUG.sub("-", part.title.casefold()).strip("-") or part.kind
+        part.id, number = stem, 1
+        while part.id in taken_set:
+            number += 1
+            part.id = f"{stem}-{number}"
+        taken_set.add(part.id)
+    for part in parts:
+        part.file = {
+            pack_format.KIND_COLLECTION: f"collections/{part.id}.md",
+            pack_format.KIND_SKILL: f"skills/{part.id}/{pack_format.SKILL_FILE_NAME}",
+            pack_format.KIND_VOCABULARY: f"vocabulary/{part.id}.yaml",
+        }[part.kind]
+
+
+def _check_capabilities(capabilities: Sequence[Mapping[str, Any]], parts: list[_Part]) -> None:
+    """A capability names the skills that use it by part id, and the ids come from the selection, so say which they are."""
+    skills = [part.id for part in parts if part.kind == pack_format.KIND_SKILL]
+    for capability in capabilities:
+        for name in capability.get("used_by") or ():
+            if name not in skills:
+                raise PackError("PACK_CAPABILITY_INVALID", f"capability {capability.get('id')!r} is used by {name!r}, which is no skill in the export.",
+                                f"Name one of the exported skills: {', '.join(skills) or 'none is selected'}.", capability=capability.get("id"))
+
+
+# --- symbols and text ------------------------------------------------------------------------------------------------
+
+
+def _symbolise(root: Path, parts: list[_Part]) -> list[Finding]:
+    """Write each part's text with symbols for the selected parts; the findings are what names a part outside the selection."""
+    by_identity = {part.identity: part.id for part in parts if part.identity}
+    by_name: dict[str, str] = {}
+    for part in parts:
+        if part.page is not None:
+            target = build.link_target(part.page)
+            for spelling in (target, target.rpartition("/")[0], part.title):
+                by_name.setdefault(spelling.casefold(), part.id)
+    pages = {part.page: part.id for part in parts if part.page}
+
+    def part_of(page: str) -> str | None:
+        identity = memory_refs.parse_memory_ref(page) or memory_refs.normalize_id(page)
+        return by_identity.get(identity) if identity else by_name.get(symbols.below_managed_root(page).casefold())
+
+    def identity_of(value: str) -> str | None:
+        return by_identity.get(memory_refs.parse_memory_ref(value) or memory_refs.normalize_id(value) or "")
+
+    def method_of(value: str) -> str | None:
+        page, _anchor = vault.split_wikilink_target(value)
+        # The cheap local match first; the vault's own resolver only for a method that names a skill some other way.
+        return part_of(page) or pages.get(capture_method.locate(root, value) or "")
+
+    findings: list[Finding] = []
+    for part in parts:
+        if part.kind == pack_format.KIND_VOCABULARY:
+            part.text = _dump({pack_format.UPSERT: part.entries})
+            continue
+        front = {key: value for key, value in part.front.items() if key not in pack_format.SYSTEM_KEYS}
+        if part.kind == pack_format.KIND_COLLECTION:
+            front.pop(pack_format.STORAGE_KEY, None)
+            front, unresolved = symbols.symbolise_manifest(front, identity_of, method_of)
+            findings += [_outside_manifest(part, where, value) for where, value in unresolved]
+        else:
+            front.pop("status", None)
+        body, links = symbols.symbolise_prose(part.body, part_of)
+        findings += [_outside_link(part, line, page) for line, page in links]
+        part.front, part.body = front, body
+        part.text = symbols.render_document(front, body, {})
+    return findings
+
+
+def _outside_manifest(part: _Part, where: str, value: str) -> Finding:
+    if where == "capture.method":
+        return Finding(REFUSED, "method_outside", part.id, where, value,
+                       "Add the skill this collection names to the export, or remove capture.method from the manifest.")
+    return Finding(REFUSED, "reference_outside", part.id, where, value,
+                   "Add the referenced collection to the export, or remove the reference from the field.")
+
+
+def _outside_link(part: _Part, line: int, page: str) -> Finding:
+    return Finding(REFUSED, "link_outside", part.id, f"body line {line}", page,
+                   "Add the page's collection or skill to the export, or remove the link.")
+
+
+def _manifest(pack_id: str, version: str, title: str, description: str, parts: list[_Part], capabilities: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    entries = []
+    for part in parts:
+        entry: dict[str, Any] = {"id": part.id, "kind": part.kind, "file": part.file}
+        if part.kind == pack_format.KIND_VOCABULARY:
+            entry["registry"] = part.registry
+        else:
+            entry["path"] = part.path
+        entries.append(entry)
+    manifest: dict[str, Any] = {"pack_format": pack_format.FORMAT_VERSION, "id": pack_id, "version": version,
+                                "title": title, "description": description, "parts": entries}
+    if capabilities:
+        manifest["capabilities"] = copy.deepcopy([dict(item) for item in capabilities])
+    return manifest
+
+
+def _dump(document: Mapping[str, Any]) -> str:
+    return yaml.safe_dump(dict(document), sort_keys=False, allow_unicode=True, default_flow_style=False)
+
+
+# --- findings --------------------------------------------------------------------------------------------------------
+
+
+def _vocabulary_findings(root: Path, parts: list[_Part]) -> list[Finding]:
+    """A relation that this vault added, that a selected collection's link field uses, and the selection lacks."""
+    spec = relation_registry.SPEC
+    carried = {key for part in parts if part.registry == spec.name for key in part.entries}
+    vault_only = {key for key, entry in registry.load(spec, root).entries.items() if entry.origin == "vault"}
+    found = []
+    for part in parts:
+        if part.kind != pack_format.KIND_COLLECTION:
+            continue
+        for declaration in structured_collections.declared_links(part.schema):
+            if declaration.relation in vault_only and declaration.relation not in carried:
+                found.append(Finding(REFUSED, "vocabulary_outside", part.id, f"item_schema.fields.{declaration.path[0]}.relation", str(declaration.relation),
+                                     f"Add {declaration.relation} to the {spec.name} vocabulary selection, or give the field a shipped relation."))
+    return found
+
+
+def _checks(root: Path, parts: list[_Part], manifest: Mapping[str, Any]) -> list[Finding]:
+    names = export_checks.name_check(root)
+    texts = list(export_checks.frontmatter_texts(PACK_PART, manifest))
+    found: list[Finding] = []
+    for part in parts:
+        if part.kind == pack_format.KIND_VOCABULARY:
+            texts += export_checks.frontmatter_texts(part.id, part.entries)
+            continue
+        texts += export_checks.frontmatter_texts(part.id, part.front)
+        texts.append(Text(part.id, "body", part.body))
+        if part.kind == pack_format.KIND_COLLECTION:
+            found += export_checks.view_literals(part.id, part.front)
+    found += export_checks.check_texts(root, texts, names)
+    unchecked = export_checks.owner_unchecked(names)
+    return [*found, *([unchecked] if unchecked else [])]
+
+
+# --- the result and the write ----------------------------------------------------------------------------------------
+
+
+def _write(root: Path, pack_id: str, version: str, data: bytes, to: str | None) -> dict[str, Any]:
+    rel = record_mod.export_rel(pack_id, version)
+    # The local target is checked before the vault write, so a refused path leaves nothing written.
+    target = None if to is None else _local_target(root, Path(to).expanduser(), f"{pack_id}-{version}.zip")
+    # A second export of the same pack and version replaces the first: the zip is regenerable, and a stale one is the harm.
+    if (root / rel).exists():
+        reserved_paths.unlink_generic_file(root, rel)
+    vault.batch_atomic_write([record_mod.zip_write(root, rel, data)], vault_root=root)
+    written: dict[str, Any] = {"path": rel}
+    if target is not None:
+        try:
+            with open(target, "xb") as out:
+                out.write(data)
+        except OSError as error:
+            raise PackError("PACK_EXPORT_PATH_INVALID", f"{target} cannot be written ({error.strerror or error}); the vault holds the zip at {rel}.",
+                            "Pass a path in a folder that exists and that you may write to.") from error
+        written["local_path"] = str(target)
+    return written
+
+
+def _local_target(root: Path, target: Path, name: str) -> Path:
+    """The file a local export writes: a directory takes the zip under its name, and an existing file is never overwritten."""
+    resolved = (target / name if target.is_dir() else target).resolve()
+    if resolved.is_relative_to(root.resolve()):
+        raise PackError("PACK_EXPORT_PATH_INVALID", f"{resolved} is inside the vault.",
+                        "Pass a path outside the vault; the vault already holds the zip at its export path.")
+    if resolved.exists():
+        raise PackError("PACK_EXPORT_PATH_INVALID", f"{resolved} exists.", "Pass a path that does not exist, or the folder to write into.")
+    return resolved
+
+
+def _result(
+    status: str, findings: list[Finding], parts: list[_Part], outcome: str, *,
+    files: Mapping[str, bytes] | None = None, written: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The outcome first, then what to fix or accept, what the check leaves unread, and the parts; sizes ride in diagnostics."""
+    result: dict[str, Any] = {
+        "outcome": outcome, "status": status, "written": status == WRITTEN,
+        "refused": [item.as_dict() for item in findings if item.effect == REFUSED],
+        "listed": [item.as_dict() for item in findings if item.effect == LISTED],
+        "not_covered": list(export_checks.NOT_COVERED),
+        **(written or {}),
+        "parts": [{"id": part.id, "kind": part.kind, "from": part.page or part.registry} for part in parts],
+    }
+    if files is not None:
+        result["diagnostics"] = {"files": {name: len(content) for name, content in sorted(files.items())}}
+    return result
