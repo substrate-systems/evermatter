@@ -1,0 +1,48 @@
+{
+ "description": "The language map's kill parts and reports (run.py map-score). Case sets are named by case category or case id; each part reads the scored subset of recipes-dev, recipes-mono-long, recipes-heldout and recipes-heldout-2, as built and trimmed; required_share is the share of a form's cases that must pass, and a part listing case ids expects every one of them.",
+ "forms": ["built", "trimmed"],
+ "parts": {
+  "1": {
+   "name": "one-language recordings",
+   "categories": ["monolingual", "monolingual_long"],
+   "required_share": 1.0,
+   "name_exempt": {
+    "monolong-sn": "the protocol excludes this case from the long one-language check: the baseline decode hears its language as another; it must still map to one language"
+   }
+  },
+  "2": {
+   "name": "passages",
+   "categories": ["minority"],
+   "required_share": 0.5,
+   "coverage": 0.5
+  },
+  "3": {
+   "name": "regression cases",
+   "case_ids": [
+    "dev-sustained-en-hi-x2",
+    "dev-sustained-hi-en-x2",
+    "heldout-sustained-de-ta-x2",
+    "monolong-hi",
+    "heldout-monolong-ur"
+   ],
+   "required_share": 1.0,
+   "coverage": 0.5
+  },
+  "4": {
+   "name": "cost",
+   "cost_share": 0.14,
+   "baseline_arm": {"cuda": "A0", "cpu": "S0-cpu"}
+  },
+  "5": {
+   "name": "keyed owner clips",
+   "categories": ["keyed"],
+   "boundary_seconds": 3.0
+  }
+ },
+ "gating": ["1", "2", "3", "4", "5"],
+ "reports": {
+  "categories": ["rapid", "sustained", "quiet_second"],
+  "ascend_categories": ["ascend"],
+  "length_edges_seconds": [3, 6]
+ }
+}

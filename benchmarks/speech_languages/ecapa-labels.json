@@ -1,0 +1,11 @@
+{
+ "description": "The spoken-language-identification model that maps EW and E read, pinned by full revision, and the map from its VoxLingua107 labels to Whisper's language codes. A label not listed here is used as written.",
+ "model": {
+  "source": "speechbrain/lang-id-voxlingua107-ecapa",
+  "revision": "0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9",
+  "license": "Apache-2.0"
+ },
+ "to_whisper": {
+  "iw": "he"
+ }
+}

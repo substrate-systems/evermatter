@@ -1,0 +1,14 @@
+{
+ "description": "The ASCEND test split for the language map's non-gating code-switching report (run.py build-ascend). Pinned to the last revision that ships the CSV metadata and the WAV tarball; later revisions ship parquet only. Development use only: CC BY-SA 4.0, never redistributed.",
+ "repo": "CAiRE/ASCEND",
+ "revision": "b966160952fc5fe9cb036f098dd44f135d5c6f20",
+ "license": "CC BY-SA 4.0",
+ "metadata": "test_metadata.csv",
+ "audio": "waves.tar.bz2",
+ "category": "ascend",
+ "languages": {
+  "zh": ["zh"],
+  "en": ["en"],
+  "mixed": ["zh", "en"]
+ }
+}
