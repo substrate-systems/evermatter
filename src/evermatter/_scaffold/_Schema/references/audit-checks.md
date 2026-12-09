@@ -85,6 +85,19 @@ A `VIEW_INVALID` edit kept in place, or a `VIEW_DELETED` view, resolves when the
 view or when you discard it. Discarding an invalid view that is still in place renders the view from the store
 again.
 
+## Outside name advice
+
+`outside_name_advice` lists outside edits in a store-mode vault that use a spelling the vault does not register. An
+outside edit is one that a person makes to the vault's files with another editor. The import keeps the person's bytes
+and records one item per path and suggested spelling. Each finding is `info` and carries `meta.advice_kind` (`folder`
+or `vocabulary`), `meta.suggested_spelling` and `meta.term`. The category is part of the default review surface. An
+item closes by itself when the page is gone, or when the page no longer uses the unregistered spelling.
+
+1. Show the owner the page, the spelling it uses and the registered spelling.
+2. If the advice is `folder` and the owner agrees, move the page to the registered folder spelling.
+3. If the advice is `vocabulary`, ask the owner to decide the term: use the registered spelling, or register the new term.
+4. If the owner keeps their own spelling, dismiss the item and leave the page as it is.
+
 ## Collection import gaps
 
 `collection_import_gaps` lists held files that the service's import of a file collection did not take. Only a
