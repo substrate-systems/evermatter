@@ -144,7 +144,7 @@ class Recorded:
                  live_manifest=LIVE_MANIFEST, new_manifest=NEW_MANIFEST,
                  csi_rollout=None, seccomp_nodes=(), webhook_reads=None, old_cell_label_render=False) -> None:
         self.seccomp_nodes = list(seccomp_nodes)
-        # An older release's cellctl prints no `per_cell_label_keys`.
+        # An older release's cellctl prints none of the per-cell label fields.
         self.old_cell_label_render = old_cell_label_render
         # One answer per read of the webhook configurations; the last answer repeats.
         self.webhook_reads = [list(read) for read in (webhook_reads or [[]])]
@@ -244,7 +244,8 @@ class Recorded:
                     cwd=ROOT / "infra/cellctl", capture_output=True, text=True, check=False)
                 rendered = json.loads(result.stdout)
                 if self.old_cell_label_render:
-                    del rendered["per_cell_label_keys"]
+                    for field in ("per_cell_label_keys", "arbitrary_label_keys", "cell_id_pattern"):
+                        rendered.pop(field, None)
                 return pu.Completed(result.returncode, json.dumps(rendered), result.stderr)
             case "uv":
                 return pu.Completed(0)
@@ -759,6 +760,60 @@ def test_a_webhook_that_selects_a_cell_namespace_by_a_label_the_platform_sets_co
     assert "A Ready Kyverno removes them" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("field,selector", [
+    ("namespaceSelector", {"matchExpressions": [
+        {"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["kube-system"]}]}),
+    ("namespaceSelector", {"matchLabels": {"exomem.io/cloud-cell": "staging"}}),
+    ("objectSelector", {"matchLabels": {"exomem.io/cell": "staging"}}),
+], ids=["another namespace", "namespace label value that is no cell ID", "object label value that is no cell ID"])
+def test_a_webhook_that_pins_a_per_cell_label_to_a_value_no_cell_has_does_not_count(
+    tmp_path: Path, qualified_upgrade, field: str, selector: dict
+) -> None:
+    """Defect: matching any value of a per-cell label counts a webhook for kube-system or for a name that no cell
+    can carry, and the upgrade then stops for a rule that cannot reach a cell write."""
+    elsewhere = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail", **{field: selector})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[elsewhere]])
+
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
+
+
+@pytest.mark.parametrize("field,selector", [
+    ("namespaceSelector", {"matchExpressions": [
+        {"key": "kubernetes.io/metadata.name", "operator": "In", "values": [f"evm-cell-{REAL_CELL_ID}", "kube-system"]}]}),
+    ("objectSelector", {"matchExpressions": [{"key": "job-name", "operator": "In", "values": ["any-job-at-all"]}]}),
+    ("objectSelector", {"matchExpressions": [{"key": "exomem.io/cell", "operator": "NotIn", "values": ["0" * 16]}]}),
+], ids=["list with another cell's namespace", "controller label with any value", "per-cell label other than the sample's"])
+def test_a_webhook_that_another_cells_value_or_a_controllers_value_can_match_counts(
+    tmp_path: Path, capsys, qualified_upgrade, field: str, selector: dict
+) -> None:
+    """Defect: the narrowing that ignores values no cell has also ignores a name that holds another cell's ID, a
+    label whose value a Kubernetes controller picks, and NotIn on a label that differs between cells."""
+    possible = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail", **{field: selector})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[possible]])
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+
+
+def test_a_webhook_for_another_namespace_counts_on_a_release_that_does_not_name_per_cell_labels(
+    tmp_path: Path, capsys, qualified_upgrade
+) -> None:
+    """Defect: the narrowing needs the release's cell ID pattern; on an older release every comparison on a
+    label the sample carries must still count, or an older release passes webhooks it cannot describe."""
+    other = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
+        namespaceSelector={"matchExpressions": [
+            {"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["kube-system"]}]})
+    result, runner, _ = run_upgrade(
+        tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[other]], old_cell_label_render=True)
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+
+
 def test_a_webhook_that_selects_the_restore_helper_pod_counts(
     tmp_path: Path, capsys, qualified_upgrade
 ) -> None:
@@ -798,7 +853,8 @@ def test_a_failing_cell_label_render_stops_the_upgrade_before_anything_is_applie
         tmp_path, new_manifest=QUALIFIED_MANIFEST, failures=("cellctl.cell_labels",))
 
     assert result == 1
-    assert "refused by the recorded failure" in capsys.readouterr().err
+    # The pre-apply render is a review step; "verify" names the post-apply checks.
+    assert "review: `uv run --frozen ...` failed: refused by the recorded failure" in capsys.readouterr().err
     assert runner.mutating() == []
 
 

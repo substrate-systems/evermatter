@@ -251,14 +251,23 @@ def webhook_rule_selects(rule: dict, group: str, resource: str) -> bool:
             and any(name in (resource, "*", "*/*") for name in rule.get("resources") or ()))
 
 
-def cell_write_label_sets(runner: Runner, checkout: Path) -> dict:
+@dataclass(frozen=True)
+class PerCellLabels:
+    """What the release's cell label render says about label values that differ between cells."""
+
+    cell_keys: frozenset[str]  # keys whose value is a cell ID, or a name that contains one
+    arbitrary_keys: frozenset[str]  # keys whose value a Kubernetes controller picks
+    cell_id: re.Pattern[str]  # the shape of a cell ID, from cellctl
+
+
+def cell_write_label_sets(runner: Runner, checkout: Path, step: str = "verify") -> dict:
     """The label sets a cell write can carry, rendered by the release's own cellctl (`cell_labels` holds
     the enumeration of cell writes): every object and pod template's labels, and each cell namespace's
     labels plus the `kubernetes.io/metadata.name` label the API server matches on during admission.
 
-    `per_cell_keys` are the label keys whose value another cell carries differently, or None when the
-    release's cellctl prints no such field."""
-    result = run(runner, "verify",
+    `per_cell` is what the render says about label values that differ between cells, or None when the
+    release's cellctl prints no such field. `step` names the command step that a failure stops."""
+    result = run(runner, step,
                  ["uv", "run", "--frozen", "python", "-m", "cellctl.cell_labels"],
                  cwd=checkout / "infra/cellctl")
     try:
@@ -266,37 +275,46 @@ def cell_write_label_sets(runner: Runner, checkout: Path) -> dict:
         objects = [entry["labels"] for entry in rendered["objects"]]
         namespaces = [{**entry["labels"], "kubernetes.io/metadata.name": entry["name"]}
                       for entry in rendered["namespaces"]]
-        per_cell_keys = (None if "per_cell_label_keys" not in rendered
-                         else {*rendered["per_cell_label_keys"], "kubernetes.io/metadata.name"})
-    except (ValueError, KeyError, TypeError) as error:
-        raise Stop("verify", "the cell label render is incomplete; run the cellctl manifest render again") from error
-    return {"objects": objects, "namespaces": namespaces, "per_cell_keys": per_cell_keys}
+        per_cell = None if "per_cell_label_keys" not in rendered else PerCellLabels(
+            cell_keys=frozenset({*rendered["per_cell_label_keys"], "kubernetes.io/metadata.name"}),
+            arbitrary_keys=frozenset(rendered["arbitrary_label_keys"]),
+            cell_id=re.compile(rendered["cell_id_pattern"]))
+    except (ValueError, KeyError, TypeError, re.error) as error:
+        raise Stop(step, "the cell label render is incomplete; run the cellctl manifest render again") from error
+    return {"objects": objects, "namespaces": namespaces, "per_cell": per_cell}
 
 
-def label_selector_matches(selector: dict | None, labels: dict, per_cell_keys: set[str] | None) -> bool:
+def label_selector_matches(selector: dict | None, labels: dict, per_cell: PerCellLabels | None) -> bool:
     """A `metav1.LabelSelector` as the API server evaluates it on an admission request: `matchLabels` and
     `matchExpressions` are ANDed, and an absent or empty selector matches every object.
 
-    `labels` is one sample cell's label set, so its value of a per-cell key (`per_cell_keys`) stands for any cell's
-    value: a `matchLabels`, `In` or `NotIn` term on such a key the sample carries counts as a possible match, the
-    same conservative stance as for CEL matchConditions. `Exists` and `DoesNotExist` read presence only.
-    `per_cell_keys` is None for a release whose cellctl does not say which keys differ per cell: every key then
-    counts, never exact values, or a webhook pinned to one cell would pass the check on exactly that release."""
+    `labels` is one sample cell's label set, so its value of a per-cell key stands for any cell's value, the same
+    conservative stance as for CEL matchConditions. A `matchLabels` or `In` term on such a key counts when a listed
+    value could be a cell's: it contains a cell ID, or a Kubernetes controller picks the key's value. A `NotIn`
+    term on such a key counts, since another cell carries another value. `Exists` and `DoesNotExist` read presence
+    only. `per_cell` is None for a release whose cellctl does not say which keys differ per cell: every comparison
+    on a key the sample carries then counts, never exact values, or a webhook pinned to one cell would pass the
+    check on exactly that release."""
     if not selector:
         return True
 
-    def carries_any_cell_value(key: str) -> bool:
-        return key in labels and (per_cell_keys is None or key in per_cell_keys)
+    def cell_may_carry(key: str, values: list[str]) -> bool:
+        if key not in labels:
+            return False
+        if per_cell is None or key in per_cell.arbitrary_keys:
+            return True
+        return key in per_cell.cell_keys and any(per_cell.cell_id.search(value) for value in values)
+
+    def cell_may_differ(key: str) -> bool:
+        return key in labels and (per_cell is None or key in per_cell.cell_keys | per_cell.arbitrary_keys)
 
     for key, value in (selector.get("matchLabels") or {}).items():
-        if labels.get(key) != value and not carries_any_cell_value(key):
+        if labels.get(key) != value and not cell_may_carry(key, [value]):
             return False
     for expression in selector.get("matchExpressions") or ():
         key, values, operator = expression.get("key"), expression.get("values") or (), expression.get("operator")
-        if operator in ("In", "NotIn") and carries_any_cell_value(key):
-            continue
-        if (operator == "In" and labels.get(key) not in values
-                or operator == "NotIn" and labels.get(key) in values
+        if (operator == "In" and labels.get(key) not in values and not cell_may_carry(key, values)
+                or operator == "NotIn" and labels.get(key) in values and not cell_may_differ(key)
                 or operator == "Exists" and key not in labels
                 or operator == "DoesNotExist" and key in labels):
             return False
@@ -310,10 +328,10 @@ def webhook_stops_cell_writes(hook: dict, label_sets: dict) -> bool:
     matchConditions are CEL and cannot be evaluated here, so a webhook whose selectors match still counts."""
     if hook.get("failurePolicy") == "Ignore":
         return False
-    per_cell_keys = label_sets["per_cell_keys"]
-    return (any(label_selector_matches(hook.get("objectSelector"), labels, per_cell_keys)
+    per_cell = label_sets["per_cell"]
+    return (any(label_selector_matches(hook.get("objectSelector"), labels, per_cell)
                 for labels in label_sets["objects"])
-            and any(label_selector_matches(hook.get("namespaceSelector"), labels, per_cell_keys)
+            and any(label_selector_matches(hook.get("namespaceSelector"), labels, per_cell)
                     for labels in label_sets["namespaces"]))
 
 
@@ -731,7 +749,7 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
     cell_labels = None
     if minimum:
         print("review: rendering the label sets of the cell writes")
-        cell_labels = cell_write_label_sets(runner, checkout)
+        cell_labels = cell_write_label_sets(runner, checkout, "review")
     print("review: server-side dry run")
     dry_run = run(runner, "dry-run",
                   ["helm", "upgrade", "--install", *helm_args(settings, checkout),

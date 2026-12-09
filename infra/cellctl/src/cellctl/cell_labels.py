@@ -1,16 +1,19 @@
 """The label sets a cell write can carry, for admission tooling that must match a selector against them.
 
-`python -m cellctl.cell_labels` prints `{"objects": [...], "namespaces": [...], "per_cell_label_keys": [...]}`:
-the labels of every object a cell write renders for a cell's StatefulSet and Jobs — serving, backup, restore
-and clone-restore, the scratch restore, restic verification, prepare, catalogue build, original offer, import,
-and every export step (pause, pack, upload, verify) — of the restore helper Pod, and of the cell and scratch
-namespace shapes. The Job kinds come from the one registry in `cellctl.manifests`; the restore tooling reuses
-those renderers for its scratch writes, so the scratch namespace is the one `render_scratch_namespace` turns
-the rendered cell namespace into.
+`python -m cellctl.cell_labels` prints `{"objects": [...], "namespaces": [...], "per_cell_label_keys": [...],
+"arbitrary_label_keys": [...], "cell_id_pattern": "..."}`: the labels of every object a cell write renders for
+a cell's StatefulSet and Jobs — serving (also with import registration), backup, restore and clone-restore, the
+scratch restore, restic verification, prepare, catalogue build, original offer, import, and every export step
+(pause, pack, upload, verify) — of the restore helper Pod, and of the namespace shapes: a cell's namespace with
+each combination of the labels a served media store and the platform add, and the scratch namespace. The Job
+kinds come from the one registry in `cellctl.manifests`; the restore tooling reuses those renderers for its
+scratch writes, so the scratch namespace is the one `render_scratch_namespace` turns the rendered cell namespace
+into.
 
-`per_cell_label_keys` names the label keys whose value another cell carries differently, so a selector
-that pins one value of such a key still matches a cell write. Each is a key whose value differs between two
-cells' renders, or a label a Kubernetes controller adds with an arbitrary value.
+A selector that pins a value of a label such a cell carries differently still matches some other cell's write.
+`per_cell_label_keys` names the keys whose value differs between two cells' renders: a cell ID or a name that
+contains one, as `cell_id_pattern` matches it. `arbitrary_label_keys` names the labels that Kubernetes
+controllers add with arbitrary values.
 """
 
 from __future__ import annotations
@@ -19,6 +22,8 @@ import json
 from dataclasses import replace
 from datetime import datetime
 from itertools import product
+
+from keycustodian.cells import CELL_ID_RE
 
 from .export_layout import PACK, PAUSE, UPLOAD, VERIFY
 from .exports import ExportRow, ExportSize
@@ -155,16 +160,19 @@ def _entries(cell_id: str) -> tuple[list[dict], list[dict], set[str]]:
 
 def label_sets() -> dict:
     """The rendered label sets: every object's own labels, each pod template's labels plus the
-    controller labels its Pods carry, and every namespace's labels, with the keys of `per_cell_label_keys`.
+    controller labels its Pods carry, and every namespace's labels, with the key sets and cell ID pattern
+    that the module docstring describes.
 
-    A key is per-cell when its value differs between the renders for two cell ids (derived, so a label that
-    cellctl later makes cell-specific joins without an edit here), or when a Kubernetes controller adds it."""
+    A key is per-cell when its value differs between the renders for two cell IDs (derived, so a label that
+    cellctl later makes cell-specific joins without an edit here)."""
     objects, namespaces, controller_keys = _entries(_CELL_ID)
     other_objects, other_namespaces, _ = _entries(_OTHER_CELL_ID)
-    per_cell_keys = set(controller_keys)
+    per_cell_keys = set()
     for entry, other in zip([*objects, *namespaces], [*other_objects, *other_namespaces], strict=True):
-        per_cell_keys |= {key for key, value in entry["labels"].items() if other["labels"].get(key) != value}
-    return {"objects": objects, "namespaces": namespaces, "per_cell_label_keys": sorted(per_cell_keys)}
+        # The symmetric difference holds a label that only one of the two renders carries, as well as a changed value.
+        per_cell_keys |= {key for key, _ in entry["labels"].items() ^ other["labels"].items()}
+    return {"objects": objects, "namespaces": namespaces, "per_cell_label_keys": sorted(per_cell_keys),
+            "arbitrary_label_keys": sorted(controller_keys), "cell_id_pattern": CELL_ID_RE.pattern}
 
 
 def main() -> None:

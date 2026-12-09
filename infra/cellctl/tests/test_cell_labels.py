@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from keycustodian.cells import CELL_ID_RE
+
 from cellctl.cell_labels import label_sets
 from cellctl.manifests import (
     CELL_JOB_KINDS,
@@ -87,15 +89,17 @@ def test_the_scratch_namespace_and_helper_pod_carry_the_labels_the_restore_tooli
     assert helper["metadata"]["labels"] in [entry["labels"] for entry in sets["objects"]]
 
 
-def test_the_per_cell_label_keys_are_the_ones_that_differ_between_two_cells_and_the_controller_labels() -> None:
+def test_the_per_cell_label_keys_are_the_ones_that_differ_between_two_cells() -> None:
     """Defect: a selector that pins one cell's ID never matches the sample cell, so a webhook for one tenant's
     cell passes the upgrade check; the keys are derived from two renders, never listed in code."""
-    per_cell = set(label_sets()["per_cell_label_keys"])
+    sets = label_sets()
+    per_cell = set(sets["per_cell_label_keys"])
 
     assert {"exomem.io/cell", "exomem.io/cloud-cell", "exomem.io/scratch-of"} <= per_cell
-    assert {"job-name", "controller-uid", "controller-revision-hash"} <= per_cell
     # A label with the same value on every cell stays out, so its exact value still decides a selector.
     assert not {"app.kubernetes.io/name", "pod-security.kubernetes.io/enforce", "exomem.io/cell-job"} & per_cell
+    assert {"job-name", "controller-uid", "controller-revision-hash"} <= set(sets["arbitrary_label_keys"])
+    assert sets["cell_id_pattern"] == CELL_ID_RE.pattern
 
 
 def test_a_cell_namespace_is_rendered_with_every_combination_of_the_labels_a_flag_or_the_platform_adds() -> None:
@@ -128,4 +132,5 @@ def test_the_module_prints_the_label_sets_as_json() -> None:
 
     assert result.returncode == 0, result.stderr
     rendered = json.loads(result.stdout)
-    assert rendered["objects"] and rendered["namespaces"] and rendered["per_cell_label_keys"]
+    assert rendered["objects"] and rendered["namespaces"]
+    assert rendered["per_cell_label_keys"] and rendered["arbitrary_label_keys"] and rendered["cell_id_pattern"]
