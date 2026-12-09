@@ -4283,7 +4283,7 @@ class IdempotencyStore:
                         if isinstance(operation_error, _PostCommitOutcomeUncertain):
                             leaf_returned = True
                             # The error's own `committed` is no proof: some raisers fire before or without a commit.
-                            if commit_observed is not None and commit_observed():
+                            if self._commit_proven(commit_observed, commit_evidence, digest, attempt):
                                 self._persist_committed_uncertain(key, digest, attempt, commit_evidence)
                                 raise
                             raise _unobserved_commit_error() from operation_error
@@ -4330,10 +4330,10 @@ class IdempotencyStore:
                             canonical_result = published_result
                             result = canonical_result.result if committed_handoff else canonical_result
                     except Exception as storage_error:
-                        if commit_observed is not None and commit_observed():
+                        if self._commit_proven(commit_observed, commit_evidence, digest, attempt):
                             self._persist_committed_uncertain(key, digest, attempt, commit_evidence)
                             raise _PostCommitOutcomeUncertain() from storage_error
-                        # No commit was observed, so the claim stays `executing` for the sweep's evidence check.
+                        # Nothing proves a commit, so the claim stays `executing` for the sweep's evidence check.
                         raise _unobserved_commit_error() from storage_error
                     canonical_persisted = True
                     self._notify_waiters()
@@ -5326,9 +5326,9 @@ class IdempotencyStore:
     ) -> None:
         """Record that the leaf committed and then lost its result, so a retry or a sweep reads "committed".
 
-        Call it only after `commit_observed()` proved the commit. Left `executing`, the claim read as outcome unknown
-        once its owner was gone. A claim whose exact commit
-        receipt exists stays as it is: the retry path resumes it from that receipt, with its result. Never raises.
+        Call it only after `_commit_proven`. Left `executing`, the claim read as outcome unknown once its owner was
+        gone. A claim whose exact commit receipt exists stays as it is: the retry path resumes it from that receipt,
+        with its result. Never raises.
         """
         try:
             if self._exact_evidence(commit_evidence, digest, attempt):
@@ -5472,6 +5472,15 @@ class IdempotencyStore:
         self, commit_evidence: Any, digest: str, attempt: _ExecutionAttempt
     ) -> bool:
         return bool(self._read_exact_evidence(commit_evidence, digest, attempt))
+
+    def _commit_proven(
+        self, commit_observed: Callable[[], bool] | None, commit_evidence: Any, digest: str,
+        attempt: _ExecutionAttempt,
+    ) -> bool:
+        """Whether this attempt committed: the caller observed the commit, or its exact receipt exists."""
+        return bool(commit_observed is not None and commit_observed()) or self._exact_evidence(
+            commit_evidence, digest, attempt
+        )
 
     def _notify_waiters(self) -> None:
         with self._condition:
