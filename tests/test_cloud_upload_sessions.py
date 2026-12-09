@@ -335,31 +335,10 @@ def test_held_handles_keep_the_broker_cap_when_sessions_are_off(plain_cell):
         fetch_budget().validate_content_length(FetchBudget().max_file_bytes + 1)
 
 
-def test_room_is_fenced_before_the_ticket_is_spent(session_cell, monkeypatch):
-    import shutil
-
-    from evermatter import media_capacity
-
-    key, app, vault = session_cell
-    # A served cell sets no upload floor, so it keeps no room ledger: its volume's free bytes decide.
-    monkeypatch.setattr(media_capacity, "managed_allocations", lambda vault: False)
-    state = {"tiny": False}
-    real_usage = shutil.disk_usage
-
-    def usage(path):
-        measured = real_usage(path)
-        # One free byte on the vault's volume: the parts alone already exceed it.
-        return measured._replace(free=1) if state["tiny"] and Path(path).resolve() == vault.resolve() else measured
-
-    monkeypatch.setattr(shutil, "disk_usage", usage)
-
-    # A save-on-arrival ticket reserves the commit's real copies, so its room is fenced at create.
-    descriptor = _run(app, lambda client: _prepare(
-        client, key, len(DATA), lane="evidence", scope="field-notes", category="media", hold=None))
-    assert "token" in descriptor, descriptor
-
-    create = {
-        "Authorization": f"Bearer {descriptor['token']}",
+def _open_request(token):
+    """The session open that a client sends through the gateway for `DATA` with this ticket."""
+    return {
+        "Authorization": f"Bearer {token}",
         "Tus-Resumable": upload_sessions.TUS_VERSION,
         "Upload-Length": str(len(DATA)),
         "Upload-Metadata": ",".join(
@@ -367,17 +346,91 @@ def test_room_is_fenced_before_the_ticket_is_spent(session_cell, monkeypatch):
             for field, value in (("filename", "recording.bin"),
                                  ("sha256", hashlib.sha256(DATA).hexdigest()))),
     }
-    url = UPLOAD_URL.removesuffix("/upload") + upload_sessions.SESSIONS_PATH
 
-    state["tiny"] = True
+
+SESSIONS_URL = UPLOAD_URL.removesuffix("/upload") + upload_sessions.SESSIONS_PATH
+
+
+def _vault_free_bytes(monkeypatch, vault):
+    """Make the vault volume's free bytes settable; `None` reports the real figure."""
+    import shutil
+
+    from evermatter import media_capacity
+
+    # A served cell sets no upload floor, so it keeps no room ledger: its volume's free bytes decide.
+    monkeypatch.setattr(media_capacity, "managed_allocations", lambda vault: False)
+    free = {"bytes": None}
+    real_usage = shutil.disk_usage
+
+    def usage(path):
+        measured = real_usage(path)
+        if free["bytes"] is None or Path(path).resolve() != vault.resolve():
+            return measured
+        return measured._replace(free=free["bytes"])
+
+    monkeypatch.setattr(shutil, "disk_usage", usage)
+    return free
+
+
+def test_room_is_fenced_before_the_ticket_is_spent(session_cell, monkeypatch):
+    key, app, vault = session_cell
+    free = _vault_free_bytes(monkeypatch, vault)
+
+    # A save-on-arrival ticket reserves the commit's real copies, so its room is fenced at create.
+    descriptor = _run(app, lambda client: _prepare(
+        client, key, len(DATA), lane="evidence", scope="field-notes", category="media", hold=None))
+    assert "token" in descriptor, descriptor
+
+    # One free byte on the vault's volume: the parts alone already exceed it.
+    free["bytes"] = 1
     with httpx.Client(transport=_SessionGateway(key, app)) as client:
-        created = client.post(url, headers=create)
+        created = client.post(SESSIONS_URL, headers=_open_request(descriptor["token"]))
     # The room check runs inside the claim's admission, so the refusal leaves the ticket usable.
     assert created.status_code == 507, created.text
     payload = created.json()
     assert payload["code"] == "UPLOAD_SESSION_NO_SPACE" and "nothing was kept" in payload["reason"]
 
-    state["tiny"] = False
+    free["bytes"] = None
     with httpx.Client(transport=_SessionGateway(key, app)) as client:
-        retried = client.post(url, headers=create)
+        retried = client.post(SESSIONS_URL, headers=_open_request(descriptor["token"]))
     assert retried.status_code == 201, retried.text
+
+
+def test_a_held_file_whose_save_copy_does_not_fit_is_refused_before_the_ticket_is_spent(session_cell, monkeypatch):
+    """Catches a held Evidence session admitted on its parts alone, whose redeeming save then fills the volume."""
+    key, app, vault = session_cell
+    free = _vault_free_bytes(monkeypatch, vault)
+    descriptor = _run(app, lambda client: _prepare(client, key, len(DATA), lane="evidence", hold=None))
+    assert descriptor.get("hold") is True and "token" in descriptor, descriptor
+
+    # The parts fit, but the parts and the save's copy of the file do not.
+    free["bytes"] = 2 * len(DATA) - 1
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        created = client.post(SESSIONS_URL, headers=_open_request(descriptor["token"]))
+    assert created.status_code == 507, created.text
+    payload = created.json()
+    assert payload["code"] == "UPLOAD_SESSION_NO_SPACE"
+    assert f"at most {len(DATA) - 1:,} bytes" in payload["reason"] and "smaller file" in payload["reason"]
+
+    free["bytes"] = None
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        retried = client.post(SESSIONS_URL, headers=_open_request(descriptor["token"]))
+    assert retried.status_code == 201, retried.text
+
+
+def test_a_session_that_fits_alone_is_refused_beside_an_open_sessions_unsent_bytes(session_cell, monkeypatch):
+    """Catches two sessions each admitted against the whole free room, whose parts together overfill the volume."""
+    key, app, vault = session_cell
+    free = _vault_free_bytes(monkeypatch, vault)
+    first = _run(app, lambda client: _prepare(client, key, len(DATA), lane="evidence", hold=None))
+    second = _run(app, lambda client: _prepare(client, key, len(DATA), lane="evidence", hold=None))
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        opened = client.post(SESSIONS_URL, headers=_open_request(first["token"]))
+    assert opened.status_code == 201, opened.text
+
+    # The second held file needs its parts and its save's copy, which fit alone; the first's unsent parts take the rest.
+    free["bytes"] = 3 * len(DATA) - 1
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        created = client.post(SESSIONS_URL, headers=_open_request(second["token"]))
+    assert created.status_code == 507, created.text
+    assert created.json()["code"] == "UPLOAD_SESSION_NO_SPACE"

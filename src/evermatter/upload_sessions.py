@@ -696,13 +696,13 @@ def create(
         raise SessionError("UPLOAD_SESSION_BUSY", "another upload session is being opened", 409) from exc
 
 
-def _create_locked(
-    vault_root: Path, store: Path, binding: str, length: int, sha256: str, target: dict[str, Any],
-    source_handoff: dict[str, Any] | None,
-) -> tuple[Session, str]:
-    now = _now()
+def _open_sessions(vault_root: Path, now: float, *, binding: str | None = None) -> tuple[int, int]:
+    """Count `binding`'s live sessions, and sum the bytes every receiving session has still to send.
+
+    Those unsent bytes are already promised to the vault's volume, so every room check subtracts them.
+    """
     live = 0
-    reserved = 0
+    unsent = 0
     # The legacy flat directory stays readable by previous workers. Delegated
     # receipts live outside this scan, and cleanup stays outside the create lock.
     for existing_store in _existing_stores(vault_root):
@@ -710,11 +710,20 @@ def _create_locked(
             record = _read_record_at(existing_store, meta.stem)
             if not record or record.get("state") not in _LIVE or _expired(record, now):
                 continue
-            if record.get("binding") == binding:
+            if binding is not None and record.get("binding") == binding:
                 live += 1
             if record.get("state") == RECEIVING:
                 existing = Session(existing_store, record)
-                reserved += max(int(record.get("length") or 0) - existing.offset(), 0)
+                unsent += max(int(record.get("length") or 0) - existing.offset(), 0)
+    return live, unsent
+
+
+def _create_locked(
+    vault_root: Path, store: Path, binding: str, length: int, sha256: str, target: dict[str, Any],
+    source_handoff: dict[str, Any] | None,
+) -> tuple[Session, str]:
+    now = _now()
+    live, reserved = _open_sessions(vault_root, now, binding=binding)
     if live >= MAX_LIVE_PER_BINDING:
         raise SessionError(
             "UPLOAD_SESSION_QUOTA",
@@ -859,21 +868,25 @@ def require_commit_room(vault_root: Path, length: int, target: dict[str, Any]) -
     names the room and leaves the ticket usable.
 
     A served cell without an upload floor keeps no room ledger, so there the parts and the commit's
-    copies meet the volume's free bytes directly.
+    copies meet the volume's free bytes directly, less the bytes other open sessions have still to send.
+    A hold without a destination copies nothing at commit, but the save that redeems it copies the file
+    once and checks no room on a Cloud cell, so that copy is fenced here.
     """
-    copies = commit_copy_count(vault_root, target)
-    if not copies:
-        return
     if not media_capacity.managed_allocations(vault_root):
-        peak = length * (copies + 1)
-        free = shutil.disk_usage(vault_root).free
-        if peak > free:
+        copies = 1 if _redeemed_later(target) else commit_copy_count(vault_root, target)
+        _, unsent = _open_sessions(vault_root, _now())
+        room = shutil.disk_usage(vault_root).free - unsent
+        if length * (copies + 1) > room:
+            largest = max(room, 0) // (copies + 1)
             raise SessionError(
                 "UPLOAD_SESSION_NO_SPACE",
-                f"the vault has {free:,} free bytes. This upload needs {peak:,} bytes for its parts and its "
-                "commit, so nothing was kept",
+                f"the vault can take a file of at most {largest:,} bytes now, so nothing was kept. "
+                "Send a smaller file, or free room in the vault first",
                 507,
             )
+        return
+    copies = commit_copy_count(vault_root, target)
+    if not copies:
         return
     with _vault_upload_room(vault_root) as room:
         if room is None:
@@ -889,6 +902,11 @@ def require_commit_room(vault_root: Path, length: int, target: dict[str, Any]) -
             )
 
 
+def _redeemed_later(target: dict) -> bool:
+    """A hold without a destination: its commit only holds the file, and a later save copies it into the vault."""
+    return bool(target.get("hold")) and "destination" not in target
+
+
 def commit_copy_count(vault_root: Path, target: dict) -> int:
     """Count the stages that coexist on the vault volume before a session's commit installs."""
     from . import add, preserve, vault
@@ -896,9 +914,10 @@ def commit_copy_count(vault_root: Path, target: dict) -> int:
     if target.get("archive") is not None:
         # A member upload meters the actual compressed output and can reuse existing blobs.
         return 0
-    if target.get("hold") and "destination" not in target:
+    if _redeemed_later(target):
         # The commit links the part into the hold store and copies nothing; a hold that must copy instead,
-        # across volumes, checks its own room first, and the later save checks the room for the vault's copy.
+        # across volumes, checks its own room first. Where the vault keeps an upload floor, the later save checks
+        # the room for the vault's copy; on a Cloud cell `require_commit_room` fences that copy instead.
         return 0
     if target.get("lane") == "source":
         pooled = add.pools_named_original(vault_root, f"artifact{add.source_artifact_suffix(target['filename'])}")

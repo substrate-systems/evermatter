@@ -89,7 +89,9 @@ download stream with an idle bound (default 60 seconds) and a total cap (default
 A file larger than the 101 MiB one-request cap goes in parts through an upload
 session. `cloudGateway.uploadSessions.cellIds` lists the upload cells that also
 serve sessions; each must also be in `uploadCellIds`. It is empty by default.
-`maxGiB` is the largest file one session commits:
+`maxGiB` (default 4) is the largest file one session commits. It is a ceiling,
+not a promise: a file needs about twice its size free on the cell's volume, so
+the cell's room bounds a file to about half its free bytes:
 
 | Consumer | What the chart renders |
 |---|---|
@@ -106,9 +108,12 @@ them 404, so the agent's upload fails. Roll out in this order:
 3. Send a file of at least 1 GiB through an agent, with one interruption, and compare its SHA-256.
 4. Add the other upload cells to `cellIds` and upgrade the chart.
 
-The cell's free disk bounds a file below `maxGiB` until the cell grows: a
-session's open answers `507 UPLOAD_SESSION_NO_SPACE` with the room it needs,
-and the handoff stays usable.
+The cell's room bounds a file to about half the volume's free bytes, less the
+bytes that other open sessions have still to send. A file above that bound is
+refused before any byte moves: the session's open answers
+`507 UPLOAD_SESSION_NO_SPACE` with the largest file the cell can take now, and
+the handoff stays usable. A refused upload writes nothing, so it never makes the
+cell grow.
 
 Rotating the signing pair retires the key every session capsule is checked
 against. A live session then cannot be resumed or deleted. It expires 24 hours

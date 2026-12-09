@@ -625,11 +625,13 @@ cloudGateway:
   uploadCellIds: []
   # add-cloud-upload-sessions: the upload cells in cellIds also serve resumable upload sessions
   # behind the gateway. maxGiB is the largest file one session commits, rendered on the cell as
-  # EXOMEM_UPLOAD_SESSION_MAX_BYTES. List a cell only after the gateway release that serves the
-  # session routes; list the canary alone first (runbook: docs/runbooks/cloud-upload-handoff.md).
+  # EXOMEM_UPLOAD_SESSION_MAX_BYTES. It is only a ceiling: a file needs about twice its size free,
+  # so the cell's room bounds a file to about half its free bytes, below this cap. List a cell
+  # only after the gateway release that serves the session routes; list the canary alone first
+  # (runbook: docs/runbooks/cloud-upload-handoff.md).
   uploadSessions:
     cellIds: []
-    maxGiB: 10
+    maxGiB: 4
   # Enable only after the matched web/gateway release, reviewer schema/grants,
   # and dedicated complimentary sample account are verified. Ordinary Cloud
   # accounts do not require this separate reviewer authority.

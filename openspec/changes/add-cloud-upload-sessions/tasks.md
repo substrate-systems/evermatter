@@ -7,8 +7,8 @@
 - [x] 2.1 Register the session routes on a Cloud upload cell when `EVERMATTER_CLOUD_UPLOAD_SESSIONS` is on; offer a session in the handoff only then. Verify: switch absent, false and on.
 - [x] 2.2 Verify the gateway proof on create (`upload`, bound to the resumable ticket) and on each session request (`upload-session`, bound to the id), before any body read. Verify: a request without the proof, or with one for another id, is refused.
 - [x] 2.3 Take Cloud authority from the verified proof inside a request and from the stored binding and governance outside one. Verify: a commit that runs after its last request has ended completes.
-- [x] 2.4 Redeem a held file up to the session cap; keep the broker's pull cap. Verify: held Evidence above 100 MiB saves; a broker pull above 100 MiB is refused.
-- [x] 2.5 Require room for the commit peak before the ticket is spent, from the volume's free bytes on a cell without an upload floor. Verify: with no floor set, the refusal names the room and the ticket stays unspent.
+- [x] 2.4 Redeem a held file up to the session cap; keep the broker's pull cap. Verify: `tests/test_cloud_upload_sessions.py` shows that the budget a held redemption consults is the session cap, which admits a size above 100 MiB, while a broker pull on the same call is staged against the broker's cap and refused.
+- [x] 2.5 Require room for the commit peak before the ticket is spent, from the volume's free bytes less other open sessions' unsent bytes on a cell without an upload floor; a hold without a destination counts its redeeming save's copy. Verify: with no floor set, the refusal names the largest file the cell can take and the ticket stays unspent; a held Evidence session whose parts fit but whose save copy does not is refused; a session that fits alone but not beside an open session's unsent bytes is refused.
 - [x] 2.6 Accept the composite secret in `evermatter attach`. Verify: attach creates, resumes and commits through a gateway double that splits the secret.
 
 ## 3. Gateway (Substrate)
@@ -23,5 +23,5 @@
 
 ## 5. Proof
 
-- [ ] 5.1 After release, send a file of at least 1 GiB to the owner's canary cell through the agent flow, interrupt it once, and compare the receipt's SHA-256 and a download with the local file. Verify: the recorded run.
+- [ ] 5.1 After release, have a real model run the served shell lines (not `evermatter attach`) to send a file of at least 1 GiB to the owner's canary cell, interrupt it once, and compare the receipt's SHA-256 and a download with the local file. Verify: the recorded run.
 - [ ] 5.2 Tick `add-cloud-media-store` 5.3 with this proof.

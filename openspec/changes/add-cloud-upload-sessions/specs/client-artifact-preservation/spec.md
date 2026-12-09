@@ -41,12 +41,13 @@ The gateway SHALL return the session secret as its signed session capsule and th
 
 ### Requirement: A Cloud session needs room for its commit
 
-Before a resumable ticket is spent, a Cloud cell SHALL require free room for the commit's peak. On a cell with an upload floor the peak is computed by the function the commit reserves with; on a cell without one, the parts and the commit's copies SHALL fit in the volume's free bytes. A refusal SHALL say that nothing was kept and name the room the cell has.
+Before a resumable ticket is spent, a Cloud cell SHALL require room for the commit's peak. With an upload floor, the commit's reserve function computes it. Without one, the parts and the commit's copies, or the redeeming save's copy for a hold without a destination, SHALL fit in the volume's free bytes less other open sessions' unsent bytes. A refusal SHALL say nothing was kept and name the largest file the cell can take.
 
 #### Scenario: A file larger than the cell's room
 
-- **WHEN** an agent asks to send a file whose commit needs more room than the cell has
-- **THEN** the call is refused before any byte moves, and the refusal names the room
+- **WHEN** an agent opens a session whose parts and commit, or whose parts and redeeming save, need more room than the cell has beside other open sessions' unsent bytes
+- **THEN** the open is refused before the ticket is spent and before any byte moves
+- **AND** the refusal names the largest file the cell can take now, and the ticket stays usable
 
 ### Requirement: A cell keeps the broker's cap for pulls
 
@@ -84,7 +85,7 @@ On a standalone server, `preserve_artifacts` and `capture_source` SHALL accept a
 
 ### Requirement: A resumable Source rechecks its issuing authority until publication
 
-The service SHALL recheck the current owner binding and issuing login before session operations and at canonical publication. Refreshing an access token SHALL preserve authority while its login remains active. An unreadable authority SHALL leave an unspent ticket available for retry. On a Cloud cell the gateway SHALL make that recheck on every session request, and a commit after the last request SHALL check the stored binding.
+A personal server SHALL recheck the current owner binding and issuing login before session operations and at canonical publication. Refreshing an access token SHALL preserve authority while its login remains active. An unreadable authority SHALL leave an unspent ticket available for retry. On a Cloud cell the gateway SHALL make that recheck on every session request, and a commit after the last request SHALL check the stored binding.
 
 #### Scenario: A transfer stops before the final byte
 
@@ -93,7 +94,7 @@ The service SHALL recheck the current owner binding and issuing login before ses
 
 #### Scenario: The issuing login closes or loses owner access before publication
 
-- **WHEN** the login has closed or the account has lost its owner binding by the final authorization check
+- **WHEN** on a personal server the login has closed or the account has lost its owner binding by the final authorization check
 - **THEN** the listener refuses session access and does not publish any pending Source
 
 #### Scenario: A Cloud login revoked after its last part

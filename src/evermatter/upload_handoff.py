@@ -31,6 +31,7 @@ from . import (
     private_state,
     upload_sessions,
     upload_tokens,
+    wire_headers,
 )
 from .governance import principal, raw_protection
 
@@ -409,22 +410,35 @@ def _session_steps(
 ) -> list[dict]:
     """The curl steps that send a file in parts through an upload session, for a client with only a shell.
 
-    As in `_send_step`, the token, the session's location and its secret stay out of the lines: the agent
-    fills them in. Run again, the send step asks the server where it stopped and resumes there. `last` says
-    what the committed state's `receipt` is, and `arrival` what the server does when the last part arrives.
+    As in `_send_step`, the token stays out of the lines: the agent fills it in. The open line keeps the
+    session's location and secret in a private file in the current directory, and the send and check lines
+    read them from there, so the agent never copies them (a Cloud secret runs to about 1,600 characters).
+    Run again, the send step asks the server where it stopped and resumes there. `last` says what the
+    committed state's `receipt` is, and `arrival` what the server does when the last part arrives.
     """
     base = endpoint.removesuffix("/upload")
     tus = f"-H 'Tus-Resumable: {upload_sessions.TUS_VERSION}'"
-    secret = f'-H "{upload_sessions.SECRET_HEADER}: <secret>"'
-    # The agent fills in <location> inside the double quotes; the configured base stays single-quoted.
-    url = shlex.quote(base) + '"<location>"'
+    # The digest is known before the open, so every line names the same file without the agent's help.
+    kept = f".evermatter-upload-{digest[:16]}"
+
+    # `h NAME...` prints the first of the named headers from a header dump on its input: the name matches in any
+    # case, and a trailing CR is dropped.
+    reader = ("h() { awk -v want=\" $* \" '{ n = index($0, \":\"); k = tolower(substr($0, 1, n - 1)); "
+              "v = substr($0, n + 1); sub(/^ */, \"\", v); sub(/\\r$/, \"\", v) } "
+              "n && index(want, \" \" k \" \") { print v; exit }'; }; ")
+    secret_names = " ".join(name.lower() for name in wire_headers.spellings(upload_sessions.SECRET_HEADER))
+    # Each line that needs the session reads it from the kept file, or says how to get one and stops.
+    session = (f'{reader}f={kept}; [ -f "$f" ] && l=$(h location < "$f") && s=$(h {secret_names} < "$f") '
+               '&& [ -n "$l" ] && [ -n "$s" ] || { echo \'No upload is open in this directory: run the open '
+               'step first, here.\' >&2; exit 1; }; ')
+    secret = f'-H "{upload_sessions.SECRET_HEADER}: $s"'
+    url = shlex.quote(base) + '"$l"'
 
     def encoded(word: str) -> str:
         # The shell encodes each value: the reply's egress scrubber takes a long base64 run for a credential.
         return f"$(printf %s {word} | base64 | tr -d '\\n')"
 
     name = encoded(shlex.quote(filename) if filename is not None else "\"$(basename '<file>')\"")
-    offset = "awk -F': *' 'tolower($1)==\"upload-offset\"{print $2+0}'"
     # A part that does not move the offset was refused: show the server's answer and stop with an error.
     stop = "{ printf '%s\\n' \"$r\" >&2; exit 1; }"
     arrival = f" {arrival}" if arrival else ""
@@ -440,31 +454,42 @@ def _session_steps(
         instead = ""
     return [
         {"step": "open",
-         "text": (f"From a POSIX shell, open the upload once. {fill}. Keep the `Location` path and the "
-                  f"`{upload_sessions.SECRET_HEADER}` value that it prints: the next steps need them. "
+         "text": (f"From a POSIX shell, open the upload once. {fill}. The line prints the server's HTTP status, and "
+                  f"keeps the upload's location and secret in the file {kept} in the current directory, which only "
+                  "you can read: run the send and check lines in the same directory. "
                   "A refusal with `handoff_spent` used up this upload, so ask upload_files again; any other "
                   f"refusal leaves it unspent, so fix what its `reason` names and open again.{arrival}{instead}"),
-         "shell": (f'curl -sS -D - -X POST -H "Authorization: Bearer <token>" {tus} -H \'Upload-Length: {size}\' '
+         # The headers land in a new file first, so a refused open never overwrites an open upload's file.
+         "shell": (f"({reader}umask 077; f={kept}; b=$(curl -sS -D \"$f.new\" -X POST -H \"Authorization: Bearer <token>\" "
+                   f"{tus} -H 'Upload-Length: {size}' "
                    f'-H "Upload-Metadata: filename {name},sha256 {encoded(digest)}" '
-                   f"{shlex.quote(base + upload_sessions.SESSIONS_PATH)}")},
+                   f"{shlex.quote(base + upload_sessions.SESSIONS_PATH)}) || exit 1; head -n 1 \"$f.new\"; "
+                   '[ -z "$b" ] || printf \'%s\\n\' "$b"; '
+                   f'if [ -n "$(h location < "$f.new")" ]; then mv "$f.new" "$f"; else rm -f "$f.new"; fi)')},
         {"step": "send",
-         "text": (f"Send the file in parts of {upload_sessions.PART_BYTES:,} bytes. Replace <file> with its path, and "
-                  "<location> and <secret> with what the open printed. After an interruption, run the same line "
+         "text": (f"Send the file in parts of {upload_sessions.PART_BYTES:,} bytes, from the directory where the open "
+                  "ran. Replace <file> with its path. After an interruption, run the same line "
                   "again: it asks where the upload stopped and goes on from there. When the server refuses a part, "
                   "the line prints its HTTP status and answer and exits with an error."),
-         "shell": (f"(r=$(curl -sS -I {tus} {secret} {url}); o=$(printf %s \"$r\" | {offset}); "
+         "shell": (f"({session}r=$(curl -sS -I {tus} {secret} {url}); o=$(printf %s \"$r\" | h upload-offset); "
                    f'while [ -n "$o" ] && [ "$o" -lt {size} ]; do p=$o; '
                    f"r=$(tail -c +$((o + 1)) '<file>' | head -c {upload_sessions.PART_BYTES} | curl -sS -D - "
                    f'-X PATCH {tus} {secret} -H "Upload-Offset: $o" -H \'Content-Type: application/offset+octet-stream\' '
-                   f"--data-binary @- {url}); o=$(printf %s \"$r\" | {offset}); "
+                   f"--data-binary @- {url}); o=$(printf %s \"$r\" | h upload-offset); "
                    f'[ "${{o:-$p}}" -gt "$p" ] || {stop}; done; '
                    f'[ "${{o:-0}}" -eq {size} ] || {stop}; echo "sent $o of {size} bytes")')},
         {"step": "check",
-         "text": ("Read the upload's state, with <location> and <secret> filled in. Repeat it every few seconds until "
+         "text": ("Read the upload's state, from the directory where the open ran. Repeat it every few seconds until "
                   f"`state` is `committed`; then its `receipt` {last}. A `failed` state names why in `code` and "
                   f"`reason`. A `receiving` state whose `offset` stays below `length` is still waiting for parts: run "
-                  f"the send line again, which prints why the server refuses a part.{end_states}"),
-         "shell": f"curl -sS {tus} {secret} {url}"},
+                  "the send line again, which prints why the server refuses a part. Once the state is `committed` or "
+                  f"`failed`, the line deletes {kept}.{end_states}"),
+         # The agent's shell may have no JSON parser. The state's own key and its closed tokens are matched with
+         # spaces removed; a quote inside a JSON string is escaped, so a string value cannot match.
+         "shell": (f"({session}r=$(curl -sS {tus} {secret} {url}) || exit 1; printf '%s\\n' \"$r\"; "
+                   "case $(printf %s \"$r\" | tr -d ' ') in "
+                   f"*'\"state\":\"{upload_sessions.COMMITTED}\"'*|*'\"state\":\"{upload_sessions.FAILED}\"'*) "
+                   "rm -f \"$f\";; esac)")},
     ]
 
 
