@@ -28,6 +28,8 @@ _MICROSECONDS_PER_DAY = 86400 * 1000000
 _COORDINATE_LIMIT = dt.date.max.toordinal() * _MICROSECONDS_PER_DAY
 _UNIX_COORDINATE = (dt.date(1970, 1, 1).toordinal() - 1) * _MICROSECONDS_PER_DAY
 _DEFAULT_INSTANT = InstantSpelling("T", "", 0, "Z")
+#: Local days one dense scan keeps built, about 11 years of daily instants; later days are built per cell.
+_MEMO_DAYS = 4096
 
 
 class TemporalView(NamedTuple):
@@ -156,8 +158,13 @@ def instant_days(metadata: FieldMetadata):
     together; the warm-scan parity test compares ``inline`` with ``inspect``.
     """
     epoch = None
-    formats = {}  # accepted format IDs of this field, the initial format included
+    # Accepted format IDs of this field, the initial format included, each as the plain tuple
+    # ``(text_bytes, low, high, shift, quantum, spelling)``: one unpack per cell instead of six attribute reads.
+    formats = {}
+    # Local days by day number: a scan's instants share few days, so each date is built once and its hash cached.
+    days = {}
     frame_size, unpack, day, view = _FRAME.size, _FRAME.unpack, dt.date.fromordinal, tuple.__new__
+    per_day = _MICROSECONDS_PER_DAY
 
     def inline(cell: object, max_bytes: int) -> TemporalView | None:
         kind = type(cell)
@@ -168,16 +175,24 @@ def instant_days(metadata: FieldMetadata):
             compiled = formats.get(format_id) if version == _VERSION and format_id > _INITIAL_FORMAT else None
         else:
             return None
-        if compiled is None or compiled.text_bytes > max_bytes:
+        if compiled is None:
+            return None
+        text_bytes, low, high, shift, quantum, spelling = compiled
+        if text_bytes > max_bytes:
             return None
         coordinate = epoch + delta
-        if not compiled.low <= coordinate < compiled.high:
+        if not low <= coordinate < high:
             return None
-        local = coordinate + compiled.shift
-        if local % compiled.quantum:
+        local = coordinate + shift
+        if local % quantum:
             return None
-        return view(TemporalView, (coordinate, day(local // _MICROSECONDS_PER_DAY + 1), compiled.spelling,
-                                   compiled.text_bytes))
+        number = local // per_day
+        local_day = days.get(number)
+        if local_day is None:
+            local_day = day(number + 1)
+            if len(days) < _MEMO_DAYS:
+                days[number] = local_day
+        return view(TemporalView, (coordinate, local_day, spelling, text_bytes))
 
     def accept(cell: object, max_bytes: int) -> TemporalView | str | None:
         nonlocal epoch
@@ -185,7 +200,9 @@ def instant_days(metadata: FieldMetadata):
         if type(found) is TemporalView and len(formats) < MEMO_ENTRIES:
             # Accepted in this snapshot, so the append-only epoch and this format stay readable.
             epoch, format_id = metadata.epoch(), _unpack(cell)[1]
-            formats[format_id] = metadata.temporal_format(format_id, max_bytes=_FORMAT_BYTES)
+            compiled = metadata.temporal_format(format_id, max_bytes=_FORMAT_BYTES)
+            formats[format_id] = (compiled.text_bytes, compiled.low, compiled.high, compiled.shift, compiled.quantum,
+                                  compiled.spelling)
         return found
 
     return inline, accept
