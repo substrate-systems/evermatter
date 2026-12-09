@@ -94,7 +94,6 @@ class Volumes:
 
     claims: Mapping[str, str]
     shared: Mapping[str, str] = field(default_factory=dict)
-    files: Mapping[str, str] = field(default_factory=dict)  # mount path -> host file, such as the termination log
 
 
 def translate(pod: Mapping[str, Any], container: Mapping[str, Any], *, secrets_by_name: Mapping[str, Mapping[str, str]],
@@ -157,8 +156,6 @@ def translate(pod: Mapping[str, Any], container: Mapping[str, Any], *, secrets_b
             flags += ["--tmpfs", f"{mount['mountPath']}:rw,exec,mode=1777"]
         else:
             raise KeyError(f"volume {mount['name']} has a source this translation does not implement")
-    for path, host in volumes.files.items():
-        flags += ["-v", f"{host}:{path}"]
     argv = [*container.get("command", []), *container.get("args", [])]
     return flags, env, argv
 
@@ -182,7 +179,7 @@ class Docker:
         return name
 
     def remove_volume(self, name: str) -> None:
-        run(["docker", "volume", "rm", "-f", name], check=False)
+        run(["docker", "volume", "rm", "-f", name], check=False, timeout=600)
         if name in self.volumes:
             self.volumes.remove(name)
 
@@ -194,17 +191,26 @@ class Docker:
         path.write_text("".join(f"{key}={value}\n" for key, value in env.items()), encoding="utf-8")
         return path
 
+    def termination_log(self, name: str) -> Path:
+        """The container's termination message file, which the kubelet gives every container."""
+
+        return self.workdir / f"{name}.termination"
+
     def start(self, name: str, image: str, flags: Sequence[str], env: Mapping[str, str], argv: Sequence[str], *,
               detach: bool = True, interactive: bool = False) -> None:
         self.remove(name)
         self.containers.append(name)
+        termination = self.termination_log(name)
+        termination.write_text("", encoding="ascii")
+        termination.chmod(0o666)  # written by the cell's user; the run's workdir is private
         command = ["docker", "run", *(["-d"] if detach else []), *(["-i"] if interactive else []), "--name", name,
                    *docker_labels(self.run_id), "--env-file", str(self.env_file(name, env)), *flags,
-                   "--entrypoint", argv[0], image, *argv[1:]]
+                   "-v", f"{termination}:/dev/termination-log", "--entrypoint", argv[0], image, *argv[1:]]
         run(command, timeout=300)
 
     def remove(self, name: str) -> None:
-        run(["docker", "rm", "-f", name], check=False, timeout=120)
+        # A loaded Docker daemon can take minutes to answer; a removal is never the measured part.
+        run(["docker", "rm", "-f", name], check=False, timeout=600)
         if name in self.containers:
             self.containers.remove(name)
 
@@ -218,10 +224,17 @@ class Docker:
         return result.stdout
 
     def cleanup(self) -> None:
-        for name in list(self.containers):
-            self.remove(name)
-        for name in list(self.volumes):
-            self.remove_volume(name)
+        """Remove every container, then every volume; one that fails does not keep the others."""
+
+        failed: list[str] = []
+        for remove, names in ((self.remove, list(self.containers)), (self.remove_volume, list(self.volumes))):
+            for name in names:
+                try:
+                    remove(name)
+                except (subprocess.SubprocessError, OSError):
+                    failed.append(name)
+        if failed:
+            raise RuntimeError(f"{len(failed)} Docker resources of run {self.run_id} were not removed")
 
 
 def cgroup_directory(container: str) -> Path:
@@ -277,6 +290,7 @@ def run_wrapped(docker: Docker, name: str, image: str, flags: Sequence[str], env
         docker.remove(name)
     return {"exit": outcome["exit"], "peak_rss_bytes": outcome["maxrss_kib"] * 1024, "cgroup_peak_bytes": peak,
             "seconds": outcome["seconds"], "wall_seconds": time.monotonic() - started,
+            "termination": docker.termination_log(name).read_text(encoding="utf-8", errors="replace")[:2000],
             "output": output[: output.rfind(EXIT_PREFIX)] if EXIT_PREFIX in output else output}
 
 
@@ -555,9 +569,14 @@ class Arm:
         return cpu_usage_usec(self.cgroup)
 
     def stop(self) -> None:
+        """Stop as the kubelet does: SIGTERM, then the pod's rendered grace period. A killed cell would leave
+        its writer lease held, and the next start would wait out the lease's TTL."""
+
         if self.probe is not None:
             self.probe.close()
             self.probe = None
+        grace = self.pod(self.spec())[0]["terminationGracePeriodSeconds"]
+        run(["docker", "stop", "--time", str(grace), self.serving], check=False, timeout=grace + 300)
         self.docker.remove(self.serving)
         self.port, self.cgroup = None, None
 

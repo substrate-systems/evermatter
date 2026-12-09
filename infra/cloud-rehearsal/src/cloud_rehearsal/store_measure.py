@@ -96,6 +96,7 @@ SWEEP_DROP_SECONDS = 60.0
 RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
 CELL_DIRECTORY_CLAIM = "rehearsal-clone"
 ROW_COLLECTION = "Restore checks"
+ROW_ACKNOWLEDGE_SECONDS = 120
 
 
 @dataclass
@@ -436,19 +437,16 @@ def backup(job: Job, arm: Arm, clone: str, repo: str, *, timeout: float) -> dict
     rendered = render_backup_job(spec, bucket_name="rehearsal", endpoint="https://objects.rehearsal.invalid",
                                  claim_name=CELL_DIRECTORY_CLAIM, retention="hourly")
     pod = rendered["spec"]["template"]["spec"]
-    termination = job.settings.workdir / f"termination-{secrets.token_hex(4)}"
-    termination.write_text("", encoding="ascii")
-    termination.chmod(0o666)  # the Job writes it as the cell's user; the run's workdir is private
     flags, env, argv = translate(pod, pod["containers"][0], secrets_by_name=arm.secrets(spec),
-                                 volumes=Volumes(claims={CELL_DIRECTORY_CLAIM: clone},
-                                                 files={"/dev/termination-log": str(termination)}),
+                                 volumes=Volumes(claims={CELL_DIRECTORY_CLAIM: clone}),
                                  env_override={"RESTIC_REPOSITORY": "/repo"})
     before = du_bytes(job.docker, arm.image, repo)
     outcome = run_wrapped(job.docker, job.docker.name(f"{arm.label}-backup"), arm.image, [*flags, "-v", f"{repo}:/repo"],
                           env, argv, timeout=timeout)
     if outcome["exit"] != 0:
         raise RuntimeError(f"the backup of {arm.label} exited {outcome['exit']}")
-    snapshot = termination.read_text(encoding="ascii").split()[0]
+    # The Job's termination message: the snapshot id, then the used and total bytes and the census lines.
+    snapshot = outcome["termination"].split()[0]
     return {"snapshot": snapshot, "added_bytes": du_bytes(job.docker, arm.image, repo) - before,
             "seconds": outcome["seconds"]}
 
@@ -486,6 +484,12 @@ def markdown_share(steps: Sequence[Mapping[str, Any]]) -> float | None:
     return None if total == 0 else sum(value["markdown"] for value in changed) / total
 
 
+async def row_found(session: MeasuredSession, marker: str) -> bool:
+    listed = await session.call("query_records", {"collection": ROW_COLLECTION,
+                                                  "filters": [{"column": "marker", "value": marker}]})
+    return any(row.get("marker") == marker for row in listed.structured.get("rows") or [])
+
+
 async def restore_check(job: Job, store: Arm, repo: str, phase: gates.PhaseRun) -> dict[str, Any]:
     """The last acknowledged page and row, a hot clone at once (commits may sit only in its WAL), the
     product's restore into a new claim, then the restored cell: page, row, fence generation and a write."""
@@ -494,11 +498,22 @@ async def restore_check(job: Job, store: Arm, repo: str, phase: gates.PhaseRun) 
     marker = f"restore-{secrets.token_hex(6)}"
     detail: dict[str, Any] = {}
     async with mcp(store) as session:
-        page = await session.governed_write({"title": f"Restore page {marker}", "content": f"# {marker}\n\n{marker}\n"})
+        page = await session.governed_write({
+            "title": f"Restore page {marker}",
+            "content": f"# Restore page {marker}\n\n## Observations\n\n- [measure] restore marker {marker} #measure\n"})
         row = await session.call("add_record", {
             "collection": ROW_COLLECTION, "item": {"marker": marker}, "new_collection": {"natural_key": ["marker"]},
             "why": "The store-mode measurement's restore check: the last acknowledged row before a hot clone."})
-    detail["acknowledged"] = {"page": page.error_code or "ok", "row": row.error_code or ("ok" if not row.is_error else "TOOL_ERROR")}
+        # A queued row is accepted, not yet acknowledged: the row counts once a read on the source returns it.
+        deadline = time.monotonic() + ROW_ACKNOWLEDGE_SECONDS
+        row_acknowledged = False
+        while not row.is_error and row.error_code is None and time.monotonic() < deadline:
+            if await row_found(session, marker):
+                row_acknowledged = True
+                break
+            await asyncio.sleep(1.0)
+    detail["acknowledged"] = {"page": page.error_code or "ok", "row": "ok" if row_acknowledged else
+                              row.error_code or ("TOOL_ERROR" if row.is_error else "not_visible")}
     clone = job.docker.volume("store-final-clone")
     store.clone(clone)
     taken = backup(job, store, clone, repo, timeout=phase.remaining())
@@ -520,9 +535,7 @@ async def restore_check(job: Job, store: Arm, repo: str, phase: gates.PhaseRun) 
     async with mcp(restored) as session:
         found = await session.call("read_page", {"page": f"Restore page {marker}"})
         facts["page"] = marker in json.dumps(found.structured) if page.error_code is None else None
-        listed = await session.call("query_records", {"collection": ROW_COLLECTION,
-                                                      "filters": [{"column": "marker", "value": marker}]})
-        facts["row"] = marker in json.dumps(listed.structured) if row.error_code is None and not row.is_error else None
+        facts["row"] = await row_found(session, marker) if row_acknowledged else None
         after = await session.governed_write(note("restored", 0))
         facts["write"] = after.error_code is None and not after.is_error
     fence = restored.probe.ask({"op": "fence"})
@@ -609,8 +622,16 @@ def export_pause(job: Job, arm: Arm, volume: str, phase: gates.PhaseRun) -> dict
     outcome = run_wrapped(job.docker, job.docker.name("export-pause"), arm.image, flags, env, argv,
                           timeout=phase.remaining())
     job.docker.remove_volume(staging)
+    return job_outcome(outcome, container)
+
+
+def job_outcome(outcome: Mapping[str, Any], container: Mapping[str, Any]) -> dict[str, Any]:
+    """A Job run's exit, peaks and time against its rendered limit; a failed run keeps its termination message,
+    which the Job writes content-free."""
+
     return {**{key: outcome[key] for key in ("exit", "peak_rss_bytes", "cgroup_peak_bytes", "seconds")},
-            "limit_bytes": memory_bytes(container["resources"]["limits"]["memory"])}
+            "limit_bytes": memory_bytes(container["resources"]["limits"]["memory"]),
+            "termination": outcome["termination"] if outcome["exit"] else None}
 
 
 def preparer_pod(image: str, timeout_seconds: int) -> dict[str, Any]:
@@ -639,8 +660,7 @@ def operator_preparer(job: Job, arm: Arm, volume: str, phase: gates.PhaseRun) ->
     flags, env, argv = translate(pod, container, secrets_by_name={}, volumes=Volumes(claims={claim: volume}))
     outcome = run_wrapped(job.docker, job.docker.name("preparer"), arm.image, flags, env, argv,
                           timeout=phase.remaining())
-    return {**{key: outcome[key] for key in ("exit", "peak_rss_bytes", "cgroup_peak_bytes", "seconds")},
-            "limit_bytes": memory_bytes(container["resources"]["limits"]["memory"])}
+    return job_outcome(outcome, container)
 
 
 async def job_c(job: Job) -> dict[str, Any]:
