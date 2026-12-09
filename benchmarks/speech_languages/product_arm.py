@@ -259,7 +259,8 @@ def decode_product(session, case, audio, policy_patch=None):
     check = {
         "decoding": report.decoding,
         "segments": len(records),
-        "segments_without_language": sum(1 for record in records if record["language"] is None),
+        # A dropped tail keeps a blank placeholder that claims no language on purpose; only text needs one.
+        "segments_without_language": sum(1 for record in records if record["language"] is None and record["text"]),
         "asr_facts": facts.as_payload() if facts is not None else None,
     }
     check["ok"] = check["segments_without_language"] == 0
