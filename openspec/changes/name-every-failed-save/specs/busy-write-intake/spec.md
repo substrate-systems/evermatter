@@ -49,12 +49,12 @@ When the login or the store cannot be verified within one round, the service SHA
 
 ### Requirement: A failed save is named on its sender's next owner reply
 
-After its count line, the `save_notice` SHALL name up to five failed saves of the caller's client registration, newest first: which note, why (the public remediation) and what to do, in plain words with no tool name or raw refusal text. It SHALL put each save's reference, code, tool and the refusal's own words in one diagnostics line, not in the named lines. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration SHALL see only counts.
+After its count line, the `save_notice` SHALL name up to five failed saves of the caller's client registration, newest first. Each save's reference, code, tool and refusal text SHALL appear only in one diagnostics line. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration SHALL see only counts.
 
 #### Scenario: A failed save is named until it is cleared
 
 - **WHEN** a login's save fails with a public refusal
-- **THEN** every owner reply to that login carries a line that names the note and the plain reason
+- **THEN** every owner reply to that login carries a line that names the note, says it was not saved, and quotes the public remediation
 - **AND** a diagnostics line carries the reference, the code, the tool and the refusal's words, and no named line does
 - **AND** the lines go when the owner dismisses the save
 
@@ -86,18 +86,29 @@ After its count line, the `save_notice` SHALL name up to five failed saves of th
 
 ### Requirement: A named failure clears only by its own call, a redeem, a settlement or the person
 
-A queued failure SHALL leave the notice only when its own call is sent again and applies, from any scope of the same client registration whose caller may read stored details, or when the person dismisses it. A later save to the same target SHALL NOT clear it. A caller that may not read stored details SHALL clear only its own scope. A not-confirmed save SHALL leave only when it is settled or dismissed.
+A queued failure SHALL leave the notice when its own call runs again, applies, and its settlement write completes. It SHALL otherwise leave only when the person dismisses it. The clearing call may come from any scope of the same client registration whose caller may read stored details. A later save to the same target SHALL NOT clear it. A caller that may not read stored details SHALL clear only its own scope. A not-confirmed save SHALL leave only when it is settled or dismissed.
 
 #### Scenario: The same call sent again clears a queued failure
 
-- **WHEN** a queued observation ends failed and the same call is then sent again and applies
+- **WHEN** a queued observation ends failed and the same call then runs again and applies
 - **THEN** the sender's next notice names no failure
 
 #### Scenario: A later sign-in's identical call clears the earlier login's failure
 
-- **WHEN** one login's queued save fails and a later sign-in of the same client sends the same call and it applies
+- **WHEN** one login's queued save fails and a later sign-in of the same client runs the same call and it applies
 - **THEN** the notice names that failure no longer
 - **AND** a failed save of another call stays named
+
+#### Scenario: A replayed resend does not clear the failure
+
+- **WHEN** a save was definitely refused and the sender sends the same call under an implicit key inside its own idempotency scope before 600 s pass
+- **THEN** the call receives the failed receipt and does not run
+- **AND** the notice still names the failure
+
+#### Scenario: A busy store can delay clearing
+
+- **WHEN** the settlement bookkeeping cannot finish within its write bound
+- **THEN** the failure can stay named after its call landed
 
 #### Scenario: A caller that may not read stored details clears only its own
 
@@ -126,7 +137,7 @@ A queued failure SHALL leave the notice only when its own call is sent again and
 
 ### Requirement: A named line says only what the agent can do with that save
 
-A named line SHALL say to correct the cause and send the save again, and that once the corrected save has landed the agent can prepare the failed one's dismissal for the person to confirm. For a not-confirmed save, it SHALL tell the agent to read the target and check whether the save landed before it sends anything. One sentence SHALL say the dismissal, addressed to the agent, in the notice and in the reply's `user_summary`.
+The first sentence of a named line SHALL be what the agent tells the person. What follows SHALL address the agent and may name a tool. The public remediation SHALL be quoted as written. No error code or raw refusal text SHALL appear. When a later save wrote the same target, the line SHALL carry the read-and-check step instead of "correct it and send it again".
 
 #### Scenario: A failed save says to correct it and how it is dismissed
 
@@ -138,6 +149,12 @@ A named line SHALL say to correct the cause and send the save again, and that on
 
 - **WHEN** a queued record add ends failed because a value had the wrong type and the collection kept the row as a held candidate
 - **THEN** its line says to send it again with the held candidate's identifier and the corrected value
+
+#### Scenario: A later save changes the next step
+
+- **WHEN** a later save wrote the same target as a failed save
+- **THEN** its line carries the read-and-check step
+- **AND** it does not say to correct it and send it again
 
 #### Scenario: A not-confirmed save says to check first
 
@@ -189,12 +206,20 @@ A caller SHALL redeem a kept save of another sign-in of its client registration 
 
 ### Requirement: Naming failed saves reads a bounded number of rows
 
-The notice SHALL read the registration's counts as one range aggregate for each count table, however many scopes it holds, and its names with one ranking seek for each of up to 64 scopes, then two indexed seeks of five rows for each of the eight newest. The read SHALL NOT query once per save. A reply SHALL wait at most 50 ms for its refresh, which SHALL read the names inside a bound of its own; one whose names run past it SHALL keep its counts, go without names, warn and retry them after 5 s.
+The notice SHALL read the registration's counts as one range aggregate for each count table, however many scopes it holds. It SHALL consider the caller's own scopes and at most 64 further holding scopes in sort order. Ranking a scope SHALL take at most two indexed seeks. Reading one of the eight newest scopes SHALL take at most two indexed seeks. The read SHALL NOT query once per save. A reply SHALL wait at most 50 ms for a bounded refresh.
 
 #### Scenario: Names add no per-save query
 
 - **WHEN** the registration holds fifty failed saves instead of seven
 - **THEN** one notice read runs the same number of statements
+
+#### Scenario: Name reads stay within their seeks
+
+- **WHEN** scopes of the registration hold failed and kept saves
+- **THEN** ranking a scope takes at most two indexed seeks
+- **AND** reading one of the eight newest scopes takes at most two indexed seeks
+- **AND** a failed seek reads at most five rows
+- **AND** a kept seek reads at most five rows plus the rows in grace
 
 #### Scenario: Names that run past the bound are dropped, not the counts
 
