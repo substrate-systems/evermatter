@@ -95,6 +95,7 @@ SWEEP_DROP_SECONDS = 60.0
 # A recipient is an age X25519 public key: `age1` and 58 bech32 characters. A format check only.
 RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
 CELL_DIRECTORY_CLAIM = "rehearsal-clone"
+ROW_COLLECTION = "Restore checks"
 
 
 @dataclass
@@ -250,9 +251,13 @@ def seeded_volume(job: Job, image: str, pages: int, phase: gates.PhaseRun, *, la
     """A cell whose vault holds the synthetic pages, started once so that every index is built, then stopped."""
 
     seed = job.arm(label, image)
-    job.report.setdefault("vaults", {})[label] = seed.seed(pages, links=LINKS_PER_PAGE, sources=HUB_SOURCES)
-    seed.start(ready_timeout=phase.remaining())
+    seed.init(timeout=phase.remaining())  # cell-init creates the vault the pages then go into
+    record = job.report.setdefault("vaults", {})[label] = seed.seed(pages, links=LINKS_PER_PAGE, sources=HUB_SOURCES)
+    started = time.monotonic()
+    record["start"] = start_measured(job, seed, phase)
     wait_quiescent([seed], phase)
+    # The first start builds every index, the recall sidecar's vectors included: the vault's one-time cost.
+    record["seconds_to_quiescent"] = time.monotonic() - started
     seed.stop()
     return seed
 
@@ -490,7 +495,9 @@ async def restore_check(job: Job, store: Arm, repo: str, phase: gates.PhaseRun) 
     detail: dict[str, Any] = {}
     async with mcp(store) as session:
         page = await session.governed_write({"title": f"Restore page {marker}", "content": f"# {marker}\n\n{marker}\n"})
-        row = await session.call("add_record", {"collection": "Restore checks", "fields": {"marker": marker}})
+        row = await session.call("add_record", {
+            "collection": ROW_COLLECTION, "item": {"marker": marker}, "new_collection": {"natural_key": ["marker"]},
+            "why": "The store-mode measurement's restore check: the last acknowledged row before a hot clone."})
     detail["acknowledged"] = {"page": page.error_code or "ok", "row": row.error_code or ("ok" if not row.is_error else "TOOL_ERROR")}
     clone = job.docker.volume("store-final-clone")
     store.clone(clone)
@@ -511,9 +518,10 @@ async def restore_check(job: Job, store: Arm, repo: str, phase: gates.PhaseRun) 
         return {"facts": facts, "detail": detail}
     detail["start"] = start_measured(job, restored, phase)
     async with mcp(restored) as session:
-        found = await session.call("search_memory", {"query": marker})
+        found = await session.call("read_page", {"page": f"Restore page {marker}"})
         facts["page"] = marker in json.dumps(found.structured) if page.error_code is None else None
-        listed = await session.call("query_records", {"collection": "Restore checks"})
+        listed = await session.call("query_records", {"collection": ROW_COLLECTION,
+                                                      "filters": [{"column": "marker", "value": marker}]})
         facts["row"] = marker in json.dumps(listed.structured) if row.error_code is None and not row.is_error else None
         after = await session.governed_write(note("restored", 0))
         facts["write"] = after.error_code is None and not after.is_error
@@ -723,7 +731,10 @@ async def measure(settings: Settings) -> int:
         for arm in job.arms:
             with contextlib.suppress(Exception):
                 arm.stop()
-        job.docker.cleanup()
+        try:
+            job.docker.cleanup()
+        except Exception as failure:  # noqa: BLE001 - the report still encrypts; the log names the failure
+            job.log(f"cleanup: error ({run_failed(failure)})")
     budgets = job.clock.report()
     job.report.update({"phases": budgets, "gates": gate_results,
                        "finished_at": dt.datetime.now(dt.UTC).isoformat()})

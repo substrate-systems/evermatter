@@ -63,8 +63,8 @@ WRAPPER = (
     "started = time.monotonic()\n"
     "code = subprocess.call(sys.argv[1:])\n"
     "usage = resource.getrusage(resource.RUSAGE_CHILDREN)\n"
-    f"print({EXIT_PREFIX!r} + json.dumps({{'exit': code, 'maxrss_kib': usage.ru_maxrss,"
-    " 'seconds': time.monotonic() - started}}), flush=True)\n"
+    "print(" + repr(EXIT_PREFIX) + " + json.dumps({'exit': code, 'maxrss_kib': usage.ru_maxrss,"
+    " 'seconds': time.monotonic() - started}), flush=True)\n"
     "signal.pause()\n"
 )
 SYNTH_VAULT = images.REPO_ROOT / "scripts/synth_vault.py"
@@ -228,6 +228,9 @@ def cgroup_directory(container: str) -> Path:
     """The container's cgroup v2 directory on the host, from its first process's own record."""
 
     pid = run(["docker", "inspect", "-f", "{{.State.Pid}}", container]).stdout.strip()
+    if pid == "0":
+        code = run(["docker", "inspect", "-f", "{{.State.ExitCode}}", container]).stdout.strip()
+        raise RuntimeError(f"container {container} exited {code} before its cgroup was read")
     line = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").splitlines()[0]
     return Path("/sys/fs/cgroup") / line.split("::", 1)[1].lstrip("/")
 
@@ -365,12 +368,14 @@ print(json.dumps(out, separators=(",", ":")))
 '''
 
 # Writes the synthetic vault with the shared generator, as the cell's own user.
+# The generator's source arrives as an argument, not a mount, so no host file mode can hide it from the cell's user.
 SEED = r'''
-import json, sys
+import json, sys, types
 from pathlib import Path
-sys.path.insert(0, "/synth")
-from synth_vault import gen_dense_vault
-pages, links, sources = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+synth_vault = types.ModuleType("synth_vault")
+exec(compile(sys.argv[1], "synth_vault.py", "exec"), synth_vault.__dict__)
+gen_dense_vault = synth_vault.gen_dense_vault
+pages, links, sources = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 rels = gen_dense_vault(Path("/data/vault"), pages, links_per_note=links, sources=sources, relations=True, ids=True)
 print(json.dumps({"pages": len(rels) + sources}))
 '''
@@ -491,13 +496,9 @@ class Arm:
         """cell-init under the wrapper, then the serving container until its readiness answers 200."""
 
         spec = self.spec(key=key)
-        pod, init, serving = self.pod(spec)
+        pod, _, serving = self.pod(spec)
         started = time.monotonic()
-        flags, env, argv = self._translate(spec, pod, init)
-        outcome = run_wrapped(self.docker, self.docker.name(f"{self.label}-init"), self.image, flags, env, argv,
-                              timeout=ready_timeout)
-        if outcome["exit"] != 0:
-            raise RuntimeError(f"cell-init of {self.label} exited {outcome['exit']}")
+        outcome = self.init(key=key, timeout=ready_timeout)
         flags, env, argv = self._translate(spec, pod, serving)
         self.docker.start(self.serving, self.image, [*flags, "-p", f"127.0.0.1::{CELL_PORT}"], env, argv)
         published = run(["docker", "port", self.serving, f"{CELL_PORT}/tcp"]).stdout.strip().splitlines()[0]
@@ -523,6 +524,18 @@ class Arm:
         return {"init": {key: outcome[key] for key in ("exit", "peak_rss_bytes", "cgroup_peak_bytes", "seconds")},
                 "init_output": outcome["output"], "seconds_to_ready": time.monotonic() - started,
                 "seconds_with_catalogue_progress": progress_seconds, "mode": mode, "last_outcome": last_outcome}
+
+    def init(self, *, key: tuple[str, str] | None = None, timeout: float) -> dict[str, Any]:
+        """cell-init alone, under the wrapper; a refusal fails with cell-init's own content-free code."""
+
+        spec = self.spec(key=key)
+        pod, init, _ = self.pod(spec)
+        flags, env, argv = self._translate(spec, pod, init)
+        outcome = run_wrapped(self.docker, self.docker.name(f"{self.label}-init"), self.image, flags, env, argv,
+                              timeout=timeout)
+        if outcome["exit"] != 0:
+            raise RuntimeError(f"cell-init of {self.label} exited {outcome['exit']}: {init_code(outcome['output'])}")
+        return outcome
 
     def readiness_raw(self) -> tuple[int | None, bytes]:
         try:
@@ -551,8 +564,9 @@ class Arm:
     def seed(self, pages: int, *, links: int, sources: int) -> dict[str, Any]:
         """Write the synthetic vault into a vault that cell-init has created and the cell is not serving."""
 
-        output = self.docker.helper(self.image, [f"{self.data}:/data", f"{SYNTH_VAULT.parent}:/synth:ro"],
-                                    ["python3", "-c", SEED, str(pages), str(links), str(sources)], user="10001:10001")
+        output = self.docker.helper(self.image, [f"{self.data}:/data"],
+                                    ["python3", "-c", SEED, SYNTH_VAULT.read_text(encoding="utf-8"), str(pages),
+                                     str(links), str(sources)], user="10001:10001")
         return json.loads(output.strip().splitlines()[-1])
 
     def listing(self, volume: str | None = None) -> dict[str, list[int]]:
@@ -572,6 +586,19 @@ class Arm:
             self.copy_to(target)
         finally:
             run(["docker", "unpause", self.serving])
+
+
+def init_code(output: str) -> str | None:
+    """cell-init's `--json` answer's error code, the only part of its output a failure names."""
+
+    for line in reversed(output.splitlines()):
+        try:
+            answer = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(answer, dict):
+            return answer.get("error_code")
+    return None
 
 
 def du_bytes(docker: Docker, image: str, volume: str) -> int:

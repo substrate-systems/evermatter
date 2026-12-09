@@ -353,6 +353,36 @@ K3s-in-Docker adaptations are detected, applied only where needed, and each one 
 
 `--gateway-build host` is for machines whose `docker build` cannot reach the npm registry with a trusted CA. It assembles the gateway image's final stage from a host build, and the report records that it did.
 
+## Store mode on Cloud cells (store-mode-measure)
+
+The `store-mode-measure` mode measures a store-mode Cloud cell against file mode for the store-on-Cloud go/no-go gates. It runs three jobs on GitHub-hosted runners and needs no cluster. Each cell is a pair of Docker containers that cellctl's own render defines: cell-init, then the serving container, with the rendered command, environment, Secret values, CPU and memory limits, user, read-only root and mounts. The backup, restore and export-pause Jobs come from cellctl's renders the same way. The operator preparer comes from the operator export runbook's command.
+
+| Job | Arms | Gates |
+|---|---|---|
+| A | main A and main B on the main image in file mode; a store arm on the branch image, migrated by cell-init | G2 |
+| B | file A, file B and a store arm on the branch image | G3, G5, G6 |
+| C | one full vault and one small vault on the branch image | G1 inputs, G7 |
+
+The branch image is this checkout's `cloud` image with `vault-store-cloud-v1` released (`release_store_cloud.py`), because the batch ships the capability dark. The vault comes from `scripts/synth_vault.py`. A probe container beside each arm reads its queues in its own cgroup, and every CPU and memory figure comes from the arm's cgroup on the host. The store arm's governed-write holds come from its app log, and the read and hold budgets come from `request_latency_contract.json`.
+
+Each job has the plan's phase budgets (`store_measure.BUDGETS`). A phase that spends its budget stops, and the job fails its own budget check before the step's timeout. `store_measure_gates.py` holds the gate arithmetic.
+
+The report holds every measured figure and leaves the job only as `age` ciphertext, encrypted to the dispatch's `report_recipient`. The mode uploads no diagnostics and runs no `summarize.py`. The log and the step summary carry verdicts only.
+
+To run one job, dispatch the workflow:
+
+```sh
+gh workflow run cloud-rehearsal.yml --ref <branch> -f mode=store-mode-measure -f report_recipient=<age public key>
+```
+
+Locally, a reduced run takes a built image and smaller sizes, for example:
+
+```sh
+uv run --frozen exomem-cloud-rehearsal store-mode-measure --job c --report-recipient <age public key> --report c.json.age --branch-image <tag> --pages 400 --small-pages 100
+```
+
+Exit codes: 0 when every judged gate passes and every phase kept its budget; 1 for a failed, incomplete or mix-dependent gate or an overrun phase; 2 for a harness failure. Job C does not run the import release under its Job limit: that run needs the Cloud import client's archive and an https origin, so G7 reports it as incomplete.
+
 ## Local-storage node-loss drill
 
 `move-cloud-cells-to-local-storage` task 4, with the rehearsal evidence for
