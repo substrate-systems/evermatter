@@ -252,6 +252,31 @@ def test_a_migration_stores_every_file_and_the_rows_equal_the_sidecars_and_no_va
         )
 
 
+def test_a_migration_without_prior_indexes_builds_its_rows_cold(vault, capsys):
+    """An export moved to a fresh machine has no lexical or graph sidecar; migration derives both."""
+    lexstore.lexical_path(vault).unlink()
+    epistemic_graph.sidecar_path(vault).unlink()
+
+    assert store_mode(vault, "migrate", "--dry-run", operator=False) == 0
+    report = printed(capsys)
+    assert report["cold_build"]["sidecars"] == ["graph", "lexical"]
+
+    assert migrate_apply(vault) == 0
+    applied = printed(capsys)
+    assert applied["status"] == "migrated"
+    assert mode.store_mode_active(vault)
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
+        assert store.execute("SELECT COUNT(*) FROM store_pages").fetchone()[0] > 0
+        assert store.execute("SELECT COUNT(*) FROM pages").fetchone()[0] > 0
+        assert store.execute("SELECT COUNT(*) FROM graph_edges").fetchone()[0] > 0
+        assert store.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone() == (
+            str(lexstore.SCHEMA_VERSION),
+        )
+        assert store.execute("SELECT value FROM graph_meta WHERE key='schema_version'").fetchone() == (
+            str(epistemic_graph.SCHEMA_VERSION),
+        )
+
+
 def test_a_migration_reads_the_files_once_for_link_and_admission_rows_and_stores_that_derivation(
     vault, capsys, monkeypatch, tmp_path
 ):
@@ -946,7 +971,7 @@ def test_rollback_rewrites_a_plain_alias_link_when_the_matching_embed_needs_repa
     assert json.loads(remaining) == {"path": ALPHA, "target": "Beta#^old", "reason": "no writable block name"}
 
 
-def test_a_rollback_export_names_the_page_that_a_moved_page_came_from(vault, tmp_path):
+def test_a_rollback_export_names_the_page_that_a_moved_page_came_from(vault, tmp_path, capsys):
     """An export that drops the source of a move cannot say where a page came from."""
     assert migrate_apply(vault) == 0
     moved = "Knowledge Base/Notes/Moved.md"
@@ -959,6 +984,10 @@ def test_a_rollback_export_names_the_page_that_a_moved_page_came_from(vault, tmp
             ),
         )
     assert rollback_apply(vault, tmp_path / "export") == 0
+    receipt = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert receipt["migration_loss"] == (
+        "A fresh migration of this export starts a new audit trail and carries no held corrections."
+    )
     audit = [
         json.loads(line) for line in (tmp_path / "export/audit.jsonl").read_text().splitlines()
     ]

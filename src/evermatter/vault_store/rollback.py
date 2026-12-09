@@ -20,12 +20,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from .. import epistemic_graph, held_fs, lexstore, memory_refs, state_migration, vault
+from .. import (
+    epistemic_graph,
+    held_fs,
+    lexstore,
+    memory_refs,
+    state_migration,
+    vault,
+    vault_portability,
+)
 from ..cli_ops import OpError
 from ..collection_store import admission, connection, custody, schema
 from ..governance import trusted_views
 from . import (
     alias_portability,
+    canonicity,
     marker,
     migrate,
     mode,
@@ -429,7 +438,8 @@ def _rollback(
     timings["drop_s"] = time.perf_counter() - started
     result = _finish(root, conn, authority_check, timings)
     return {"status": "rolled-back", "revision": revision + 1, "export": exported,
-            "aliased_pages_rewritten": rewritten, **result}
+            "aliased_pages_rewritten": rewritten,
+            "migration_loss": vault_portability.MARKDOWN_EXPORT_MIGRATION_LOSS, **result}
 
 
 def _activation_id(conn: sqlite3.Connection, fallback: str) -> str:
@@ -521,6 +531,13 @@ def _export(
         "".join(json.dumps(entry, sort_keys=True) + "\n" for entry in audit).encode(),
         durable=True,
     )
+    canonicity_rows = canonicity.rows(conn)
+    projection.write_file(
+        destination,
+        "canonicity.jsonl",
+        "".join(json.dumps(entry, sort_keys=True) + "\n" for entry in canonicity_rows).encode(),
+        durable=True,
+    )
     kept: dict[str, bytes] = {path: body for path, _, body in found.held if body is not None}
     beside: dict[str, bytes] = {}
     for rel in (*found.edited, *found.vacated, *found.edited_relations):
@@ -549,6 +566,7 @@ def _export(
         "reason": why,
         "store_revision": revision,
         "audit_rows": len(audit),
+        "canonicity_rows": len(canonicity_rows),
         "relation_files": relation_files,
         "unit_aliases": alias_portability.export(conn, destination),
         "unrewritten_unit_aliases": len(aliased_referrers or ()),
@@ -605,6 +623,7 @@ def _export(
     return {
         "directory": str(destination),
         "audit_rows": len(audit),
+        "canonicity_rows": len(canonicity_rows),
         "relation_files": relation_files,
         "unit_aliases": summary["unit_aliases"],
         "unrewritten_unit_aliases": summary["unrewritten_unit_aliases"],
