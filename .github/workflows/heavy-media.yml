@@ -134,6 +134,11 @@ jobs:
           # the language map's ECAPA screen comes through speechbrain, in the diarization extra
           MAP_EXTRA: ${{ inputs.cases == 'map' && '--extra diarization' || '' }}
         run: uv sync --frozen --extra media $MAP_EXTRA
+      - name: Pair torch and torchaudio for the map's ECAPA screen
+        if: inputs.cases == 'map'
+        # The lock pairs a CUDA 13.2 torch with a CUDA 13.0 torchaudio, which speechbrain refuses to import;
+        # the CPU runner needs neither CUDA build, and only the map's screen imports torch here.
+        run: uv pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.11.*" "torchaudio==2.11.*"
       - name: Run the CPU arms
         env:
           CASE_SET: ${{ inputs.cases }}
