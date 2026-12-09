@@ -363,7 +363,7 @@ The `store-mode-measure` mode measures a store-mode Cloud cell against file mode
 | B | file A, file B and a store arm on the branch image | G3, G5, G6 |
 | C | one full vault and one small vault on the branch image | G1 inputs, G7 |
 
-The branch image is this checkout's `cloud` image with `vault-store-cloud-v1` released (`release_store_cloud.py`), because the batch ships the capability dark. The vault comes from `scripts/synth_vault.py`. A probe container beside each arm reads its queues in its own cgroup, and every CPU and memory figure comes from the arm's cgroup on the host. The store arm's governed-write holds come from its app log, and the read and hold budgets come from `request_latency_contract.json`.
+The branch image is this checkout's `cloud` image with `vault-store-cloud-v1` released (`release_store_cloud.py`), because the batch ships the capability dark. The vault comes from `scripts/synth_vault.py`. A probe container beside each arm reads its queues in its own cgroup, and every CPU and memory figure comes from the arm's cgroup on the host. The read budgets come from `request_latency_contract.json`. G2's hold check stays incomplete: the hold bar's samples live in the serving process's own ring, which no route or tool exposes, and the app log is no substitute.
 
 Each job has the plan's phase budgets (`store_measure.BUDGETS`). A phase that spends its budget stops, and the job fails its own budget check before the step's timeout. `store_measure_gates.py` holds the gate arithmetic.
 
