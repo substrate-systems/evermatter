@@ -373,12 +373,15 @@ def synthesize_case(case: dict, picks: list, audio_dir: Path,
             trimmed = None
             if trim is not None:
                 speech = trim(samples)
-                if not speech:
-                    fail(f"{case['id']}: the speech filter finds no speech in {utterance.file_name}; it cannot be trimmed")
-                first, last = speech[0]["start"], speech[-1]["end"]
-                trimmed = {"source_seconds": round(len(samples) / SAMPLE_RATE, 3),
-                           "kept_from": round(first / SAMPLE_RATE, 3), "kept_to": round(last / SAMPLE_RATE, 3)}
-                samples = samples[first:last]
+                if speech:
+                    first, last = speech[0]["start"], speech[-1]["end"]
+                    trimmed = {"source_seconds": round(len(samples) / SAMPLE_RATE, 3),
+                               "kept_from": round(first / SAMPLE_RATE, 3), "kept_to": round(last / SAMPLE_RATE, 3)}
+                    samples = samples[first:last]
+                else:
+                    # The product's filter hears no speech here, so the product drops it in either build; it stays
+                    # whole, and the join check counts any pause it leaves.
+                    trimmed = {"source_seconds": round(len(samples) / SAMPLE_RATE, 3), "kept_whole": "no speech found"}
             place(
                 samples,
                 {
