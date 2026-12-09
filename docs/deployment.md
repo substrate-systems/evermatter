@@ -2227,8 +2227,9 @@ refusal.
 
 The handoff supplies `create_url`, `max_part_bytes`, `max_bytes` and the required
 metadata keys. The minted token authorizes creation. Later requests carry the
-session secret, so an existing upload can outlast that token. These personal
-server routes do not lift the separate Cloud gateway exclusion.
+session secret, so an existing upload can outlast that token. On Evermatter
+Cloud the gateway relays the same routes for a cell that serves sessions, and
+the session secret it returns is longer than a personal server's.
 
 For local Evidence uploads, use the maintained client:
 

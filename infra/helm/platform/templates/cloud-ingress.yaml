@@ -250,7 +250,7 @@ spec:
         - name: exomem-cloud-gateway
           port: 8080
           serversTransport: exomem-cloud-gateway
-{{- if and .Values.cloudGateway.uploadSessions .Values.cloudGateway.uploadSessions.enabled }}
+{{- if and .Values.cloudGateway.uploadSessions .Values.cloudGateway.uploadSessions.cellIds }}
     # Resumable sessions ride the same unbuffered path: the gateway checks each request's
     # upload-session proof before a body byte reaches the cell, so the route adds no buffering
     # or body-size middleware either.
@@ -262,8 +262,8 @@ spec:
         - name: exomem-cloud-gateway
           port: 8080
           serversTransport: exomem-cloud-gateway
-    # The session-claim exchange. It answers 60-second proofs itself and forwards no body to
-    # the cell, so it keeps the /upload rule's shape.
+    # The session-claim exchange. The claim rides in the bearer and the gateway forwards no body
+    # to the cell, so it keeps the /upload rule's shape.
     - kind: Rule
       match: {{ include "exomem.cloudHostMatch" . }} && Path(`/upload/exchange`) && Method(`POST`)
       middlewares:

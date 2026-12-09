@@ -662,10 +662,10 @@
         "uploadSessions": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "maxGiB"],
-          "description": "add-cloud-upload-sessions: resumable upload sessions on the upload cells behind the gateway.",
+          "required": ["cellIds", "maxGiB"],
+          "description": "add-cloud-upload-sessions: resumable upload sessions on the listed upload cells behind the gateway.",
           "properties": {
-            "enabled": {"type": "boolean"},
+            "cellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}, "description": "The upload cells that also serve sessions; each must be in uploadCellIds. Empty serves none."},
             "maxGiB": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "The largest file one session commits, rendered as EXOMEM_UPLOAD_SESSION_MAX_BYTES."}
           }
         },

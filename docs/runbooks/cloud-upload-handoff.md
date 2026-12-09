@@ -87,27 +87,33 @@ download stream with an idle bound (default 60 seconds) and a total cap (default
 ## Resumable upload sessions
 
 A file larger than the 101 MiB one-request cap goes in parts through an upload
-session. `cloudGateway.uploadSessions.enabled` is the one switch, on the
-selected cells only; `maxGiB` is the largest file one session commits:
+session. `cloudGateway.uploadSessions.cellIds` lists the upload cells that also
+serve sessions; each must also be in `uploadCellIds`. It is empty by default.
+`maxGiB` is the largest file one session commits:
 
 | Consumer | What the chart renders |
 |---|---|
-| Gateway | `EXOMEM_CLOUD_UPLOAD_SESSIONS_ENABLED=true` inside the `uploadCellIds` block. |
-| cellctl | `CELLCTL_UPLOAD_SESSIONS_ENABLED=true` and `CELLCTL_UPLOAD_SESSION_MAX_BYTES` (`maxGiB` × 2^30). |
-| Selected cell | `EXOMEM_CLOUD_UPLOAD_SESSIONS=1` and `EXOMEM_UPLOAD_SESSION_MAX_BYTES`. Only a cell that already holds the upload key gets them: a cap without the key serves nothing. |
+| Gateway | `EXOMEM_CLOUD_UPLOAD_SESSIONS_ENABLED=true` once `cellIds` is not empty. |
+| cellctl | `CELLCTL_UPLOAD_SESSION_CELL_IDS` and `CELLCTL_UPLOAD_SESSION_MAX_BYTES` (`maxGiB` × 2^30). cellctl refuses to start when a listed cell is not an upload cell. |
+| Listed cell | `EXOMEM_CLOUD_UPLOAD_SESSIONS=1` and `EXOMEM_UPLOAD_SESSION_MAX_BYTES`. |
 | Ingress | `PathPrefix(/upload/sessions)` and `Path(/upload/exchange)` with only the trusted-ingress header — no body limit or buffering, the `/upload` rule's shape. |
 
-Release order is gateway first: the cell and cellctl changes are inert until the
-switch renders, and an older gateway serves neither session route, so enabling
-the switch before the gateway release only orphans the ingress rules. Ship the
-gateway release that serves `/upload/sessions` and `/upload/exchange`, then set
-`uploadSessions.enabled` and upgrade the chart. cellctl restarts each selected
-cell once when the switch or `maxGiB` changes; the chart's default is already on.
+A listed cell issues session handoffs at once, and an older gateway answers
+them 404, so the agent's upload fails. Roll out in this order:
 
-Rotating the signing pair retires the proof key every capsule is checked
-against, so it ends every live session capsule: in-flight sessions stop
-answering and clients start over. Rotate between uploads, or accept the
-interruption.
+1. Release the gateway that serves `/upload/sessions` and `/upload/exchange`.
+2. Set `cellIds` to the canary cell alone and upgrade the chart. cellctl restarts that cell once.
+3. Send a file of at least 1 GiB through an agent, with one interruption, and compare its SHA-256.
+4. Add the other upload cells to `cellIds` and upgrade the chart.
+
+The cell's free disk bounds a file below `maxGiB` until the cell grows: a
+session's open answers `507 UPLOAD_SESSION_NO_SPACE` with the room it needs,
+and the handoff stays usable.
+
+Rotating the signing pair retires the key every session capsule is checked
+against. A live session then cannot be resumed or deleted. It expires 24 hours
+after its last part; until then it holds its unsent length as reserved room and
+one of its binding's four open-session slots. Rotate between uploads.
 
 ## Check a selected cell
 
@@ -130,7 +136,7 @@ gateway change, because the gateway must build `upload_url` on another origin.
 
 ## Undo
 
-1. Set `cloudGateway.uploadSessions.enabled` to false and upgrade the chart; the cells stop serving session routes first, so no cell keeps a route its gateway stopped proving.
+1. Empty `cloudGateway.uploadSessions.cellIds` and upgrade the chart; the cells stop serving session routes first, so no cell keeps a route its gateway stopped proving.
 2. Roll the gateway back to the release before sessions, if the gateway change itself must be undone.
 3. Remove the cell from `cloudGateway.uploadCellIds` and upgrade the chart; the gateway stops selecting it, so new uploads to it fail.
 4. Wait for cellctl to restart the cell; `upload_files` is withdrawn.

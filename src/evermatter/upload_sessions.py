@@ -210,10 +210,14 @@ def ticket_request_max_bytes() -> int:
 
 
 def too_large(size: int, name: str = "this file") -> str:
-    """The refusal for a file above the per-file cap: the cap, and the setting that raises it."""
+    """The refusal for a file above the per-file cap: the cap, and on an owner's server the setting that raises it."""
+    from .cloud_cell import cloud_mode_enabled
     from .env_compat import emitted_name
 
     cap = max_bytes_from_env()
+    if cloud_mode_enabled():
+        # A Cloud owner sets no server setting: the cap is the service's.
+        return f"TOO_LARGE: {name} is {size:,} bytes and this Cloud vault keeps one file of at most {cap:,} bytes"
     return (f"TOO_LARGE: {name} is {size:,} bytes and this server keeps one file of at most {cap:,} bytes. "
             f"The server's {emitted_name(MAX_BYTES_ENV)} setting raises that limit")
 
@@ -853,11 +857,23 @@ def require_commit_room(vault_root: Path, length: int, target: dict[str, Any]) -
     here through `require`, with no credit row, because the session that names a credit does not
     exist yet. A container's member sizes join only at commit, which re-checks them. The refusal
     names the room and leaves the ticket usable.
+
+    A served cell without an upload floor keeps no room ledger, so there the parts and the commit's
+    copies meet the volume's free bytes directly.
     """
-    if not media_capacity.managed_allocations(vault_root):
-        return
     copies = commit_copy_count(vault_root, target)
     if not copies:
+        return
+    if not media_capacity.managed_allocations(vault_root):
+        peak = length * (copies + 1)
+        free = shutil.disk_usage(vault_root).free
+        if peak > free:
+            raise SessionError(
+                "UPLOAD_SESSION_NO_SPACE",
+                f"the vault has {free:,} free bytes. This upload needs {peak:,} bytes for its parts and its "
+                "commit, so nothing was kept",
+                507,
+            )
         return
     with _vault_upload_room(vault_root) as room:
         if room is None:

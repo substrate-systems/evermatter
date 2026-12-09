@@ -706,7 +706,7 @@ Each question below names what settles it.
 - **Eviction target, margin and minimum idle age.** Settled by two to four weeks of hydration records on the canary cell.
 - **Edge integration:** the custom service is selected above. Task 2.1 still measures 1 GB hydration; sandbox provider checks verify exact-version recovery after lost replies.
 - **Export of more media than the export staging volume can hold.** Settled by the amendment of 2026-11-08 to D8: staging holds the volume's members and a two-part spool, and evicted originals stream from the edge into the archive. The rehearsal (task 5.5.9) still measures the pause on TopoLVM and Hetzner.
-- **Direct presigned upload to the store for files above the 2 GiB upload-session limit.** Settled by the first such file.
+- **Direct presigned upload to the store for files above a cell's room or the upload-session cap** (`add-cloud-upload-sessions`, 10 GiB by default; a session file above the offload bound stays resident). Settled by the first such file.
 - **Unbound binaries.** A file that was neither preserved nor matched by the extraction registry has no sidecar and stays on the volume. Whether discovery should give large unbound files a sidecar is settled by their byte share in canary vaults.
 - **The archive member pool.** It stores content-addressed members in the vault. Whether it is in scope is settled by its byte share.
 - **Chatbot-native file delivery.** Settled per client, once its support is confirmed and the transfer it needs is known.

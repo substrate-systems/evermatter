@@ -19,7 +19,7 @@ When `EVERMATTER_CLOUD_UPLOAD_SESSIONS` is on, a Cloud upload cell SHALL serve t
 #### Scenario: Sessions switched off
 
 - **WHEN** the cell's session switch is absent or off
-- **THEN** a handoff for a file above one request is refused with `TOO_LARGE` and no session route answers
+- **THEN** a handoff for a file above one request is refused with `TOO_LARGE`, without advice to change a server setting, and no session route answers
 
 ### Requirement: The gateway binds every Cloud session request to its session
 
@@ -32,32 +32,72 @@ Session creation SHALL carry the gateway's origin proof of purpose `upload` boun
 
 ### Requirement: The Cloud session secret joins the gateway's capsule and the cell's secret
 
-The gateway SHALL return the session secret as its signed session capsule and the cell's secret joined by a colon, and SHALL forward only the cell's secret. Paths, headers, envelopes, proof fields and the capsule SHALL match `infra/contracts/cloud-upload-sessions-v1.json`.
+The gateway SHALL return the session secret as its signed session capsule and the cell's secret joined by a colon, and SHALL forward only the cell's secret. It SHALL relay the cell's relative `Location` unchanged, and read each upload header under its `Exomem-` and `Evermatter-` spellings. Paths, headers, envelopes, proof fields and the capsule SHALL match `infra/contracts/cloud-upload-sessions-v1.json`.
 
 #### Scenario: A session request for another session
 
 - **WHEN** a request carries a valid capsule for one session and names another session's path
 - **THEN** the gateway refuses it without contacting the cell
 
-### Requirement: A Cloud cell redeems a held file up to the session cap
-
-A Cloud cell SHALL redeem a held file handle up to `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` when sessions are on, because the held bytes are already on the cell. Pulls through the artifact broker SHALL keep the broker's grant cap and fixed deadlines.
-
-#### Scenario: Held Evidence above 100 MiB
-
-- **WHEN** an agent saves Evidence from a 500 MiB file held through a Cloud session
-- **THEN** the save keeps the file by its exact bytes
-
-#### Scenario: A broker pull above 100 MiB
-
-- **WHEN** a Cloud cell is asked to pull a client file handle larger than 100 MiB through the artifact broker
-- **THEN** the pull is refused with the broker's cap
-
 ### Requirement: A Cloud session needs room for its commit
 
-Before a resumable ticket is spent, a Cloud cell SHALL require free room for the commit's peak, computed by the function the commit reserves with. A refusal SHALL say that nothing was kept and name the room the cell has.
+Before a resumable ticket is spent, a Cloud cell SHALL require free room for the commit's peak. On a cell with an upload floor the peak is computed by the function the commit reserves with; on a cell without one, the parts and the commit's copies SHALL fit in the volume's free bytes. A refusal SHALL say that nothing was kept and name the room the cell has.
 
 #### Scenario: A file larger than the cell's room
 
 - **WHEN** an agent asks to send a file whose commit needs more room than the cell has
 - **THEN** the call is refused before any byte moves, and the refusal names the room
+
+### Requirement: A cell keeps the broker's cap for pulls
+
+Hosted and Cloud cells SHALL keep the per-file and per-call cap that the artifact broker's grants carry, and fixed deadlines, for every pull through the broker. A Cloud cell with upload sessions on SHALL redeem a held file handle up to the session maximum, because its bytes are already on the cell. A call that carries an adoption key SHALL keep that cell cap on every server, with the server's own deadlines, because replaying it re-verifies the stored artifact in memory.
+
+#### Scenario: Held Evidence above 100 MiB on Cloud
+- **WHEN** an agent saves Evidence from a 500 MiB file held through a Cloud session
+- **THEN** the save keeps the file by its exact bytes
+
+## MODIFIED Requirements
+
+### Requirement: A standalone server pulls file handles up to the upload session maximum
+
+On a standalone server, `preserve_artifacts` and `capture_source` SHALL accept a client file handle, and a call's handles together, up to `EXOMEM_UPLOAD_SESSION_MAX_BYTES`, and SHALL hold an upload only up to that cap. A pull SHALL stop with a stable timed-out failure and remove its temporary bytes when no byte arrives within its per-read timeout, or when its average rate falls below the documented minimum after a fixed allowance. Each byte received SHALL extend its file's and call's deadlines.
+
+#### Scenario: A file handle larger than 100 MiB
+- **WHEN** a standalone server pulls a client file handle larger than 100 MiB and within the session maximum
+- **THEN** it streams the bytes to private temporary storage and preserves them
+
+#### Scenario: A slow but healthy pull
+- **WHEN** a pull takes longer than the fixed allowance and its average rate stays above the minimum
+- **THEN** the pull completes
+
+#### Scenario: A later file in a call
+- **WHEN** one call pulls a long first file and then a second file
+- **THEN** the second file starts with the time the first file earned for the call
+
+#### Scenario: A trickling pull
+- **WHEN** the bytes of a pull arrive slower than the minimum rate after the fixed allowance
+- **THEN** the pull stops with a timed-out failure and its temporary bytes are removed
+
+#### Scenario: A Cloud cell
+- **WHEN** a Cloud cell pulls a file handle through the artifact broker
+- **THEN** the broker grant's cap and the fixed deadlines apply as before
+
+### Requirement: A resumable Source rechecks its issuing authority until publication
+
+The service SHALL recheck the current owner binding and issuing login before session operations and at canonical publication. Refreshing an access token SHALL preserve authority while its login remains active. An unreadable authority SHALL leave an unspent ticket available for retry. On a Cloud cell the gateway SHALL make that recheck on every session request, and a commit after the last request SHALL check the stored binding.
+
+#### Scenario: A transfer stops before the final byte
+
+- **WHEN** an upload stops partway or the listener restarts while the issuing login remains valid
+- **THEN** the next valid request receives the durable offset and can send the remaining bytes
+
+#### Scenario: The issuing login closes or loses owner access before publication
+
+- **WHEN** the login has closed or the account has lost its owner binding by the final authorization check
+- **THEN** the listener refuses session access and does not publish any pending Source
+
+#### Scenario: A Cloud login revoked after its last part
+
+- **WHEN** a Cloud login is revoked after the gateway relayed the session's last part
+- **THEN** the gateway refuses every later request for that session
+- **AND** the cell's background commit publishes the Source under the stored binding

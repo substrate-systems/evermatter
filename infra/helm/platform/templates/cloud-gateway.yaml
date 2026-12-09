@@ -102,8 +102,9 @@ spec:
               value: "true"
             - name: EXOMEM_CLOUD_UPLOAD_CELL_IDS
               value: {{ .Values.cloudGateway.uploadCellIds | toJson | quote }}
-            {{- if and .Values.cloudGateway.uploadSessions .Values.cloudGateway.uploadSessions.enabled }}
-            # add-cloud-upload-sessions: the gateway serves /upload/sessions and /upload/exchange.
+            {{- if and .Values.cloudGateway.uploadSessions .Values.cloudGateway.uploadSessions.cellIds }}
+            # add-cloud-upload-sessions: the gateway serves /upload/sessions and /upload/exchange
+            # once any cell serves sessions; a cell outside the list answers them 404 itself.
             - name: EXOMEM_CLOUD_UPLOAD_SESSIONS_ENABLED
               value: "true"
             {{- end }}

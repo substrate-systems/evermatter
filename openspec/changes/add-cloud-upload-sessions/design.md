@@ -10,37 +10,57 @@ The gateway proxies the cell's existing sessions. Rejected: presigned object-sto
 
 ### D2. A session capsule inside the secret
 
-Creation's handoff capsule lives 900 seconds; a multi-GiB send outlives it, and every part must reach the right cell under the right login. On a created session the gateway signs a session capsule (Ed25519, the artifact signing key, audience `exomem-cloud-upload-session`, 72-hour life) holding the login's origin fields and the session id. It returns `Exomem-Upload-Secret: <capsule as lowercase hex>:<cell secret>`. Hex survives output scrubbing, as the handoff token's capsule does. Every later request resends that value; the gateway splits it at the first colon, verifies the capsule, requires the path id to equal the capsule's session id, rechecks the login as it is now, and forwards only the cell secret with a proof of purpose `upload-session`. The shell lines and `evermatter attach` need no new header. A revoked login is refused on its next part. A signing-key rotation ends live capsules; the client then opens a new session.
+Creation's handoff capsule lives 900 seconds; a multi-GiB send outlives it, and every part must reach the right cell under the right login. On a created session the gateway signs a session capsule (Ed25519, the artifact signing key, audience `exomem-cloud-upload-session`, 72-hour life from creation) holding the login's origin fields and the session id. It returns `Exomem-Upload-Secret: <capsule as lowercase hex>:<cell secret>`. Hex survives output scrubbing, as the handoff token's capsule does. Every later request resends that value; the gateway splits it at the first colon, verifies the capsule, requires the path id to equal the capsule's session id, rechecks the login as it is now, and forwards only the cell secret with a proof of purpose `upload-session`. The shell lines and `evermatter attach` need no new header. A revoked login is refused on its next part.
+
+A signing-key rotation ends live capsules. Such a session can be neither resumed nor deleted; it expires 24 hours after its last part, and until then it holds its unsent length as reserved room and one of its binding's four open-session slots. The runbook says to rotate between uploads. Rejected for now: verifying capsules against the previous key for their 72-hour life, which the gateway would need a second key slot for.
 
 ### D3. Cloud authority inside and outside a request
 
-Inside a request, `prepare_upload`, `claim_upload(resumable=True)` and `source_principal` accept a Cloud principal when `cloud_origin.matches(who)` holds for the verified proof. The background commit, timer retries and startup recovery run without a request; there they check the stored binding and governance, as `origin_revalidates_in_background()` does. Accepted gap: a login revoked after its last part still gets its Source. The gateway has refused every request after the revocation.
+Inside a request, `prepare_upload`, `claim_upload(resumable=True)` and `source_principal` accept a Cloud principal when `cloud_origin.matches(who)` holds for the verified proof. The background commit, timer retries and startup recovery run without a request; there they check the stored binding and governance, as `origin_revalidates_in_background()` does. Accepted gap: a login revoked after its last part still gets its Source. The gateway has refused every request after the revocation. The modified requirement "A resumable Source rechecks its issuing authority until publication" states this.
 
-### D4. One switch, one cap
+### D4. A cell list, one cap
 
-`cloudGateway.uploadSessions.enabled` and `maxGiB` render `EVERMATTER_CLOUD_UPLOAD_SESSIONS=1` and `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` on upload cells and the matching flag on the gateway. On a cell, an absent or false switch means no session routes and no session in a handoff, whatever the cap. Undo turns the switch off first, then rolls the gateway back.
+`cloudGateway.uploadSessions.cellIds` lists the upload cells that also serve sessions; it is empty by default, and cellctl refuses a listed cell that is not an upload cell. `maxGiB` renders `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` with the cell switch `EVERMATTER_CLOUD_UPLOAD_SESSIONS=1` on each listed cell, and the gateway's flag turns on once the list is not empty. A listed cell issues session handoffs at once, and an older gateway answers them 404, so a cell is listed only after the gateway release. A list rather than a switch lets the canary serve sessions alone until task 5.1 passes. Undo empties the list first, then rolls the gateway back.
 
 ### D5. Held files and pulls keep separate limits
 
-On a Cloud cell, `fetch_budget()` and the artifact broker's grant cap stay at 100 MiB with fixed deadlines, because a pull crosses the network on those deadlines. A held file is already on the cell, so its redemption takes the session cap, the reasoning `adoption_ceiling` uses.
+With sessions on, a Cloud cell's `fetch_budget()` admits one call's files up to the session cap, and its `pull_cap` keeps every pull through the artifact broker at the broker's 100 MiB and fixed deadlines, because a pull crosses the network on those deadlines. A held file is already on the cell, so its redemption takes the session cap, the reasoning `adoption_ceiling` uses. The callers whose limit rises with it, each as on a personal server:
+
+- `stage_artifact`: a held file redeems up to the cap; a broker pull still meets `pull_cap`.
+- The upload handoff's limit (`upload_handoff.py`) and a hold's own cap (`server_transfer.py`): a session would be useless without them.
+- The fetched-Source intake allowance (`write_intake.py`): it bounds the same held files.
+- The text-copy ceiling of `adopt.py`: it reads a whole text in memory, as it already does on a personal server; that read is old debt, not this change's.
 
 ### D6. Room for the commit peak
 
-Creation, and `prepare_upload` before the ticket is spent, require room for the commit's peak, computed by the same function the commit reserves with. The refusal names the cell's room and says nothing was kept. This turns a late wait on `MEDIA_SPACE_BUSY` into a refusal before any byte moves.
+Before the ticket is spent, `prepare_upload` requires room for the commit's peak. On a cell with an upload floor, the peak is computed by the function the commit reserves with. A served cell sets no upload floor and keeps no room ledger, so there the parts and the commit's copies must fit in the volume's free bytes. The refusal names the cell's room and says nothing was kept. This turns a commit that fails for room after every part has arrived into a refusal before any byte moves.
 
-### D7. The gateway's own pool
+### D7. The gateway's own pool and limits
 
-Session and exchange requests take slots from their own in-flight pool and rate bucket, apart from MCP's, so parts sent back to back for hours never starve MCP calls.
+Session and exchange requests take slots from their own in-flight pool and rate bucket, apart from MCP's, so parts sent back to back for hours never starve MCP calls. The limits:
+
+| Where | Limit |
+|---|---|
+| Gateway, per process | 16 session requests in flight (`EXOMEM_GATEWAY_MAX_UPLOAD_SESSIONS`, 1–128) |
+| Gateway, per tenant | 4 session requests in flight, whatever the client |
+| Gateway, per tenant and client | 600 session requests a minute |
+| Gateway, per part | a declared body of at most 65 MiB, and 60 seconds without a byte ends the part |
+| Cell, per part | 64 MiB |
+| Cell, per binding | 4 open sessions |
+| Session | 24 hours after its last part; its capsule 72 hours from creation |
+
+A busy answer is a 429 with `Retry-After`. A part that the idle bound ends keeps the bytes that arrived, and the client resumes from the cell's offset.
 
 ### D8. The claim exchange relay
 
-`POST /upload/exchange` carries a Cloud-enveloped claim. The gateway signs a proof of purpose `upload-exchange` bound to the claim's SHA-256, adds a fresh route capsule so the cell can envelope the ticket it mints, and relays the answer headers and the cell's small JSON. The cell's exchange belongs to `keep-a-sandbox-file-in-one-step`; its Cloud registration follows whichever change reaches `main` second.
+`POST /upload/exchange` carries a Cloud-enveloped claim in its bearer and no body. The gateway signs a proof of purpose `upload-exchange` bound to the claim's SHA-256, adds a fresh route capsule so the cell can envelope the ticket it mints, and relays the contract's answer headers and the cell's small JSON. The cell's exchange route belongs to `keep-a-sandbox-file-in-one-step`, which registers it on Cloud; until then the relay answers the cell's 404.
 
 ## Wire contract
 
-`infra/contracts/cloud-upload-sessions-v1.json` is the one place for paths, headers, envelope prefixes, the ticket each envelope maps to, proof purposes with their exact fields, the capsule's fields and life, and the composite secret's grammar. The cell's tests and the gateway's tests both load it; Substrate keeps a copy under its drift check.
+`infra/contracts/cloud-upload-sessions-v1.json` is the one place for paths, headers and their two spellings, the relative `Location`, envelope prefixes, the ticket each envelope maps to, proof purposes with their exact fields, the capsule's fields and life, the composite secret's grammar, the exchange request, and the relay rules. The cell's tests and the gateway's tests both load it, and the gateway's test compares each of its wire constants with it; Substrate keeps a copy under its drift check.
 
 ## Risks
 
 - A cell's free disk bounds a file, below the configured cap until the cell grows. The refusal names the room.
+- A session file above the media store's offload bound stays resident on the cell volume (`add-cloud-media-store` D12), so a cell full of such files grows instead of offloading.
 - The 900-second edge read timeout bounds one part, not the session; a 32 MiB part needs about 0.3 Mbit/s.

@@ -139,6 +139,8 @@ class _SessionGateway(httpx.BaseTransport):
             b"",
         )
         if response.status_code == 201:
+            # The contract's `headers.location`: the cell's relative path, relayed unchanged; attach requires it.
+            assert response.headers["location"].startswith(upload_sessions.SESSIONS_PATH + "/")
             session_id = response.headers["location"].removeprefix(upload_sessions.SESSIONS_PATH + "/")
             capsule = _session_capsule(self.key, login, session_id)
             # The contract's composite secret: <session capsule hex>:<cell secret>, split at the first colon.
@@ -335,34 +337,22 @@ def test_held_handles_keep_the_broker_cap_when_sessions_are_off(plain_cell):
 
 
 def test_room_is_fenced_before_the_ticket_is_spent(session_cell, monkeypatch):
-    from contextlib import contextmanager
+    import shutil
 
     from evermatter import media_capacity
 
-    key, app, _ = session_cell
-    # One free byte: the commit's peak (any positive copy count) always exceeds it.
-    room = type("Room", (), {
-        "free": 1, "reserved": 0,
-        "allocated": lambda self, size: size,
-        "floor_for": lambda self, size: 0,
-        "require": lambda self, physical, upload_size=0: None,
-        "_require_physical": lambda self, physical, size, **k: None,
-        "reserve_commit": lambda self, *a, **k: None,
-    })()
+    key, app, vault = session_cell
+    # A served cell sets no upload floor, so it keeps no room ledger: its volume's free bytes decide.
+    monkeypatch.setattr(media_capacity, "managed_allocations", lambda vault: False)
     state = {"tiny": False}
-    real_room = media_capacity.upload_room
+    real_usage = shutil.disk_usage
 
-    def gated_room(vault, *, device=None, reserve=False):
-        if not state["tiny"]:
-            return real_room(vault, device=device, reserve=reserve)
+    def usage(path):
+        measured = real_usage(path)
+        # One free byte on the vault's volume: the parts alone already exceed it.
+        return measured._replace(free=1) if state["tiny"] and Path(path).resolve() == vault.resolve() else measured
 
-        @contextmanager
-        def managed():
-            yield room
-        return managed()
-
-    monkeypatch.setattr(media_capacity, "upload_room", gated_room)
-    monkeypatch.setattr(media_capacity, "managed_allocations", lambda vault: True)
+    monkeypatch.setattr(shutil, "disk_usage", usage)
 
     # A save-on-arrival ticket reserves the commit's real copies, so its room is fenced at create.
     descriptor = _run(app, lambda client: _prepare(

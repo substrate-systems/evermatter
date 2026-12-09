@@ -1572,7 +1572,8 @@ def test_the_chart_env_gives_every_cell_the_proof_key_and_only_the_listed_cells_
 
 # --- Resumable upload sessions: the switch, the cap and the two gateway routes ---
 
-SESSION_ARGS = (*UPLOAD_ARGS, "--set-json", 'cloudGateway.uploadSessions={"enabled":true,"maxGiB":10}')
+SESSION_ARGS = (*UPLOAD_ARGS, "--set-json",
+                f'cloudGateway.uploadSessions={{"cellIds":["{UPLOAD_CELLS[0]}"],"maxGiB":10}}')
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
@@ -1580,7 +1581,7 @@ def test_upload_sessions_render_the_switch_the_cap_and_the_routes() -> None:
     documents = _helm_template(*SESSION_ARGS)
     assert _container_env(documents, "exomem-cloud-gateway")["EXOMEM_CLOUD_UPLOAD_SESSIONS_ENABLED"]["value"] == "true"
     cellctl_env = _container_env(documents, "cellctl")
-    assert cellctl_env["CELLCTL_UPLOAD_SESSIONS_ENABLED"]["value"] == "true"
+    assert json.loads(cellctl_env["CELLCTL_UPLOAD_SESSION_CELL_IDS"]["value"]) == [UPLOAD_CELLS[0]]
     assert cellctl_env["CELLCTL_UPLOAD_SESSION_MAX_BYTES"]["value"] == str(10 * 2**30)
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
     (sessions,) = [route for route in routes if "/upload/sessions" in route["match"]]
@@ -1594,11 +1595,11 @@ def test_upload_sessions_render_the_switch_the_cap_and_the_routes() -> None:
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
-def test_upload_sessions_render_nothing_when_disabled() -> None:
-    documents = _helm_template(*UPLOAD_ARGS, "--set", "cloudGateway.uploadSessions.enabled=false")
+def test_upload_sessions_render_nothing_by_default() -> None:
+    documents = _helm_template(*UPLOAD_ARGS)
     assert "EXOMEM_CLOUD_UPLOAD_SESSIONS_ENABLED" not in _container_env(documents, "exomem-cloud-gateway")
     cellctl_env = _container_env(documents, "cellctl")
-    assert "CELLCTL_UPLOAD_SESSIONS_ENABLED" not in cellctl_env
+    assert "CELLCTL_UPLOAD_SESSION_CELL_IDS" not in cellctl_env
     assert "CELLCTL_UPLOAD_SESSION_MAX_BYTES" not in cellctl_env
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
     assert not any("/upload/sessions" in route["match"] or "/upload/exchange" in route["match"]
@@ -1624,7 +1625,7 @@ def test_the_session_env_selects_only_the_listed_cells(monkeypatch: pytest.Monke
     monkeypatch.setenv("CELLCTL_UPLOAD_CELL_IDS", env["CELLCTL_UPLOAD_CELL_IDS"])
     # Kubernetes resolves the secretKeyRef; the test stands in for it with a generated key.
     monkeypatch.setenv("CELLCTL_UPLOAD_PUBLIC_KEY", public_key)
-    monkeypatch.setenv("CELLCTL_UPLOAD_SESSIONS_ENABLED", env["CELLCTL_UPLOAD_SESSIONS_ENABLED"])
+    monkeypatch.setenv("CELLCTL_UPLOAD_SESSION_CELL_IDS", env["CELLCTL_UPLOAD_SESSION_CELL_IDS"])
     monkeypatch.setenv("CELLCTL_UPLOAD_SESSION_MAX_BYTES", env["CELLCTL_UPLOAD_SESSION_MAX_BYTES"])
     config = build_cluster_config()
 
@@ -1637,11 +1638,16 @@ def test_the_session_env_selects_only_the_listed_cells(monkeypatch: pytest.Monke
         cell_env = {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}
         rendered[cell_id] = (cell_env.get("EXOMEM_CLOUD_UPLOAD_SESSIONS"),
                              cell_env.get("EXOMEM_UPLOAD_SESSION_MAX_BYTES"))
+    # The canary alone serves sessions; the other upload cell and a plain cell get neither setting.
     assert rendered == {
         "aaaaaaaaaaaaaaaa": ("1", str(10 * 2**30)),
-        "bbbbbbbbbbbbbbbb": ("1", str(10 * 2**30)),
+        "bbbbbbbbbbbbbbbb": (None, None),
         "cccccccccccccccc": (None, None),
     }
+    # A session cell outside the upload cells holds no upload key, so it would serve nothing: refused at start.
+    monkeypatch.setenv("CELLCTL_UPLOAD_SESSION_CELL_IDS", '["cccccccccccccccc"]')
+    with pytest.raises(ValueError, match="upload session cells"):
+        build_cluster_config()
 
 
 # --- The gateway's proof key and the control plane's operation-grant key, as cellctl holds them ---
