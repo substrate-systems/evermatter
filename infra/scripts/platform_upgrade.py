@@ -290,8 +290,8 @@ def selector_matches(
     cell_may_differ: Callable[[str], bool] = lambda key: False,
 ) -> bool:
     """A `metav1.LabelSelector` as the API server evaluates it: `matchLabels` and `matchExpressions` are ANDed,
-    an absent or empty selector matches every object, and an operator outside the four the API accepts stops
-    the command at `step`. It is the one evaluator for both callers: exact on `labels` alone, and widened
+    an absent or empty selector matches every object, and an expression with no string key, or an operator
+    outside the four the API accepts, stops the command at `step`. It is the one evaluator for both callers: exact on `labels` alone, and widened
     by the two hooks where `labels` is one sample of many (see `label_selector_matches`). `cell_may_carry`
     says whether another cell's value could satisfy a pinned value of a key, `cell_may_differ` whether
     another cell's value could differ from the sample's."""
@@ -304,6 +304,8 @@ def selector_matches(
         key, values, operator = expression.get("key"), expression.get("values") or (), expression.get("operator")
         if operator not in ("In", "NotIn", "Exists", "DoesNotExist"):
             raise Stop(step, f"a selector uses the unknown operator {operator}")
+        if not isinstance(key, str) or not key:
+            raise Stop(step, "a selector expression names no label key")
         if (operator == "In" and labels.get(key) not in values and not cell_may_carry(key, values)
                 or operator == "NotIn" and labels.get(key) in values and not cell_may_differ(key)
                 or operator == "Exists" and key not in labels
