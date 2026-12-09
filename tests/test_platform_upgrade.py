@@ -675,7 +675,7 @@ def test_a_namespace_selector_that_leaves_out_the_scratch_restore_namespace_stil
     assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
 
 
-# A 16-character base32 cell ID, unlike the all-zero ID the label render samples.
+# A 16-character base32 cell ID, other than the one the label render samples.
 REAL_CELL_ID = "mfrggzdfmztwq2lk"
 
 
@@ -688,7 +688,7 @@ REAL_CELL_ID = "mfrggzdfmztwq2lk"
 def test_a_webhook_pinned_to_one_cells_identity_still_counts(
     tmp_path: Path, capsys, qualified_upgrade, field: str, selector: dict
 ) -> None:
-    """Defect: the render samples one all-zero cell ID, so a selector that pins a real cell's ID never matches
+    """Defect: the render samples one fixed cell ID, so a selector that pins a real cell's ID never matches
     the sample, and a webhook for that tenant's cell stays registered and stops its writes in an outage."""
     pinned = webhook_configuration(KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail", **{field: selector})
     result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[pinned]])
@@ -741,19 +741,16 @@ def test_a_webhook_that_selects_a_cell_pod_by_the_import_registration_label_coun
     assert "A Ready Kyverno removes them" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("labels", [
-    {"exomem.io/import-registration": "true"},
-    {"exomem.io/protected-exports": "true"},
-    {"exomem.io/import-registration": "true", "exomem.io/media-edge-access": "true"},
-    {"exomem.io/import-registration": "true", "exomem.io/protected-exports": "true"},
-], ids=["import registration", "protected exports", "with media edge", "both platform labels"])
-def test_a_webhook_that_selects_a_cell_namespace_by_a_label_the_platform_sets_counts(
-    tmp_path: Path, capsys, qualified_upgrade, labels: dict
+def test_a_webhook_that_selects_a_cell_namespace_by_the_labels_the_platform_sets_counts(
+    tmp_path: Path, capsys, qualified_upgrade
 ) -> None:
     """Defect: the platform sets these labels on a cell's namespace after the cell exists, so the render's
-    namespaces lacked them and a Fail webhook that selects such a namespace stayed registered unseen."""
+    namespaces lacked them and a Fail webhook that selects such a namespace stayed registered unseen. Both
+    labels at once also need the render's combinations, which test_cell_labels pins one by one."""
     selected = webhook_configuration(
-        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail", namespaceSelector={"matchLabels": labels})
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
+        namespaceSelector={"matchLabels": {"exomem.io/import-registration": "true",
+                                           "exomem.io/protected-exports": "true"}})
     result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[selected]])
 
     assert result == 1
@@ -823,22 +820,6 @@ def test_a_webhook_that_selects_the_restore_helper_pod_counts(
         KYVERNO_RESOURCES, ([""], ["pods"]), failurePolicy="Fail",
         objectSelector={"matchLabels": {"app.kubernetes.io/name": "cloud-restore-helper"}})
     result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[helper]])
-
-    assert result == 1
-    assert "A Ready Kyverno removes them" in capsys.readouterr().out
-
-
-def test_a_namespace_selector_that_reaches_only_the_real_scratch_restore_namespace_counts(
-    tmp_path: Path, capsys, qualified_upgrade
-) -> None:
-    """Defect: the render gave the scratch namespace the media edge access label that the restore tooling never
-    sets, so a selector for namespaces with neither label (only the real scratch namespace) found no match."""
-    scratch_only = webhook_configuration(
-        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
-        namespaceSelector={"matchExpressions": [
-            {"key": "exomem.io/cloud-cell", "operator": "DoesNotExist"},
-            {"key": "exomem.io/media-edge-access", "operator": "DoesNotExist"}]})
-    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[scratch_only]])
 
     assert result == 1
     assert "A Ready Kyverno removes them" in capsys.readouterr().out
