@@ -53,13 +53,14 @@ def test_trimmed_case_keeps_only_each_utterances_speech_and_joins_without_a_gap(
     assert _loud_stretches(audio.astype(float)) == [{"start": 0, "end": int(3.5 * RATE)}]
 
 
-def test_trimmed_build_refuses_an_utterance_without_speech(tmp_path):
+def test_trimmed_build_keeps_an_utterance_whole_when_the_filter_hears_no_speech(tmp_path):
     silent = _utterance(tmp_path, "s.wav", lead=0.5, speech=1.0, tail=0.5, seed=3)
     case = {"id": "c", "category": "monolingual", "seed": 7, "gap_seconds": 0,
             "parts": [{"type": "speech", "config": "xx_yy", "split": "test", "language": "en", "utterances": 1}]}
 
-    with pytest.raises(SystemExit, match="finds no speech in s.wav"):
-        run.synthesize_case(case, [[silent]], tmp_path / "audio", trim=lambda samples: [])
+    _samples, truth = run.synthesize_case(case, [[silent]], tmp_path / "audio", trim=lambda samples: [])
+
+    assert truth["duration_seconds"] == pytest.approx(2.0, abs=0.01)
 
 
 def _regions(*bounds_and_languages):
