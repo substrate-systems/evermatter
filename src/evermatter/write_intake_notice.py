@@ -73,6 +73,10 @@ _CANDIDATE_SCOPES = 64
 _NAMES_RETRY_SECONDS = 5.0
 #: The longest refusal message or held candidate that the notice quotes. A remediation is quoted whole.
 _REASON_CHARS = 240
+#: The longest remediation that the notice quotes. A longer one is not quoted at all: the notice rides on every reply,
+#: and a cut one would hand the agent half an instruction. Shared remediations stay well under it; one that embeds
+#: registry values can grow with the vault.
+_REMEDIATION_CHARS = 600
 
 
 #: How a named save ended. They are this module's own labels for the three ways a failed row reads.
@@ -137,8 +141,9 @@ def _named_line(save: Named) -> str:
     # A refusal's own message names its tool and fields, so it goes to the diagnostics line. The remediation is
     # written to be read as it stands; a refusal that has none is told as refused, with its words in the diagnostics.
     # Quoted as written, so the agent never acts on half an instruction; only its line breaks fold into the line.
-    reason = (" ".join((save.remediation or "").split())
-              or "Evermatter refused it; the diagnostics line below has its words.")
+    reason = " ".join((save.remediation or "").split())
+    if not reason or len(reason) > _REMEDIATION_CHARS:
+        reason = "Evermatter refused it; the diagnostics line below has its words."
     if save.later:
         # A later save of the same target already answered this failure, so correcting and sending it
         # again writes twice: the line carries the unsettled block's own next step instead.

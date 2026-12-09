@@ -952,6 +952,22 @@ def test_a_long_remediation_is_named_whole() -> None:
     assert remediation in said[1]
 
 
+def test_a_remediation_past_the_notice_bound_is_not_quoted_at_all() -> None:
+    """Defect: a remediation that embeds registry values grows with the vault, and the notice that rides on every
+    reply quoted it whole; cutting it instead would hand the agent half an instruction."""
+    remediation = "Use one of: " + ", ".join(f"precision-{number}" for number in range(80)) + "."
+    refused = write_intake_notice.Named(
+        ref="evermatter://queued-write/example", seq=1, outcome=write_intake_notice.NOT_SAVED, command="remember",
+        label="Field notes", code="SCHEMA_ENUM", message="a refusal", remediation=remediation, held=None,
+        told_at=None,
+    )
+
+    said = write_intake_notice.lines(write_intake_notice.Counts(failed=1, named=(refused,)))
+
+    assert "precision-0" not in said[1]
+    assert "Evermatter refused it" in said[1]
+
+
 def test_the_notices_login_check_has_slots_that_an_exact_receipt_lookup_cannot_hold(
     vault: Path, managers, drainer, signed_logins, monkeypatch,
 ) -> None:
