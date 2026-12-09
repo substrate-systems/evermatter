@@ -584,6 +584,15 @@ def _returned(error: Exception) -> _Ending:
     return write_intake_kept.KEPT, str(refusal.get("code") or "OP_ERROR"), stored, None
 
 
+def _wrote_nothing() -> _Ending:
+    """A redeem whose save ran and wrote nothing returns the row to `kept`, with that reason for the notice to state."""
+    from . import write_intake_kept, write_intake_settle
+
+    reason = {"code": write_intake_settle.NOT_LANDED_CODE, "message": "The redeemed save ran and wrote nothing.",
+              "remediation": "Read its target first: it may already hold this change."}
+    return write_intake_kept.KEPT, write_intake_settle.NOT_LANDED_CODE, reason, None
+
+
 def _unknown(error: Exception) -> _Ending:
     """An outcome nobody can tell: the row fails as outcome unknown and keeps its input."""
     from . import cli_ops, write_intake, write_intake_access
@@ -923,13 +932,9 @@ def _sweep_unknown(vault_root: Path, manager: Any, limit: int) -> int:
             # Without this, every pass would read the gone claim again for as long as the row lives.
             _retire(vault_root, intake_id, claim)
             continue
-        if stands == "uncommitted" and found is None:
-            # A completion that wrote nothing proves the save did not land, as `sweep_dead` reads it.
-            _release(vault_root, intake_id, claim, unknown_row=True)
-            ended += 1
-            continue
         if stands == "uncommitted":
-            ending: _Ending | None = _returned(found)
+            # A completion that wrote nothing proves the save did not land, as `sweep_dead` reads it.
+            ending: _Ending | None = _wrote_nothing() if found is None else _returned(found)
         else:
             # An executing claim of an older release stays unknown: nothing proves how it ended.
             ending = _settled(vault_root, intake_id, stands, found)
@@ -977,24 +982,16 @@ def _swept_unknown() -> _Ending:
     return state, code, error, {"swept": True, "outcome_unknown": True}
 
 
-def _release(
-    vault_root: Path, intake_id: str, claim: str | None, state: str | None = None, *, unknown_row: bool = False,
-) -> None:
-    """Give up the redeem's claim on the row, preserving its previous state where known.
-
-    `unknown_row`: the row is one the sweep settles, whose claim proved nothing was written, so its unknown
-    outcome goes with the claim.
-    """
+def _release(vault_root: Path, intake_id: str, claim: str | None, state: str | None = None) -> None:
+    """Give up the redeem's claim on the row, preserving its previous state where known."""
     from . import write_intake, write_intake_kept
 
     returned = state or write_intake_kept.KEPT
-    held = write_intake_kept.unknown_redeem_sql() if unknown_row else "state = ?"
-    cleared = ", error_code = NULL, error = NULL, finished_at = NULL" if unknown_row else ""
     with write_intake._write(vault_root) as conn:  # noqa: SLF001
         conn.execute(
-            f"UPDATE intake SET state = ?, redeem_key = NULL, owner_attempt = NULL, owner_phase = NULL{cleared}, "
-            f"updated_at = ? WHERE id = ? AND {held} AND redeem_key IS ?",
-            (returned, time.time(), intake_id, *(() if unknown_row else (write_intake_kept.REDEEMING,)), claim),
+            "UPDATE intake SET state = ?, redeem_key = NULL, owner_attempt = NULL, "
+            "owner_phase = NULL, updated_at = ? WHERE id = ? AND state = ? AND redeem_key IS ?",
+            (returned, time.time(), intake_id, write_intake_kept.REDEEMING, claim),
         )
 
 

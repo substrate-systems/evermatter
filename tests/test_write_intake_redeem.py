@@ -43,6 +43,7 @@ from evermatter import (
     write_intake,
     write_intake_access,
     write_intake_redeem,
+    write_intake_settle,
     write_intake_sweep,
     write_intake_target,
     writer_lease,
@@ -1043,7 +1044,8 @@ def test_the_sweep_returns_an_unknown_redeem_that_wrote_nothing_and_stops_readin
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Defect: a redeem whose claim proved it wrote nothing stayed "outcome unknown", and one whose claim was gone was
-    read again on every pass for as long as its row lived, each read taking the claim store's write lock."""
+    read again on every pass for as long as its row lived, each read taking the claim store's write lock. The
+    returned row states why it was not saved, so the notice never words it as a refusal."""
     _store_claim("explicit:no-write-redeem", "completed", pickle.dumps({"status": "unchanged", "mutated": False}))
     wrote_nothing = _unknown_redeem_row(vault, 70, "explicit:no-write-redeem")
     gone = _unknown_redeem_row(vault, 71, "explicit:expired-redeem")
@@ -1060,7 +1062,8 @@ def test_the_sweep_returns_an_unknown_redeem_that_wrote_nothing_and_stops_readin
     write_intake_sweep.sweep(vault)
 
     returned = write_intake.read(vault, wrote_nothing)["queued_write"]
-    assert returned["state"] == "kept" and returned.get("error") is None
+    assert returned["state"] == "kept"
+    assert returned["error"]["code"] == write_intake_settle.NOT_LANDED_CODE and returned["error"]["remediation"]
     still = write_intake.read(vault, gone)["queued_write"]
     assert still["state"] == "failed" and still["error"]["code"] == kept.OUTCOME_UNKNOWN
     assert reads.count("explicit:expired-redeem") == 1
