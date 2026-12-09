@@ -386,9 +386,13 @@ def g2(report: Mapping[str, Any]) -> dict[str, Any]:
         checks[f"write_{measure}"] = gates.aa_rule(kept["store"], kept["main-a"], kept["main-b"])
     if pairs["store"]["errors"] and not (pairs["main-a"]["errors"] or pairs["main-b"]["errors"]):
         checks["store_write_errors"] = {"verdict": gates.FAIL}
+    # The hold bar's samples live in the serving process's own ring (`latency_watch.holds`), which no route or
+    # tool exposes. The app log is no substitute: whether a hold is logged depends on its level rules, so a
+    # percentile over logged holds would judge a biased sample. The check stays unjudged until such a hook exists.
     holds = report.get("store_holds_ms")
-    checks["store_hold"] = ({"verdict": gates.INCOMPLETE} if holds is None
-                            else gates.bar_verdict(holds, contract_bar(HOLD_BAR)))
+    checks["store_hold"] = {"verdict": gates.INCOMPLETE, "bar": HOLD_BAR,
+                            "reason": "no product hook reads the serving process's governed-write hold ring",
+                            "logged_command_holds": None if holds is None else len(holds)}
     reads = report["reads"]["arms"]
     for series, bar in (("first_ms", FIRST_READ_BAR), ("later_ms", LATER_READ_BAR)):
         kept = gates.complete_rounds({arm: reads[arm][series] for arm in ("store", "main-a", "main-b")})
@@ -484,6 +488,19 @@ def markdown_share(steps: Sequence[Mapping[str, Any]]) -> float | None:
     return None if total == 0 else sum(value["markdown"] for value in changed) / total
 
 
+async def retried(call: Callable[[], Any], *, seconds: float = 120.0) -> ToolResult:
+    """A call repeated while it is refused, up to `seconds`. A cell that has just started or that is cutting a
+    hot clone refuses with a transient code such as COLLECTION_STORE_BUSY; the natural key makes a repeated
+    row the same row."""
+
+    deadline = time.monotonic() + seconds
+    while True:
+        result = await call()
+        if (result.error_code is None and not result.is_error) or time.monotonic() > deadline:
+            return result
+        await asyncio.sleep(2.0)
+
+
 async def row_found(session: MeasuredSession, marker: str) -> bool:
     listed = await session.call("query_records", {"collection": ROW_COLLECTION,
                                                   "filters": [{"column": "marker", "value": marker}]})
@@ -501,9 +518,9 @@ async def restore_check(job: Job, store: Arm, repo: str, phase: gates.PhaseRun) 
         page = await session.governed_write({
             "title": f"Restore page {marker}",
             "content": f"# Restore page {marker}\n\n## Observations\n\n- [measure] restore marker {marker} #measure\n"})
-        row = await session.call("add_record", {
+        row = await retried(lambda: session.call("add_record", {
             "collection": ROW_COLLECTION, "item": {"marker": marker}, "new_collection": {"natural_key": ["marker"]},
-            "why": "The store-mode measurement's restore check: the last acknowledged row before a hot clone."})
+            "why": "The store-mode measurement's restore check: the last acknowledged row before a hot clone."}))
         # A queued row is accepted, not yet acknowledged: the row counts once a read on the source returns it.
         deadline = time.monotonic() + ROW_ACKNOWLEDGE_SECONDS
         row_acknowledged = False
@@ -536,8 +553,9 @@ async def restore_check(job: Job, store: Arm, repo: str, phase: gates.PhaseRun) 
         found = await session.call("read_page", {"page": f"Restore page {marker}"})
         facts["page"] = marker in json.dumps(found.structured) if page.error_code is None else None
         facts["row"] = await row_found(session, marker) if row_acknowledged else None
-        after = await session.governed_write(note("restored", 0))
+        after = await retried(lambda: session.governed_write(note("restored", 0)))
         facts["write"] = after.error_code is None and not after.is_error
+        detail["restored_write"] = after.error_code or ("TOOL_ERROR" if after.is_error else "ok")
     fence = restored.probe.ask({"op": "fence"})
     if "fence_generation" in fence and fence.get("marker_generation") is not None:
         facts["fence_equals_marker"] = fence["fence_generation"] == fence["marker_generation"]
