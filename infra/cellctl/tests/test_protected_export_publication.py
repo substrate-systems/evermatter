@@ -201,7 +201,7 @@ def _vault(cell_dir: Path, cell: str) -> dict[str, bytes]:
     _run(["docker", "run", "--rm", "--network=none", "--user", CONTAINER_USER, "--read-only",
           "--mount", f"type=bind,src={source},dst=/members,readonly", "--mount", f"type=bind,src={cell_dir},dst=/data",
           "--entrypoint=python", IMAGE, "-c",
-          "import shutil; shutil.copytree('/members', '/data/vault', dirs_exist_ok=True)"])
+          "import os, shutil; shutil.copytree('/members', '/data/vault', dirs_exist_ok=True); os.chmod('/data/vault', 0o700)"])
     return members
 
 
