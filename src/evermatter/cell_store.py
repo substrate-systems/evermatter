@@ -46,9 +46,8 @@ SPACE_SHORT = "CELL_STORE_SPACE_SHORT"
 ALREADY_STORE = "CELL_STORE_ALREADY_STORE"
 ALREADY_FILE = "CELL_STORE_ALREADY_FILE"
 FAILED = "CELL_STORE_FAILED"
-#: The readiness values when nothing is known or nothing was recorded. Closed protocol values.
+#: The readiness value when the mode or the record cannot be read. A closed protocol value; no attempt reads null.
 UNKNOWN = "unknown"
-NONE = "none"
 
 
 class RecordUnreadable(Exception):
@@ -239,24 +238,25 @@ def space_shortfall(vault_root: Path) -> str | None:
     return SPACE_SHORT if free_bytes(vault_root) < required_bytes(vault_root) else None
 
 
-def readiness_block(vault_root: Path | None) -> dict[str, str]:
-    """The readiness answer's ``vault_store`` block: the mode, read from the store, and the last outcome code."""
+def readiness_block(vault_root: Path | None) -> dict[str, str | None]:
+    """The readiness answer's ``vault_store`` block, as cellctl's ``cell_readiness`` reads it: ``mode``, read
+    from the store, and ``last_outcome``, cell-init's last code, null before any attempt."""
     from .vault_store import mode
 
     if vault_root is None:
-        return {"mode": UNKNOWN, "code": UNKNOWN}
+        return {"mode": UNKNOWN, "last_outcome": UNKNOWN}
     try:
         current = mode.STORE_MODE if mode.store_mode_active(vault_root) else mode.FILE_MODE
     except Exception:  # noqa: BLE001 - an unreadable mode is reported, never guessed
         current = UNKNOWN
     try:
-        code = read_record(vault_root)["last"] or NONE
+        last = read_record(vault_root)["last"] or None
     except RecordUnreadable:
-        code = UNKNOWN
-    return {"mode": current, "code": code}
+        last = UNKNOWN
+    return {"mode": current, "last_outcome": last}
 
 
-def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[str, str]:
+def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[str, str | None]:
     """cell-init's store step, as the cell's owner: act on the key, then open a store-mode vault's store.
 
     A store-mode volume opens its store under cell-init's own coordinator, which holds the operator

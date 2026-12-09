@@ -67,15 +67,15 @@ def test_cell_init_migrates_on_its_key_through_the_entry(cell, monkeypatch, caps
     assert cli._dispatch_main(["cell-init", "--vault", str(root), "--json"]) == 0
 
     report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert report["vault_store"] == {"mode": mode.STORE_MODE, "code": cell_store.MIGRATED}
+    assert report["vault_store"] == {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
     assert mode.store_mode_active(root)
 
 
 def test_a_start_without_a_key_keeps_the_last_code(cell, monkeypatch):
     """Defect: a restart without the key forgets the outcome, so cellctl cannot tell a migrated cell from a new one."""
     root, host = cell
-    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["code"] == cell_store.MIGRATED
-    assert step(root, host, None, monkeypatch) == {"mode": mode.STORE_MODE, "code": cell_store.MIGRATED}
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["last_outcome"] == cell_store.MIGRATED
+    assert step(root, host, None, monkeypatch) == {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
 
 
 def test_a_restored_volume_with_the_same_key_does_not_migrate_again(cell, tmp_path, monkeypatch):
@@ -85,14 +85,14 @@ def test_a_restored_volume_with_the_same_key_does_not_migrate_again(cell, tmp_pa
     backup = tmp_path / "restore-point"
     shutil.copytree(root, backup / "vault")
     shutil.copytree(state, backup / "state")
-    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["code"] == cell_store.MIGRATED
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["last_outcome"] == cell_store.MIGRATED
 
     shutil.rmtree(root)
     shutil.rmtree(state)
     shutil.copytree(backup / "vault", root)
     shutil.copytree(backup / "state", state)
 
-    assert step(root, host, f"migrate:{FIRST}", monkeypatch) == {"mode": mode.FILE_MODE, "code": cell_store.MIGRATED}
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch) == {"mode": mode.FILE_MODE, "last_outcome": cell_store.MIGRATED}
     assert not mode.store_mode_active(root)
 
 
@@ -131,7 +131,7 @@ def test_a_kill_during_migration_ends_in_one_mode_with_a_named_code_and_no_secon
 
     block = step(root, host, f"migrate:{FIRST}", monkeypatch)
 
-    assert block["code"] == cell_store.INTERRUPTED
+    assert block["last_outcome"] == cell_store.INTERRUPTED
     assert block["mode"] in (mode.STORE_MODE, mode.FILE_MODE)
     assert calls == []
     availability.require_servable(root)  # the next start serves the mode the store reports
@@ -143,12 +143,12 @@ def test_rollback_returns_to_file_mode_with_every_write_and_leaves_the_sidecars_
     """Defect: a cell's rollback loses a write made in store mode, or spends the init container's time on the
     sidecar rebuilds that the service's first start does."""
     root, host = cell
-    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["code"] == cell_store.MIGRATED
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["last_outcome"] == cell_store.MIGRATED
     written = b"# Alpha\n\nA write made while the cell was in store mode.\n"
     queue_writes(root, (ALPHA, written))
 
     assert step(root, host, f"rollback:{SECOND}", monkeypatch) == {
-        "mode": mode.FILE_MODE, "code": cell_store.ROLLED_BACK}
+        "mode": mode.FILE_MODE, "last_outcome": cell_store.ROLLED_BACK}
 
     assert (root / ALPHA).read_bytes() == written
     assert (host / "store-rollback" / SECOND / "audit.jsonl").is_file()
@@ -165,7 +165,7 @@ def test_a_vault_with_a_sync_plugin_migrates_on_a_cell_and_still_refuses_locally
     (settings / "community-plugins.json").write_text(json.dumps(["remotely-save"]))
     assert custody.verify(root).verified
 
-    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["code"] == cell_store.MIGRATED
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["last_outcome"] == cell_store.MIGRATED
 
     monkeypatch.delenv("EVERMATTER_CLOUD_CELL")
     found = custody.verify(root)
@@ -178,7 +178,7 @@ def test_low_space_keeps_file_mode_with_its_code(cell, monkeypatch):
     monkeypatch.setattr(cell_store, "free_bytes", lambda root: 0)
 
     assert step(root, host, f"migrate:{FIRST}", monkeypatch) == {
-        "mode": mode.FILE_MODE, "code": cell_store.SPACE_SHORT}
+        "mode": mode.FILE_MODE, "last_outcome": cell_store.SPACE_SHORT}
 
 
 def test_an_unreadable_record_reads_unknown_and_acts_on_no_key(cell, monkeypatch):
@@ -190,5 +190,5 @@ def test_an_unreadable_record_reads_unknown_and_acts_on_no_key(cell, monkeypatch
     record.write_text("{not json")
 
     assert step(root, host, f"migrate:{FIRST}", monkeypatch) == {
-        "mode": mode.FILE_MODE, "code": cell_store.UNKNOWN}
+        "mode": mode.FILE_MODE, "last_outcome": cell_store.UNKNOWN}
     assert not mode.store_mode_active(root)

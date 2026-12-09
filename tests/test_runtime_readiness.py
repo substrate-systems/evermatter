@@ -958,3 +958,26 @@ def test_cellctl_reads_a_rebuilding_target_from_its_not_ready_answer() -> None:
     assert cell_readiness.rebuild_evidence(answer("idle", "published", state="ready")) is None
     assert cell_readiness.rebuild_evidence(answer("idle", "transient_failure")) is None
     assert cell_readiness.rebuild_evidence(answer("idle", state="warming")) is None
+
+
+def test_cellctl_reads_the_vault_store_block_a_cell_answers() -> None:
+    """Defect: the cell names its store outcome under a key cellctl does not read, so every migrated cell reads
+    "unknown" and the upgrade hold cannot tell a migration from a cell that never started one."""
+    from evermatter import cell_store
+
+    def answer(block: dict) -> bytes:
+        return json.dumps(build_runtime_readiness(
+            coordination={"enabled": False, "role": "standalone", "replica_id": None, "coordinator_healthy": True},
+            release="1.2.3",
+            mcp_tool_surface_sha256="d" * 64,
+            vault_store=block,
+        )).encode()
+
+    migrated = {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
+    assert cell_readiness.vault_store_state(answer(migrated)) == (cell_readiness.VAULT_MODE_STORE, cell_store.MIGRATED)
+    before_any = {"mode": mode.FILE_MODE, "last_outcome": None}
+    assert cell_readiness.vault_store_state(answer(before_any)) == (
+        cell_readiness.VAULT_MODE_FILE, cell_readiness.VAULT_NO_OUTCOME)
+    unreadable = {"mode": cell_store.UNKNOWN, "last_outcome": cell_store.UNKNOWN}
+    assert cell_readiness.vault_store_state(answer(unreadable)) == (
+        cell_readiness.VAULT_UNKNOWN, cell_readiness.VAULT_UNKNOWN)
