@@ -515,7 +515,6 @@ def _client(monkeypatch: pytest.MonkeyPatch, root: Path) -> TestClient:
     runtime = ServerRuntime(
         vault_root=root,
         source_schema=SimpleNamespace(source_types={}),
-        project_keys_hint="",
         base_url="",
     )
     monkeypatch.setattr(server, "initialize_runtime", lambda **_kwargs: runtime)

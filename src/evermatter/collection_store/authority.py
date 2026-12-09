@@ -87,7 +87,10 @@ def _parsed_marker(root, _kb_dirname, raw, check=None):
             or type(epoch) is not int or epoch < 1
             or not isinstance(fence, dict) or fence.get("capability") != "collections-store-v1"
             or type(fence.get("generation")) is not int or fence["generation"] < 1
-            or not isinstance(marker.get("collections"), list) or not marker["collections"]):
+            or not isinstance(marker.get("collections"), list)
+            # Version 2 also describes the deliberate empty enrolment that store mode needs before
+            # its first collection; version 1 predates it and still always routes one create.
+            or marker["version"] == 1 and not marker["collections"]):
         _invalid()
     ids, paths = set(), set()
     for entry in marker["collections"]:
@@ -530,7 +533,7 @@ def parse_pending_create(raw):
             entry = {name: intent[name] for name in ("collection_id", "manifest_path", "source_path", "txn_id")}
             return {**intent, "kind": CREATE, "collections": [entry]}
         # Version 2 records migrations and exports; a create keeps writing version 1.
-        if intent["kind"] != MIGRATE or not isinstance(intent["collections"], list) or not intent["collections"]:
+        if intent["kind"] != MIGRATE or not isinstance(intent["collections"], list):
             _invalid()
         entries = [_intent_collection(entry) for entry in intent["collections"]]
         if len({entry["collection_id"] for entry in entries}) != len(entries):

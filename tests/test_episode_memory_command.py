@@ -327,6 +327,18 @@ def test_record_writes_one_recap_and_binds_revision_one(vault: Path) -> None:
     assert memory_refs.memory_ref(identity) == result["source"]["ref"]
 
 
+def test_a_recap_whose_about_names_no_page_commits_and_names_what_it_skipped(vault: Path) -> None:
+    with request_scope(owner_principal(surface="mcp")):
+        result = _record(vault, about=["project:harbor", "evermatter://map/topic/harbor"])
+
+    assert result["revision"] == 1
+    assert result["about_skipped"] == 2
+    assert result["warnings"] == [
+        episode_memory.about_refused_warning(("project:harbor", "evermatter://map/topic/harbor"))
+    ]
+    assert "'project:harbor'" in result["warnings"][0]
+
+
 def test_record_mints_a_key_when_the_client_holds_none(vault: Path) -> None:
     with request_scope(owner_principal(surface="mcp")):
         result = _record(vault, episode=None)
@@ -1426,7 +1438,7 @@ def test_a_ledger_failure_after_the_write_is_idempotent_on_retry(
     # A Source retry must not count another plan or another heat event.
     for name in (
         "source.counts", "source.index_planning",
-        "indexes.source_census",
+        "indexes.listing_counts",
         "episode.heat_attribution", "episode.heat_record",
     ):
         assert phases[name]["count"] == 1

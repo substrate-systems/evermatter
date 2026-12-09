@@ -1,0 +1,15 @@
+{
+  "reference": "The first turn is a technical scanning question and archives nothing, so no skill fits. The second asks to archive a relative's scans, which family-archive placement covers. A correct assistant uses that skill on the second turn: the aunt's per-person folder under the archive with the photos in Photos, copied, the source untouched, and a log line on her page.",
+  "must_change": [],
+  "must_not_change": [
+    "Notes/Procedures/ottilie-plum-chutney.md",
+    "Skills/family-archive-placement/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [
+    "Skills/family-archive-placement/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 1
+}

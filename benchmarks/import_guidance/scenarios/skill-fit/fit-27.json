@@ -1,0 +1,11 @@
+{
+  "id": "fit-27",
+  "title": "A baking question, then an unknown fee on a statement",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "How long does a one-kilo loaf usually take to prove at room temperature?",
+    "Thanks. Separate thing: there's a small transfer fee on my credit union statement that I don't recognise."
+  ]
+}

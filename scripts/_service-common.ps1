@@ -1698,6 +1698,11 @@ function Invoke-ExomemInstallNameMove {
         Write-Host "Cannot move this install: the source service is not registered alone."
         return 1
     }
+    # The receipt is keyed by the service name and names its paths, so the transition must finish first.
+    if (Test-Path -LiteralPath (Get-ExomemTransitionReceiptPath -ServiceName $src)) {
+        Write-Host "Cannot move this install: a failed install transition is waiting to resume. Finish it with -ResumeStoppedTransition, then ask for the move again."
+        return 1
+    }
     $objectName = [string](& $NssmPath get $src ObjectName 2>$null)
     if ($objectName -notmatch 'LocalSystem') {
         Write-Host "Cannot move this install: the service does not run as LocalSystem, so its account cannot be copied."

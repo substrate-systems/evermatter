@@ -73,6 +73,7 @@ def details(error: QueryError) -> dict:
     if finding is None:
         at, repair, retryable = _REPAIRS.get(
             error.code, ("query", "Revise the query; describe the collection for its fields.", False))
+        repair = getattr(error, "repair", None) or repair
         finding = validation.Finding(error.code, at, error.message, (), repair, retryable)
     found = finding.as_dict()
     return found if error.progress is None else {**found, "progress": error.progress}
@@ -358,7 +359,8 @@ def chapter(name: str | None) -> dict:
                       "references": "a path through up to 2 single-valued declared references; a leaf whose "
                                     "reference did not resolve is unknown under three-valued logic; "
                                     "where is allowed on a reduction and forces the base-row path"},
-            "order_by": f"up to {limits['order_by']} of {{field, direction: asc|desc, nulls: first|last}}",
+            "order_by": f"up to {limits['order_by']} of {{field, direction: asc|desc, nulls: first|last}}; "
+                        "a grouped query orders its groups by group keys or aggregate aliases",
             "group_by": {"max": limits["group_by"], "key": {"field": "<declared field or reference path>",
                                                              "bucket": list(validation.BUCKETS),
                                                              "from": "inclusive local date, bucketed key only",

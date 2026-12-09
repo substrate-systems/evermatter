@@ -199,6 +199,8 @@ RELATIONSHIP_ROLE_UNMAPPED = "relationship_role_unmapped"
 _UNMAPPED_ROLE_EXAMPLES = 5
 #: A Source kept on purpose with no note expected (`custody_only: true`); the unprocessed pass emits it.
 CUSTODY_SOURCE = "custody_source"
+#: An outside edit whose folder or term a governed write would have spelled another way.
+OUTSIDE_NAME_ADVICE = "outside_name_advice"
 
 # These category names select implemented audit checks, not vault vocabulary.
 ALL_CATEGORIES: tuple[str, ...] = (
@@ -251,6 +253,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "source_identity_conflict",
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
+    OUTSIDE_NAME_ADVICE,
     # Two pages that claim to be the owner's own leave every agent without one to read.
     "owner_identity",
     # A skill that is broken or hidden still lists in the catalogue, so only the owner's audit says it is not served as written.
@@ -925,6 +928,9 @@ def audit(
     with stage('path_variants') as run:
         if run:
             findings.extend(_check_path_variants(vault_root))
+    with stage(OUTSIDE_NAME_ADVICE) as run:
+        if run:
+            findings.extend(_check_outside_name_advice(vault_root))
     with stage('owner_identity') as run:
         if run:
             owner_findings, owner_coverage = _check_owner_identity(vault_root)
@@ -1349,6 +1355,67 @@ def _check_path_variants(vault_root: Path) -> list[AuditFinding]:
                     )
                 )
     return findings
+
+
+@call_spans.timed("audit.outside_name_advice")
+def _check_outside_name_advice(vault_root: Path) -> list[AuditFinding]:
+    """Read the name advice that outside-edit imports recorded, while the imported state still holds it."""
+    from .vault_store import mode, name_advice, read
+
+    if not mode.store_mode_for_reads(vault_root):
+        return []
+    findings: list[AuditFinding] = []
+    seen: set[tuple[str, str, str]] = set()
+    with read.snapshot(vault_root) as view:
+        rows = view.connection.execute(
+            "SELECT value FROM store_meta WHERE key LIKE ? ORDER BY key",
+            (f"{name_advice.KEY_PREFIX}%",),
+        )
+        for (value,) in rows:
+            request_budget.checkpoint()
+            advice = name_advice.decode(value)
+            if advice is None:
+                continue
+            path = advice["path"]
+            kind = advice["kind"]
+            suggested = advice["suggested"]
+            term = advice["term"]
+            identity = (path, kind, suggested)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            if not name_advice.still_needed(vault_root, view, advice):
+                continue
+            if kind == "folder":
+                parent = PurePosixPath(path).parent.as_posix()
+                detail = (
+                    f"The outside edit keeps the folder spelling {parent!r}; "
+                    f"the registered spelling is {suggested!r}."
+                )
+                fix = "move the page to the registered folder spelling, or keep the person's spelling deliberately"
+            elif kind == "vocabulary":
+                detail = (
+                    f"The outside edit uses the unregistered term {term!r}; "
+                    f"the registered spelling is {suggested!r}."
+                )
+                fix = "decide the vocabulary term, or keep the person's term deliberately"
+            else:
+                continue
+            findings.append(
+                AuditFinding(
+                    category=OUTSIDE_NAME_ADVICE,
+                    severity="info",
+                    path=path,
+                    detail=detail,
+                    proposed_fix=fix,
+                    meta={
+                        "advice_kind": kind,
+                        "suggested_spelling": suggested,
+                        "term": term,
+                    },
+                )
+            )
+    return sorted(findings, key=lambda finding: (finding.path, finding.detail))
 
 
 @call_spans.timed("audit.owner_identity")

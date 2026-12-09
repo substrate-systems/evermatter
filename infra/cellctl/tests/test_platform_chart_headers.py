@@ -610,12 +610,41 @@ def test_cell_image_admission_pairs_each_repository_with_the_repository_that_bui
     built = next(v["expression"] for v in spec["validations"] if "predicate.source.repository" in v["expression"])
     for source in sources:
         prefix = f'image.startsWith("{source["repository"]}@sha256:")'
-        (name,) = re.findall(re.escape(prefix) + r" && verifyAttestationSignatures\(image, attestations\.family, \[attestors\.(\w+)\]\)", signed)
+        # One branch per accepted predicate type; each names the same attestor of this source.
+        names = set(re.findall(re.escape(prefix) + r" && verifyAttestationSignatures\(image, attestations\.family\d, \[attestors\.(\w+)\]\)", signed))
+        (name,) = names
         (identity,) = attestors[name]["cosign"]["keyless"]["identities"]
         for other in sources:
             subject = f"https://github.com/{other['builder']}/.github/workflows/release-please.yml@refs/tags/v1.2.3"
             assert bool(re.search(identity["subjectRegExp"], subject)) == (other is source), (name, other)
-        assert f'{prefix} && extractPayload(image,attestations.family).predicate.source.repository == "{source["builder"]}"' in built
+        assert re.search(re.escape(prefix) + r" && verifyAttestationSignatures\(image, attestations\.family\d, \[attestors\." + name + r"\]\) > 0 && extractPayload\(image,attestations\.family\d\)\.predicate\.family == \"[^\"]+\" && extractPayload\(image,attestations\.family\d\)\.predicate\.source\.repository == " + re.escape(f'"{source["builder"]}"'), built)
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_image_admission_accepts_each_family_predicate_type_and_checks_a_payload_only_on_its_own_signature() -> None:
+    # Catches the policy reading one predicate type only, so a release signed under the other is refused,
+    # and a payload read from an attestation whose signature was never checked: with two attestations, a
+    # signed one of another family could otherwise vouch for the forged payload of the other.
+    import re
+
+    profile = json.loads((PLATFORM_CHART / "files/image-admission-v1.json").read_text(encoding="utf-8"))
+    accepted = profile["acceptedFamilyPredicateTypes"]
+    assert profile["familyPredicateType"] in accepted
+    documents = _helm_template(
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=substrate-systems/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+    )
+    spec = _find(documents, "ImageValidatingPolicy", "exomem-release-image-cloud-cell")["spec"]
+    assert [a["intoto"]["type"] for a in spec["attestations"]] == accepted
+    built = next(v["expression"] for v in spec["validations"] if "predicate.source.repository" in v["expression"])
+    sources = len(spec["attestors"])
+    for index in range(len(accepted)):
+        bound = re.findall(
+            rf"verifyAttestationSignatures\(image, attestations\.family{index}, \[attestors\.\w+\]\) > 0 && "
+            rf"extractPayload\(image,attestations\.family{index}\)\.predicate\.family ==", built)
+        assert len(bound) == sources
+    assert built.count(".predicate.family ==") == sources * len(accepted)
 
 
 def test_cellctl_labels_its_target_image_jobs_with_the_key_and_value_the_chart_selects_on() -> None:

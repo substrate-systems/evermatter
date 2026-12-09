@@ -28,7 +28,6 @@ from . import (
     media_processing,
     metrics,
     privacy_log,
-    project_keys,
     schema,
     vocabulary_recovery,
 )
@@ -44,6 +43,10 @@ log = logging.getLogger(__name__)
 RECALL_SEED_WAIT_SECONDS = 120.0
 # How soon a seed that outlasted that wait notices a shutdown while it keeps waiting.
 RECALL_SEED_FOLLOW_POLL_SECONDS = 1.0
+#: The release line the first-start refusal names. The release that enables
+#: vault-store-first-start-v1 must update it to the final release that serves file mode.
+LAST_FILE_MODE_RELEASE = "0.229.0"
+STORE_MIGRATION_OWNER_ENV = "EVERMATTER_STORE_MIGRATION_OWNER"
 
 # Failed catalogue publication can require another whole-vault build. Back off
 # to limit repeated I/O under persistent failure, with a cap for quiet recovery.
@@ -51,11 +54,46 @@ CATALOGUE_RECOVERY_FIRST_BACKOFF_SECONDS = 1.0
 CATALOGUE_RECOVERY_MAX_BACKOFF_SECONDS = 60.0
 
 
+def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
+    """Run the default migration before a post-file-mode build serves, or refuse the start."""
+    from . import vault_backup
+    from .collection_store import capability
+    from .vault_store import default_migration, mode
+
+    if not capability.vault_store_first_start_enabled() or mode.store_mode_active(vault_root):
+        return
+    if os.environ.get(STORE_MIGRATION_OWNER_ENV) == "supervisor":
+        # The supervisor that started this worker runs the migration after verifying it; ingress stays paused until then.
+        log.warning("the managed upgrade owns this vault's store migration; first start leaves it file mode")
+        return
+    try:
+        plan = default_migration.migration_plan(vault_root)
+        log.warning(
+            "migrating the vault to store mode before serving; estimated %.1f seconds for the migration "
+            "step alone, from a planning rate (the backup and the starts are not included)",
+            plan["downtime"]["expected_seconds"],
+        )
+        default_migration.migrate_by_default(vault_root, why="first start after file mode retired")
+    except Exception as error:
+        code = getattr(error, "code", type(error).__name__)
+        remedy = (
+            " configure a backup target for this vault first."
+            if code == vault_backup.NOT_CONFIGURED
+            else ""
+        )
+        detail = getattr(error, "message", "") or getattr(error, "detail", "") or str(error)
+        refusal = code if detail in {"", code} else f"{code}: {detail}"
+        raise RuntimeError(
+            "this release no longer serves file mode, and the vault could not migrate: "
+            f"{refusal}.{remedy} The last release that serves file mode is "
+            f"{LAST_FILE_MODE_RELEASE}."
+        ) from error
+
+
 @dataclass(frozen=True)
 class ServerRuntime:
     vault_root: Path
     source_schema: Any
-    project_keys_hint: str
     base_url: str
     media_worker: Any | None = None
     file_watcher: Any | None = None
@@ -141,11 +179,11 @@ def initialize_runtime(
     from .vault_store import availability
 
     state_migration.require_vault_state_ready(vault_root)
+    _migrate_file_mode_at_first_start(vault_root)
     availability.require_servable(vault_root)
     source_schema = schema.load_source_schema(vault_root)
     log.info("vault=%s source_types=%s", vault_root, source_schema.source_types)
 
-    project_keys_hint = project_keys.keys_hint(vault_root)
     try:
         projection_runtime.preactivate_projection_runtime(vault_root)
     except projection_runtime.ProjectionRuntimeUnavailable:
@@ -156,7 +194,6 @@ def initialize_runtime(
     return ServerRuntime(
         vault_root=vault_root,
         source_schema=source_schema,
-        project_keys_hint=project_keys_hint,
         base_url=base_url,
     )
 

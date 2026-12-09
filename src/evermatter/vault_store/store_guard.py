@@ -105,6 +105,9 @@ REGISTRY: dict[str, Mapped | Excluded] = {
                 "store_unit_aliases", "store_unit_anchor_requests"),
     **_excluded("holds path, hash and size and no text; trusted readers and the per-path chain decide it",
                 "store_binaries", "store_manifest"),
+    **_excluded("holds path, hash, size, format and custody and no text; the one plain reader (get's supersession "
+                "redirect) hands the original's path only to get, whose release gate withholds a page the caller "
+                "may not see", "store_canonicity"),
     **_excluded("holds the body of an outside edit; held-edit code reads it on trusted views", "store_held"),
     **_excluded("builder and writer bookkeeping that holds a path or operation and no text",
                 "store_audit", "store_projection_queue", "graph_dependency_pass", "catalogue_changes"),

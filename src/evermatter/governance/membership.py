@@ -24,7 +24,16 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Literal
 
-from .. import context_refs, document_containers, find_corpus, held_fs, layout, memory_refs, originals, reserved_paths
+from .. import (
+    context_refs,
+    document_containers,
+    find_corpus,
+    held_fs,
+    layout,
+    memory_refs,
+    originals,
+    reserved_paths,
+)
 from ..find_types import ParsedPage
 from ..kbdir import managed_root_rel, managed_split_parts
 from . import companions
@@ -414,13 +423,14 @@ def evaluate_path_selectors(vault_root: Path, rel_path: str, policy: Policy) -> 
 
 
 def prospective_scopes(
-    vault_root: Path, rel_path: str, frontmatter: Mapping[str, Any]
+    vault_root: Path, rel_path: str, frontmatter: Mapping[str, Any], *, policy: Policy | None = None,
 ) -> frozenset[str]:
     """The scope ids a page would belong to at `rel_path` with `frontmatter`, before it exists.
 
-    Raises `MembershipUnresolved` when the policy cannot decide the page's membership.
+    `policy` is the compiled policy when the caller already holds it, so a caller that asks about many
+    pages loads it once. Raises `MembershipUnresolved` when the policy cannot decide the page's membership.
     """
-    compiled = load_policy(vault_root)
+    compiled = load_policy(vault_root) if policy is None else policy
     if compiled.empty or not compiled.scopes:
         return frozenset()
     page = ParsedPage(
