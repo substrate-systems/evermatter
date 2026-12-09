@@ -3024,7 +3024,7 @@ class Admission:
     ) -> dict[str, Any] | None:
         if self.claim_only:
             if observed_open is not None or state in _OPEN_STATES or self._durable_claim(checked_at) is not None:
-                raise _receipt_unavailable(write=True)
+                raise _held_by_earlier_save()
             return None
         if during_admission:
             from .governance.principal import effective_principal
@@ -3041,9 +3041,8 @@ class Admission:
         except Exception as error:  # noqa: BLE001 - a known save never runs again
             log.warning("write intake answered a resend from its index", exc_info=True)
             if not self.principal.get("administrative_ingress"):
-                if during_admission:
-                    raise _scoped_retry_unavailable() from error
-                raise _receipt_unavailable(write=True) from None
+                # The read failed, so whose save it is stays unchecked: the call is retryable, never missing.
+                raise _scoped_retry_unavailable() from error
             return _index_answer(intake_id, state)
         if answer is not None and not during_admission:
             self._check_receipt_access()
@@ -3102,7 +3101,7 @@ class Admission:
                 row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
                 if not write_intake_access.exact_lookup_matches(conn, row, self.principal, scopes):
                     # The claim remains known even when none of its receipts can be released.
-                    raise _receipt_unavailable(write=True)
+                    raise _held_by_earlier_save()
             payload = conn.execute("SELECT outcome, error FROM intake WHERE seq = ?", (row["seq"],)).fetchone() \
                 if row["state"] in (APPLIED, FAILED) else None
         if row["state"] in _OPEN_STATES:
@@ -4657,6 +4656,17 @@ def _receipt_unavailable(*, write: bool = False, lookup: bool = False) -> _Recei
         f"{retry} the reference. Only the login that sent a save can read it, and signing in again "
         "does not restore access. The local owner can also check it.",
         details={"committed": None} if write else None,
+    )
+
+
+def _held_by_earlier_save() -> _ReceiptUnavailable:
+    """A new call whose identical save another sign-in sent: it runs nothing and tells nothing of that save."""
+    return _ReceiptUnavailable(
+        "SAVE_ALREADY_SENT", "an identical save was sent earlier from a sign-in this call cannot read, "
+        "so this call did not run it again",
+        "Do not resend it. Read the page to see whether it landed. The sign-in that sent it can check "
+        "that save, and the local owner can list it with `evermatter intake list`.",
+        details={"committed": None},
     )
 
 

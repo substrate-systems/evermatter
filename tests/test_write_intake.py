@@ -466,7 +466,7 @@ def test_a_verified_authorization_session_cannot_repeat_or_read_an_existing_clai
     def resend():
         with pytest.raises(OpError) as withheld:
             _send(remember, vault, arguments, principal=delegated)
-        assert withheld.value.code == "QUEUED_WRITE_NOT_FOUND"
+        assert withheld.value.code == "SAVE_ALREADY_SENT"
         assert withheld.value.details["committed"] is None
         assert original not in json.dumps(withheld.value.as_public_dict())
 
@@ -1573,6 +1573,50 @@ def test_a_resend_of_a_save_that_gave_up_with_an_unknown_commit_returns_its_fail
     assert (resent["state"], resent["committed"], resent["queued_write"]["ref"]) == ("failed", None, ref)
     assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "failed"
     assert len(attempts) == tried
+
+
+def test_an_identical_save_from_a_new_sign_in_after_an_unknown_outcome_is_told_it_was_already_sent(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a new sign-in that sent the same save again got `QUEUED_WRITE_NOT_FOUND`, as if it had
+    named a missing reference, so its agent could not tell that the save had been sent before."""
+    _writer, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    new_sign_in = replace(sender, origin_session=OriginSessionBinding("login-c", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
+    real_invoke = write_intake.invoke_in_background
+    attempts = []
+
+    def unacknowledged(principal, descriptor, command, *args, **kwargs):
+        if command.name == "observe_memory":
+            attempts.append(kwargs["idempotency_key"])
+            raise OpError("MUTATION_ACKNOWLEDGEMENT_PENDING", "the store did not confirm the save", "Retry shortly.",
+                          details={"committed": None, "status": "retryable"})
+        return real_invoke(principal, descriptor, command, *args, **kwargs)
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", unacknowledged)
+    observation = {
+        "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+        "operation": "add", "category": "operating_constraint", "content": "A save sent twice lands once",
+    }
+    with _Hold(holder, vault):
+        ref = _send(_command("observe_memory"), vault, observation, principal=sender)["queued_write"]["ref"]
+    assert _wait_for_state(vault, ref, "failed")["error"]["committed"] is None
+    tried = len(attempts)
+
+    with pytest.raises(OpError) as again:
+        _send(_command("observe_memory"), vault, observation, principal=new_sign_in)
+
+    answer = again.value.as_public_dict()
+    assert answer["code"] == "SAVE_ALREADY_SENT" and answer["committed"] is None, answer
+    assert answer["remediation"] and ref not in json.dumps(answer)
+    assert len(attempts) == tried
+    page = vault / observation["path"]
+    assert observation["content"] not in page.read_text(encoding="utf-8")
 
 
 def test_a_resent_give_up_queues_behind_a_save_accepted_after_it(
@@ -4912,7 +4956,7 @@ def test_personal_receipt_release_uses_the_original_verified_login(
             with pytest.raises(OpError) as same_key:
                 _send(remember, vault, arguments, principal=fresh_login)
         assert payload_reads == []
-        assert same_key.value.code in ("QUEUED_WRITE_NOT_FOUND", "QUEUED_WRITE_STATUS_UNAVAILABLE")
+        assert same_key.value.code in ("SAVE_ALREADY_SENT", "QUEUED_WRITE_STATUS_UNAVAILABLE")
         assert same_key.value.details["committed"] is None
         assert ref not in str(same_key.value.as_public_dict())
         # An issuer that cannot answer leaves the sender's own save unconfirmed, never missing.
