@@ -17478,10 +17478,11 @@ def _declared_value_refusal(
     Planning the vault's Planning values), so the intake runs it only for a save that is about to queue.
     A refusal for a collection's values holds only while no queued save can
     change that declaration before this one replays: a save of a
-    command that declares `Command.sets_any_frontmatter_field`, whichever page it names, or a save that
-    carries a manifest's text (`write_intake.may_change_declaration`, which each queued save keeps). The queue
+    command that declares `Command.sets_any_frontmatter_field`, or a save that carries a manifest's text
+    (`write_intake.may_change_declaration`, which each queued save keeps). An edit counts only where it can reach a
+    manifest or a registry overlay (`write_intake.declaration_pages_changed_since`). The queue
     is marked before the declaration is read, and only a refusal looks at it again from that mark, each at a
-    cost that does not grow with the queue (`write_intake.declaration_mark`), so a queued save that commits
+    bounded cost that does not grow with the queue (`write_intake.declaration_mark`), so a queued save that commits
     between the two reads queues this one too. A declaration change made outside the queue and not committed at
     this check, such as a direct revise that holds the boundary or a saved Planning value, is not seen: the check
     refuses a value that the change adds, and the refusal tells the caller to send it again once that change
@@ -17507,6 +17508,9 @@ def _declared_value_refusal(
     changed = write_intake.declaration_changed_since(
         vault_root, marker, seconds=budget.remaining(), guard_sensitive=guard_sensitive,
     )
+    if changed is True and not guard_sensitive:
+        # An open edit of an ordinary note cannot change what this refusal read, so it no longer hides the refusal.
+        changed = write_intake.declaration_pages_changed_since(vault_root, marker, seconds=budget.remaining())
     return refusal if changed is False else None
 
 

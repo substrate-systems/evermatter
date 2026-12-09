@@ -2604,6 +2604,35 @@ def test_an_undeclared_record_append_is_refused_behind_an_ordinary_save(
     _wait_for_state(vault, first, "applied")
 
 
+def test_an_undeclared_record_value_is_refused_while_an_edit_of_an_ordinary_note_is_queued(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: any queued note edit hid the declared-value check, so a record that its collection refuses was
+    accepted as queued and refused only at its replay, after the agent had told the person it was saved."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    with _Hold(holder, vault):
+        edit = _send(_command("edit_memory"), vault, {
+            "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md", "why": "tighten wording",
+            "operation": {"kind": "replace_string", "old_string": "The flag is the throttle",
+                          "new_string": "The flag is the only throttle"},
+        })
+    try:
+        assert edit["state"] == "queued", edit
+        with pytest.raises(OpError) as refused:
+            _send(_command("record_memory"), vault, _status_call(collection, "append", "resolved"),
+                  scope="principal:session-b")
+        assert refused.value.code == "SCHEMA_ENUM"
+        assert refused.value.details["field"] == "status"
+        assert [row["ref"] for row in _queue_listing(vault)] == [edit["queued_write"]["ref"]]
+    finally:
+        paused.set()
+    _wait_for_state(vault, edit["queued_write"]["ref"], "applied")
+
+
 def test_a_refusal_that_kept_its_input_does_not_make_the_next_one_queue(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

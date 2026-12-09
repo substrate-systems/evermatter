@@ -439,6 +439,91 @@ def may_change_declaration(command: Any, arguments: Any) -> bool:
         arguments.get(name) is not None for name in operation_entries.DECLARATION_FIELDS)
 
 
+def _names_an_ordinary_page(vault_root: Path, target: Any) -> bool:
+    """Whether `target` names, as a path, only existing pages that hold no declaration.
+
+    A declaration lives in a collection's manifest (`structured_collections.MANIFEST_FILENAME`, the one name a
+    manifest has) or in a vocabulary registry's overlay, under a schema folder or wherever an instance binding
+    puts it with its spec's suffix. A path that names an existing file is never resolved as a title
+    (`page_names.resolve_page`), so each file it can spell is the page the save edits. Any other value, a title,
+    an id, a ref or a path to no file, may name a declaration.
+    """
+    from . import layout, memory_refs, page_names, structured_collections, vocabulary
+    from .governance import egress
+    from .vault_store import read
+
+    if not isinstance(target, str) or not target.strip() or memory_refs.names_reference(target):
+        return False
+    overlay_suffixes = {spec.overlay(Path()).suffix.casefold() for spec in vocabulary.registry_specs().values()}
+    schema_folders = tuple(f"{layout.schema_folder(kind).casefold()}/" for kind in layout.Layout)
+    found = False
+    with egress.decide_without_receipt(vault_root):
+        for spelling in page_names.path_spellings(target.strip()):
+            try:
+                if not read.holds_file(vault_root, spelling):
+                    continue
+            except (OSError, ValueError):
+                return False
+            path = PurePosixPath(spelling)
+            # Case folds because a case-insensitive vault serves each of these under any case.
+            if (path.name.casefold() == structured_collections.MANIFEST_FILENAME.casefold()
+                    or path.suffix.casefold() in overlay_suffixes
+                    or path.as_posix().casefold().startswith(schema_folders)):
+                return False
+            found = True
+    return found
+
+
+#: The most saves after a mark that `declaration_pages_changed_since` reads; a longer run leaves the check to replay.
+_DECLARATION_SCAN_ROWS = 64
+
+
+def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: float) -> bool | None:
+    """Whether a save at or after `marker` may have changed a page that holds a declaration; None where unknown.
+
+    `declaration_changed_since` counts every save that may change a declaration, including an edit of any page,
+    because the relation barrier reads that answer too: an edit can change any page's status. A declared value
+    reads only manifests and registry overlays, so this reads the saves from the mark to the last one that may
+    change a declaration, at most `_DECLARATION_SCAN_ROWS`, and counts an edit only where it can reach one of
+    those pages (`_names_an_ordinary_page`). A missing `seq` in that run is a save that was withdrawn, pruned
+    or moved, which may have changed a declaration, so the answer is unknown.
+    """
+    from .commands import PRODUCT_COMMANDS
+
+    # The page arguments of the commands that set a frontmatter field, as the command registry declares them.
+    page_arguments = sorted({
+        role.argument for command in PRODUCT_COMMANDS if command.sets_any_frontmatter_field
+        for role in command.path_roles if role.value_kind == "path"
+    })
+    extracts = "".join(
+        ", CASE WHEN i.declaration_change IS NOT 0 THEN json_extract(i.arguments, ?) END" for _ in page_arguments)
+    rows = _declaration_query(
+        vault_root, seconds,
+        f"SELECT s.last_seq, i.seq, i.command, i.declaration_change{extracts} "
+        "FROM intake_declaration_state s JOIN intake i ON i.seq BETWEEN ? AND s.last_seq "
+        "WHERE s.id = 1 ORDER BY i.seq LIMIT ?",
+        (*(f'$."{name}"' for name in page_arguments), marker, _DECLARATION_SCAN_ROWS + 1),
+        empty=(), all_rows=True,
+    )
+    if not rows or len(rows) > _DECLARATION_SCAN_ROWS or rows[-1][0] != rows[-1][1]:
+        return None
+    if [row[1] for row in rows] != list(range(marker, rows[-1][1] + 1)):
+        return None
+    for _last, _seq, name, declares, *targets in rows:
+        if declares == 0:
+            continue
+        command = command_named(name)
+        if command is None or not command.sets_any_frontmatter_field:
+            return True
+        named = {role.argument for role in command.path_roles if role.value_kind == "path"}
+        if not named or not all(
+            _names_an_ordinary_page(vault_root, target)
+            for argument, target in zip(page_arguments, targets, strict=True) if argument in named
+        ):
+            return True
+    return False
+
+
 #: The column that keeps `may_change_declaration` for each save, one definition for a new store and an upgraded
 #: one. A writer that does not know the column, such as an earlier release after a rollback, leaves it NULL, and
 #: NULL counts as may change: only a 0 that an acceptance wrote says that a save cannot.
@@ -4620,7 +4705,8 @@ def declaration_changed_since(
 
 
 def _declaration_query(
-    vault_root: Path, seconds: float, sql: str, parameters: Sequence[Any], *, empty: tuple[Any, ...]
+    vault_root: Path, seconds: float, sql: str, parameters: Sequence[Any], *, empty: tuple[Any, ...],
+    all_rows: bool = False,
 ) -> tuple[Any, ...] | None:
     """The one row that `sql` answers within `seconds`, `empty` where no save was ever queued, None where it is
     unknown. The wait to open the store counts: the statement gets only the time that the open left, none at all
@@ -4635,7 +4721,8 @@ def _declaration_query(
                 return None
             conn.execute(f"PRAGMA busy_timeout={math.ceil(remaining * 1000)}")
             _limit_sqlite_work(conn, deadline)
-            row = tuple(conn.execute(sql, parameters).fetchone())
+            answer = conn.execute(sql, parameters)
+            row = tuple(tuple(found) for found in answer.fetchall()) if all_rows else tuple(answer.fetchone())
     except FileNotFoundError:
         row = empty
     except Exception:  # noqa: BLE001 - a queue that cannot be read is an unknown, never an empty one
