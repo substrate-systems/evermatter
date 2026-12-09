@@ -14654,7 +14654,7 @@ class LexicalStore:
                     str(path)
                     for (path,) in conn.execute(
                         # A part page or a frame page carries its owner in `emitted_parent_path`; the owner is the candidate.
-                        # Only the media worker asks, for its own transcript matching, so both reads are the trusted ones.
+                        # Transcript matching asks; its answer decides background work and is not served as store content.
                         f"SELECT owner.path FROM {_fts_pages(conn)} "  # noqa: S608 - fixed clauses and placeholders only
                         f"JOIN {lexical_source(conn, 'pages')} owner ON owner.path = COALESCE(p.emitted_parent_path, p.path) "
                         f"WHERE {' AND '.join(where)} GROUP BY owner.path ORDER BY MIN(fts.rank) LIMIT ?",
@@ -14683,7 +14683,7 @@ class LexicalStore:
                     str(path)
                     for file_type in sorted(file_types)
                     for (path,) in conn.execute(
-                        # Only the media worker asks, for its own transcript matching, so the read is the trusted one.
+                        # A request may use one page only to decide whether to queue transcript matching; the read returns nothing to its caller.
                         f"SELECT path FROM {lexical_source(conn, 'pages')} "  # noqa: S608 - fixed clauses only
                         "WHERE file_type = ? AND path > ? ORDER BY path LIMIT ?",
                         (file_type, after, int(limit)),

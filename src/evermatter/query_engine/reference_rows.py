@@ -619,6 +619,9 @@ def reduce(session, query, bound: dict, inverses: dict | None = None, *,
     combined_rows = execution.resume(combined_rows)
 
     group_rows = [reductions._row(shape, bucket, *state) for (bucket, _), state in ordered]
+    order = reductions.requested_order(query)
+    if order is not None:
+        group_rows = reductions.order_groups(order, group_rows, lambda row: row)
     envelope = {"source": asdict(query.source), "query_version": query.version,
                 "schema_version": manifest.schema.version, "mode": query.mode,
                 "as_of": execution.frozen.isoformat(), "execution_profile": session.limits.profile,

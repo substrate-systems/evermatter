@@ -28,7 +28,6 @@ from . import (
     media_processing,
     metrics,
     privacy_log,
-    project_keys,
     schema,
     vocabulary_recovery,
 )
@@ -55,7 +54,6 @@ CATALOGUE_RECOVERY_MAX_BACKOFF_SECONDS = 60.0
 class ServerRuntime:
     vault_root: Path
     source_schema: Any
-    project_keys_hint: str
     base_url: str
     media_worker: Any | None = None
     file_watcher: Any | None = None
@@ -145,7 +143,6 @@ def initialize_runtime(
     source_schema = schema.load_source_schema(vault_root)
     log.info("vault=%s source_types=%s", vault_root, source_schema.source_types)
 
-    project_keys_hint = project_keys.keys_hint(vault_root)
     try:
         projection_runtime.preactivate_projection_runtime(vault_root)
     except projection_runtime.ProjectionRuntimeUnavailable:
@@ -156,7 +153,6 @@ def initialize_runtime(
     return ServerRuntime(
         vault_root=vault_root,
         source_schema=source_schema,
-        project_keys_hint=project_keys_hint,
         base_url=base_url,
     )
 

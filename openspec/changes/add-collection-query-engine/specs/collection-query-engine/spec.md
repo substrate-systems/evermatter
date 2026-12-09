@@ -112,7 +112,7 @@ Version 1 SHALL support up to 4 explicit sort keys with direction/null placement
 
 ### Requirement: Grouping supports multiple exact aggregates and HAVING
 
-Version 1 SHALL support up to 4 group keys, source-local day/ISO-week/month buckets, 8 named aggregates (`count`, `sum`, `avg`, `min`, `max`, `percentile`, `distinct_count`), each with an optional `where` over the same admitted rows, and HAVING over group keys/aggregate aliases. Percentile SHALL be exact continuous interpolation at `(n-1)*p`, with p in [0,1]. Null/missing SHALL be separate group keys and excluded from field reductions. Empty input SHALL produce zero count/distinct-count, null other aggregates, and no grouped rows. Pre-HAVING groups SHALL cap at 1,000; exceeding it SHALL fail rather than silently trim a reduction. Group pages SHALL default/cap at 50/200.
+Version 1 SHALL support up to 4 group keys, source-local day/ISO-week/month buckets, 8 named aggregates (`count`, `sum`, `avg`, `min`, `max`, `percentile`, `distinct_count`), each with an optional `where` over the same admitted rows, and HAVING over group keys/aggregate aliases. Percentile SHALL be exact continuous interpolation at `(n-1)*p`, with p in [0,1]. Null/missing SHALL be separate group keys and excluded from field reductions. Empty input SHALL produce zero count/distinct-count, null other aggregates, and no grouped rows. Pre-HAVING groups SHALL cap at 1,000; exceeding it SHALL fail rather than silently trim a reduction. Group pages SHALL default/cap at 50/200. `order_by` on a grouped query SHALL accept group keys and aggregate aliases; groups SHALL be ordered by the named keys with group identity as the final tie-breaker, and a continuation SHALL resume after the last returned group in that order, so pages neither repeat nor skip a group. An `order_by` entry the executor cannot honour SHALL be refused, never ignored. A group-limit failure SHALL name only repairs that apply to the query's keys: a bucket or window change only for a bucketed key, otherwise a narrower `where` or a coarser key.
 
 #### Scenario: One grouped query computes several reductions
 - **WHEN** a query groups invented executions by month/status and asks for count, sum, average, median and distinct recipe count with HAVING
@@ -125,6 +125,14 @@ Version 1 SHALL support up to 4 group keys, source-local day/ISO-week/month buck
 #### Scenario: Too many groups are not reported as a complete page
 - **WHEN** admitted input yields 1,001 groups before HAVING
 - **THEN** the result is a typed group-limit failure with no apparently complete aggregates
+
+#### Scenario: Groups are ordered by an aggregate
+- **WHEN** a query groups invented albums by artist, counts them and orders by the count descending with a page of 3
+- **THEN** the first page holds the three artists with the highest counts, ties ordered by artist, and the next page continues from the third without repeating or skipping a group
+
+#### Scenario: A group-limit repair fits the key
+- **WHEN** a query that groups by an unbucketed string field exceeds 1,000 groups
+- **THEN** the failure suggests a narrower `where` or a coarser key and names no day window or bucket
 
 ### Requirement: Joins follow only declared current-item relations
 

@@ -39,11 +39,12 @@ log = logging.getLogger(__name__)
 
 RECENT_ACTIVITY_CAP = 50
 
-SOURCES_BY_TYPE_HEADER = "## By type"
+BY_TYPE_HEADER = "## By type"
+SOURCES_BY_TYPE_HEADER = BY_TYPE_HEADER
 SOURCES_RECENT_HEADER = "## Recent captures"
 INDEX_RECENT_HEADER = "## Recent activity"
 INDEX_COUNTS_HEADER = "## Counts"
-NOTES_BY_TYPE_HEADER = "## By type"
+NOTES_BY_TYPE_HEADER = BY_TYPE_HEADER
 LOG_SEPARATOR = "\n---\n"
 
 
@@ -947,6 +948,62 @@ def _row_tail(tail: str) -> str:
     return f" {tail}" if tail else ""
 
 
+# Hand-written entity rows drift in spacing and count placement; Notes keeps the canonical shape.
+@cache
+def _entities_plain_row_re(folders: tuple[str, ...]) -> re.Pattern[str]:
+    folder_pattern = "|".join(
+        re.escape(folder) for folder in sorted(folders, key=len, reverse=True)
+    )
+    return re.compile(rf"^- (?P<folder>{folder_pattern})(?P<tail>[^\n]*)$", re.IGNORECASE)
+
+
+def _drop_trailing_count(description: str) -> str:
+    """Drop every `(digits)` at the end of a description, with or without a space before it."""
+    while description.endswith(")"):
+        open_paren = description.rfind("(")
+        if open_paren < 0 or not description[open_paren + 1:-1].isdecimal():
+            break
+        description = description[:open_paren].rstrip(" \t")
+    return description
+
+
+def _handwritten_entity_description(tail: str) -> str | None:
+    """Accept folder-row tails: bare, `— description`, `(N)`, `(N) — description` and `— description (N)`.
+
+    A number in brackets that ends a row with no leading count is the row's old count, as the Sources index writes
+    its rows (`- name — description (count)`). It is dropped, never kept as description, because a restricted
+    reader would otherwise read the owner's count of withheld pages out of the description."""
+    tail = tail.rstrip(" \t\r")
+    if not tail:
+        return ""
+    if tail[0] not in " \t—(":
+        return None
+    tail = tail.lstrip(" \t")
+
+    count_before = False
+    if tail.startswith("("):
+        count_before = True
+        close = tail.find(")")
+        if close < 2 or not tail[1:close].isdecimal():
+            return None
+        tail = tail[close + 1:]
+        if tail and tail[0] not in " \t—":
+            return None
+        tail = tail.lstrip(" \t")
+
+    if not tail:
+        return ""
+    if not tail.startswith("—"):
+        return None
+    description = tail[1:].strip(" \t")
+    return description if count_before else _drop_trailing_count(description)
+
+
+_BY_TYPE_HEADING_WORDS = tuple(
+    markdown_relations.heading_key(BY_TYPE_HEADER.removeprefix("## ")).split("_")[:2]
+)
+
+
 def _is_by_type_title(title: str) -> bool:
     """Whether a level-2 heading opens the index's `By type` section.
 
@@ -955,7 +1012,7 @@ def _is_by_type_title(title: str) -> bool:
     that merely starts with the words (`By typeface`) is not the section.
     """
     words = markdown_relations.heading_key(title).split("_")
-    return len(words) >= 2 and words[0] == "by" and words[1].rstrip(":") == "type"
+    return len(words) >= 2 and (words[0], words[1].rstrip(":")) == _BY_TYPE_HEADING_WORDS
 
 
 def _count_notes_by_subfolder(
@@ -1222,12 +1279,14 @@ def _refresh_entities_subindex_text(
 
     With ``shown_types``, a plain row of any other entity type is left out, and no other type is added as missing."""
     registry = registry or core_registry()
+    folders = tuple(item.folder for item in registry.active_definitions)
     pattern = _entities_bullet_re(
         managed_join(""),
         registry.core_version,
         registry.extension_hash,
-        tuple(item.folder for item in registry.active_definitions),
+        folders,
     )
+    handwritten_row = _entities_plain_row_re(folders)
 
     lines = text.split("\n")
     headings = list(markdown_relations.iter_headings(lines))
@@ -1264,23 +1323,42 @@ def _refresh_entities_subindex_text(
             rest = legacy.group("rest") or ""
             return _plain_row(folder, actual, rest)
         plain = _PLAIN_FOLDER_BULLET.fullmatch(line)
-        if plain is None:
-            return line
-        # The legacy branch above reads a type row anywhere on the page, so a plain row is refreshed and filtered
-        # anywhere too, which keeps a row converted outside `By type` from holding the owner's count. Only a row
-        # inside the section counts as present, so a row elsewhere never stops the section's missing rows.
         in_section = section_start is not None and section_start < index < section_end
-        definition = registry.by_folder.get(plain.group("name").casefold())
-        if definition is None:
+        if plain is not None:
+            # The legacy branch above reads a type row anywhere on the page, so a plain row is refreshed and
+            # filtered anywhere too, which keeps a row converted outside `By type` from holding the owner's count.
+            # Only a row inside the section counts as present, so a row elsewhere never stops the section's
+            # missing rows. The name is stripped because a hand edit can leave spaces before the count.
+            definition = registry.by_folder.get(plain.group("name").strip().casefold())
+            if definition is not None:
+                if in_section:
+                    present.add(definition.folder.casefold())
+                if shown_types is not None and definition.id not in shown_types:
+                    return None
+                actual = counts_by_type.get(definition.id, 0)
+                return _plain_row(definition.folder, actual, plain.group("rest") or "")
+
+        handwritten = handwritten_row.match(line)
+        if handwritten is not None:
+            description = _handwritten_entity_description(handwritten.group("tail"))
+            definition = registry.by_folder.get(handwritten.group("folder").casefold())
+            if description is not None and definition is not None:
+                # A hand-written row names a type like a plain one, so a restricted view decides it the same way.
+                if shown_types is not None and definition.id not in shown_types:
+                    return None
+                if in_section:
+                    present.add(definition.folder.casefold())
+                    actual = counts_by_type.get(definition.id, 0)
+                    return _plain_row(definition.folder, actual, f"— {description}" if description else "")
+                if shown_types is None:
+                    # A bullet under another heading (`- People — follow up`) is the owner's prose, not a type row.
+                    # Giving it a count would make it a row that a restricted reader's filter keeps.
+                    return line
+        if plain is not None and shown_types is not None:
             # No link decides a plain row of a name that no active type answers (a type the registry has since
             # dropped or renamed), so a restricted view drops it wherever it sits.
-            return None if shown_types is not None else line
-        if in_section:
-            present.add(definition.folder.casefold())
-        if shown_types is not None and definition.id not in shown_types:
             return None
-        actual = counts_by_type.get(definition.id, 0)
-        return _plain_row(definition.folder, actual, plain.group("rest") or "")
+        return line
 
     # A left-out row stays as None until the end, so that section_end still indexes the lines.
     refreshed_lines = [_bullet_line(i, line) for i, line in enumerate(lines)]
@@ -1360,7 +1438,7 @@ def compute_subindex_writes(
     with call_spans.span("indexes.stored_folder_counts"):
         stored_folders = _stored_index_folders(*count_dirs, vault_root=vault_root, only=areas.only) or {}
 
-    with call_spans.span("indexes.source_census"):
+    with call_spans.span("indexes.listing_counts"):
         counts = _listing_counts(
             vault_root, areas, stored_folders, home_set=home_set, registry=entity_registry,
             sources_counts=sources_counts,

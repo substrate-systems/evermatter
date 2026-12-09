@@ -136,11 +136,15 @@ def changed_test_groups(
     """Matrix entries that split `modules` into groups of at most `_GROUP_SECONDS`.
 
     Group `i` of `k` runs as shard `i` with `--splits=k`; pytest-split balances
-    the groups by the same durations. A module without measurements counts as zero.
-    The count never exceeds the tier's shards, so a group carries at most a shard's load.
+    the groups by the same durations. A module without measurements counts as a whole group:
+    its cost is unknown, and counting it as zero once put a slow new module in one group that
+    overran the session timeout. The count never exceeds the tier's shards, so a group carries
+    at most a shard's load.
     """
     chosen = set(modules)
+    measured = {node.split("::", 1)[0] for node in durations}
     seconds = sum(time for node, time in durations.items() if node.split("::", 1)[0] in chosen)
+    seconds += _GROUP_SECONDS * len(chosen - measured)
     groups = min(shards, max(1, math.ceil(seconds / _GROUP_SECONDS)))
     return [
         {"python-version": python, "shard": group, "splits": groups, "selection": f"changed tests {group}/{groups}"}

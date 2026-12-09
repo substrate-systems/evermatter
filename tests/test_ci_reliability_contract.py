@@ -828,10 +828,12 @@ def test_change_scope_runs_the_pull_requests_own_test_modules_in_measured_groups
 
     assert decision["docs_only"] == "false"
     assert decision["changed_tests"] == "tests/store/test_added.py tests/test_changed.py"
-    # 1400 measured seconds need two groups; the unchanged module's time does not count.
+    # 1400 measured seconds need two groups and the unmeasured added module a third; the unchanged
+    # module's time does not count.
     assert json.loads(decision["core_matrix"]) == [
-        {"python-version": "3.11", "shard": 1, "splits": 2, "selection": "changed tests 1/2"},
-        {"python-version": "3.11", "shard": 2, "splits": 2, "selection": "changed tests 2/2"},
+        {"python-version": "3.11", "shard": 1, "splits": 3, "selection": "changed tests 1/3"},
+        {"python-version": "3.11", "shard": 2, "splits": 3, "selection": "changed tests 2/3"},
+        {"python-version": "3.11", "shard": 3, "splits": 3, "selection": "changed tests 3/3"},
     ]
     assert json.loads(decision["harness_matrix"]) == []
 
@@ -972,6 +974,19 @@ def test_change_scope_builds_each_events_test_matrices(
         for entry in shards:
             # A split count above the runtime's shard count leaves groups that no job runs.
             assert entry["splits"] == sum(other["python-version"] == entry["python-version"] for other in shards)
+
+
+def test_an_unmeasured_changed_module_gets_a_group_of_its_own() -> None:
+    """Catches a new module with no recorded durations counted as free, so a slow one shares one group
+    with every other changed module and overruns the session timeout."""
+    scope = _load_change_scope()
+    durations = {"tests/test_known.py::test_a": 10.0}
+
+    measured = scope.changed_test_groups(["tests/test_known.py"], "3.11", durations, 24)
+    with_new = scope.changed_test_groups(["tests/test_known.py", "tests/test_new.py"], "3.11", durations, 24)
+
+    assert len(measured) == 1
+    assert len(with_new) == 2
 
 
 @pytest.mark.timeout(300)
