@@ -37,7 +37,7 @@ Before the ticket is spent, `prepare_upload` requires room for the commit's peak
 
 ### D7. The gateway's own pool and limits
 
-Session and exchange requests take slots from their own in-flight pool and rate bucket, apart from MCP's, so parts sent back to back for hours never starve MCP calls. The limits:
+Session requests take slots from their own in-flight pool and rate bucket, apart from MCP's, so parts sent back to back for hours never starve MCP calls. The limits:
 
 | Where | Limit |
 |---|---|
@@ -51,13 +51,9 @@ Session and exchange requests take slots from their own in-flight pool and rate 
 
 A busy answer is a 429 with `Retry-After`. A part that the idle bound ends keeps the bytes that arrived, and the client resumes from the cell's offset.
 
-### D8. The claim exchange relay
-
-`POST /upload/exchange` carries a Cloud-enveloped claim in its bearer and no body. The gateway signs a proof of purpose `upload-exchange` bound to the claim's SHA-256, adds a fresh route capsule so the cell can envelope the ticket it mints, and relays the contract's answer headers and the cell's small JSON. The cell's exchange route belongs to `keep-a-sandbox-file-in-one-step`, which registers it on Cloud; until then the relay answers the cell's 404.
-
 ## Wire contract
 
-`infra/contracts/cloud-upload-sessions-v1.json` is the one place for paths, headers and their two spellings, the relative `Location`, envelope prefixes, the ticket each envelope maps to, proof purposes with their exact fields, the capsule's fields and life, the composite secret's grammar, the exchange request, and the relay rules. The cell's tests and the gateway's tests both load it, and the gateway's test compares each of its wire constants with it; Substrate keeps a copy under its drift check.
+`infra/contracts/cloud-upload-sessions-v1.json` is the one place for paths, headers and their two spellings, the relative `Location`, envelope prefixes, the ticket each envelope maps to, proof purposes with their exact fields, the capsule's fields and life, the composite secret's grammar, and the relay rules. The cell's tests and the gateway's tests both load it, and the gateway's test compares each of its wire constants with it; Substrate keeps a copy under its drift check.
 
 ## Risks
 

@@ -96,12 +96,12 @@ serve sessions; each must also be in `uploadCellIds`. It is empty by default.
 | Gateway | `EXOMEM_CLOUD_UPLOAD_SESSIONS_ENABLED=true` once `cellIds` is not empty. |
 | cellctl | `CELLCTL_UPLOAD_SESSION_CELL_IDS` and `CELLCTL_UPLOAD_SESSION_MAX_BYTES` (`maxGiB` × 2^30). cellctl refuses to start when a listed cell is not an upload cell. |
 | Listed cell | `EXOMEM_CLOUD_UPLOAD_SESSIONS=1` and `EXOMEM_UPLOAD_SESSION_MAX_BYTES`. |
-| Ingress | `PathPrefix(/upload/sessions)` and `Path(/upload/exchange)` with only the trusted-ingress header — no body limit or buffering, the `/upload` rule's shape. |
+| Ingress | `PathPrefix(/upload/sessions)` with only the trusted-ingress header — no body limit or buffering, the `/upload` rule's shape. |
 
 A listed cell issues session handoffs at once, and an older gateway answers
 them 404, so the agent's upload fails. Roll out in this order:
 
-1. Release the gateway that serves `/upload/sessions` and `/upload/exchange`.
+1. Release the gateway that serves `/upload/sessions`.
 2. Set `cellIds` to the canary cell alone and upgrade the chart. cellctl restarts that cell once.
 3. Send a file of at least 1 GiB through an agent, with one interruption, and compare its SHA-256.
 4. Add the other upload cells to `cellIds` and upgrade the chart.

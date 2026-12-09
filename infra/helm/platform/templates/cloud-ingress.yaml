@@ -262,16 +262,6 @@ spec:
         - name: exomem-cloud-gateway
           port: 8080
           serversTransport: exomem-cloud-gateway
-    # The session-claim exchange. The claim rides in the bearer and the gateway forwards no body
-    # to the cell, so it keeps the /upload rule's shape.
-    - kind: Rule
-      match: {{ include "exomem.cloudHostMatch" . }} && Path(`/upload/exchange`) && Method(`POST`)
-      middlewares:
-        - name: exomem-cloud-trusted-ingress
-      services:
-        - name: exomem-cloud-gateway
-          port: 8080
-          serversTransport: exomem-cloud-gateway
 {{- end }}
     # The gateway's original download route. It checks the caller's access token and signs a
     # per-request proof before it contacts the cell, and it streams the body back unbuffered.

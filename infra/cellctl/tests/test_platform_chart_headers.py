@@ -1585,13 +1585,10 @@ def test_upload_sessions_render_the_switch_the_cap_and_the_routes() -> None:
     assert cellctl_env["CELLCTL_UPLOAD_SESSION_MAX_BYTES"]["value"] == str(10 * 2**30)
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
     (sessions,) = [route for route in routes if "/upload/sessions" in route["match"]]
-    (exchange,) = [route for route in routes if "/upload/exchange" in route["match"]]
     assert sessions["match"] == "Host(`mcp.example.test`) && PathPrefix(`/upload/sessions`)"
-    assert exchange["match"] == "Host(`mcp.example.test`) && Path(`/upload/exchange`) && Method(`POST`)"
-    for route in (sessions, exchange):
-        # The trusted-ingress header only, the /upload rule's shape: no body limit or buffering.
-        assert route["middlewares"] == [{"name": "exomem-cloud-trusted-ingress"}]
-        assert route["services"] == [CLOUD_GATEWAY_SERVICE]
+    # The trusted-ingress header only, the /upload rule's shape: no body limit or buffering.
+    assert sessions["middlewares"] == [{"name": "exomem-cloud-trusted-ingress"}]
+    assert sessions["services"] == [CLOUD_GATEWAY_SERVICE]
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
@@ -1602,8 +1599,7 @@ def test_upload_sessions_render_nothing_by_default() -> None:
     assert "CELLCTL_UPLOAD_SESSION_CELL_IDS" not in cellctl_env
     assert "CELLCTL_UPLOAD_SESSION_MAX_BYTES" not in cellctl_env
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
-    assert not any("/upload/sessions" in route["match"] or "/upload/exchange" in route["match"]
-                   for route in routes)
+    assert not any("/upload/sessions" in route["match"] for route in routes)
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")

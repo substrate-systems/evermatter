@@ -279,7 +279,7 @@ def _origin(claims: Mapping[str, Any]) -> Origin:
 
 def verify_request(
     headers: Mapping[str, str], *, ticket: str | None = None, download_path: str | None = None,
-    session_id: str | None = None, claim: str | None = None,
+    session_id: str | None = None,
 ) -> RequestOrigin | None:
     """Verify the gateway's proof for this request, or None.
 
@@ -289,13 +289,10 @@ def verify_request(
     refused. An upload needs a proof that names the exact ticket it carries. A
     download needs a proof that names the exact path it requests; there is no
     ticket, so each GET carries its own proof. A session request needs the
-    `upload-session` proof for the session in its path, and an exchange the
-    `upload-exchange` proof for its claim; both are checked before any body read.
+    `upload-session` proof for the session in its path, checked before any body read.
     """
     if session_id is not None:
         extra = {"session_id"}
-    elif claim is not None:
-        extra = {"claim_sha256"}
     elif ticket is not None:
         extra = {"ticket_sha256"}
     elif download_path is not None:
@@ -310,14 +307,6 @@ def verify_request(
         return None
     if session_id is not None:
         if proof["purpose"] != "upload-session" or proof["session_id"] != session_id:
-            return None
-        return RequestOrigin(_origin(proof), None)
-    if claim is not None:
-        try:
-            digest = hashlib.sha256(claim.encode("ascii")).hexdigest()
-        except UnicodeError:
-            return None
-        if proof["purpose"] != "upload-exchange" or proof["claim_sha256"] != digest:
             return None
         return RequestOrigin(_origin(proof), None)
     if download_path is not None:

@@ -201,8 +201,7 @@ def test_proof_field_sets_equal_the_contract():
     common = set(contract["proofs"]["common_fields"])
     assert contract["proofs"]["audience"] == "exomem-cloud-origin"
     assert contract["proofs"]["lifetime_seconds"] == cloud_origin._PROOF_LIFETIME
-    for purpose, extra in (("upload", {"ticket_sha256"}), ("upload-session", {"session_id"}),
-                           ("upload-exchange", {"claim_sha256"})):
+    for purpose, extra in (("upload", {"ticket_sha256"}), ("upload-session", {"session_id"})):
         assert common | set(contract["proofs"]["purposes"][purpose]["fields"]) == (
             set(cloud_origin._PROOF_FIELDS) | extra), purpose
     assert set(contract["session_capsule"]["fields"]) == common | {"session_id"}

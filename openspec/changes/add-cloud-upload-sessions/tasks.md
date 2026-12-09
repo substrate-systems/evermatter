@@ -1,6 +1,6 @@
 ## 1. Contract
 
-- [x] 1.1 Add `infra/contracts/cloud-upload-sessions-v1.json` with paths, headers and their spellings, the relative `Location`, envelopes, ticket mapping, proof purposes and fields, capsule fields and life, the composite secret grammar and the exchange request. Verify: the cell's tests and the gateway's tests both load it.
+- [x] 1.1 Add `infra/contracts/cloud-upload-sessions-v1.json` with paths, headers and their spellings, the relative `Location`, envelopes, ticket mapping, proof purposes and fields, capsule fields and life, and the composite secret grammar. Verify: the cell's tests and the gateway's tests both load it.
 
 ## 2. Cell
 
@@ -13,12 +13,12 @@
 
 ## 3. Gateway (Substrate)
 
-- [ ] 3.1 Serve the session routes and the exchange relay, with the session capsule, the composite secret, the proofs, the relative `Location`, both header spellings, the re-key reply, streaming parts, a 65 MiB declared-body refusal and a 60-second part idle bound. Verify: Substrate tests refuse another session's id, another cell and a revoked login before contacting the cell.
-- [ ] 3.2 Give session and exchange traffic its own in-flight pool, counted per tenant, and rate bucket, with `Retry-After` on a busy answer. Verify: a full upload pool leaves MCP calls admitted.
+- [ ] 3.1 Serve the session routes, with the session capsule, the composite secret, the proofs, the relative `Location`, both header spellings, the re-key reply, streaming parts, a 65 MiB declared-body refusal and a 60-second part idle bound. Verify: Substrate tests refuse another session's id, another cell and a revoked login before contacting the cell.
+- [ ] 3.2 Give session traffic its own in-flight pool, counted per tenant, and rate bucket, with `Retry-After` on a busy answer. Verify: a full upload pool leaves MCP calls admitted.
 
 ## 4. Platform
 
-- [x] 4.1 Add `cloudGateway.uploadSessions` to the chart, render the cell and gateway settings, and add the ingress rule for `/upload/sessions` and `/upload/exchange`. Verify: chart tests render the listed cells only, nothing by default, and cellctl refuses a listed cell that is not an upload cell.
+- [x] 4.1 Add `cloudGateway.uploadSessions` to the chart, render the cell and gateway settings, and add the ingress rule for `/upload/sessions`. Verify: chart tests render the listed cells only, nothing by default, and cellctl refuses a listed cell that is not an upload cell.
 - [x] 4.2 Update `docs/runbooks/cloud-upload-handoff.md`: the cell list, the canary-first rollout, the undo order and key rotation. Verify: the runbook check passes.
 
 ## 5. Proof
