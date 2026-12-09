@@ -321,7 +321,7 @@ The release verifier is a CronJob in `exomem-release-policy` that runs every fiv
    ```
 
    Expected result: the last command prints nothing. List here the same `ghcr.io` repositories as `cellctl.cellImageRepositories`. A repository in only one of the two lists is refused or never checked, and neither case widens the verifier's rights.
-2. Set `releaseVerifier.image` to the digest in the release's verifier attestation asset. The asset is named `exomem-image-release-verifier-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Check the digest with `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-release-verifier@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
+2. Set `releaseVerifier.image` to the digest in the release's verifier attestation asset. The asset is named `evermatter-image-release-verifier-<commit>-<digest>-<run>-<attempt>.sigstore.json`; a release cut before the name switch names it `exomem-image-release-verifier-...`. Check the digest with `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-release-verifier@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
 3. The first release that publishes the verifier image creates a new `evermatter-release-verifier` package. The verifier CronJob has no image pull secret, so set the package's visibility to public in the organisation's GitHub package settings before the first Job runs.
 4. Set `releaseVerifier.enabled` to `true` and upgrade the release.
 5. After five minutes, list the verifier's Jobs.

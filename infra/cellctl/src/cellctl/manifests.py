@@ -136,6 +136,7 @@ MEDIA_COLLECTOR_FILE = "collector-credential"
 MEDIA_COLLECTOR_CREDENTIAL_ENV = "EXOMEM_MEDIA_EDGE_COLLECTOR_CREDENTIAL_FILE"
 RUNTIME_UID = 10001
 RUNTIME_GID = 10001
+# The exomem.io/ label domain is kept on purpose (rename-stored-identifiers-to-evermatter D7); do not search-and-replace it.
 JOB_KIND_LABEL = "exomem.io/cell-job"
 # add-cloud-media-store D8: the export's three steps. The upload and the
 # verification keep the plain export kind and its egress.
