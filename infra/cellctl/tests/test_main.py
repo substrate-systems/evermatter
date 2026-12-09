@@ -194,6 +194,7 @@ def test_the_cell_alert_thresholds_load_from_the_environment_the_chart_renders(m
     monkeypatch.setenv("CELLCTL_ROLLOUT_HELD_WARN_SECONDS", "700")
     monkeypatch.setenv("CELLCTL_ROLLOUT_STALLED_WARN_SECONDS", "800")
     monkeypatch.setenv("CELLCTL_CANARY_WAIT_WARN_SECONDS", "900")
+    monkeypatch.setenv("CELLCTL_ETCD_SNAPSHOT_WARN_AGE_SECONDS", "5400")
 
     assert main.build_cluster_config().alert_thresholds == AlertThresholds(
         unavailable_after=timedelta(seconds=1234),
@@ -202,6 +203,7 @@ def test_the_cell_alert_thresholds_load_from_the_environment_the_chart_renders(m
         rollout_held_after=timedelta(seconds=700),
         rollout_stalled_after=timedelta(seconds=800),
         canary_wait_after=timedelta(seconds=900),
+        etcd_snapshot_stale_after=timedelta(seconds=5400),
     )
 
 
@@ -343,9 +345,10 @@ def test_cellctl_refuses_a_default_range_that_overlaps_the_backup_window(monkeyp
 
 @pytest.mark.parametrize("name", [
     "CELLCTL_ROLLOUT_HELD_WARN_SECONDS", "CELLCTL_ROLLOUT_STALLED_WARN_SECONDS", "CELLCTL_CANARY_WAIT_WARN_SECONDS",
+    "CELLCTL_ETCD_SNAPSHOT_WARN_AGE_SECONDS",
 ])
-def test_cellctl_refuses_to_start_without_a_rollout_alert_threshold(monkeypatch, name: str) -> None:
-    # automate-cloud-releases D8: catches a deploy whose rollout alerts are silently off.
+def test_cellctl_refuses_to_start_without_a_rollout_or_snapshot_alert_threshold(monkeypatch, name: str) -> None:
+    # automate-cloud-releases D8: catches a deploy whose rollout and etcd snapshot alerts are silently off.
     monkeypatch.delenv(name)
 
     with pytest.raises(ValueError, match=name):
