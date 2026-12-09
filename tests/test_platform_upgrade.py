@@ -825,6 +825,22 @@ def test_a_webhook_that_selects_the_restore_helper_pod_counts(
     assert "A Ready Kyverno removes them" in capsys.readouterr().out
 
 
+def test_the_shared_selector_evaluator_is_exact_on_the_labels_it_is_given_and_stops_on_an_unknown_operator() -> None:
+    """Defect: the image floor census and the webhook check once held two evaluators; the census needs the
+    API server's exact answer for the namespaces a binding admits, and an operator it cannot read must not
+    read as a match."""
+    labels = {"exomem.io/cloud-cell": "a", "tier": "x"}
+    match = lambda selector: pu.selector_matches(selector, labels, "census")  # noqa: E731
+
+    assert match(None) and match({})
+    assert match({"matchLabels": {"tier": "x"}, "matchExpressions": [{"key": "tier", "operator": "In", "values": ["x"]}]})
+    assert not match({"matchLabels": {"tier": "y"}})
+    assert not match({"matchExpressions": [{"key": "tier", "operator": "NotIn", "values": ["x"]}]})
+    assert not match({"matchExpressions": [{"key": "tier", "operator": "DoesNotExist"}]})
+    with pytest.raises(pu.Stop, match="unknown operator Gt"):
+        match({"matchExpressions": [{"key": "tier", "operator": "Gt", "values": ["1"]}]})
+
+
 def test_a_failing_cell_label_render_stops_the_upgrade_before_anything_is_applied(
     tmp_path: Path, capsys, qualified_upgrade
 ) -> None:

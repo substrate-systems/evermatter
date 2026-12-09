@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 import pytest
 from evermatter import cloud_export_protocol as export_protocol
 from evermatter import cloud_import_registration as registration
+from evermatter import cloud_storage_binding
 
 from cellctl import export_layout, manifests
 from cellctl.exports import ExportRow, ExportSize
@@ -330,6 +331,12 @@ def test_a_protected_export_job_is_the_pod_that_the_executor_admits(step: str) -
     secret_refs = {(e["valueFrom"]["secretKeyRef"]["name"], e["valueFrom"]["secretKeyRef"]["key"])
                    for e in container["env"] if "secretKeyRef" in e.get("valueFrom", {})}
     assert "--part-url" not in container["command"] and secret_refs <= {("cell-credentials", "backed-up")}
+
+
+def test_the_executors_cell_namespace_label_is_the_one_cellctl_renders() -> None:
+    """Defect: the executor reads its own copy of the label, so a rename in cellctl makes it refuse every cell's
+    storage binding as "not the cell's namespace"."""
+    assert cloud_storage_binding._CELL_LABEL == manifests.CLOUD_CELL_LABEL
 
 
 def test_the_layouts_part_bound_is_the_protocols() -> None:
