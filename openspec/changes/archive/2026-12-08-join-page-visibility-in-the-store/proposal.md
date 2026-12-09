@@ -49,14 +49,14 @@ None.
 
 ### Modified Capabilities
 
-- `canonical-vault-store`: a stored page has a scope-set row under a currency proof, one stale route with named exceptions, governed views over an admitted view bound to each connection, a staged authorizer, and limits and cuts that depend on no withheld row. This spec exists only as a delta of the unarchived change `make-vault-store-canonical`, so this change adds requirements and does not modify one.
+- `canonical-vault-store`: a stored page has a scope-set row under a currency proof, one stale route with named exceptions, governed views over an admitted view bound to each connection, a staged authorizer, and limits and cuts that depend on no withheld row. This spec exists only as a delta of the unarchived change `make-vault-store-canonical`, so this change adds requirements and does not modify one. Those requirements moved into the `canonical-vault-store` delta of `make-vault-store-canonical`, which creates that capability whole when it archives.
 - `governance-kernel`: the requirement "Query-time scope membership" allows a derived scope set in store mode under an epoch. Unresolved membership is never stored as empty, and a blocked policy writes no row. A conflicted policy writes rows. New requirements state that a restricted read equals the vault without the withheld pages, and that no caller verdict is stored.
 
 - `epistemic-graph`: a MODIFIED copy of the requirement "Derived Epistemic Graph Sidecar" carries the scenario "Restricted store reads retain scalar admission parity", amended. A stored scope set under its currency proof and the per-view link resolution now count as ways to meet it, and a part, frame or inheriting page without a current row is withheld. The copy is long, so it carries a strict-gate baseline key, as "Query-time scope membership" does.
 
 - `video-scene-frames`: a MODIFIED copy of the requirement "Find Groups Frames Under the Parent Video" adds one exception. For a filtering caller in store mode, a withheld frame lends its parent video no match.
 
-This change archives after `make-vault-store-canonical`, because both its `canonical-vault-store` and its `epistemic-graph` delta build on specs that only that change creates.
+Its `canonical-vault-store` requirements ride the delta of `make-vault-store-canonical`, which creates that capability, and its `epistemic-graph` amendment is carried in that change's refreshed MODIFIED block.
 
 ## Impact
 

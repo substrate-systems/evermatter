@@ -74,6 +74,8 @@ META_LINEAGE = "lineage"
 META_FORKS = "forks"
 META_COMMIT_SEQ = "commit_seq"
 META_STORE_HEAD_HASH = "store_head_hash"
+# A random token that every ``store_mode.revision`` update replaces, so two stores never share a revision's name.
+META_REVISION_TOKEN = "revision_token"
 META_LAST_PUBLISHED_REPLICA_SHA256 = "last_published_replica_sha256"
 META_PENDING_REPLICA_PUBLICATION = "pending_replica_publication"
 META_PUBLISHED_REPLICA_HEAD = "published_replica_head"
@@ -1090,6 +1092,19 @@ def _migrate_to_15(conn: sqlite3.Connection) -> None:
 
 _TRIGGERS_V15 = _append_only_triggers("store_audit")
 
+#: A trigger, not a revision: every statement that moves the store revision names it anew, and a release without it
+#: reads and writes the same rows. It lives with the idempotent statements, so a store of any schema from 15 gets it.
+_TRIGGERS_REVISION_TOKEN = (
+    f"""
+    CREATE TRIGGER IF NOT EXISTS store_mode_revision_token AFTER UPDATE OF revision ON store_mode
+    BEGIN
+      -- Delete then insert, not INSERT OR REPLACE: an outer upsert's conflict policy overrides the trigger's.
+      DELETE FROM store_meta WHERE key = '{META_REVISION_TOKEN}';
+      INSERT INTO store_meta(key, value) VALUES ('{META_REVISION_TOKEN}', lower(hex(randomblob(16))));
+    END
+    """,
+)
+
 
 def _migrate_to_16(conn: sqlite3.Connection) -> None:
     """Give the store-mode read path what it needs: a page mtime and two covering indexes.
@@ -1581,6 +1596,7 @@ def ensure_schema(conn: Connection) -> int:
                               *(_TRIGGERS_V9 if target >= 9 else ()), *(_TRIGGERS_V10 if target >= 10 else ()),
                               *(_TRIGGERS_V14 if target >= 14 else ()),
                               *(_TRIGGERS_V15 if target >= 15 else ()),
+                              *(_TRIGGERS_REVISION_TOKEN if target >= VAULT_STORE_SCHEMA_VERSION else ()),
                               *(_TRIGGERS_V18 if target >= 18 else ()),
                               *(_TRIGGERS_TIMELINE if target >= TIMELINE_SCHEMA_VERSION else ())):
                 raw.execute(statement)
