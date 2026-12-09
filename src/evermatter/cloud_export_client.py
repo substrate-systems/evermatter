@@ -24,6 +24,7 @@ from .cloud_import_client import (
     CloudImportClientConfig,
     add_endpoint_arguments,
     authorized_api_client,
+    safe_code,
     server_code,
 )
 
@@ -322,15 +323,13 @@ def _given_endpoint_args(actions: list[argparse.Action], args: argparse.Namespac
     return endpoint_args
 
 
-# The Cloud export protocol fixes these display states. A message names only one of them, because the
-# owner may paste the advice that follows it, and the state comes from the Cloud, which this client does not trust.
-_DISPLAY_STATES = frozenset({"none", "packing", "ready", "failed", "expired"})
-
-
 def _shown_state(display: dict) -> str:
-    """The export's state as a message may print it: a protocol state, or a plain unknown."""
-    state = display.get("state")
-    return state if state in _DISPLAY_STATES else "in a state this client does not know"
+    """The export's state as a message may print it: a protocol token, or a plain unknown.
+
+    The state comes from the Cloud, which this client does not trust, and the owner may paste the
+    advice that follows it, so free text never reaches the message.
+    """
+    return safe_code(display.get("state")) or "in a state this client does not know"
 
 
 def _replacement_effects(display: dict) -> list[str]:

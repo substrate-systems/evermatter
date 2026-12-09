@@ -1,7 +1,10 @@
 """The Cloud cell id format keeps one definition: the key custodian's.
 
-Helm, Terraform, Ansible, shell and the runbooks cannot import Python, so they hold copies; Python code
-imports keycustodian.cells.CELL_ID_RE instead.
+Helm, Terraform, Ansible, shell, the runbooks and the vectors contract cannot import Python, so they hold
+copies, and some tests assert on those copies. This test keeps every copy in those trees equal to
+keycustodian.cells.CELL_ID_RE. It finds a copy by its character class, so it catches a copy whose length
+drifts, not one whose class is rewritten. src/evermatter/cloud_cell.py keeps its own copy, which a cellctl test
+(infra/cellctl/tests/test_manifests.py) keeps equal.
 """
 
 from __future__ import annotations
@@ -31,12 +34,13 @@ def test_every_copy_of_the_cell_id_format_is_the_custodians() -> None:
     """Defect: one layer's copy drifts, so it admits or refuses ids that the custodian mints differently."""
     listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", *_CELL_ID_TREES],
                             check=True, capture_output=True).stdout
-    copies, drifted = 0, []
+    holders, drifted = set(), []
     for name in filter(None, listed.decode().split("\0")):
         for found in _COPY.findall((ROOT / name).read_bytes()):
-            copies += 1
+            holders.add(name)
             if found.decode() != CELL_ID_RE.pattern:
                 drifted.append(f"{name}: {found.decode()}")
 
-    assert copies, "no copy found: the search no longer reaches the chart, so it proves nothing"
+    # The custodian's own definition is in these trees, so the check names a copy it must reach.
+    assert "infra/helm/platform/values.schema.json" in holders, "the search no longer reaches the chart"
     assert drifted == []
