@@ -49,3 +49,57 @@ def test_score_pairs_arms_over_more_than_twenty_cases(tmp_path):
     assert cer["n"] == 21
     assert cer["protocol_interval"]["method"] == "bootstrap"
     assert cer["protocol_interval"]["lo"] < cer["mean"] < cer["protocol_interval"]["hi"]
+
+
+def speech(language: str, start: float, end: float, text: str) -> dict:
+    return {"kind": "speech", "language": language, "config": language, "start": start, "end": end, "reference_text": text}
+
+
+def test_within_keeps_cases_whose_every_speech_language_is_in_the_file(tmp_path):
+    def case(case_id, *regions):
+        truth = {"duration_seconds": 10.0, "regions": list(regions)}
+        return run.Case(case_id, "any", tmp_path / f"{case_id}.wav", truth)
+
+    cases = [
+        case("estonian", speech("et", 0, 5, "tere")),
+        case("estonian-english", speech("et", 0, 5, "tere"), speech("en", 5, 10, "hello")),
+        case("estonian-hindi", speech("et", 0, 5, "tere"), speech("hi", 5, 10, "namaste")),
+        case("noise-only", {"kind": "noise", "start": 0, "end": 10}),
+    ]
+    languages = tmp_path / "languages.json"
+    languages.write_text(json.dumps({"languages": ["en", "et"]}), encoding="utf-8")
+
+    within = run.within_languages(cases, languages, one_language=False)
+    one_language = run.within_languages(cases, languages, one_language=True)
+
+    assert [c.case_id for c in within] == ["estonian", "estonian-english"]
+    assert [c.case_id for c in one_language] == ["estonian"]
+
+
+def test_an_arm_without_language_labels_scores_no_language_metrics_not_zero():
+    truth = {"duration_seconds": 10.0, "regions": [speech("et", 0, 5, "tere hommikust"), speech("en", 5, 10, "good morning")]}
+    segments = [{"start": 0.0, "end": 5.0, "text": "tere hommikust"}, {"start": 5.0, "end": 10.0, "text": "good morning"}]
+    unlabelled = {"language_labels": False, "segments": [{**s, "language": None} for s in segments]}
+    labelled = {"segments": [{**segments[0], "language": "et"}, {**segments[1], "language": "et"}]}
+
+    without = run.score_case(truth, unlabelled)["metrics"]
+    with_labels = run.score_case(truth, labelled)["metrics"]
+
+    assert without["cer"] == 0.0
+    assert without["wrong_language_share"] is None
+    assert without["switch_found_rate"] is None and without["switch_error_s"] is None
+    assert with_labels["wrong_language_share"] == 0.5  # the English half is labelled Estonian
+    assert with_labels["switch_found_rate"] == 0.0
+
+
+def test_passage_cer_reads_only_the_regions_outside_the_host_language():
+    host_first = {"duration_seconds": 12.0, "regions": [speech("et", 0, 4, "tere"), speech("en", 4, 6, "cat"),
+                                                       speech("et", 6, 12, "head aega")]}
+    record = {"segments": [{"start": 0.0, "end": 12.0, "text": "tere dog head aega", "language": "et"}]}
+    one_language = {"duration_seconds": 4.0, "regions": [speech("et", 0, 4, "tere")]}
+
+    metrics = run.score_case(host_first, record)["metrics"]
+
+    assert metrics["passage_cer"] > metrics["cer"] > 0.0  # every edit sits in the English passage
+    assert run.score_case(one_language, {"segments": [{"start": 0.0, "end": 4.0, "text": "tere", "language": "et"}]}
+                          )["metrics"]["passage_cer"] is None

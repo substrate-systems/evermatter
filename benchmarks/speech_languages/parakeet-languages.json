@@ -1,0 +1,10 @@
+{
+ "description": "The languages of Parakeet TDT 0.6B v3 (arm PK), copied from the `language` list of its model card's front matter at the pinned revision. Every code here is also the Whisper code that case truth uses. run.py's --within selects the cases whose every truth speech language is in `languages`.",
+ "model": {
+  "source": "nvidia/parakeet-tdt-0.6b-v3",
+  "revision": "541d1f99c6b0c3cd0b11a95167540bb8edefd82b",
+  "license": "CC-BY-4.0"
+ },
+ "languages": ["en", "es", "fr", "de", "bg", "hr", "cs", "da", "nl", "et", "fi", "el", "hu", "it", "lv", "lt", "mt", "pl",
+               "pt", "ro", "sk", "sl", "sv", "ru", "uk"]
+}

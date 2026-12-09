@@ -44,6 +44,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 # `python -I` (the documented way to run this on downloaded audio) drops the script's own folder from sys.path.
 sys.path.insert(0, str(HERE))
+import map_score  # noqa: E402
 import product_arm  # noqa: E402
 
 REPO = HERE.parents[1]
@@ -58,7 +59,7 @@ BOOTSTRAP_RESAMPLES = 10_000
 GPU_POLL_SECONDS = 0.25
 NOISE_KINDS = ("white", "pink")  # the two generators this script implements
 
-RATE_METRICS = ("cer", "wer", "wrong_language_share", "switch_error_s", "switch_found_rate")
+RATE_METRICS = ("cer", "passage_cer", "wer", "wrong_language_share", "switch_error_s", "switch_found_rate")
 COUNT_METRICS = ("repetitions", "high_compression_segments", "noise_chars", "gap_chars", "timestamp_faults", "segments")
 TIMING_METRICS = ("wall_seconds", "gpu_peak_mib")
 # The tail-resume arms (A1R, A1Rq). Each value is the experiment's setting, one reason per line.
@@ -589,6 +590,24 @@ def cpu_scope_ids(cases: list[Case], dir_name: str) -> list[str]:
         or lowconf_dir
         or (case.category == "noise" and any(r["kind"] == "speech" for r in case.truth["regions"]))
     ]
+
+
+def within_languages(cases: list[Case], languages_file: Path | None, one_language: bool) -> list[Case]:
+    """`--within` and `--one-language`: the cases whose every truth speech language is in the file's `languages`.
+
+    A case without speech is left out: it has no language to test against the set and no text to score.
+    """
+    if languages_file is None and not one_language:
+        return cases
+    if any(case.truth is None for case in cases):
+        fail("--within and --one-language read case truth; give a --cases build, not --audio")
+    allowed = set(load_json(languages_file)["languages"]) if languages_file is not None else None
+    picked = []
+    for case in cases:
+        languages = map_score.truth_languages(case.truth)
+        if languages and (allowed is None or languages <= allowed) and (len(languages) == 1 or not one_language):
+            picked.append(case)
+    return picked
 
 
 # ------------------------------------------------------------------------------- capture and arms
@@ -1144,6 +1163,79 @@ class OnnxSession:
         return self.onnx.decode_audio(path, int(self.spec["sample_rate"]))
 
 
+def hub_revision(repo_id: str | None) -> str | None:
+    """The commit of a Hugging Face repository's snapshot in the local cache: the one a load by name just used."""
+    try:
+        from huggingface_hub import snapshot_download
+
+        return Path(snapshot_download(repo_id, local_files_only=True)).name
+    except Exception:  # noqa: BLE001 - no repository id or a cache this cannot read: recorded as unknown
+        return None
+
+
+class ParakeetSession:
+    """Parakeet TDT 0.6B v3 through onnx-asr on CPU, the engine of arm PK, loaded once per run.
+
+    onnx-asr cuts the file at Silero's speech segments and transcribes each one with a vocabulary shared by
+    all of the model's languages, so a segment has text and times but no language. `run --threads` sets ONNX
+    Runtime's intra-op thread count. This engine is not the product's; it runs from the stand-in copy.
+    """
+
+    # The arm's fixed setting (onnx-asr names): the int8 export of nvidia/parakeet-tdt-0.6b-v3 and onnx-asr's Silero VAD.
+    MODEL, QUANTIZATION, VAD = "nemo-parakeet-tdt-0.6b-v3", "int8", "silero"
+
+    def __init__(self, threads: int | None = None):
+        import onnx_asr
+        import onnx_asr.resolver
+        import onnxruntime
+
+        options = onnxruntime.SessionOptions()
+        if threads is not None:
+            options.intra_op_num_threads = threads
+        runtime = {"sess_options": options, "providers": ["CPUExecutionProvider"]}
+        vad = onnx_asr.load_vad(self.VAD, **runtime)
+        self.engine = onnx_asr.load_model(self.MODEL, quantization=self.QUANTIZATION, **runtime).with_vad(vad)
+        repos = getattr(onnx_asr.resolver, "model_repos", {})  # onnx-asr's own name-to-repository map
+        self.sources = {
+            "model_repo": repos.get(self.MODEL), "model_revision": hub_revision(repos.get(self.MODEL)),
+            "vad_repo": repos.get(self.VAD), "vad_revision": hub_revision(repos.get(self.VAD)),
+        }
+        self.versions = {"onnx_asr": onnx_asr.__version__, "onnxruntime": onnxruntime.__version__}
+        self.threads = threads
+        self.device = "cpu"
+
+    def describe(self) -> dict:
+        return {
+            "model": f"onnx-asr:{self.MODEL}",
+            "device": "cpu",
+            "compute_type": self.QUANTIZATION,
+            "batch_size": None,
+            "chunk_seconds": None,
+            "vad": self.VAD,
+            "vad_options": "onnx-asr defaults",
+            **self.sources,
+            "forced_batched": False,
+            "forced_sequential": False,
+            "switch_probability": None,
+            "threads": self.threads,
+            **self.versions,
+        }
+
+    def load_audio(self, path: Path) -> np.ndarray:
+        return read_wav(path).astype(np.float32)
+
+
+def decode_parakeet(session: ParakeetSession, case: Case, audio: np.ndarray) -> Decoded:
+    """The whole file through onnx-asr's VAD and Parakeet. No segment names a language; the run records it as unknown."""
+    # recognize returns a lazy iterator: the decode runs here, inside the timed call.
+    parts = list(session.engine.recognize(audio, sample_rate=SAMPLE_RATE))
+    segments = [{"start": round(part.start, 3), "end": round(part.end, 3), "text": part.text.strip(), "language": None}
+                for part in parts]
+    # There is no language detection to capture, so the check has nothing to pass or fail.
+    check = {"decoding": "onnx-asr-vad", "segments": len(segments), "ok": None}
+    return Decoded(segments, None, "onnx-asr-vad", round(sum(part.end - part.start for part in parts), 3), [], [], check)
+
+
 def _number(value) -> float | None:
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
@@ -1173,6 +1265,8 @@ class Arm:
     product: bool = False  # the product's own decode: it runs on the commit under test, never from a stand-in copy
     onnx: bool = False  # the ONNX backend's session (CPU): an OnnxSession, not a faster-whisper Session
     onnx_decoding: dict | None = None  # ONNX `decoding` switches the arm turns on in-process; its run header records them
+    engine: Callable[[int | None], object] | None = None  # an engine of the arm's own on CPU, built from --threads
+    language_labels: bool = True  # the decode names each segment's language; without, language metrics do not apply
 
 
 def decode_whole_file(multilingual: bool, resume: dict | None = None,
@@ -1240,6 +1334,8 @@ ARMS = {
         Arm(*product_arm.ARM_A1, product=True),
         Arm(*product_arm.ARM_O0, onnx=True),
         Arm(*product_arm.ARM_O1, product=True, onnx=True, onnx_decoding=product_arm.O1_DECODING),
+        Arm("PK", "Parakeet TDT 0.6B v3 (int8) through onnx-asr with Silero VAD on CPU: no language token, so no "
+            "segment language", decode_parakeet, engine=ParakeetSession, language_labels=False),
     )
 }
 ARM_ALIASES = {"Oracle": "OracleIsolated"}  # the arm's first name; run files written under it still score
@@ -1298,7 +1394,8 @@ def run_case(session: Session, arm: Arm, label: str, case: Case) -> dict:
     settings = session.describe()
     record = {"record": "case", "case_id": case.case_id, "category": case.category, "arm": label,
               **{key: settings[key] for key in ("model", "compute_type", "batch_size", "chunk_seconds", "device",
-                                                "forced_sequential", "threads")}}
+                                                "forced_sequential", "threads")},
+              "language_labels": arm.language_labels}
     try:
         started = time.perf_counter()
         audio = arm.transform(session.load_audio(case.wav))
@@ -1387,13 +1484,13 @@ def cmd_run(args: argparse.Namespace) -> None:
     if args.force_sequential and (args.force_batched or args.chunk_seconds is not None or args.batch_size is not None):
         fail("--force-sequential cannot combine with --force-batched, --chunk-seconds or --batch-size: "
              "the sequential path has no batches or chunk length")
-    if arm.onnx:
+    if arm.onnx or arm.engine:
         if args.device != "cpu":
-            fail(f"the {arm.name} arm is the ONNX backend on CPU; run it with --device cpu")
+            fail(f"the {arm.name} arm runs its ONNX engine on CPU; run it with --device cpu")
         for flag in (args.force_batched, args.force_sequential, args.batch_size is not None,
                      args.chunk_seconds is not None, args.switch_probability is not None):
             if flag:
-                fail(f"the {arm.name} arm takes neither batching, device nor switch flags: the ONNX backend decodes itself")
+                fail(f"the {arm.name} arm takes neither batching, device nor switch flags: its ONNX engine decodes itself")
     if args.audio:
         audio = Path(args.audio).resolve()
         cases, manifest_sha = [Case(audio.stem, "adhoc", audio, None)], None
@@ -1404,6 +1501,9 @@ def cmd_run(args: argparse.Namespace) -> None:
         cases = [case for case in cases if case.case_id in wanted]
         if missing := sorted(wanted - {case.case_id for case in cases}):
             fail(f"no case in {args.cases} is named {missing}")
+    cases = within_languages(cases, Path(args.within) if args.within else None, args.one_language)
+    if not cases:
+        fail("no case of the build is left after --within and --one-language")
     out = Path(args.out)
     done: set[str] = set()
     if out.exists():
@@ -1419,10 +1519,14 @@ def cmd_run(args: argparse.Namespace) -> None:
         os.environ["EVERMATTER_CPU_THREADS"] = str(args.threads)  # read when the engine loads, product's own mechanism
     if arm.onnx:
         session = OnnxSession(args.threads, arm.onnx_decoding)
+    elif arm.engine:
+        session = arm.engine(args.threads)
     else:
         session = Session(args.device, args.model, args.batch_size, args.force_batched, args.chunk_seconds,
                           args.force_sequential, switch_probability, args.threads)
     header = {"record": "run", "arm": label, "arm_class": arm.name, "arm_description": arm.description, **session.describe(),
+              "language_labels": arm.language_labels,
+              "selection": {"within": args.within, "one_language": args.one_language, "cases": len(cases)},
               **({"tail_resume": {**arm.resume, "min_s": TAIL_MIN_S, "max_rounds": MAX_RESUMES,
                                   "no_speech_prob": TAIL_NO_SPEECH_PROB, "logprob_floor": TAIL_LOGPROB_FLOOR}} if arm.resume else {}),
               "cases_dir": args.cases, "manifest_sha256": manifest_sha, "repo_head": code["harness"], "code": code,
@@ -1775,8 +1879,6 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def cmd_map_score(args: argparse.Namespace) -> None:
-    import map_score
-
     parts = load_json(MAP_PARTS)
     grid = load_json(MAP_SETTINGS)
     builds: dict[str, dict] = {}  # manifest sha256 -> the build's form and cases
@@ -2043,8 +2145,13 @@ def score_case(truth: dict, record: dict) -> dict:
     CER and WER compare the time-ordered concatenation of every segment's text with the concatenation of every
     speech region's reference (noise regions have none), so a segment that spans two utterances costs nothing.
     Each edit is then given to the region that owns the aligned reference item, for the per-region figures.
+    Passage CER pools the regions outside the case's host language (`map_score.host_language`).
+
+    An arm that names no segment language (`language_labels` false) gets no wrong-language share and no switch
+    metrics: None, never 0, because it was not measured.
     """
     regions, segments = truth["regions"], record["segments"]
+    labelled = record.get("language_labels", True)  # files from before the flag hold only arms that label
     ordered = sorted(segments, key=lambda s: (s["start"], s["end"]))  # a stable sort keeps the engine's order on ties
     hypothesis = normalise(" ".join(s["text"] for s in ordered))
     speech_ids = [i for i, r in enumerate(regions) if r["kind"] == "speech"]
@@ -2092,20 +2199,24 @@ def score_case(truth: dict, record: dict) -> dict:
             and overlap(s["start"], s["end"], region["start"], region["end"]) > 0
         ])
         duration = region["end"] - region["start"]
-        entry["wrong_language_share"] = wrong / duration
+        entry["wrong_language_share"] = wrong / duration if labelled else None
         wrong_time, speech_time = wrong_time + wrong, speech_time + duration
         scored_regions.append(entry)
     gap_chars = sum(len(normalise(s["text"])) for s, a in zip(segments, assigned, strict=True) if a is None)
     speech = [regions[i] for i in speech_ids]
-    switches = switch_errors(speech, segments)
+    switches = switch_errors(speech, segments) if labelled else []
     found = [e for e in switches if e is not None]
+    host = map_score.host_language(truth) if speech else None
+    passages = [r for r in scored_regions if r["kind"] == "speech" and r["language"] != host]
+    passage_chars = sum(r["ref_chars"] for r in passages)
     texts = [normalise(s["text"]) for s in segments]
     return {
         "status": "ok",
         "metrics": {
             "cer": char_edits / len(char_ref) if char_ref else None,
+            "passage_cer": sum(r["char_edits"] for r in passages) / passage_chars if passage_chars else None,
             "wer": word_edits / word_total if word_total else None,
-            "wrong_language_share": wrong_time / speech_time if speech_time else None,
+            "wrong_language_share": wrong_time / speech_time if speech_time and labelled else None,
             "switch_error_s": sum(found) / len(found) if found else None,
             "switch_found_rate": len(found) / len(switches) if switches else None,
             "repetitions": sum(1 for a, b in zip(texts, texts[1:], strict=False) if a and a == b),
@@ -2120,7 +2231,7 @@ def score_case(truth: dict, record: dict) -> dict:
             "wall_seconds": record.get("wall_seconds"),
             "gpu_peak_mib": (record.get("gpu_memory") or {}).get("peak_mib"),
         },
-        "switches": {"total": len(switches), "found": len(found), "errors": switches},
+        "switches": {"total": len(switches), "found": len(found), "errors": switches} if labelled else None,
         "decoding": record.get("decoding"),
         "capture_ok": (record.get("capture_check") or {}).get("ok"),
         "char_ops": char_ops,
@@ -2183,6 +2294,9 @@ def score_records(cases: list[Case], records: dict[str, dict]) -> dict[str, dict
 
 def cmd_score(args: argparse.Namespace) -> None:
     cases, manifest_sha = load_cases(Path(args.cases))
+    cases = within_languages(cases, Path(args.within) if args.within else None, args.one_language)
+    if not cases:
+        fail("no case of the build is left after --within and --one-language")
     runs = {}
     for path in args.runs:
         header, records = load_run(Path(path))
@@ -2202,8 +2316,11 @@ def cmd_score(args: argparse.Namespace) -> None:
     summary: dict = {"cases_dir": args.cases, "manifest_sha256": manifest_sha,
                      "normalisation": "NFKC, casefold, drop Unicode categories P* and S*, collapse whitespace",
                      "bootstrap": {"seed": BOOTSTRAP_SEED, "resamples": BOOTSTRAP_RESAMPLES, "interval": "95% percentile"},
+                     "selection": {"within": args.within, "one_language": args.one_language,
+                                   "case_ids": [c.case_id for c in cases]},
                      "arms": {}, "pairs": []}
     for arm, (header, _) in runs.items():
+        labelled = header.get("language_labels", True)
         by_category = {}
         for category in [*categories, "all"]:
             ids = [c.case_id for c in cases if category in (c.category, "all")]
@@ -2212,9 +2329,11 @@ def cmd_score(args: argparse.Namespace) -> None:
         paths: dict[str, int] = {}
         for _, entry in entries:
             paths[entry["decoding"]] = paths.get(entry["decoding"], 0) + 1
-        summary["arms"][arm] = {"run": {k: header.get(k) for k in ("model", "device", "compute_type", "batch_size", "chunk_seconds", "forced_batched")},
+        summary["arms"][arm] = {"run": {**{k: header.get(k) for k in ("model", "device", "compute_type", "batch_size", "chunk_seconds", "forced_batched")},
+                                        "language_labels": labelled},
                                 "decoding_paths": paths,
-                                "capture_check_failed": [i for i, e in entries if e["capture_ok"] is not True],
+                                # The capture check follows language detection; an arm without labels has none (None).
+                                "capture_check_failed": [i for i, e in entries if e["capture_ok"] is not True] if labelled else None,
                                 "aggregates": by_category, "cases": scored[arm]}
     names = list(runs)
     if any(p.count(":") != 1 for p in args.pair or []):
@@ -3239,15 +3358,16 @@ def cell(value, spec: str = ".3f") -> str:
 
 
 def print_tables(summary: dict, categories: list[str]) -> None:
-    print("| arm | category | ok/total | CER | WER | wrong-lang share | switch err s (found) | repeats | hi-compr | noise chars | gap chars | ts faults |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| arm | category | ok/total | CER | passage CER | WER | wrong-lang share | switch err s (found) | repeats | hi-compr | noise chars | gap chars | ts faults |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for arm, body in summary["arms"].items():
         for category in [*categories, "all"]:
             agg = body["aggregates"][category]
             switch = agg["switch_error_s"]
             rate = agg["switch_found_rate"]
             print(
-                f"| {arm} | {category} | {agg['n_ok']}/{agg['n_total']} | {cell(agg['cer']['mean'])} | {cell(agg['wer']['mean'])} "
+                f"| {arm} | {category} | {agg['n_ok']}/{agg['n_total']} | {cell(agg['cer']['mean'])} "
+                f"| {cell(agg['passage_cer']['mean'])} | {cell(agg['wer']['mean'])} "
                 f"| {cell(agg['wrong_language_share']['mean'])} | {cell(switch['mean'], '.2f')} (rate {cell(rate['mean'], '.2f')}) "
                 f"| {cell(agg['repetitions']['sum'], '.0f')} | {cell(agg['high_compression_segments']['sum'], '.0f')} "
                 f"| {cell(agg['noise_chars']['sum'], '.0f')} | {cell(agg['gap_chars']['sum'], '.0f')} "
@@ -3256,16 +3376,17 @@ def print_tables(summary: dict, categories: list[str]) -> None:
     print()
     for arm, body in summary["arms"].items():
         paths = ", ".join(f"{path} x{count}" for path, count in sorted(body["decoding_paths"].items())) or "no case ok"
-        failed = ", ".join(body["capture_check_failed"]) or "none"
+        failed = ("not applicable (no language labels)" if body["capture_check_failed"] is None
+                  else ", ".join(body["capture_check_failed"]) or "none")
         print(f"{arm}: decoding path {paths}; capture check failed: {failed}")
     for pair in summary["pairs"]:
         print(f"\nPaired difference {pair['difference']} (mean over cases, bootstrap 95% interval; an interval with 0 is no change)")
-        print("| category | n | CER | WER | wrong-lang share |")
-        print("|---|---|---|---|---|")
+        print("| category | n | CER | passage CER | WER | wrong-lang share |")
+        print("|---|---|---|---|---|---|")
         for category in [*categories, "all"]:
             row = pair["by_category"][category]
             cells = []
-            for name in ("cer", "wer", "wrong_language_share"):
+            for name in ("cer", "passage_cer", "wer", "wrong_language_share"):
                 d = row[name]
                 cells.append("–" if d["mean"] is None else f"{d['mean']:+.3f} [{cell(d['lo'], '+.3f')}, {cell(d['hi'], '+.3f')}] n={d['n']}")
             print(f"| {category} | {row['cer']['n']} | " + " | ".join(cells) + " |")
@@ -3323,6 +3444,10 @@ def main() -> None:
                      help="decode with the product's sequential path (WhisperModel.transcribe, policy options) even on CUDA; "
                           "records decoding=sequential. Not with OracleRouting, --chunk-seconds or --batch-size")
     run.add_argument("--only", nargs="+", metavar="CASE_ID", help="decode only these cases of the build")
+    run.add_argument("--within", metavar="JSON",
+                     help="decode only the cases whose every truth speech language is in this file's `languages`, "
+                          "for example parakeet-languages.json")
+    run.add_argument("--one-language", action="store_true", help="decode only the cases with one truth speech language")
     run.add_argument("--threads", type=int, metavar="N",
                      help="fixed CPU thread count (EVERMATTER_CPU_THREADS) for the CPU arms; recorded in the run header")
     run.set_defaults(handler=cmd_run)
@@ -3363,6 +3488,9 @@ def main() -> None:
     score.add_argument("--runs", nargs="+", required=True, help="one JSONL per arm")
     score.add_argument("--out", required=True, help="summary JSON to write")
     score.add_argument("--pair", nargs="+", metavar="A:B", help="differences A minus B (default: every arm minus the first)")
+    score.add_argument("--within", metavar="JSON",
+                       help="score only the cases whose every truth speech language is in this file's `languages`")
+    score.add_argument("--one-language", action="store_true", help="score only the cases with one truth speech language")
     score.set_defaults(handler=cmd_score)
 
     compare = commands.add_parser("compare", help="the chain check between two run files: differing case ids")
