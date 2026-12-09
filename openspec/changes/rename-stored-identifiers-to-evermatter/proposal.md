@@ -18,7 +18,7 @@ Each one is stored in users' notes, on their machines or in live Cloud resources
 - **Reference scheme.** New references and MCP resources use `evermatter://`. Every `exomem://` reference keeps resolving forever.
 - **Python package.** The import package becomes `evermatter`. An `exomem` alias package keeps the same module objects and `python -m exomem` working through the compatibility window.
 - **Machine-local state.** An explicit command renames the state directory, the mode config and the import journals. Readers fall back to the old paths until then.
-- **Cloud infrastructure.** Labels, metric names, units, the Helm release and images move readers first, one family at a time. Namespaces, secrets and cellctl tables keep their names, and new resources take the new name.
+- **Cloud infrastructure.** Images and their provenance assets move, and new resources take the new name. Existing labels, metric names, the Helm release, host units, namespaces, secrets and cellctl tables keep their names.
 
 ## Capabilities
 
@@ -36,4 +36,4 @@ None.
 - Every module and test imports the package, so the package rename lands in an announced freeze window. It changes no protocol constant.
 - Users' own Obsidian queries and templates that name `exomem_id` stop matching after the rewrite. The job's preview lists the notes that contain such queries.
 - Vaults under git or a sync service see one change to every note.
-- The Cloud rename needs production grants and runs after `move-cloud-to-evermatter-hosts`.
+- The Cloud part moves only the image provenance assets, at the next ordinary release, and needs no production grant. The namespace-name work (6.3) runs after `move-cloud-to-evermatter-hosts`.

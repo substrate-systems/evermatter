@@ -14,7 +14,7 @@
 | Installer-owned paths and local unit names | `$XDG_CONFIG_HOME/exomem` (the service config that holds the pin), `$XDG_DATA_HOME/exomem/service` (the service venv), `~/Library/Application Support/Exomem`, units `exomem.service`, `com.exomem` and NSSM `exomem` | Move through the installer and upgrade path, which already stops, re-renders and restarts the unit (D6, task 5.4) |
 | Protocol and derivation constants | HKDF salts such as `exomem-session-storage-v1`, the cell bearer tag `exomem-cloud-cell-token-v1:`, token audiences and the issuer, hash domains behind derived ids and backups, the `exomem-operation-v1` fence in log notes, schema ids | Keep their bytes (D0) |
 | In-vault directory | `.exomem` inside the vault, shared through sync by machines on different versions | Keeps its name (D0) |
-| Cloud infrastructure | Helm release, `exomem.io/*` labels and annotations, metric names, systemd unit names, images, namespaces, secrets, cellctl tables | Readers first per family; stateful resources keep their names (D7) |
+| Cloud infrastructure | Helm release, `exomem.io/*` labels and annotations, metric names, host unit names, images and their provenance assets, namespaces, secrets, cellctl tables | Existing names stay; images, provenance assets and new resources take the new name (D7) |
 
 The design follows the rule of the agent-facing rename, which cites "Writing effective tools for agents" on namespacing: every reader accepts both names before any writer emits the new one, and stored data moves last, on an explicit request.
 
@@ -86,14 +86,18 @@ An explicit command renames `<state home>/exomem` to `<state home>/evermatter` o
 - `%ProgramData%\exomem` on Windows, the installer-owned paths and the local unit names move through the installer and upgrade path (task 5.4), not through this command. The machine-wide folder takes its own decision, anchored on `%ProgramData%` and never on one account's state home, because the LocalSystem service and every account's CLI share it; the elevated installer switches it for all of them in one step.
 - `%LOCALAPPDATA%\Exomem\managed-install.json`, `~/Library/Logs/Exomem`, `~/.cache/exomem` and the temp-dir `exomem/logs` fallback are boundary decisions: they keep their names until the Removal review.
 
-### D7. Cloud infrastructure: readers first per family; stateful resources keep their names
+### D7. Cloud infrastructure: existing names stay; new resources take the new name
 
-No user sees these names, and several hold state or enforce isolation. So each family moves only where it is safe:
-- **Labels and annotations.** Readers, including the tenant isolation policy, accept both `exomem.io/*` and `evermatter.ai/*` before any writer emits the new one. The isolation label change gets a second review pass.
-- **Metric names, systemd units, the Helm release and images.** Each moves readers first: alerts read both metric names, and the new unit replaces the old one in one converge run.
-- **Namespaces on local volumes, secrets and cellctl tables.** They keep their names. New resources take the new name. Renaming a live one is a migration with data risk and no visible gain.
+No user sees these names. Most of them live in stored objects, in selectors that Kubernetes cannot change, or in contracts with other systems. So existing names keep their spelling, and new resources take the `evermatter` name. The kept names and their reasons:
+- **Label and annotation keys under `exomem.io/`.** The tenant isolation policy, the image qualification bindings, the NetworkPolicies and Kyverno's object selector read these keys. Each cell StatefulSet's selector holds `exomem.io/cell`, and Kubernetes refuses a change to a selector. A new key also goes under `exomem.io/`, so that every selector and admission rule reads one domain. The `release.exomem.io` API group and the image-family predicate type keep their bytes (D0).
+- **Metric names that start with `exomem_`.** Stored series, alert rules, the persisted metrics snapshot and the hosted-schedules contract with the control plane name them. A new metric also takes `exomem_`, because queries and alerts match metric names by prefix.
+- **The Helm release and chart `exomem-platform`.** The release history holds the rollback targets. Every chart object carries the release name in its ownership annotations, and the subcharts use it as a workload label.
+- **Host units that the Ansible roles install.** The K3s agent on a dedicated host requires `exomem-cells-ready.service`, so a wrong step in a rename stops every cell on that host. A unit for a new purpose takes the `evermatter-` prefix.
+- **Namespaces on local volumes, secrets and cellctl tables.** Renaming a live one is a migration with data risk and no visible gain.
 
-Each moving family gets a runbook and a production grant.
+The release pipeline publishes every image under `ghcr.io/substrate-systems/evermatter*`. The old repository stays allowed while a running cell or a rollback target uses it. New releases name their image provenance assets `evermatter-image-*`. Release recovery reads both prefixes, because a published release never changes.
+
+A later move of a kept name gets its own change. A label key moves by dual-write only. Writers set both keys with equal values, and admission accepts the new key only as an exact copy of the old one. Selectors switch after a census shows every object carries both keys. Writers then drop the old key.
 
 A cell namespace is `exo-cell-<cell id>` or `evm-cell-<cell id>`; the two prefixes are a closed pair, and the readers of both stay for good, because an existing cell never moves. Readers ship first, and no cell takes `evm-cell-` until they have rolled out:
 - Readers that hold a namespace take the cell id from either prefix.

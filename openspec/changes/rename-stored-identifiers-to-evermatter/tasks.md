@@ -30,8 +30,8 @@
 
 ## 6. Cloud infrastructure (D7)
 
-- [ ] 6.1 Move labels and annotations readers first, including the tenant isolation policy, with a second review pass.
-- [ ] 6.2 Move metric names, systemd units, the Helm release and images readers first, each under a runbook and a production grant.
+- [ ] 6.1 Keep the exomem.io/ label and annotation domain, the release.exomem.io API group and the image-family predicate type, and record why in D7. New keys join exomem.io/.
+- [ ] 6.2 Move the image provenance assets to evermatter-image-*, with release recovery reading both prefixes. Keep the exomem_ metric names, the exomem-platform release and the installed host unit names, and record why in D7.
 - [ ] 6.3 Give new namespaces, secrets and cellctl tables the new name, and leave existing ones unchanged.
   - [x] 6.3.1 Make every reader of a cell namespace accept `exo-cell-` and `evm-cell-`: cellctl, the key custodian, the protected executor, the chart's admission, break-glass, operator-access and network policies, and the restore and node tooling.
   - [ ] 6.3.2 Store each cell's namespace name in an observed column written before its first namespace apply (Substrate migration and grant), use it at every cellctl create and lookup site, then fill `exo-cell-` into every empty row once that cellctl is live and while the setting is still off.
