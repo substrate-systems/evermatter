@@ -3505,9 +3505,10 @@ def test_postcommit_error_cannot_escape_as_precommit_retryable(tmp_path: Path) -
         raise OpError("MUTATION_BUSY", "misleading post-commit error")
 
     command = _command(writes=True, leaf=commits_then_misreports)
+    # The claim keeps the commit it proved, so the resend reports it committed too, never unknown.
     for expected_code in (
         "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN",
-        "MUTATION_OUTCOME_UNKNOWN",
+        "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN",
     ):
         with pytest.raises(OpError) as uncertain:
             manager.invoke(
