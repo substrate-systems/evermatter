@@ -683,7 +683,7 @@ spec:
             {{- end }}
             {{- end }}
             {{- if .Values.cloudGateway.uploadCellIds }}
-            # The gateway's EXOMEM_CLOUD_UPLOAD_CELL_IDS comes from this same list.
+            # The gateway's EVERMATTER_CLOUD_UPLOAD_CELL_IDS comes from this same list.
             - name: CELLCTL_UPLOAD_CELL_IDS
               value: {{ .Values.cloudGateway.uploadCellIds | toJson | quote }}
             {{- end }}
