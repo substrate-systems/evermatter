@@ -138,7 +138,7 @@ jobs:
         if: inputs.cases == 'map'
         # The lock pairs a CUDA 13.2 torch with a CUDA 13.0 torchaudio, which speechbrain refuses to import;
         # the CPU runner needs neither CUDA build, and only the map's screen imports torch here.
-        run: uv pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.11.*" "torchaudio==2.11.*"
+        run: uv pip install --reinstall-package torch --reinstall-package torchaudio --index-url https://download.pytorch.org/whl/cpu "torch==2.11.*" "torchaudio==2.11.*" && .venv/bin/python -c "import torch, torchaudio; print(torch.__version__, torchaudio.__version__)"
       - name: Run the CPU arms
         env:
           CASE_SET: ${{ inputs.cases }}
