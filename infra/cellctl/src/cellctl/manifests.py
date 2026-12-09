@@ -186,6 +186,8 @@ PRE_UPGRADE_SNAPSHOT_ANNOTATION = "exomem.io/pre-upgrade-snapshot"
 # automate-cloud-releases D6: a local cell's pre-upgrade VolumeSnapshot name.
 PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION = "exomem.io/pre-upgrade-volume-snapshot"
 TARGET_APPLIED_ANNOTATION = "exomem.io/target-applied-at"
+# automate-cloud-releases D10: when the waiting target last showed catalogue rebuild progress.
+REBUILD_SEEN_ANNOTATION = "exomem.io/upgrade-rebuild-seen-at"
 RESTORED_SNAPSHOT_ANNOTATION = "exomem.io/restored-snapshot"
 # Not in D6's own annotation list: bookkeeping so the D6/D8 backoff can
 # double per consecutive failure and reset on success, without a DB column.
@@ -405,6 +407,7 @@ class CellManifestSpec:
     pre_upgrade_snapshot: str | None = None
     pre_upgrade_volume_snapshot: str | None = None
     target_applied_at: str | None = None
+    rebuild_seen_at: str | None = None
     restored_snapshot: str | None = None
     backup_outcome: str | None = None
     relocation_volume: str | None = None
@@ -1228,6 +1231,8 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
             annotations[PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION] = spec.pre_upgrade_volume_snapshot
         if spec.target_applied_at:
             annotations[TARGET_APPLIED_ANNOTATION] = spec.target_applied_at
+        if spec.rebuild_seen_at:
+            annotations[REBUILD_SEEN_ANNOTATION] = spec.rebuild_seen_at
         if spec.restored_snapshot:
             annotations[RESTORED_SNAPSHOT_ANNOTATION] = spec.restored_snapshot
         if spec.backup_outcome:
