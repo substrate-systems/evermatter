@@ -158,7 +158,8 @@ jobs:
           path: test-results/junit-core-${{ matrix.python-version }}-serial.xml
           if-no-files-found: warn
       # Clean snapshots contain only measured cases, so cached values cannot overwrite another job's evidence.
-      - name: Drop an unmeasured durations snapshot
+      - &drop-unmeasured-durations
+        name: Drop an unmeasured durations snapshot
         # pytest-split rewrites the snapshot only when the session finishes; a run that never got
         # there leaves the baseline copy, which must not be uploaded as measured timings.
         if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
@@ -319,13 +320,7 @@ jobs:
           retention-days: 7
           path: test-results/junit-core-${{ matrix.python-version }}-shard-${{ matrix.shard }}*.xml
           if-no-files-found: warn
-      - name: Drop an unmeasured durations snapshot
-        # pytest-split rewrites the snapshot only when the session finishes; a run that never got
-        # there leaves the baseline copy, which must not be uploaded as measured timings.
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
-        env:
-          EXOMEM_DURATIONS_PATH: *duration-snapshot-path
-        run: if cmp -s .test_durations.json "$EXOMEM_DURATIONS_PATH"; then rm -f "$EXOMEM_DURATIONS_PATH"; fi
+      - *drop-unmeasured-durations
       - name: Upload refreshed test durations
         # Timings from a shard with a failing test are still timings; uploading only on success
         # leaves every test that a red run measured without a duration.
@@ -472,13 +467,7 @@ jobs:
           retention-days: 7
           path: test-results/junit-harness-${{ matrix.python-version }}-shard-${{ matrix.shard }}.xml
           if-no-files-found: warn
-      - name: Drop an unmeasured durations snapshot
-        # pytest-split rewrites the snapshot only when the session finishes; a run that never got
-        # there leaves the baseline copy, which must not be uploaded as measured timings.
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
-        env:
-          EXOMEM_DURATIONS_PATH: *duration-snapshot-path
-        run: if cmp -s .test_durations.json "$EXOMEM_DURATIONS_PATH"; then rm -f "$EXOMEM_DURATIONS_PATH"; fi
+      - *drop-unmeasured-durations
       - name: Upload refreshed test durations
         # Timings from a shard with a failing test are still timings; uploading only on success
         # leaves every test that a red run measured without a duration.
