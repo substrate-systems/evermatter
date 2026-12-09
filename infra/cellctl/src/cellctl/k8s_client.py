@@ -58,6 +58,7 @@ from .manifests import (
     CATALOGUE_BUILD_OUTCOME_ANNOTATION,
     CELL_CONTAINER_NAME,
     CLONE_CLAIM_NAME,
+    CLOUD_CELL_LABEL,
     GATEWAY_NAMESPACE,
     GROW_STORAGE_ANNOTATION,
     HOLD_ANNOTATION,
@@ -126,7 +127,6 @@ SNAPSHOT_GROUP = "snapshot.storage.k8s.io"
 # The pinned snapshotter uses these fixed annotations before DeleteSnapshot.
 DELETION_SECRET_NAME_ANNOTATION = "snapshot.storage.kubernetes.io/deletion-secret-name"
 DELETION_SECRET_NAMESPACE_ANNOTATION = "snapshot.storage.kubernetes.io/deletion-secret-namespace"
-CELL_LABEL = "exomem.io/cloud-cell"
 REVISION_LABEL = "controller-revision-hash"
 logger = logging.getLogger(__name__)
 
@@ -344,7 +344,7 @@ class ClusterClient:
             raise
         metadata = getattr(owner, "metadata", None)
         if (metadata is None or getattr(metadata, "name", None) != namespace
-                or (getattr(metadata, "labels", None) or {}).get(CELL_LABEL) != cell_id):
+                or (getattr(metadata, "labels", None) or {}).get(CLOUD_CELL_LABEL) != cell_id):
             return False
         try:
             self._core.delete_namespaced_secret(name, namespace)
@@ -892,8 +892,8 @@ class ClusterClient:
         """D4 orphan check: every namespace carrying the cell label, mapped
         to the cell id it names."""
 
-        namespaces = self._core.list_namespace(label_selector=CELL_LABEL).items
-        return {ns.metadata.name: (ns.metadata.labels or {}).get(CELL_LABEL, "") for ns in namespaces}
+        namespaces = self._core.list_namespace(label_selector=CLOUD_CELL_LABEL).items
+        return {ns.metadata.name: (ns.metadata.labels or {}).get(CLOUD_CELL_LABEL, "") for ns in namespaces}
 
     # -- observation (D4: pods/events/namespaces get+list only) --
 
@@ -1030,7 +1030,7 @@ class ClusterClient:
         node_custody: dict[str, NodeCustody] | None = None,
     ) -> ClusterObservation:
         namespace_labels = namespace_obj.metadata.labels or {}
-        namespace_cell_label = namespace_labels.get(CELL_LABEL)
+        namespace_cell_label = namespace_labels.get(CLOUD_CELL_LABEL)
         namespace_annotations = getattr(namespace_obj.metadata, "annotations", None) or {}
         namespace_volume_lost = namespace_annotations.get(VOLUME_LOST_ANNOTATION)
         namespace_move_volume = namespace_annotations.get(MOVE_VOLUME_ANNOTATION)

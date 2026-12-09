@@ -2550,7 +2550,7 @@ def _finish_failed(
 
         # The same call sent again and applied clears this failure from the notice. The row records its digest just
         # after it publishes the failure; a call that lands in that gap leaves the row to its owner.
-        write_intake_kept.record_failed_call(vault_root, claim.arguments, claim.id)
+        write_intake_kept.record_failed_call(vault_root, claim.command, claim.arguments, claim.id)
 
 
 # --------------------------------------------------------------------------- acceptance

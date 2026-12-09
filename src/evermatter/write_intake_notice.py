@@ -119,7 +119,11 @@ def _clip(text: str | None) -> str:
 
 
 def _named_line(save: Named) -> str:
-    """One named save as the agent repeats it to the person: plain words, with no code, reference or tool name."""
+    """One named save's line: the first sentence is for the person; the rest is for the agent.
+
+    The agent-facing part may name a tool. No error code or raw refusal text appears. When a later
+    save wrote the target, the line carries the read-and-check step instead of "correct it and send it again".
+    """
     from .write_intake_settle import DISMISSAL_OFFER, UNCONFIRMED_NEXT_STEP
 
     what = f'"{save.label}"' if save.label else "a save with no title"
@@ -223,6 +227,22 @@ class _Ask:
         #: True once the refresh succeeded; `read` is then the caller's read, or None while the vault has no store.
         self.fresh = False
         self.read: _Read | None = None
+
+
+class _DeadlineConnection:
+    """A connection facade whose every statement gets only the refresh's remaining lock-wait time."""
+
+    def __init__(self, conn: sqlite3.Connection, deadline: float) -> None:
+        self._conn = conn
+        self._deadline = deadline
+
+    def execute(self, sql: str, parameters=(), /):
+        remaining = max(0, int((self._deadline - time.monotonic()) * 1000))
+        self._conn.execute(f"PRAGMA busy_timeout={remaining}")
+        return self._conn.execute(sql, parameters)
+
+    def __getattr__(self, name: str):
+        return getattr(self._conn, name)
 
 
 class _Counter:
@@ -341,15 +361,17 @@ class _Counter:
         """The caller's read at the store's current version: `hit` while no commit shows, else a new read."""
         from . import write_intake
 
+        # SQLite's busy timeout is per statement, so each statement gets only the time left.
         write_intake._limit_sqlite_work(conn, deadline)  # noqa: SLF001
+        bounded = _DeadlineConnection(conn, deadline)
         try:
-            version = conn.execute("PRAGMA data_version").fetchone()[0]
+            version = bounded.execute("PRAGMA data_version").fetchone()[0]
             names_only = hit is not None and hit[0] == version
             if names_only and not hit[1].retry_names(time.monotonic()):
                 return hit
             try:
-                conn.execute("BEGIN")
-                return version, _read(conn, scopes, deadline)
+                bounded.execute("BEGIN")
+                return version, _read(bounded, scopes, deadline)
             except Exception as error:
                 if not names_only or not write_intake._store_contention(error):  # noqa: SLF001
                     raise
@@ -394,8 +416,6 @@ class _Counter:
             self._close()
             self.conn = write_intake.connect(self.vault_root, mode="read", deadline=deadline)
             self.conn.isolation_level = None
-            # A lock wait on each statement would spend the same deadline repeatedly.
-            self.conn.execute("PRAGMA busy_timeout=0")
             self.opened = (stat.st_dev, stat.st_ino)
         return self.conn
 

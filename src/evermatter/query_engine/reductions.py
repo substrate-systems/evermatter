@@ -206,6 +206,40 @@ def _boundary(bucket: str, identity: str) -> str:
     return f"{bucket}|{hashlib.sha256(identity.encode()).hexdigest()[:40]}"
 
 
+def requested_order(query) -> tuple[tuple[str, bool, bool], ...] | None:
+    """The caller's group order as ``(result name, descending, nulls first)``, or None for the default.
+
+    Validation appends every group key the request leaves out, ascending, as an implicit tie-breaker;
+    a request that names no key keeps the stored (bucket, identity) order.
+    """
+    if not any(not key.implicit for key in query.order_by.keys):
+        return None
+    return tuple((_public(key.field), key.direction == "desc", key.nulls == "first")
+                 for key in query.order_by.keys)
+
+
+def _sortable(value):
+    """One comparable key for a result value: numbers before text, both in their natural order."""
+    if isinstance(value, bool):
+        return (2, value)
+    if isinstance(value, (int, float)):
+        return (0, value)
+    if isinstance(value, str):
+        return (1, value)
+    return (3, repr(value))
+
+
+def order_groups(order, items, row_of):
+    """``items`` stably reordered by ``order``; their incoming order breaks every tie."""
+    ordered = list(items)
+    for name, descending, nulls_first in reversed(order):
+        valued = [item for item in ordered if row_of(item).get(name) is not None]
+        empty = [item for item in ordered if row_of(item).get(name) is None]
+        valued.sort(key=lambda item: _sortable(row_of(item)[name]), reverse=descending)
+        ordered = empty + valued if nulls_first else valued + empty
+    return ordered
+
+
 def _row(shape: _Shape, bucket, tagged, rows: int, accumulators, extra=None) -> dict:
     result = {} if shape.timed is None else {shape.timed.field.path: bucket}
     unresolved = []
@@ -425,7 +459,7 @@ def _group_rows(limits, shape: _Shape, rows, after: str | None, *, include=None,
         group = groups.get(identity)
         if group is None:
             if len(groups) == limits.max_groups:
-                raise QueryError("QUERY_GROUP_LIMIT", "narrow the local-day window or coarsen the bucket")
+                raise _group_limit(timed is not None, limits.max_groups)
             group = groups[identity] = [group_key(values, shape.others), 0,
                                         {name: Accumulator() for name in shape.fields},
                                         {"filtered": {}, "unresolved_rows": 0, "pairs": Counter()}
@@ -459,6 +493,16 @@ def _group_rows(limits, shape: _Shape, rows, after: str | None, *, include=None,
     return groups, flagged
 
 
+def _group_limit(bucketed: bool, cap: int) -> QueryError:
+    """A group-limit refusal whose repair fits the query's keys: only a bucketed key has a window."""
+    if bucketed:
+        return QueryError("QUERY_GROUP_LIMIT", "narrow the local-day window or coarsen the bucket",
+                          repair="Narrow the local-day window or coarsen the bucket.")
+    return QueryError("QUERY_GROUP_LIMIT", f"more than {cap} groups",
+                      repair=f"Narrow the rows with where, or group by fewer or coarser fields; "
+                             f"a reduction answers at most {cap} groups.")
+
+
 def _from_rows(session, limits, collection_id: str, shape: _Shape, layout, predicate: str,
                after: str | None) -> tuple[list, int]:
     """Reduce the admitted rows of the window into groups ordered from just past ``after``.
@@ -466,8 +510,9 @@ def _from_rows(session, limits, collection_id: str, shape: _Shape, layout, predi
     Flagged rows count whatever the window, since their local day is unknown.
     Rows of buckets before the cursor's bucket are skipped, not retained.
     """
-    groups, flagged = _group_rows(limits, shape,
-                                  _iter_rows(session, collection_id, shape, layout, predicate), after)
+    # Closed here, so a refusal mid-scan releases the cursor before the session's connection closes.
+    with closing(_iter_rows(session, collection_id, shape, layout, predicate)) as rows:
+        groups, flagged = _group_rows(limits, shape, rows, after)
     session.check()
     if shape.timed is None and not shape.others and not groups:
         # An ungrouped reduction of no rows is one row: zero counts, null values.
@@ -513,6 +558,23 @@ def _binding(session, query, collection_id: str, manifest, shape: _Shape, unifor
     return {**cursors.caller_binding(session, query), "schema": cursors._hash([collection_id,
             manifest.manifest_version.hash]),
             "visible": visible if strategy == "rollup" else cursors.with_rows(session, collection_id, visible)}
+
+
+def _reordered(limits, shape: _Shape, order, groups, after: str | None) -> list:
+    """Every group, at most the session's group cap, in the requested order, from just past ``after``."""
+    held = []
+    for group in groups:
+        if len(held) == limits.max_groups:
+            raise _group_limit(shape.timed is not None, limits.max_groups)
+        held.append(group)
+    rows = [_row(shape, group[0], *group[2:]) for group in held]
+    ordered = [held[index] for index in order_groups(order, range(len(held)), lambda index: rows[index])]
+    if after is not None:
+        resume = next((n for n, group in enumerate(ordered) if _boundary(group[0], group[1]) == after), None)
+        if resume is None:
+            raise QueryError("QUERY_CURSOR_STALE")
+        ordered = ordered[resume + 1:]
+    return ordered
 
 
 def _assemble(session, query, shape: _Shape, ordered, envelope: dict, mint) -> dict:
@@ -586,10 +648,10 @@ def reduce(session, query, *, as_of: str | None = None) -> dict:
         return {**result, **read}
     if query.mode == "dry_run":
         return {**result, "admitted": True, **read}
-    if plan.strategy == "rollup":
-        ordered, flagged = _from_rollup(session, shape, plan, after), plan.rollup[3]
-    else:
-        ordered, flagged = _from_rows(session, limits, collection_id, shape, layout, predicate, after)
+    order = requested_order(query)
+    # A requested order needs every group before the first page, so the cursor resumes after the sort.
+    start = after if order is None else None
+    stored = _from_rollup(session, shape, plan, start) if plan.strategy == "rollup" else None
 
     def mint(boundary: str) -> str:
         nonlocal binding, codec
@@ -597,10 +659,16 @@ def reduce(session, query, *, as_of: str | None = None) -> dict:
         binding = binding or _binding(session, query, collection_id, manifest, shape, uniform, plan.strategy)
         return codec.mint(binding, as_of=frozen, boundary=boundary)
 
-    # Flagged rows have no local day, so they are counted over the released collection, not the window.
-    envelope = {**result, "flagged_rows": flagged, "flagged_scope": "collection", **read}
     try:
+        if stored is not None:
+            ordered, flagged = stored, plan.rollup[3]
+        else:
+            ordered, flagged = _from_rows(session, limits, collection_id, shape, layout, predicate, start)
+        if order is not None:
+            ordered = _reordered(limits, shape, order, ordered, after)
+        # Flagged rows have no local day, so they are counted over the released collection, not the window.
+        envelope = {**result, "flagged_rows": flagged, "flagged_scope": "collection", **read}
         return _assemble(session, query, shape, ordered, envelope, mint)
     finally:
-        if plan.strategy == "rollup":
-            ordered.close()
+        if stored is not None:
+            stored.close()
