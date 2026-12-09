@@ -134,6 +134,13 @@ def env_for(tmp_path: Path) -> dict[str, str]:
     }
 
 
+def render_cell_labels() -> subprocess.CompletedProcess:
+    """The real cell label render, run from the repository's own cellctl project."""
+    uv = shutil.which("uv") or str(ROOT / ".uvbin" / "uv")
+    return subprocess.run([uv, "run", "--frozen", "python", "-m", "cellctl.cell_labels"],
+                          cwd=ROOT / "infra/cellctl", capture_output=True, text=True, check=False)
+
+
 class Recorded:
     """Answers each tool call by argv prefix and records everything."""
 
@@ -238,10 +245,7 @@ class Recorded:
             case "uv" if "cellctl.cell_labels" in argv:
                 # The cell label render runs for real; the materialized checkout has no project
                 # file, so the repository's own cellctl project stands in for the tag's.
-                uv = shutil.which("uv") or str(ROOT / ".uvbin" / "uv")
-                result = subprocess.run(
-                    [uv, "run", "--frozen", "python", "-m", "cellctl.cell_labels"],
-                    cwd=ROOT / "infra/cellctl", capture_output=True, text=True, check=False)
+                result = render_cell_labels()
                 rendered = json.loads(result.stdout)
                 if self.old_cell_label_render:
                     for field in ("per_cell_label_keys", "arbitrary_label_keys", "cell_id_pattern"):
@@ -780,16 +784,32 @@ def test_a_webhook_that_pins_a_per_cell_label_to_a_value_no_cell_has_does_not_co
     ("namespaceSelector", {"matchExpressions": [
         {"key": "kubernetes.io/metadata.name", "operator": "In", "values": [f"evm-cell-{REAL_CELL_ID}", "kube-system"]}]}),
     ("objectSelector", {"matchExpressions": [{"key": "job-name", "operator": "In", "values": ["any-job-at-all"]}]}),
-    ("objectSelector", {"matchExpressions": [{"key": "exomem.io/cell", "operator": "NotIn", "values": ["0" * 16]}]}),
-], ids=["list with another cell's namespace", "controller label with any value", "per-cell label other than the sample's"])
+], ids=["list with another cell's namespace", "controller label with any value"])
 def test_a_webhook_that_another_cells_value_or_a_controllers_value_can_match_counts(
     tmp_path: Path, capsys, qualified_upgrade, field: str, selector: dict
 ) -> None:
-    """Defect: the narrowing that ignores values no cell has also ignores a name that holds another cell's ID, a
-    label whose value a Kubernetes controller picks, and NotIn on a label that differs between cells."""
+    """Defect: the narrowing that ignores values no cell has also ignores a name that holds another cell's ID and a
+    label whose value a Kubernetes controller picks."""
     possible = webhook_configuration(
         KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail", **{field: selector})
     result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[possible]])
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+
+
+def test_a_not_in_term_that_lists_the_sample_cells_own_id_still_counts(
+    tmp_path: Path, capsys, qualified_upgrade
+) -> None:
+    """Defect: the sample cell stands for every cell, and any other cell carries another ID, so `NotIn` the
+    sample's ID still selects that other cell's objects. `Exists` keeps out objects with no cell label, which
+    satisfy any `NotIn` and would count without the widening."""
+    sample = next(entry["labels"]["exomem.io/cell"] for entry in json.loads(render_cell_labels().stdout)["objects"]
+                  if "exomem.io/cell" in entry["labels"])
+    selector = {"matchExpressions": [{"key": "exomem.io/cell", "operator": "Exists"},
+                                     {"key": "exomem.io/cell", "operator": "NotIn", "values": [sample]}]}
+    other_cells = webhook_configuration(KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail", objectSelector=selector)
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[other_cells]])
 
     assert result == 1
     assert "A Ready Kyverno removes them" in capsys.readouterr().out
