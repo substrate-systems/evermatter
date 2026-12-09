@@ -728,7 +728,8 @@ def _create_locked(
         raise SessionError(
             "UPLOAD_SESSION_QUOTA",
             f"at most {MAX_LIVE_PER_BINDING} upload sessions may be open at once. An open upload of this vault "
-            f"expires {TTL_SECONDS // 3600} hours after its last part; finish an open one with its send line",
+            f"expires {TTL_SECONDS // 3600} hours after its last part, or after it opened if no part arrived; "
+            "finish an open one with its send line, or wait for it to expire",
             429,
         )
     with _vault_upload_room(vault_root) as room:
@@ -924,7 +925,10 @@ def commit_copy_count(vault_root: Path, target: dict) -> int:
         # across volumes, checks its own room first. Where the vault keeps an upload floor, the later save checks
         # the room for the vault's copy; on a Cloud cell `require_commit_room` fences its copies instead.
         return 0
-    if target.get("lane") == "source":
+    if target.get("lane") == "source" and not target.get("filename"):
+        # A ticket that names no file cannot say whether it pools, and the suffix of no name is refused: count the pool.
+        pooled = True
+    elif target.get("lane") == "source":
         pooled = add.pools_named_original(vault_root, f"artifact{add.source_artifact_suffix(target['filename'])}")
     else:
         pooled = preserve.pools_evidence_original(vault_root, target["filename"])

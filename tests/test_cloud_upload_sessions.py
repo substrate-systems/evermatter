@@ -461,6 +461,39 @@ def test_a_source_that_commits_itself_is_fenced_at_its_own_copies(session_cell, 
     assert created.status_code == 201, created.text
 
 
+def test_a_source_on_a_cell_that_keeps_shared_originals_needs_three_times_its_size(session_cell, monkeypatch):
+    """Pins the bound the docs state: a new Cloud cell pools originals, so a named Source counts two stage copies."""
+    from evermatter import artifact_lifecycle, original_pool
+
+    key, app, vault = session_cell
+    # Every new Cloud cell activates shared original storage when it initialises its vault; its launcher supports it.
+    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
+    original_pool.enable(vault)
+    free = _vault_free_bytes(monkeypatch, vault)
+    descriptor = _run(app, lambda client: _prepare(
+        client, key, len(DATA), lane="source", hold=None, filename="recording.mp4"))
+    assert descriptor.get("hold") is False and "token" in descriptor, descriptor
+    headers = {**_open_request(descriptor["token"]), "Upload-Metadata": ",".join(
+        f"{field} {base64.b64encode(value.encode()).decode()}"
+        for field, value in (("filename", "recording.mp4"), ("sha256", hashlib.sha256(DATA).hexdigest())))}
+
+    free["bytes"] = 3 * len(DATA) - 1
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        created = client.post(SESSIONS_URL, headers=headers)
+    assert created.status_code == 507, created.text
+    assert created.json()["code"] == "UPLOAD_SESSION_NO_SPACE"
+
+
+def test_a_source_ticket_that_names_no_file_is_issued(session_cell, monkeypatch):
+    """Catches a resumable Source ticket without a filename that crashes the room check on the empty name's suffix."""
+    key, app, vault = session_cell
+    _vault_free_bytes(monkeypatch, vault)
+    arguments = {"lane": "source", "size_bytes": len(DATA), "expected_sha256": hashlib.sha256(DATA).hexdigest()}
+    descriptor = _run(app, lambda client: _tool(client, "upload_files", arguments, _mcp(key)))
+    assert "token" in descriptor, descriptor
+    assert any(step["step"] == "open" for step in descriptor["next"]), descriptor
+
+
 def test_a_session_that_fits_alone_is_refused_beside_an_open_sessions_unsent_bytes(session_cell, monkeypatch):
     """Catches two sessions each admitted against the whole free room, whose parts together overfill the volume."""
     key, app, vault = session_cell

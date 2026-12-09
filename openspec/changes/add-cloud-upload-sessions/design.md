@@ -12,7 +12,7 @@ The gateway proxies the cell's existing sessions. Rejected: presigned object-sto
 
 Creation's handoff capsule lives 900 seconds; a multi-GiB send outlives it, and every part must reach the right cell under the right login. On a created session the gateway signs a session capsule (Ed25519, the artifact signing key, audience `exomem-cloud-upload-session`, 72-hour life from creation) holding the login's origin fields and the session id. It returns `Exomem-Upload-Secret: <capsule as lowercase hex>:<cell secret>`. Hex survives output scrubbing, as the handoff token's capsule does. Every later request resends that value; the gateway splits it at the first colon, verifies the capsule, requires the path id to equal the capsule's session id, rechecks the login as it is now, and forwards only the cell secret with a proof of purpose `upload-session`. The shell lines and `evermatter attach` need no new header. A revoked login is refused on its next part.
 
-A signing-key rotation ends live capsules. Such a session can be neither resumed nor deleted; it expires 24 hours after its last part, and until then it holds its whole declared length (its received bytes stay on disk in its part file, and its unsent bytes count as reserved room) and one of its binding's four open-session slots. The runbook says to rotate between uploads. Rejected for now: verifying capsules against the previous key for their 72-hour life, which the gateway would need a second key slot for.
+A signing-key rotation ends live capsules. Such a session can be neither resumed nor deleted; it expires 24 hours after its last part, or after it opened if no part arrived, and until then it holds its whole declared length (its received bytes stay on disk in its part file, and its unsent bytes count as reserved room) and one of its binding's four open-session slots. The runbook says to rotate between uploads. Rejected for now: verifying capsules against the previous key for their 72-hour life, which the gateway would need a second key slot for.
 
 ### D3. Cloud authority inside and outside a request
 
@@ -20,7 +20,7 @@ Inside a request, `prepare_upload`, `claim_upload(resumable=True)` and `source_p
 
 ### D4. A cell list, one cap
 
-`cloudGateway.uploadSessions.cellIds` lists the upload cells that also serve sessions; it is empty by default, and cellctl refuses a listed cell that is not an upload cell. `maxGiB` (default 4) is a ceiling, not a promise: a file needs two to three times its size free on the cell's volume (D6): three for a file that a save keeps (its parts and the save's two copies), two for a Source that commits itself (its parts and one stage copy). The cell's room bounds a file to a third to a half of its free bytes, whatever this cap allows. It renders `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` with the cell switch `EVERMATTER_CLOUD_UPLOAD_SESSIONS=1` on each listed cell, and the gateway's flag turns on once the list is not empty. A listed cell issues session handoffs at once, and an older gateway answers them 404, so a cell is listed only after the gateway release. A list rather than a switch lets the canary serve sessions alone until task 5.1 passes. Undo empties the list first, then rolls the gateway back.
+`cloudGateway.uploadSessions.cellIds` lists the upload cells that also serve sessions; it is empty by default, and cellctl refuses a listed cell that is not an upload cell. `maxGiB` (default 4) is a ceiling, not a promise: a file needs about three times its size free on the cell's volume (D6) on a cell that keeps shared originals, which every new Cloud cell does: its parts and two copies, from a save or from a pooled Source's commit. Twice applies only to a Source with no name suffix or on a cell without shared originals. The cell's room bounds a file to about a third of its free bytes, whatever this cap allows. It renders `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` with the cell switch `EVERMATTER_CLOUD_UPLOAD_SESSIONS=1` on each listed cell, and the gateway's flag turns on once the list is not empty. A listed cell issues session handoffs at once, and an older gateway answers them 404, so a cell is listed only after the gateway release. A list rather than a switch lets the canary serve sessions alone until task 5.1 passes. Undo empties the list first, then rolls the gateway back.
 
 ### D5. Held files and pulls keep separate limits
 
@@ -51,7 +51,7 @@ Session requests take slots from their own in-flight pool and rate bucket, apart
 | Gateway, per part | a declared body of at most 65 MiB, and 60 seconds without a byte ends the part |
 | Cell, per part | 64 MiB |
 | Cell, per binding | 4 open sessions |
-| Session | 24 hours after its last part; its capsule 72 hours from creation |
+| Session | 24 hours after its last part, or after it opened if no part arrived; its capsule 72 hours from creation |
 
 A busy answer is a 429 with `Retry-After`. A part that the idle bound ends keeps the bytes that arrived, and the client resumes from the cell's offset.
 
@@ -61,10 +61,10 @@ A busy answer is a 429 with `Retry-After`. A part that the idle bound ends keeps
 
 ## Risks
 
-- The cell's room bounds a file to a third to a half of the volume's free bytes, less other open sessions' unsent bytes, because a file needs two to three times its size: three for a file that a save keeps, two for a Source that commits itself; `maxGiB` is only a ceiling that caps it further. A refused upload writes nothing, so it never makes the cell grow. The refusal names the largest file the cell can take now.
+- The cell's room bounds a file to about a third of the volume's free bytes, less other open sessions' unsent bytes, because a file needs about three times its size on a cell that keeps shared originals, which every new Cloud cell does; twice applies only to a Source with no name suffix or on a cell without shared originals; `maxGiB` is only a ceiling that caps it further. A refused upload writes nothing, so it never makes the cell grow. The refusal names the largest file the cell can take now.
 - A session file above the media store's offload bound stays resident on the cell volume (`add-cloud-media-store` D12): it is never offloaded, so it keeps taking room that later uploads need.
 - D6 fences only session uploads. A Cloud vault write outside a session checks no room on the volume; that is old debt outside this change.
 - On a Cloud cell a session file's save copies it twice under the cell's write boundary, so other writes wait for those copies. Redeeming a hold by renaming it into a stage is a named follow-up.
-- An abandoned session (a sandbox reset, a send from another directory, a lost session file) holds its whole declared length and one of its binding's four open-session slots until it expires 24 hours after its last part: its received bytes stay on disk in its part file, and its unsent bytes count as reserved room. No served step cancels it, so a retry after a sandbox reset needs room beside it. Follow-up: when a session opens for the same binding, digest and target, the cell supersedes the older receiving one.
+- An abandoned session (a sandbox reset, a send from another directory, a lost session file) holds its whole declared length and one of its binding's four open-session slots until it expires 24 hours after its last part, or after it opened if no part arrived: its received bytes stay on disk in its part file, and its unsent bytes count as reserved room. No served step cancels it, so a retry after a sandbox reset needs room beside it. Follow-up: when a session opens for the same binding, digest and target, the cell supersedes the older receiving one.
 - The fence is a check, not a reservation for the commit's copies: two sessions that both pass it can still collide when their commits or redeeming saves run at the same time.
 - The 900-second edge read timeout bounds one part, not the session; a 32 MiB part needs about 0.3 Mbit/s.
