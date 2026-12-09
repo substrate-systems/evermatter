@@ -400,22 +400,22 @@ def _iter_rows(session, collection_id: str, shape: _Shape, layout, predicate: st
     check, check_every, visited = session.check, _CHECK_EVERY, 0
     cursor = session.connection.execute(sql, (collection_id,))
     try:
-        # SQLite steps a batch in C before Python decodes it, which costs less CPU than alternating per row.
-        while batch := cursor.fetchmany(check_every):
-            for row in batch:
-                visited += 1
-                if not visited % check_every:
-                    check()
-                try:
-                    values = decode(row)
-                except (typed_storage.TypedStorageError, ValueError, TypeError) as error:
-                    raise QueryError("QUERY_UNAVAILABLE") from error
-                if project is not None:
-                    values = project(values)
-                item_key = row[0]
-                if identity is not None and type(item_key) is bytes:
-                    item_key = decode_identity(item_key, identity)
-                yield item_key, values, None
+        # One row at a time: a fetched batch would hold every row's payload before the first is decoded,
+        # and no query limit charges that memory.
+        for row in cursor:
+            visited += 1
+            if not visited % check_every:
+                check()
+            try:
+                values = decode(row)
+            except (typed_storage.TypedStorageError, ValueError, TypeError) as error:
+                raise QueryError("QUERY_UNAVAILABLE") from error
+            if project is not None:
+                values = project(values)
+            item_key = row[0]
+            if identity is not None and type(item_key) is bytes:
+                item_key = decode_identity(item_key, identity)
+            yield item_key, values, None
     finally:
         cursor.close()
 

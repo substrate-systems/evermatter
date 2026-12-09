@@ -160,6 +160,7 @@ def instant_days(metadata: FieldMetadata):
     epoch = None
     # Accepted format IDs of this field, the initial format included, each as the plain tuple
     # ``(text_bytes, low, high, shift, quantum, spelling)``: one unpack per cell instead of six attribute reads.
+    # A plain tuple, not the NamedTuple itself: CPython's fast unpack path takes only an exact tuple.
     formats = {}
     # Local days by day number: a scan's instants share few days, so each date is built once and its hash cached.
     days = {}
