@@ -937,6 +937,21 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
         assert ref in notice[-1]
 
 
+def test_a_long_remediation_is_named_whole() -> None:
+    """Defect: the notice cut a remediation at 240 characters, so the agent read half an instruction."""
+    remediation = ("Read the note again and keep every heading it has. " * 6).strip()
+    refused = write_intake_notice.Named(
+        ref="evermatter://queued-write/example", seq=1, outcome=write_intake_notice.NOT_SAVED, command="remember",
+        label="Field notes", code="SCHEMA_ENUM", message="a refusal", remediation=remediation, held=None,
+        told_at=None,
+    )
+
+    said = write_intake_notice.lines(write_intake_notice.Counts(failed=1, named=(refused,)))
+
+    assert len(remediation) > 240
+    assert remediation in said[1]
+
+
 def test_the_notices_login_check_has_slots_that_an_exact_receipt_lookup_cannot_hold(
     vault: Path, managers, drainer, signed_logins, monkeypatch,
 ) -> None:

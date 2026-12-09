@@ -65,13 +65,13 @@ _CACHED_CALLERS = 1024
 NAMED_LIMIT = 5
 #: A read looks for names in this many scopes of the registration: the ones that hold its newest saves.
 _NAMED_SCOPES = 8
-#: A read ranks this many scopes of the registration, besides the caller's own, by their newest save; each costs one
-#: seek. A save in a scope past them is counted, never named.
+#: A read ranks this many scopes of the registration, besides the caller's own, by their newest save; each costs up
+#: to two seeks, one for each state it holds. A save in a scope past them is counted, never named.
 _CANDIDATE_SCOPES = 64
 #: A read whose names did not finish tries them again after this long, so one slow read does not hide them
 #: until the next commit.
 _NAMES_RETRY_SECONDS = 5.0
-#: The longest refusal message or remediation that the notice quotes.
+#: The longest refusal message or held candidate that the notice quotes. A remediation is quoted whole.
 _REASON_CHARS = 240
 
 
@@ -136,7 +136,9 @@ def _named_line(save: Named) -> str:
         return f"Saved, but its follow-up failed: {what}. {DISMISSAL_OFFER}"
     # A refusal's own message names its tool and fields, so it goes to the diagnostics line. The remediation is
     # written to be read as it stands; a refusal that has none is told as refused, with its words in the diagnostics.
-    reason = _clip(save.remediation) or "Evermatter refused it; the diagnostics line below has its words."
+    # Quoted as written, so the agent never acts on half an instruction; only its line breaks fold into the line.
+    reason = (" ".join((save.remediation or "").split())
+              or "Evermatter refused it; the diagnostics line below has its words.")
     if save.later:
         # A later save of the same target already answered this failure, so correcting and sending it
         # again writes twice: the line carries the unsettled block's own next step instead.
@@ -521,8 +523,8 @@ def _names(conn: sqlite3.Connection, scopes: tuple[str, ...], in_grace: int) -> 
     """The newest failed and kept saves of the registration, from the `_NAMED_SCOPES` scopes that hold the newest.
 
     The scopes come from bounded reads of the count rows that hold a failed or kept save, the caller's own
-    first, at most `_CANDIDATE_SCOPES` of them. Each candidate is ranked by its newest save with one indexed seek,
-    so a recent failure is named whatever its scope sorts like. A save in a scope beyond the candidates is counted,
+    first, then at most `_CANDIDATE_SCOPES` further ones in sort order. Each candidate is ranked by its newest save
+    with up to two indexed seeks, so a recent failure is named whatever its scope sorts like. A save in a scope beyond the candidates is counted,
     never named.
     """
     from . import write_intake, write_intake_kept
@@ -536,7 +538,8 @@ def _names(conn: sqlite3.Connection, scopes: tuple[str, ...], in_grace: int) -> 
             (low, high, write_intake.FAILED, write_intake_kept.KEPT, 2 * (_CANDIDATE_SCOPES + len(scopes))),
         ):
             holding.setdefault(scope, set()).add(state)
-    candidates = list(holding)[:_CANDIDATE_SCOPES + len(scopes)]
+    own = [scope for scope in scopes if scope in holding]
+    candidates = own + [scope for scope in holding if scope not in own][:_CANDIDATE_SCOPES]
     if len(candidates) > _NAMED_SCOPES:
         # Not needed while every holding scope is read anyway, which keeps the usual notice to its two seeks a scope.
         candidates.sort(key=lambda scope: -_newest_seq(conn, scope, holding[scope]))
