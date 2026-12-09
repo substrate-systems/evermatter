@@ -1618,6 +1618,11 @@ def test_an_identical_save_from_a_new_sign_in_after_an_unknown_outcome_is_told_i
     page = vault / observation["path"]
     assert observation["content"] not in page.read_text(encoding="utf-8")
 
+    # The page shows the save did not land; the dismissal that the remediation names lets it run again.
+    write_intake.dismiss(vault, ref, effect_checked=True)
+    _send(_command("observe_memory"), vault, observation, principal=new_sign_in)
+    assert observation["content"] in page.read_text(encoding="utf-8")
+
 
 def test_a_resent_give_up_queues_behind_a_save_accepted_after_it(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch

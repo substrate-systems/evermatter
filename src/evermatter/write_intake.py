@@ -4747,12 +4747,17 @@ def _receipt_unavailable(*, write: bool = False, lookup: bool = False) -> _Recei
 
 
 def _held_by_earlier_save() -> _ReceiptUnavailable:
-    """A new call whose identical save another sign-in sent: it runs nothing and tells nothing of that save."""
+    """A call whose identical save is already on record and whose outcome this call may not read: it runs nothing.
+
+    Neither caller checks which sign-in sent the earlier save, so the text names none. Only a dismissal of
+    that record lets the same save run again, so the remediation names it.
+    """
     return _ReceiptUnavailable(
-        "SAVE_ALREADY_SENT", "an identical save was sent earlier from a sign-in this call cannot read, "
+        "SAVE_ALREADY_SENT", "an identical save is already on record and this call cannot read its outcome, "
         "so this call did not run it again",
-        "Do not resend it. Read the page to see whether it landed. The sign-in that sent it can check "
-        "that save, and the local owner can list it with `evermatter intake list`.",
+        "Read the page to see whether it landed; a save still queued lands on its own. If it did not land, the "
+        "local owner can find it with `evermatter intake list` and dismiss it with "
+        "`evermatter intake dismiss <ref> --effect-checked`, then send it again.",
         details={"committed": None},
     )
 
