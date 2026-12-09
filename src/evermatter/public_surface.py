@@ -283,7 +283,7 @@ class PublicSurface:
         try:
             return resolve_invocation(
                 op.rendering, wire, commands, passthrough=passthrough, strict=strict, subject=f"{name} {operation}",
-                sibling=elsewhere.get(operation),
+                sibling=elsewhere.get(operation), operation_label=operation,
             )
         except OpError as error:
             if getattr(error, "command", None) is None:

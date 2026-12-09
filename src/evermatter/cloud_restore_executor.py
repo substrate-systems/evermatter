@@ -157,10 +157,10 @@ class RestorePermissionIssuer:
     kubernetes_api: httpx.AsyncClient
     audience: str
     grant_public_key: str
-    worker_names: Callable[[Fence], WorkerNames]
+    worker_names: Callable[[Fence], Awaitable[WorkerNames]]
     # The provider-qualified physical device under the admitted worker's data mount, read from the Kubernetes API.
     # Substrate signs it as it is.
-    physical_device_id: Callable[[Fence], Awaitable[str]]
+    physical_device_id: Callable[[Fence, WorkerNames], Awaitable[str]]
     grant_next_public_key: str = ""
 
     async def issue(self, request: PermissionRequest, token: str) -> str:
@@ -179,7 +179,7 @@ class RestorePermissionIssuer:
                         or str(fence.attempt_id) != request.operation_id or str(pod_uid) != request.pod_uid):
                     raise PermissionRefused("the journal holds no such restore worker")
                 process_nonce = UUID(request.process_nonce)
-                names = self.worker_names(fence)
+                names = await self.worker_names(fence)
                 worker = BoundWorker(
                     names.namespace, names.service_account, str(account_uid), names.pod_name, str(pod_uid),
                 )
@@ -196,7 +196,7 @@ class RestorePermissionIssuer:
                 identity = {"pod_uid": pod_uid, "account_uid": account_uid, "process_nonce": process_nonce}
                 if receipt := await self.journal.read_consumed_grant(fence, **identity):
                     return receipt
-                physical_device_id = await self.physical_device_id(fence)
+                physical_device_id = await self.physical_device_id(fence, names)
                 signed = await self.signer.sign({
                     "cell_id": request.cell_id, "operation_id": request.operation_id,
                     "writer_id": str(fence.writer_id), "fence_generation": fence.fence_generation,

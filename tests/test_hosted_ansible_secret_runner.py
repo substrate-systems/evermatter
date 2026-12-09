@@ -222,6 +222,112 @@ pathlib.Path(os.environ['TEST_MARKER']).write_text(
     assert stat.S_IMODE(RUNNER.stat().st_mode) & stat.S_IXUSR
 
 
+@pytest.mark.skipif(not Path("/dev/shm").is_dir(), reason="tmpfs is unavailable")
+def test_ansible_secret_runner_k3s_etcd_restore_flag_adds_exactly_one_input(
+    tmp_path: Path,
+) -> None:
+    fake_sops = tmp_path / "sops"
+    fake_ansible = tmp_path / "ansible-playbook"
+    _write_executable(
+        fake_sops,
+        """#!/bin/sh
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--output" ]; then out="$2"; shift 2; else shift; fi
+done
+printf '{"selected": true}\n' > "$out"
+""",
+    )
+    _write_executable(
+        fake_ansible,
+        """#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import sys
+
+pathlib.Path(os.environ["TEST_MARKER"]).write_text(json.dumps({"args": sys.argv[1:]}))
+""",
+    )
+    encrypted = tmp_path / "k3s-server-token.v1.sops.json"
+    encrypted.write_text('{"sops":{}}', encoding="utf-8")
+    inventory = tmp_path / "inventory.yml"
+    inventory.write_text("all: {}\n", encoding="utf-8")
+
+    def run_with(restore: bool, marker: Path) -> list[str]:
+        result = subprocess.run(
+            [
+                str(RUNNER),
+                "--inventory",
+                str(inventory),
+                "--vars",
+                str(encrypted),
+                *(["--k3s-etcd-restore"] if restore else []),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **os.environ,
+                "ANSIBLE_PLAYBOOK_BIN": str(fake_ansible),
+                "EXOMEM_SECRET_TMPFS_DIR": "/dev/shm",
+                "SOPS_BIN": str(fake_sops),
+                "TEST_MARKER": str(marker),
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(marker.read_text(encoding="utf-8"))["args"]
+
+    restore_json = '{"k3s_etcd_restore": true}'
+    restore_args = run_with(True, tmp_path / "restore.json")
+    assert restore_args.count("--extra-vars") == 2
+    assert restore_args.count(restore_json) == 1
+    pair = restore_args.index(restore_json)
+    assert restore_args[pair - 1] == "--extra-vars"
+
+    ordinary_args = run_with(False, tmp_path / "ordinary.json")
+    assert ordinary_args.count("--extra-vars") == 1
+    assert restore_json not in ordinary_args
+    assert not any(item.startswith("{") for item in ordinary_args)
+
+
+def test_ansible_secret_runner_still_rejects_the_manual_restore_extra_var(
+    tmp_path: Path,
+) -> None:
+    encrypted = tmp_path / "secret.v1.sops.json"
+    encrypted.write_text('{"sops":{}}', encoding="utf-8")
+    inventory = tmp_path / "inventory.yml"
+    inventory.write_text("all: {}\n", encoding="utf-8")
+    result = subprocess.run(
+        [
+            str(RUNNER),
+            "--inventory",
+            str(inventory),
+            "--vars",
+            str(encrypted),
+            "--",
+            "-e",
+            "k3s_etcd_restore=true",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "EXOMEM_SECRET_TMPFS_DIR": str(tmp_path)},
+    )
+    assert result.returncode != 0
+    assert "Ansible passthrough must not include extra vars" in result.stderr
+
+
+@pytest.mark.reads_repository_docs
+def test_restore_runbook_uses_the_exact_wrapper_flag_command() -> None:
+    runbook = (ROOT / "docs/runbooks/cloud-node-loss.md").read_text(encoding="utf-8")
+    assert (
+        'infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml '
+        '"${fleet_vars[@]}" --k3s-etcd-restore'
+    ) in runbook
+    assert "-- -e k3s_etcd_restore=true" not in runbook
+
+
 def _load_active_ansible_vars():
     import importlib.util
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID
@@ -41,15 +42,36 @@ class ExportSweeper:
         period: float = PASS_SECONDS,
     ) -> None:
         self._attempts, self._storage, self._report, self._period = attempts, storage, report, period
+        # One process's memory of removals that storage refused. The cap is the same overdue grace whose count the
+        # pass already reports, so no operator setting is needed for the queue to keep moving.
+        self._removal_backoff: dict[UUID, tuple[int, float]] = {}
+        self._clock = time.monotonic
+
+    def _backed_off(self, now: float) -> list[UUID]:
+        for export_id, (_, eligible_at) in list(self._removal_backoff.items()):
+            if now >= eligible_at:
+                del self._removal_backoff[export_id]
+        return [export_id for export_id, (_, eligible_at) in self._removal_backoff.items() if now < eligible_at]
+
+    def _failed_removal(self, export_id: UUID, now: float) -> None:
+        failures, _ = self._removal_backoff.get(export_id, (0, 0.0))
+        failures += 1
+        delay = min(self._period * 2 ** (failures - 1), OVERDUE_GRACE_SECONDS)
+        self._removal_backoff[export_id] = (failures, now + delay)
 
     async def run_once(self) -> SweepResult:
         ended = await self._attempts.end_unpublished_due() + await self._attempts.end_published_due()
         removed: list[UUID] = []
-        for export_id, cell_id in await self._attempts.unremoved():
+        now = self._clock()
+        for export_id, cell_id in await self._attempts.unremoved(excluding=self._backed_off(now)):
             try:
                 await self._storage.remove_key(cell_id, str(export_id))
             except StorageUnavailable:
-                continue  # the next pass asks again; one unreachable key does not hold the rest
+                # Back off the key that failed, then pass its id to the next selector: newer removals do not wait
+                # behind it. A restart loses only this timing, never the removal itself, because the row is unmarked.
+                self._failed_removal(export_id, now)
+                continue
+            self._removal_backoff.pop(export_id, None)
             removed.append(export_id)
         if removed:
             await self._attempts.mark_removed(removed)

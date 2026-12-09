@@ -13,10 +13,10 @@
 
 ## 3. Note identity: the rewrite job (D3)
 
-- [ ] 3.1 Add the governed rewrite job on `commit_pages`: preview with a plan ID, skip pages changed since the plan, resumable, receipt, and a reverse job for rollback.
-- [ ] 3.2 List in the preview the notes whose text names `exomem_id`.
+- [x] 3.1 Add the governed rewrite job on `commit_pages`: preview with a plan ID, skip pages changed since the plan, resumable, receipt, and a reverse job for rollback.
+- [x] 3.2 List in the preview the notes whose text names `exomem_id`.
 - [ ] 3.3 Run the job and its rollback on a copy of a production-sized vault, and record the counts and the duration.
-- [ ] 3.4 After `move-cloud-to-evermatter-hosts` completes, send a notice to each cell's users, then run the job on Cloud vaults one cell at a time under a production grant.
+- [ ] 3.4 After `move-cloud-to-evermatter-hosts` completes, send a notice to each cell's users, then run the job on Cloud vaults one cell at a time under a production grant. A cell's own tools refuse the start (`IDENTITY_REWRITE_OPERATOR_ONLY`), so add the operator's start inside a cell before the first run.
 
 ## 4. Reference scheme (D4)
 
@@ -33,6 +33,10 @@
 - [ ] 6.1 Move labels and annotations readers first, including the tenant isolation policy, with a second review pass.
 - [ ] 6.2 Move metric names, systemd units, the Helm release and images readers first, each under a runbook and a production grant.
 - [ ] 6.3 Give new namespaces, secrets and cellctl tables the new name, and leave existing ones unchanged.
+  - [x] 6.3.1 Make every reader of a cell namespace accept `exo-cell-` and `evm-cell-`: cellctl, the key custodian, the protected executor, the chart's admission, break-glass, operator-access and network policies, and the restore and node tooling.
+  - [ ] 6.3.2 Store each cell's namespace name in an observed column written before its first namespace apply (Substrate migration and grant), use it at every cellctl create and lookup site, then fill `exo-cell-` into every empty row once that cellctl is live and while the setting is still off.
+  - [ ] 6.3.3 Move the memory-health template, the operator runbooks and the rehearsal harness to the stored name, and document `IDENTITY_CONFLICT`.
+  - [ ] 6.3.4 Rehearse a full `evm-cell-` lifecycle, then turn the setting on.
 
 ## 7. Compatibility window (optional for archive)
 

@@ -311,13 +311,13 @@ def test_emailed_secrets_are_seeded_as_sha256_digests_only() -> None:
 
 def test_the_consent_form_parser_reads_substrates_hidden_fields() -> None:
     page = (
-        '<form action="/api/exomem/oauth/authorize/complete" class="mt-8" method="post">'
+        '<form action="/api/evermatter/oauth/authorize/complete" class="mt-8" method="post">'
         '<input name="nonce" type="hidden" value="n1"/>'
         '<input name="confirmation" type="hidden" value="c1"/></form>'
     )
     parser = _HiddenInputs()
     parser.feed(page)
-    assert parser.form_action == "/api/exomem/oauth/authorize/complete"
+    assert parser.form_action == "/api/evermatter/oauth/authorize/complete"
     assert parser.fields == {"nonce": "n1", "confirmation": "c1"}
 
 
@@ -343,6 +343,13 @@ def test_pki_signs_both_names(tmp_path: Path) -> None:
     pki = tls.make_pki(tmp_path)
     assert set(pki.leaves) == {tls.SUBSTRATE_HOST, tls.MCP_HOST}
     assert pki.ca_path.read_text(encoding="utf-8").startswith("-----BEGIN CERTIFICATE-----")
+
+
+def test_the_mcp_host_pairs_with_the_substrate_app_origin() -> None:
+    """The pinned gateway refuses an accepted MCP resource whose host is neither an app origin nor below one."""
+    assert tls.MCP_HOST == tls.SUBSTRATE_HOST or tls.MCP_HOST.endswith(f".{tls.SUBSTRATE_HOST}")
+    assert substrate.PUBLIC_BASE_URL == f"https://{tls.SUBSTRATE_HOST}"
+    assert substrate.MCP_URL == f"https://{tls.MCP_HOST}{substrate.MCP_PATH}"
 
 
 @pytest.mark.parametrize("path", ["Dockerfile", "infra/contracts/exomem-hosted-runtime-k3s-gate-v1.json"])
@@ -402,7 +409,7 @@ def test_the_token_request_observer_records_the_verifier_shape_not_the_verifier(
     client.verifier_seen = None
     verifier = "a" * 40 + ".b~" + "c" * 40
     request = httpx.Request(
-        "POST", "https://substrate.rehearsal.test/api/exomem/oauth/token",
+        "POST", f"{substrate.PUBLIC_BASE_URL}/api/evermatter/oauth/token",
         data={"grant_type": "authorization_code", "code_verifier": verifier},
     )
     asyncio.run(client._observe_token_request(request))
