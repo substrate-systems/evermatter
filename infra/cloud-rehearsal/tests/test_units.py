@@ -327,6 +327,17 @@ def test_a_gateway_missing_required_environment_is_named_not_patched() -> None:
     assert len(container["env"]) == len(platform.GATEWAY_REQUIRED_ENV) - 1
 
 
+def test_a_gateway_with_evermatter_names_meets_the_gateways_startup_list() -> None:
+    """The failure: the chart writes the gateway's settings under EVERMATTER_ names, which the pinned gateway adopts
+    as EXOMEM_ names, and the rehearsal refuses the platform before it starts."""
+    renamed = [name.replace("EXOMEM_", "EVERMATTER_", 1) for name in platform.GATEWAY_REQUIRED_ENV]
+    assert platform.missing_gateway_env({"env": [{"name": name} for name in renamed]}) == []
+    # The gateway adopts no KB_MCP_ name.
+    legacy = [name.replace("EXOMEM_", "KB_MCP_", 1) for name in platform.GATEWAY_REQUIRED_ENV]
+    assert platform.missing_gateway_env({"env": [{"name": name} for name in legacy]}) == [
+        name for name in platform.GATEWAY_REQUIRED_ENV if name.startswith("EXOMEM_")]
+
+
 def test_the_broken_canary_still_runs_cell_init() -> None:
     assert 'if [ "$1" = "cell-init" ]; then exec "$0-real" "$@"; fi' in build.BROKEN_SHIM
 
