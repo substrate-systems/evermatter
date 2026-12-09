@@ -172,19 +172,29 @@ def _send(command, vault: Path, kwargs: dict, *, scope: str | None = "principal:
         )
 
 
+def _read_past_busy(vault: Path, ref: str) -> dict:
+    """Read a queued write, repeating a read that meets the store's busy identity domain.
+
+    The `managers` fixture's short mutation budget also bounds this read's wait for that domain, so
+    the drainer opening the store can refuse it: a refusal here is a read to repeat, not a failure.
+    """
+    deadline = time.monotonic() + _LAND_SECONDS
+    while True:
+        try:
+            return write_intake.read(vault, ref=ref)
+        except OpError as error:
+            if error.code != "MUTATION_BUSY" or time.monotonic() >= deadline:
+                raise
+        time.sleep(0.05)
+
+
 def _wait_for_state(vault: Path, ref: str, state: str) -> dict:
     deadline = time.monotonic() + _LAND_SECONDS
     view: dict = {}
     while time.monotonic() < deadline:
-        try:
-            view = write_intake.read(vault, ref=ref)["queued_write"]
-        except OpError as error:
-            # A read that meets the store's busy identity domain is a poll to repeat, not a failure.
-            if error.code != "MUTATION_BUSY":
-                raise
-        else:
-            if view["state"] == state:
-                return view
+        view = _read_past_busy(vault, ref)["queued_write"]
+        if view["state"] == state:
+            return view
         time.sleep(0.1)
     raise AssertionError(f"{ref} never reached {state}: last read {view}")
 
@@ -3814,11 +3824,11 @@ def test_an_accepted_batch_retries_its_busy_files_on_its_receipt_until_every_fil
         })
         ref = receipt["queued_write"]["ref"]
         deadline = time.monotonic() + _LAND_SECONDS
-        while not hold.holding.is_set() or "outcome" not in write_intake.read(vault, ref=ref)["queued_write"]:
+        while not hold.holding.is_set() or "outcome" not in _read_past_busy(vault, ref)["queued_write"]:
             assert time.monotonic() < deadline, "the batch never recorded its first three files"
             time.sleep(0.1)
         time.sleep(1.5)  # past the replay window of the call that stored the first three files
-        partly = write_intake.read(vault, ref=ref)
+        partly = _read_past_busy(vault, ref)
         assert partly["queued_write"]["state"] in ("queued", "applying"), partly
         assert partly["user_summary"].startswith("Partly saved: 3 of 8 files are stored.")
         outcomes = [(file["file_id"], file["outcome"], file.get("code")) for file in partly["queued_write"]["outcome"]["files"]]
@@ -3859,7 +3869,7 @@ def test_a_partly_stored_batch_fails_with_each_files_outcome_after_the_head_wait
         })
         ref = receipt["queued_write"]["ref"]
         failed = _wait_for_state(vault, ref, "failed")
-        summary = write_intake.read(vault, ref=ref)["user_summary"]
+        summary = _read_past_busy(vault, ref)["user_summary"]
         assert _kept_original_bytes(vault) >= sum(len(f"figures of file-{n}") for n in range(3, 8))
         write_intake.dismiss(vault, ref)
         reclaimed = _kept_original_bytes(vault)
@@ -3945,12 +3955,12 @@ def test_a_partly_stored_batch_whose_login_ends_before_its_retry_still_names_the
         })
         ref = receipt["queued_write"]["ref"]
         deadline = time.monotonic() + _LAND_SECONDS
-        while "outcome" not in write_intake.read(vault, ref=ref)["queued_write"]:
+        while "outcome" not in _read_past_busy(vault, ref)["queued_write"]:
             assert time.monotonic() < deadline, "the batch never recorded its first three files"
             time.sleep(0.1)
         monkeypatch.setattr(write_intake, "login_state", lambda _principal: auth_sessions.OriginLogin.NOT_VALID)
         failed = _wait_for_state(vault, ref, "failed")
-        summary = write_intake.read(vault, ref=ref)["user_summary"]
+        summary = _read_past_busy(vault, ref)["user_summary"]
     finally:
         hold.release.set()
         write_intake.stop(vault)
@@ -6106,6 +6116,11 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     # Every refusal below waits its whole round, and these checks answer at once: a short round keeps the test inside
     # its time limit. The round tests pin the real length.
     monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.95)
+    # The release's own issuer check must finish for the boundary change below to be seen; on its
+    # shipped bounds a loaded runner misses it and the reply withholds the names instead. The tests
+    # of a missed check pin the shipped bounds.
+    monkeypatch.setattr(write_intake_access, "_ISSUER_RELEASE_SECONDS", 5.0)
+    monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 5.0)
     lookup_sequence = write_intake._exact_reference_sequence
     render_receipt = write_intake._view
 
