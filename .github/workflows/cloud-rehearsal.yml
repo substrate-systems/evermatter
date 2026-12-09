@@ -17,10 +17,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "full: P3. full-coexistence: P3 with TopoLVM. owner-export: C6 after steps 1-2. relay-throughput: reporting-only protected relay measurement after steps 1-2. operator-restore-abort: interrupted recovery. local-storage-drill: node-loss recovery. large-import: a large agent-led import into a local-storage cell whose volume is below twice the data and below what staged copies left behind would need. raw-import: messy generated notes into a new and an existing vault, compared item by item with the same journey run locally. home-import: a fixture tree sent through the real import Job and filed by the cell alone, with one cell restart during filing, checked against the fixture's manifest. original-fixity: time the fixity pass on a cell after steps 1-2, then restore one damaged original by the restore runbook. catalogue-prewarm: after steps 1-2, three upgrade scenarios for the staged catalogue build (adopted, cancelled unfinished, yielded for capacity). release: the cloud-release rollout on three local-storage cells (the deploy token sets the image, upgrade windows and idle rules order the rolls, a failed canary pauses the rollout and is restored, only the admin token clears the pause); a partial proof that never gates a node."
+        description: "full: P3. full-coexistence: P3 with TopoLVM. owner-export: C6 after steps 1-2. relay-throughput: reporting-only protected relay measurement after steps 1-2. operator-restore-abort: interrupted recovery. local-storage-drill: node-loss recovery. large-import: a large agent-led import into a local-storage cell whose volume is below twice the data and below what staged copies left behind would need. raw-import: messy generated notes into a new and an existing vault, compared item by item with the same journey run locally. home-import: a fixture tree sent through the real import Job and filed by the cell alone, with one cell restart during filing, checked against the fixture's manifest. original-fixity: time the fixity pass on a cell after steps 1-2, then restore one damaged original by the restore runbook. catalogue-prewarm: after steps 1-2, three upgrade scenarios for the staged catalogue build (adopted, cancelled unfinished, yielded for capacity). release: the cloud-release rollout on three local-storage cells (the deploy token sets the image, upgrade windows and idle rules order the rolls, a failed canary pauses the rollout and is restored, only the admin token clears the pause); a partial proof that never gates a node. store-mode-measure: three jobs measure store mode on Cloud cells for the store-on-Cloud go/no-go gates (A: write and read pairing; B: backup, restore and idle CPU; C: cell-init time and Job memory); each uploads only its report encrypted to report_recipient."
         type: choice
-        options: [full, full-coexistence, owner-export, relay-throughput, operator-restore-abort, local-storage-drill, large-import, raw-import, home-import, original-fixity, catalogue-prewarm, release]
+        options: [full, full-coexistence, owner-export, relay-throughput, operator-restore-abort, local-storage-drill, large-import, raw-import, home-import, original-fixity, catalogue-prewarm, release, store-mode-measure]
         default: full
+      report_recipient:
+        description: "store-mode-measure only: the age public key (age1...) that each job encrypts its report to. The log and step summary carry verdicts only."
+        type: string
+        default: ""
       large_import_files:
         description: "large-import only: files in both folders (default 70000). The byte total shrinks before the count does."
         type: string
@@ -112,7 +116,7 @@ jobs:
   rehearsal:
     name: P3 local rehearsal on disposable K3s
     needs: checks
-    if: needs.checks.outputs.p3 == 'true' && (github.event_name != 'workflow_dispatch' || (inputs.mode != 'local-storage-drill' && inputs.mode != 'large-import' && inputs.mode != 'raw-import' && inputs.mode != 'home-import'))
+    if: needs.checks.outputs.p3 == 'true' && (github.event_name != 'workflow_dispatch' || (inputs.mode != 'local-storage-drill' && inputs.mode != 'large-import' && inputs.mode != 'raw-import' && inputs.mode != 'home-import' && inputs.mode != 'store-mode-measure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -479,5 +483,65 @@ jobs:
           path: |
             ${{ runner.temp }}/local-storage-drill-report.json
             ${{ runner.temp }}/drill-diagnostics
+          if-no-files-found: error
+          retention-days: 30
+
+  # store-mode-measure: one job per measurement, on the runner itself (cells under Docker, no cluster). Each
+  # job encrypts its report to the dispatch's recipient and uploads only that ciphertext: no diagnostics and
+  # no summarize.py, because every figure in the report is private evidence. The harness writes verdicts only
+  # to the log and the step summary, and fails its own phase budget check before the step's timeout.
+  store-mode-measure:
+    name: Store mode on Cloud cells, job ${{ matrix.job }}
+    needs: checks
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'store-mode-measure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [a, b, c]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Load the pinned tool versions
+        run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+      # Each job builds one or two multi-GB cell images.
+      - name: Free runner disk
+        uses: ./.github/actions/free-runner-disk
+      - name: Install age
+        # Cover the shared helper's complete download and installation budget.
+        timeout-minutes: 9
+        run: scripts/ci-apt-install.sh age
+      # Job A's main arms run the main image. A worktree outside the workspace keeps main's tree out of the
+      # branch image's build context.
+      - name: Check out main beside the branch
+        if: matrix.job == 'a'
+        run: |
+          git fetch --no-tags --depth 1 origin main
+          git worktree add --detach "$RUNNER_TEMP/main-src" FETCH_HEAD
+      - name: Measure
+        working-directory: infra/cloud-rehearsal
+        timeout-minutes: 140
+        env:
+          PYTHONUNBUFFERED: "1"
+          JOB: ${{ matrix.job }}
+          REPORT_RECIPIENT: ${{ inputs.report_recipient }}
+          MAIN_SOURCE: ${{ matrix.job == 'a' && format('{0}/main-src', runner.temp) || '' }}
+        run: |
+          uv run --frozen exomem-cloud-rehearsal store-mode-measure --job "$JOB" \
+            --report-recipient "$REPORT_RECIPIENT" --report "${RUNNER_TEMP}/store-mode-measure-${JOB}.json.age" \
+            ${MAIN_SOURCE:+--main-source "$MAIN_SOURCE"}
+      - name: Upload the encrypted report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: store-mode-measure-${{ matrix.job }}
+          path: ${{ runner.temp }}/store-mode-measure-${{ matrix.job }}.json.age
           if-no-files-found: error
           retention-days: 30

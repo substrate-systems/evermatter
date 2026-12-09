@@ -174,3 +174,17 @@ def test_a_phase_whose_last_step_ended_past_the_budget_is_an_overrun():
         clock.now += 61
 
     assert phases.report()["phases"]["build"]["verdict"] == "overrun"
+
+
+def test_each_jobs_phase_budgets_end_before_the_measure_steps_timeout():
+    # A budget raised past the step's timeout would let the workflow kill the job before its own budget check.
+    import yaml
+
+    from cloud_rehearsal import images, store_measure
+
+    workflow = yaml.safe_load((images.REPO_ROOT / ".github/workflows/cloud-rehearsal.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["store-mode-measure"]["steps"]
+    step_minutes = next(step["timeout-minutes"] for step in steps if step.get("name") == "Measure")
+
+    assert {job: sum(budgets.values()) <= step_minutes for job, budgets in store_measure.BUDGETS.items()} == {
+        "a": True, "b": True, "c": True}
