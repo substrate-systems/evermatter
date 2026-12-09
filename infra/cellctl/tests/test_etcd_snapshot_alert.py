@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -171,3 +174,50 @@ async def test_an_alert_that_is_off_reads_nothing() -> None:
 
     assert cluster.reads == 0
 
+
+
+async def test_a_failed_delivery_retries_a_minute_later_without_reading_the_records_again(
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check runs every five minutes, but a receiver that was down must hear of the alert at the retry."""
+    attempts: list[datetime] = []
+
+    def deliver(url, *, alert, active, observed_at):
+        attempts.append(observed_at)
+        if len(attempts) == 1:
+            raise OSError("receiver down")
+
+    monkeypatch.setattr(alerts, "deliver", deliver)
+    cluster = _Cluster()
+    cluster.newest = NewestEtcdSnapshots(node_local=OLD, bucket=OLD)
+    config = ClusterConfig(
+        object_storage_bucket="b",
+        alert_delivery_secret=("exomem-platform", "exomem-hosted-alert-delivery", "url"),
+        alert_thresholds=alerts.AlertThresholds(
+            unavailable_after=timedelta(minutes=15), disk_free_floor_bytes=1, recall_lag_after=timedelta(minutes=10),
+            etcd_snapshot_stale_after=AFTER),
+    )
+    memory = reconcile.LoopMemory()
+
+    for seconds in (0, 30, 61, 90):
+        await reconcile._etcd_snapshot_alert(cluster, config, NOW + timedelta(seconds=seconds), memory)
+
+    assert attempts == [NOW, NOW + timedelta(seconds=61)]
+    assert cluster.reads == 1
+
+
+def test_the_warning_age_lets_the_snapshot_schedule_miss_two_runs_before_the_alert_fires() -> None:
+    """A bound below three intervals would fire on one slow upload; one above it would hide a stopped schedule."""
+    root = Path(__file__).resolve().parents[3]
+    template = (root / "infra/ansible/roles/k3s/templates/config.yaml.j2").read_text(encoding="utf-8")
+    schedule = re.search(r'^etcd-snapshot-schedule-cron:\s*"([^"]*)"', template, re.MULTILINE)
+    assert schedule, "the K3s config template no longer sets etcd-snapshot-schedule-cron"
+    # Only a steady `*/N` minutes schedule has an interval to compare; any other form needs this test extended.
+    steady = re.fullmatch(r"\*/(\d+) \* \* \* \*", schedule.group(1))
+    assert steady, f"extend this test to read the snapshot schedule {schedule.group(1)!r}"
+    interval = int(steady.group(1)) * 60
+    warn_age = json.loads((root / "infra/contracts/observability-v1.json").read_text(encoding="utf-8"))[
+        "alerts"]["etcd_snapshot_warn_age_seconds"]
+
+    assert warn_age >= 3 * interval, (
+        f"etcd_snapshot_warn_age_seconds is {warn_age}s, under three snapshot intervals of {interval}s")

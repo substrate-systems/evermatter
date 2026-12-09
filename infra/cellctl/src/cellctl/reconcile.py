@@ -2860,6 +2860,11 @@ async def _etcd_snapshot_alert(
         return
     if (memory.etcd_snapshots_checked_at is not None
             and now - memory.etcd_snapshots_checked_at < ETCD_SNAPSHOT_CHECK_INTERVAL):
+        # Between reads, a delivery that failed retries on `_deliver_alert`'s own clock with the last decided
+        # state, not on the next read: a receiver that is back is told within a minute, not five.
+        if memory.etcd_snapshots_logged is not None:
+            await _deliver_alert(cluster, cluster_config, memory, alerts.ETCD_SNAPSHOT_ALERT,
+                                 memory.etcd_snapshots_logged, now)
         return
     memory.etcd_snapshots_checked_at = now
     try:
