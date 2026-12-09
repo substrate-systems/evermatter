@@ -390,6 +390,10 @@ class WriterConnection:
         self.view_census: Any = None
         # Read-only connections this tenure lends to any thread; closed first by ``close``.
         self.readers = ReaderPool(path)
+        from .governance import KeptProjections
+
+        # The projection decisions that its readers keep for each other; this handle's release cache drops them.
+        self.kept_projections = KeptProjections(path)
 
     def census(self, root):
         """This writer tenure's disposable view evidence; replacing the handle starts a fresh sweep."""
@@ -407,7 +411,7 @@ class WriterConnection:
         if self._release_cache is None:
             from .governance import ReleaseCache
 
-            self._release_cache = ReleaseCache(self.connection)
+            self._release_cache = ReleaseCache(self.connection, kept=self.kept_projections)
         return self._release_cache
 
     def require_owner_thread(self) -> None:
@@ -468,6 +472,7 @@ class WriterConnection:
             cache.prepare()
             if before_commit is not None:
                 before_commit()
+            cache.committing()
             self.core.commit()
             cache.finish(True)
         except BaseException as error:
@@ -536,6 +541,7 @@ class WriterConnection:
     def close(self) -> None:
         if not self._closed:
             self._release_cache = None
+            self.kept_projections.close()
             # Before the writer's own connection: an open reader keeps the last commits in the WAL.
             self.readers.close()
             for reader in self.import_readers.values():
@@ -843,6 +849,8 @@ class SnapshotHandle:
         self._owner_thread = threading.get_ident()
         self._closed = False
         self._release_cache = None
+        # Read before this reader's snapshot begins (`governance.KeptProjections.clock`).
+        self._kept, self._kept_clock = live.kept_projections, live.kept_projections.clock(conn)
         self._inspection_identity = object()
         # The live handle this snapshot reads beside: coverage evidence names it, so that a later pass on the store
         # thread, which holds the live handle and not this snapshot, still recognises the evidence as its own.
@@ -864,9 +872,10 @@ class SnapshotHandle:
     def release_cache(self):
         self.require_owner_thread()
         if self._release_cache is None:
-            from .governance import ReleaseCache
+            from .governance import KeptView, ReleaseCache
 
-            self._release_cache = ReleaseCache(self.connection)
+            shared = None if self._kept_clock is None else KeptView(self._kept, self.connection, self._kept_clock)
+            self._release_cache = ReleaseCache(self.connection, shared=shared)
         return self._release_cache
 
     def require_owner_thread(self) -> None:
