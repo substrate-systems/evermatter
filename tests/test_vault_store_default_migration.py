@@ -162,6 +162,38 @@ def test_a_blocked_collection_waits_in_files_and_never_keeps_the_vault_in_file_m
     assert {WORK, PLANNING, X3} <= set(result["migration"]["file_collections"]["waiting"])
 
 
+def test_an_empty_staging_left_by_a_stopped_default_migration_never_publishes_for_another_migration(
+    vault_root, monkeypatch
+):
+    """The empty store staged for a blocked collection is only the default migration's: once the
+    collection passes again, `collections migrate --apply` restages from the files and moves every one."""
+    from evermatter.collection_store import migration
+
+    root = legacy_vault(vault_root)
+    log = root / X3.replace("_collection.md", "Training Log.md")
+    original = log.read_bytes()
+    log.write_bytes(original.replace(b"- Tricep Press | blue short | 17\n",
+                                     b"- Tricep Press | blue short | 17\nFelt strong today.\n", 1))
+    _recording_backup(monkeypatch, [])
+    real_check = migration._require_current_coordinator
+
+    def coordinator_outage(*args, **kwargs):
+        monkeypatch.setattr(migration, "_require_current_coordinator", real_check)
+        raise CollectionStoreError("COLLECTION_STORE_BUSY", "the coordinator did not answer")
+
+    monkeypatch.setattr(migration, "_require_current_coordinator", coordinator_outage)
+    with pytest.raises((CollectionStoreError, OpError)):
+        default_migration.migrate_by_default(root, why="stopped before publication")
+    assert not connection.store_path(root).exists()
+    log.write_bytes(original)
+
+    result = collection_admission.migrate_route(root, step="apply")
+
+    assert result["verdict"] == "migratable"
+    paths = {entry["manifest_path"] for entry in authority.parse_marker(root, authority.read_marker(root))["collections"]}
+    assert {WORK, PLANNING, X3} <= paths
+
+
 def test_a_backup_refusal_is_first_and_leaves_file_mode_untouched(vault_root, monkeypatch):
     """The migration never starts without the product backup's reachable target."""
     init_vault(vault_root)
