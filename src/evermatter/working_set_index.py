@@ -2262,7 +2262,7 @@ def _within_request_budget() -> Iterator[None]:
                 yield
     except request_budget.ReadBudgetExhausted:
         budget.note_truncated("working_set.collection_manifests")
-        raise ManifestReadBudgetExhausted from None
+        raise ManifestReadBudgetExhausted("working_set.collection_manifests") from None
 
 
 def collection_manifests(
@@ -2282,7 +2282,8 @@ def collection_manifests(
     if bound_writer(vault_root) is not None:
         from . import structured_collections
 
-        return structured_collections.discover_collections(Path(vault_root))
+        with _within_request_budget():
+            return structured_collections.discover_collections(Path(vault_root))
     published = published_collection_manifests(vault_root, generation, token=token)
     if published is not None:
         return published

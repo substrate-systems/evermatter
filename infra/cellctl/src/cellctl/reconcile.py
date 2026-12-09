@@ -190,6 +190,7 @@ from .state import (
     ClusterObservation,
     Decision,
     MediaCensus,
+    NewestEtcdSnapshots,
     row_hold_kind,
 )
 from .storage.topolvm import (
@@ -490,6 +491,9 @@ class LoopMemory:
     # D6 amendment (task 4.8): when the break-glass bindings were last listed, and the overdue ones last logged.
     break_glass_checked_at: datetime | None = None
     break_glass_overdue: list[str] = field(default_factory=list)
+    # When the etcd snapshot records were last read, and the state the log last named: None until a read gave one.
+    etcd_snapshots_checked_at: datetime | None = None
+    etcd_snapshots_logged: bool | None = None
     # D4: when this process first saw each node absent from the API, until it
     # is seen present again. A restart restarts every clock.
     node_absent_since: dict[str, datetime] = field(default_factory=dict)
@@ -938,6 +942,7 @@ class ClusterGateway:
     def read_cell_deletions(self) -> dict[str, str] | None: ...  # pragma: no cover
     def apply_cell_deletions(self, manifest: dict) -> None: ...  # pragma: no cover
     def list_node_snapshots(self) -> list[datetime | None]: ...  # pragma: no cover
+    def newest_etcd_snapshots(self) -> NewestEtcdSnapshots: ...  # pragma: no cover
     def media_edge_evidence(self, url: str) -> EdgeEvidence: ...  # pragma: no cover
 
 
@@ -2314,6 +2319,7 @@ async def reconcile_once(
     # D6 amendment: a stopped reaper must show even while cellctl's own confinement is missing, so this
     # runs before the self-check below, which can end the pass. It never ends a pass itself.
     await _break_glass_alert(cluster, cluster_config, now, memory)
+    await _etcd_snapshot_alert(cluster, cluster_config, now, memory)
 
     # D4 self-check: without cellctl's own admission confinement in place,
     # its ClusterRole is close to cluster-admin. Do nothing this pass rather
@@ -2900,6 +2906,9 @@ RECALL_LAG_INTERVAL = timedelta(minutes=1)
 
 
 BREAK_GLASS_CHECK_INTERVAL = timedelta(minutes=1)
+# K3s snapshots every 30 minutes, and the bound is hours, so a read every few minutes finds a stop in time;
+# the list holds a record per bucket copy for the prune window, a few pages.
+ETCD_SNAPSHOT_CHECK_INTERVAL = timedelta(minutes=5)
 
 
 async def _break_glass_alert(
@@ -2930,6 +2939,50 @@ async def _break_glass_alert(
             logger.warning("cellctl: break-glass bindings are past their TTL, so the reaper is not ending them: %s",
                            ", ".join(overdue))
     await _deliver_alert(cluster, cluster_config, memory, alerts.BREAK_GLASS_OVERDUE_ALERT, bool(overdue), now)
+
+
+async def _etcd_snapshot_alert(
+    cluster: ClusterGateway, cluster_config: ClusterConfig, now: datetime, memory: LoopMemory
+) -> None:
+    """One platform alert while the newest usable etcd snapshot, or the newest copy in the snapshot bucket, is
+    older than `alerts.etcd_snapshot_warn_age_seconds`, or no usable record of either kind exists. K3s keeps
+    taking and uploading them on its own schedule, so nothing else says that it has stopped. Records that cannot
+    be listed leave the alert as it stands and show in the log on every read: unknown, never fresh. Nothing is
+    read where the alert is off, or with no receiver to tell. Like the break-glass check, it runs before the
+    self-check, since a pass the self-check ends must not hide it."""
+
+    thresholds = cluster_config.alert_thresholds
+    after = thresholds.etcd_snapshot_stale_after if thresholds is not None else None
+    if after is None or cluster_config.alert_delivery_secret is None:
+        return
+    if (memory.etcd_snapshots_checked_at is not None
+            and now - memory.etcd_snapshots_checked_at < ETCD_SNAPSHOT_CHECK_INTERVAL):
+        # Between reads, a delivery that failed retries on `_deliver_alert`'s own clock with the last decided
+        # state, not on the next read: a receiver that is back is told within a minute, not five.
+        if memory.etcd_snapshots_logged is not None:
+            await _deliver_alert(cluster, cluster_config, memory, alerts.ETCD_SNAPSHOT_ALERT,
+                                 memory.etcd_snapshots_logged, now)
+        return
+    memory.etcd_snapshots_checked_at = now
+    try:
+        newest = await asyncio.to_thread(cluster.newest_etcd_snapshots)
+    except Exception as error:  # noqa: BLE001 - an alert must not take the pass down
+        logger.error("cellctl: %s: the etcd snapshot records could not be listed, so their age is unknown: %s",
+                     alerts.ETCD_SNAPSHOT_ALERT, _describe_error(error))
+        newest = None
+    stale = alerts.etcd_snapshots_stale(newest, now, after=after)
+    if stale is None:
+        return
+    if stale != memory.etcd_snapshots_logged:
+        memory.etcd_snapshots_logged = stale
+        if stale:
+            logger.warning("cellctl: %s: newest usable node-local snapshot %s, newest usable bucket copy %s; "
+                           "the bound is %d seconds", alerts.ETCD_SNAPSHOT_ALERT,
+                           newest.node_local or "none", newest.bucket or "none", int(after.total_seconds()))
+        else:
+            logger.info("cellctl: %s: node-local snapshots and bucket copies are within %d seconds",
+                        alerts.ETCD_SNAPSHOT_ALERT, int(after.total_seconds()))
+    await _deliver_alert(cluster, cluster_config, memory, alerts.ETCD_SNAPSHOT_ALERT, stale, now)
 
 
 async def _host_alerts(

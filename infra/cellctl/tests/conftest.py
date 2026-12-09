@@ -254,6 +254,7 @@ def alert_threshold_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CELLCTL_ROLLOUT_HELD_WARN_SECONDS", str(CONTRACT_ALERTS["rollout_held_warn_seconds"]))
     monkeypatch.setenv("CELLCTL_ROLLOUT_STALLED_WARN_SECONDS", str(CONTRACT_ALERTS["rollout_stalled_warn_seconds"]))
     monkeypatch.setenv("CELLCTL_CANARY_WAIT_WARN_SECONDS", str(CONTRACT_ALERTS["canary_wait_warn_seconds"]))
+    monkeypatch.setenv("CELLCTL_ETCD_SNAPSHOT_WARN_AGE_SECONDS", str(CONTRACT_ALERTS["etcd_snapshot_warn_age_seconds"]))
 
 
 # The chart's own defaults for cellctl.upgradeWindow.*, which main.build_reconcile_config

@@ -328,6 +328,180 @@ def test_note_refreshes_already_plain_notes_rows(vault: Path) -> None:
     assert refreshed[notes_idx] == text
 
 
+def test_a_restricted_notes_view_ends_a_section_at_a_heading_that_commonmark_does_not_read() -> None:
+    """An agent reads the raw text, so a `###` line inside an unclosed comment or fence still starts a new section.
+    Deciding the rows below it by the section above would show a withheld folder's description."""
+    shown = frozenset({("Productions", "Alpha")})
+    counts = {"Productions": {"Alpha": 1}, "Research": {"Alpha": 1}}
+    for opener in ("<!-- reorganise later", "```", "<details>"):
+        text = (
+            "### Productions (1)\n\n- Alpha (1) — public alpha\n\n"
+            f"{opener}\n### Research (2)\n\n- Alpha (1) — LEAK research alpha\n"
+        )
+
+        restricted = indexes._refresh_notes_subindex_text(
+            text, counts_by_type={"Productions": 1, "Research": 0}, counts_by_subfolder=counts, shown_rows=shown,
+        )
+
+        assert "LEAK" not in restricted and "- Alpha (1) — public alpha" in restricted
+
+        # The owner's write reads the same raw heading, so the row takes the count of the folder it sits under.
+        owner = indexes._refresh_notes_subindex_text(
+            text.replace("(1) — LEAK", "(1) — owner"), counts_by_type={"Productions": 1, "Research": 7},
+            counts_by_subfolder={"Productions": {"Alpha": 5}, "Research": {"Alpha": 7}},
+        )
+        assert "- Alpha (7) — owner" in owner and "- Alpha (5) — public alpha" in owner
+
+
+def test_the_owners_counts_keep_refreshing_below_a_tag_line_and_a_restricted_section_skip_does_not_end_at_one() -> None:
+    """A line such as `#idea` is no heading to a parser or to a raw reader, so it ends no section for the owner's
+    counts and none of a withheld home's section for a restricted reader."""
+    owner_text = "### Research (5)\n\n- Open Project (9) — before\n#idea\n- Acme Merger (9) — after tag\n"
+    home = indexes._NotesOwner(("Secret Home",), "home:secret", ("Secret Home",), "covert work", True)
+    withheld_home = "### Secret Home — covert work (3)\nIntro\n#idea\nCovert prose after the tag\n### Research (1)\n"
+
+    refreshed = indexes._refresh_notes_subindex_text(
+        owner_text, counts_by_type={"Research": 5},
+        counts_by_subfolder={"Research": {"Open Project": 1, "Acme Merger": 3}},
+    )
+    restricted = indexes._refresh_notes_subindex_text(
+        withheld_home, counts_by_type={"Research": 1, "home:secret": 0}, counts_by_subfolder={},
+        owners=(home,), shown_rows=frozenset(),
+    )
+
+    assert "- Acme Merger (3) — after tag" in refreshed
+    assert "Covert prose" not in restricted and "Secret Home" not in restricted and "### Research" in restricted
+
+
+def test_a_linked_notes_row_under_another_folders_heading_stays_linked() -> None:
+    """A plain row is decided by the folder of its section. A row that links another folder, as a hand-grouped page
+    does under a sub-heading, would read as plain text under the wrong folder's released count."""
+    same_name_elsewhere = "- [[Knowledge Base/Notes/Productions/Alpha/|Alpha]] (1) — other folder"
+    text = f"### Research (1)\n\n{same_name_elsewhere}\n\n#### Experiments\n\n{same_name_elsewhere}\n"
+    counts = {"Research": {"Alpha": 1}, "Productions": {"Alpha": 1}}
+
+    refreshed = indexes._refresh_notes_subindex_text(text, counts_by_type={"Research": 1}, counts_by_subfolder=counts)
+    restricted = indexes._refresh_notes_subindex_text(
+        text, counts_by_type={"Research": 1}, counts_by_subfolder=counts, shown_rows=frozenset({("Research", "Alpha")}),
+    )
+
+    assert refreshed.count(same_name_elsewhere) == 2
+    # The row takes the count of the folder it names: the owner's write keeps its link, the restricted view writes the plain row.
+    stale = same_name_elsewhere.replace("(1)", "(5)")
+    owner_recount = indexes._refresh_notes_subindex_text(
+        f"### Research (1)\n\n{stale}\n", counts_by_type={"Research": 1}, counts_by_subfolder={"Productions": {"Alpha": 6}},
+    )
+    restricted_recount = indexes._refresh_notes_subindex_text(
+        f"### Research (1)\n\n{stale}\n", counts_by_type={"Research": 1},
+        counts_by_subfolder={"Productions": {"Alpha": 1}}, shown_rows=frozenset({("Productions", "Alpha")}),
+    )
+    assert "|Alpha]] (6) — other folder" in owner_recount
+    # The restricted view writes the plain row, so an alias that names another folder never reaches the reader.
+    aliased = stale.replace("|Alpha]]", "|Old Folder Name]]")
+    aliased_view = indexes._refresh_notes_subindex_text(
+        f"### Research (1)\n\n{aliased}\n", counts_by_type={"Research": 1},
+        counts_by_subfolder={"Productions": {"Alpha": 1}}, shown_rows=frozenset({("Productions", "Alpha")}),
+    )
+    assert "- Alpha (1) — other folder" in restricted_recount and "(5)" not in restricted_recount
+    assert "Old Folder Name" not in aliased_view and "- Alpha (1) — other folder" in aliased_view
+    assert "other folder" not in restricted
+
+
+def test_a_linked_notes_row_of_a_folder_that_is_gone_stays_linked() -> None:
+    """The conversion to a plain row needs a counted folder behind it: a plain row of a gone folder has no link for
+    a restricted reader's filter to decide, so it would read as text that no page backs."""
+    linked = "- [[Knowledge Base/Notes/Research/Gone Folder/|Gone Folder]] — renamed away"
+    text = f"# Notes\n\n## By type\n\n### Research (1)\n\n{linked}\n"
+
+    refreshed = indexes._refresh_notes_subindex_text(
+        text, counts_by_type={"Research": 1}, counts_by_subfolder={"Research": {"Open Project": 1}},
+    )
+
+    assert linked in refreshed
+
+
+def test_an_entities_type_row_outside_by_type_is_refreshed_and_filtered_like_one_inside() -> None:
+    """A page with no `By type` heading still lists type rows. A plain row there takes the count it is given, and a
+    restricted view drops the row of a type with no released entity."""
+    text = "# Entities\n\n- People (2)\n- Organizations (1)\n"
+
+    refreshed = indexes._refresh_entities_subindex_text(text, counts_by_type={"person": 1, "organization": 1})
+    restricted = indexes._refresh_entities_subindex_text(
+        text, counts_by_type={"person": 0, "organization": 1}, shown_types=frozenset({"organization"}),
+    )
+
+    assert "- People (1)" in refreshed
+    assert "People" not in restricted and "- Organizations (1)" in restricted
+
+
+def test_a_converted_row_has_one_space_before_its_description() -> None:
+    """The old linked-row patterns accept any whitespace before the dash, and the row it becomes must stay a row
+    that `_PLAIN_FOLDER_BULLET` reads, or a restricted reader's filter cannot decide it and a later refresh skips it."""
+    for separator in ("  ", "\t", "\u00a0"):
+        notes = indexes._refresh_notes_subindex_text(
+            "### Research (1)\n\n"
+            f"- [[Knowledge Base/Notes/Research/Project Alpha/|Project Alpha]] (1){separator}— engine\n",
+            counts_by_type={"Research": 1}, counts_by_subfolder={"Research": {"Project Alpha": 1}},
+        )
+        entities = indexes._refresh_entities_subindex_text(
+            "## By type\n\n"
+            f"- [[Knowledge Base/Entities/People/|People]] (1){separator}— friends\n",
+            counts_by_type={"person": 1},
+        )
+
+        assert "- Project Alpha (1) — engine" in notes
+        assert "- People (1) — friends" in entities
+
+
+def test_a_restricted_notes_view_names_no_home_or_section_that_no_released_page_backs() -> None:
+    """A home's heading carries an owner-chosen name and description. The owner's view adds and keeps it; a restricted
+    view must not add it, nor keep it when no released page backs the home."""
+    home = indexes._NotesOwner(("Acme Merger",), "home:acme", ("Acme Merger",), "merger planning", True)
+    absent = "# Notes\n\n## By type\n\n"
+    stored = (
+        absent + "### Acme Merger — merger planning (2)\n\nConfidential merger prose.\n\n- Plan (2)\n\n"
+        "### Research (1)\n\nShipped heading stays.\n"
+    )
+    common = {"counts_by_type": {"home:acme": 0}, "counts_by_subfolder": {}, "owners": (home,)}
+
+    owner_view = indexes._refresh_notes_subindex_text(absent, **common)
+    restricted_added = indexes._refresh_notes_subindex_text(absent, **common, shown_rows=frozenset())
+    restricted_kept = indexes._refresh_notes_subindex_text(stored, **common, shown_rows=frozenset())
+
+    assert "### Acme Merger — merger planning (0)" in owner_view
+    assert "Acme Merger" not in restricted_added
+    assert "Acme Merger" not in restricted_kept and "merger planning" not in restricted_kept
+    assert "Confidential merger prose" not in restricted_kept and "- Plan" not in restricted_kept
+    assert "### Research" in restricted_kept and "Shipped heading stays." in restricted_kept
+
+
+def test_a_restricted_view_drops_a_linked_row_whose_name_no_released_page_backs() -> None:
+    """A linked row reaches the owner refresh's pattern with whatever name the link carries, so its name may differ
+    from the folder that the link filter checked."""
+    anchored = "- [[Knowledge Base/Notes/Research/Open Project#Acme Merger/|Open Project]] (1) — anchored"
+    text = f"### Research (1)\n\n{anchored}\n"
+
+    restricted = indexes._refresh_notes_subindex_text(
+        text, counts_by_type={"Research": 1}, counts_by_subfolder={"Research": {"Open Project": 1}},
+        shown_rows=frozenset({("Research", "Open Project")}),
+    )
+
+    assert "Acme Merger" not in restricted
+
+
+def test_a_row_under_an_owner_nested_three_folders_deep_takes_no_count_from_a_shallower_folder() -> None:
+    """The counts are keyed by the first and second folder, so a deeper owner has no row of its own: its rows keep
+    their stored text instead of taking the count of a first-level folder that shares the last name."""
+    deep = indexes._NotesOwner(("Research", "Alpha", "Playbooks"), "home:deep", ("Deep Playbooks",), "deep", True)
+    text = "## By type\n\n### Deep Playbooks — deep (3)\n\n- Playbooks (3) — deep rows\n"
+
+    refreshed = indexes._refresh_notes_subindex_text(
+        text, counts_by_type={"home:deep": 3}, counts_by_subfolder={"Research": {"Playbooks": 9}}, owners=(deep,),
+    )
+
+    assert "- Playbooks (3) — deep rows" in refreshed
+
+
 def test_count_notes_by_subfolder_helper(vault: Path) -> None:
     """Nested counts for Research/Experiments/Productions; flat for others."""
     counts = indexes._count_notes_by_subfolder(vault / "Knowledge Base" / "Notes")
