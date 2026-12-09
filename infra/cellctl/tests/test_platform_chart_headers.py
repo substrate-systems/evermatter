@@ -1848,6 +1848,20 @@ def test_the_admission_floor_vectors_equal_the_chart_literals() -> None:
     assert "['hourly', 'none']" in floor_rule and "daily" not in floor_rule
 
 
+def test_the_settings_release_floor_equals_cellctls() -> None:
+    """The failure: cellctl starts writing EVERMATTER_ names for another release, or under another cell ID name, and
+    infra/image-admission keeps the old copy, so admission refuses a cell that reads the names or admits one that
+    does not."""
+    from cellctl.setting_alias import EMITTED_PREFIX, EVERMATTER_READERS_RELEASE, emitted_name
+
+    workload = next(doc for doc in yaml.safe_load_all((REPO_ROOT / "infra/image-admission/workload-qualification.yaml")
+                                                       .read_text(encoding="utf-8")))
+    (rule,) = [rule["expression"] for rule in workload["spec"]["validations"]
+               if rule["message"].startswith("A cell workload that names its settings EVERMATTER_")]
+    assert f"e.name == '{emitted_name('EXOMEM_CLOUD_CELL_ID', EMITTED_PREFIX)}'" in rule
+    assert f"semver('{'.'.join(map(str, EVERMATTER_READERS_RELEASE))}')" in rule
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_closed_workloads_receive_both_slots_of_their_keys() -> None:
     proof, next_proof, grant, next_grant = (_public_key_pem() for _ in range(4))
