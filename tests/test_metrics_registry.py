@@ -116,6 +116,28 @@ def test_a_snapshot_from_the_release_before_the_rename_keeps_its_counts_under_th
     assert [(h["name"], h["count"]) for h in snap["histograms"]] == [("evermatter_tool_duration_ms", 1)]
 
 
+def test_a_snapshot_written_after_a_rollback_keeps_the_counts_of_both_names(tmp_path: Path) -> None:
+    """Defect: a rolled-back release keeps the frozen `evermatter_*` total and counts anew under `exomem_*`;
+    the next upgrade restored whichever came last, so the other's counts were lost."""
+    labels = {"tool": "find", "outcome": "success"}
+    bucket = [1] + [0] * len(metrics.DEFAULT_DURATION_BUCKETS_MS)
+    metrics.snapshot_path(tmp_path).write_text(json.dumps({
+        "counters": [{"name": "evermatter_tool_calls_total", "labels": labels, "value": 100},
+                     {"name": "exomem_tool_calls_total", "labels": labels, "value": 5}],
+        "histograms": [{"name": "evermatter_tool_duration_ms", "labels": {"tool": "find"},
+                        "buckets": bucket, "sum": 3.0, "count": 1},
+                       {"name": "exomem_tool_duration_ms", "labels": {"tool": "find"},
+                        "buckets": bucket, "sum": 2.0, "count": 1}],
+        "bucket_bounds_ms": list(metrics.DEFAULT_DURATION_BUCKETS_MS),
+    }), encoding="utf-8")
+
+    metrics.load_snapshot(tmp_path)
+
+    snap = metrics.snapshot()
+    assert [(c["name"], c["value"]) for c in snap["counters"]] == [("evermatter_tool_calls_total", 105)]
+    assert [(h["name"], h["count"], h["sum"]) for h in snap["histograms"]] == [("evermatter_tool_duration_ms", 2, 5.0)]
+
+
 def test_restoring_metrics_does_not_report_a_closed_processs_live_sample(tmp_path: Path) -> None:
     before = time.time()
     metrics.set_gauge("evermatter_store_wal_frames_last_copy", 50)

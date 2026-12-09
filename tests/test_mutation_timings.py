@@ -254,7 +254,7 @@ def test_write_emits_the_write_service_histograms(tmp_path: Path) -> None:
     } <= names
     assert "evermatter_write_revalidate_ms" not in names
     # Underscore names, never dots: dots are illegal in Prometheus/OpenMetrics
-    # and the rest of the registry is already `exomem_*`.
+    # and the rest of the registry is already `evermatter_*`.
     assert not any(name.startswith(("write.", "corpus.")) for name in names)
     ok = (("operation", "edit"), ("outcome", "ok"), ("phase", "initial"))
     assert ("evermatter_write_commit_ms", ok) in histograms
