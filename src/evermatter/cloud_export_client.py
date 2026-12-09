@@ -241,8 +241,9 @@ async def _current_export(api: httpx2.AsyncClient, base: str) -> dict:
 # A token that needs quoting takes double quotes where they are safe, so the paste also works in
 # cmd.exe and Git Bash, which read a single-quoted literal differently from PowerShell. Where double
 # quotes are not safe it takes a PowerShell single-quoted literal, which is inert; cmd.exe then
-# passes the quotes through, and a path with a drive letter is refused. These are closed sets fixed
-# by the shells' grammar, not a reading of what the owner meant.
+# passes the quotes through, and a path with a drive letter is refused, while a network path names a
+# relative folder. Git Bash reads a doubled apostrophe in that literal as none. These are closed
+# sets fixed by the shells' grammar, not a reading of what the owner meant.
 # A backslash is not bare: Git Bash drops an unquoted one, so a Windows path always takes quotes.
 # A network path keeps double quotes, which cmd.exe needs; Git Bash reads its leading `\\` as one
 # backslash, so no one form serves all three shells there, and the Windows shells win.
@@ -269,7 +270,11 @@ def _quote_powershell(token: str) -> str:
         raise ValueError("token cannot be written safely for PowerShell")
     if token and chars <= _POWERSHELL_BARE:
         return token
-    if not _UNSAFE_IN_DOUBLE_QUOTES & chars:
+    unsafe = _UNSAFE_IN_DOUBLE_QUOTES
+    if token.startswith("\\\\"):
+        # `!` is unsafe only in Git Bash, which a network path already defeats; cmd.exe needs the double quotes.
+        unsafe = unsafe - {"!"}
+    if not unsafe & chars:
         # A final `\` before the closing quote reads as an escaped quote in Git Bash and the C runtime.
         # Doubled, both read one backslash, and Windows reads PowerShell's literal `\\` as one separator.
         return f'"{token}\\"' if token.endswith("\\") else f'"{token}"'
