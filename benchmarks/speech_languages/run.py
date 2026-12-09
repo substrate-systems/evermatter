@@ -242,7 +242,7 @@ def extract_utterances(tar_path: Path, wanted: set[str], dest: Path) -> None:
     missing = {name for name in wanted if not (dest / name).exists()}
     if not missing:
         return
-    with tarfile.open(tar_path, "r:gz") as archive:
+    with tarfile.open(tar_path, "r:*") as archive:  # FLEURS ships gzip, ASCEND bzip2
         for member in archive:
             name = posixpath.basename(member.name)
             if member.isreg() and name in missing:
@@ -1645,6 +1645,246 @@ def map_one_case(session: Session | None, instruments: dict, kind: str, settings
             for name, record in maps.items()}
 
 
+ASCEND_SPEC = HERE / "ascend.json"
+
+
+def write_case(out: Path, case_id: str, samples: np.ndarray, truth: dict) -> dict:
+    """One case's WAV (16-bit PCM) and truth file; returns its manifest entry."""
+    write_wav(out / f"{case_id}.wav", np.clip(np.round(samples * 32768), -32768, 32767).astype(np.int16))
+    dump_json(out / f"{case_id}.truth.json", truth)
+    return {"category": truth["category"], "duration_seconds": truth["duration_seconds"],
+            "wav_sha256": sha256_file(out / f"{case_id}.wav"), "truth_sha256": sha256_file(out / f"{case_id}.truth.json")}
+
+
+def cmd_build_ascend(args: argparse.Namespace) -> None:
+    """The ASCEND test split as one case per utterance; its truth is the utterance's language label only."""
+    import csv
+
+    from huggingface_hub import hf_hub_download
+
+    spec = load_json(ASCEND_SPEC)
+    root = Path(args.root)
+    out = Path(args.out) if args.out else root / "cases" / "ascend-test"
+    sources: dict[str, str] = {}
+
+    def get(rel_path: str) -> Path:
+        path = Path(hf_hub_download(spec["repo"], rel_path, repo_type="dataset", revision=spec["revision"],
+                                    cache_dir=str(root / "cache")))
+        sources[rel_path] = sha256_file(path)
+        return path
+
+    with get(spec["metadata"]).open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    for row in rows:
+        row["case_id"] = posixpath.basename(row["file_name"]).removesuffix(".wav")
+        if row["language"] not in spec["languages"]:
+            fail(f"{spec['metadata']}: {row['case_id']} has label {row['language']!r}, which ascend.json does not map")
+    if args.only:
+        wanted_ids = set(args.only)
+        rows = [row for row in rows if row["case_id"] in wanted_ids]
+        if missing := sorted(wanted_ids - {row["case_id"] for row in rows}):
+            fail(f"no ASCEND test utterance is named {missing}")
+    audio_dir = root / "audio"
+    extract_utterances(get(spec["audio"]), {f"{row['case_id']}.wav" for row in rows}, audio_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    manifest_cases = {}
+    for row in rows:
+        samples = read_wav(audio_dir / f"{row['case_id']}.wav")
+        languages = spec["languages"][row["language"]]
+        duration = round(len(samples) / SAMPLE_RATE, 3)
+        truth = {"case_id": row["case_id"], "category": spec["category"], "label": row["language"],
+                 "languages": languages, "sample_rate": SAMPLE_RATE, "duration_seconds": duration,
+                 "regions": [{"kind": "speech", "start": 0.0, "end": duration,
+                              "language": languages[0] if len(languages) == 1 else None,
+                              "reference_text": row["transcription"]}],
+                 "speaker": row["original_speaker_id"], "session": row["session_id"], "topic": row["topic"]}
+        manifest_cases[row["case_id"]] = write_case(out, row["case_id"], samples, truth)
+    dump_json(out / "manifest.json", {
+        "recipes": "ascend-test", "ascend": {key: spec[key] for key in ("repo", "revision", "license")},
+        "source_files": dict(sorted(sources.items())), "cases": manifest_cases})
+    print(f"built {len(rows)} ASCEND cases into {out}")
+
+
+def key_seconds(text: str) -> float:
+    """A key line's start: seconds ("35", "35.5") or minutes and seconds ("0:35", "1:02:03")."""
+    value = 0.0
+    for part in text.split(":"):
+        value = value * 60 + float(part)
+    return value
+
+
+def read_key(path: Path) -> list[dict]:
+    """Key lines `<start> <language code> <what was said>`, one per sentence; blank lines and # comments skipped."""
+    lines = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        cells = line.split(maxsplit=2)
+        if len(cells) < 2:
+            fail(f"{path.name}: line {number} needs a start and a language code")
+        try:
+            start = key_seconds(cells[0])
+        except ValueError:
+            fail(f"{path.name}: line {number} starts with {cells[0]!r}, not seconds or m:ss")
+        lines.append({"start": start, "language": cells[1], "text": cells[2] if len(cells) > 2 else ""})
+    if not lines or any(b["start"] < a["start"] for a, b in itertools.pairwise(lines)):
+        fail(f"{path.name}: a key needs at least one line, in time order")
+    return lines
+
+
+def cmd_build_keyed(args: argparse.Namespace) -> None:
+    """Keyed owner clips as cases: each `<name>.key.txt` beside its audio `<name>.<ext>`. Private: never in the repo."""
+    clips, out = Path(args.clips).resolve(), Path(args.out).resolve()
+    for path in (clips, out):
+        if path == REPO or REPO in path.parents:
+            fail(f"{path} is inside the repository; keyed owner clips and their cases stay outside it")
+    category = load_json(MAP_PARTS)["parts"]["5"]["categories"][0]
+    decode = product_audio_loader()
+    out.mkdir(parents=True, exist_ok=True)
+    manifest_cases = {}
+    for key_path in sorted(clips.glob("*.key.txt")):
+        name = key_path.name.removesuffix(".key.txt")
+        audio = [path for path in clips.iterdir() if path.stem == name and path.suffix != ".txt"]
+        if len(audio) != 1:
+            fail(f"{key_path.name}: expected one audio file named {name}.<ext> beside it, found {len(audio)}")
+        samples = np.asarray(decode(audio[0]), dtype=np.float64)
+        duration = round(len(samples) / SAMPLE_RATE, 3)
+        key = read_key(key_path)
+        regions = [{"kind": "speech", "start": line["start"], "end": following, "language": line["language"],
+                    "reference_text": line["text"]}
+                   for line, following in zip(key, [*(line["start"] for line in key[1:]), duration], strict=True)]
+        truth = {"case_id": name, "category": category, "sample_rate": SAMPLE_RATE, "duration_seconds": duration,
+                 "key_starts_are_rough": True, "regions": regions}
+        manifest_cases[name] = write_case(out, name, samples, truth)
+    if not manifest_cases:
+        fail(f"{clips} holds no <name>.key.txt")
+    dump_json(out / "manifest.json", {"recipes": "keyed", "private": True, "cases": manifest_cases})
+    print(f"built {len(manifest_cases)} keyed cases into {out}")
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def cmd_map_score(args: argparse.Namespace) -> None:
+    import map_score
+
+    parts = load_json(MAP_PARTS)
+    grid = load_json(MAP_SETTINGS)
+    builds: dict[str, dict] = {}  # manifest sha256 -> the build's form and cases
+    cases_by_form: dict[str, dict] = {}
+    for directory in args.cases:
+        cases, sha = load_cases(Path(directory))
+        form = case_form(Path(directory))
+        builds[sha] = {"dir": directory, "form": form, "cases": len(cases)}
+        for case in cases:
+            if case.case_id in cases_by_form.get(form, {}):
+                fail(f"case id {case.case_id} appears in two {form} directories; score each set on its own")
+            cases_by_form.setdefault(form, {})[case.case_id] = (case.category, case.truth)
+
+    def build_of(path: Path, header: dict) -> dict:
+        build = builds.get(header.get("manifest_sha256"))
+        if build is None:
+            fail(f"{path} was run over {header.get('cases_dir')}, which no --cases directory matches by manifest")
+        return build
+
+    groups: dict[tuple, dict] = {}
+    for name in args.runs:
+        path = Path(name)
+        lines = read_jsonl(path)
+        header = lines[0] if lines else {}
+        if header.get("record") != "map-run":
+            fail(f"{path} is not a `run.py map` file")
+        committed = grid["settings"].get(header["setting"])
+        if committed != {key: value for key, value in header["parameters"].items() if key != "name"}:
+            fail(f"{path}: setting {header['setting']} ran with {header['parameters']}, not the committed grid's {committed}")
+        build = build_of(path, header)
+        key = (map_score.DEVICE_CLASS[header["device"]], header["map"], header["setting"])
+        group = groups.setdefault(key, {"device_class": key[0], "map": key[1], "setting": key[2], "records": {},
+                                        "runs": [], "duplicates": 0, "failed_records": []})
+        group["runs"].append({"file": str(path), "form": build["form"], "cases_dir": build["dir"],
+                              "repo_head": header["repo_head"], "models": header["models"]})
+        for record in lines[1:]:
+            if record.get("record") != "case":
+                continue
+            case_key = (build["form"], record["case_id"])
+            if record["status"] != "ok":
+                group["failed_records"].append(f"{build['form']}/{record['case_id']}")
+            elif case_key in group["records"]:
+                group["duplicates"] += 1  # a resumed or repeated file: the first record counts, except that a
+                # record with the A0 peak (a part-4 timing run) replaces one without, whatever order the files come in
+                if (record.get("gpu") or {}).get("a0_peak_mib") is not None and \
+                        (group["records"][case_key].get("gpu") or {}).get("a0_peak_mib") is None:
+                    group["records"][case_key] = record
+            else:
+                group["records"][case_key] = record
+
+    baselines: dict[str, dict] = {}
+    for name in args.baseline or []:
+        path = Path(name)
+        lines = read_jsonl(path)
+        header = lines[0] if lines else {}
+        if header.get("record") != "run":
+            fail(f"{path} is not a `run.py run` file")
+        device_class = map_score.DEVICE_CLASS[header["device"]]
+        expected = parts["parts"]["4"]["baseline_arm"][header["device"]]
+        if header["arm"] != expected:
+            fail(f"{path}: the {device_class} class's baseline is {expected}, not {header['arm']}")
+        build = build_of(path, header)
+        baseline = baselines.setdefault(device_class, {"arm": expected, "files": [], "walls": {}, "peaks": {}})
+        baseline["files"].append(str(path))
+        for record in lines[1:]:
+            if record.get("record") == "case" and record["status"] == "ok":
+                case_key = (build["form"], record["case_id"])
+                baseline["walls"].setdefault(case_key, []).append(record["wall_seconds"])
+                peak = (record.get("gpu_memory") or {}).get("peak_mib")
+                if peak is not None:
+                    baseline["peaks"][case_key] = max(peak, baseline["peaks"].get(case_key, peak))
+    for baseline in baselines.values():  # several draws of the baseline: the mean wall per case
+        baseline["cases"] = {key: {"wall": sum(walls) / len(walls), "peak": baseline["peaks"].get(key)}
+                             for key, walls in baseline["walls"].items()}
+
+    scored = []
+    for key in sorted(groups):
+        group = groups[key]
+        body = map_score.score_group(group, cases_by_form, parts, baselines.get(group["device_class"]))
+        scored.append({"device_class": group["device_class"], "map": group["map"], "setting": group["setting"],
+                       "runs": group["runs"], "records": len(group["records"]), "duplicates": group["duplicates"],
+                       "failed_records": group["failed_records"], **body})
+    summary = {
+        "generated_utc": datetime.now(UTC).isoformat(timespec="seconds"),
+        "parts_sha256": sha256_file(MAP_PARTS), "settings_sha256": sha256_file(MAP_SETTINGS),
+        "builds": list(builds.values()),
+        "baselines": {cls: {"arm": b["arm"], "files": b["files"], "cases": len(b["cases"])} for cls, b in baselines.items()},
+        "groups": scored, "verdict": map_score.verdict(scored),
+    }
+    dump_json(Path(args.out), summary)
+    print_map_summary(summary)
+    print(f"wrote {args.out}")
+
+
+def print_map_summary(summary: dict) -> None:
+    """One row per device class, map and setting: each part's state and counts per form."""
+    def cell(part: dict) -> str:
+        if "forms" in part:
+            counts = " ".join(f"{form[0]}{body['passed']}/{body['found']}" for form, body in part["forms"].items())
+            return f"{part['state']} {counts}"
+        if part.get("cost_share") is not None:
+            return f"{part['state']} share {part['cost_share']:.3f}"
+        if "found" in part and part["found"]:
+            return f"{part['state']} {part['passed']}/{part['found']}"
+        return part["state"]
+
+    print("| class | map | setting | 1 one-language | 2 passages | 3 regression | 4 cost | 5 keyed |")
+    print("|---|---|---|---|---|---|---|---|")
+    for group in summary["groups"]:
+        cells = " | ".join(cell(group["parts"][number]) for number in ("1", "2", "3", "4", "5"))
+        print(f"| {group['device_class']} | {group['map']} | {group['setting']} | {cells} |")
+    print("(b = as built, t = trimmed: passed/found)")
+    for device_class, row in summary["verdict"].items():
+        print(f"{device_class}: {row['call']}")
+
+
 # ------------------------------------------------------------------------------------------ score
 
 
@@ -3038,6 +3278,19 @@ def main() -> None:
                             "(default out: <root>/cases/<recipe name>-trim)")
     build.set_defaults(handler=cmd_build)
 
+    ascend = commands.add_parser("build-ascend", help="the ASCEND test split as cases (ascend.json; development only)")
+    ascend.add_argument("--root", default="/tmp/speech-languages/ascend", help="download cache, extracted audio and cases")
+    ascend.add_argument("--out", help="case directory (default: <root>/cases/ascend-test)")
+    ascend.add_argument("--only", nargs="+", metavar="CASE_ID", help="build only these utterances")
+    ascend.set_defaults(handler=cmd_build_ascend)
+
+    keyed = commands.add_parser("build-keyed", help="keyed owner clips as cases; the clips and the cases stay outside the repo")
+    keyed.add_argument("--clips", required=True,
+                       help="directory of <name>.<audio ext> with <name>.key.txt: one line per sentence, "
+                            "'<start s or m:ss> <Whisper language code> <what was said>'")
+    keyed.add_argument("--out", required=True, help="case directory to write, outside the repository")
+    keyed.set_defaults(handler=cmd_build_keyed)
+
     run = commands.add_parser("run", help="decode every case with one arm; one JSONL record per case")
     run.add_argument("--arm", required=True, help=f"one of {', '.join(ARMS)} (Oracle is the old name of OracleIsolated)")
     run.add_argument("--label", help="name for this run in the file and the score (default: the arm name); use it for repeats")
@@ -3083,6 +3336,16 @@ def main() -> None:
                                  "(part 4, GPU class)")
     map_parser.add_argument("--resume", action="store_true", help="append to the output files, skipping cases they hold")
     map_parser.set_defaults(handler=cmd_map)
+
+    map_score_parser = commands.add_parser(
+        "map-score", help="the language map's kill parts per device class, map and setting, with the non-gating reports")
+    map_score_parser.add_argument("--cases", nargs="+", required=True,
+                                  help="every case directory the runs mapped, as built and trimmed")
+    map_score_parser.add_argument("--runs", nargs="+", required=True, help="`run.py map` JSONL files")
+    map_score_parser.add_argument("--baseline", nargs="+", metavar="JSONL",
+                                  help="part 4: the class's baseline `run.py run` files (A0 on CUDA, S0-cpu on CPU)")
+    map_score_parser.add_argument("--out", required=True, help="map-summary.json to write")
+    map_score_parser.set_defaults(handler=cmd_map_score)
 
     score = commands.add_parser("score", help="metrics per region, case and category; paired differences between arms")
     score.add_argument("--cases", required=True)
