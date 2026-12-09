@@ -346,6 +346,7 @@ def test_room_is_fenced_before_the_ticket_is_spent(session_cell, monkeypatch):
         "allocated": lambda self, size: size,
         "floor_for": lambda self, size: 0,
         "require": lambda self, physical, upload_size=0: None,
+        "_require_physical": lambda self, physical, size, **k: None,
         "reserve_commit": lambda self, *a, **k: None,
     })()
     state = {"tiny": False}
