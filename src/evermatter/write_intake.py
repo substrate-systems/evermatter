@@ -2287,25 +2287,30 @@ class _HeadWait:
     """
 
     def __init__(self) -> None:
-        self._held: dict[tuple[str, int], float] = {}
+        #: (first sighting, last sighting) of each held save's attempt generation.
+        self._held: dict[tuple[str, int], tuple[float, float]] = {}
 
     def held_for(self, claim: _Claim) -> float:
         """Seconds since this run first saw this attempt generation of the save held; 0 the first time."""
         key, now = (claim.id, claim.generation), time.monotonic()
-        # A held save gives up within about one head wait; an older entry is one that left by another route.
-        stale = now - 2 * head_wait_seconds()
-        for old in [old for old, since in self._held.items() if since < stale]:
+        # An entry not seen for longer than a head wait and the longest backoff left by another route. Age
+        # from the first sighting would also drop a save still being retried whose attempts are far apart,
+        # and restart its wait, so it would never give up.
+        stale = now - 2 * head_wait_seconds() - MAX_BACKOFF_SECONDS
+        for old in [old for old, (_, seen) in self._held.items() if seen < stale]:
             del self._held[old]
-        return now - self._held.setdefault(key, now)
+        since = self._held.get(key, (now, now))[0]
+        self._held[key] = (since, now)
+        return now - since
 
     def follow(self, claim: _Claim, generation: int) -> None:
         """Keep the wait running when the save's own partial retry moves it to `generation`.
 
         A resend that queues a gave-up save at the tail also takes a new generation, and there the wait starts again.
         """
-        since = self._held.pop((claim.id, claim.generation), None)
-        if since is not None:
-            self._held[(claim.id, generation)] = since
+        sighted = self._held.pop((claim.id, claim.generation), None)
+        if sighted is not None:
+            self._held[(claim.id, generation)] = sighted
 
     def forget(self, claim: _Claim) -> None:
         """The save left the drainer applied or failed."""
