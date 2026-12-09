@@ -1548,7 +1548,10 @@ model; the old sidecar is deleted by the next start. Until then both models are
 resident.
 
 - Progress: `evermatter doctor` (`embeddings.reembed`, read from disk) and
-  `evermatter status` (`recall_reembed`: pages done, seconds per 1,000 chunks, ETA).
+  `evermatter status --json` (`recall_reembed`: pages done, seconds per 1,000 chunks, ETA). A pass
+  encodes as it walks and holds one batch of pages, so the page total and pending chunks are `null`
+  until it has walked the whole vault, and the ETA until then comes from the share of files walked.
+  Doctor counts pages from disk.
 - `EVERMATTER_RECALL_REEMBED=off` builds nothing and keeps the old sidecar serving
   on a personal server.
 - On a personal server both models are resident while the build runs, in every
