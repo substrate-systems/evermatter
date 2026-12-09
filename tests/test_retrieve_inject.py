@@ -664,7 +664,7 @@ def test_service_env_path_defaults_to_xdg_config_on_posix(monkeypatch: pytest.Mo
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setattr(hook_mod.os, "name", "posix")
     monkeypatch.setattr(hook_mod.sys, "platform", "linux")
-    assert credentials.service_env_path() == tmp_path / "xdg" / "exomem" / "service.env"
+    assert credentials.service_env_path() == tmp_path / "xdg" / "evermatter" / "service.env"
 
 
 def test_service_env_path_on_macos_uses_application_support(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -673,7 +673,7 @@ def test_service_env_path_on_macos_uses_application_support(monkeypatch: pytest.
     monkeypatch.setattr(hook_mod.sys, "platform", "darwin")
     monkeypatch.setattr(hook_mod.Path, "home", classmethod(lambda cls: tmp_path / "mac-home"))
     assert credentials.service_env_path() == (
-        tmp_path / "mac-home" / "Library" / "Application Support" / "Exomem" / "service.env"
+        tmp_path / "mac-home" / "Library" / "Application Support" / "Evermatter" / "service.env"
     )
 
 

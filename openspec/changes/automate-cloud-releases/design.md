@@ -272,6 +272,7 @@ Further rules:
 | `cellctl.upgradeWindow.idleMinutes` | 5 | 1–30 | Idle time before a cell rolls inside its window |
 | `cellctl.upgradeWindow.forceMinutes` | 10 | 1–30 | Minutes before the window ends when a cell rolls even if busy |
 | `cellctl.upgradeConcurrencyPerNode` | 1 | 1–8 | Upgrade holds per node after the canary (task 1.9) |
+| `cellctl.upgradeRebuildDeadlineMinutes` | 240, revisited by task 6.1 | 30–720, not below `upgradeReadyDeadlineMinutes` | The longest an attempt waits for a target that reports a catalogue rebuild (D10) |
 
 **Rejected.**
 - A fixed UTC hour for the fleet. Users are international.
@@ -445,6 +446,61 @@ These steps are not in this change's first phases.
   - Saving: about 8 minutes on a release that changes the catalogue's identity. 10 of 156 releases since 2026-09-10 did.
   - Cost: cross-process adoption code, a second pod in the cell's quota (above 1.2 GiB), and a key handover for tenant-locked cells.
 
+### D10. A catalogue rebuild extends the readiness deadline, up to a rebuild cap
+
+A release that changes the catalogue's identity (its schema, parser or authoring-contract version) makes the target's first start rebuild the whole page catalogue. `/health/ready` answers `503` for the entire rebuild, first with `retrieval_warming` and then with `retrieval_unavailable`, while the cell reports `retrieval.repair.phase` `building`. The rebuild's time grows linearly with the vault's pages, so a large enough vault, or a slow enough node, passes the 30-minute readiness deadline. The deadline then restores a cell that was working and pauses the whole rollout. An attempt also left no record of its own steps, so such a miss could not be explained afterwards (task 6.2).
+
+The warm-build (D9, change `warm-cell-catalogue`) cannot cover the cells that this decision is for:
+
+- It skips tenant-locked cells, store-mode vaults, and attempts with no build opportunity, such as the canary and an immediate attempt.
+- A due backup, the force minutes or a render-digest change cancels a build.
+- Its Job has the cell's limits and a 30-minute timeout (`cellctl.catalogueBuildTimeoutSeconds`). A cell large enough to miss the readiness deadline also overruns that build. Task 6.3 takes this on.
+
+D10 is therefore the backstop that stops a rebuild from pausing the fleet. The warm-build stays the fix for the downtime.
+
+Decision:
+
+1. **Read.** On every pass, cellctl reads the readiness answers of all waiting targets in one concurrent batch, before it reconciles any cell, so waiting targets never add their timeouts one after another. It reads each at the current revision's pod's IP, whatever its readiness, on the health-only port, with the readiness alerts' timeout and size cap, and keeps a `503` body. `cell_readiness.rebuild_evidence` reads only `status`, `retrieval.state`, `retrieval.repair.phase` and `retrieval.repair.last_result`:
+   - **progress:** a repair under way (`queued`, `targeted`, `building`, `publishing` or `promoting`) in a not-ready answer whose catalogue is what holds readiness (`retrieval.state` `warming` or `unavailable`);
+   - **failed:** `idle` with a result that ended the rebuild without a catalogue (`error`, `fold_failed` or `waiting_for_space`). The cell may ask for the rebuild again, but on a fresh target whose data did not change, `error` and `fold_failed` most likely come from a defect in the release, and `waiting_for_space` cannot succeed until space is freed. The wait ends, and the pause hands the decision to a person;
+   - **nothing:** any other answer, including an unread one, a ready one, `idle` with `published`, and repair activity over a ready catalogue.
+
+   A ready or published answer neither keeps a wait alive nor ends it. A target that published its catalogue but stays not ready for another reason is a failed release, and it misses once its last progress read is older than the tolerance. The tolerance also covers the seconds between a ready answer and the kubelet marking the pod Ready. `transient_failure` reads as nothing because the worker retries it.
+
+   The closed sets live in `cell_readiness.py`. The product suite loads that file by path and checks that its phases equal the phases the cell's readiness answer can carry.
+2. **Record.** On each pass that reads progress, at most once a minute, cellctl stores the time on the StatefulSet (`exomem.io/upgrade-rebuild-seen-at`), like the hold's other state, so a cellctl restart keeps it. The target's pod is new on the target's revision, so its containers' restart count starts at 0 and needs no record.
+3. **Decide.** Past the readiness deadline, the attempt keeps waiting while all three of these hold:
+   - progress was read within the tolerance;
+   - no answer since the deadline reads failed;
+   - the target pod's containers have not restarted.
+
+   A pod that the cluster replaces, for example on eviction, starts its count again at 0; the rebuild deadline bounds that case.
+
+   Otherwise the deadline applies as before: a restore and a pause, or the forward-only hold at a one-way barrier. Only positive evidence ends a wait early: a failed repair, a restart, or no progress for the whole tolerance.
+
+   Known gap: a repair that fails and retries quickly inside one process returns to `queued` and reads as progress, so it can run to the cap. The cap bounds it. A later step can end the wait when `repair.age_seconds` restarts.
+4. **Tolerance.** The tolerance is at most 5 minutes after the last progress read. cellctl records the progress time at most once a minute, so a wait can end up to a minute sooner. It spans many passes (5 to 30 s each) at the 3 s read timeout, so one slow or lost read during a CPU-bound rebuild does not end the wait. It is a protocol constant beside the read, not data.
+5. **Cap.** The rebuild deadline (`cellctl.upgradeRebuildDeadlineMinutes`) counts from the target's start, like the readiness deadline, and bounds every wait whatever the answers say. Its range is 30–720 minutes. The chart refuses to render, and cellctl refuses to start, when it is below `upgradeReadyDeadlineMinutes`. Its default, 240 minutes, covers a rebuild of a vault several times the 20,000-page load target on a slower node than the one measured. Task 6.1 revisits it once a production attempt's step log gives a real cell's page count and rebuild time.
+6. **Log.** Each upgrade step's log line (task 6.2) carries the evidence read, so a later miss shows whether the cell was rebuilding.
+
+**Costs.**
+
+- **Downtime.** A large cell is fully down for its whole rebuild: readiness answers `503`, so the gateway routes nothing to it. This happens on each release that changes the catalogue's identity, until the warm-build covers large cells.
+- **Upgrade slots.** A rebuilding cell keeps its upgrade hold, and with it its node's upgrade slot (`upgradeConcurrencyPerNode`, 1 by default), for up to the cap. Cells without a local volume share one fleet-wide slot. One large network-volume cell therefore holds every such cell's rollout while it rebuilds.
+- **Alert.** `cloud-rollout-held` fires after `alerts.rollout_held_warn_seconds`, so a long rebuild pages the operator before it ends.
+- **Abuse.** A cell's answer is untrusted. It can extend only its own wait, and only up to the cap. Its effect on other tenants is the slot it holds.
+
+**Wrong firing.**
+
+- *A release that reports progress forever and never serves.* Its cell stays down until the cap, then restores and pauses as at the readiness deadline.
+- *A release that fails only at scale.* Memory, a large hub or name-mention parsing could fail a large vault's rebuild. The canary holds little data and passes, so the first large cell pays. Every attempt already applied on another node continues, because a pause ends only attempts that have not applied their target. The restart and failed-repair rules end such a wait early when the failure shows.
+
+**Rejected.**
+
+- *Size the deadline from a cell's used bytes.* Media originals dominate used bytes on some cells but cost the rebuild nothing, and the time per page depends on the node.
+- *Raise `upgradeReadyDeadlineMinutes` to cover the largest cell.* It delays the restore of every release that truly fails, not only those that rebuild. It stays available as a stop-gap.
+- *Let readiness answer `200` during the rebuild.* The gateway would route requests to a cell whose search refuses with `warming`.
+
 ## What "seamless" means
 
 - A typical local cell stops for about 25–60 s (est.), and only after its idle minutes, or at its window's end.
@@ -511,6 +567,7 @@ These steps are not in this change's first phases.
 | Pause abort (D4) | An un-canaried or paused target reaching more cells | An aborted cell restarts on its current image and tries again later |
 | Hold caps (D5) | A restart that exhausts other tenants' slots | A held request gets `503` with `Retry-After` sooner |
 | Missing-column refusal (D7) | A controller that acts on half a schema | `--atomic` keeps the old controller. The operator migrates first |
+| Rebuild cap (D10) | A target that reports a rebuild forever and never serves | The cell stays down until the rebuild deadline, then restores and pauses as at the readiness deadline. Its upgrade slot stays held meanwhile |
 
 ## Risks / Trade-offs
 

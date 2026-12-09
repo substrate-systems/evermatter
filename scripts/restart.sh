@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
 # Restart the exomem background service after a .env edit.
-#   macOS -> launchd agent (com.exomem);  Linux -> systemd --user service (exomem).
+#   macOS -> the decided launchd agent;  Linux -> the decided systemd --user service.
 # Truncates logs/exomem.log so the post-restart tail shows only this session,
 # then tails it. Cross-platform counterpart to scripts/restart.ps1 (Windows).
 #
@@ -9,12 +9,14 @@
 
 set -euo pipefail
 
-LABEL="com.exomem"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOG="$REPO_ROOT/logs/exomem.log"
 
 . "$SCRIPT_DIR/_service-common.sh"
+
+LABEL="$(exomem_label)"
+SERVICE_NAME="$(exomem_service_name)"
 
 # The profile may be named under any of its names in the process environment.
 PROFILE="$(exomem_process_setting EVERMATTER_PROFILE)"
@@ -90,11 +92,11 @@ case "$(uname -s)" in
         echo "Restarted launchd agent '$LABEL'."
         ;;
     Linux)
-        systemctl --user restart exomem
+        systemctl --user restart "$SERVICE_NAME"
         if [[ -n "${MANAGED_OPERATOR_FD:-}" ]]; then
             exec {MANAGED_OPERATOR_FD}>&-
         fi
-        echo "Restarted systemd user service 'exomem'."
+        echo "Restarted systemd user service '$SERVICE_NAME'."
         ;;
     *)
         echo "Unsupported platform $(uname -s). On Windows use scripts/restart.ps1." >&2

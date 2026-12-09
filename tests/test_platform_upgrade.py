@@ -642,15 +642,31 @@ def test_a_webhook_with_failure_policy_ignore_cannot_stop_a_cell_write(tmp_path:
 def test_a_namespace_selector_that_excludes_cell_namespaces_does_not_count(
     tmp_path: Path, qualified_upgrade
 ) -> None:
-    """A webhook whose namespaceSelector excludes every cell namespace can never see a cell write; the
-    check evaluates real label-selector semantics, so a selector need not literally name a label."""
+    """A webhook whose namespaceSelector excludes every namespace a cell write lands in can never see a cell
+    write; the check evaluates real label-selector semantics, so a selector need not literally name a label.
+    `exomem.io/cell` is the label that every such namespace carries, scratch restore namespaces included."""
     excluding = webhook_configuration(
         KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
-        namespaceSelector={"matchExpressions": [{"key": "exomem.io/cloud-cell", "operator": "DoesNotExist"}]})
+        namespaceSelector={"matchExpressions": [{"key": "exomem.io/cell", "operator": "DoesNotExist"}]})
     result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[excluding]])
 
     assert result == 0
     assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
+
+
+def test_a_namespace_selector_that_leaves_out_the_scratch_restore_namespace_still_counts(
+    tmp_path: Path, capsys, qualified_upgrade
+) -> None:
+    """Defect: a selector that excludes only the cell label still matches the scratch restore namespace,
+    where a restore Job is a cell write that an outage of the webhook's controller would stop."""
+    half_excluding = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
+        namespaceSelector={"matchExpressions": [{"key": "exomem.io/cloud-cell", "operator": "DoesNotExist"}]})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[half_excluding]])
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
 
 
 def test_a_qualified_upgrade_goes_ahead_when_kyvernos_rules_leave_cell_workloads_alone(

@@ -20,7 +20,7 @@ cellctl SHALL start the canary's attempt as soon as its target changes. The cana
 3. take a restore point while the cell is stopped and its volume is flushed: a volume snapshot on a storage class with snapshot support, otherwise a backup without a prune, within a bounded deadline;
 4. start the pinned target;
 5. on a snapshot class, back up one clone of the snapshot off site, after the target has started, and keep the clone and the upgrade hold until that backup ends;
-6. wait for readiness up to the configured upgrade readiness deadline (30 minutes by default).
+6. wait for readiness up to the configured upgrade readiness deadline (30 minutes by default). Past that deadline, cellctl SHALL keep waiting only while the target's readiness answer has shown a catalogue repair under way within the last 5 minutes, no answer since the deadline has shown a failed rebuild, and the target pod has not restarted since the target was applied. The configured rebuild deadline, counted from the target's start, SHALL bound every wait. cellctl SHALL keep this evidence on the cell's StatefulSet, so a cellctl restart does not lose it.
 
 cellctl MUST NOT take the restore point while the cell serves.
 
@@ -54,6 +54,18 @@ No candidate, lock, fixture or promotion artifact SHALL be required to release.
 - **WHEN** the canary's new image migrates state and then fails to become ready within the configured upgrade readiness deadline
 - **THEN** cellctl restores the attempt's restore point, starts the previous image, and pauses the rollout, recording the error and the held cell
 - **AND** no other cell changes, and the canary serves its pre-attempt content
+
+#### Scenario: A large cell rebuilds its catalogue past the readiness deadline
+
+- **WHEN** a cell's target is still rebuilding its catalogue at the readiness deadline, and its readiness answer shows the rebuild under way
+- **THEN** cellctl keeps the attempt waiting and does not pause the rollout
+- **AND** the attempt ends normally when the cell becomes ready before the rebuild deadline, including when an answer shows the rebuild published before the pod is marked ready
+
+#### Scenario: A rebuild fails, restarts or goes quiet past the readiness deadline
+
+- **WHEN** past the readiness deadline, a target's answer shows a failed rebuild, or its pod restarts, or no answer has shown progress for 5 minutes, or the rebuild deadline passes
+- **THEN** cellctl ends the wait as at the readiness deadline: it restores the restore point and pauses the rollout, or, at a one-way barrier, holds the cell forward-only
+- **AND** a cellctl restart during the wait neither ends it early nor extends it, because the evidence is kept on the cell's StatefulSet
 
 #### Scenario: Object storage unavailable during an upgrade
 
