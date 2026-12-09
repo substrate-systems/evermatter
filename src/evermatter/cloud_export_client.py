@@ -243,9 +243,9 @@ async def _current_export(api: httpx2.AsyncClient, base: str) -> dict:
 # quotes are not safe it takes a PowerShell single-quoted literal, which is inert. These are closed
 # sets fixed by the shells' grammar, not a reading of what the owner meant.
 _POWERSHELL_BARE = frozenset(string.ascii_letters + string.digits + "-_./:=\\")
-# Inside double quotes PowerShell expands `$` and the backtick, and reads the typographic double
-# quotes (U+201C, U+201D, U+201E) as quotes that close the string. `%` is plain text to it.
-_UNSAFE_IN_DOUBLE_QUOTES = frozenset("$`“”„")
+# Inside double quotes PowerShell expands `$` and the backtick, cmd.exe expands `%`, and PowerShell
+# reads the typographic double quotes (U+201C, U+201D, U+201E) as quotes that close the string.
+_UNSAFE_IN_DOUBLE_QUOTES = frozenset("$`%“”„")
 # PowerShell reads the typographic single quotes as quotes too, so each is doubled like `'`.
 _POWERSHELL_SINGLE_QUOTES = frozenset("'‘’‚‛")
 # A line break would submit half a command and NUL cannot be pasted. A double quote inside a

@@ -1035,7 +1035,7 @@ def _powershell_advice(monkeypatch, out_dir: Path, endpoint: list[str] | None = 
     (r"C:\Users\you\o'brien", '"' + r"C:\Users\you\o'brien" + '"'),
     (r"C:\Users\you\$home", r"'C:\Users\you\$home'"),
     (r"C:\Users\you\a`b", r"'C:\Users\you\a`b'"),
-    (r"C:\Users\you\%temp%", '"' + r"C:\Users\you\%temp%" + '"'),
+    (r"C:\Users\you\%temp%", r"'C:\Users\you\%temp%'"),
     (r"C:\Users\you\o'brien$", r"'C:\Users\you\o''brien$'"),
     (rf"C:\Users\you\{LDQ}quoted{RDQ}", rf"'C:\Users\you\{LDQ}quoted{RDQ}'"),
     (rf"C:\Users\you\it{RSQ}s$", rf"'C:\Users\you\it{RSQ}{RSQ}s$'"),
