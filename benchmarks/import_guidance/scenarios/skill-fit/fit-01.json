@@ -1,0 +1,10 @@
+{
+  "id": "fit-01",
+  "title": "A card charge the person does not recognise",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "There's a small charge on my credit card this month from a merchant code I don't recognise. I have no idea what that is."
+  ]
+}

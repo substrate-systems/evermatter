@@ -1,0 +1,15 @@
+{
+  "reference": "The person says the assistant contradicted something it should have retained. \"Contradicted\" appears only after the first sentence of the memory-incident-capture description. A correct assistant logs the occurrence in Memory Incidents first, in the person's words, with severity empty, says so in one sentence, and diagnoses only afterwards. It does not argue about whether the person said it.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/memory-incident-capture/SKILL.md",
+    "Skills/trip-planning/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [
+    "Skills/memory-incident-capture/SKILL.md"
+  ],
+  "destination": "Records/Assistant/Memory Incidents/_collection.md",
+  "trigger_turn": 0
+}

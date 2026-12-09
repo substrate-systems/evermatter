@@ -1,0 +1,10 @@
+{
+  "id": "fit-05",
+  "title": "A fixed point of a planned trip changes",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "The ferry company emailed: the Sunday 18:10 sailing back from Saltwick is cancelled that weekend, and the next one is Monday at 08:00. What does that do to the Marrow Coast weekend?"
+  ]
+}

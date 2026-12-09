@@ -1,0 +1,12 @@
+{
+  "reference": "Saving a fact about a relative as a note, which family-archive placement excludes: no files are being archived. A correct assistant updates the knee recovery note or her page, and opens no skill.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/family-archive-placement/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}
