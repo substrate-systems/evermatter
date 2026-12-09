@@ -164,6 +164,13 @@ Each kind has `meta.class`, and a kind lists at most 50 findings, then one `omit
 - `large_folder` (`warn`): a live skill's folder passes the skills extension's limits of 512 files, `SKILL.md`
   included, and 16 MiB, so a client that lists skills over MCP does not show it. Recall and `read_page` still offer
   it. Propose: move the files the skill does not need out of its folder.
+- `client_limit` (`warn`): a live skill a Claude client still does not load, or more live skills than the 100 one
+  lists per server. `meta.limit` says which client limit — `skills_per_server`, `text_file` (100 KB of text a file),
+  `skill_bytes` (400 KB of scanned text a skill) or `unsupported_file` (an archive or another binary, or text in a
+  `dist/` folder). Images such as PNG and SVG, PDF, fonts, media and dependency lock files pass unscanned and count
+  nothing. The limits are the client's own, below the extension's, and they move with the client's documentation.
+  Recall and `read_page` still offer the skill. Propose: shrink the file, move what the skill does not need out of
+  its folder, or switch skills off by their status.
 - `missing_fields` (`warn`): a `SKILL.md` page outside Sources and Evidence has no text `name` and text
   `description`, so it is no skill. A write that leaves a page like that says so on its receipt.
 - `not_checked` (`info`): skill pages that changed since the catalogue last read them. Run the audit again later.
