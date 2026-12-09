@@ -549,7 +549,7 @@ def test_gemini_manifest_check_rejects_a_changed_address_or_a_missing_manifest(
     shutil.copytree(
         ROOT / "plugins/cloud", root / "plugins/cloud", ignore=shutil.ignore_patterns("generated")
     )
-    shutil.copytree(ROOT / "src/exomem/_hooks", root / "src/exomem/_hooks")
+    shutil.copytree(ROOT / "src/evermatter/_hooks", root / "src/evermatter/_hooks")
     shutil.copy(ROOT / "pyproject.toml", root / "pyproject.toml")
     cloud_plugins.build_packages(root)
     assert cloud_plugins.check_packages(root) == {"ok": True, "issues": []}
