@@ -144,6 +144,24 @@ def test_the_default_migration_enrols_an_empty_store_for_a_vault_with_no_collect
         assert store.execute("SELECT COUNT(*) FROM store_pages").fetchone()[0] > 0
 
 
+def test_a_blocked_collection_waits_in_files_and_never_keeps_the_vault_in_file_mode(vault_root, monkeypatch):
+    """Design D16: a vault with no collection store still switches when one collection's proof
+    blocks; every file collection waits in files, and the result names them for the service's import."""
+    root = legacy_vault(vault_root)
+    log = root / X3.replace("_collection.md", "Training Log.md")
+    log.write_bytes(log.read_bytes().replace(b"- Tricep Press | blue short | 17\n",
+                                             b"- Tricep Press | blue short | 17\nFelt strong today.\n", 1))
+    _recording_backup(monkeypatch, [])
+
+    result = default_migration.migrate_by_default(root, why="blocked collection drill")
+
+    assert mode.store_mode_active(root)
+    assert result["collection_store"] == {"created": True, "collections_migrated": 0}
+    assert [row["path"] for row in result["collections"]["collections"] if row["status"] == "blocked"] == [X3]
+    assert authority.parse_marker(root, authority.read_marker(root))["collections"] == []
+    assert {WORK, PLANNING, X3} <= set(result["migration"]["file_collections"]["waiting"])
+
+
 def test_a_backup_refusal_is_first_and_leaves_file_mode_untouched(vault_root, monkeypatch):
     """The migration never starts without the product backup's reachable target."""
     init_vault(vault_root)

@@ -284,8 +284,26 @@ def _require_stageable(root):
 
 
 def _stage(root, *, base=True, deadline=None, donor=None, ownership_proof=None, create_empty=False):
-    """Assemble a fresh candidate, retaining only eligible, unchanged proved legacy material."""
+    """Assemble a fresh candidate, retaining only eligible, unchanged proved legacy material.
+
+    ``create_empty`` creates the store even when no collection can move: when one collection
+    blocks, it stages a store that carries none, so every file collection waits in files for
+    the service's import and the vault's switch goes on (design D16). The report still names
+    the blocked collection.
+    """
+    report, directory = _stage_once(root, base=base, deadline=deadline, donor=donor,
+                                    ownership_proof=ownership_proof, create_empty=create_empty)
+    if create_empty and directory is None and report["blocked"]:
+        _empty, directory = _stage_once(root, base=base, deadline=deadline, ownership_proof=ownership_proof,
+                                        create_empty=True, empty_only=True)
+    return report, directory
+
+
+def _stage_once(root, *, base=True, deadline=None, donor=None, ownership_proof=None, create_empty=False,
+                empty_only=False):
     rows, pending, store_ids = preflight.candidates(root, ownership_proof=ownership_proof)
+    if empty_only:
+        rows, pending = [], []
     if not pending and not create_empty:
         return preflight.report(rows, store_ids), None
     from ..vault_store import availability
@@ -344,7 +362,7 @@ def _stage(root, *, base=True, deadline=None, donor=None, ownership_proof=None, 
                 if staging.execute("PRAGMA locking_mode=EXCLUSIVE").fetchone() != ("exclusive",):
                     raise CollectionStoreError("COLLECTION_STORE_BUSY", "the staging store cannot retain its writer lock")
                 staging.execute("BEGIN IMMEDIATE")
-                _write_basis(staging, {"version": 2, "live": live, "collections": {}})
+                _write_basis(staging, {"version": 2, "live": live, "collections": {}, "empty": empty_only})
                 staging.execute("COMMIT")
             context = preflight.import_context(_ACTOR)
             with preflight.scanned(root, _scratch(root), pending, deadline=deadline) as (audit, blocked), \
@@ -485,6 +503,9 @@ def _carried(root, directory, *, supersede=False, deadline=None, verified=None, 
             if copied["snapshot_sha256"] != basis["live"]["snapshot_sha256"]:
                 return None, LIVE_REWRITTEN, []
         rows, pending, store_ids = preflight.candidates(root, ownership_proof=ownership_proof)
+        if basis.get("empty"):
+            # Staged empty on purpose: the file collections it left are not its inputs.
+            rows, pending = [], []
         recorded = basis["collections"]
         if rows and any(row["status"] == "blocked" for row in rows) or {
                 manifest.collection_id: manifest.path for manifest in pending} != {
