@@ -213,7 +213,14 @@ def test_move_refusals_change_nothing(
 
 def _stop_dropin(runtime: Path, python: Path, service_id: str) -> bytes:
     """The stop drop-in as the installer's `install-helper` writes it, and the only form it accepts again."""
-    words = [str(python), "-I", f"{runtime}/stop-reservation-helper.py", "grace", str(runtime), service_id]
+    words = [
+        str(python),
+        "-I",
+        f"{runtime}/stop-reservation-helper.py",
+        "grace",
+        str(runtime),
+        service_id,
+    ]
     quoted = " ".join(f'"{word}"' for word in words)
     return f"[Service]\nExecStop=:{quoted}\nTimeoutStopSec=19s\n".encode()
 
@@ -318,8 +325,14 @@ def test_a_managed_move_waits_for_an_open_transition_or_a_running_upgrade(
             os.close(held)
 
     output = capsys.readouterr().out
-    assert ("upgrade.sh --resume" in output) if blocker == "open transition" else ("Let it finish" in output)
-    assert (linux_env["config"] / "systemd" / "user" / "exomem.service").read_bytes() == original["unit"]
+    assert (
+        ("upgrade.sh --resume" in output)
+        if blocker == "open transition"
+        else ("Let it finish" in output)
+    )
+    assert (linux_env["config"] / "systemd" / "user" / "exomem.service").read_bytes() == original[
+        "unit"
+    ]
     assert (runtime / "active.json").read_bytes() == original["active"]
     assert not (linux_env["config"] / "evermatter").exists()
     log = linux_env["log"].read_text(encoding="utf-8") if linux_env["log"].exists() else ""

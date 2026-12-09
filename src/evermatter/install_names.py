@@ -41,9 +41,9 @@ CLOUD_IMPORT_CHECKPOINTS = JOURNAL_FOLDERS[1]
 # waits until the step it names finishes.
 MANAGED_ACTIVE_RECORD = "active.json"
 MANAGED_OPEN_RECORDS = {
-    "transition.json": "`bash scripts/upgrade.sh --resume`",
-    "stop-intent.json": "`bash scripts/upgrade.sh --resume`",
-    "launcher-refresh.json": "`bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`",
+    "transition.json": "Finish it with `bash scripts/upgrade.sh --resume`",
+    "stop-intent.json": "Finish the recorded managed stop",
+    "launcher-refresh.json": "Finish it with `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`",
 }
 # The lock every managed upgrade, install and `evermatter move-state` takes (service_upgrade, _service-common.sh).
 MANAGED_OPERATOR_LOCK = "operator.lock"
@@ -523,7 +523,7 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
             if os.path.lexists(runtime / name):
                 print(
                     f"Cannot {direction} this install: the managed service has an unfinished operation "
-                    f"({runtime / name}). Finish it with {finish}, then ask for the {direction} again."
+                    f"({runtime / name}). {finish}, then ask for the {direction} again."
                 )
                 return 1
         enable_args: list[str] | None = None
