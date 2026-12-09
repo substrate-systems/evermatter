@@ -1508,3 +1508,19 @@ def test_full_package_receipt_contract_has_the_required_generator_checks() -> No
         "tests/test_plugin_sync.py::test_manifest_matches_apart_from_the_version",
         "tests/test_plugin_sync.py::test_plugin_version_matches_the_selected_release",
     } <= selectors
+
+
+def test_a_pull_request_builds_arm64_for_every_image_trigger_except_python_sources() -> None:
+    """The arm64 selector keeps its own copy of the trigger paths; this keeps the two in step.
+
+    A build input added to the trigger list but not to ARM64_PATHS would skip the arm64
+    build on exactly the pull requests that can break it.
+    """
+    workflow = yaml.safe_load((ROOT / ".github/workflows/cloud-images.yml").read_text(encoding="utf-8"))
+    triggers = _triggers(workflow)["pull_request"]["paths"]
+    pick = next(step for step in workflow["jobs"]["architectures"]["steps"] if step.get("id") == "pick")
+    arm64_paths = re.compile(pick["env"]["ARM64_PATHS"])
+    for glob in triggers:
+        sample = glob.replace("**", "example/file.py")
+        is_python_source = glob == "src/**" or glob.endswith("/src/**")
+        assert bool(arm64_paths.search(sample)) is not is_python_source, glob
