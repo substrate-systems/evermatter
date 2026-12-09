@@ -50,7 +50,7 @@ import subprocess
 import sys
 import tarfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -298,7 +298,7 @@ def label_selector_matches(selector: dict | None, labels: dict, per_cell: PerCel
     if not selector:
         return True
 
-    def cell_may_carry(key: str, values: list[str]) -> bool:
+    def cell_may_carry(key: str, values: Sequence[str]) -> bool:
         if key not in labels:
             return False
         if per_cell is None or key in per_cell.arbitrary_keys:
