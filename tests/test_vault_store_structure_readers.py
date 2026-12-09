@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 
 import pytest
@@ -630,11 +631,14 @@ def test_a_restricted_listing_shows_no_count_or_old_name_of_a_withheld_page(stor
         external = {path: invoke_command(read_memory, stored, path=path)["body"] for path in listings}
     owner = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")
 
-    assert "- Notes (research): 0" in external[f"{kb}/index.md"]
+    # The restricted index is built from the scaffold and the released counts, so the owner's per-type row and the
+    # heading of an unregistered folder are not in it, and the registered type's heading counts released pages only.
+    assert "- Notes (research)" not in external[f"{kb}/index.md"]
+    assert "- Notes: 0" in external[f"{kb}/index.md"]
     # The owner withholds nothing, so the owner reads the stored listing, its stored counts included.
     assert "### Retired folder — no longer registered (3)" in owner["body"]
-    assert "### Research — project-scoped synthesis (0)" in external[f"{kb}/Notes/index.md"]
-    assert "### Retired folder — no longer registered (0)" in external[f"{kb}/Notes/index.md"]
+    assert re.search(r"^### Research\b[^\n]* \(0\)$", external[f"{kb}/Notes/index.md"], re.MULTILINE)
+    assert "Retired folder" not in external[f"{kb}/Notes/index.md"]
     for body in external.values():
         assert "Old plan" not in body
     assert "Open study" in external[f"{kb}/index.md"] and "Open study" in external[f"{kb}/log.md"]
@@ -671,7 +675,8 @@ def test_a_restricted_listing_names_no_imported_folder_that_holds_only_withheld_
     owner = invoke_command(read_memory, stored, path=f"{kb}/index.md")["body"]
 
     assert "Sealed" not in external and "Archive" not in external
-    assert "`Sources/Papers/` (imported sources) - copied 1" in external
+    # An entry that names a folder carries the owner's count of its copied files, withheld ones included.
+    assert "copied" not in external
     assert "Sources/Sealed/" in owner and "Sources/Archive/" in owner
 
 
@@ -702,7 +707,7 @@ def test_a_restricted_listing_omits_a_plain_notes_row_of_a_folder_that_holds_onl
 
     assert "- Acme Merger (1) — merger planning" in owner
     assert "Acme Merger" not in external and "merger planning" not in external
-    assert "- Open Project (1) — public work" in external
+    assert "- Open Project (1)" in external
 
 
 def test_a_restricted_listing_omits_a_plain_notes_row_that_no_released_page_backs(stored, writer):  # noqa: F811
@@ -749,7 +754,7 @@ def test_a_restricted_listing_omits_a_plain_notes_row_that_no_released_page_back
         "Star Folder", "tab linked", "TABNESTED", "FOURSPACENESTED", "Tab Tab Folder", "Star Five Folder",
     ):
         assert withheld not in external
-    assert "- Open Project (1) — public work" in external
+    assert "- Open Project (1)" in external
 
 
 def test_a_restricted_listing_omits_a_plain_entity_type_row_whose_entities_are_all_withheld(stored, writer):  # noqa: F811
@@ -782,6 +787,59 @@ def test_a_restricted_listing_omits_a_plain_entity_type_row_whose_entities_are_a
     assert "- People (1)" in owner and "- Clients (4)" in owner
     assert "People" not in external and "Clients" not in external and "TABENTITY" not in external
     assert "- Organizations (1)" in external
+
+
+def test_a_restricted_listing_carries_no_hand_written_text_of_the_stored_page(stored, writer):  # noqa: F811
+    """Each Markdown construct that a line filter misread let owner text through: prose that looks like a row, a fence,
+    a comment, a blockquote, a continuation line, a deep heading, an unregistered heading, a row whose name holds a
+    count, a lower-case `By type` and a home-key count row. A restricted reader's listing is built from the scaffold
+    and the released counts, so none of them reaches it; a recent entry that names a released page still does."""
+    kb = "Knowledge Base"
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    hostile = (
+        "LEAKPROSE intro about the withheld merger\n\n"
+        "```\n- People (7) — LEAKFENCE\n```\n\n"
+        "<!--\n- People (7) — LEAKCOMMENT\n-->\n\n"
+        "> - People (7) — LEAKQUOTE\n\n"
+        "#### LEAKDEEP (4)\n\n"
+        "### LEAKHEADING — unregistered (2)\n\n"
+        "- LEAKNAME (3) — tricky (5) — row\n"
+        "- [[{kb}/Sources/Papers/Open study]] opens an item\n  LEAKCONTINUATION carried on\n\n"
+    ).format(kb=kb)
+    listings = {
+        f"{kb}/index.md": (
+            f"# Index\n\n{hostile}## Counts\n\n- Notes (home:LEAKHOME): 3\n- Notes: 3\n\n## Recent activity\n\n"
+            '- 2026-01-01 — `Sources/Papers/Open study` (source, papers) — "Open study"\n'
+        ),
+        f"{kb}/Sources/index.md": (
+            f"# Sources\n\n## by type\n\n- Papers — LEAKCASE (2)\n\n{hostile}## Recent captures\n\n"
+            f"- 2026-01-01 — [[{kb}/Sources/Papers/Open study]]\n"
+        ),
+        f"{kb}/Entities/index.md": f"# Entities\n\n{hostile}## By type\n\n- People (7) — LEAKROW\n",
+        f"{kb}/Notes/index.md": f"# Notes\n\n## By type\n\n{hostile}### Research (1)\n\n- Open Project (1) — LEAKDESC\n",
+    }
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Sources/Papers/Open study.md", b"# Open study\n"),
+            write.PagePut(f"{kb}/Sources/Papers/Withheld study.md", secret),
+            write.PagePut(f"{kb}/Notes/Research/Open Project/Plan.md", b"# Open plan\n"),
+            *(write.PagePut(path, text.encode()) for path, text in listings.items()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    owner = {path: invoke_command(read_memory, stored, path=path)["body"] for path in listings}
+    with request_scope(EXTERNAL):
+        external = {path: invoke_command(read_memory, stored, path=path)["body"] for path in listings}
+
+    for path, body in external.items():
+        assert "LEAKPROSE" in owner[path]
+        assert "LEAK" not in body, (path, body)
+    assert "Open study" in external[f"{kb}/index.md"] and "Open study" in external[f"{kb}/Sources/index.md"]
+    assert "- Papers — academic papers (1)" in external[f"{kb}/Sources/index.md"]
+    assert "- Open Project (1)" in external[f"{kb}/Notes/index.md"]
 
 
 def test_a_restricted_caller_reads_a_root_vault_listings_without_withheld_pages(stored_root):  # noqa: F811

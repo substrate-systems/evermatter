@@ -144,6 +144,11 @@ def scaffold_markdown(src: Path, vault_layout: Layout) -> str:
     return laid
 
 
+def scaffold_page(relative: str, vault_layout: Layout) -> str:
+    """The text that a new vault of `vault_layout` holds for the scaffold page at `relative` (`Sources/index.md`)."""
+    return scaffold_markdown(_SCAFFOLD / relative, vault_layout)
+
+
 def _shipped_bytes(src: Path, vault_layout: Layout) -> bytes:
     """Scaffold file bytes as deployed to a vault store."""
     if src.suffix == ".md":

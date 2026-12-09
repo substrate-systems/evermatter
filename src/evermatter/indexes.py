@@ -1742,13 +1742,16 @@ def released_listing(
     """A generated listing's text as a restricted reader may read it, or None when ``rel_path`` is not one.
 
     The generated listings are the top ``index.md``, ``log.md`` and the ``index.md`` of Sources, Notes and Entities.
-    An entry is a ``log.md`` section or a list item of an index. Each entry that ``withholds`` refuses is omitted, and
-    so is each entry with a page name that ``undecided`` finds withheld or answered by no page (a page that moved or
-    went, or inline code that names no page), and each item that links a folder holding no page that ``keep`` admits.
-    An entry's names are its wikilinks, its inline-code spans and a log entry's heading path; a link to a folder that
-    holds a released page names no page. ``undecided`` takes each name as written and under the managed root. Each count is taken again over only the pages that
-    ``keep`` admits, with the rewriters that keep the stored counts; a count row of a type with no such page reads 0.
-    ``keep`` decides vault-relative paths.
+    ``log.md`` is its stored text without each entry (a section) that ``withholds`` refuses or that names a page
+    ``undecided`` finds withheld or answered by no page (a page that moved or went, or inline code that names no page).
+
+    An index is built, not filtered: the shipped scaffold page of its kind, refreshed with counts over only the pages
+    that ``keep`` admits, so that its rows name only types and folders that hold such a page. The stored page adds
+    only the list items of the sections that the scaffold leaves empty (the recent lists), one line each, and only
+    an item that names a page by wikilink or inline code, names no folder, and that ``withholds`` and ``undecided``
+    pass (`_names_released_pages_only`). Hand-written prose, rows, headings and descriptions never reach the reader:
+    a filter over them has to understand every Markdown construct the owner can type, and each one it missed leaked.
+    ``undecided`` takes each name as written and under the managed root. ``keep`` decides vault-relative paths.
     In file mode the listing stays as stored: file mode has no page cut, and D15 retires it (task 6.2).
     """
     from .vault_store import mode
@@ -1790,23 +1793,99 @@ def released_listing(
         shown_entity_types=frozenset(entity_type for entity_type, count in owned.entities.items() if count),
     )
 
+    from . import init, layout
+
+    frame = init.scaffold_page(_SCAFFOLD_LISTINGS[kind], layout.bind(vault_root).layout)
+    admits = _names_released_pages_only(
+        withholds=withholds, undecided=undecided, folders=shown_folders | hidden_folders,
+        hidden_folders=hidden_folders,
+    )
+
     def _rewrite(logical: str) -> str:
-        logical = _released_items(
-            logical, vault_root, withholds=withholds, undecided=undecided,
-            hidden_folders=hidden_folders, shown_folders=shown_folders,
-            decided_rows_only=kind in {"notes", "entities"},
+        built = _render_listing(
+            kind, _with_stored_entries(frame, logical, admits=admits), counts,
+            vault_root=vault_root, owners=owners, registry=registry,
         )
         if kind == "notes":
-            titled = {title.casefold() for owner in owners for title in owner.titles}
-            # A heading of no registered folder keeps its stored count in the refresh; here it reads 0.
-            logical = _NOTES_H3_COUNT.sub(
-                lambda m: m.group(0) if m.group("name").strip().casefold() in titled
-                else f"{m.group(1)}{m.group(3) or ''} (0)",
-                logical,
-            )
-        return _render_listing(kind, logical, counts, vault_root=vault_root, owners=owners, registry=registry)
+            built = _with_released_subfolder_rows(built, owners, owned.notes_by_subfolder)
+        return built
 
     return render_wikilinks_for_vault(_rewritten_in_place(text, _rewrite), vault_root)
+
+
+# The scaffold page that a restricted reader's listing of each kind is built from, relative to the scaffold folder.
+# These are the product's own generated pages, the closed set that `generated_listing_kind` names.
+_SCAFFOLD_LISTINGS = {
+    "top": "index.md",
+    "sources": "Sources/index.md",
+    "notes": "Notes/index.md",
+    "entities": "Entities/index.md",
+}
+
+
+def _with_stored_entries(frame: str, stored: str, *, admits: Callable[[str], bool]) -> str:
+    """``frame`` with the stored list items that ``admits`` keeps, each in the frame's level-2 section of its title.
+
+    Only a frame section that holds no list item of its own takes stored items: those are the lists that writers fill
+    (recent activity, captures, entities). A section with the scaffold's own items (`By type`, `Counts`, the links of
+    `Sections`) is the product's, and the refresh writes its rows from the released counts. An item keeps one line
+    and loses its indent: a continuation line is no item that ``admits`` can decide."""
+    stored_lines = stored.split("\n")
+    items: dict[str, list[str]] = {}
+    for title, start, end in _level2_sections(stored_lines):
+        items.setdefault(markdown_relations.heading_key(title), []).extend(
+            line.strip() for line in stored_lines[start:end] if _is_list_item(line) and admits(line)
+        )
+    lines = frame.split("\n")
+    # From the last section back, so that an insertion leaves the earlier sections' line numbers in place.
+    for title, start, end in reversed(_level2_sections(lines)):
+        kept = items.get(markdown_relations.heading_key(title))
+        if not kept or any(_is_list_item(line) for line in lines[start:end]):
+            continue
+        while end > start and not lines[end - 1].strip():
+            end -= 1
+        lines[end:end] = ["", *kept]
+    return "\n".join(lines)
+
+
+def _level2_sections(lines: list[str]) -> list[tuple[str, int, int]]:
+    """Each level-2 heading's title and the line range after it, up to the next heading of level 1 or 2."""
+    bounds = [(index, level, title) for index, level, title in markdown_relations.iter_headings(lines) if level <= 2]
+    return [
+        (title, index + 1, bounds[position + 1][0] if position + 1 < len(bounds) else len(lines))
+        for position, (index, level, title) in enumerate(bounds)
+        if level == 2
+    ]
+
+
+def _with_released_subfolder_rows(
+    text: str, owners: tuple[_NotesOwner, ...], by_subfolder: Mapping[str, Mapping[str, int]],
+) -> str:
+    """A restricted Notes listing with a row for each subfolder that holds a released page, under its type's section.
+
+    The scaffold lists only the shipped subfolders, and a reader of the owner's page sees them all. A row carries the
+    folder's name and released count and no description: the description is the owner's hand-written text in the
+    stored page, which this listing never reads."""
+    lines = text.split("\n")
+    headings = [(index, level) for index, level, _title in markdown_relations.iter_headings(lines)]
+    for position in reversed(range(len(headings))):
+        index, level = headings[position]
+        match = _NOTES_H3_COUNT.fullmatch(lines[index]) if level == 3 else None
+        if match is None:
+            continue
+        folded = match.group("name").strip().casefold()
+        owner = next((owner for owner in owners if folded in {title.casefold() for title in owner.titles}), None)
+        # A home below a compiled area counts only its own row (`_refresh_notes_subindex_text`), so it lists none.
+        if owner is None or len(owner.parts) != 1:
+            continue
+        end = headings[position + 1][0] if position + 1 < len(headings) else len(lines)
+        listed = {plain.group("name") for line in lines[index + 1:end] if (plain := _PLAIN_FOLDER_BULLET.fullmatch(line))}
+        lines[index + 1:index + 1] = [
+            _plain_row(sub, count)
+            for sub, count in sorted(by_subfolder.get(owner.parts[0], {}).items())
+            if sub and count and sub not in listed
+        ]
+    return "\n".join(lines)
 
 
 class _ReleasedCounts(dict):
@@ -1841,29 +1920,23 @@ def _folders_holding_pages(vault_root: Path, folders: Mapping[Path, Mapping[str,
     return holding
 
 
-def _released_items(
-    text: str,
-    vault_root: Path,
+def _names_released_pages_only(
     *,
     withholds: Callable[[str], bool],
     undecided: Callable[[Iterable[tuple[str, ...]]], bool],
+    folders: set[str],
     hidden_folders: set[str],
-    shown_folders: set[str],
-    decided_rows_only: bool = False,
-) -> str:
-    """``text`` without the list items that ``withholds`` refuses, that name a page ``undecided`` finds withheld or
-    missing, or that link a folder in ``hidden_folders``. A link to a folder in ``shown_folders`` names no page.
-
-    With ``decided_rows_only``, a list item that names nothing and is not a row of `_PLAIN_FOLDER_BULLET` is dropped
-    too: no link decides it and no counted folder can back it, and a restricted view shows only what some rule decides.
-    A row of that format is decided later, by the refresh's shown sets."""
+) -> Callable[[str], bool]:
+    """Whether a stored list item may reach a restricted reader: it names at least one page, as a wikilink or inline
+    code (`add`, `note` and `preserve` write a page's path in backticks), and every name is a page that the reader may
+    read. An item that names a counted folder (``folders``) is refused too: its text carries the owner's count of the
+    folder's pages, withheld ones included, as `adopt` writes it (`copied 2 selected file(s)`)."""
     from .vault import find_body_wikilinks
 
     def _folder(target: str) -> str:
         target = target.strip().rstrip("/")
         return target if target.startswith(managed_join("")) else managed_join(target)
 
-    kept = []
     # `adopt` wrote imported folders as plain text before it put them in backticks; such an entry names a hidden
     # folder by its path, written as under the managed root or below it, with a trailing slash.
     hidden_paths = {
@@ -1871,22 +1944,20 @@ def _released_items(
         for folder in hidden_folders
         for spelling in {folder, folder.removeprefix(managed_join(""))}
     }
-    for line in text.split("\n"):
-        # An index's entries are its generated list items; headings, prose and counts rows stay. A writer names an
-        # entry's page as a wikilink or as inline code (`add`, `note` and `preserve` write its path in backticks).
-        if _is_list_item(line):
-            targets = [match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0].strip() for match in find_body_wikilinks(line)]
-            targets += _code_spans(line)
-            if (
-                any(path in line for path in hidden_paths)
-                or withholds(line)
-                or any(_folder(target) in hidden_folders for target in targets)
-                or undecided(_spellings(target) for target in targets if _folder(target) not in shown_folders)
-                or (decided_rows_only and not targets and _PLAIN_FOLDER_BULLET.fullmatch(line) is None)
-            ):
-                continue
-        kept.append(line)
-    return "\n".join(kept)
+
+    def admits(line: str) -> bool:
+        targets = [
+            match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0].strip() for match in find_body_wikilinks(line)
+        ]
+        targets += _code_spans(line)
+        return bool(targets) and not (
+            any(path in line for path in hidden_paths)
+            or any(_folder(target) in folders for target in targets)
+            or withholds(line)
+            or undecided(_spellings(target) for target in targets)
+        )
+
+    return admits
 
 
 def _raw_heading_level(line: str) -> int | None:
