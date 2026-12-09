@@ -167,6 +167,10 @@ refresh_recall_canary() {
 # sidecar. A handoff and a resume both end here, so neither leaves them behind.
 managed_post_switch() {
     local result="$1" served port cli_required=0 active_python
+    # This run read its unit's names before it staged. A move to the new names (or its undo) can land once the
+    # switch releases the operator lock; the unit is then gone, and its port would read as the default.
+    [[ -f "$UNIT_FILE" ]] \
+        || die "the release switch finished, but $UNIT_FILE no longer exists: the service was moved to the new names while this upgrade ran (or moved back). Run the upgrade again to finish its manifest and CLI steps: bash scripts/upgrade.sh"
     served="$(printf '%s' "$result" | "$VENV_PYTHON" -c \
         'import json,sys; s=json.load(sys.stdin); assert s.get("ok") and s.get("phase")=="ready"; print(s["active"]["version"])')" \
         || die "managed service did not report a verified active release"

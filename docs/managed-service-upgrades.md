@@ -236,8 +236,9 @@ are for managed units only. The launcher receives the release that serves now, w
 extras of `--profile`.
 
 Either option starts the run as a transient user unit named
-`exomem-unattended-upgrade-<service id>.service`, so a closed terminal does not end it
-between the stop and the start. The script runs `systemctl --user reset-failed` on that unit
+`<name>-unattended-upgrade-<service id>.service`, so a closed terminal does not end it
+between the stop and the start. `<name>` is `evermatter` for a new install or one moved to the
+new names, and `exomem` for an install that keeps the old names. The script runs `systemctl --user reset-failed` on that unit
 before each run, and starts it without `--collect`. A run that stops leaves its unit failed
 until the next run resets it. A second run is refused while the first is active.
 
@@ -358,8 +359,8 @@ Nothing pushes an alert. The run leaves these local surfaces, and an operator or
 job must read them.
 
 - The transient unit stays failed. `systemctl --user status
-  exomem-unattended-upgrade-<service id>.service` shows it, and its journal holds the run's
-  output.
+  <name>-unattended-upgrade-<service id>.service` shows it, and its journal holds the run's
+  output. The report's `run_unit` names it.
 - The report, `unattended-install.json` in the managed runtime directory, is an owner-only
   file (0600) in an owner-only directory. It names the outcome (`running`, `completed` or
   `failed`), the step that the run reached or failed at, the state of the unit (`unchanged`,

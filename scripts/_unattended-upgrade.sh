@@ -62,8 +62,14 @@ unattended_outcome() {
     UNATT_NEXT="${2:-}"
 }
 
+# The transient unit takes its prefix from the installed-unit decision (SERVICE_NAME), so a moved or new install
+# runs `evermatter-unattended-upgrade-<id>` and an unmoved one keeps `exomem-unattended-upgrade-<id>`.
 unattended_unit_name() {
-    printf 'exomem-unattended-upgrade-%s.service\n' "${SERVICE_ID//[^A-Za-z0-9_.-]/-}"
+    unattended_unit_name_for "$SERVICE_NAME"
+}
+
+unattended_unit_name_for() {
+    printf '%s-unattended-upgrade-%s.service\n' "$1" "${SERVICE_ID//[^A-Za-z0-9_.-]/-}"
 }
 
 managed_status() {
@@ -125,9 +131,12 @@ unattended_in_transient_unit() {
     local unit name state empty=0 setenv=() outcome backup_config caller_directory
     unit="$(unattended_unit_name)"
     command -v systemd-run >/dev/null 2>&1 || die "systemd-run not found; the unattended install needs a systemd user manager"
-    if systemctl --user is-active --quiet "$unit"; then
-        die "an unattended install is already running as $unit; follow it with: journalctl --user -u $unit -f"
-    fi
+    # A run that started before a move to the new names (or its undo) still runs under the other prefix.
+    for name in "$unit" "$(unattended_unit_name_for exomem)" "$(unattended_unit_name_for evermatter)"; do
+        if systemctl --user is-active --quiet "$name"; then
+            die "an unattended install is already running as $name; follow it with: journalctl --user -u $name -f"
+        fi
+    done
     systemctl --user reset-failed "$unit" 2>/dev/null || true
     caller_directory="$(pwd -P)"
     backup_config="$(exomem_process_setting EVERMATTER_VAULT_BACKUP_CONFIG)"

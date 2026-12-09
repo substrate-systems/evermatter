@@ -497,9 +497,6 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
                 f"Cannot {direction} this install: its managed runtime directory could not be read from {src.unit_path}."
             )
             return 1
-    if receipt and os.path.lexists(receipt):
-        print("Cannot move this install: a failed install transition is waiting to resume.")
-        return 1
     if not moving:
         if platform == "Linux":
             evidence = links_to(dst.config_root, src.config_root)
@@ -518,7 +515,10 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
         )
         return 1
     try:
-        # Checked under the operator lock, so no upgrade can open a transition after this check.
+        # Checked under the unit and operator locks, so no install or upgrade can leave a record after this check.
+        if receipt and os.path.lexists(receipt):
+            print("Cannot move this install: a failed install transition is waiting to resume.")
+            return 1
         for name, finish in MANAGED_OPEN_RECORDS.items() if runtime is not None else ():
             if os.path.lexists(runtime / name):
                 print(

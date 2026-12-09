@@ -61,7 +61,7 @@ ROOT = Path(os.environ["WORLD_DIR"])
 CONFIG = json.loads((ROOT / "config.json").read_text())
 STATE_FILE = ROOT / "state.json"
 TRACE = Path(os.environ["TRACE_FILE"])
-TRANSIENT_PREFIX = "exomem-unattended-upgrade-"
+TRANSIENT_PREFIXES = ("exomem-unattended-upgrade-", "evermatter-unattended-upgrade-")
 LAUNCHER_VERSION = CONFIG["launcher_version"]
 
 
@@ -91,7 +91,7 @@ def systemctl(args):
     verb = args[0]
     if verb == "show":
         unit, prop = args[1], args[3]
-        if unit.startswith(TRANSIENT_PREFIX):
+        if unit.startswith(TRANSIENT_PREFIXES):
             print(state["transient"])
         elif prop == "ActiveState":
             print("active" if service["state"] == "active" else "inactive")
@@ -383,6 +383,10 @@ def launcher_or_active(which, args):
             save(state)
             print("managed upgrade: the transition failed", file=sys.stderr)
             return 1
+        if CONFIG.get("move_after_stage"):
+            # The owner's move to the new names lands after the switch released the operator lock.
+            moved = subprocess.run([sys.executable, CONFIG["move_after_stage"], "move", "--platform", "Linux"], stdout=sys.stderr, check=False)
+            assert moved.returncode == 0
         print(json.dumps({"ok": True, "phase": "ready", "active": CONFIG["status"]["active"], "handoff": {"standby": "promoted"}}))
         return 0
     if args and args[0].endswith("supervisor-revision.py"):
@@ -2163,7 +2167,7 @@ def test_an_unattended_upgrade_after_a_move_to_the_new_names_keeps_them(tmp_path
     assert result.returncode == 0, result.stderr + result.stdout
     assert world.report()["outcome"] == "completed"
     (invocation,) = world.lines("systemd-run")
-    assert "--unit=exomem-unattended-upgrade-evermatter.service" in invocation
+    assert "--unit=evermatter-unattended-upgrade-evermatter.service" in invocation
     assert "systemctl --user start evermatter" in world.lines("systemctl --user")
     old_unit_calls = [
         line for line in world.lines("systemctl --user") if {"exomem", "exomem.service"} & set(line.split())
@@ -2171,3 +2175,20 @@ def test_an_unattended_upgrade_after_a_move_to_the_new_names_keeps_them(tmp_path
     assert old_unit_calls == []
     assert new_unit.is_file() and not world.unit.exists()
     assert (world.root / "config" / "exomem").is_symlink()
+
+
+def test_an_upgrade_that_a_move_overtakes_stops_before_its_post_switch_steps(tmp_path: Path) -> None:
+    """The upgrade reads the unit's names before it stages, and a move can land after the switch. Fails when the
+    post-switch steps go on with the vanished unit, which wrote the manifest with the default port."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(move_after_stage=str(ROOT / "src" / "evermatter" / "install_names.py"))
+
+    result = world.run()
+
+    assert result.returncode != 0
+    assert "moved to the new names while this upgrade ran" in result.stderr
+    assert "bash scripts/upgrade.sh" in result.stderr
+    assert world.unit.with_name("evermatter.service").is_file() and not world.unit.exists()
+    assert (world.root / "config" / "exomem").is_symlink()
+    assert not list((world.root / "config").glob("*/managed-install.json"))

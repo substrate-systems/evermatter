@@ -657,6 +657,7 @@ These names are boundary decisions and do not move:
 - `~/Library/Logs/Exomem`
 - `~/.cache/exomem`
 - the temp-dir `exomem/logs` fallback
+- the recall canary units `exomem-recall-canary.service` and `exomem-recall-canary.timer`
 
 After a Windows move, update the configured service name in `cold-standby.ps1` to
 `evermatter`.
