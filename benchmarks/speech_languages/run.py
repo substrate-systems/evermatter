@@ -401,8 +401,9 @@ def synthesize_case(case: dict, picks: list, audio_dir: Path,
     return np.round(audio * 32768).astype(np.int16), truth
 
 
-#: The trimmed build (`build --trim`): Silero at zero padding finds each utterance's first and last speech sample.
-#: The library default pads 400 ms on each side, which leaves a pause at every join, so the zero is the point.
+#: The trimmed build (`build --trim`): the product's own speech filter at zero padding finds each utterance's first
+#: and last speech sample. The library default pads 400 ms on each side, which leaves a pause at every join, and a
+#: filter with other thresholds than the product's leaves edges the product still hears as a pause.
 TRIM_VAD = {"speech_pad_ms": 0}
 #: Its build check: a cut of the product's own speech filter this close to a join hands the map a pause there.
 JOIN_CUT_RADIUS_SECONDS = 0.2
@@ -505,7 +506,7 @@ def cmd_build(args: argparse.Namespace) -> None:
 
         vad = product_vad_options()
         (out / "manifest.json").unlink(missing_ok=True)  # a trimmed build whose check fails leaves no usable directory
-        trim = functools.partial(silero_speech, options=TRIM_VAD)
+        trim = functools.partial(silero_speech, options={**vad, **TRIM_VAD})
     manifest_cases = {}
     for case in cases:
         if args.trim:
@@ -534,7 +535,7 @@ def cmd_build(args: argparse.Namespace) -> None:
     }
     if args.trim:
         check = join_check_summary(joins, vad)
-        manifest["trim"] = {"silero": TRIM_VAD, "silero_other_options": "library defaults",
+        manifest["trim"] = {"silero": {**vad, **TRIM_VAD}, "silero_other_options": "the product's batched.vad",
                             "faster_whisper": faster_whisper.__version__, "gap_seconds": 0, "join_check": check}
         if not check["passed"]:
             dump_json(out / "join-check.json", check)
