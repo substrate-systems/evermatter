@@ -11043,6 +11043,9 @@ def invoke_command(
         # future read representation.
         selector_error = error
         read_only = False
+    # A write that goes outside the writer (a redeemed save, a transfer cancel) is counted read-only here, but its
+    # reply must keep the unbounded census walk: a cut would hide a committed outcome behind the audit refusal.
+    census_walk_bounded = read_only and not invocation_writes_outside_writer(command, kwargs)
 
     active_surface = capabilities_module.current_active_surface()
     request_bound_surface = (
@@ -11267,7 +11270,7 @@ def invoke_command(
     # that touched withheld items before failing.
     from . import access, published_admission
     from .collection_store import preview as store_preview
-    from .governance import companions, lifecycle, policy
+    from .governance import artifact_census, companions, lifecycle, policy
     from .governance.authorization_request import (
         current_records_release,
         records_snapshot_principal,
@@ -11434,6 +11437,8 @@ def invoke_command(
                 # The terminal filter asks the store live rather than replaying the body's verdict.
                 with (
                     call_spans.span("command.terminal_filter"), published_admission.deciding(own=True),
+                    # A cold census walk stops at the deadline here, where the cut becomes the fixed refusal below.
+                    artifact_census.walks_within_request_budget() if census_walk_bounded else nullcontext(),
                     exact_report_paths(retained_report.exact_paths) if retained_report is not None else nullcontext(),
                     held_report_evidence(retained_report.held_evidence)
                     if retained_report is not None else nullcontext(),
@@ -11491,7 +11496,12 @@ def invoke_command(
                         try:
                             if error_checkpoint is not None:
                                 error_checkpoint()
-                            with call_spans.span("command.terminal_filter"):
+                            # A fatal signal runs with no checkpoint by design, so only an Exception may meet the cut.
+                            bounded = census_walk_bounded and isinstance(error, Exception)
+                            with (
+                                call_spans.span("command.terminal_filter"),
+                                artifact_census.walks_within_request_budget() if bounded else nullcontext(),
+                            ):
                                 postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
                             if error_checkpoint is not None:
                                 error_checkpoint()

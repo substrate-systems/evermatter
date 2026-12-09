@@ -8945,7 +8945,6 @@ class _ArtifactReferenceGate:
         request_budget.checkpoint()
         if self._indexed:
             return
-        self._indexed = True
         if not self._policy_empty() or self.tombstones:
             # Which census this request resolved against, so a slow index says whether it walked the vault: the
             # call's span sums it, so a call's value counts its gates indexed from the published census.
@@ -8954,6 +8953,9 @@ class _ArtifactReferenceGate:
             with call_spans.span("egress.artifact_gate.index", fields):
                 self._index()
                 fields["published_census"] = int(self.census.published)
+        # Set only once the index is whole: a gate reused after a refused index indexes again and refuses again,
+        # where an early flag would let it run on the empty census and release every reference.
+        self._indexed = True
 
     def _index(self) -> None:
         self._index_entered = True
