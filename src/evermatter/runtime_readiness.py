@@ -465,6 +465,7 @@ def build_runtime_readiness(
     originals: Mapping[str, Any] | None = None,
     original_storage: Mapping[str, Any] | None = None,
     matrix_warm: str | None = None,
+    vault_store: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Build the public readiness payload from already-measured coordination state.
 
@@ -584,6 +585,9 @@ def build_runtime_readiness(
         payload["original_storage"] = dict(original_storage)
     if matrix_warm is not None:
         payload["matrix_warm"] = {"state": matrix_warm}
+    if vault_store is not None:
+        # A Cloud cell's mode and cell-init's last outcome code, both closed protocol values (`cell_store`).
+        payload["vault_store"] = {"mode": vault_store["mode"], "code": vault_store["code"]}
     return payload
 
 
@@ -895,7 +899,22 @@ def runtime_readiness(
         originals=_measure_originals(configured_vault),
         original_storage=original_pool.held_activation(),
         matrix_warm=readiness.matrix_warm_state(),
+        vault_store=_measure_vault_store(configured_vault),
     )
+
+
+def _measure_vault_store(vault: Path | None) -> dict[str, str] | None:
+    """A Cloud cell's ``vault_store`` block, which cellctl reads as it reads ``retrieval.state``; local installs omit it."""
+    from . import cloud_cell
+
+    if not cloud_cell.cloud_mode_enabled():
+        return None
+    from . import cell_store
+
+    try:
+        return cell_store.readiness_block(vault)
+    except Exception:  # noqa: BLE001 - readiness must answer; an unknown block is still an answer
+        return {"mode": cell_store.UNKNOWN, "code": cell_store.UNKNOWN}
 
 
 def _measure_originals(vault: Path | None) -> dict[str, Any]:
