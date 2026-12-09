@@ -50,24 +50,44 @@ def embed(role: str, vault_root: Path, *, operator: bool = False,
         return _EMBEDDED
     if not cloud_cell.cloud_mode_enabled(values) or values.get("EVERMATTER_WRITER_LEASE_URL", "").strip():
         return None
-    database = database_path(vault_root)
+    coordinator = embed_over(database_path(vault_root), role=role, vault_id=cloud_cell.configured_cell_id(values),
+                             operator=operator, env=values)
+    _EMBEDDED = coordinator
+    wait_for_predecessor(writer_lease.LeaseConfig.from_env(values))
+    return coordinator
+
+
+def embed_in_store_mode(role: str, vault_root: Path, *, operator: bool = False) -> EmbeddedCoordinator | None:
+    """``embed`` for a process that writes only a store-mode vault's store: a file-mode cell keeps its unleased path."""
+    from .vault_store import mode
+
+    if not cloud_cell.cloud_mode_enabled() or not mode.store_mode_active(vault_root):
+        return None
+    return embed(role, vault_root, operator=operator)
+
+
+def embed_over(database: Path, *, role: str, vault_id: str, operator: bool,
+               env: MutableMapping[str, str]) -> EmbeddedCoordinator:
+    """Serve a coordinator over ``database`` and set ``env``'s lease variables for one process of ``role``.
+
+    The caller closes the coordinator. Outside a cell, the operator's export preparer uses it over a
+    private copy of a restored coordinator database.
+    """
     database.parent.mkdir(parents=True, exist_ok=True)
     writer_token = secrets.token_urlsafe(32)
     operator_token = secrets.token_urlsafe(32) if operator else None
     coordinator = start_embedded(database, bearer_token=writer_token, operator_token=operator_token)
-    values.update({
+    env.update({
         "EVERMATTER_WRITER_LEASE_URL": coordinator.url,
         "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
-        "EVERMATTER_WRITER_LEASE_VAULT_ID": cloud_cell.configured_cell_id(values),
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": vault_id,
         "EVERMATTER_WRITER_LEASE_REPLICA_ID": f"{role}-{secrets.token_hex(8)}",
         "EVERMATTER_WRITER_LEASE_TOKEN": writer_token,
     })
     if operator_token is not None:
-        values["EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"] = operator_token
+        env["EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"] = operator_token
     else:
-        values.pop("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN", None)
-    _EMBEDDED = coordinator
-    wait_for_predecessor(writer_lease.LeaseConfig.from_env(values))
+        env.pop("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN", None)
     return coordinator
 
 
