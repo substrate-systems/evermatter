@@ -138,6 +138,8 @@ DEVIATIONS = (
     "or idle on purpose",
 )
 
+# The cell's settings carry EVERMATTER_ names from release 0.206.0 and EXOMEM_ names before it, so the
+# in-cell scripts read either.
 # Runs inside the cell: the synthetic vault. Every note has several sections and observation bullets, so
 # the catalogue parses a realistic shape. The sentinel sits in note 0 for the recall check.
 SEED = r"""
@@ -145,7 +147,7 @@ import json, os, random, sys
 from pathlib import Path
 from exomem.vault import kb_root
 count, folder, sentinel, sections = int(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4])
-root = kb_root(Path(os.environ['EXOMEM_VAULT_PATH'])) / 'Notes' / folder
+root = kb_root(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))) / 'Notes' / folder
 root.mkdir(parents=True, exist_ok=True)
 words = ('amber basalt cedar delta ember fjord glacier harbor island juniper kestrel lantern meadow nebula '
          'orchard pebble quartz ridge summit tundra umber valley willow xenon yarrow zephyr almond birch '
@@ -171,7 +173,7 @@ FACTS = """
 import json, os
 from pathlib import Path
 from exomem import catalogue_prewarm, lexstore
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 store = lexstore.LexicalStore(vault)
 identity = lexstore.catalog_semantic_identity(vault)
 print(json.dumps({'identity': identity,
@@ -185,7 +187,7 @@ CATALOGUED = """
 import json, os, sqlite3, sys
 from pathlib import Path
 from exomem import lexstore
-store = lexstore.LexicalStore(Path(os.environ['EXOMEM_VAULT_PATH']))
+store = lexstore.LexicalStore(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH'])))
 conn = sqlite3.connect(store.path.as_uri() + '?mode=ro', uri=True)
 print(json.dumps({path: conn.execute('SELECT 1 FROM pages WHERE path = ?', (path,)).fetchone() is not None
                   for path in sys.argv[1:]}))
@@ -195,7 +197,7 @@ print(json.dumps({path: conn.execute('SELECT 1 FROM pages WHERE path = ?', (path
 MANIFEST = """
 import hashlib, json, os
 from pathlib import Path
-root = Path(os.environ['EXOMEM_VAULT_PATH'])
+root = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 files = {}
 for directory, _, names in os.walk(root):
     for name in names:
