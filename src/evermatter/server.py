@@ -66,6 +66,7 @@ from .server_transfer import (
     register_cloud_download_route,
     register_cloud_import_recipient_route,
     register_cloud_upload_route,
+    register_cloud_upload_session_routes,
     register_transfer_routes,
 )
 from .server_transport import PrimeMcpSSEMiddleware
@@ -1305,6 +1306,8 @@ def build_server(
         if upload_bridge:
             register_cloud_upload_route(mcp, vault_root=runtime.vault_root)
             register_cloud_download_route(mcp, vault_root=runtime.vault_root)
+            if cloud_origin.upload_sessions_enabled():
+                register_cloud_upload_session_routes(mcp, vault_root=runtime.vault_root)
         if cloud_origin.verification_enabled():
             register_cloud_import_recipient_route(
                 mcp, vault_root=runtime.vault_root,

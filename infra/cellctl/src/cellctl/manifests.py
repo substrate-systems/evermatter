@@ -443,6 +443,9 @@ class CellManifestSpec:
     # The PEM public half of the gateway's artifact signing pair, or "" for a cell
     # that does not serve the upload handoff. Public material, so it renders as a value.
     upload_public_key: str = ""
+    # add-cloud-upload-sessions D4: the session cap in bytes, or 0 for a cell that serves no
+    # session routes. Renders as the switch and EXOMEM_UPLOAD_SESSION_MAX_BYTES together.
+    upload_session_max_bytes: int = 0
     # contain-cloud-controller-compromise D1: the same public key, for the proof the gateway signs for every
     # cell. It selects no feature, so every cell receives it and the upload key still marks the upload cells.
     proof_public_key: str = ""
@@ -1079,6 +1082,10 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
         env.append({"name": "EXOMEM_CLOUD_MEDIA_SLOT_URL", "value": spec.media_slot_url})
     if spec.upload_public_key:
         env.append({"name": "EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY", "value": spec.upload_public_key})
+    if spec.upload_session_max_bytes:
+        # The two settings render together: a cap without the switch serves nothing.
+        env.append({"name": "EXOMEM_CLOUD_UPLOAD_SESSIONS", "value": "1"})
+        env.append({"name": "EXOMEM_UPLOAD_SESSION_MAX_BYTES", "value": str(spec.upload_session_max_bytes)})
     if spec.proof_public_key:
         env.append({"name": "EXOMEM_CLOUD_PROOF_PUBLIC_KEY", "value": spec.proof_public_key})
     if spec.proof_next_public_key:

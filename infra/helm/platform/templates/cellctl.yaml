@@ -673,6 +673,13 @@ spec:
             # The gateway's EXOMEM_CLOUD_UPLOAD_CELL_IDS comes from this same list.
             - name: CELLCTL_UPLOAD_CELL_IDS
               value: {{ .Values.cloudGateway.uploadCellIds | toJson | quote }}
+            {{- if and .Values.cloudGateway.uploadSessions .Values.cloudGateway.uploadSessions.enabled }}
+            # add-cloud-upload-sessions: only the listed cells get the switch and the cap.
+            - name: CELLCTL_UPLOAD_SESSIONS_ENABLED
+              value: "true"
+            - name: CELLCTL_UPLOAD_SESSION_MAX_BYTES
+              value: {{ mul .Values.cloudGateway.uploadSessions.maxGiB 1073741824 | quote }}
+            {{- end }}
             {{- end }}
             {{- if include "exomem.gatewaySigns" . }}
             # The gateway signs proofs for every cell whenever it holds the private key, under this same

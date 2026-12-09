@@ -108,6 +108,10 @@ class FetchBudget:
     #: Each byte a pull receives moves its deadlines `1 / min_bytes_per_second` seconds
     #: later. Zero keeps them fixed, as a cell and the artifact broker's own deadline expect.
     min_bytes_per_second: int = 0
+    #: A Cloud cell's broker pulls, held to the broker grant's 100 MiB and fixed deadlines even
+    #: when this budget admits session-sized held files (add-cloud-upload-sessions D5). One
+    #: instance per call, so its total counts every pull of the call. None: pulls take this budget.
+    pull_cap: FetchBudget | None = None
 
     def validate_content_length(self, length: int) -> None:
         if length < 0 or length > self.max_file_bytes or self.total_bytes + length > self.max_total_bytes:
@@ -131,12 +135,21 @@ def fetch_budget() -> FetchBudget:
     call's handles together, as large as a session may be. It bounds a pull by a
     minimum rate rather than a fixed time: a fixed time either stops a healthy
     multi-gigabyte pull or lets a trickle run as long. A Cloud cell keeps
-    the broker-bound cap and fixed deadlines.
+    the broker-bound cap and fixed deadlines — unless its session switch is on,
+    when a held handle can be as large as a session commits (add-cloud-upload-sessions D5).
+    Its broker pulls still go through `pull_cap`, the broker's 100 MiB and fixed deadlines.
     """
     from .cloud_cell import cloud_mode_enabled
 
     if cloud_mode_enabled():
-        return FetchBudget()
+        from .cloud_origin import upload_sessions_enabled
+
+        if not upload_sessions_enabled():
+            return FetchBudget()
+        from .upload_sessions import max_bytes_from_env
+
+        cap = max_bytes_from_env()
+        return FetchBudget(max_file_bytes=cap, max_total_bytes=cap, pull_cap=FetchBudget())
     from .upload_sessions import max_bytes_from_env
 
     cap = max_bytes_from_env()
@@ -581,9 +594,13 @@ def stage_artifact(
     elif cloud:
         from .cloud_artifact_transport import stage_cloud_artifact
 
+        pull = budget.pull_cap or budget
         artifact = stage_cloud_artifact(
-            file, budget, index=index, lane=lane, batch_deadline=batch_deadline
+            file, pull, index=index, lane=lane, batch_deadline=batch_deadline
         )
+        if pull is not budget:
+            # The pull counted itself against the broker's cap; the call's own total counts it too.
+            budget.consume(artifact.size)
     elif directory is None:
         artifact = stage_direct_artifact(file, budget, batch_deadline=batch_deadline)
     else:

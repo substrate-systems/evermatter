@@ -42,8 +42,13 @@ SERVING_POD_UID_ENV = "EVERMATTER_CLOUD_SERVING_POD_UID"
 ORIGIN_HEADER = "x-exomem-cloud-origin"
 ROUTE_HEADER = "x-exomem-cloud-upload-route"
 TICKET_HEADER = "x-exomem-cloud-upload-ticket"
+# add-cloud-upload-sessions D4: an upload cell serves sessions only when the switch is on.
+UPLOAD_SESSIONS_ENV = "EVERMATTER_CLOUD_UPLOAD_SESSIONS"
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 TOKEN_PREFIX = "exomem-cloud-upload:v1:"
+# The same capsule envelope for a resumable handoff; the gateway maps it to the cell's resumable ticket.
+RESUMABLE_TOKEN_PREFIX = "exomem-cloud-upload-resumable:v1:"
+_ENVELOPE_PREFIXES = (TOKEN_PREFIX, RESUMABLE_TOKEN_PREFIX)
 MAX_TOKEN_CHARS = 8 * 1024
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _ORIGIN_AUDIENCE = "exomem-cloud-origin"
@@ -190,6 +195,11 @@ def upload_enabled() -> bool:
     return cloud_cell.cloud_mode_enabled() and _upload_key() is not None
 
 
+def upload_sessions_enabled() -> bool:
+    """Whether this upload cell serves resumable sessions: the upload key plus an explicit switch (D4)."""
+    return upload_enabled() and os.environ.get(UPLOAD_SESSIONS_ENV, "").strip() in cloud_cell._TRUE
+
+
 def validate_configuration() -> None:
     """Fail startup on a malformed key instead of on the first request."""
     if cloud_cell.cloud_mode_enabled():
@@ -269,6 +279,7 @@ def _origin(claims: Mapping[str, Any]) -> Origin:
 
 def verify_request(
     headers: Mapping[str, str], *, ticket: str | None = None, download_path: str | None = None,
+    session_id: str | None = None, claim: str | None = None,
 ) -> RequestOrigin | None:
     """Verify the gateway's proof for this request, or None.
 
@@ -277,15 +288,38 @@ def verify_request(
     capsule that is present must verify and match, or the whole origin is
     refused. An upload needs a proof that names the exact ticket it carries. A
     download needs a proof that names the exact path it requests; there is no
-    ticket, so each GET carries its own proof.
+    ticket, so each GET carries its own proof. A session request needs the
+    `upload-session` proof for the session in its path, and an exchange the
+    `upload-exchange` proof for its claim; both are checked before any body read.
     """
-    extra = {"ticket_sha256"} if ticket is not None else {"target_sha256"} if download_path is not None else set()
+    if session_id is not None:
+        extra = {"session_id"}
+    elif claim is not None:
+        extra = {"claim_sha256"}
+    elif ticket is not None:
+        extra = {"ticket_sha256"}
+    elif download_path is not None:
+        extra = {"target_sha256"}
+    else:
+        extra = set()
     # Each gateway header is accepted under the `x-evermatter-` spelling too;
     # writers flip in a later release.
     proof = _claims(wire_headers.read(headers.get, ORIGIN_HEADER), audience=_ORIGIN_AUDIENCE,
                     fields=_PROOF_FIELDS | extra, lifetime=_PROOF_LIFETIME)
     if proof is None:
         return None
+    if session_id is not None:
+        if proof["purpose"] != "upload-session" or proof["session_id"] != session_id:
+            return None
+        return RequestOrigin(_origin(proof), None)
+    if claim is not None:
+        try:
+            digest = hashlib.sha256(claim.encode("ascii")).hexdigest()
+        except UnicodeError:
+            return None
+        if proof["purpose"] != "upload-exchange" or proof["claim_sha256"] != digest:
+            return None
+        return RequestOrigin(_origin(proof), None)
     if download_path is not None:
         try:
             digest = hashlib.sha256(download_path.encode("utf-8")).hexdigest()
@@ -374,26 +408,42 @@ def matches(who) -> bool:
             and who.origin_session == origin.session())
 
 
-def handoff_token(route: Route, nonce: str) -> str:
+def handoff_token(route: Route, nonce: str, *, resumable: bool = False) -> str:
     """The additive Cloud token; lowercase hex keeps the capsule intact through output scrubbing."""
-    return TOKEN_PREFIX + route.capsule.encode("ascii").hex() + ":" + nonce
+    prefix = RESUMABLE_TOKEN_PREFIX if resumable else TOKEN_PREFIX
+    return prefix + route.capsule.encode("ascii").hex() + ":" + nonce
 
 
 def envelope_nonce(value: object) -> str | None:
     """The ticket nonce of a well-formed Cloud token, or None; the gateway verifies the capsule."""
-    if not isinstance(value, str) or len(value) > MAX_TOKEN_CHARS or not value.startswith(TOKEN_PREFIX):
+    prefix = None
+    if isinstance(value, str) and len(value) <= MAX_TOKEN_CHARS:
+        prefix = next((envelope for envelope in _ENVELOPE_PREFIXES if value.startswith(envelope)), None)
+    if prefix is None:
         return None
-    parts = value[len(TOKEN_PREFIX):].split(":")
+    parts = value[len(prefix):].split(":")
     if len(parts) != 2 or not parts[0] or len(parts[0]) % 2 or len(parts[1]) != 64:
         return None
     try:
         capsule = bytes.fromhex(parts[0])
-        nonce = bytes.fromhex(parts[1])
+        if capsule.hex() != parts[0] or not capsule.isascii():
+            return None
     except ValueError:
         return None
-    if capsule.hex() != parts[0] or nonce.hex() != parts[1] or not capsule.isascii():
+    nonce = parts[1]
+    try:
+        if len(nonce) != 64 or bytes.fromhex(nonce).hex() != nonce:
+            return None
+    except ValueError:
         return None
-    return parts[1]
+    return nonce
+
+
+def resumable_envelope_nonce(value: object) -> str | None:
+    """The nonce of a resumable Cloud token, or None; the gateway verifies the capsule."""
+    if isinstance(value, str) and value.startswith(RESUMABLE_TOKEN_PREFIX):
+        return envelope_nonce(value)
+    return None
 
 
 def _report_request(

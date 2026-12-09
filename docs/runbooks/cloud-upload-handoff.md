@@ -16,12 +16,20 @@ authorize a live rollout.
   then a gateway proof bound to the exact ticket, before it claims the ticket.
 - It refuses the route while `EXOMEM_CLOUD_READ_ONLY` is set, and leaves the
   ticket unspent.
+- With the session switch on, it also serves the tus session routes:
+  `POST /upload/sessions`, and `HEAD`, `PATCH`, `GET`, `DELETE` and `OPTIONS` on
+  `/upload/sessions/{id}`. Creation requires a resumable ticket under
+  `x-exomem-cloud-upload-ticket` and the `upload` proof bound to it; every
+  session request requires the `upload-session` proof for the session id in its
+  path, before any body byte is read. The read-only window refuses session
+  requests the same way, and a pending commit stays retryable.
 - It serves one private `GET /download?path=<vault path>` route. The route requires
   the cell bearer, then a gateway proof with `purpose: "download"` bound to the exact
   path, before it resolves anything. Each request, including each range request, has
   its own proof; there is no ticket. It serves a single byte range, and hydrates an
   evicted original through the media store first.
-- It keeps every other Cloud exclusion. It serves no REST or resumable upload route.
+- It keeps every other Cloud exclusion. It serves no REST route, and serves no
+  resumable upload route while the session switch is off.
 
 ## Configuration
 
@@ -76,6 +84,31 @@ request, or a large upload fails at the gateway behind a correct edge.
 The edge rule for `GET /download` sets no timeout. The gateway bounds each
 download stream with an idle bound (default 60 seconds) and a total cap (default 900 seconds).
 
+## Resumable upload sessions
+
+A file larger than the 101 MiB one-request cap goes in parts through an upload
+session. `cloudGateway.uploadSessions.enabled` is the one switch, on the
+selected cells only; `maxGiB` is the largest file one session commits:
+
+| Consumer | What the chart renders |
+|---|---|
+| Gateway | `EXOMEM_CLOUD_UPLOAD_SESSIONS_ENABLED=true` inside the `uploadCellIds` block. |
+| cellctl | `CELLCTL_UPLOAD_SESSIONS_ENABLED=true` and `CELLCTL_UPLOAD_SESSION_MAX_BYTES` (`maxGiB` × 2^30). |
+| Selected cell | `EXOMEM_CLOUD_UPLOAD_SESSIONS=1` and `EXOMEM_UPLOAD_SESSION_MAX_BYTES`. Only a cell that already holds the upload key gets them: a cap without the key serves nothing. |
+| Ingress | `PathPrefix(/upload/sessions)` and `Path(/upload/exchange)` with only the trusted-ingress header — no body limit or buffering, the `/upload` rule's shape. |
+
+Release order is gateway first: the cell and cellctl changes are inert until the
+switch renders, and an older gateway serves neither session route, so enabling
+the switch before the gateway release only orphans the ingress rules. Ship the
+gateway release that serves `/upload/sessions` and `/upload/exchange`, then set
+`uploadSessions.enabled` and upgrade the chart. cellctl restarts each selected
+cell once when the switch or `maxGiB` changes; the chart's default is already on.
+
+Rotating the signing pair retires the proof key every capsule is checked
+against, so it ends every live session capsule: in-flight sessions stop
+answering and clients start over. Rotate between uploads, or accept the
+interruption.
+
 ## Check a selected cell
 
 1. Call `tools/list` through the gateway; expect `upload_files` and `inspect_memory` with status, with video decoding excluded.
@@ -97,10 +130,12 @@ gateway change, because the gateway must build `upload_url` on another origin.
 
 ## Undo
 
-1. Remove the cell from `cloudGateway.uploadCellIds` and upgrade the chart; the gateway stops selecting it, so new uploads to it fail.
-2. Wait for cellctl to restart the cell; `upload_files` is withdrawn.
-3. Empty `cloudGateway.uploadCellIds` to withdraw the handoff everywhere. The cells keep the proof key while `cloudGateway.artifactTransportEnabled` is true; with it false, the chart renders as it did before.
-4. Emptying the list does not revert the 900 s read timeout. Remove `traefik.ports.websecure.transport.respondingTimeouts.readTimeout` from the private values, or set the earlier value, and upgrade the chart. The Traefik pod restarts, which causes a short edge outage.
+1. Set `cloudGateway.uploadSessions.enabled` to false and upgrade the chart; the cells stop serving session routes first, so no cell keeps a route its gateway stopped proving.
+2. Roll the gateway back to the release before sessions, if the gateway change itself must be undone.
+3. Remove the cell from `cloudGateway.uploadCellIds` and upgrade the chart; the gateway stops selecting it, so new uploads to it fail.
+4. Wait for cellctl to restart the cell; `upload_files` is withdrawn.
+5. Empty `cloudGateway.uploadCellIds` to withdraw the handoff everywhere. The cells keep the proof key while `cloudGateway.artifactTransportEnabled` is true; with it false, the chart renders as it did before.
+6. Emptying the list does not revert the 900 s read timeout. Remove `traefik.ports.websecure.transport.respondingTimeouts.readTimeout` from the private values, or set the earlier value, and upgrade the chart. The Traefik pod restarts, which causes a short edge outage.
 
 Existing capture receipts stay valid. Unused holds and tickets expire through
 their normal lifetimes.

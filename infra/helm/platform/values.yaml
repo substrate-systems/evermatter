@@ -623,6 +623,13 @@ cloudGateway:
   # The chart checks the timeout only when cloudIngress.enabled; it never checks the Secrets,
   # and cellctl does not start without the public-key Secret whenever the gateway signs.
   uploadCellIds: []
+  # add-cloud-upload-sessions: the upload cells also serve resumable upload sessions behind the
+  # gateway when enabled. maxGiB is the largest file one session commits, rendered on the cell as
+  # EXOMEM_UPLOAD_SESSION_MAX_BYTES. Release the gateway first: an older gateway does not serve
+  # the session or exchange routes (runbook: docs/runbooks/cloud-upload-handoff.md).
+  uploadSessions:
+    enabled: true
+    maxGiB: 10
   # Enable only after the matched web/gateway release, reviewer schema/grants,
   # and dedicated complimentary sample account are verified. Ordinary Cloud
   # accounts do not require this separate reviewer authority.

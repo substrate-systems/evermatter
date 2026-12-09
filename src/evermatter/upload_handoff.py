@@ -504,6 +504,11 @@ def _require_source_governance(root: Path, who: principal.RequestPrincipal) -> N
 
 async def _check_source_authority(root: Path, who: principal.RequestPrincipal) -> None:
     _require_source_governance(root, who)
+    if cloud_cell.is_cloud_issuer_family(who.issuer_family):
+        # A cell stores no login to revalidate; the gateway's proof of this request carries it.
+        if not cloud_origin.matches(who):
+            raise _unavailable()
+        return
     _require_source_login(await auth_sessions.origin_login_state(who, require_owner=True))
 
 
@@ -566,9 +571,12 @@ def prepare_upload(
 
             if (refusal := too_large_to_import(size_bytes)) is not None:
                 raise ValueError(refusal)
-        # A file larger than one request goes in parts through a session, on every lane of a personal server.
-        # A Cloud cell has only the gateway's one byte route, and a caller's own `max_bytes` stays a ceiling.
-        resumable = size_bytes is not None and size_bytes > limit and not cloud and max_bytes is None
+        # A file larger than one request goes in parts through a session, on every lane of a personal
+        # server, and on a Cloud cell whose session switch is on. A caller's `max_bytes` stays a ceiling.
+        resumable = (
+            size_bytes is not None and size_bytes > limit and max_bytes is None
+            and (not cloud or cloud_origin.upload_sessions_enabled())
+        )
         # A held session ends as a held handle that the lane's save redeems, as a one-shot send does. Only a
         # Source without a hold or an import identity commits itself, with the fields its session names.
         resumable_hold = resumable and (held_only or lane != "source" or import_key is not None)
@@ -585,7 +593,7 @@ def prepare_upload(
         elif not await _active(vault_root, who):
             raise _unavailable()
         if size_bytes is not None and size_bytes > limit:
-            if cloud:
+            if cloud and not resumable:
                 raise ValueError(f"TOO_LARGE: Evermatter Cloud takes a file of at most {limit:,} bytes in one upload, "
                                  f"and this file is {size_bytes:,} bytes")
             if not resumable:
@@ -632,6 +640,17 @@ def prepare_upload(
                               details={"retry_after_ms": refusal.retry_after * 1000})
             if refusal is not None:
                 raise ValueError(f"{media_allowance.MEDIA_ALLOWANCE_EXCEEDED}: {refusal}")
+        if resumable and cloud:
+            # The ticket is spent when the session opens; the cell names its room now, before that.
+            check_target = {
+                "lane": lane, "filename": filename or "",
+                **({"hold": True} if resumable_hold else {}),
+                **({"destination": saved_to} if saved_to is not None else {}),
+            }
+            try:
+                await asyncio.to_thread(upload_sessions.require_commit_room, vault_root, size_bytes, check_target)
+            except upload_sessions.SessionError as error:
+                raise ValueError(f"{error.code}: {error.reason}") from None
         # A ticket the send would be refused for gets no ticket: the disk floor, then the hold quota.
         await asyncio.to_thread(
             _admit_issue, vault_root, binding, size_bytes, limit, others,
@@ -640,7 +659,7 @@ def prepare_upload(
         # Lowercase hex survives the terminal scrubber without reducing the ticket's 256-bit entropy.
         secret = secrets.token_hex(_TICKET_BYTES)
         if route is not None:
-            token = cloud_origin.handoff_token(route, secret)
+            token = cloud_origin.handoff_token(route, secret, resumable=resumable)
         else:
             token = (RESUMABLE_PREFIX if resumable else TOKEN_PREFIX) + secret
         # Name the next step before writing a ticket.
@@ -1101,5 +1120,12 @@ def source_principal(vault_root: Path, record: dict) -> principal.RequestPrincip
     except (KeyError, TypeError, ValueError, AttributeError):
         raise _unavailable() from None
     _require_source_governance(vault_root, who)
+    if cloud_cell.is_cloud_issuer_family(who.issuer_family):
+        # `origin_revalidates_in_background` reports a Cloud principal has nothing to recheck: a
+        # cell stores no login. Inside a request the proof must bind it; outside one — a pending
+        # commit, a timer retry, startup recovery — the stored binding and governance carry it.
+        if cloud_origin.current() is not None and not cloud_origin.matches(who):
+            raise _unavailable()
+        return who
     _require_source_login(auth_sessions.origin_login_state_sync(who, require_owner=True))
     return who

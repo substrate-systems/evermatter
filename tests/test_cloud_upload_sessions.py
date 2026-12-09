@@ -1,0 +1,393 @@
+"""Resumable upload sessions behind the gateway on a Cloud cell (add-cloud-upload-sessions).
+
+The gateway stand-in signs the same version-1 objects as Substrate: the resumable
+envelope's route capsule, the `upload` proof at session create, the `upload-session`
+proof on every session request, and the session capsule that is the composite
+secret's hex half. It splits the composite at the first colon and forwards only the
+cell secret, as the wire contract requires. Every request runs the cell's real app.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import httpx
+import jwt
+import pytest
+from test_cloud_upload_bridge import (
+    LOGIN_A,
+    UPLOAD_URL,
+    _configure_cell,
+    _run,
+    _sign,
+    _tool,
+)
+
+from evermatter import cloud_origin, server, upload_sessions
+from evermatter.__main__ import _attach_main
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION_AUDIENCE = "exomem-cloud-upload-session"
+SESSION_MAX_BYTES = 200 * 1024 * 1024
+# A file above the patched one-request limit and under the session cap goes in parts.
+DATA = os.urandom(4096)
+MCP_ROUTE_AUDIENCE = "exomem-cloud-upload-route"
+
+
+def _mcp(key):
+    """The two headers the gateway adds to every MCP request it forwards to a selected cell."""
+    return {
+        "x-exomem-cloud-origin": _sign(key, {**LOGIN_A, "purpose": "mcp"}, "exomem-cloud-origin", 60),
+        "x-exomem-cloud-upload-route": _sign(
+            key, {**LOGIN_A, "upload_url": UPLOAD_URL}, MCP_ROUTE_AUDIENCE, 900),
+    }
+
+
+def _session_cell_env(monkeypatch, *, sessions: bool):
+    key = _configure_cell(monkeypatch)
+    # Small request and part bounds keep the test file small; the cap stays above 100 MiB.
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "2048")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_EDGE_MAX_BYTES", "2048")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_SESSION_MAX_BYTES", str(SESSION_MAX_BYTES))
+    monkeypatch.setattr(upload_sessions, "PART_BYTES", 1024)
+    monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 2048)
+    if sessions:
+        monkeypatch.setenv(cloud_origin.UPLOAD_SESSIONS_ENV, "1")
+    else:
+        monkeypatch.delenv(cloud_origin.UPLOAD_SESSIONS_ENV, raising=False)
+    return key
+
+
+@pytest.fixture
+def session_cell(vault, monkeypatch):
+    """An upload cell whose session switch is on."""
+    key = _session_cell_env(monkeypatch, sessions=True)
+    mcp = server.build_server(require_auth=True)
+    app = mcp.http_app(stateless_http=True, json_response=True, middleware=server.http_middleware(mcp))
+    try:
+        yield key, app, vault
+    finally:
+        mcp._exomem_local_runtime_activation._shutdown.set()
+
+
+@pytest.fixture
+def plain_cell(vault, monkeypatch):
+    """The same upload cell without the session switch: no routes, no resumable handoffs."""
+    key = _session_cell_env(monkeypatch, sessions=False)
+    mcp = server.build_server(require_auth=True)
+    app = mcp.http_app(stateless_http=True, json_response=True, middleware=server.http_middleware(mcp))
+    try:
+        yield key, app, vault
+    finally:
+        mcp._exomem_local_runtime_activation._shutdown.set()
+
+
+def _session_capsule(key, login, session_id):
+    """The capsule whose hex half of the composite secret binds one session, as the contract names it."""
+    return _sign(key, {**login, "session_id": session_id}, SESSION_AUDIENCE, 259200)
+
+
+class _SessionGateway(httpx.BaseTransport):
+    """The gateway's session relay: verify the capsules, sign the proofs, split the composite secret."""
+
+    def __init__(self, key, app):
+        self.key, self.app = key, app
+        self.cell_tickets = []
+
+    def _login_from_envelope(self, token):
+        capsule_hex = token.removeprefix(cloud_origin.RESUMABLE_TOKEN_PREFIX).split(":")[0]
+        route = jwt.decode(
+            bytes.fromhex(capsule_hex), self.key.public_key(), algorithms=["EdDSA"],
+            audience=MCP_ROUTE_AUDIENCE,
+        )
+        return {name: route[name] for name in LOGIN_A}
+
+    def _forward(self, method, path, headers, body):
+        async def send():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app)) as client:
+                return await client.request(method, "http://cell.local" + path, headers=headers, content=body)
+        response = asyncio.run(send())
+        return httpx.Response(response.status_code, headers=dict(response.headers), content=response.content)
+
+    def _create(self, request):
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        nonce = cloud_origin.resumable_envelope_nonce(token)
+        if nonce is None:
+            return httpx.Response(401, json={"error": "not a resumable envelope"})
+        login = self._login_from_envelope(token)
+        cell_ticket = "exomem-upload-resumable:" + nonce
+        self.cell_tickets.append(cell_ticket)
+        response = self._forward(
+            "POST", upload_sessions.SESSIONS_PATH,
+            {
+                "x-exomem-cloud-upload-ticket": cell_ticket,
+                "x-exomem-cloud-origin": _sign(
+                    self.key,
+                    {**login, "purpose": "upload",
+                     "ticket_sha256": hashlib.sha256(cell_ticket.encode()).hexdigest()},
+                    "exomem-cloud-origin", 60,
+                ),
+                "tus-resumable": request.headers.get("tus-resumable", ""),
+                "upload-length": request.headers.get("upload-length", ""),
+                "upload-metadata": request.headers.get("upload-metadata", ""),
+            },
+            b"",
+        )
+        if response.status_code == 201:
+            session_id = response.headers["location"].removeprefix(upload_sessions.SESSIONS_PATH + "/")
+            capsule = _session_capsule(self.key, login, session_id)
+            # The contract's composite secret: <session capsule hex>:<cell secret>, split at the first colon.
+            response.headers[upload_sessions.SECRET_HEADER] = (
+                capsule.encode("ascii").hex() + ":" + response.headers[upload_sessions.SECRET_HEADER]
+            )
+        return response
+
+    def _session(self, request):
+        session_id = request.url.path.removeprefix(upload_sessions.SESSIONS_PATH + "/")
+        composite = request.headers.get(upload_sessions.SECRET_HEADER, "")
+        capsule_hex, _, cell_secret = composite.partition(":")
+        claims = jwt.decode(
+            bytes.fromhex(capsule_hex), self.key.public_key(), algorithms=["EdDSA"],
+            audience=SESSION_AUDIENCE,
+        )
+        assert claims["session_id"] == session_id
+        login = {name: claims[name] for name in LOGIN_A}
+        headers = {
+            "x-exomem-cloud-origin": _sign(
+                self.key, {**login, "purpose": "upload-session", "session_id": session_id},
+                "exomem-cloud-origin", 60,
+            ),
+            upload_sessions.SECRET_HEADER: cell_secret,
+            "tus-resumable": request.headers.get("tus-resumable", ""),
+        }
+        for name in ("upload-offset", "content-type"):
+            if name in request.headers:
+                headers[name] = request.headers[name]
+        return self._forward(request.method, request.url.path, headers, request.read())
+
+    def handle_request(self, request):
+        if request.url.path == upload_sessions.SESSIONS_PATH:
+            return self._create(request)
+        if request.url.path.startswith(upload_sessions.SESSIONS_PATH + "/"):
+            return self._session(request)
+        return httpx.Response(404, json={"error": "the gateway has no such route"})
+
+
+def _prepare(client, key, size, lane="source", hold=True, **extra):
+    arguments = {"lane": lane, "size_bytes": size, "filename": "recording.bin",
+                 "expected_sha256": hashlib.sha256(DATA).hexdigest(), **extra}
+    if hold is not None:
+        arguments["hold"] = hold
+    return _tool(client, "upload_files", arguments, _mcp(key))
+
+
+def _session_headers(key, session_id, login=LOGIN_A):
+    return {
+        "x-exomem-cloud-origin": _sign(
+            key, {**login, "purpose": "upload-session", "session_id": session_id},
+            "exomem-cloud-origin", 60)
+    }
+
+
+def test_proof_field_sets_equal_the_contract():
+    contract = json.loads((ROOT / "infra/contracts/cloud-upload-sessions-v1.json").read_text())
+    common = set(contract["proofs"]["common_fields"])
+    assert contract["proofs"]["audience"] == "exomem-cloud-origin"
+    assert contract["proofs"]["lifetime_seconds"] == cloud_origin._PROOF_LIFETIME
+    for purpose, extra in (("upload", {"ticket_sha256"}), ("upload-session", {"session_id"}),
+                           ("upload-exchange", {"claim_sha256"})):
+        assert common | set(contract["proofs"]["purposes"][purpose]["fields"]) == (
+            set(cloud_origin._PROOF_FIELDS) | extra), purpose
+    assert set(contract["session_capsule"]["fields"]) == common | {"session_id"}
+    assert contract["composite_secret"]["grammar"] == "<session capsule as lowercase hex>:<cell secret>"
+
+
+def test_session_routes_and_handoff_absent_without_the_switch(plain_cell):
+    key, app, _ = plain_cell
+
+    async def scenario(client):
+        # The tool refuses a large file with the one-shot cap; no resumable handoff is offered.
+        result = await _prepare(client, key, len(DATA))
+        assert result["error"]["code"] == "TOO_LARGE"
+        assert "resumable" not in result and "token" not in result
+        # And no session route exists to prove: a create and a session read both get the 404.
+        session_id = "source-" + "00" * 16
+        for method, path in (("POST", upload_sessions.SESSIONS_PATH),
+                             ("HEAD", upload_sessions.SESSIONS_PATH + "/" + session_id)):
+            refused = await client.request(method, path, headers=_session_headers(key, session_id))
+            assert refused.status_code == 404, refused.text
+
+    _run(app, scenario)
+
+
+def test_a_session_request_needs_the_upload_session_proof_for_its_id(session_cell):
+    key, app, _ = session_cell
+    session_id = "source-" + "ab" * 16
+
+    async def scenario(client):
+        # No proof, a proof for another session, and a wrong purpose are all refused the same way,
+        # before a body byte is read: the 4 KiB body never reaches a session write.
+        refused = []
+        wrong_purpose = {"x-exomem-cloud-origin": _sign(
+            key, {**LOGIN_A, "purpose": "upload", "ticket_sha256": "0" * 64},
+            "exomem-cloud-origin", 60)}
+        for headers in ({}, _session_headers(key, "source-" + "cd" * 16), wrong_purpose):
+            response = await client.patch(
+                upload_sessions.SESSIONS_PATH + "/" + session_id,
+                headers={"tus-resumable": upload_sessions.TUS_VERSION, "upload-offset": "0",
+                         "content-type": "application/offset+octet-stream", **headers},
+                content=DATA)
+            refused.append((response.status_code, response.json().get("code")))
+        return refused
+
+    for status, code in _run(app, scenario):
+        assert (status, code) == (401, "UPLOAD_HANDOFF_UNAVAILABLE")
+
+
+def test_the_read_only_window_refuses_a_session_request(session_cell, monkeypatch):
+    key, app, _ = session_cell
+    session_id = "source-" + "ef" * 16
+    monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY", "1")
+
+    async def scenario(client):
+        response = await client.patch(
+            upload_sessions.SESSIONS_PATH + "/" + session_id,
+            headers={"tus-resumable": upload_sessions.TUS_VERSION, "upload-offset": "0",
+                     "content-type": "application/offset+octet-stream", **_session_headers(key, session_id)},
+            content=DATA)
+        return response.status_code, response.json()
+
+    status, payload = _run(app, scenario)
+    assert status == 503 and payload["code"] == "CLOUD_CELL_READ_ONLY"
+
+
+def test_attach_creates_resumes_and_commits_through_the_gateway(session_cell, tmp_path, capsys):
+    key, app, vault = session_cell
+    digest = hashlib.sha256(DATA).hexdigest()
+    descriptor = _run(app, lambda client: _prepare(client, key, len(DATA)))
+    assert descriptor["resumable"]["create_url"] == (
+        UPLOAD_URL.removesuffix("/upload") + upload_sessions.SESSIONS_PATH)
+    assert descriptor["token"].startswith(cloud_origin.RESUMABLE_TOKEN_PREFIX)
+    (tmp_path / "handoff.json").write_text(json.dumps(descriptor))
+    (tmp_path / "recording.bin").write_bytes(DATA)
+    gateway = _SessionGateway(key, app)
+
+    assert _attach_main(
+        ["recording.bin", "--handoff-file", str(tmp_path / "handoff.json"), "--root", str(tmp_path)],
+        transport=gateway,
+    ) == 0
+
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["file"]["file_name"] == "recording.bin"
+    assert gateway.cell_tickets == [
+        "exomem-upload-resumable:" + cloud_origin.resumable_envelope_nonce(descriptor["token"])]
+    # The commit ran on its own thread after the last part's request: the held handle redeems.
+    adoption = {"key": "client:recording", "trigger": "user selected the recording",
+                "selected_file_id": receipt["file"]["file_id"]}
+    arguments = {"title": "The recording", "source_kind": "session", "adoption": adoption,
+                 "files": [receipt["file"]]}
+    stored = _run(app, lambda client: _tool(client, "capture_source", arguments, _mcp(key)))
+    [row] = stored["files"]
+    assert row["outcome"] == "stored" and row["hash"] == digest, row
+    assert (vault / row["stored_path"]).read_bytes() == DATA
+
+
+def test_held_handles_redeem_to_the_session_cap_and_the_broker_keeps_its_cap(session_cell, monkeypatch):
+    from evermatter import cloud_artifact_transport
+    from evermatter.client_artifacts import (
+        FetchBudget,
+        SafeFetchError,
+        fetch_budget,
+        stage_artifact,
+    )
+
+    over_broker_cap = FetchBudget().max_file_bytes + 1
+    assert over_broker_cap > 100 * 1024 * 1024
+    # The budget the held redemption consults is the session cap, so a file above 100 MiB redeems.
+    budget = fetch_budget()
+    assert budget.max_file_bytes == SESSION_MAX_BYTES
+    budget.validate_content_length(over_broker_cap)
+
+    # A broker pull on the same call is staged against the broker's cap, which refuses that size.
+    seen = []
+
+    def pull(file, pull_budget, **_):
+        seen.append(pull_budget)
+        pull_budget.validate_content_length(over_broker_cap)
+
+    monkeypatch.setattr(cloud_artifact_transport, "stage_cloud_artifact", pull)
+    remote = {"file_id": "f1", "download_url": "https://files.example/f1", "mime_type": "video/mp4"}
+    with pytest.raises(SafeFetchError):
+        stage_artifact(remote, budget, vault_root=None, lane="source")
+    assert seen and seen[0] is not budget and seen[0].max_file_bytes == FetchBudget().max_file_bytes
+
+
+def test_held_handles_keep_the_broker_cap_when_sessions_are_off(plain_cell):
+    from evermatter.client_artifacts import FetchBudget, SafeFetchError, fetch_budget
+
+    with pytest.raises(SafeFetchError):
+        fetch_budget().validate_content_length(FetchBudget().max_file_bytes + 1)
+
+
+def test_room_is_fenced_before_the_ticket_is_spent(session_cell, monkeypatch):
+    from contextlib import contextmanager
+
+    from evermatter import media_capacity
+
+    key, app, _ = session_cell
+    # One free byte: the commit's peak (any positive copy count) always exceeds it.
+    room = type("Room", (), {
+        "free": 1, "reserved": 0,
+        "allocated": lambda self, size: size,
+        "floor_for": lambda self, size: 0,
+        "require": lambda self, physical, upload_size=0: None,
+        "reserve_commit": lambda self, *a, **k: None,
+    })()
+    state = {"tiny": False}
+    real_room = media_capacity.upload_room
+
+    def gated_room(vault, *, device=None, reserve=False):
+        if not state["tiny"]:
+            return real_room(vault, device=device, reserve=reserve)
+
+        @contextmanager
+        def managed():
+            yield room
+        return managed()
+
+    monkeypatch.setattr(media_capacity, "upload_room", gated_room)
+    monkeypatch.setattr(media_capacity, "managed_allocations", lambda vault: True)
+
+    # A save-on-arrival ticket reserves the commit's real copies, so its room is fenced at create.
+    descriptor = _run(app, lambda client: _prepare(
+        client, key, len(DATA), lane="evidence", scope="field-notes", category="media", hold=None))
+    assert "token" in descriptor, descriptor
+
+    create = {
+        "Authorization": f"Bearer {descriptor['token']}",
+        "Tus-Resumable": upload_sessions.TUS_VERSION,
+        "Upload-Length": str(len(DATA)),
+        "Upload-Metadata": ",".join(
+            f"{field} {base64.b64encode(value.encode()).decode()}"
+            for field, value in (("filename", "recording.bin"),
+                                 ("sha256", hashlib.sha256(DATA).hexdigest()))),
+    }
+    url = UPLOAD_URL.removesuffix("/upload") + upload_sessions.SESSIONS_PATH
+
+    state["tiny"] = True
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        created = client.post(url, headers=create)
+    # The room check runs inside the claim's admission, so the refusal leaves the ticket usable.
+    assert created.status_code == 507, created.text
+    payload = created.json()
+    assert payload["code"] == "UPLOAD_SESSION_NO_SPACE" and "nothing was kept" in payload["reason"]
+
+    state["tiny"] = False
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        retried = client.post(url, headers=create)
+    assert retried.status_code == 201, retried.text

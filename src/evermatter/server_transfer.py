@@ -1685,6 +1685,464 @@ def register_cloud_import_recipient_route(
         return JSONResponse({"signed_recipient": signed}, headers=_RECOVERY_HEADERS)
 
 
+def _tus_headers(session: upload_sessions.Session | None = None, **extra: str) -> dict[str, str]:
+    headers = {
+        "Tus-Resumable": upload_sessions.TUS_VERSION, "Cache-Control": "no-store", **extra
+    }
+    if session is not None:
+        headers["Upload-Expires"] = formatdate(session.expires, usegmt=True)
+    return headers
+
+
+def _tus_refusal(code: str, reason: str, status: int, *, handoff_spent: bool = False, **extra: str) -> JSONResponse:
+    body: dict[str, str | bool] = {"code": code, "reason": reason}
+    if handoff_spent:
+        body["reason"] = f"{reason}. Request a new handoff before trying again"
+        body["handoff_spent"] = True
+    return JSONResponse(body, status_code=status, headers=_tus_headers(**extra))
+
+
+def _tus_options(session_max_bytes: int) -> Response:
+    return Response(
+        status_code=204,
+        headers=_tus_headers(
+            **{
+                "Tus-Version": upload_sessions.TUS_VERSION,
+                "Tus-Extension": _TUS_EXTENSIONS,
+                "Tus-Max-Size": str(session_max_bytes),
+            }
+        ),
+    )
+
+
+def _tus_version_refused(request: Request) -> JSONResponse | None:
+    if request.headers.get("tus-resumable") == upload_sessions.TUS_VERSION:
+        return None
+    return _tus_refusal(
+        "TUS_VERSION_UNSUPPORTED",
+        f"`Tus-Resumable: {upload_sessions.TUS_VERSION}` is required",
+        412,
+        **{"Tus-Version": upload_sessions.TUS_VERSION},
+    )
+
+
+def _tus_metadata(header: str) -> dict[str, str] | None:
+    """`Upload-Metadata`: comma-separated `key base64(value)` pairs; None if malformed."""
+    pairs: dict[str, str] = {}
+    for item in header.split(","):
+        if not item.strip():
+            continue
+        key, _, encoded = item.strip().partition(" ")
+        if not key or key in pairs:
+            return None
+        try:
+            pairs[key] = base64.b64decode(encoded.strip(), validate=True).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return None
+    return pairs
+
+
+async def _serve_session_create(
+    vault_root: Path,
+    request: Request,
+    *,
+    token: str,
+    delegated: bool,
+    lane: str | None,
+    credential_binding: Callable[[Request], str] | None,
+    session_max_bytes: int,
+    precheck_commit_room: bool,
+) -> Response:
+    """POST /upload/sessions after the caller's credential or proof check (add-cloud-upload-sessions).
+
+    `precheck_commit_room` is the Cloud gate (D6): `claim_upload` spends the ticket, so the
+    commit-peak room check runs inside `admit`, before that spend. A personal server keeps its
+    late checks, which already settle a spent ticket's status.
+    """
+    declared = _header_count(request.headers.get("upload-length", ""))
+    metadata = _tus_metadata(request.headers.get("upload-metadata", ""))
+    if declared is None or metadata is None:
+        return _tus_refusal(
+            "INVALID_UPLOAD", "`Upload-Length` and a well-formed `Upload-Metadata` are required", 400
+        )
+    # The keys an upload handoff advertises: one list, so the two never disagree. A ticket fixes its lane,
+    # which the claim below reads, and the rest of the target.
+    required = upload_sessions.TICKET_METADATA if lane is None else upload_sessions.required_metadata(lane)
+    missing = [key for key in required if not metadata.get(key, "").strip()]
+    if missing:
+        return _tus_refusal(
+            "INVALID_UPLOAD", f"`Upload-Metadata` lacks {', '.join(missing)}", 400
+        )
+    preserve_module = _preserve_module()
+    from . import add, held_uploads
+    from .cli_ops import OpError, error_dict, http_status_for
+
+    raw_protection, members, flag_refusal = _upload_flags(
+        metadata.get("raw_protection", ""), metadata.get("archive", "")
+    )
+    target = {
+        "lane": lane,
+        "filename": metadata.get("filename", "").strip(),
+        "scope": metadata.get("scope", "").strip(),
+        "category": metadata.get("category", "").strip(),
+        "description": metadata.get("description", "").strip() or None,
+        "raw_protection": raw_protection,
+        "archive": ARCHIVE_MEMBERS if members else None,
+    }
+    diarize, diarize_refusal = _diarize_upload_option(
+        metadata.get("diarize"), filename=target["filename"], members=members,
+    )
+    refusals = [
+        refusal
+        for refusal in (
+            preserve_module.destination_segment_refusal(target["scope"], field="scope") if lane == "evidence" else None,
+            preserve_module.destination_segment_refusal(target["category"], field="category") if lane == "evidence" else None,
+            flag_refusal,
+            diarize_refusal,
+            "archive=members preserves Evidence directly" if members and lane == "source" else None,
+        )
+        if refusal
+    ]
+    if refusals:
+        return _tus_refusal("INVALID_UPLOAD", "; ".join(refusals), 400)
+    sha256 = metadata["sha256"].strip()
+    ticket = None
+    commit = functools.partial(commit_session, vault_root)
+
+    async def check_destination(hold: bool = False) -> None:
+        nonlocal target
+        if hold:
+            # A held session stores no Source: `save_source` redeems its handle with every field.
+            target = {
+                "lane": lane, "hold": True, "filename": target["filename"], "raw_protection": False,
+                "content_type": metadata.get("content_type", "").strip() or None,
+            }
+        elif lane == "source":
+            target = {
+                "lane": lane,
+                "filename": target["filename"],
+                "raw_protection": raw_protection,
+                "title": metadata.get("title", "").strip() or target["filename"],
+                "source_type": add.capture_kind(vault_root, metadata.get("source_kind") or None, unattended=True),
+                "domain": metadata.get("domain", "").strip() or None,
+                "url": metadata.get("url", "").strip() or None,
+                "content_type": metadata.get("content_type", "").strip() or None,
+            }
+            target["destination"] = await run_in_threadpool(
+                _source_session_destination, vault_root, target, size=declared, sha256=sha256,
+            )
+        elif members:
+            folder = preserve_module.evidence_folder(vault_root, target["scope"], target["category"])
+            preserve_module.admit_destination(vault_root, folder, directory=True, members=True)
+            preserve_module.validate_raw_capture(target["filename"], raw_protection=True)
+        else:
+            artifact, _ = preserve_module.evidence_artifact(
+                vault_root, scope=target["scope"], category=target["category"],
+                filename=target["filename"], raw_protection=raw_protection,
+            )
+            # The destination decision comes before existence, which it never reveals.
+            preserve_module.admit_destination(vault_root, artifact)
+            if artifact.exists() or originals.pooled(vault_root, artifact) is not None:
+                raise upload_sessions.SessionError(
+                    "ARTIFACT_EXISTS",
+                    f"{artifact.relative_to(vault_root).as_posix()!r} already exists; "
+                    "Evidence is append-only, so pick a new filename",
+                    409,
+                )
+            if (collision := preserve_module.case_collision(vault_root, artifact)) is not None:
+                raise upload_sessions.SessionError("ARTIFACT_EXISTS", collision, 409)
+        if diarize is not None:
+            target["diarize"] = diarize
+        if (answer := await _allowance_refused(
+                vault_root, declared, target["filename"], lane, before_body=True)) is not None:
+            raise _AllowanceSessionError(answer)
+
+    async def admit_source(who: principal_module.RequestPrincipal, ticket_record: dict) -> None:
+        nonlocal lane
+        if declared > session_max_bytes:
+            raise upload_sessions.SessionError("TOO_LARGE", f"a session holds at most {session_max_bytes:,} bytes", 413)
+        lane = ticket_record["lane"]
+        if metadata.get("lane", lane) != lane:
+            raise upload_sessions.SessionError("INVALID_UPLOAD", f"a {lane} ticket cannot select another lane", 400)
+        if members:
+            raise upload_sessions.SessionError("INVALID_UPLOAD", "archive=members preserves Evidence directly", 400)
+        held = ticket_record.get("hold") is True
+        if held and (raw_protection or diarize is not None):
+            # As the one-shot hold route refuses them: the save that redeems the hold sets them.
+            raise upload_sessions.SessionError(
+                "INVALID_UPLOAD", "a held upload takes raw_protection and diarize when its save redeems it", 400)
+        with principal_module.request_scope(who):
+            try:
+                await check_destination(held)
+                if held and (destination := ticket_record.get("destination")) is not None:
+                    # A save on arrival is decided at open, not after every part has arrived. Its name is not
+                    # checked for existence: the save renames a file that clashes.
+                    artifact, _ = preserve_module.evidence_artifact(
+                        vault_root, scope=destination["scope"], category=destination["category"],
+                        filename=target["filename"], raw_protection=False,
+                    )
+                    preserve_module.admit_destination(vault_root, artifact)
+            except (OpError, ValueError) as exc:
+                error = error_dict(exc)
+                raise upload_sessions.SessionError(error["code"], error["message"], 400) from exc
+        if held:
+            # What the held session's commit needs beyond the hold: the save on arrival, or the import identity.
+            target.update({key: ticket_record[key] for key in ("destination", "import_key") if key in ticket_record})
+        # The session's own room check runs after the claim; this one keeps a ticket that room cannot serve.
+        if (answer := await _room_refused(vault_root, declared)) is not None:
+            raise _AllowanceSessionError(answer)
+        if precheck_commit_room:
+            await run_in_threadpool(upload_sessions.require_commit_room, vault_root, declared, target)
+
+    async def refused(code: str, reason: str, status: int, **extra: str) -> JSONResponse:
+        # Once the claim has spent the ticket, a refusal says so and settles the ticket's destination status.
+        if ticket is not None:
+            await run_in_threadpool(upload_handoff.end_arrival, vault_root, ticket["source_handoff"]["ticket_sha256"],
+                                    state="refused", code=code, reason=reason)
+        return _tus_refusal(code, reason, status, handoff_spent=ticket is not None, **extra)
+
+    async def refused_before_record(code: str, reason: str, status: int, **headers: str) -> JSONResponse:
+        """Answer a typed refusal raised before any session record.
+
+        No byte was taken, so the ticket comes back whenever it can be restored.
+        """
+        restored = ticket is not None and await run_in_threadpool(
+            upload_handoff.restore_ticket, vault_root, ticket, resumable=True)
+        if ticket is not None:
+            key = ticket["source_handoff"]["ticket_sha256"]
+            if restored:
+                await run_in_threadpool(
+                    upload_handoff.update_status, vault_root, key, state="not_received", last_refusal=code)
+                reason = upload_handoff.say_ticket(reason, usable=True)
+            else:
+                await run_in_threadpool(
+                    upload_handoff.end_arrival, vault_root, key, state="refused", code=code, reason=reason)
+        return _tus_refusal(code, reason, status, handoff_spent=ticket is not None and not restored, **headers)
+
+    try:
+        if delegated:
+            try:
+                ticket = await upload_handoff.claim_upload(
+                    vault_root, token, resumable=True, size_bytes=declared, sha256=sha256,
+                    admit=admit_source,
+                )
+            except upload_handoff.SourceOriginBusy:
+                return _tus_refusal("UPLOAD_ORIGIN_BUSY", "the issuing login cannot be checked yet", 503)
+            except upload_handoff.SourceTicketSpent:
+                return _tus_refusal("UPLOAD_HANDOFF_UNAVAILABLE", upload_handoff.TICKET_UNUSABLE_REASON, 503, handoff_spent=True)
+            except ValueError:
+                return _tus_refusal("UPLOAD_HANDOFF_UNAVAILABLE", upload_handoff.TICKET_UNUSABLE_REASON, 401)
+        else:
+            await check_destination()
+        if ticket is not None and ticket["lane"] == held_uploads.IMPORT_LANE:
+            # `imports.file` names the hold from the ticket token alone, as for a one-shot send.
+            target["hold_secret"] = upload_handoff.hold_secret(ticket["nonce"])
+        session, secret = await run_in_threadpool(
+            upload_sessions.create,
+            vault_root,
+            binding=ticket["binding"] if ticket is not None else credential_binding(request),
+            length=declared,
+            sha256=sha256,
+            target=target,
+            max_bytes=session_max_bytes,
+            source_handoff=ticket["source_handoff"] if ticket is not None else None,
+        )
+    except preserve_module.PreserveError as exc:
+        return await refused(exc.code, exc.reason, 400)
+    except (OpError, ValueError) as exc:
+        error = error_dict(exc)
+        if isinstance(exc, OpError):
+            # A typed refusal from `create`, raised before any session record exists.
+            space = error["code"] == media_capacity.UPLOAD_SPACE_BUSY
+            return await refused_before_record(
+                error["code"], error["message"], http_status_for(error["code"]) if space else 400,
+                **disk_report.retry_headers(exc))
+        return await refused_before_record(error["code"], error["message"], 400)
+    except add.AddError as exc:
+        return await refused(exc.code, exc.reason, 400)
+    except upload_sessions.SessionError as exc:
+        return await refused_before_record(exc.code, exc.reason, exc.status, **exc.headers)
+    except OSError:
+        if ticket is None:
+            raise
+        log.exception("could not create a delegated upload session")
+        return await refused("UPLOAD_SESSION_BUSY", "the service did not confirm session creation", 503)
+    await run_in_threadpool(upload_sessions.start_commit, session, commit)
+    return Response(
+        status_code=201,
+        headers=_tus_headers(
+            session,
+            **{
+                "Location": f"{upload_sessions.SESSIONS_PATH}/{session.id}",
+                upload_sessions.SECRET_HEADER: secret,
+            },
+        ),
+    )
+
+
+async def _serve_upload_session(
+    vault_root: Path, request: Request, *, session_max_bytes: int
+) -> Response:
+    """HEAD/PATCH/GET/DELETE on one session after its caller's credential or proof check."""
+    source_lifecycle = lifecycle.ReceiptLifecycle(vault_root)
+    commit = functools.partial(commit_session, vault_root)
+    if request.method != "GET" and (refused := _tus_version_refused(request)) is not None:
+        return refused
+    try:
+        session = await run_in_threadpool(
+            upload_sessions.open_session,
+            vault_root,
+            request.path_params["session_id"],
+            # Accepted under the `evermatter-` spelling too; writers flip in
+            # a later release.
+            wire_headers.read(request.headers.get, upload_sessions.SECRET_HEADER),
+        )
+    except upload_sessions.SessionError as exc:
+        return _tus_refusal(exc.code, exc.reason, exc.status)
+    who = None
+    if upload_sessions.delegated_source(session.id):
+        try:
+            who = await run_in_threadpool(upload_handoff.source_principal, vault_root, session.record)
+        except upload_handoff.SourceOriginBusy:
+            return _tus_refusal("UPLOAD_ORIGIN_BUSY", "the issuing login cannot be checked yet", 503)
+        except ValueError:
+            return _tus_refusal("UPLOAD_SESSION_NOT_FOUND", "no upload session answers this request", 404)
+    # A commit that a stop interrupted, or that can be retried, resumes when its session is read.
+    await run_in_threadpool(upload_sessions.start_commit, session, commit)
+    state = session.record["state"]
+    if request.method == "GET":
+        view = session.view()
+        if (who is not None and state == upload_sessions.COMMITTED
+                and session.record["target"].get("hold") is not True):
+            released = await run_in_threadpool(
+                _source_receipt_releasable, vault_root, who, view.get("receipt"), source_lifecycle,
+            )
+            if released is not True:
+                view = {
+                    "state": upload_sessions.RETRYABLE, "offset": session.length, "length": session.length,
+                    "code": (upload_sessions.SOURCE_RECEIPT_PENDING if released is None else "SOURCE_OUTCOME_UNKNOWN"),
+                    "reason": ("the Source receipt check is pending" if released is None
+                               else "the Source receipt cannot be released"),
+                }
+        return JSONResponse(view, headers=_tus_headers(session))
+    if request.method == "HEAD":
+        if state == upload_sessions.FAILED:
+            return Response(status_code=410, headers=_tus_headers(session))
+        try:
+            held = await run_in_threadpool(upload_sessions.held_offset, session)
+        except upload_sessions.SessionError as exc:
+            return _tus_refusal(exc.code, exc.reason, exc.status)
+        return Response(
+            status_code=200,
+            headers=_tus_headers(
+                session, **{"Upload-Offset": str(held), "Upload-Length": str(session.length)}
+            ),
+        )
+    if request.method == "DELETE":
+        try:
+            await run_in_threadpool(upload_sessions.delete, session)
+        except upload_sessions.SessionError as exc:
+            return _tus_refusal(exc.code, exc.reason, exc.status)
+        return Response(status_code=204, headers=_tus_headers())
+    if request.headers.get("content-type", "").split(";", 1)[0].strip() != _TUS_PATCH_CONTENT_TYPE:
+        return _tus_refusal(
+            "INVALID_UPLOAD", f"a part is sent as `{_TUS_PATCH_CONTENT_TYPE}`", 415
+        )
+    offset = _header_count(request.headers.get("upload-offset", ""))
+    raw_length = request.headers.get("content-length", "")
+    length = _header_count(raw_length) if raw_length else None
+    if offset is None or (raw_length and length is None):
+        return _tus_refusal("INVALID_UPLOAD", "`Upload-Offset` is required", 400)
+    try:
+        patch = await run_in_threadpool(upload_sessions.Patch, session, offset, length)
+    except upload_sessions.SessionError as exc:
+        return _tus_refusal(exc.code, exc.reason, exc.status)
+    refusal: upload_sessions.SessionError | None = None
+    buffered = bytearray()
+    try:
+        try:
+            async for chunk in request.stream():
+                buffered += chunk
+                if len(buffered) >= _SESSION_WRITE_BYTES:
+                    await run_in_threadpool(patch.write, bytes(buffered))
+                    buffered.clear()
+        except ClientDisconnect:
+            pass  # keep what arrived: the client resumes from the offset it is told
+        if buffered:
+            await run_in_threadpool(patch.write, bytes(buffered))
+    except upload_sessions.SessionError as exc:
+        refusal = exc
+    finally:
+        new_offset, complete = await run_in_threadpool(patch.close)
+    if new_offset > offset:
+        await run_in_threadpool(_keep_status_with_session, vault_root, session.record)
+    if refusal is not None:
+        return _tus_refusal(
+            refusal.code, refusal.reason, refusal.status, **refusal.headers, **{"Upload-Offset": str(new_offset)}
+        )
+    if complete:
+        await run_in_threadpool(upload_sessions.start_commit, session, commit)
+    return Response(
+        status_code=204, headers=_tus_headers(session, **{"Upload-Offset": str(new_offset)})
+    )
+
+
+def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) -> None:
+    """A Cloud cell's resumable session routes, behind the gateway's proofs (add-cloud-upload-sessions).
+
+    Creation takes the resumable cell ticket under `x-exomem-cloud-upload-ticket` and requires the
+    `upload` proof bound to sha256 of the full ticket, as `/upload` does. Every session request
+    requires the `upload-session` proof for the session id in its path before any body byte is
+    read; the cell secret the gateway forwards is then checked as on a personal server.
+    """
+    from . import cloud_cell, cloud_origin
+
+    session_max_bytes = upload_sessions.max_bytes_from_env()
+
+    def _read_only() -> JSONResponse:
+        return JSONResponse(
+            {"code": "CLOUD_CELL_READ_ONLY", "reason": "this Evermatter Cloud cell is serving read-only"},
+            status_code=503)
+
+    @mcp_app.custom_route(upload_sessions.SESSIONS_PATH, methods=["POST", "OPTIONS"])
+    async def _cloud_create_upload_session(request: Request) -> Response:
+        if request.method == "OPTIONS":
+            return _tus_options(session_max_bytes)
+        ticket = request.headers.get(cloud_origin.TICKET_HEADER, "")
+        if upload_handoff.parse_ticket(ticket, resumable=True) is None:
+            return _handoff_unavailable()
+        request_origin = cloud_origin.verify_request(request.headers, ticket=ticket)
+        if request_origin is None:
+            return _handoff_unavailable()
+        # Refused before the claim, so a read-only window leaves the ticket usable.
+        if cloud_cell.cloud_read_only_enabled():
+            return _read_only()
+        if (refused := _tus_version_refused(request)) is not None:
+            return refused
+        with cloud_origin.bound(request_origin):
+            return await _serve_session_create(
+                vault_root, request, token=ticket, delegated=True, lane=None,
+                credential_binding=None, session_max_bytes=session_max_bytes, precheck_commit_room=True,
+            )
+
+    @mcp_app.custom_route(
+        f"{upload_sessions.SESSIONS_PATH}/{{session_id}}",
+        methods=["HEAD", "PATCH", "DELETE", "GET", "OPTIONS"],
+    )
+    async def _cloud_upload_session(request: Request) -> Response:
+        if request.method == "OPTIONS":
+            return _tus_options(session_max_bytes)
+        session_id = request.path_params["session_id"]
+        request_origin = cloud_origin.verify_request(request.headers, session_id=session_id)
+        if request_origin is None:
+            return _handoff_unavailable()
+        # The read-only window refuses every session request; a pending commit stays retryable on disk.
+        if cloud_cell.cloud_read_only_enabled():
+            return _read_only()
+        with cloud_origin.bound(request_origin):
+            return await _serve_upload_session(vault_root, request, session_max_bytes=session_max_bytes)
+
+
 def register_transfer_routes(
     mcp_app: FastMCP,
     *,
@@ -1693,7 +2151,6 @@ def register_transfer_routes(
 ) -> TransferConfig:
     """Register /upload and /download routes and return their config."""
     config = load_transfer_config()
-    source_lifecycle = lifecycle.ReceiptLifecycle(vault_root)
     artifact_recovery.install_log_redaction()
 
     def _upload_lane(request: Request) -> str:
@@ -2013,66 +2470,10 @@ def register_transfer_routes(
 
     session_max_bytes = upload_sessions.max_bytes_from_env()
 
-    def _tus_headers(
-        session: upload_sessions.Session | None = None, **extra: str
-    ) -> dict[str, str]:
-        headers = {
-            "Tus-Resumable": upload_sessions.TUS_VERSION, "Cache-Control": "no-store", **extra
-        }
-        if session is not None:
-            headers["Upload-Expires"] = formatdate(session.expires, usegmt=True)
-        return headers
-
-    def _tus_refusal(code: str, reason: str, status: int, *, handoff_spent: bool = False, **extra: str) -> JSONResponse:
-        body: dict[str, str | bool] = {"code": code, "reason": reason}
-        if handoff_spent:
-            body["reason"] = f"{reason}. Request a new handoff before trying again"
-            body["handoff_spent"] = True
-        return JSONResponse(body, status_code=status, headers=_tus_headers(**extra))
-
-    def _tus_options() -> Response:
-        return Response(
-            status_code=204,
-            headers=_tus_headers(
-                **{
-                    "Tus-Version": upload_sessions.TUS_VERSION,
-                    "Tus-Extension": _TUS_EXTENSIONS,
-                    "Tus-Max-Size": str(session_max_bytes),
-                }
-            ),
-        )
-
-    def _tus_version_refused(request: Request) -> JSONResponse | None:
-        if request.headers.get("tus-resumable") == upload_sessions.TUS_VERSION:
-            return None
-        return _tus_refusal(
-            "TUS_VERSION_UNSUPPORTED",
-            f"`Tus-Resumable: {upload_sessions.TUS_VERSION}` is required",
-            412,
-            **{"Tus-Version": upload_sessions.TUS_VERSION},
-        )
-
-    def _tus_metadata(header: str) -> dict[str, str] | None:
-        """`Upload-Metadata`: comma-separated `key base64(value)` pairs; None if malformed."""
-        pairs: dict[str, str] = {}
-        for item in header.split(","):
-            if not item.strip():
-                continue
-            key, _, encoded = item.strip().partition(" ")
-            if not key or key in pairs:
-                return None
-            try:
-                pairs[key] = base64.b64decode(encoded.strip(), validate=True).decode("utf-8")
-            except (ValueError, UnicodeDecodeError):
-                return None
-        return pairs
-
-    commit = functools.partial(commit_session, vault_root)
-
     @mcp_app.custom_route(upload_sessions.SESSIONS_PATH, methods=["POST", "OPTIONS"])
     async def _create_upload_session(request: Request) -> Response:
         if request.method == "OPTIONS":
-            return _tus_options()
+            return _tus_options(session_max_bytes)
         authorization = request.headers.get("authorization", "")
         token = authorization.removeprefix("Bearer ") if authorization.startswith("Bearer ") else ""
         delegated = upload_handoff.parse_ticket(token, resumable=True) is not None
@@ -2083,222 +2484,11 @@ def register_transfer_routes(
                 return _tus_refusal("UNAUTHORIZED", "missing or invalid upload credential", 401)
         if (refused := _tus_version_refused(request)) is not None:
             return refused
-        declared = _header_count(request.headers.get("upload-length", ""))
-        metadata = _tus_metadata(request.headers.get("upload-metadata", ""))
-        if declared is None or metadata is None:
-            return _tus_refusal(
-                "INVALID_UPLOAD", "`Upload-Length` and a well-formed `Upload-Metadata` are required", 400
-            )
-        # The keys an upload handoff advertises: one list, so the two never disagree. A ticket fixes its lane,
-        # which the claim below reads, and the rest of the target.
-        lane = None if delegated else _upload_lane(request)
-        required = upload_sessions.TICKET_METADATA if lane is None else upload_sessions.required_metadata(lane)
-        missing = [key for key in required if not metadata.get(key, "").strip()]
-        if missing:
-            return _tus_refusal(
-                "INVALID_UPLOAD", f"`Upload-Metadata` lacks {', '.join(missing)}", 400
-            )
-        preserve_module = _preserve_module()
-        from . import add, held_uploads
-        from .cli_ops import OpError, error_dict, http_status_for
-
-        raw_protection, members, flag_refusal = _upload_flags(
-            metadata.get("raw_protection", ""), metadata.get("archive", "")
-        )
-        target = {
-            "lane": lane,
-            "filename": metadata.get("filename", "").strip(),
-            "scope": metadata.get("scope", "").strip(),
-            "category": metadata.get("category", "").strip(),
-            "description": metadata.get("description", "").strip() or None,
-            "raw_protection": raw_protection,
-            "archive": ARCHIVE_MEMBERS if members else None,
-        }
-        diarize, diarize_refusal = _diarize_upload_option(
-            metadata.get("diarize"), filename=target["filename"], members=members,
-        )
-        refusals = [
-            refusal
-            for refusal in (
-                preserve_module.destination_segment_refusal(target["scope"], field="scope") if lane == "evidence" else None,
-                preserve_module.destination_segment_refusal(target["category"], field="category") if lane == "evidence" else None,
-                flag_refusal,
-                diarize_refusal,
-                "archive=members preserves Evidence directly" if members and lane == "source" else None,
-            )
-            if refusal
-        ]
-        if refusals:
-            return _tus_refusal("INVALID_UPLOAD", "; ".join(refusals), 400)
-        sha256 = metadata["sha256"].strip()
-        ticket = None
-
-        async def check_destination(hold: bool = False) -> None:
-            nonlocal target
-            if hold:
-                # A held session stores no Source: `save_source` redeems its handle with every field.
-                target = {
-                    "lane": lane, "hold": True, "filename": target["filename"], "raw_protection": False,
-                    "content_type": metadata.get("content_type", "").strip() or None,
-                }
-            elif lane == "source":
-                target = {
-                    "lane": lane,
-                    "filename": target["filename"],
-                    "raw_protection": raw_protection,
-                    "title": metadata.get("title", "").strip() or target["filename"],
-                    "source_type": add.capture_kind(vault_root, metadata.get("source_kind") or None, unattended=True),
-                    "domain": metadata.get("domain", "").strip() or None,
-                    "url": metadata.get("url", "").strip() or None,
-                    "content_type": metadata.get("content_type", "").strip() or None,
-                }
-                target["destination"] = await run_in_threadpool(
-                    _source_session_destination, vault_root, target, size=declared, sha256=sha256,
-                )
-            elif members:
-                folder = preserve_module.evidence_folder(vault_root, target["scope"], target["category"])
-                preserve_module.admit_destination(vault_root, folder, directory=True, members=True)
-                preserve_module.validate_raw_capture(target["filename"], raw_protection=True)
-            else:
-                artifact, _ = preserve_module.evidence_artifact(
-                    vault_root, scope=target["scope"], category=target["category"],
-                    filename=target["filename"], raw_protection=raw_protection,
-                )
-                # The destination decision comes before existence, which it never reveals.
-                preserve_module.admit_destination(vault_root, artifact)
-                if artifact.exists() or originals.pooled(vault_root, artifact) is not None:
-                    raise upload_sessions.SessionError(
-                        "ARTIFACT_EXISTS",
-                        f"{artifact.relative_to(vault_root).as_posix()!r} already exists; "
-                        "Evidence is append-only, so pick a new filename",
-                        409,
-                    )
-                if (collision := preserve_module.case_collision(vault_root, artifact)) is not None:
-                    raise upload_sessions.SessionError("ARTIFACT_EXISTS", collision, 409)
-            if diarize is not None:
-                target["diarize"] = diarize
-            if (answer := await _allowance_refused(
-                    vault_root, declared, target["filename"], lane, before_body=True)) is not None:
-                raise _AllowanceSessionError(answer)
-
-        async def admit_source(who: principal_module.RequestPrincipal, ticket_record: dict) -> None:
-            nonlocal lane
-            if declared > session_max_bytes:
-                raise upload_sessions.SessionError("TOO_LARGE", f"a session holds at most {session_max_bytes:,} bytes", 413)
-            lane = ticket_record["lane"]
-            if metadata.get("lane", lane) != lane:
-                raise upload_sessions.SessionError("INVALID_UPLOAD", f"a {lane} ticket cannot select another lane", 400)
-            if members:
-                raise upload_sessions.SessionError("INVALID_UPLOAD", "archive=members preserves Evidence directly", 400)
-            held = ticket_record.get("hold") is True
-            if held and (raw_protection or diarize is not None):
-                # As the one-shot hold route refuses them: the save that redeems the hold sets them.
-                raise upload_sessions.SessionError(
-                    "INVALID_UPLOAD", "a held upload takes raw_protection and diarize when its save redeems it", 400)
-            with principal_module.request_scope(who):
-                try:
-                    await check_destination(held)
-                    if held and (destination := ticket_record.get("destination")) is not None:
-                        # A save on arrival is decided at open, not after every part has arrived. Its name is not
-                        # checked for existence: the save renames a file that clashes.
-                        artifact, _ = preserve_module.evidence_artifact(
-                            vault_root, scope=destination["scope"], category=destination["category"],
-                            filename=target["filename"], raw_protection=False,
-                        )
-                        preserve_module.admit_destination(vault_root, artifact)
-                except (OpError, ValueError) as exc:
-                    error = error_dict(exc)
-                    raise upload_sessions.SessionError(error["code"], error["message"], 400) from exc
-            if held:
-                # What the held session's commit needs beyond the hold: the save on arrival, or the import identity.
-                target.update({key: ticket_record[key] for key in ("destination", "import_key") if key in ticket_record})
-            # The session's own room check runs after the claim; this one keeps a ticket that room cannot serve.
-            if (answer := await _room_refused(vault_root, declared)) is not None:
-                raise _AllowanceSessionError(answer)
-
-        async def refused(code: str, reason: str, status: int, **extra: str) -> JSONResponse:
-            # Once the claim has spent the ticket, a refusal says so and settles the ticket's destination status.
-            if ticket is not None:
-                await run_in_threadpool(upload_handoff.end_arrival, vault_root, ticket["source_handoff"]["ticket_sha256"],
-                                        state="refused", code=code, reason=reason)
-            return _tus_refusal(code, reason, status, handoff_spent=ticket is not None, **extra)
-
-        async def refused_before_record(code: str, reason: str, status: int, **headers: str) -> JSONResponse:
-            """Answer a typed refusal raised before any session record.
-
-            No byte was taken, so the ticket comes back whenever it can be restored.
-            """
-            restored = ticket is not None and await run_in_threadpool(
-                upload_handoff.restore_ticket, vault_root, ticket, resumable=True)
-            if ticket is not None:
-                key = ticket["source_handoff"]["ticket_sha256"]
-                if restored:
-                    await run_in_threadpool(
-                        upload_handoff.update_status, vault_root, key, state="not_received", last_refusal=code)
-                    reason = upload_handoff.say_ticket(reason, usable=True)
-                else:
-                    await run_in_threadpool(
-                        upload_handoff.end_arrival, vault_root, key, state="refused", code=code, reason=reason)
-            return _tus_refusal(code, reason, status, handoff_spent=ticket is not None and not restored, **headers)
-
-        try:
-            if delegated:
-                try:
-                    ticket = await upload_handoff.claim_upload(
-                        vault_root, token, resumable=True, size_bytes=declared, sha256=sha256,
-                        admit=admit_source,
-                    )
-                except upload_handoff.SourceOriginBusy:
-                    return _tus_refusal("UPLOAD_ORIGIN_BUSY", "the issuing login cannot be checked yet", 503)
-                except upload_handoff.SourceTicketSpent:
-                    return _tus_refusal("UPLOAD_HANDOFF_UNAVAILABLE", upload_handoff.TICKET_UNUSABLE_REASON, 503, handoff_spent=True)
-                except ValueError:
-                    return _tus_refusal("UPLOAD_HANDOFF_UNAVAILABLE", upload_handoff.TICKET_UNUSABLE_REASON, 401)
-            else:
-                await check_destination()
-            if ticket is not None and ticket["lane"] == held_uploads.IMPORT_LANE:
-                # `imports.file` names the hold from the ticket token alone, as for a one-shot send.
-                target["hold_secret"] = upload_handoff.hold_secret(ticket["nonce"])
-            session, secret = await run_in_threadpool(
-                upload_sessions.create,
-                vault_root,
-                binding=ticket["binding"] if ticket is not None else _credential_binding(request),
-                length=declared,
-                sha256=sha256,
-                target=target,
-                max_bytes=session_max_bytes,
-                source_handoff=ticket["source_handoff"] if ticket is not None else None,
-            )
-        except preserve_module.PreserveError as exc:
-            return await refused(exc.code, exc.reason, 400)
-        except (OpError, ValueError) as exc:
-            error = error_dict(exc)
-            if isinstance(exc, OpError):
-                # A typed refusal from `create`, raised before any session record exists.
-                space = error["code"] == media_capacity.UPLOAD_SPACE_BUSY
-                return await refused_before_record(
-                    error["code"], error["message"], http_status_for(error["code"]) if space else 400,
-                    **disk_report.retry_headers(exc))
-            return await refused_before_record(error["code"], error["message"], 400)
-        except add.AddError as exc:
-            return await refused(exc.code, exc.reason, 400)
-        except upload_sessions.SessionError as exc:
-            return await refused_before_record(exc.code, exc.reason, exc.status, **exc.headers)
-        except OSError:
-            if ticket is None:
-                raise
-            log.exception("could not create a delegated upload session")
-            return await refused("UPLOAD_SESSION_BUSY", "the service did not confirm session creation", 503)
-        await run_in_threadpool(upload_sessions.start_commit, session, commit)
-        return Response(
-            status_code=201,
-            headers=_tus_headers(
-                session,
-                **{
-                    "Location": f"{upload_sessions.SESSIONS_PATH}/{session.id}",
-                    upload_sessions.SECRET_HEADER: secret,
-                },
-            ),
+        return await _serve_session_create(
+            vault_root, request, token=token, delegated=delegated,
+            lane=None if delegated else _upload_lane(request),
+            credential_binding=_credential_binding, session_max_bytes=session_max_bytes,
+            precheck_commit_room=False,
         )
 
     @mcp_app.custom_route(
@@ -2307,106 +2497,8 @@ def register_transfer_routes(
     )
     async def _upload_session(request: Request) -> Response:
         if request.method == "OPTIONS":
-            return _tus_options()
-        if request.method != "GET" and (refused := _tus_version_refused(request)) is not None:
-            return refused
-        try:
-            session = await run_in_threadpool(
-                upload_sessions.open_session,
-                vault_root,
-                request.path_params["session_id"],
-                # Accepted under the `evermatter-` spelling too; writers flip in
-                # a later release.
-                wire_headers.read(request.headers.get, upload_sessions.SECRET_HEADER),
-            )
-        except upload_sessions.SessionError as exc:
-            return _tus_refusal(exc.code, exc.reason, exc.status)
-        who = None
-        if upload_sessions.delegated_source(session.id):
-            try:
-                who = await run_in_threadpool(upload_handoff.source_principal, vault_root, session.record)
-            except upload_handoff.SourceOriginBusy:
-                return _tus_refusal("UPLOAD_ORIGIN_BUSY", "the issuing login cannot be checked yet", 503)
-            except ValueError:
-                return _tus_refusal("UPLOAD_SESSION_NOT_FOUND", "no upload session answers this request", 404)
-        # A commit that a stop interrupted, or that can be retried, resumes when its session is read.
-        await run_in_threadpool(upload_sessions.start_commit, session, commit)
-        state = session.record["state"]
-        if request.method == "GET":
-            view = session.view()
-            if (who is not None and state == upload_sessions.COMMITTED
-                    and session.record["target"].get("hold") is not True):
-                released = await run_in_threadpool(
-                    _source_receipt_releasable, vault_root, who, view.get("receipt"), source_lifecycle,
-                )
-                if released is not True:
-                    view = {
-                        "state": upload_sessions.RETRYABLE, "offset": session.length, "length": session.length,
-                        "code": (upload_sessions.SOURCE_RECEIPT_PENDING if released is None else "SOURCE_OUTCOME_UNKNOWN"),
-                        "reason": ("the Source receipt check is pending" if released is None
-                                   else "the Source receipt cannot be released"),
-                    }
-            return JSONResponse(view, headers=_tus_headers(session))
-        if request.method == "HEAD":
-            if state == upload_sessions.FAILED:
-                return Response(status_code=410, headers=_tus_headers(session))
-            try:
-                held = await run_in_threadpool(upload_sessions.held_offset, session)
-            except upload_sessions.SessionError as exc:
-                return _tus_refusal(exc.code, exc.reason, exc.status)
-            return Response(
-                status_code=200,
-                headers=_tus_headers(
-                    session, **{"Upload-Offset": str(held), "Upload-Length": str(session.length)}
-                ),
-            )
-        if request.method == "DELETE":
-            try:
-                await run_in_threadpool(upload_sessions.delete, session)
-            except upload_sessions.SessionError as exc:
-                return _tus_refusal(exc.code, exc.reason, exc.status)
-            return Response(status_code=204, headers=_tus_headers())
-        if request.headers.get("content-type", "").split(";", 1)[0].strip() != _TUS_PATCH_CONTENT_TYPE:
-            return _tus_refusal(
-                "INVALID_UPLOAD", f"a part is sent as `{_TUS_PATCH_CONTENT_TYPE}`", 415
-            )
-        offset = _header_count(request.headers.get("upload-offset", ""))
-        raw_length = request.headers.get("content-length", "")
-        length = _header_count(raw_length) if raw_length else None
-        if offset is None or (raw_length and length is None):
-            return _tus_refusal("INVALID_UPLOAD", "`Upload-Offset` is required", 400)
-        try:
-            patch = await run_in_threadpool(upload_sessions.Patch, session, offset, length)
-        except upload_sessions.SessionError as exc:
-            return _tus_refusal(exc.code, exc.reason, exc.status)
-        refusal: upload_sessions.SessionError | None = None
-        buffered = bytearray()
-        try:
-            try:
-                async for chunk in request.stream():
-                    buffered += chunk
-                    if len(buffered) >= _SESSION_WRITE_BYTES:
-                        await run_in_threadpool(patch.write, bytes(buffered))
-                        buffered.clear()
-            except ClientDisconnect:
-                pass  # keep what arrived: the client resumes from the offset it is told
-            if buffered:
-                await run_in_threadpool(patch.write, bytes(buffered))
-        except upload_sessions.SessionError as exc:
-            refusal = exc
-        finally:
-            new_offset, complete = await run_in_threadpool(patch.close)
-        if new_offset > offset:
-            await run_in_threadpool(_keep_status_with_session, vault_root, session.record)
-        if refusal is not None:
-            return _tus_refusal(
-                refusal.code, refusal.reason, refusal.status, **refusal.headers, **{"Upload-Offset": str(new_offset)}
-            )
-        if complete:
-            await run_in_threadpool(upload_sessions.start_commit, session, commit)
-        return Response(
-            status_code=204, headers=_tus_headers(session, **{"Upload-Offset": str(new_offset)})
-        )
+            return _tus_options(session_max_bytes)
+        return await _serve_upload_session(vault_root, request, session_max_bytes=session_max_bytes)
 
     @mcp_app.custom_route("/upload/send", methods=["GET"])
     async def _upload_send_page(request: Request) -> HTMLResponse:

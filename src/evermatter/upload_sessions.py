@@ -320,8 +320,21 @@ def pending_file_commit_witness(path: Path) -> Path:
     return path.with_suffix(_PENDING_COMMIT_WITNESS_SUFFIX)
 
 
+def _capsule_hex(value: str) -> bool:
+    """The capsule half of a gateway's composite secret: lowercase hex that re-encodes to itself (D2)."""
+    try:
+        return bool(value) and len(value) % 2 == 0 and bytes.fromhex(value).hex() == value
+    except ValueError:
+        return False
+
+
 def valid_session_secret(secret: str) -> bool:
-    return _SECRET.fullmatch(secret) is not None
+    """A secret a client stores and resends unchanged: the cell secret, or a gateway's composite one."""
+    if _SECRET.fullmatch(secret):
+        return True
+    # The contract splits the composite at the first colon; the cell secret itself never holds one.
+    capsule, _, cell_secret = secret.partition(":")
+    return _capsule_hex(capsule) and _SECRET.fullmatch(cell_secret) is not None
 
 
 def _secret_hash(secret: str) -> str:
@@ -831,6 +844,33 @@ def _vault_upload_room(vault_root: Path, *, reserve: bool = False):
         # The refusal is explained here, after the allocation lock is released; `Retry-After` is set only when waiting can help.
         explain_refusal(error)
         raise SessionError(error.code, error.message, 503, retry_headers(error)) from error
+
+
+def require_commit_room(vault_root: Path, length: int, target: dict[str, Any]) -> None:
+    """Before a Cloud session ticket is spent, fence the peak its commit reserves (add-cloud-upload-sessions D6).
+
+    `reserve_commit` charges `allocated(length) * copies` at commit; the same peak is required
+    here through `require`, with no credit row, because the session that names a credit does not
+    exist yet. A container's member sizes join only at commit, which re-checks them. The refusal
+    names the room and leaves the ticket usable.
+    """
+    if not media_capacity.managed_allocations(vault_root):
+        return
+    copies = commit_copy_count(vault_root, target)
+    if not copies:
+        return
+    with _vault_upload_room(vault_root) as room:
+        if room is None:
+            return
+        peak = room.allocated(length) * copies
+        if peak > 0 and room.free - room.reserved - peak < room.floor_for(length):
+            held = f" Other uploads have reserved {room.reserved:,} bytes." if room.reserved else ""
+            raise SessionError(
+                "UPLOAD_SESSION_NO_SPACE",
+                f"the vault has {room.free:,} free bytes and a {room.floor_for(length):,}-byte floor.{held} "
+                f"This upload needs {peak:,} bytes at commit, so nothing was kept",
+                507,
+            )
 
 
 def commit_copy_count(vault_root: Path, target: dict) -> int:
