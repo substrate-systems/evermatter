@@ -1,0 +1,18 @@
+{
+ "description": "The language map stand-in's settings grid (run.py map --setting NAME). Committed before any map runs; a setting is scored only if it is listed here. `fixed` holds the values every setting shares.",
+ "fixed": {
+  "naming_clip_seconds": 30,
+  "boundary_shift_seconds": 1.0,
+  "quiet_frame_seconds": 0.02,
+  "quiet_radius_seconds": 0.5,
+  "top": 5
+ },
+ "settings": {
+  "max6-floor0.05": {"unit_min_seconds": 3, "unit_max_seconds": 6, "run_min_seconds": 3, "main_floor": 0.05},
+  "max6-floor0.2": {"unit_min_seconds": 3, "unit_max_seconds": 6, "run_min_seconds": 3, "main_floor": 0.2},
+  "max6-floor0.5": {"unit_min_seconds": 3, "unit_max_seconds": 6, "run_min_seconds": 3, "main_floor": 0.5},
+  "max10-floor0.05": {"unit_min_seconds": 3, "unit_max_seconds": 10, "run_min_seconds": 3, "main_floor": 0.05},
+  "max10-floor0.2": {"unit_min_seconds": 3, "unit_max_seconds": 10, "run_min_seconds": 3, "main_floor": 0.2},
+  "max10-floor0.5": {"unit_min_seconds": 3, "unit_max_seconds": 10, "run_min_seconds": 3, "main_floor": 0.5}
+ }
+}
