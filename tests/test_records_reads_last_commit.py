@@ -2810,10 +2810,13 @@ def test_a_move_of_the_lease_during_a_read_that_lists_no_rows_answers_retryable_
         with manager._lock:
             manager._store_handoff = manager._store_lease_moving = True
 
-    monkeypatch.setattr(server.runtime, "_admit", admit_then_move)
     try:
-        with pytest.raises(OpError) as refused:
-            call(root, "record_memory", **arguments)
+        # Patched for this read only: the store thread admits on its own, and an unconditional move
+        # left in place after the flags clear would set them again before teardown's close.
+        with monkeypatch.context() as moving:
+            moving.setattr(server.runtime, "_admit", admit_then_move)
+            with pytest.raises(OpError) as refused:
+                call(root, "record_memory", **arguments)
     finally:
         with manager._lock:
             manager._store_handoff = manager._store_lease_moving = False
