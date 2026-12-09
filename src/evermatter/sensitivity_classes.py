@@ -24,6 +24,10 @@ PACK = "sensitivity-classes.yaml"
 #: The `sensitivity` frontmatter field, which the `page-fields` pack declares a classify-only pointer.
 FIELD = "sensitivity"
 UNKNOWN_CODE = "SENSITIVITY_CLASS_UNKNOWN"
+#: The class that stands for "this item's classes cannot be read": its own `sensitivity` field does not
+#: parse, holds no list of strings or names an unregistered key. No registry token can equal it, because a
+#: token holds only lowercase letters, digits and hyphens (`registry.token`).
+UNKNOWN = "?unknown"
 #: How a result says where a page's classes came from.
 # nosemgrep: ep-word-set -- The closed `basis` values of the capture result schema, not vocabulary.
 BASIS_DECLARED, BASIS_KIND_DEFAULT, BASIS_COLLECTION_FLOOR, BASIS_NONE = (

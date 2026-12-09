@@ -180,7 +180,7 @@ def test_the_registry_schema_read_shows_a_core_entrys_behaviours_and_bindings(
 ) -> None:
     entries = vocabulary_registry.load(relation_registry.SPEC, tmp_path).entries
 
-    assert entries["supersedes"].attributes["behaviours"] == ["corrects", "replaces"]
+    assert entries["supersedes"].attributes["behaviours"] == ["corrects", "inherits_sensitivity", "replaces"]
     assert entries["supersedes"].attributes["frontmatter_fields"] == {
         "supersedes": "forward",
         "superseded_by": "reverse",
@@ -257,7 +257,7 @@ def test_a_saved_overlay_with_an_unknown_behaviour_warns_and_inherits_only(
     [
         (
             lambda text: text.replace("behaviours: [lifts]}", "behaviours: [lifts, gathers]}", 1),
-            r"'duplicates' behaviours: \['gathers'\] are not declared",
+            r"'raises_question' behaviours: \['gathers'\] are not declared",
         ),
         (
             lambda text: text.replace(
