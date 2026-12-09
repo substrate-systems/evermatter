@@ -77,6 +77,8 @@ JOB_FLAGS: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- closed ma
     "markdown-originals": (),
     "path-variants": (),
     "reconcile": ("rebuild_graph",),
+    "rewrite-identity": (),
+    "rollback-identity": (),
 }
 JOB_MODES = frozenset(JOB_FLAGS)
 #: Job kinds whose owner preview runs as a job too. The collections-store preview keeps its synchronous
@@ -520,6 +522,8 @@ _UNKNOWN = "outcome_unknown"
 _PLANNED = "planned"
 IDENTITY_ISSUE = "identity_issue"  # a page with a duplicate or malformed exomem_id
 SKIPPED_PAGE = "skipped"  # a page the plan passes over; its value is the reason
+BODY_NAMES_KEY = "body_names_key"  # a page whose body names the key that the plan changes
+NOT_RECORDED_PAGE = "not_recorded"  # a page that a rollback cannot tell was rewritten here
 
 
 def _totals(conn: sqlite3.Connection, run_id: str | None = None) -> dict[str, dict[str, int]]:
