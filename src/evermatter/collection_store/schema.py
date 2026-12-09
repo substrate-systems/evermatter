@@ -1098,7 +1098,9 @@ _TRIGGERS_REVISION_TOKEN = (
     f"""
     CREATE TRIGGER IF NOT EXISTS store_mode_revision_token AFTER UPDATE OF revision ON store_mode
     BEGIN
-      INSERT OR REPLACE INTO store_meta(key, value) VALUES ('{META_REVISION_TOKEN}', lower(hex(randomblob(16))));
+      -- Delete then insert, not INSERT OR REPLACE: an outer upsert's conflict policy overrides the trigger's.
+      DELETE FROM store_meta WHERE key = '{META_REVISION_TOKEN}';
+      INSERT INTO store_meta(key, value) VALUES ('{META_REVISION_TOKEN}', lower(hex(randomblob(16))));
     END
     """,
 )
