@@ -404,7 +404,7 @@ class Context:
             verify=str(store.ca_path) if store.ca_path else True,
             # proxies={} keeps an ambient HTTP(S)_PROXY off the S3 double.
             # The SDK's default aws-chunked upload leaves versitygw storing a non-identity Content-Encoding, which the
-            # protected readback refuses. The export writer's client (evermatter.cloud_export_storage) sets the same options.
+            # protected readback refuses. The export writer's client (evermatter.cloud_export_storage) sets the same checksum options.
             config=Config(s3={"addressing_style": "path"}, proxies={},
                           request_checksum_calculation="when_required", response_checksum_validation="when_required"),
         )

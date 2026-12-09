@@ -8,9 +8,15 @@ import ipaddress
 import json
 import os
 import re
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+
+# The cell id format comes from the key custodian package in the same release tree, never from a copy.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "key-custodian" / "src"))
+
+from keycustodian.cells import CELL_ID_RE  # noqa: E402
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -94,8 +100,7 @@ def _agent_hosts(document: dict[str, Any], user: str) -> dict[str, dict[str, str
             raise ValueError("K3s agent names must be unique")
         reservation = node.get("dedicated_cell_id", "")
         if not isinstance(reservation, str) or (
-            # A stdlib-only operator script cannot import keycustodian.cells.CELL_ID_RE, which this copies.
-            reservation and re.fullmatch(r"[a-z2-7]{16}", reservation) is None
+            reservation and CELL_ID_RE.fullmatch(reservation) is None
         ):
             raise ValueError("dedicated_cell_id must be empty or an exact cell identifier")
         profile = node.get("shared_profile", "")

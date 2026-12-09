@@ -242,7 +242,8 @@ async def _current_export(api: httpx2.AsyncClient, base: str) -> dict:
 # cmd.exe and Git Bash, which read a single-quoted literal differently from PowerShell. Where double
 # quotes are not safe it takes a PowerShell single-quoted literal, which is inert. These are closed
 # sets fixed by the shells' grammar, not a reading of what the owner meant.
-_POWERSHELL_BARE = frozenset(string.ascii_letters + string.digits + "-_./:=\\")
+# A backslash is not bare: Git Bash drops an unquoted one, so a Windows path always takes quotes.
+_POWERSHELL_BARE = frozenset(string.ascii_letters + string.digits + "-_./:=")
 # Inside double quotes PowerShell expands `$` and the backtick, cmd.exe expands `%`, an interactive
 # Git Bash expands `!` from its history, and PowerShell reads the typographic double quotes
 # (U+201C, U+201D, U+201E) as quotes that close the string.
@@ -265,7 +266,8 @@ def _quote_powershell(token: str) -> str:
         raise ValueError("token cannot be written safely for PowerShell")
     if token and chars <= _POWERSHELL_BARE:
         return token
-    if not _UNSAFE_IN_DOUBLE_QUOTES & chars:
+    # Inside double quotes Git Bash reads `\\` as one backslash, and a final `\` escapes the closing quote.
+    if not _UNSAFE_IN_DOUBLE_QUOTES & chars and "\\\\" not in token and not token.endswith("\\"):
         return f'"{token}"'
     doubled = "".join(char * 2 if char in _POWERSHELL_SINGLE_QUOTES else char for char in token)
     return f"'{doubled}'"
