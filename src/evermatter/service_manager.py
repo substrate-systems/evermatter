@@ -58,6 +58,9 @@ def private_directory(path: Path) -> Path:
 class ReleaseRecords:
     """Atomic, content-free deployment records outside the vault."""
 
+    ACTIVE = "active.json"
+    PENDING = "transition.json"
+
     def __init__(self, directory: Path):
         self.directory = directory
 
@@ -68,10 +71,10 @@ class ReleaseRecords:
         managed_stop.write_record(self.directory / name, value)
 
     def active(self) -> dict[str, Any] | None:
-        return self._read("active.json")
+        return self._read(self.ACTIVE)
 
     def pending(self) -> dict[str, Any] | None:
-        return self._read("transition.json")
+        return self._read(self.PENDING)
 
     def begin(
         self, target: dict[str, Any], *, worker_pid: int, identity: dict[str, Any] | None = None,
@@ -81,7 +84,7 @@ class ReleaseRecords:
         if self.pending() is not None:
             raise RuntimeError("an unfinished transition already exists; resume it")
         self._write(
-            "transition.json",
+            self.PENDING,
             {
                 "target": target,
                 "worker_pid": worker_pid,
@@ -97,7 +100,7 @@ class ReleaseRecords:
         pending = self.pending()
         if pending is None:
             raise RuntimeError("no transition to update")
-        self._write("transition.json", {**pending, **fields, "phase": phase})
+        self._write(self.PENDING, {**pending, **fields, "phase": phase})
 
     def accept(self, target: dict[str, Any], *, worker_placement: str | None = None) -> None:
         # Active is published first. A crash before receipt removal requires
@@ -105,11 +108,11 @@ class ReleaseRecords:
         if worker_placement is not None:
             target = {**target, "worker_placement": worker_placement}
             _recorded_worker_placement(target)
-        self._write("active.json", target)
+        self._write(self.ACTIVE, target)
         self.clear_pending()
 
     def clear_pending(self) -> None:
-        (self.directory / "transition.json").unlink(missing_ok=True)
+        (self.directory / self.PENDING).unlink(missing_ok=True)
         managed_stop.sync_directory(self.directory)
 
 
