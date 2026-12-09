@@ -527,8 +527,9 @@ class ReadScope:
                 refusal = error
         writer = bound_writer(self.root)
         if writer is not None:
-            # A projection decision kept in this scope rests on the binding that it could not prove again.
-            writer.handle.release_cache.projections.clear()
+            # A projection decision kept in this scope, here or for the tenure's other readers, rests on the
+            # binding that it could not prove again.
+            writer.handle.release_cache.forget_projections()
         from ..governance import egress
 
         collector = egress._collector()

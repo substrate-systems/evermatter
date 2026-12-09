@@ -10,6 +10,7 @@ import hashlib
 import json
 import sqlite3
 import sys
+import threading
 import time
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -20,7 +21,7 @@ from itertools import chain, islice, zip_longest
 from pathlib import Path
 from typing import Any
 
-from .. import access, capabilities, context_refs, find_corpus, sensitivity_classes, state_paths, vault
+from .. import access, call_spans, capabilities, context_refs, find_corpus, sensitivity_classes, state_paths, vault
 from .. import structured_collections as collections
 from ..find_types import ParsedPage
 from ..governance import authorization_session_authority as authority
@@ -1022,6 +1023,9 @@ def _bound(subject: CanonicalSubject, logical_vault_id: str) -> CanonicalSubject
 
 #: Row subjects the writer's release cache keeps across collections before shedding them.
 _MAX_CACHED_SUBJECTS = 65536
+#: The tenure-wide map lives as long as the service, unlike a request's release cache, so it keeps far
+#: fewer entries: enough for every manifest and skill a request classifies, a few megabytes at most.
+_MAX_SHARED_DECISIONS = 8192
 #: Collection states kept at once: as many as one discovery sweep can reach. A smaller cap evicts
 #: each state before a scan in path order returns to it, so every pass reloaded every collection.
 _MAX_CACHED_STATES = collections._MAX_DISCOVERY_CANDIDATES
@@ -1038,14 +1042,192 @@ class _CollectionState:
     complete: bool = True
 
 
+#: What a drop of every kept projection decision names in place of the written collections.
+_EVERY = object()
+
+
+def _store_stamp(conn):
+    """Which store a snapshot reads and at which recorded commit, comparable across connections.
+
+    ``PRAGMA data_version`` is not: it counts another connection's commits as each connection saw them.
+    """
+    from .schema import META_INSTANCE_ID, META_LINEAGE, META_SCHEMA_VERSION, META_STORE_ID
+
+    meta = conn.execute(
+        "SELECT key, value FROM store_meta WHERE key IN (?, ?, ?, ?) ORDER BY key",
+        (META_STORE_ID, META_INSTANCE_ID, META_LINEAGE, META_SCHEMA_VERSION),
+    ).fetchall()
+    # The header's schema cookie moves with any DDL, an unrecorded one included, which the recorded version misses.
+    cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+    head = conn.execute("SELECT txn_id, store_head_hash FROM txns ORDER BY txn_id DESC LIMIT 1").fetchone()
+    return (tuple(meta), cookie), (0, None) if head is None else tuple(head)
+
+
+class KeptProjections:
+    """Projection decisions that every reader of one writer tenure may serve again (design decision 16).
+
+    A read beside the store thread decides through a handle and release cache of its own (`SnapshotHandle`),
+    so what it keeps there ends with the request. This map keeps those decisions for the next request, on
+    any reader. A decision's key holds every input it reads outside the store (`_kept_projection_key`).
+    For the store, the store thread's release cache drops entries by the rule that drops its own
+    (`ReleaseCache.finish`, `check`), and a reader serves one only at the store state that it was decided at
+    (`KeptView`). The map holds no connection, so any thread may use it under its lock.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.identity = connection._file_identity(path)
+        self._lock = threading.Lock()
+        #: key -> (decision, owning collection or None, the clock of the view it was decided under, store stamp)
+        self._entries = OrderedDict()
+        self._clock = 0
+        #: The clock of the last drop of every entry, of each owner's entries and of the unowned ones.
+        self._every = self._unowned = 0
+        self._owners = {}
+        #: Commits between `ReleaseCache.committing` and `finish`, whose rows a new snapshot may already read.
+        self._writing = 0
+        self.closed = False
+
+    def clock(self, conn):
+        """The clock for a reader whose snapshot has not begun, or None where it may share nothing."""
+        if conn.in_transaction:
+            return None  # A snapshot that began before this read may predate the clock.
+        try:
+            identity = connection._file_identity(self.path)
+        except OSError:
+            return None
+        with self._lock:
+            # A replaced or restored store file reads other rows under the same path.
+            if self.closed or self._writing or identity != self.identity:
+                return None
+            return self._clock
+
+    def writing(self):
+        with self._lock:
+            self._writing += 1
+
+    def written(self, dropped):
+        with self._lock:
+            self._writing -= 1
+            if dropped is not None:
+                self._drop(dropped)
+
+    def drop(self, dropped):
+        """Drop every entry (`_EVERY`), or the entries of the collections ``dropped`` names and the unowned ones."""
+        with self._lock:
+            self._drop(dropped)
+
+    def _drop(self, dropped):
+        self._clock += 1
+        if dropped is _EVERY:
+            self._every = self._clock
+            self._owners.clear()
+            self._entries.clear()
+            return
+        for cid in dropped:
+            self._owners[cid] = self._clock
+        # A written collection may start to own an unowned path (`ReleaseCache._drop_views`).
+        self._unowned = self._clock
+
+    def _dropped_at(self, owner):
+        return max(self._every, self._unowned if owner is None else self._owners.get(owner, 0))
+
+    def get(self, key, clock):
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None or self.closed or self._writing:
+                return None
+            dropped = self._dropped_at(entry[1])
+            if dropped > entry[2]:
+                del self._entries[key]
+                return None
+            # A reader whose view predates a drop of this entry's collection may read either side of that commit.
+            if dropped > clock:
+                return None
+            self._entries.move_to_end(key)
+            return entry
+
+    def keep(self, key, decision, owner, clock, stamp):
+        with self._lock:
+            # A drop since the deciding reader's view, or a commit in flight, may have moved what it read.
+            if self.closed or self._writing or self._dropped_at(owner) > clock:
+                return
+            ReleaseCache._remember(self._entries, key, (decision, owner, clock, stamp), _MAX_SHARED_DECISIONS)
+
+    def close(self):
+        with self._lock:
+            self.closed = True
+            self._entries.clear()
+
+
+class KeptView:
+    """One reader release cache's use of its tenure's kept decisions, at the clock read before its snapshot began."""
+
+    def __init__(self, kept, conn, clock):
+        self.kept, self.conn, self.clock = kept, conn, clock
+        self.reset()
+
+    def reset(self):
+        """Forget what was read of the store: the release cache saw this connection move (`ReleaseCache.check`)."""
+        self._stamp = None
+        self._history, self._moved = {}, {}
+
+    def _current(self):
+        # Outside a read transaction each statement reads its own commit, so no decision names one.
+        if not self.conn.in_transaction:
+            return None
+        if self._stamp is None:
+            self._stamp = _store_stamp(self.conn)
+        return self._stamp
+
+    def get(self, key):
+        if self._current() is None:
+            return None
+        entry = self.kept.get(key, self.clock)
+        if entry is None or not self._reads(entry[3], entry[1]):
+            return None
+        return entry[0], entry[1]
+
+    def keep(self, key, decision, owner):
+        if (stamp := self._current()) is not None:
+            self.kept.keep(key, decision, owner, self.clock, stamp)
+
+    def _reads(self, stamp, owner):
+        """Whether this snapshot reads the store state, as ``owner``'s decision reads it, that ``stamp`` names."""
+        current = self._current()
+        if current[0] != stamp[0]:
+            return False
+        if current[1] == stamp[1]:
+            return True
+        # Another connection's recorded commit moves the head with no drop of the store thread's. Only a commit
+        # to the owner moves an owned decision, and only over the same recorded history up to the decision's.
+        if owner is None:
+            return False
+        pinned, head_hash = stamp[1]
+        same = self._history.get(stamp[1])
+        if same is None:
+            row = self.conn.execute("SELECT store_head_hash FROM txns WHERE txn_id = ?", (pinned,)).fetchone()
+            same = self._history[stamp[1]] = (row is None and pinned == 0) or (row is not None and row[0] == head_hash)
+        if not same:
+            return False
+        moved = self._moved.get((pinned, owner))
+        if moved is None:
+            moved = self._moved[pinned, owner] = connection.collections_moved(self.conn, pinned, (owner,))
+        return not moved
+
+
 class ReleaseCache:
     """Handle-owned pure state; proposed identities belong to the transaction."""
 
-    def __init__(self, conn):
+    def __init__(self, conn, *, kept=None, shared=None):
         from .history import PrefixProofs
         from .inspection import InspectionCache
 
         self.conn = conn
+        #: The store thread's cache drops the tenure's shared decisions (`KeptProjections`) with its own; a
+        #: reader's serves and keeps them through its view (`KeptView`). Either is None for any other cache.
+        self.kept, self.shared = kept, shared
+        self.announced = False
         self.inspections = InspectionCache()
         self.history = PrefixProofs()
         self.history_windows = OrderedDict()
@@ -1129,6 +1311,10 @@ class ReleaseCache:
         self.decisions.clear()
         self.render_proofs.clear()
         self.projections.clear()
+        if self.kept is not None:
+            self.kept.drop(_EVERY)
+        if self.shared is not None:
+            self.shared.reset()
         self.replacements.clear()
         self.observed = self._stamp()
 
@@ -1264,19 +1450,45 @@ class ReleaseCache:
                              if None not in identities and (cid in self.replacements or cid in self.states)}
         self.prepared_stamp = self._stamp()
 
-    def finish(self, committed):
+    def committing(self):
+        """Just before COMMIT: from then on a reader's snapshot may show the commit before `finish` drops anything.
+
+        A commit that drops no kept decision, such as a collection-free one, announces nothing, so the reads
+        beside it keep sharing them. Only the COMMIT runs between this and `finish`, so `finish` drops what
+        this announced for.
+        """
+        if self.kept is not None and not self.announced and self._dropped(True) is not None:
+            self.kept.writing()
+            self.announced = True
+
+    def _dropped(self, committed):
+        """The kept projection decisions that `finish` drops: None, the collections it names, or `_EVERY`."""
         changed = self.conn.total_changes != self.observed[0]
         free = (committed and self.free and not self.pending and not self.views_written
                 and not self.unmanaged and self.conn.total_changes == self.accounted)
+        if not (changed or self.unmanaged) or free:
+            return None
         recorded = committed and not self.unmanaged and self.conn.total_changes == self.accounted
         named = set(self.pending or ()) | self.views_written
-        if (changed or self.unmanaged) and not free:
-            if recorded and named:
-                self._drop_views(named, "collection write" if self.pending else "view write")
-            else:
-                self.projections.clear()
-                self.last_drop = ("rollback" if not committed else "unrecorded write" if not recorded
-                                  else "write that names no collection")
+        return named if recorded and named else _EVERY
+
+    def finish(self, committed):
+        changed = self.conn.total_changes != self.observed[0]
+        recorded = committed and not self.unmanaged and self.conn.total_changes == self.accounted
+        dropped = self._dropped(committed)
+        if dropped is _EVERY:
+            self.projections.clear()
+            self.last_drop = ("rollback" if not committed else "unrecorded write" if not recorded
+                              else "write that names no collection")
+        elif dropped is not None:
+            self._drop_views(dropped, "collection write" if self.pending else "view write")
+        # The shared decisions drop by this one rule. Ahead of the bookkeeping below: a `finish` that raises
+        # after the COMMIT is run again as a rollback, which drops them all.
+        if self.announced:
+            self.announced = False
+            self.kept.written(dropped)
+        elif self.kept is not None and dropped is not None:
+            self.kept.drop(dropped)
         if recorded:
             for cid, identities in self.pending.items():
                 state = self.replacements.get(cid) or self.states.get(cid)
@@ -1355,6 +1567,19 @@ class ReleaseCache:
             if owner is None or owner in written:
                 del self.projections[key]
         self.last_drop = f"{reason} " + ",".join(sorted(cid[:8] for cid in written))
+
+    def forget_projections(self):
+        """Drop every kept projection decision, this handle's and the ones its writer tenure shares."""
+        self.projections.clear()
+        kept = self.kept if self.shared is None else self.shared.kept
+        if kept is not None:
+            kept.drop(_EVERY)
+
+    def shared_decision(self, key):
+        """A decision that another request of this writer tenure kept at this reader's store state, else None."""
+        if self.shared is None:
+            return None
+        return self.shared.get(key)
 
     @staticmethod
     def _remember(cache, key, value, maximum):
@@ -2904,6 +3129,8 @@ class OperationAuthorization:
         operation's release inputs (`_kept_projection_key`), which with the store are all it reads.
         The cache drops it when the store may have changed (`ReleaseCache.finish`), so a save that
         writes only vault pages, or only another collection, decides no view of this one again.
+        A read beside the store thread also serves and keeps it for the writer tenure's other readers
+        (`KeptProjections`), so the next request on any reader does not decide it again.
         """
         from . import ownership
 
@@ -2921,8 +3148,15 @@ class OperationAuthorization:
                 and kept[1] == cache._stamp()[1:]):
             cache.projections.move_to_end(key)
             cache.view_hits += 1
+            call_spans.measure(call_spans.VIEWS_KEPT)
             return kept[0]
+        if key is not None and served and (shared := cache.shared_decision(key)) is not None:
+            cache._remember(cache.projections, key, (shared[0], cache._stamp()[1:], shared[1]), _MAX_CACHED_SUBJECTS)
+            cache.view_hits += 1
+            call_spans.measure(call_spans.VIEWS_KEPT)
+            return shared[0]
         cache.view_decisions += 1
+        call_spans.measure(call_spans.VIEWS_DECIDED)
         # Read before deciding, so a write that lands meanwhile leaves this decision unkept.
         stamp, undecided = cache._stamp(), self.undecided
         try:
@@ -2942,6 +3176,10 @@ class OperationAuthorization:
                 return decision
             value = (decision, stamp[1:], None if owner is None else owner["collection_id"])
             cache._remember(cache.projections, key, value, _MAX_CACHED_SUBJECTS)
+            if cache.shared is not None:
+                # Every reader of the tenure is handed this one object, on its own thread: nothing may write
+                # to it, its `options` and `option_values` dicts included.
+                cache.shared.keep(key, decision, value[2])
         return decision
 
     def _kept_projection_key(self, path, digest):
