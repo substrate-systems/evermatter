@@ -712,8 +712,16 @@ def request_census(vault_root: Path) -> CensusView:
     published = published_view(vault_root)
     if published is not None:
         return published
+    # A tool call binds a budget but no read checkpoint, and every `request_budget.checkpoint()` in the walk is
+    # inert without one; a cold walk of a large vault would then run past the deadline. A cut raises, and the
+    # unfinished walk is never stored as the census (`_walk_census` stores only a completed one).
+    check = request_budget.current_checkpoint()
+    budget = request_budget.current()
+    if check is None and budget is not None:
+        check = request_budget.ReadCheckpoint(budget)
     try:
-        return CensusView(_walk_census(vault_root, store_paths=_store_page_paths(vault_root)))
+        with request_budget.checking(check):
+            return CensusView(_walk_census(vault_root, store_paths=_store_page_paths(vault_root)))
     finally:
         # Wake the publisher after the first fallback. It can reuse the walk's
         # listings and aliases, and it cannot compete with that first walk.

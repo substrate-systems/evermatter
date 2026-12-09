@@ -249,6 +249,29 @@ def test_a_cold_gate_obeys_its_deadline_while_indexing_pending_store_pages(
     assert _gate(vault, "See second-pending.md.") == "See [withheld]."
 
 
+def test_a_cold_walk_stops_at_the_request_deadline_without_a_checkpoint_the_caller_bound(
+    vault: Path,
+) -> None:
+    """A tool call carries a request budget but, ordinarily, no read checkpoint of its own. The cold walk that
+    gates its reply must still stop at the deadline, and what it cut is not taken as the census: the next call,
+    with time, walks the whole vault and withholds the file."""
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/orchid-unpublished-memo.txt")
+    budget = request_budget.RequestBudget(seconds=60)
+    budget.deadline = time.monotonic()
+
+    token = request_budget.set_current(budget)
+    try:
+        with pytest.raises(request_budget.ReadBudgetExhausted):
+            _gate(vault, "See orchid-unpublished-memo.txt for the memo.")
+    finally:
+        request_budget.reset_current(token)
+
+    assert artifact_census.published_view(vault) is None
+    released = _gate(vault, "See orchid-unpublished-memo.txt for the memo.")
+    assert egress.WITHHELD_REFERENCE in released and "orchid-unpublished-memo" not in released
+
+
 def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(
     vault: Path, walks: list[str],
 ) -> None:
