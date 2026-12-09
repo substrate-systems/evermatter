@@ -2222,6 +2222,10 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         if refusal is None:
             log.warning("write intake replay of %s failed", claim.command, exc_info=True)
             refusal = {"code": "INTERNAL", "message": type(error).__name__}
+        elif refusal.get("committed") is None and (rolled_back or not replay.commit_reached):
+            # A "CODE: reason" refusal carries no commit state. It rolled back, or its replay never reached the
+            # commit gate, so the stored failure says that nothing was written.
+            refusal = {**refusal, "committed": False}
         return (FAILED, code, refusal, rolled_back, cleanup_failure and commit_proved)
     finally:
         with replay.lock:
