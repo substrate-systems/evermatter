@@ -263,18 +263,18 @@ def test_a_cold_gate_obeys_its_deadline_while_indexing_pending_store_pages(
 MEMO = "See orchid-unpublished-memo.txt for the memo."
 
 
-def _dispatch(vault: Path, name: str, leaf, *, seconds_left: float):
+def _dispatch(vault: Path, name: str, leaf, *, seconds_left: float, as_name: str | None = None, **arguments):
     """The command through the real dispatcher, as an external caller, with `seconds_left` on its request budget.
 
     A tool call binds a budget and no read checkpoint of its own, so nothing here bounds the census walk but the code
     under test."""
-    command = replace(next(c for c in commands.COMMANDS if c.name == name), leaf=leaf)
+    command = replace(next(c for c in commands.COMMANDS if c.name == name), leaf=leaf, **({'name': as_name} if as_name else {}))
     budget = request_budget.RequestBudget(seconds=60)
     budget.deadline = time.monotonic() + seconds_left
     with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
         token = request_budget.set_current(budget)
         try:
-            return invoke_command(command, vault, content="x")
+            return invoke_command(command, vault, **({"content": "x"} | arguments))
         finally:
             request_budget.reset_current(token)
 
@@ -340,6 +340,17 @@ def test_a_write_past_its_deadline_still_reports_its_own_outcome_through_a_cold_
             _dispatch(vault, "note", leaf, seconds_left=0)
         assert refused.value.code == "NOT_FOUND"
         assert "orchid-unpublished-memo" not in str(refused.value)
+
+
+def test_a_write_outside_the_writer_keeps_the_unbounded_census_walk_past_its_deadline(vault: Path) -> None:
+    """A transfer cancel is counted read-only by the lease but is a write: its reply must not become the audit refusal."""
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/orchid-unpublished-memo.txt")
+
+    reply = _dispatch(
+        vault, "get", lambda *_a, **_k: MEMO, seconds_left=0, as_name="transfer_artifact", operation="cancel",
+    )
+    assert egress.WITHHELD_REFERENCE in reply and "orchid-unpublished-memo" not in reply
 
 
 def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(

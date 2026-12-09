@@ -721,6 +721,8 @@ def _demand_publication(vault_root: Path) -> None:
 
 
 #: The allowance a caller that handles a cut gives the cold walks of its block (`walks_within_request_budget`).
+#: A context variable and not a bound checkpoint: `postfilter` rebinds the checkpoint to its own argument, and a bound
+#: one would also make every other checkpoint inside the filter live.
 _WALK_ALLOWANCE: ContextVar[request_budget.ReadCheckpoint | None] = ContextVar(
     "exomem_census_walk_allowance", default=None
 )
@@ -732,8 +734,8 @@ def walks_within_request_budget() -> Iterator[None]:
 
     A tool call binds a budget but no read checkpoint, so every `request_budget.checkpoint()` in a walk is inert and a
     cold walk of a large vault runs past the deadline. The cut is a `BaseException`: open this block only where the
-    caller turns `ReadBudgetExhausted` into its own refusal, as a read's terminal filter does. A write's reply and an
-    error's filter treat a bare cut as an escape, so they keep the unbounded walk.
+    caller turns `ReadBudgetExhausted` into its own refusal, as a read's terminal filter does. A write's reply and a
+    write's error filter treat a bare cut as an escape, so they keep the unbounded walk.
     """
     budget = request_budget.current()
     if budget is None or request_budget.current_checkpoint() is not None:
@@ -753,8 +755,8 @@ def request_census(vault_root: Path) -> CensusView:
         return published
     check = request_budget.current_checkpoint() or _WALK_ALLOWANCE.get()
     if check is not None:
-        # A walk the deadline cuts stores no census (`_walk_census` stores only a completed one), so the publisher
-        # cannot wait for the walk's end: a vault that no walk finishes inside a budget would never publish.
+        # A walk the deadline cuts stores no census (`_walk_census` stores only a completed one), so wake the publisher
+        # now: a cut request leaves nothing behind, and the publisher is the walk that can finish.
         _demand_publication(vault_root)
     try:
         with request_budget.checking(check):
