@@ -1182,6 +1182,37 @@ def test_a_named_anchor_still_wins_through_the_whole_door(
 
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
+def test_a_budget_cut_beside_carry_is_not_cached_as_complete(
+    carried_vault: Path, monkeypatch: pytest.MonkeyPatch, budget_free
+) -> None:
+    """The first request keeps its resolved anchor but names the carry gap, so the packet cache refuses it;
+    the identical unbudgeted request recomputes and carries the page the turn also named."""
+    from test_working_set_carry import CARRY_PAGE
+
+    turn = f"{TURN} and what did we decide about the quillon vantry window?"
+    real_material = working_set._carried_material
+    calls = []
+
+    def cut_once(*args, **kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            raise working_set_index.ManifestReadBudgetExhausted("working_set.collection_manifests")
+        return real_material(*args, **kwargs)
+
+    monkeypatch.setattr(working_set, "_carried_material", cut_once)
+    working_set_runtime.reset_caches_for_tests()
+
+    first = commands.op_activate_context(carried_vault, turn=turn)
+    second = commands.op_activate_context(carried_vault, turn=turn)
+
+    assert len(calls) == 2
+    assert working_set.ANCHORS_BUDGET_GAP in first["missing"]
+    assert str(CARRY_PAGE) not in {str(anchor.get("path") or "") for anchor in first["anchors"]}
+    assert str(CARRY_PAGE) in {str(anchor.get("path") or "") for anchor in second["anchors"]}
+    assert second["generation"]["also_carried"] == "retrieval"
+
+
+@pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
 def test_first_activation_after_an_edit_serves_current_units_before_its_own_refresh(
     activation_vault: Path, monkeypatch: pytest.MonkeyPatch, budget_free
 ) -> None:

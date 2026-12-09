@@ -665,7 +665,7 @@ def _body_text(source: SourceProjection) -> str:
 
 def _selected_methods(
     root: Path, *, caller: Any, catalogue: Any, turn: str, conversation: Any, sources: dict, contract_chars: int,
-    index_token: tuple[int, int, int] | None,
+    index_token: tuple[int, int, int] | None, missing: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The skills and collections the method-fit judgment selects for the turn, as whole methods with their contracts.
 
@@ -698,7 +698,15 @@ def _selected_methods(
                 })
         # A Records collection's manifest body is its authored contract. The manifests come from the index the update
         # published, so this enumerates no directory; their text is read only when the judgment offers them.
-        manifests = working_set_index.records_manifests(root, index_token[1], token=index_token) if index_token else ()
+        try:
+            manifests = working_set_index.records_manifests(root, index_token[1], token=index_token) if index_token else ()
+        except working_set_index.ManifestReadBudgetExhausted:
+            log.info("method-fit collection carriers unavailable for the request budget")
+            manifests = ()
+            if missing is not None:
+                gap = {"role": "task_context", "reason": "budget"}
+                if gap not in missing:
+                    missing.append(gap)
         for manifest in manifests[:MAX_COLLECTION_CARRIERS]:
             path = str(getattr(manifest, "path", ""))
             if path:
@@ -941,7 +949,7 @@ def compile_context(
         with find_types.timing_span(timings, "working_set.method_fit"):
             selected, block["method_fit"] = _selected_methods(
                 root, caller=caller, catalogue=catalogue, turn=turn, conversation=conversation, sources=sources,
-                contract_chars=contract_chars, index_token=index_token,
+                contract_chars=contract_chars, index_token=index_token, missing=block["missing"],
             )
         selected_paths = {method["source_ref"] for method in selected}
         declared_by_lead, cut_short, resolver_cold = _declared_methods(root, caller, candidates, sources, methods_by_source)
