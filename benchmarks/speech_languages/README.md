@@ -15,7 +15,9 @@ the arms before the product changes.
 | `recipes-dev.json` | 27 development cases (FLEURS `dev` split), four of them switching into languages the model detects with low confidence. Iterate against these |
 | `recipes-heldout.json` | 32 held-out cases (FLEURS `test` split, language pairs that dev does not use, including one close pair, two switches into languages the model may detect with low confidence, and three long one-language recordings) |
 | `recipes-mono-long.json` | 6 development cases of about ten minutes each, one language per case (category `monolingual_long`, FLEURS `dev` split, languages that held-out does not use). Build with `--out <root>/cases/mono-long` |
-| `recipes-heldout-2.json` | 131 held-out cases for the second decision run (FLEURS `test` split, seed 20261207). Its `exclude` lists every sentence id the three earlier recipes used; `spent_ids.py` regenerates that list |
+| `recipes-heldout-2.json` | 171 held-out cases for the second decision run (FLEURS `test` split, seed 20261207). Its `exclude` lists every sentence id the three earlier recipes and the language screen used; `spent_ids.py` regenerates the earlier recipes' part |
+| `recipes-heldout-3.json` | 171 held-out cases for the third decision run (FLEURS `test` split, seed 20261209). Its `exclude` adds every sentence id `recipes-heldout-2.json` used |
+| `gen_recipes_heldout.py` | Draws a held-out run's recipes (`heldout --run heldout-2` or `--run heldout-3`) and the language screen's recipe (`screen`) |
 
 Python standard library, numpy and the checkout's own environment (faster-whisper, ctranslate2,
 `huggingface_hub`). The harness adds no dependency. Nothing here ships in the wheel.
@@ -172,7 +174,7 @@ CUDA branch run on the CPU. Never measure with it.
 
 ## Second held-out run
 
-`protocol-heldout-2.md` freezes the second decision run: 131 fresh cases under
+`protocol-heldout-2.md` freezes the second decision run: 171 fresh cases under
 `recipes-heldout-2.json`, with every sentence id the earlier recipes spent listed
 under `exclude` (`spent_ids.py` recomputes that list from the recipes and the FLEURS
 TSVs — it never edits it by hand). The build refuses a case that uses an excluded id
@@ -198,6 +200,17 @@ and the manifest records the exclude count.
 4. Decide with the second protocol's rules:
 
    `.venv/bin/python -I benchmarks/speech_languages/run.py decide --protocol 2 --runs <run files> --out decision.json`
+
+## Third held-out run
+
+`protocol-heldout-3.md` keeps the second run's rules on a fresh set,
+`recipes-heldout-3.json`, whose `exclude` also lists every sentence id the second
+run used. The steps are the second run's, with the third set:
+
+1. Build twice and compare manifests with `--recipes benchmarks/speech_languages/recipes-heldout-3.json`.
+2. Run the GPU half with `RECIPES=benchmarks/speech_languages/recipes-heldout-3.json`; the driver then dispatches `cases=heldout-3`, or prints that dispatch.
+3. Dispatch the CPU half with `-f cases=heldout-3`.
+4. Decide with `run.py decide --protocol 2`, because the third protocol changes no gate.
 
 ## Metrics
 
