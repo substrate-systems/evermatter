@@ -92,8 +92,9 @@ serve sessions; each must also be in `uploadCellIds`. It is empty by default.
 `maxGiB` (default 4) is the largest file one session commits. It is a ceiling,
 not a promise: a file needs about three times its size free on the cell's
 volume, for its parts and two copies, on a cell that keeps shared originals,
-which every new Cloud cell does. Twice applies only to a Source with no name
-suffix or on a cell without shared originals. So the cell's room bounds a file
+which every new Cloud cell does. Twice applies only to a Source that commits
+itself, when its name has no suffix or the cell keeps no shared originals; a
+held file needs three times on every cell. So the cell's room bounds a file
 to about a third of its free bytes:
 
 | Consumer | What the chart renders |
