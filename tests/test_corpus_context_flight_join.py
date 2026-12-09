@@ -808,7 +808,7 @@ _DECLARED_UNBOUNDED_JOINS = {
         "write_intake_notice.py",
         "_Counter._refresh_loop",
         "self.wake.wait",
-    ): "the save notice's refresh thread is one background daemon per process that idles until a caller "
+    ): "the save notice's refresh thread is one background daemon per vault root that idles until a caller "
     "asks for counts; a caller waits on its own bounded ask, never on this loop",
 
 }

@@ -292,6 +292,15 @@ NODE_CORE_ABSENT = "absent"
 
 
 @dataclass(frozen=True)
+class NewestEtcdSnapshots:
+    """When the newest usable K3s etcd snapshot of each kind was taken: one held on a node, and one copied to the
+    snapshot bucket. None means no usable record of that kind exists, which is not the same as an old one."""
+
+    node_local: datetime | None
+    bucket: datetime | None
+
+
+@dataclass(frozen=True)
 class NodeCustody:
     """The swap and core dump state of the node that runs a cell's pod, as that node's role last
     converged it. Both are "unknown" when the pod is unscheduled, its node is gone, or the node
