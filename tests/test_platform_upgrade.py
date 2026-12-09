@@ -642,14 +642,12 @@ def test_a_webhook_with_failure_policy_ignore_cannot_stop_a_cell_write(tmp_path:
 def test_a_namespace_selector_that_excludes_cell_namespaces_does_not_count(
     tmp_path: Path, qualified_upgrade
 ) -> None:
-    """A webhook whose namespaceSelector excludes every namespace a cell write lands in (the cell namespace
-    and the scratch restore namespace) can never see a cell write; the check evaluates real label-selector
-    semantics, so a selector need not literally name a label."""
+    """A webhook whose namespaceSelector excludes every namespace a cell write lands in can never see a cell
+    write; the check evaluates real label-selector semantics, so a selector need not literally name a label.
+    `exomem.io/cell` is the label that every such namespace carries, scratch restore namespaces included."""
     excluding = webhook_configuration(
         KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
-        namespaceSelector={"matchExpressions": [
-            {"key": "exomem.io/cloud-cell", "operator": "DoesNotExist"},
-            {"key": "exomem.io/scratch-of", "operator": "DoesNotExist"}]})
+        namespaceSelector={"matchExpressions": [{"key": "exomem.io/cell", "operator": "DoesNotExist"}]})
     result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[excluding]])
 
     assert result == 0
