@@ -10,7 +10,7 @@
 #
 # Environment (defaults in brackets):
 #   WORKTREE   checkout under test                     [this script's repository]
-#   CASE_SET   dev-smoke | dev-cpu | heldout | heldout-2 (required)
+#   CASE_SET   dev-smoke | dev-cpu | heldout | heldout-2 | heldout-3 (required)
 #   ONLY       space-separated case ids; restricts every arm in every built dir
 #              (split a long case set over several dispatches; decide merges the
 #              disjoint same-label files into one draw)
@@ -24,7 +24,7 @@
 # dir it builds: S0-cpu (arm A0 --force-sequential, stand-in) and P-cpu at the policy's
 # cpu_batch_size (checkout under test). The protocol-1 case sets also run P-cpu-half at
 # half of it, then O0 (stand-in) and O1 (checkout under test) on every case of the dir;
-# protocol 2 (heldout-2) lists neither. S0-cpu and the P-cpu arms read
+# protocols 2 and 3 (heldout-2, heldout-3) list neither. S0-cpu and the P-cpu arms read
 # the amendments 14-15 scope of the dir (run.py's cpu_scope_ids; all cases when a dir
 # has no scoped cases, which is the smoke set).
 #
@@ -37,11 +37,13 @@
 #               with ONLY
 #   heldout-2   recipes-heldout-2.json, the second run's dispatch: S0-cpu and P-cpu on
 #               the CPU scope; gate O does not run, so O0 and O1 are skipped
+#   heldout-3   recipes-heldout-3.json, the third run's dispatch; protocol-heldout-3.md
+#               keeps protocol 2's gates, so it runs and decides as heldout-2 does
 set -euo pipefail
 
 RUNS=${1:?"usage: ci-cpu.sh RUNS_DIR"}
 WORKTREE=${WORKTREE:-$(git -C "$(dirname "$0")/../.." rev-parse --show-toplevel)}
-CASE_SET=${CASE_SET:?"set CASE_SET to dev-smoke, dev-cpu, heldout or heldout-2"}
+CASE_SET=${CASE_SET:?"set CASE_SET to dev-smoke, dev-cpu, heldout, heldout-2 or heldout-3"}
 ONLY=${ONLY:-}
 THREADS=${THREADS:-4}
 ROOT=${ROOT:-/tmp/speech-languages/fleurs}
@@ -85,9 +87,9 @@ case "$CASE_SET" in
             dev-noise-between-et-en dev-noise-between-ru-en ;;
     heldout)
         build recipes-heldout.json "$ROOT/cases/heldout" ;;
-    heldout-2)
-        build recipes-heldout-2.json "$ROOT/cases/heldout-2"
-        PROTOCOL=2 ;;
+    heldout-2 | heldout-3)
+        build "recipes-$CASE_SET.json" "$ROOT/cases/$CASE_SET"
+        PROTOCOL=2 ;;  # run 3 changes no gate (protocol-heldout-3.md section 2)
     *) die "unknown CASE_SET $CASE_SET" ;;
 esac
 
@@ -128,7 +130,7 @@ for dir in "${BUILT_DIRS[@]}"; do
     run_arm "$STANDIN_BENCH" A0 S0-cpu "$dir" "$scope" --force-sequential
     run_arm "$BENCH" P P-cpu "$dir" "$scope"
     if [ "$PROTOCOL" = 1 ]; then  # protocol 2 drops gate O (section 2 item 7) and lists no
-        # P-cpu-half arm, so the heldout-2 path runs exactly S0-cpu and P-cpu
+        # P-cpu-half arm, so the heldout-2 and heldout-3 paths run exactly S0-cpu and P-cpu
         run_arm "$BENCH" P P-cpu-half "$dir" "$scope" --batch-size "$HALF_BATCH"
         run_arm "$STANDIN_BENCH" O0 O0 "$dir" "$all"
         run_arm "$BENCH" O1 O1 "$dir" "$all"

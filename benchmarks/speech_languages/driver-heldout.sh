@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Decision-run driver: protocol-heldout-2.md, inheriting protocol-heldout.md section 8
-# and amendments 12-16 except where the second protocol changes them.
+# Decision-run driver: protocol-heldout-2.md and protocol-heldout-3.md (which keeps the
+# second protocol's rules), inheriting protocol-heldout.md section 8 and amendments 12-16
+# except where the second protocol changes them.
 #
 # Usage: driver-heldout.sh RUN_DIR
 #   RUN_DIR is a fresh folder the operator names; every run file, the score summary,
@@ -10,6 +11,7 @@
 #   WORKTREE   checkout under test                     [this script's repository]
 #   CASES      the built held-out cases dir            (required)
 #   RECIPES    the held-out recipes file               (required)
+#   CPU_CASES  the speech-cpu case set to dispatch     [RECIPES's name: recipes-<set>.json]
 #   FLEURS_ROOT the build's audio root                 (required)
 #   PY         python with the speech extras           (required)
 #   BASE       the base commit for the stand-in copy   [merge-base of WORKTREE HEAD vs origin/main]
@@ -23,7 +25,7 @@
 # arm whose second draw differs. The chain arms (P-A1R, P-A1, A1RHS) and OracleIsolated
 # do not run here; their checks carry over to the development set. The GPU half runs
 # here; the CPU half — S0-cpu and P-cpu — runs on GitHub Actions, one dispatch of the
-# speech-cpu job in .github/workflows/heavy-media.yml with cases=heldout-2.
+# speech-cpu job in .github/workflows/heavy-media.yml with cases=$CPU_CASES.
 #   CPU_DISPATCH=run makes this script dispatch the job, wait for it and copy its
 #   speech-cpu-runs artifact's JSONL files into $RUNS before scoring;
 #   anything else (default) prints the dispatch and download commands instead, so the
@@ -50,6 +52,8 @@ RUN_DIR=${1:?"usage: driver-heldout.sh RUN_DIR"}
 WORKTREE=${WORKTREE:-$(git -C "$(dirname "$0")/../.." rev-parse --show-toplevel)}
 CASES=${CASES:?"set CASES to the built held-out cases dir"}
 RECIPES=${RECIPES:?"set RECIPES to the held-out recipes file"}
+CPU_CASES=${CPU_CASES:-$(basename "$RECIPES" .json)}
+CPU_CASES=${CPU_CASES#recipes-}
 FLEURS_ROOT=${FLEURS_ROOT:?"set FLEURS_ROOT to the build's audio root"}
 PY=${PY:?"set PY to a python with the speech extras"}
 BASE=${BASE:-$(git -C "$WORKTREE" merge-base HEAD origin/main)}
@@ -68,7 +72,7 @@ die() { echo "[driver] $*" >&2; exit 1; }
 if [ -z "${DRIVER_UNIT_OK:-}" ] && command -v systemd-run >/dev/null 2>&1 &&
    [ -d "/run/user/$(id -u)" ] && ! grep -q "$UNIT" /proc/self/cgroup 2>/dev/null; then
     env_args=(--setenv="PATH=$PATH" --setenv="DRIVER_UNIT_OK=1")
-    for v in WORKTREE CASES RECIPES FLEURS_ROOT PY BASE THREADS ADMIT_GIB XDG_STATE_HOME CPU_DISPATCH; do
+    for v in WORKTREE CASES RECIPES CPU_CASES FLEURS_ROOT PY BASE THREADS ADMIT_GIB XDG_STATE_HOME CPU_DISPATCH; do
         [ -n "${!v:-}" ] && env_args+=(--setenv="$v=${!v}")
     done
     log "re-launching under systemd unit $UNIT (a terminal restart cannot stop it)"
@@ -194,11 +198,11 @@ done
 # S0-cpu and P-cpu run in heavy-media.yml's speech-cpu job on the runner's CPU, one job
 # at a time, at a fixed thread count, on this run's monolingual_long, switch_lowconf
 # and noise-between cases. Gate O does not run, so O0 and O1 are not dispatched.
-# ci-cpu.sh builds CASE_SET there; "heldout-2" is this driver's dispatch.
+# ci-cpu.sh builds CASE_SET there; CPU_CASES (heldout-2 or heldout-3) is this driver's dispatch.
 BRANCH=$(git -C "$WORKTREE" branch --show-current)
 if [ "${CPU_DISPATCH:-print}" = "run" ]; then
     gh workflow run heavy-media.yml --ref "$BRANCH" \
-        -f suite=speech-cpu -f cases=heldout-2 -f threads="$THREADS"
+        -f suite=speech-cpu -f cases="$CPU_CASES" -f threads="$THREADS"
     sleep 10
     RUN_ID=$(gh run list --workflow=heavy-media.yml --branch "$BRANCH" \
         --limit 1 --json databaseId --jq '.[0].databaseId')
@@ -209,7 +213,7 @@ if [ "${CPU_DISPATCH:-print}" = "run" ]; then
     cp "$RUN_DIR"/ci/*.jsonl "$RUNS"/
 else
     log "CPU arms run on CI, not locally. Dispatch:"
-    log "  gh workflow run heavy-media.yml --ref $BRANCH -f suite=speech-cpu -f cases=heldout-2 -f threads=$THREADS"
+    log "  gh workflow run heavy-media.yml --ref $BRANCH -f suite=speech-cpu -f cases=$CPU_CASES -f threads=$THREADS"
     log "then download its artifact before score/decide:"
     log "  gh run download <run-id> -n speech-cpu-runs -D $RUN_DIR/ci && cp $RUN_DIR/ci/*.jsonl $RUNS/"
     log "split a too-long set over dispatches with -f only=\"<case ids>\"; decide merges the shards"

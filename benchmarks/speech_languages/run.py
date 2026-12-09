@@ -2767,7 +2767,7 @@ def main() -> None:
     screen_report_parser = commands.add_parser(
         "screen-report",
         help="the language screen's tally: per config, how many cases the run detected as the wrong language; "
-             "--out writes the zero-miss allow list the heldout-2 generator takes")
+             "--out writes the zero-miss allow list the held-out generator takes")
     screen_report_parser.add_argument("--cases", required=True, help="case directory of the screen build")
     screen_report_parser.add_argument("--run", required=True, help="the A0 run JSONL over the screen build")
     screen_report_parser.add_argument("--out", help="write the zero-miss allow list (JSON list of configs) here")
@@ -2779,7 +2779,7 @@ def main() -> None:
              "with the verdict of 'the simplest passing arm ships'")
     decide.add_argument("--protocol", type=int, choices=(1, 2), default=1,
                         help="which protocol's gates apply: 1 = protocol-heldout.md (default), "
-                             "2 = protocol-heldout-2.md (no gate O, mean-over-draws wall time, "
+                             "2 = protocol-heldout-2.md, which protocol-heldout-3.md keeps (no gate O, mean-over-draws wall time, "
                              "noise-between on noise + gap characters, chain checks only when run)")
     decide.add_argument("--runs", nargs="+", required=True, help="every run JSONL of the decision run")
     decide.add_argument("--summary", nargs="+", metavar="JSON",
