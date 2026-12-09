@@ -21,13 +21,13 @@ from cellctl.export_layout import PACK, PAUSE, UPLOAD, job_name, legacy_job_name
 from cellctl.imports import ImportRow, decide_import
 from cellctl.imports import job_name as import_job_name
 from cellctl.k8s_client import (
-    CELL_LABEL,
     VERIFICATION_SLOT_KEY,
     VERIFICATION_SLOT_NAME,
     ClusterClient,
     VerificationCreateRejected,
 )
 from cellctl.manifests import (
+    CLOUD_CELL_LABEL,
     HOLD_ANNOTATION,
     HOLD_STARTED_ANNOTATION,
     JOB_KIND_LABEL,
@@ -354,7 +354,7 @@ class _Core:
         self, pods: list, *, namespaces: list | None = None, pvcs: list = (), pvs: list = (), nodes: list = ()
     ) -> None:
         self._pods = pods
-        self._namespaces = namespaces or [NS(metadata=NS(name=NAMESPACE, labels={CELL_LABEL: CELL_ID}))]
+        self._namespaces = namespaces or [NS(metadata=NS(name=NAMESPACE, labels={CLOUD_CELL_LABEL: CELL_ID}))]
         self._pvcs, self._pvs, self._nodes = list(pvcs), list(pvs), list(nodes)
 
     def list_namespace(self):
@@ -1004,12 +1004,12 @@ def test_list_cell_namespaces_selects_by_the_cell_label() -> None:
     class _ListingCore:
         def list_namespace(self, label_selector):
             selectors.append(label_selector)
-            return NS(items=[NS(metadata=NS(name=f"exo-cell-{CELL_ID}", labels={CELL_LABEL: CELL_ID}))])
+            return NS(items=[NS(metadata=NS(name=f"exo-cell-{CELL_ID}", labels={CLOUD_CELL_LABEL: CELL_ID}))])
 
     client = ClusterClient.__new__(ClusterClient)
     client._core = _ListingCore()
     assert client.list_cell_namespaces() == {f"exo-cell-{CELL_ID}": CELL_ID}
-    assert selectors == [CELL_LABEL]
+    assert selectors == [CLOUD_CELL_LABEL]
 
 
 class _Admission:
@@ -1386,7 +1386,7 @@ def test_listed_objects_are_attributed_only_to_their_own_cells_namespace() -> No
     foreign_pod = _ready_cell_pod()
     foreign_pod.metadata.namespace = foreign
     foreign_pod.metadata.deletion_timestamp = "2026-01-01T00:00:00+00:00"
-    namespaces = [NS(metadata=NS(name=NAMESPACE, labels={CELL_LABEL: CELL_ID})),
+    namespaces = [NS(metadata=NS(name=NAMESPACE, labels={CLOUD_CELL_LABEL: CELL_ID})),
                   NS(metadata=NS(name=f"evm-cell-{CELL_ID}", labels={})),
                   NS(metadata=NS(name=foreign, labels={}))]
     client = _client(hold_started_at=None, jobs={}, pods=[owner_restore, foreign_pod])
@@ -1402,7 +1402,7 @@ def test_listed_objects_are_attributed_only_to_their_own_cells_namespace() -> No
     assert observed["bbbbbbbbbbbbbbbb"].namespace_exists is False
 
 
-@pytest.mark.parametrize("labels", [{CELL_LABEL: "bbbbbbbbbbbbbbbb"}, {}, None])
+@pytest.mark.parametrize("labels", [{CLOUD_CELL_LABEL: "bbbbbbbbbbbbbbbb"}, {}, None])
 def test_secret_deletion_checks_current_namespace_identity_at_the_api_boundary(labels):
     """A stale export cleanup cannot revoke another cell's Secret, even with a valid export UUID."""
     client = ClusterClient.__new__(ClusterClient)
@@ -1424,7 +1424,7 @@ def test_secret_deletion_is_idempotent_after_its_namespace_disappears():
 def test_partial_namespace_metadata_cannot_authorize_a_secret_delete():
     client = ClusterClient.__new__(ClusterClient)
     client._core = Mock()
-    client._core.read_namespace.return_value = NS(metadata=NS(labels={CELL_LABEL: CELL_ID}))
+    client._core.read_namespace.return_value = NS(metadata=NS(labels={CLOUD_CELL_LABEL: CELL_ID}))
     assert client.delete_secret(NAMESPACE, "cell-credentials", cell_id=CELL_ID) is False
     client._core.delete_namespaced_secret.assert_not_called()
 
@@ -1445,7 +1445,7 @@ def test_access_placement_observes_job_and_same_node_replacements_without_lifecy
     client._apps = Mock()
     client._batch = Mock()
     client._core.list_namespace.return_value = NS(items=[
-        NS(metadata=NS(name=NAMESPACE, labels={CELL_LABEL: CELL_ID})),
+        NS(metadata=NS(name=NAMESPACE, labels={CLOUD_CELL_LABEL: CELL_ID})),
         NS(metadata=NS(name="unlabelled", labels={}))])
     client._apps.list_stateful_set_for_all_namespaces.return_value = NS(items=[
         NS(kind="StatefulSet", metadata=NS(namespace=NAMESPACE, uid="sts-a"))])
