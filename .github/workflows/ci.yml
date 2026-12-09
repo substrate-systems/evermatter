@@ -159,7 +159,9 @@ jobs:
           if-no-files-found: warn
       # Clean snapshots contain only measured cases, so cached values cannot overwrite another job's evidence.
       - name: Upload refreshed test durations
-        if: needs.scope.outputs.full == 'true'
+        # Timings from a shard with a failing test are still timings; uploading only on success
+        # leaves every test that a red run measured without a duration.
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: test-durations-core-py${{ matrix.python-version }}-serial
@@ -272,7 +274,9 @@ jobs:
         env: *core-test-env
         # Full runs replace the scratch snapshot with measured cases and upload it.
         # Refreshing the baseline stays a reviewed change through scripts/refresh_test_durations.py.
-        # Preserve thread stacks before a worker timeout can discard them.
+        # Preserve thread stacks before a worker timeout can discard them, except on 3.11, whose
+        # timed dump can crash the worker while it walks live frames (cpython#140815); there
+        # pytest-timeout still stops a hung test and prints its stacks.
         # Each disposable runner owns this shallow root, which keeps xdist within the calibrated filesystem-call budget.
         run: >-
           uv run --frozen --python ${{ matrix.python-version }} python -m pytest -q
@@ -291,7 +295,7 @@ jobs:
           --group=${{ matrix.shard }}
           --splitting-algorithm=least_duration
           --durations-path="$EXOMEM_DURATIONS_PATH"
-          -o faulthandler_timeout=150
+          -o faulthandler_timeout=${{ matrix.python-version == '3.11' && '0' || '150' }}
           --session-timeout=1400
           --durations=50
           --durations-min=1
@@ -309,7 +313,9 @@ jobs:
           path: test-results/junit-core-${{ matrix.python-version }}-shard-${{ matrix.shard }}*.xml
           if-no-files-found: warn
       - name: Upload refreshed test durations
-        if: needs.scope.outputs.full == 'true'
+        # Timings from a shard with a failing test are still timings; uploading only on success
+        # leaves every test that a red run measured without a duration.
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: test-durations-core-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
@@ -453,7 +459,9 @@ jobs:
           path: test-results/junit-harness-${{ matrix.python-version }}-shard-${{ matrix.shard }}.xml
           if-no-files-found: warn
       - name: Upload refreshed test durations
-        if: needs.scope.outputs.full == 'true'
+        # Timings from a shard with a failing test are still timings; uploading only on success
+        # leaves every test that a red run measured without a duration.
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: test-durations-harness-py${{ matrix.python-version }}-shard-${{ matrix.shard }}

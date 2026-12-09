@@ -218,7 +218,7 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
         step for step in job["steps"] if step.get("name") == "Upload refreshed test durations"
     )
     assert durations_step["uses"] == "actions/upload-artifact@v4"
-    assert durations_step["if"] == "needs.scope.outputs.full == 'true'"
+    assert durations_step["if"] == "${{ !cancelled() && needs.scope.outputs.full == 'true' }}"
     assert durations_step["with"]["name"] == (
         f"test-durations-{tier}-py${{{{ matrix.python-version }}}}"
         "-shard-${{ matrix.shard }}"
