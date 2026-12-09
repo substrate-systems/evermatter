@@ -254,7 +254,10 @@ def webhook_rule_selects(rule: dict, group: str, resource: str) -> bool:
 def cell_write_label_sets(runner: Runner, checkout: Path) -> dict:
     """The label sets a cell write can carry, rendered by the release's own cellctl (`cell_labels` holds
     the enumeration of cell writes): every object and pod template's labels, and each cell namespace's
-    labels plus the `kubernetes.io/metadata.name` label the API server matches on during admission."""
+    labels plus the `kubernetes.io/metadata.name` label the API server matches on during admission.
+
+    `per_cell_keys` are the label keys whose value another cell carries differently, or None when the
+    release's cellctl prints no such field."""
     result = run(runner, "verify",
                  ["uv", "run", "--frozen", "python", "-m", "cellctl.cell_labels"],
                  cwd=checkout / "infra/cellctl")
@@ -263,25 +266,39 @@ def cell_write_label_sets(runner: Runner, checkout: Path) -> dict:
         objects = [entry["labels"] for entry in rendered["objects"]]
         namespaces = [{**entry["labels"], "kubernetes.io/metadata.name": entry["name"]}
                       for entry in rendered["namespaces"]]
+        per_cell_keys = (None if "per_cell_label_keys" not in rendered
+                         else {*rendered["per_cell_label_keys"], "kubernetes.io/metadata.name"})
     except (ValueError, KeyError, TypeError) as error:
         raise Stop("verify", "the cell label render is incomplete; run the cellctl manifest render again") from error
-    return {"objects": objects, "namespaces": namespaces}
+    return {"objects": objects, "namespaces": namespaces, "per_cell_keys": per_cell_keys}
 
 
-def label_selector_matches(selector: dict | None, labels: dict) -> bool:
+def label_selector_matches(selector: dict | None, labels: dict, per_cell_keys: set[str] | None) -> bool:
     """A `metav1.LabelSelector` as the API server evaluates it on an admission request: `matchLabels` and
-    `matchExpressions` are ANDed, and an absent or empty selector matches every object."""
+    `matchExpressions` are ANDed, and an absent or empty selector matches every object.
+
+    `labels` is one sample cell's label set, so its value of a per-cell key (`per_cell_keys`) stands for any cell's
+    value: a `matchLabels`, `In` or `NotIn` term on such a key the sample carries counts as a possible match, the
+    same conservative stance as for CEL matchConditions. `Exists` and `DoesNotExist` read presence only.
+    `per_cell_keys` is None for a release whose cellctl does not say which keys differ per cell: every key then
+    counts, never exact values, or a webhook pinned to one cell would pass the check on exactly that release."""
     if not selector:
         return True
+
+    def carries_any_cell_value(key: str) -> bool:
+        return key in labels and (per_cell_keys is None or key in per_cell_keys)
+
     for key, value in (selector.get("matchLabels") or {}).items():
-        if labels.get(key) != value:
+        if labels.get(key) != value and not carries_any_cell_value(key):
             return False
     for expression in selector.get("matchExpressions") or ():
-        key, values = expression.get("key"), expression.get("values") or ()
-        if (expression.get("operator") == "In" and labels.get(key) not in values
-                or expression.get("operator") == "NotIn" and labels.get(key) in values
-                or expression.get("operator") == "Exists" and key not in labels
-                or expression.get("operator") == "DoesNotExist" and key in labels):
+        key, values, operator = expression.get("key"), expression.get("values") or (), expression.get("operator")
+        if operator in ("In", "NotIn") and carries_any_cell_value(key):
+            continue
+        if (operator == "In" and labels.get(key) not in values
+                or operator == "NotIn" and labels.get(key) in values
+                or operator == "Exists" and key not in labels
+                or operator == "DoesNotExist" and key in labels):
             return False
     return True
 
@@ -293,9 +310,10 @@ def webhook_stops_cell_writes(hook: dict, label_sets: dict) -> bool:
     matchConditions are CEL and cannot be evaluated here, so a webhook whose selectors match still counts."""
     if hook.get("failurePolicy") == "Ignore":
         return False
-    return (any(label_selector_matches(hook.get("objectSelector"), labels)
+    per_cell_keys = label_sets["per_cell_keys"]
+    return (any(label_selector_matches(hook.get("objectSelector"), labels, per_cell_keys)
                 for labels in label_sets["objects"])
-            and any(label_selector_matches(hook.get("namespaceSelector"), labels)
+            and any(label_selector_matches(hook.get("namespaceSelector"), labels, per_cell_keys)
                     for labels in label_sets["namespaces"]))
 
 

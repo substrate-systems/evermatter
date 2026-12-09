@@ -94,6 +94,13 @@ MEDIA_EDGE_POD_LABEL_VALUE = "exomem-media-edge"
 # cell's store is served or draining. The chart's edge ingress and cellctl admission select on it, and
 # test_media_edge_chart imports it to keep them in step.
 MEDIA_EDGE_ACCESS_LABEL = "exomem.io/media-edge-access"
+# A cell's namespace carries CLOUD_CELL_LABEL, which cellctl reconciles on; the restore tooling's scratch
+# namespace carries SCRATCH_OF_LABEL instead (`render_scratch_namespace`), so cellctl never treats it as a cell.
+CLOUD_CELL_LABEL = "exomem.io/cloud-cell"
+SCRATCH_OF_LABEL = "exomem.io/scratch-of"
+# The Pods the operator restore tooling starts in a cell or scratch namespace to exec into its volume
+# (infra/scripts/cloud_restore_manifests.py `helper_pod`). `cell_labels` enumerates them for admission checks.
+RESTORE_HELPER_LABELS = {"app.kubernetes.io/name": "cloud-restore-helper"}
 MEDIA_SLOT_PORT = 8768
 MEDIA_SLOT_POD_LABEL_VALUE = "exomem-media-slot-lease"
 STORAGE_CLASS = LEGACY_CLASS
@@ -562,7 +569,7 @@ def render_cell_namespace(cell_id: str, *, media_edge_access: bool) -> dict:
             "name": namespace_name(cell_id),
             "labels": {
                 **_cell_labels(cell_id),
-                "exomem.io/cloud-cell": cell_id,
+                CLOUD_CELL_LABEL: cell_id,
                 "pod-security.kubernetes.io/enforce": "restricted",
                 "pod-security.kubernetes.io/enforce-version": POD_SECURITY_VERSION,
                 "pod-security.kubernetes.io/audit": "restricted",
@@ -576,6 +583,16 @@ def render_cell_namespace(cell_id: str, *, media_edge_access: bool) -> dict:
             },
         },
     }
+
+
+def render_scratch_namespace(cell_namespace: dict, name: str, cell_id: str) -> dict:
+    """The scratch restore namespace for a rendered cell namespace: renamed, without the cell label that
+    cellctl reconciles on, and labelled as the scratch copy of the cell. The restore tooling and the admission
+    label render both call it, so both see the same labels. A namespace without the cell label raises."""
+    labels = dict(cell_namespace["metadata"]["labels"])
+    labels.pop(CLOUD_CELL_LABEL)
+    labels[SCRATCH_OF_LABEL] = cell_id
+    return {**cell_namespace, "metadata": {**cell_namespace["metadata"], "name": name, "labels": labels}}
 
 
 def _cpu_millicores(quantity: str) -> int:

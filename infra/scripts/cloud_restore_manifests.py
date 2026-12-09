@@ -63,6 +63,7 @@ from cellctl.manifests import (  # noqa: E402
     ORIGINAL_OFFER_NAME,
     ORIGINAL_OFFER_REQUEST_FIELDS,
     RESTIC_VERIFICATION_JOB_NAME_RE,
+    RESTORE_HELPER_LABELS,
     SNAPSHOT_ID_RE,
     STATE_BACKUP_EXCLUDES,
     CellManifestSpec,
@@ -74,6 +75,7 @@ from cellctl.manifests import (  # noqa: E402
     render_cell_manifests,
     render_original_offer_job,
     render_restore_job,
+    render_scratch_namespace,
 )
 from cellctl.storage_config import parse_storage_config  # noqa: E402
 from keycustodian.cells import namespace_names  # noqa: E402
@@ -215,11 +217,7 @@ def scratch_documents(
     documents = []
     for document in render_cell_manifests(spec):
         if document["kind"] == "Namespace":
-            document["metadata"]["name"] = scratch
-            labels = document["metadata"]["labels"]
-            labels.pop("exomem.io/cloud-cell")
-            labels["exomem.io/scratch-of"] = cell_id
-            documents.append(document)
+            documents.append(render_scratch_namespace(document, scratch, cell_id))
             continue
         document["metadata"]["namespace"] = scratch
         if (document["kind"], document["metadata"]["name"]) in SCRATCH_DOCUMENTS:
@@ -291,7 +289,7 @@ def helper_pod(*, cell_id: str, namespace: str, statefulset: dict, name: str, sc
         "metadata": {
             "name": name,
             "namespace": scratch or namespace,
-            "labels": {"app.kubernetes.io/name": "cloud-restore-helper"},
+            "labels": dict(RESTORE_HELPER_LABELS),
         },
         "spec": {
             **({} if read_only else placement),

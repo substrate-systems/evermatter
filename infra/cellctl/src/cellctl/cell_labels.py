@@ -1,10 +1,16 @@
 """The label sets a cell write can carry, for admission tooling that must match a selector against them.
 
-`python -m cellctl.cell_labels` prints `{"objects": [...], "namespaces": [...]}`: the labels of every
-object a cell write renders for a cell's StatefulSet and Jobs — serving, backup, restore and clone-restore,
-the scratch restore, restic verification, prepare, catalogue build, original offer, import, and every export
-step (pause, pack, upload, verify) — and of the cell and scratch namespace shapes. The Job kinds come from
-the one registry in `cellctl.manifests`; the restore tooling reuses those renderers for its scratch writes.
+`python -m cellctl.cell_labels` prints `{"objects": [...], "namespaces": [...], "per_cell_label_keys": [...]}`:
+the labels of every object a cell write renders for a cell's StatefulSet and Jobs — serving, backup, restore
+and clone-restore, the scratch restore, restic verification, prepare, catalogue build, original offer, import,
+and every export step (pause, pack, upload, verify) — of the restore helper Pod, and of the cell and scratch
+namespace shapes. The Job kinds come from the one registry in `cellctl.manifests`; the restore tooling reuses
+those renderers for its scratch writes, so the scratch namespace is the one `render_scratch_namespace` turns
+the rendered cell namespace into.
+
+`per_cell_label_keys` names the label keys whose value another cell carries differently, so a selector
+that pins one value of such a key still matches a cell write. Each is a key whose value differs between two
+cells' renders, or a label a Kubernetes controller adds with an arbitrary value.
 """
 
 from __future__ import annotations
@@ -16,6 +22,7 @@ from .export_layout import PACK, PAUSE, UPLOAD, VERIFY
 from .exports import ExportRow, ExportSize
 from .imports import ImportRow
 from .manifests import (
+    RESTORE_HELPER_LABELS,
     CellManifestSpec,
     ResourceSettings,
     render_backup_job,
@@ -29,11 +36,15 @@ from .manifests import (
     render_prepare_job,
     render_restic_verify_job,
     render_restore_job,
+    render_scratch_namespace,
 )
 from .storage_config import GIB
 
 _NOW = datetime(2026, 1, 1)
 _UUID = "00000000-0000-4000-8000-000000000001"
+# Two cells' renders differ exactly in the labels that carry a cell's identity; see `label_sets`.
+_CELL_ID = "0" * 16
+_OTHER_CELL_ID = "1" * 16
 _ENDPOINT = "https://s3.example.invalid"
 
 # The labels Kubernetes' own controllers add to the Pods they create — a closed set each controller
@@ -50,9 +61,9 @@ def _controller_labels(kind: str, name: str) -> dict[str, str]:
     return {}
 
 
-def _spec() -> CellManifestSpec:
+def _spec(cell_id: str) -> CellManifestSpec:
     return CellManifestSpec(
-        cell_id="0" * 16,
+        cell_id=cell_id,
         image="example.invalid/cell@sha256:" + "0" * 64,
         replicas=1,
         read_only=False,
@@ -72,15 +83,20 @@ def _documents(spec: CellManifestSpec) -> list[dict]:
     size = ExportSize(max_bytes=GIB, part_bytes=GIB, parts=1)
     job_store = {"bucket_name": "backups", "endpoint": _ENDPOINT}
     namespace = render_cell_namespace(spec.cell_id, media_edge_access=True)
-    scratch_namespace = json.loads(json.dumps(namespace))
-    scratch_namespace["metadata"]["name"] = f"exo-scratch-{spec.cell_id}-01234567"
-    scratch_namespace["metadata"]["labels"].pop("exomem.io/cloud-cell")
-    scratch_namespace["metadata"]["labels"]["exomem.io/scratch-of"] = spec.cell_id
+    cell_documents = render_cell_manifests(spec)
+    # The restore tooling renders the scratch namespace from the same render, so labels it never carries
+    # (such as the media edge access one) stay out of this set.
+    scratch_namespace = render_scratch_namespace(
+        next(document for document in cell_documents if document["kind"] == "Namespace"),
+        f"exo-scratch-{spec.cell_id}-01234567", spec.cell_id)
     scratch_restore = json.loads(json.dumps(render_restore_job(spec, **job_store, snapshot_id="a" * 64)))
     scratch_restore["metadata"]["namespace"] = scratch_namespace["metadata"]["name"]
-    return render_cell_manifests(spec) + [
+    return cell_documents + [
         namespace,
         scratch_namespace,
+        # The restore tooling's helper Pod (infra/scripts/cloud_restore_manifests.py `helper_pod`) is a plain
+        # Pod in a cell or scratch namespace; it shares its labels through this one constant.
+        {"kind": "Pod", "metadata": {"name": "cloud-restore-helper", "labels": dict(RESTORE_HELPER_LABELS)}},
         render_backup_job(spec, **job_store),
         render_restore_job(spec, **job_store, snapshot_id="a" * 64),
         render_clone_restore_job(spec, snapshot_claim="snapshot-claim"),
@@ -99,20 +115,35 @@ def _documents(spec: CellManifestSpec) -> list[dict]:
     ]
 
 
-def label_sets() -> dict:
-    """The rendered label sets: every object's own labels, each pod template's labels plus the
-    controller labels its Pods carry, and every namespace's labels."""
-    objects, namespaces = [], []
-    for document in _documents(_spec()):
+def _entries(cell_id: str) -> tuple[list[dict], list[dict], set[str]]:
+    """The objects' and namespaces' label entries for one cell, and the label keys Kubernetes controllers add."""
+    objects, namespaces, controller_keys = [], [], set()
+    for document in _documents(_spec(cell_id)):
         metadata = document["metadata"]
         kind = document["kind"]
         (namespaces if kind == "Namespace" else objects).append(
             {"name": metadata["name"], "labels": metadata.get("labels") or {}})
         template = (document.get("spec") or {}).get("template", {}).get("metadata") or {}
         if template.get("labels"):
+            controller_labels = _controller_labels(kind, metadata["name"])
+            controller_keys |= controller_labels.keys()
             objects.append({"name": f"{metadata['name']} pod template",
-                            "labels": {**template["labels"], **_controller_labels(kind, metadata["name"])}})
-    return {"objects": objects, "namespaces": namespaces}
+                            "labels": {**template["labels"], **controller_labels}})
+    return objects, namespaces, controller_keys
+
+
+def label_sets() -> dict:
+    """The rendered label sets: every object's own labels, each pod template's labels plus the
+    controller labels its Pods carry, and every namespace's labels, with the keys of `per_cell_label_keys`.
+
+    A key is per-cell when its value differs between the renders for two cell ids (derived, so a label that
+    cellctl later makes cell-specific joins without an edit here), or when a Kubernetes controller adds it."""
+    objects, namespaces, controller_keys = _entries(_CELL_ID)
+    other_objects, other_namespaces, _ = _entries(_OTHER_CELL_ID)
+    per_cell_keys = set(controller_keys)
+    for entry, other in zip([*objects, *namespaces], [*other_objects, *other_namespaces], strict=True):
+        per_cell_keys |= {key for key, value in entry["labels"].items() if other["labels"].get(key) != value}
+    return {"objects": objects, "namespaces": namespaces, "per_cell_label_keys": sorted(per_cell_keys)}
 
 
 def main() -> None:
