@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 import zipfile
+from contextlib import closing
 
 import pytest
 import test_vault_store_migration as migration_suite
@@ -204,15 +205,20 @@ def test_a_store_command_refuses_a_root_whose_store_claim_was_displaced_in_one_l
     before = tree(vault)
     served = [name for name, declared in cli_fence.ACCESS.items() if declared.access is cli_fence.VaultAccess.STORE]
     assert served
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "cell-check")  # a cell job's pod always sets it
 
     for name in served:
         scratch = tmp_path / name.replace(" ", "-")
         scratch.mkdir()
         status, out, err = run(capsys, *_entry_arguments(name, vault, scratch))
+        # cell-init reports its one code-only line on stdout and the other cell jobs in their termination log;
+        # the media manifest's stdout is its document, which reads unknown.
+        heard = err + (out if name == "cell-init" else "") + "".join(
+            path.read_text() for path in scratch.glob("*.log"))
 
         assert status == 1, name
-        assert "VAULT_STORE_CLAIM_DISPLACED" in err, (name, err)
-        assert len(err.strip().splitlines()) == 1, (name, err)
+        assert "VAULT_STORE_CLAIM_DISPLACED" in heard, (name, heard)
+        assert len(heard.strip().splitlines()) == 1, (name, heard)
     assert tree(vault) == before
 
 
@@ -352,3 +358,112 @@ def test_a_cutover_plan_that_needs_the_migration_step_refuses_a_store_mode_vault
     assert not backup.exists()
     assert tree(root) == before
 
+
+
+# -- the backup Job's read-only clone: the read-only opener behind cell-media-manifest -------------------------
+
+COMPANION = "Knowledge Base/Media/clip.mp4.md"
+OBJECT, CIPHERTEXT = "a" * 64, "b" * 64
+
+
+def companion_body(version):
+    reference = {"schema": 1, "store": "media", "key_version": "k1", "object": OBJECT, "version": version,
+                 "ciphertext_size": 10, "ciphertext_sha256": CIPHERTEXT}
+    return f"---\ntitle: clip\nstored_object: {json.dumps(reference)}\n---\nA clip.\n".encode()
+
+
+def read_only_clone(stored, tmp_path, monkeypatch, store_files):
+    """The state directory as the backup Job mounts it: a copy under another state root, read-only.
+
+    ``store_files`` writes the store's files into the copy's state directory, as the clone holds them.
+    """
+    from evermatter import media_jobs, state_paths
+
+    media_jobs.MediaJobStore(stored)  # the ledger that every manifest reads beside the companions
+    live = state_paths.vault_state_dir(stored)
+    root = tmp_path / "clone-state"
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(root))
+    clone = state_paths.vault_state_dir(stored)
+    shutil.copytree(live, clone, ignore=shutil.ignore_patterns(f"{connection.STORE_FILENAME}*"))
+    store_files(live / connection.STORE_FILENAME, clone / connection.STORE_FILENAME)
+    for path in [clone, *clone.rglob("*")]:
+        path.chmod(0o555 if path.is_dir() else 0o444)
+    return clone
+
+
+def manifest_of(capsys, stored):
+    from evermatter import media_manifest
+
+    capsys.readouterr()
+    status = cli._dispatch_main(["cell-media-manifest", "--vault", str(stored)])
+    heard = capsys.readouterr()
+    return status, media_manifest.parse(heard.out.encode()), heard.err
+
+
+def backup_copy(source, target):
+    """A consistent copy of the store with no WAL beside it, as a stopped cell leaves it."""
+    import sqlite3
+
+    with closing(sqlite3.connect(source)) as live, closing(sqlite3.connect(target)) as copy:
+        live.backup(copy)
+
+
+def wal_only(page_body, *, keep_shm):
+    """A copy whose last commit sits only in its WAL, as a hot clone takes it while the cell writes."""
+    import sqlite3
+
+    def store_files(source, target):
+        staging = target.parent.parent / "wal-staging"
+        staging.mkdir()
+        backup_copy(source, staging / target.name)
+        writer = sqlite3.connect(staging / target.name, isolation_level=None)
+        try:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            writer.execute("UPDATE store_pages SET body = ? WHERE path = ?", (page_body, COMPANION))
+            suffixes = ("", "-wal", "-shm") if keep_shm else ("", "-wal")
+            for suffix in suffixes:
+                shutil.copyfile(staging / (target.name + suffix), target.with_name(target.name + suffix))
+        finally:
+            writer.close()
+    return store_files
+
+
+@pytest.fixture
+def companion(stored):
+    commit_pages(stored, {COMPANION: companion_body("v1")})
+    return stored
+
+
+def test_the_manifest_reads_a_stopped_clones_companions_exactly(companion, tmp_path, monkeypatch, capsys):
+    """Defect: the backup Job's manifest cannot open a store-mode clone that a read-only volume holds, or it
+    reads the projected files instead of the store's companions."""
+    read_only_clone(companion, tmp_path, monkeypatch, backup_copy)
+    status, manifest, err = manifest_of(capsys, companion)
+    assert status == 0 and manifest is not None, err
+    assert (OBJECT, "v1") in manifest.references
+
+
+def test_a_companion_only_in_the_wal_is_listed_or_the_manifest_is_unknown(
+    companion, tmp_path, monkeypatch, capsys
+):
+    """Defect: a read-only open skips the WAL, so the manifest misses a reference that the snapshot needs."""
+    read_only_clone(companion, tmp_path, monkeypatch, wal_only(companion_body("v2"), keep_shm=True))
+    status, manifest, _ = manifest_of(capsys, companion)
+    if manifest is not None:
+        assert (OBJECT, "v2") in manifest.references
+    else:
+        assert status == 1
+
+
+def test_a_wal_without_its_shm_is_unknown(companion, tmp_path, monkeypatch, capsys):
+    """Defect: a clone whose WAL has no -shm reads as file mode or as a manifest without the WAL's commits."""
+    read_only_clone(companion, tmp_path, monkeypatch, wal_only(companion_body("v2"), keep_shm=False))
+    status, manifest, err = manifest_of(capsys, companion)
+    assert (status, manifest) == (1, None)
+    assert "unknown" in err
+    from evermatter.vault_store import readonly
+
+    with pytest.raises(cli_fence.StoreFenceRefusal) as refused:
+        cli_fence.require("cell-media-manifest", companion)
+    assert refused.value.code == readonly.UNKNOWN

@@ -204,8 +204,12 @@ def read_meta(conn: sqlite3.Connection) -> dict[str, str]:
 
 def read_store_meta(path: Path) -> dict[str, str] | None:
     """The marker keys of the store at ``path``; None when no store there can be read."""
+    from . import readonly
+
     try:
-        with closing(connection.open_head_reader(path)) as reader:
+        # The read-only opener: a backup Job's read-only clone must read its own claim, or it reads as displaced.
+        reader, _ = readonly.open_reader(path)
+        with closing(reader):
             return read_meta(reader)
     except (connection.CollectionStoreError, sqlite3.Error, OSError):
         return None

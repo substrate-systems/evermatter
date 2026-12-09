@@ -204,7 +204,10 @@ def _stored_row(vault_root: Path, statement: str) -> tuple | None:
             if error.code == "COLLECTION_STORE_SCHEMA_PENDING":
                 return None
             raise
-    reader, found = connection._open_read_only(path, connection.BUSY_TIMEOUT_MS)
+    from . import readonly
+
+    # The one read-only opener, so a read-only clone's mode reads as it is or as unknown, never as file mode.
+    reader, found = readonly.open_reader(path)
     with closing(reader):
         if found < schema.VAULT_STORE_SCHEMA_VERSION:
             return None

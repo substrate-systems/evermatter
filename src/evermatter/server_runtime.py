@@ -182,11 +182,8 @@ def initialize_runtime(
     _migrate_file_mode_at_first_start(vault_root)
     if cloud_cell.cloud_mode_enabled():
         from . import cell_lease
-        from .vault_store import mode
 
-        # File mode keeps the cell's unleased write path; only the store needs the fence and lease.
-        if mode.store_mode_active(vault_root):
-            cell_lease.embed("serve", vault_root)
+        cell_lease.embed_in_store_mode("serve", vault_root)
     availability.require_servable(vault_root)
     source_schema = schema.load_source_schema(vault_root)
     log.info("vault=%s source_types=%s", vault_root, source_schema.source_types)
