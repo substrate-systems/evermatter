@@ -1,0 +1,73 @@
+"""Disable and enable (design D10; task 3.1): change the pack's disabled mark, then apply the one switch rule.
+
+Neither operation touches a collection, a row, a view, a vocabulary entry or a skill that the user mapped. A skill that a
+pack created changes only through ``switch.apply``, which writes a status where the page still carries the last status a
+pack operation wrote.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from . import record as record_mod
+from . import switch
+from .errors import PackError
+
+DISABLE, ENABLE = "disable", "enable"
+
+
+def disable(root: Path, pack_id: str) -> dict[str, Any]:
+    """Mark ``pack_id`` disabled and switch its created skills off; the data stays."""
+    return _set_mark(Path(root), pack_id, DISABLE)
+
+
+def enable(root: Path, pack_id: str) -> dict[str, Any]:
+    """Clear the disabled mark of ``pack_id``; its skills return to the status their pack file declares unless a part is held."""
+    return _set_mark(Path(root), pack_id, ENABLE)
+
+
+def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
+    record = record_mod.read(root)
+    entry = _installed(record, pack_id, action)
+    pack = switch.kept_pack(root, entry)
+    target = record_mod.DISABLED if action == DISABLE else record_mod.INSTALLED
+    changed = entry.state != target
+    entry.state = target
+    # The mark is recorded before any status is written, so a stop between the two leaves a record that a rerun of either
+    # operation brings back in line, never a page that the record would later call a hand edit.
+    record = record_mod.write(root, record) if changed else record
+    entry = record.packs[pack_id]
+    summary = switch.apply(root, entry, pack, why=f"pack {pack.id} {entry.version}: {action}")
+    record_mod.write(root, record)
+    return _result(pack.title, action, changed, summary)
+
+
+def _installed(record: record_mod.Record, pack_id: str, action: str) -> record_mod.PackRecord:
+    entry = record.pack(pack_id)
+    if entry is None:
+        installed = ", ".join(sorted(record.packs)) or "none"
+        raise PackError("PACK_NOT_INSTALLED", f"no pack named {pack_id!r} is installed (installed: {installed}).",
+                        f"Pass the id of an installed pack to pack.{action}.", pack=pack_id)
+    if entry.state not in (record_mod.INSTALLED, record_mod.DISABLED):
+        raise PackError("PACK_NOT_SETTLED", f"{entry.id} {entry.version} is still {entry.state}, so its skills are not switched yet.",
+                        f"Run pack.install again with the same source and plan_id to finish it, then call pack.{action}.",
+                        pack=pack_id, state=entry.state)
+    return entry
+
+
+def _result(title: str, action: str, changed: bool, summary: dict[str, Any]) -> dict[str, Any]:
+    written, held, kept = summary["written"], summary["held"], summary["left_alone"]
+    if action == DISABLE:
+        outcome = (f"Switched off {title}: its skills leave the catalogue and capture routing. "
+                   "Every collection, row, view and vocabulary entry stays and reads as before; pack.enable switches it back on."
+                   if changed or written else f"{title} is already switched off; nothing changed.")
+    elif held:
+        outcome = (f"{title} is enabled, but its skills stay off: {', '.join(held)} differs from the collection it was mapped onto. "
+                   "Review the held part to switch them on.")
+    else:
+        outcome = (f"Switched on {title}: its skills carry the status their pack file declares."
+                   if changed or written else f"{title} is already switched on; nothing changed.")
+    if kept:
+        outcome += f" {len(kept)} skill(s) keep the status you set by hand: {', '.join(item['path'] for item in kept)}."
+    return {"outcome": outcome, "held": held, "diagnostics": {"switch": summary}}

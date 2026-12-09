@@ -1931,6 +1931,94 @@ def test_a_withheld_capture_method_resolves_like_a_missing_one(vault: Path) -> N
     assert released is not None and released.ref == METHOD_REF
 
 
+SKILL_METHOD = "Knowledge Base/Skills/dock-capture/SKILL.md"
+SKILL_METHOD_ID = "72222222-2222-4222-8222-222222222222"
+SKILL_METHOD_REF = memory_refs.memory_ref(SKILL_METHOD_ID)
+
+
+def _write_skill_method(root: Path, *, status: str | None = None) -> None:
+    page = root / SKILL_METHOD
+    page.parent.mkdir(parents=True, exist_ok=True)
+    marker = f"status: {status}\n" if status else ""
+    page.write_text(
+        "---\n"
+        f"exomem_id: {SKILL_METHOD_ID}\n"
+        "name: dock-capture\n"
+        "description: Capture a dock incident.\n"
+        f"{marker}"
+        "---\n\n# Dock capture\n\n1. Name the bay.\n",
+        encoding="utf-8",
+    )
+
+
+def test_a_switched_off_skill_is_no_capture_method_until_its_status_is_live(vault: Path) -> None:
+    from evermatter import capture_method, lifecycle_statuses
+
+    _write_skill_method(vault)
+    assert capture_method.resolve(vault, SKILL_METHOD) == capture_method.CaptureMethod(
+        path=SKILL_METHOD, ref=SKILL_METHOD_REF, title="Dock capture"
+    )
+
+    _write_skill_method(vault, status=lifecycle_statuses.pack_status_for_class("retired"))
+    assert capture_method.resolve(vault, SKILL_METHOD) is None
+    assert capture_method.resolution(vault, SKILL_METHOD).switched_off
+
+    _write_skill_method(vault, status=lifecycle_statuses.pack_status_for_class("live"))
+    assert capture_method.resolve(vault, SKILL_METHOD) is not None
+
+
+def test_a_retired_page_that_is_no_skill_still_resolves_as_a_method(vault: Path) -> None:
+    """Only a skill page is switched off; any other page keeps naming how to capture."""
+    from evermatter import capture_method
+
+    _write_method_page(vault)
+    page = vault / METHOD
+    page.write_text(page.read_text(encoding="utf-8").replace("status: active", "status: retired"), encoding="utf-8")
+
+    assert capture_method.resolve(vault, METHOD_REF) is not None
+
+
+def test_a_switched_off_skill_reads_like_a_missing_one_to_a_caller_who_may_not_read_it(vault: Path) -> None:
+    from test_governance_egress import _external
+    from test_working_set_withheld_twins import _withhold
+
+    from evermatter import capture_method, lifecycle_statuses
+    from evermatter.governance import principal
+
+    _write_skill_method(vault, status=lifecycle_statuses.pack_status_for_class("retired"))
+    _withhold(vault, SKILL_METHOD, ceiling=0)
+
+    with principal.request_scope(_external()):
+        withheld = capture_method.resolution(vault, SKILL_METHOD)
+        missing = capture_method.resolution(vault, f"{SKILL_METHOD}.gone")
+    with principal.request_scope(principal.owner_principal(surface="library")):
+        released = capture_method.resolution(vault, SKILL_METHOD)
+
+    assert withheld == missing == capture_method.Resolution(None)
+    assert released.switched_off
+
+
+def test_a_routed_write_names_no_method_while_its_skill_is_off_and_inspection_says_why(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from evermatter import capture_method, commands, lifecycle_statuses
+
+    declared = f"[[{SKILL_METHOD.removesuffix('.md')}]]"
+    _write_skill_method(vault)
+    assert capture_method.resolve(vault, declared) is not None  # the declaration names the page while it is on
+    _write_skill_method(vault, status=lifecycle_statuses.pack_status_for_class("retired"))
+    claims = _INCIDENT_CLAIMS + _INCIDENT_MATCH + f'capture:\n  method: "{declared}"\n'
+    evidence = _incident_vault(vault, monkeypatch, "maximal", claims=claims)
+
+    written = _remember_failure(vault, evidence, "Pallet bay mislabeled", "pallet-bay")
+
+    routing = _terminal_routing(written["creation"]["records_routing"])
+    assert routing is not None and routing["collection"] == INCIDENTS and "method" not in routing
+    inspection = commands.op_record_memory(vault, action="inspect", collection=INCIDENTS)
+    (finding,) = [item for item in inspection["diagnostics"] if item["code"] == "CAPTURE_METHOD_UNAVAILABLE"]
+    assert "switched off" in finding["reason"] and "pack.enable" in finding["reason"]
+
+
 def test_a_capture_method_title_is_bounded_and_carries_no_link(vault: Path) -> None:
     from evermatter import capture_method
 

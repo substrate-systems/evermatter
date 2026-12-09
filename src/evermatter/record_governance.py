@@ -3188,6 +3188,12 @@ def _inspection_templates(
             )
 
 
+_CAPTURE_SWITCHED_OFF = (
+    "declared capture method is a skill that is switched off; give its page a status whose class is live, "
+    "or run pack.enable when a pack installed it"
+)
+
+
 def _inspection_capture(
     root: Path, manifest: collections.CollectionManifest, diagnostics: list[dict[str, str]],
     *, policy: Any | None = None, authorize_path: Callable[[str], bool] | None = None,
@@ -3202,10 +3208,11 @@ def _inspection_capture(
     from . import capture_method
 
     readable = authorize_path or (lambda path: _authorize(root, path, policy=policy))
-    if capture_method.resolve(root, manifest.capture_method, readable=readable) is None:
-        diagnostics.append(
-            {"code": "CAPTURE_METHOD_UNAVAILABLE", "reason": "declared capture method is unavailable"}
-        )
+    resolved = capture_method.resolution(root, manifest.capture_method, readable=readable)
+    if resolved.method is None:
+        # Only a page this caller may read reaches `switched_off`, so the finding adds nothing about a withheld one.
+        reason = _CAPTURE_SWITCHED_OFF if resolved.switched_off else "declared capture method is unavailable"
+        diagnostics.append({"code": "CAPTURE_METHOD_UNAVAILABLE", "reason": reason})
 
 
 def _inspection_audit(audit: Any) -> dict[str, Any]:

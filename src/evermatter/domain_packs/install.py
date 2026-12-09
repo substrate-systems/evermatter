@@ -104,6 +104,7 @@ def _execute(root: Path, opened: OpenedSource, plan: Plan, record: record_mod.Re
     except OpError as refusal:
         # A store that is still publishing the last create refuses the next one as busy. The record names the landed
         # parts, so the install ends here as a resumable pause and a rerun continues; any other refusal is raised.
+        # It never waits and retries: a wait inside a store-thread command would stall the store's own thread.
         if refusal.code != BUSY_CODE:
             raise
         return run.paused()
