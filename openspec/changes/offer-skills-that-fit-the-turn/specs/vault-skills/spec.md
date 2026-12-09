@@ -42,7 +42,7 @@ The skills extension SHALL list a skill only when its `SKILL.md` release reaches
 ### Requirement: A skill name outside the Agent Skills format is an owner finding
 
 Inspection SHALL report a visible skill whose `name` is outside the Agent Skills name format as an owner finding that says clients cannot list it.
-It SHALL also report, each as an owner finding, a description past 1,024 characters, a folder past the extension's 512 files and 16 MiB, and a skill over a Claude client's lower limits — 100 skills a server, 100 KB a file, 400 KB a skill, a refused file type — naming the limit, that recall and `read_page` still offer it, and the fix.
+It SHALL also report, each as an owner finding, a description past 1,024 characters, a folder past the extension's 512 files and 16 MiB, more than 100 live skills, the number a Claude client lists per server, and a skill over a scanned connector's lower limits — 100 KB a file, 400 KB a skill, a refused file type — naming the limit, that recall and `read_page` still offer it, and the fix. A scanned-connector finding SHALL say that a server added with `claude mcp add` is not scanned and loads the skill.
 
 #### Scenario: A badly named skill is reported
 
