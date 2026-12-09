@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from .. import activation_manifest, find_corpus, reserved_paths, state_migration, state_paths
 from .. import structured_collections as collections
+from ..cli_ops import target_unavailable
 from ..kbdir import managed_join
 from . import companions, membership, policy
 from .decisions import Decision, decide
@@ -666,7 +667,7 @@ def _require_target(
     except BoundaryUnavailable:
         pass
     # One answer for a withheld, an absent and a read-only target, decided from scope sets alone.
-    raise ValueError("WRITE_REFUSED: target is unavailable")
+    raise target_unavailable()
 
 
 def require_create(root: Path, path: str, *, replace_existing: bool = False, directory: bool = False) -> None:
@@ -750,7 +751,7 @@ def inbox_destination(root: Path, folder: str, leaf: str) -> str | None:
                     return target
     except BoundaryUnavailable:
         pass
-    raise ValueError("WRITE_REFUSED: target is unavailable")
+    raise target_unavailable()
 
 
 def require_target(root: Path, path: str) -> None:
@@ -854,7 +855,7 @@ def require_write(
     folder = _capture_destination(current, path) if current is not None else None
     if ceiling is None and folder is None:
         return
-    refused = ValueError("WRITE_REFUSED: target is unavailable")
+    refused = target_unavailable()
     # Portable aliases could expose hidden collision state. All writers use
     # the configured folder spelling; choosing that spelling costs no content.
     if folder is not None and not path.startswith(f"{folder}/"):

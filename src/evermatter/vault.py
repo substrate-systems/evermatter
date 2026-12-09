@@ -53,6 +53,7 @@ from . import (
     stack_sites,
     view_lag,
 )
+from .cli_ops import target_unavailable
 from .held_fs import vault_name_key
 from .kbdir import (
     IMPORT_STAGE_DIRNAME,
@@ -7785,7 +7786,7 @@ def _validate_batch_write_access(
                 rel = target.resolve().relative_to(vault_resolved).as_posix()
             except (ValueError, OSError) as error:
                 # No host path: callers copy this text into replies an agent reads.
-                raise ValueError("WRITE_REFUSED: target is unavailable") from error
+                raise target_unavailable() from error
             if target == write.path:
                 if roles.get(rel) == "compiled-history":
                     from . import compiled_history
@@ -7794,7 +7795,7 @@ def _validate_batch_write_access(
                 # Only owner-validated exact leaves inherit their bound primary's admission.
                 if rel in primary_bound_paths and primary_admission is not None:
                     if not primary_admission(rel):
-                        raise ValueError("WRITE_REFUSED: target is unavailable")
+                        raise target_unavailable()
                 elif roles.get(rel) == vocabulary_auxiliaries.SOURCE_IMPORT_RECEIPT:
                     # The sealed manifest binds this create-only receipt to its
                     # exact Source. The caller still needs to be able to create that Source.
