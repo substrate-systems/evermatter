@@ -339,6 +339,22 @@ def test_a_recap_whose_about_names_no_page_commits_and_names_what_it_skipped(vau
     assert "'project:harbor'" in result["warnings"][0]
 
 
+def test_a_recap_links_a_page_named_by_its_short_id(vault: Path) -> None:
+    """search_memory hands out short ids beside refs; an agent that passes one keeps the link."""
+    from evermatter import page_names
+
+    reference = _write_note(vault, "lamp-research", "22222222-2222-4222-8222-222222222222")
+    short_id = page_names.read_identity(vault, "Knowledge Base/Notes/Insights/lamp-research.md").id
+    with request_scope(owner_principal(surface="mcp")):
+        result = _record(vault, about=[short_id, "zzzzzzz.zzzz"])
+        stored = episode_recovery.EpisodeInputOwner(vault)._store().read(episode_model.episode_id(KEY))
+
+    assert result["revision"] == 1
+    assert result["about_skipped"] == 1
+    assert result["warnings"] == [episode_memory.about_refused_warning(("zzzzzzz.zzzz",))]
+    assert stored["state"]["input_revisions"][0]["evidence"]["about"] == [reference]
+
+
 def test_record_mints_a_key_when_the_client_holds_none(vault: Path) -> None:
     with request_scope(owner_principal(surface="mcp")):
         result = _record(vault, episode=None)

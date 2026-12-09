@@ -37,6 +37,8 @@ from . import (
     episode_nudge,
     freshness,
     memory_refs,
+    page_ids,
+    page_names,
     query_log,
     recap_folder,
     request_budget,
@@ -81,13 +83,37 @@ LEDGER_FULL_WARNING = (
     "Record the next recap without `episode` to start a new key."
 )
 
+def _about_page_refs(vault_root: Path, about: Any) -> Any:
+    """`about` with each short page id (`abcdefg.hijk`) replaced by its page's memory ref.
+
+    search_memory and read_page hand agents a short id beside the ref, and agents pass either. An id
+    that names no page, or several, stays as written, so the recap skips it and names it.
+    """
+    if not isinstance(about, (list, tuple)):
+        return about
+    resolved: list[Any] = []
+    for entry in about:
+        raw = entry.strip() if isinstance(entry, str) else None
+        if raw is not None and page_ids.is_page_id(raw):
+            try:
+                # No title fallback: a page without a stored identity has no memory ref to link.
+                path = page_names.resolve_page(vault_root, raw, field="about", resolver_for=lambda: None)
+            except (page_names.AmbiguousTitle, ValueError):
+                path = None
+            owner = memory_refs.read_reference_owner(vault_root, vault_root / path) if path else None
+            if owner:
+                entry = memory_refs.memory_ref(owner)
+        resolved.append(entry)
+    return resolved
+
+
 def about_refused_warning(refused: tuple[str, ...]) -> str:
     """The warning for `about` entries that name no page, with each one named."""
     named = ", ".join(repr(ref[:80]) for ref in refused)
     return (
-        f"This recap committed without `about` {named}: about takes page refs "
-        f"({memory_refs.REF_PREFIX}<id>) from recall_context or search_memory, and a project anchor "
-        "or a map ref names no page."
+        f"This recap committed without `about` {named}: about takes pages, by ref "
+        f"({memory_refs.REF_PREFIX}<id>) or short id, from recall_context or search_memory, and a "
+        "project anchor or a map ref names no page."
     )
 
 
@@ -491,7 +517,7 @@ def record(
         "client": client,
     }
     original_recap = episode_capture.prepare(
-        episode=episode, about=about, when=when, audience=audience, **fields
+        episode=episode, about=_about_page_refs(vault_root, about), when=when, audience=audience, **fields
     )
     request_id = writer_lease.active_mutation_request_id()
     retry = writer_lease._active_capture_preparation_retry() if request_id is not None else None
