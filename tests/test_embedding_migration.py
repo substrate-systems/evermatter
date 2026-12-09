@@ -1443,19 +1443,22 @@ def test_a_pass_holds_no_more_memory_per_page_as_the_vault_grows(preseeded_world
     assert (peak_large - peak_small) / (400 - 100) < 4 * 1024
 
 
-def test_a_pass_reports_its_totals_as_unknown_until_its_walk_ends(preseeded_world) -> None:
+def test_a_pass_reports_an_estimate_but_no_totals_while_it_walks(preseeded_world, monkeypatch) -> None:
     vault, _log, _loads = preseeded_world
+    monkeypatch.setattr(recall_migration, "BATCH_CHUNKS", 1)  # one page a batch, so the walk spans batches
     plan = recall_migration.plan(vault)
     assert plan is not None
     during_walk: list[dict] = []
 
-    def observe_first_batch() -> bool:
+    def observe_each_batch() -> bool:
         during_walk.append(recall_migration.status(vault))
         return False
 
-    assert recall_migration.build(vault, plan, should_stop=observe_first_batch)
+    assert recall_migration.build(vault, plan, should_stop=observe_each_batch)
 
-    first = during_walk[0]
-    assert (first["paths_total"], first["chunks_pending"], first.get("eta_seconds")) == (None, None, None)
+    assert (during_walk[0]["paths_total"], during_walk[0]["chunks_pending"]) == (None, None)
+    walking = [status for status in during_walk if status["paths_total"] is None]
+    assert all(status["chunks_pending"] is None for status in walking)
+    assert any(isinstance(status["eta_seconds"], int) for status in walking)
     final = recall_migration.status(vault)
     assert (final["paths_total"], final["paths_done"], final["chunks_pending"]) == (len(_PAGES), len(_PAGES), 0)

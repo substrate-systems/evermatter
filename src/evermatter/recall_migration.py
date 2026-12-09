@@ -219,7 +219,9 @@ def _coverage_incomplete(vault_root: Path, active: Any, pages: Iterable[tuple[Pa
     return False
 
 
-def _initial_build_due(vault_root: Path, active: Any) -> bool:
+def _initial_build_due(
+    vault_root: Path, active: Any, pages: Iterable[tuple[Path, Any]] | None = None
+) -> bool:
     """Whether a serving sidecar in the recall encoder's own space still waits for
     the initial build: no pointer is published and it does not cover the vault.
 
@@ -227,7 +229,7 @@ def _initial_build_due(vault_root: Path, active: Any) -> bool:
     """
     if index_paths.active_sidecar_name(vault_root) is not None:
         return False
-    return _coverage_incomplete(vault_root, active, _eligible_pages(vault_root))
+    return _coverage_incomplete(vault_root, active, _eligible_pages(vault_root) if pages is None else pages)
 
 
 def plan(vault_root: Path) -> MigrationPlan | None:
@@ -363,8 +365,13 @@ def _pass(
     seen: set[str] = set()
     units_seen: set[str] = set()
     # The walk streams: a batch is encoded and written as soon as it fills, so the pass holds one
-    # batch of pages, never the vault. Its totals are unknown until the walk ends.
+    # batch of pages, never the vault. Its page and chunk totals are unknown until the walk ends;
+    # until then the estimate comes from the share of candidate files walked, which a listing
+    # counts without reading a page.
     _update(vault_root, paths_total=None, paths_done=0, chunks_pending=None, eta_seconds=None)
+    files_total = sum(1 for md in index_paths.iter_index_markdown(vault_root) if index_paths.is_embeddable_path(md))
+    files_walked = 0
+    walk_started = time.monotonic()
     encoded_paths = 0
     total = 0
     settled = 0  # pages the new sidecar already holds as they are now
@@ -395,6 +402,9 @@ def _pass(
                 encoded_paths += 1
             offset += count
         _note_progress(vault_root, len(flat), time.monotonic() - started, done=len(chunk_batch) + settled)
+        if files_walked and files_walked < files_total:
+            elapsed = time.monotonic() - walk_started
+            _update(vault_root, eta_seconds=round(elapsed / files_walked * (files_total - files_walked)))
         chunk_batch.clear()
         chunk_size = settled = 0
         return True
@@ -426,6 +436,7 @@ def _pass(
     for md in index_paths.iter_index_markdown(vault_root):
         if not index_paths.is_embeddable_path(md):
             continue
+        files_walked += 1
         page = find_module._CACHE.get(md, vault_root)
         if page is None or not access.is_indexable(vault_root, page.rel_path):
             continue
@@ -510,15 +521,14 @@ def _note_progress(vault_root: Path, chunks: int, seconds: float, *, done: int) 
         status = _STATUS.setdefault(_key(vault_root), {})
         status["chunks_encoded"] = int(status.get("chunks_encoded") or 0) + chunks
         status["encode_seconds"] = float(status.get("encode_seconds") or 0.0) + seconds
-        # A walk that has not ended has no pending count, and no estimate to derive from it.
+        # A walk that has not ended has no pending count; its pass keeps the estimate from the walk.
         pending = status.get("chunks_pending")
         status["chunks_pending"] = None if pending is None else max(0, int(pending) - chunks)
         status["paths_done"] = int(status.get("paths_done") or 0) + done
         rate = status["chunks_encoded"] / status["encode_seconds"] if status["encode_seconds"] else 0.0
         status["seconds_per_1k_chunks"] = round(1000.0 / rate, 1) if rate else None
-        status["eta_seconds"] = (
-            round(status["chunks_pending"] / rate) if rate and status["chunks_pending"] is not None else None
-        )
+        if status["chunks_pending"] is not None:
+            status["eta_seconds"] = round(status["chunks_pending"] / rate) if rate else None
         status["updated_at"] = time.time()
 
 
@@ -767,10 +777,20 @@ def disk_status(vault_root: Path) -> dict[str, Any]:
         # Live writes give an initial build's serving sidecar the build's own
         # space; the job resumes that build only by plan()'s rule.
         described["same_space_as_serving"] = identity == serving
+        walk = _eligible_pages(vault_root)
+        counted = 0
+
+        def counting(pages: Iterator[tuple[Path, Any]]) -> Iterator[tuple[Path, Any]]:
+            nonlocal counted
+            for item in pages:
+                counted += 1
+                yield item
+
         if described["same_space_as_serving"]:
-            described["resumes"] = _initial_build_due(vault_root, active)
+            # The coverage check stops at the first uncovered page; the count goes on from there.
+            described["resumes"] = _initial_build_due(vault_root, active, counting(walk))
         result["building"] = described
-        result["paths_total"] = sum(1 for _page in _eligible_pages(vault_root))
+        result["paths_total"] = counted + sum(1 for _page in walk)
         break
     return result
 
