@@ -559,8 +559,17 @@ A store-mode vault SHALL import a collection that still lives in files through t
 - **THEN** it refuses in one line with `VAULT_STORE_CLI_REFUSED` and names `maintenance.collections`
 
 #### Scenario: Store mode does not wait for file collections
-- **WHEN** an owner runs `store-mode migrate` on a file-mode vault that holds a file collection
-- **THEN** the vault enters store mode, and the result names the collection and `maintenance.collections`
+- **WHEN** an owner runs `store-mode migrate` on a file-mode vault that has a collection store and holds a file collection
+- **THEN** the vault enters store mode, and the result's `file_collections` names the collection and `maintenance.collections`
+
+#### Scenario: The default migration does not wait for a blocked collection
+- **WHEN** the default migration runs on a file-mode vault that has no collection store, and one file collection fails its proof
+- **THEN** the vault enters store mode with a collection store that routes no collection
+- **AND** the `collections` report names the blocked collection with its failed check, and the result names each file collection and `maintenance.collections`
+
+#### Scenario: The owner's store-mode migration still needs a collection store
+- **WHEN** an owner runs `store-mode migrate` on a file-mode vault that has no collection store
+- **THEN** it refuses and names `collections migrate`
 
 ### Requirement: A change to the schema overlay settles the registry state in the background
 In store mode, a commit that changes a source of the schema overlay (a page under `_Schema/` or the access policy file) SHALL record its revision and return without deriving every page again. A background job SHALL then derive the stored pages again, one bounded transaction per batch, and SHALL record the overlay revision that the derived rows reflect. Status SHALL report `rebuilding` with the target revision while the rows reflect an older overlay, `current` when they reflect the latest, and `unknown` when no record says or the record of the last overlay change cannot be read, and SHALL count the overlay paths that wait for the projector or a hold. No batch of the job SHALL take the vault's mutation boundary, and a batch SHALL run only while no derivation intent is due. A batch and its cursor SHALL commit together, so a kill leaves the rows behind the store and never ahead of it, and the next start SHALL resume at the cursor. The job SHALL run on the store thread's scheduler and SHALL add no thread. The same job SHALL give a store that an older build set up the derived tables that this build adds: until it has created them and derived every page, status SHALL report `unknown` with `owner_schema` as `behind`, and a reader of rows that the store does not hold yet SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` and SHALL NOT answer as if no row matched. The job SHALL record the tables it creates, so a rollback drops them.
