@@ -2,7 +2,7 @@
 
 ### Requirement: Stored Identifiers Move to the Product Name Without Data Loss
 
-Note identity, references, the import package, local state paths and new Cloud resources SHALL take the `evermatter` name. Existing Cloud names SHALL keep their spelling. Every reader SHALL accept both names before any writer emits the new one. Stored data SHALL move only on an explicit request (the owner's for a personal vault, the operator's per-cell run for Cloud), and each move SHALL be reversible without losing an edit. Protocol and derivation constants SHALL keep their bytes.
+Note identity, references, the import package and machine-local state paths SHALL move to the `evermatter` name. Every reader SHALL accept both names before any writer emits the new one. Stored data SHALL move only on an explicit request (the owner's for a personal vault, the operator's per-cell run for Cloud), and each move SHALL be reversible without losing an edit. Protocol and derivation constants SHALL keep their bytes.
 
 #### Scenario: A vault from before the rename keeps working
 
@@ -32,6 +32,20 @@ Note identity, references, the import package, local state paths and new Cloud r
 
 - **WHEN** the import package is renamed
 - **THEN** stored session records still decrypt, cell tokens still verify, derived ids are unchanged and old backups still verify
+
+### Requirement: Cloud Names That Stored Objects Fix Keep Their Spelling
+
+New Cloud resources SHALL take the `evermatter` name, except that a new label or annotation key SHALL join `exomem.io/`, so that every selector and admission rule reads one domain. Existing Cloud names SHALL keep their spelling, except the image provenance assets, the image-family predicate type and the product metrics, which SHALL move readers first. The four hosted scheduler metric names SHALL keep their spelling until a v2 of the hosted-schedules contract.
+
+#### Scenario: Release recovery reads both receipt prefixes
+
+- **WHEN** recovery runs against a release cut before the provenance assets moved
+- **THEN** it finds and verifies the `exomem-image-*` receipts as it does the `evermatter-image-*` ones
+
+#### Scenario: Verification accepts either predicate type
+
+- **WHEN** an image carries a family attestation under either image-family predicate type
+- **THEN** the release verifier and the image admission policies accept it, and an image with neither is refused
 
 ## MODIFIED Requirements
 
