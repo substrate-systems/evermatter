@@ -412,8 +412,9 @@ CANDIDATES = "candidates"
 STATS_REBUILT = "stats_rebuilt"
 PAGES_TOKENIZED = "pages_tokenized"
 UNIT_PARENTS_INTERPRETED = "unit_parents_interpreted"
-#: Collection views whose release the store decided afresh, and those it served from a kept decision
-#: (`OperationAuthorization.projection_decision`): a loss of sharing shows as decisions without kept hits.
+#: Collection views whose release the store decided afresh, and those it served from a kept
+#: decision (`OperationAuthorization.projection_decision`): a loss of sharing shows as
+#: decisions without kept hits.
 VIEWS_DECIDED = "views_decided"
 VIEWS_KEPT = "views_kept"
 
