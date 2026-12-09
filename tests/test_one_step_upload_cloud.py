@@ -74,7 +74,7 @@ def _save_source(app, key, upload):
 
 def test_a_sizeless_call_on_a_cell_mints_the_capped_ticket_at_once(cell, monkeypatch):  # noqa: F811
     key, app, _ = cell
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "1024")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "1024")
 
     reply = _save_source(app, key, {"filename": "recording.bin"})
 
@@ -87,7 +87,7 @@ def test_a_sizeless_call_on_a_cell_mints_the_capped_ticket_at_once(cell, monkeyp
 
 def test_a_declared_over_cap_size_is_refused_on_the_cell_naming_cap_and_size(cell, monkeypatch):  # noqa: F811
     key, app, _ = cell
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "1024")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "1024")
 
     refused = _save_source(app, key, {"filename": "x.bin", "size_bytes": 2048})
 
@@ -99,7 +99,7 @@ def test_a_declared_over_cap_size_is_refused_on_the_cell_naming_cap_and_size(cel
 
 def test_an_over_cap_send_on_the_cell_is_refused_and_the_ticket_still_works(cell, monkeypatch):  # noqa: F811
     key, app, _ = cell
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "1024")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "1024")
     reply = _save_source(app, key, {"filename": "x.bin"})
     token = reply["diagnostics"]["token"]
     send = {"Authorization": "Bearer " + token}
@@ -144,7 +144,7 @@ def test_the_served_line_keeps_the_file_through_the_gateway(cell, tmp_path, monk
 @needs_shell
 def test_the_line_refuses_an_over_cap_file_before_a_byte_moves(cell, tmp_path, monkeypatch):  # noqa: F811
     key, app, _ = cell
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "1024")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "1024")
     file = tmp_path / "big.bin"
     file.write_bytes(b"x" * 2048)
     reply = _save_source(app, key, {"filename": file.name, "size_bytes": 64})
