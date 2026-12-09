@@ -39,8 +39,20 @@ ARGON2_SALT = bytes(range(0x60, 0x70))
 ARGON2_MEMORY_KIB = 65536
 ARGON2_ITERATIONS = 3
 ARGON2_LANES = 4
+# The accepted Argon2id bounds (inclusive), defined once: the validator, the refusal reasons and the
+# upper-bound case below all read them, so a changed bound cannot leave a stale copy.
+ARGON2_BOUNDS = {
+    "memory_cost_kib": (65536, 262144),
+    "iterations": (3, 8),
+    "lanes": (4, 8),
+}
 # The upper end of the accepted bounds: a client that treats a bound as exclusive fails this case.
-ARGON2_UPPER_BOUND = {"memory_cost_kib": 262144, "iterations": 8, "lanes": 8}
+ARGON2_UPPER_BOUND = {name: high for name, (_, high) in ARGON2_BOUNDS.items()}
+ARGON2_MEMORY_REASON = "memory_cost_kib must be from {} to {} KiB".format(
+    *ARGON2_BOUNDS["memory_cost_kib"]
+)
+ARGON2_ITERATIONS_REASON = "iterations must be from {} to {}".format(*ARGON2_BOUNDS["iterations"])
+ARGON2_LANES_REASON = "lanes must be from {} to {}".format(*ARGON2_BOUNDS["lanes"])
 PASSWORD_CHALLENGE = bytes(range(0xC0, 0xE0))
 SIGNIN_CHALLENGE = bytes(range(0xA0, 0xC0))
 RECOVERY_CODE_BYTES = bytes(range(0x00, 0x10))
@@ -305,12 +317,12 @@ def validate_argon2_parameters(parameters: dict[str, int]) -> None:
     version = parameters["version"]
     salt_length = parameters["salt_length"]
     output_length = parameters["output_length"]
-    if not 65536 <= memory <= 262144:
-        raise ValueError("memory_cost_kib must be from 65536 to 262144 KiB")
-    if not 3 <= iterations <= 8:
-        raise ValueError("iterations must be from 3 to 8")
-    if not 4 <= lanes <= 8:
-        raise ValueError("lanes must be from 4 to 8")
+    if not ARGON2_BOUNDS["memory_cost_kib"][0] <= memory <= ARGON2_BOUNDS["memory_cost_kib"][1]:
+        raise ValueError(ARGON2_MEMORY_REASON)
+    if not ARGON2_BOUNDS["iterations"][0] <= iterations <= ARGON2_BOUNDS["iterations"][1]:
+        raise ValueError(ARGON2_ITERATIONS_REASON)
+    if not ARGON2_BOUNDS["lanes"][0] <= lanes <= ARGON2_BOUNDS["lanes"][1]:
+        raise ValueError(ARGON2_LANES_REASON)
     if version != 0x13:
         raise ValueError("version must be 0x13")
     if salt_length != 16:
@@ -552,9 +564,12 @@ def render_vectors() -> dict[str, object]:
     )
     password_upper_bound_cases = [
         {
-            "name": "upper_bound_m262144_t8_p8",
+            "name": "upper_bound_m{memory_cost_kib}_t{iterations}_p{lanes}".format(
+                **ARGON2_UPPER_BOUND
+            ),
             "input": password_composed,
-            "normalised_utf8_hex": password_composed.encode("utf-8").hex(),
+            "normalised_input": normalised_password,
+            "normalised_utf8_hex": normalised_password.encode("utf-8").hex(),
             "salt_hex": ARGON2_SALT.hex(),
             "memory_cost_kib": upper_bound_parameters["memory_cost_kib"],
             "iterations": upper_bound_parameters["iterations"],
@@ -749,18 +764,38 @@ def render_vectors() -> dict[str, object]:
     inner_layer_key = derive_cell_key(ROOT_KEY, "evermatter/lock/v1/content/inner-layer")
     media_bundle_key = derive_cell_key(ROOT_KEY, "evermatter/lock/v1/content/media-bundle")
 
-    memory_reason = "memory_cost_kib must be from 65536 to 262144 KiB"
-    iterations_reason = "iterations must be from 3 to 8"
-    lanes_reason = "lanes must be from 4 to 8"
+    memory_reason = ARGON2_MEMORY_REASON
+    iterations_reason = ARGON2_ITERATIONS_REASON
+    lanes_reason = ARGON2_LANES_REASON
     refused_parameter_specs = [
         ("memory_below_floor", {"memory_cost_kib": 8192}, memory_reason),
-        ("memory_above_cap", {"memory_cost_kib": 262145}, memory_reason),
+        (
+            "memory_above_cap",
+            {"memory_cost_kib": ARGON2_UPPER_BOUND["memory_cost_kib"] + 1},
+            memory_reason,
+        ),
         ("iterations_below_floor_t1", {"iterations": 1}, iterations_reason),
-        ("iterations_below_floor_t2", {"iterations": 2}, iterations_reason),
-        ("iterations_above_cap_t9", {"iterations": 9}, iterations_reason),
+        (
+            f"iterations_below_floor_t{ARGON2_BOUNDS['iterations'][0] - 1}",
+            {"iterations": ARGON2_BOUNDS["iterations"][0] - 1},
+            iterations_reason,
+        ),
+        (
+            f"iterations_above_cap_t{ARGON2_UPPER_BOUND['iterations'] + 1}",
+            {"iterations": ARGON2_UPPER_BOUND["iterations"] + 1},
+            iterations_reason,
+        ),
         ("lanes_below_floor_p1", {"lanes": 1}, lanes_reason),
-        ("lanes_below_floor_p3", {"lanes": 3}, lanes_reason),
-        ("lanes_above_cap_p9", {"lanes": 9}, lanes_reason),
+        (
+            f"lanes_below_floor_p{ARGON2_BOUNDS['lanes'][0] - 1}",
+            {"lanes": ARGON2_BOUNDS["lanes"][0] - 1},
+            lanes_reason,
+        ),
+        (
+            f"lanes_above_cap_p{ARGON2_UPPER_BOUND['lanes'] + 1}",
+            {"lanes": ARGON2_UPPER_BOUND["lanes"] + 1},
+            lanes_reason,
+        ),
         ("obsolete_version", {"version": 0x10}, "version must be 0x13"),
         ("salt_length_15", {"salt_length": 15}, "salt length must be 16 bytes"),
         ("salt_length_17", {"salt_length": 17}, "salt length must be 16 bytes"),
@@ -770,9 +805,9 @@ def render_vectors() -> dict[str, object]:
     refused_parameter_cases = []
     for name, overrides, reason in refused_parameter_specs:
         parameters = {
-            "memory_cost_kib": 65536,
-            "iterations": 3,
-            "lanes": 4,
+            "memory_cost_kib": ARGON2_MEMORY_KIB,
+            "iterations": ARGON2_ITERATIONS,
+            "lanes": ARGON2_LANES,
             "version": 0x13,
             "salt_length": 16,
             "output_length": 32,
@@ -900,9 +935,9 @@ def render_vectors() -> dict[str, object]:
             "compatibility_cases": password_compatibility_cases,
             "upper_bound_cases": password_upper_bound_cases,
             "accepted_parameter_bounds": {
-                "memory_cost_kib": [65536, 262144],
-                "iterations": [3, 8],
-                "lanes": [4, 8],
+                "memory_cost_kib": list(ARGON2_BOUNDS["memory_cost_kib"]),
+                "iterations": list(ARGON2_BOUNDS["iterations"]),
+                "lanes": list(ARGON2_BOUNDS["lanes"]),
                 "version_hex": "13",
                 "salt_length_bytes": 16,
                 "output_length_bytes": 32,

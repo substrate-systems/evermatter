@@ -483,6 +483,7 @@
         "memory_cost_kib": 262144,
         "must_accept": true,
         "name": "upper_bound_m262144_t8_p8",
+        "normalised_input": "neutral-test-passphrase-\u00e9",
         "normalised_utf8_hex": "6e65757472616c2d746573742d706173737068726173652dc3a9",
         "output_length_bytes": 32,
         "salt_hex": "606162636465666768696a6b6c6d6e6f",
