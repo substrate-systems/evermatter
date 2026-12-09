@@ -197,9 +197,19 @@ spec:
   groups:
     - name: exomem-protected-executor
       rules:
+        # Each alert also reads the exomem_executor_* names an executor of the previous release serves; those arms drop after the next release.
         - alert: ExomemExecutorRouteErrors
           expr: >-
             (
+              sum(rate(evermatter_executor_restore_permission_total{outcome=~"unavailable|failed"}[{{ $alertWindow }}s]))
+                / sum(rate(evermatter_executor_restore_permission_total[{{ $alertWindow }}s])) > {{ $errorRatio }}
+              or
+              sum(rate(evermatter_executor_import_registration_total{outcome="unavailable"}[{{ $alertWindow }}s]))
+                / sum(rate(evermatter_executor_import_registration_total[{{ $alertWindow }}s])) > {{ $errorRatio }}
+              or
+              sum(rate(evermatter_executor_export_total{outcome="unavailable"}[{{ $alertWindow }}s]))
+                / sum(rate(evermatter_executor_export_total[{{ $alertWindow }}s])) > {{ $errorRatio }}
+              or
               sum(rate(exomem_executor_restore_permission_total{outcome=~"unavailable|failed"}[{{ $alertWindow }}s]))
                 / sum(rate(exomem_executor_restore_permission_total[{{ $alertWindow }}s])) > {{ $errorRatio }}
               or
@@ -215,6 +225,12 @@ spec:
         - alert: ExomemExecutorRouteLatency
           expr: >-
             (
+              histogram_quantile(0.95, sum(rate(evermatter_executor_restore_permission_seconds_bucket[{{ $alertWindow }}s])) by (le)) > {{ $latencyP95 }}
+              or
+              histogram_quantile(0.95, sum(rate(evermatter_executor_import_registration_seconds_bucket[{{ $alertWindow }}s])) by (le)) > {{ $latencyP95 }}
+              or
+              max(histogram_quantile(0.95, sum(rate(evermatter_executor_export_seconds_bucket[{{ $alertWindow }}s])) by (le, step))) > {{ $latencyP95 }}
+              or
               histogram_quantile(0.95, sum(rate(exomem_executor_restore_permission_seconds_bucket[{{ $alertWindow }}s])) by (le)) > {{ $latencyP95 }}
               or
               histogram_quantile(0.95, sum(rate(exomem_executor_import_registration_seconds_bucket[{{ $alertWindow }}s])) by (le)) > {{ $latencyP95 }}

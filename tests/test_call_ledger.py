@@ -175,7 +175,7 @@ def test_a_row_carries_both_the_leaf_and_the_caller_s_wall_clock(
     """`duration_ms` is the leaf; `total_ms` is what the caller waited.
 
     Keeping both is the point: `duration_ms` is what the prose trace and
-    `exomem_tool_duration_ms` have always reported, so redefining it would
+    `evermatter_tool_duration_ms` have always reported, so redefining it would
     silently change a live metric -- but on its own it cannot explain a call
     that was slow *before* the leaf.
     """

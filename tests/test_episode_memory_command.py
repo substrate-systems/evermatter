@@ -1018,7 +1018,7 @@ def test_reference_preparation_respects_existing_waiter_capacity_without_a_busy_
         writer_lease._release_capture_waiter_slot()
     assert failure.value.code == "REFERENCE_PREPARATION_UNAVAILABLE"
     assert failure.value.details["committed"] is False
-    assert "exomem_mutation_busy_total" not in metrics
+    assert "evermatter_mutation_busy_total" not in metrics
     assert _episodes(vault) == []
     monkeypatch.setattr(memory_refs, "_reference_owners_read_only", real_owners)
     assert _reference_record(manager, vault, reference)["revision"] == 1

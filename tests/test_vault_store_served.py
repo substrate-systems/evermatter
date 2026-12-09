@@ -234,7 +234,7 @@ def test_store_occupancy_times_served_work_from_the_take(stored, service, caplog
                for fields in occupancy)
     assert 0 <= entry["cpu_ms"] <= entry["elapsed_ms"] + 1
     assert entry["elapsed_ms"] < (releasing["taken"] - queued_at) * 1000
-    assert any(histogram["name"] == "exomem_store_thread_occupancy_ms"
+    assert any(histogram["name"] == "evermatter_store_thread_occupancy_ms"
                and histogram["labels"] == {"execution": entry["execution"], "site": entry["site"]}
                for histogram in metrics.snapshot()["histograms"])
 

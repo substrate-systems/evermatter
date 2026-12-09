@@ -5569,7 +5569,7 @@ def _effective_idempotency_key(
             try:
                 from . import metrics
 
-                metrics.inc_counter("exomem_idempotency_replays_total", {})
+                metrics.inc_counter("evermatter_idempotency_replays_total", {})
             except Exception:  # noqa: BLE001 - observability must never break a replay
                 pass
 
@@ -6228,7 +6228,7 @@ class LeaseManager:
         try:
             from . import metrics
 
-            metrics.inc_counter("exomem_coordinator_errors_total", {"code": code})
+            metrics.inc_counter("evermatter_coordinator_errors_total", {"code": code})
         except Exception:  # noqa: BLE001 - observability must never break the caller
             pass
 
@@ -6236,7 +6236,7 @@ class LeaseManager:
         try:
             from . import metrics
 
-            metrics.inc_counter("exomem_lease_ops_total", {"op": op, "outcome": outcome})
+            metrics.inc_counter("evermatter_lease_ops_total", {"op": op, "outcome": outcome})
         except Exception:  # noqa: BLE001 - observability must never break the caller
             pass
 

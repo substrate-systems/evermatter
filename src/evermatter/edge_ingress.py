@@ -124,7 +124,7 @@ def _bump_edge_ingress_metric(outcome: str) -> None:
     try:
         from . import metrics
 
-        metrics.inc_counter("exomem_edge_ingress_total", {"outcome": outcome})
+        metrics.inc_counter("evermatter_edge_ingress_total", {"outcome": outcome})
     except Exception:  # noqa: BLE001 - observability must never break a request
         pass
 

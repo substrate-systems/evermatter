@@ -726,7 +726,7 @@ class CallTraceMiddleware(Middleware):
 
         # The wall clock the *caller* experiences: everything this middleware
         # does, not just the leaf. `duration_ms` below measures the leaf alone
-        # (it is what the prose trace and `exomem_tool_duration_ms` have always
+        # (it is what the prose trace and `evermatter_tool_duration_ms` have always
         # reported, and changing that would silently redefine a live metric), so
         # a slow guard or a slow `edit_memory` normalization would sit entirely
         # outside it. The ledger carries both, and the gap between them is
