@@ -219,6 +219,11 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
     )
     assert durations_step["uses"] == "actions/upload-artifact@v4"
     assert durations_step["if"] == "${{ !cancelled() && needs.scope.outputs.full == 'true' }}"
+    # A shard that never finished its session still holds the baseline copy; uploading it would
+    # put cached values back as measured ones.
+    drop_step = job["steps"][job["steps"].index(durations_step) - 1]
+    assert drop_step["if"] == durations_step["if"]
+    assert 'cmp -s .test_durations.json "$EXOMEM_DURATIONS_PATH"' in drop_step["run"]
     assert durations_step["with"]["name"] == (
         f"test-durations-{tier}-py${{{{ matrix.python-version }}}}"
         "-shard-${{ matrix.shard }}"
