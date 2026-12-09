@@ -9,6 +9,7 @@ import time
 from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import get_args
 from uuid import UUID
 
 import pytest
@@ -110,6 +111,18 @@ def test_backup_covers_the_paths_and_excludes_the_restore_drill_reads(job, monke
     assert sorted(excludes) == sorted(STATE_BACKUP_EXCLUDES)
     # Without a media edge, the backed-up paths end the command.
     assert [arg.replace(data, "/data", 1) for arg in backup[-len(BACKUP_PATHS):]] == list(BACKUP_PATHS)
+
+
+def test_cellctl_renders_only_the_retentions_and_restore_point_tag_this_job_accepts(monkeypatch):
+    """cellctl cannot import the product. A copy that drifts renders a Job that refuses its arguments or a tag
+    that no prune keeps."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "infra" / "cellctl" / "src"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "infra" / "key-custodian" / "src"))
+    from cellctl.manifests import RESTORE_POINT_TAG as RENDERED_TAG
+    from cellctl.manifests import BackupRetention
+
+    assert set(get_args(BackupRetention)) == set(cell_backup.RETENTION)
+    assert RENDERED_TAG == cell_backup.RESTORE_POINT_TAG
 
 
 @pytest.mark.parametrize(("retention", "keep"), [
