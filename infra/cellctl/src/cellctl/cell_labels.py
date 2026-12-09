@@ -16,12 +16,17 @@ cells' renders, or a label a Kubernetes controller adds with an arbitrary value.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime
+from itertools import product
 
 from .export_layout import PACK, PAUSE, UPLOAD, VERIFY
 from .exports import ExportRow, ExportSize
 from .imports import ImportRow
 from .manifests import (
+    IMPORT_EXECUTOR_NAME,
+    IMPORT_EXECUTOR_PORT,
+    PLATFORM_NAMESPACE_LABELS,
     RESTORE_HELPER_LABELS,
     CellManifestSpec,
     ResourceSettings,
@@ -74,6 +79,18 @@ def _spec(cell_id: str) -> CellManifestSpec:
     )
 
 
+def _cell_namespaces(cell_id: str) -> list[dict]:
+    """Every shape of a cell's namespace: with and without the label a served media store adds, and with each
+    combination of the labels that only the platform sets, because one selector can name any of them."""
+    namespaces = []
+    for media_edge_access, *platform in product((False, True), repeat=1 + len(PLATFORM_NAMESPACE_LABELS)):
+        namespace = render_cell_namespace(cell_id, media_edge_access=media_edge_access)
+        namespace["metadata"]["labels"].update(
+            {label: "true" for label, present in zip(PLATFORM_NAMESPACE_LABELS, platform, strict=True) if present})
+        namespaces.append(namespace)
+    return namespaces
+
+
 def _documents(spec: CellManifestSpec) -> list[dict]:
     """Every cell write cellctl renders: the serving set and namespace first, then one Job per kind."""
     import_row = ImportRow(_UUID, spec.cell_id, "adopt", 1, 1, "uploaded", _NOW,
@@ -82,8 +99,12 @@ def _documents(spec: CellManifestSpec) -> list[dict]:
                            archive_bytes=1, archive_sha256="a" * 64, archive_version_id="v1")
     size = ExportSize(max_bytes=GIB, part_bytes=GIB, parts=1)
     job_store = {"bucket_name": "backups", "endpoint": _ENDPOINT}
-    namespace = render_cell_namespace(spec.cell_id, media_edge_access=True)
     cell_documents = render_cell_manifests(spec)
+    # A cell the platform selected for import registration renders serving Pods that carry the registration
+    # label; the Jobs carry the same labels either way.
+    registration_documents = render_cell_manifests(replace(
+        spec, enforce_pod_templates=True, protected_executor_namespace="executor",
+        import_registration_url=f"https://{IMPORT_EXECUTOR_NAME}.example.invalid:{IMPORT_EXECUTOR_PORT}/registration"))
     # The restore tooling renders the scratch namespace from the same render, so labels it never carries
     # (such as the media edge access one) stay out of this set.
     scratch_namespace = render_scratch_namespace(
@@ -91,8 +112,8 @@ def _documents(spec: CellManifestSpec) -> list[dict]:
         f"exo-scratch-{spec.cell_id}-01234567", spec.cell_id)
     scratch_restore = json.loads(json.dumps(render_restore_job(spec, **job_store, snapshot_id="a" * 64)))
     scratch_restore["metadata"]["namespace"] = scratch_namespace["metadata"]["name"]
-    return cell_documents + [
-        namespace,
+    return cell_documents + registration_documents + [
+        *_cell_namespaces(spec.cell_id),
         scratch_namespace,
         # The restore tooling's helper Pod (infra/scripts/cloud_restore_manifests.py `helper_pod`) is a plain
         # Pod in a cell or scratch namespace; it shares its labels through this one constant.

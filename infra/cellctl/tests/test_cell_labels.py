@@ -4,13 +4,21 @@ write, so a webhook selector is judged against what a cell Pod, Job or namespace
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 import subprocess
 import sys
 from pathlib import Path
 
 from cellctl.cell_labels import label_sets
-from cellctl.manifests import CELL_JOB_KINDS, JOB_KIND_LABEL
+from cellctl.manifests import (
+    CELL_JOB_KINDS,
+    CLOUD_CELL_LABEL,
+    IMPORT_REGISTRATION_LABEL,
+    JOB_KIND_LABEL,
+    MEDIA_EDGE_ACCESS_LABEL,
+    PLATFORM_NAMESPACE_LABELS,
+)
 
 RESTORE_TOOL = Path(__file__).resolve().parents[2] / "scripts" / "cloud_restore_manifests.py"
 
@@ -88,6 +96,29 @@ def test_the_per_cell_label_keys_are_the_ones_that_differ_between_two_cells_and_
     assert {"job-name", "controller-uid", "controller-revision-hash"} <= per_cell
     # A label with the same value on every cell stays out, so its exact value still decides a selector.
     assert not {"app.kubernetes.io/name", "pod-security.kubernetes.io/enforce", "exomem.io/cell-job"} & per_cell
+
+
+def test_a_cell_namespace_is_rendered_with_every_combination_of_the_labels_a_flag_or_the_platform_adds() -> None:
+    """Defect: a webhook that selects namespaces carrying the platform's import registration or protected
+    exports label, alone or with the media edge label, sees no namespace in the render and passes the check."""
+    optional = {MEDIA_EDGE_ACCESS_LABEL, *PLATFORM_NAMESPACE_LABELS}
+    combinations = {frozenset(chosen) for size in range(len(optional) + 1)
+                    for chosen in itertools.combinations(sorted(optional), size)}
+
+    carried = {frozenset(optional & set(entry["labels"]))
+               for entry in label_sets()["namespaces"] if CLOUD_CELL_LABEL in entry["labels"]}
+
+    assert carried == combinations
+
+
+def test_the_serving_pod_of_a_cell_with_import_registration_is_among_the_object_label_sets() -> None:
+    """Defect: the serving Pods of a cell with import registration carry a label that no other cell Pod has, so
+    a Pod webhook that selects it sees no cell write in the render and passes the check."""
+    serving = [entry["labels"] for entry in label_sets()["objects"]
+               if entry["name"] == "cell pod template" and "app.kubernetes.io/name" in entry["labels"]]
+
+    assert any(labels.get(IMPORT_REGISTRATION_LABEL) == "true" for labels in serving)
+    assert any(IMPORT_REGISTRATION_LABEL not in labels for labels in serving)
 
 
 def test_the_module_prints_the_label_sets_as_json() -> None:

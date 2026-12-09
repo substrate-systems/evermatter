@@ -726,6 +726,39 @@ def test_a_webhook_that_pins_a_label_every_cell_carries_with_another_value_does_
     assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
 
 
+def test_a_webhook_that_selects_a_cell_pod_by_the_import_registration_label_counts(
+    tmp_path: Path, capsys, qualified_upgrade
+) -> None:
+    """Defect: a cell the platform selected for import registration runs serving Pods that carry a label no other
+    cell Pod has; a render without them lets a Fail webhook on that label stay registered through an outage."""
+    registered = webhook_configuration(
+        KYVERNO_RESOURCES, ([""], ["pods"]), failurePolicy="Fail",
+        objectSelector={"matchLabels": {"exomem.io/import-registration": "true"}})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[registered]])
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("labels", [
+    {"exomem.io/import-registration": "true"},
+    {"exomem.io/protected-exports": "true"},
+    {"exomem.io/import-registration": "true", "exomem.io/media-edge-access": "true"},
+    {"exomem.io/import-registration": "true", "exomem.io/protected-exports": "true"},
+], ids=["import registration", "protected exports", "with media edge", "both platform labels"])
+def test_a_webhook_that_selects_a_cell_namespace_by_a_label_the_platform_sets_counts(
+    tmp_path: Path, capsys, qualified_upgrade, labels: dict
+) -> None:
+    """Defect: the platform sets these labels on a cell's namespace after the cell exists, so the render's
+    namespaces lacked them and a Fail webhook that selects such a namespace stayed registered unseen."""
+    selected = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail", namespaceSelector={"matchLabels": labels})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[selected]])
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+
+
 def test_a_webhook_that_selects_the_restore_helper_pod_counts(
     tmp_path: Path, capsys, qualified_upgrade
 ) -> None:

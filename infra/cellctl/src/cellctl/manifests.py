@@ -77,6 +77,10 @@ IMPORT_REGISTRATION_LABEL = "exomem.io/import-registration"
 # volume. cellctl imports no Evermatter runtime, so these literals repeat src/evermatter/cloud_export_protocol.py;
 # a test in tests/test_manifests.py fails when either side moves.
 PROTECTED_EXPORTS_LABEL = "exomem.io/protected-exports"
+# The namespace labels that only the platform sets on a cell's namespace, to select a feature for the cell:
+# cellctl reads them (ClusterObservation) and never renders them, and its admission refuses its own writes of
+# them. `cell_labels` enumerates the namespace shapes that carry each.
+PLATFORM_NAMESPACE_LABELS = (IMPORT_REGISTRATION_LABEL, PROTECTED_EXPORTS_LABEL)
 EXPORT_WORKER_ACCOUNT = "exomem-export-worker"
 EXPORT_AUTHORITY_VOLUME = "export-authority"
 EXPORT_AUTHORITY_DIR = "/run/exomem/export-authority"
