@@ -1017,6 +1017,10 @@ def test_a_protected_export_without_its_key_is_refused_on_the_first_get(tmp_path
     assert list((tmp_path / "out").iterdir()) == []
 
 
+# The typographic quotes PowerShell reads as quote characters (U+201C and U+201D, U+2019).
+LDQ, RDQ, RSQ = "\u201c", "\u201d", "\u2019"
+
+
 def _powershell_advice(monkeypatch, out_dir: Path, endpoint: list[str] | None = None) -> str:
     """The advice this host would print on Windows. `os.name` flips only around the string build."""
     with monkeypatch.context() as windows:
@@ -1026,10 +1030,17 @@ def _powershell_advice(monkeypatch, out_dir: Path, endpoint: list[str] | None = 
 
 
 @pytest.mark.parametrize(("out_dir", "shown"), [
-    (r"C:\Users\me\exports", r"C:\Users\me\exports"),
-    (r"C:\Users\me\My Exports", r"'C:\Users\me\My Exports'"),
-    (r"C:\Users\o'brien\exports", r"'C:\Users\o''brien\exports'"),
-], ids=["plain-path", "path-with-spaces", "path-with-a-single-quote"])
+    (r"C:\Users\you\exports", r"C:\Users\you\exports"),
+    (r"C:\Users\you\My Exports", r'"C:\Users\you\My Exports"'),
+    (r"C:\Users\you\o'brien", '"' + r"C:\Users\you\o'brien" + '"'),
+    (r"C:\Users\you\$home", r"'C:\Users\you\$home'"),
+    (r"C:\Users\you\a`b", r"'C:\Users\you\a`b'"),
+    (r"C:\Users\you\%temp%", r"'C:\Users\you\%temp%'"),
+    (r"C:\Users\you\o'brien$", r"'C:\Users\you\o''brien$'"),
+    (rf"C:\Users\you\{LDQ}quoted{RDQ}", rf"'C:\Users\you\{LDQ}quoted{RDQ}'"),
+    (rf"C:\Users\you\it{RSQ}s$", rf"'C:\Users\you\it{RSQ}{RSQ}s$'"),
+], ids=["plain-path", "path-with-spaces", "path-with-an-apostrophe", "path-with-a-dollar", "path-with-a-backtick",
+        "path-with-percent-signs", "apostrophe-and-dollar", "typographic-double-quotes", "typographic-apostrophe-and-dollar"])
 def test_windows_advice_quotes_the_output_folder_for_powershell(monkeypatch, out_dir, shown):
     advice = _powershell_advice(monkeypatch, Path(out_dir))
 
@@ -1037,8 +1048,8 @@ def test_windows_advice_quotes_the_output_folder_for_powershell(monkeypatch, out
 
 
 @pytest.mark.parametrize(("out_dir", "endpoint", "placeholder", "option"), [
-    ("C:\\exports\nnext", [], "<OUT>", "--out"),
-    ("C:\\exports", ["--api-base-url", "https://cloud.example\r/"], "<API-BASE-URL>", "--api-base-url"),
+    ("C:\\example\\exports\nnext", [], "<OUT>", "--out"),
+    ("C:\\example\\exports", ["--api-base-url", "https://cloud.example\r/"], "<API-BASE-URL>", "--api-base-url"),
 ], ids=["output-folder", "endpoint-value"])
 def test_windows_advice_leaves_out_a_value_it_cannot_quote_and_says_which_to_fill_in(
         monkeypatch, out_dir, endpoint, placeholder, option):
@@ -1060,8 +1071,9 @@ def test_posix_advice_keeps_its_shell_quoting():
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is not installed")
 @pytest.mark.parametrize("out_dir", [
     "plain-folder", "a folder with spaces", "it's here", "it\u2019s here",
-    "$(calc) `x` ; & | <>", "trailing-dollar$",
-], ids=["plain", "spaces", "single-quote", "typographic-quote", "metacharacters", "dollar"])
+    "$(calc) `x` ; & | <>", "trailing-dollar$", "it's $home", "\u201cquoted\u201d folder", "100% done",
+], ids=["plain", "spaces", "single-quote", "typographic-quote", "metacharacters", "dollar", "apostrophe-and-dollar",
+        "typographic-double-quotes", "percent"])
 def test_windows_advice_reaches_a_program_unchanged_through_pwsh(tmp_path, monkeypatch, out_dir):
     """The suggested command, pasted into PowerShell, hands the program the exact values it was built from."""
     echo = tmp_path / "echo_args.py"

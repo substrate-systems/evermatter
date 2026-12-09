@@ -238,10 +238,14 @@ async def _current_export(api: httpx2.AsyncClient, base: str) -> dict:
     return body["export"]
 
 
-# PowerShell expands `$` and backticks inside double quotes, so list2cmdline's quoting is not safe
-# to paste there. A single-quoted literal is inert; only its own quote characters need doubling.
-# These are closed sets fixed by PowerShell's grammar, not a reading of what the owner meant.
+# A token that needs quoting takes double quotes where they are safe, so the paste also works in
+# cmd.exe and Git Bash, which read a single-quoted literal differently from PowerShell. Where double
+# quotes are not safe it takes a PowerShell single-quoted literal, which is inert. These are closed
+# sets fixed by the shells' grammar, not a reading of what the owner meant.
 _POWERSHELL_BARE = frozenset(string.ascii_letters + string.digits + "-_./:=\\")
+# Inside double quotes PowerShell expands `$` and the backtick, cmd.exe expands `%`, and PowerShell
+# reads the typographic double quotes (U+201C, U+201D, U+201E) as quotes that close the string.
+_UNSAFE_IN_DOUBLE_QUOTES = frozenset("$`%“”„")
 # PowerShell reads the typographic single quotes as quotes too, so each is doubled like `'`.
 _POWERSHELL_SINGLE_QUOTES = frozenset("'‘’‚‛")
 # A line break would submit half a command and NUL cannot be pasted. A double quote inside a
@@ -250,15 +254,18 @@ _POWERSHELL_REFUSED = frozenset('\0\r\n"')
 
 
 def _quote_powershell(token: str) -> str:
-    """One command token as a PowerShell literal; ValueError when no safe form exists.
+    """One command token for pasting into PowerShell; ValueError when no safe form exists.
 
     It stays apart from install_hook._quote_windows: that one quotes for cmd.exe, and its
     tests pin its output.
     """
-    if _POWERSHELL_REFUSED & set(token):
+    chars = set(token)
+    if _POWERSHELL_REFUSED & chars:
         raise ValueError("token cannot be written safely for PowerShell")
-    if token and set(token) <= _POWERSHELL_BARE:
+    if token and chars <= _POWERSHELL_BARE:
         return token
+    if not _UNSAFE_IN_DOUBLE_QUOTES & chars:
+        return f'"{token}"'
     doubled = "".join(char * 2 if char in _POWERSHELL_SINGLE_QUOTES else char for char in token)
     return f"'{doubled}'"
 

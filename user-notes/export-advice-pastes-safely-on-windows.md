@@ -1,4 +1,4 @@
 ---
-title: Export advice is safe to paste on Windows
+title: Export advice keeps odd folder names intact
 ---
-On Windows, the commands that Evermatter suggests after an export problem now paste safely into your terminal, even when a folder name has spaces or quotes.
+On Windows, a command that Evermatter suggests after an export problem now keeps a folder name with a dollar sign, a backtick or an apostrophe intact when you paste it into PowerShell.
