@@ -101,6 +101,8 @@ def systemctl(args):
             print(CONFIG.get("control_group", "/user.slice/app.slice/exomem.service"))
         return 0
     if verb == "is-active":
+        if CONFIG.get("running_transient"):
+            return 0 if args[-1] == CONFIG["running_transient"] else 3
         return 0 if state["transient"] == "active" else 3
     if verb == "reset-failed":
         if state["transient"] == "failed":
@@ -383,10 +385,12 @@ def launcher_or_active(which, args):
             save(state)
             print("managed upgrade: the transition failed", file=sys.stderr)
             return 1
-        if CONFIG.get("move_after_stage"):
-            # The owner's move to the new names lands after the switch released the operator lock.
-            moved = subprocess.run([sys.executable, CONFIG["move_after_stage"], "move", "--platform", "Linux"], stdout=sys.stderr, check=False)
-            assert moved.returncode == 0
+        if CONFIG.get("move_during_switch"):
+            # The owner asks for the move to the new names while the switch runs.
+            moved = subprocess.run([sys.executable, CONFIG["move_during_switch"], "move", "--platform", "Linux"], stdout=sys.stderr, check=False)
+            state = load()
+            state["move_returncode"] = moved.returncode
+            save(state)
         print(json.dumps({"ok": True, "phase": "ready", "active": CONFIG["status"]["active"], "handoff": {"standby": "promoted"}}))
         return 0
     if args and args[0].endswith("supervisor-revision.py"):
@@ -424,6 +428,15 @@ def launcher_or_active(which, args):
     if args[:2] == ["-m", "exomem.diarizer_sidecar"]:
         trace("active python " + " ".join(args))
         return 0
+    if args[:1] == ["-"] and CONFIG.get("move_after_name_read") and not state.get("moved"):
+        code = sys.stdin.read()
+        result = subprocess.run([sys.executable, *args], input=code, encoding="utf-8", check=False)
+        if "--runtime-dir" in code:
+            # The owner's move lands once the upgrade has read the unit's runtime and before it locks the names.
+            subprocess.run([sys.executable, CONFIG["move_after_name_read"], "move", "--platform", "Linux"], stdout=sys.stderr, check=True)
+            state["moved"] = True
+            save(state)
+        return result.returncode
     os.execv(sys.executable, [sys.executable, *args])
 
 
@@ -2177,18 +2190,59 @@ def test_an_unattended_upgrade_after_a_move_to_the_new_names_keeps_them(tmp_path
     assert (world.root / "config" / "exomem").is_symlink()
 
 
-def test_an_upgrade_that_a_move_overtakes_stops_before_its_post_switch_steps(tmp_path: Path) -> None:
-    """The upgrade reads the unit's names before it stages, and a move can land after the switch. Fails when the
-    post-switch steps go on with the vanished unit, which wrote the manifest with the default port."""
+def test_a_move_asked_for_during_a_managed_upgrade_waits_for_it(tmp_path: Path) -> None:
+    """The upgrade reads the unit's names before it stages and uses them after the switch. Fails when a move can
+    land in between, which left the post-switch steps on a vanished unit and wrote the manifest with the default
+    port."""
     require_posix_executable_scripts()
     world = _world(tmp_path)
-    world.set(move_after_stage=str(ROOT / "src" / "evermatter" / "install_names.py"))
+    world.set(move_during_switch=str(ROOT / "src" / "evermatter" / "install_names.py"))
 
     result = world.run()
 
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert world.state()["move_returncode"] == 1
+    assert "another installer, upgrade or name move holds its lock" in result.stderr
+    assert world.unit.is_file() and not world.unit.with_name("evermatter.service").exists()
+    assert not (world.root / "config" / "evermatter").exists()
+
+
+def test_an_upgrade_that_read_its_names_before_a_move_changes_nothing(tmp_path: Path) -> None:
+    """Fails when an upgrade stages under names that a move replaced after it read them: its release record would
+    name the old root through the compatibility link, and its post-switch steps a unit that no longer exists."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(move_after_name_read=str(ROOT / "src" / "evermatter" / "install_names.py"))
+
+    result = world.run()
+
+    assert world.state()["moved"] is True
     assert result.returncode != 0
-    assert "moved to the new names while this upgrade ran" in result.stderr
-    assert "bash scripts/upgrade.sh" in result.stderr
-    assert world.unit.with_name("evermatter.service").is_file() and not world.unit.exists()
-    assert (world.root / "config" / "exomem").is_symlink()
-    assert not list((world.root / "config").glob("*/managed-install.json"))
+    assert "after this upgrade read them. Nothing changed" in result.stderr
+    assert world.lines("managed operator") == []
+
+
+def test_a_run_that_started_before_a_move_refuses_a_run_after_it(tmp_path: Path) -> None:
+    """A move changes both the prefix and the id of the default unit's run. Fails when a run after the move checks
+    only its own id under both prefixes, so two runs write one report."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    moved = subprocess.run(
+        [sys.executable, str(ROOT / "src" / "evermatter" / "install_names.py"), "move", "--platform", "Linux"],
+        env=world.env,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+    )
+    assert moved.returncode == 0, moved.stderr + moved.stdout
+    world.set(
+        control_group="/user.slice/app.slice/evermatter.service",
+        running_transient="exomem-unattended-upgrade-exomem.service",
+    )
+
+    result = world.run("--unattended")
+
+    assert result.returncode != 0
+    assert "already running as exomem-unattended-upgrade-exomem.service" in result.stderr
+    assert world.lines("systemd-run") == []

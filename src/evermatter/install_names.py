@@ -42,7 +42,7 @@ CLOUD_IMPORT_CHECKPOINTS = JOURNAL_FOLDERS[1]
 MANAGED_ACTIVE_RECORD = "active.json"
 MANAGED_OPEN_RECORDS = {
     "transition.json": "Finish it with `bash scripts/upgrade.sh --resume`",
-    "stop-intent.json": "Finish the recorded managed stop",
+    "stop-intent.json": "Finish the recorded stop with `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`",
     "launcher-refresh.json": "Finish it with `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`",
 }
 # The lock every managed upgrade, install and `evermatter move-state` takes (service_upgrade, _service-common.sh).
@@ -470,6 +470,15 @@ def _rollback(actions: list) -> list[str]:
     return errors
 
 
+def _unattended_run_units(install: PosixInstall, name: str) -> list[str]:
+    """The transient units an unattended upgrade of this install runs as (scripts/_unattended-upgrade.sh).
+
+    This release's upgrade.sh names the unit `<name>-unattended-upgrade-<id>.service`; earlier releases always
+    used the `exomem` prefix.
+    """
+    return sorted({f"{prefix}-unattended-upgrade-{install.service_id}.service" for prefix in (name, OLD)})
+
+
 def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
     moving = direction == "move"
     src_name, dst_name = (OLD, NEW) if moving else (NEW, OLD)
@@ -509,10 +518,8 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
             print("This install was not moved from the old names, so there is nothing to undo.")
             return 1
     locks = _lock_units(src, dst, runtime)
-    if locks is None:
-        print(
-            "Cannot move this install: another installer or upgrade holds its lock. Let it finish, then ask again."
-        )
+    if isinstance(locks, str):
+        print(f"Cannot {direction} this install: {locks}")
         return 1
     try:
         # Checked under the unit and operator locks, so no install or upgrade can leave a record after this check.
@@ -524,6 +531,16 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
                 print(
                     f"Cannot {direction} this install: the managed service has an unfinished operation "
                     f"({runtime / name}). {finish}, then ask for the {direction} again."
+                )
+                return 1
+        # A run from this release holds the unit's installer lock throughout. One from an earlier release holds the
+        # operator lock only while it stops and stages, so its transient unit is the evidence that it still runs.
+        run_units = _unattended_run_units(src, src_name) if platform == "Linux" else []
+        for run_unit in run_units:
+            if _run(["systemctl", "--user", "is-active", run_unit]).returncode == 0:
+                print(
+                    f"Cannot {direction} this install: an unattended upgrade is running as {run_unit}. Wait for it to "
+                    f"finish (follow it with: journalctl --user -u {run_unit} -f), then ask for the {direction} again."
                 )
                 return 1
         enable_args: list[str] | None = None
@@ -688,6 +705,10 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
                 f"The {direction} failed at activation: {error}. Everything was put back, and the install runs under its old names."
             )
             return 1
+        # A failed run under the old names would stay in the failed-units list, because the next run resets only
+        # its own name. Its journal and the run report keep the outcome.
+        for run_unit in run_units:
+            _run(["systemctl", "--user", "reset-failed", run_unit])
         if moving:
             print("Moved this install to the new names.")
             print(f"Unit: {dst.unit_path}")
@@ -721,11 +742,11 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
 
 def _lock_units(
     src: PosixInstall, dst: PosixInstall, runtime: Path | None = None
-) -> list[int] | None:
-    """Hold both units' installer locks (`<unit>.install.lock`, as install-service.sh takes them).
+) -> list[int] | str:
+    """Hold both units' installer locks (`<unit>.install.lock`, as install-service.sh and upgrade.sh take them).
 
     A managed install's operator lock is held too, so no upgrade runs while its paths move.
-    A symlinked lock path is refused, as the installer refuses it; None means a lock is unavailable.
+    A symlinked lock path is refused, as the installer refuses it. A str is the reason a lock is unavailable.
     """
     if os.name != "posix":
         return []
@@ -735,19 +756,36 @@ def _lock_units(
     paths = [f"{src.unit_path}.install.lock", f"{dst.unit_path}.install.lock"]
     if runtime is not None:
         paths.append(str(runtime / MANAGED_OPERATOR_LOCK))
-    try:
-        src.unit_path.parent.mkdir(parents=True, exist_ok=True)
-        for path in paths:
-            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-            held.append(descriptor)
-            info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise OSError(f"{path} is not an owner-only file of this account")
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+
+    def release(reason: str) -> str:
         for descriptor in held:
             os.close(descriptor)
-        return None
+        return reason
+
+    try:
+        src.unit_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        return release(f"could not create {src.unit_path.parent} ({error.strerror}).")
+    for path in paths:
+        try:
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        except OSError as error:
+            return release(
+                f"could not open its lock file {path} ({error.strerror}); the lock must be a regular file, not a link."
+            )
+        held.append(descriptor)
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return release(
+                f"its lock file {path} is not a regular file that this account owns with mode 0600. "
+                "Give it that owner and mode, then ask again."
+            )
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return release(
+                "another installer, upgrade or name move holds its lock. Let it finish, then ask again."
+            )
     return held
 
 

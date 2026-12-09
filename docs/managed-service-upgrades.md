@@ -240,7 +240,13 @@ Either option starts the run as a transient user unit named
 between the stop and the start. `<name>` is `evermatter` for a new install or one moved to the
 new names, and `exomem` for an install that keeps the old names. The script runs `systemctl --user reset-failed` on that unit
 before each run, and starts it without `--collect`. A run that stops leaves its unit failed
-until the next run resets it. A second run is refused while the first is active.
+until the next run resets it. A second run is refused while the first is active, also when
+the first started under the names from before a move.
+
+A managed upgrade holds the default unit's installer lock until it exits, so the move to the
+new names refuses while an upgrade runs. The move also refuses while an unattended run from
+an earlier release is active. After a move, the move resets a failed run unit under the old
+names; that run's journal and report keep its outcome.
 
 ### Triggers
 

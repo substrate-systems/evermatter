@@ -63,6 +63,7 @@ if [ "$2" = enable ]; then
 fi
 if [ "$2" = disable ]; then rm -f "$enabled"; exit 0; fi
 if [ "$2" = daemon-reload ]; then exit 0; fi
+if [ "$2" = is-active ]; then [ "$(cat "$state" 2>/dev/null)" = active ]; exit $?; fi
 if [ "$2" = start ]; then
   case " ${FAKE_FAIL_START:-} " in *" $service "*) echo failed > "$state"; exit 0 ;; esac
   echo active > "$state"; echo 4242 > "$pidfile"; exit 0
@@ -294,6 +295,9 @@ def test_a_managed_install_moves_with_its_unit_name_and_release_record_and_back(
     assert old.default_service_root.is_symlink()
     calls = linux_env["log"].read_text(encoding="utf-8")
     assert "systemctl --user start evermatter" in calls
+    assert "systemctl --user reset-failed exomem-unattended-upgrade-exomem.service" in calls, (
+        "a failed run under the old names would stay in the failed-units list"
+    )
 
     assert install_names.main(["undo", "--platform", "Linux"]) == 0
 
@@ -306,30 +310,47 @@ def test_a_managed_install_moves_with_its_unit_name_and_release_record_and_back(
     assert not new.unit_path.exists()
 
 
-@pytest.mark.parametrize("blocker", ["open transition", "upgrade running"])
+@pytest.mark.parametrize(
+    ("blocker", "advice"),
+    [
+        ("open transition", "upgrade.sh --resume"),
+        ("upgrade running", "Let it finish"),
+        (
+            "unattended run from before the move",
+            "running as exomem-unattended-upgrade-exomem.service. Wait for it to finish",
+        ),
+        (
+            "shared operator lock",
+            "operator.lock is not a regular file that this account owns with mode 0600",
+        ),
+    ],
+)
 def test_a_managed_move_waits_for_an_open_transition_or_a_running_upgrade(
-    linux_env: dict[str, Path], blocker: str, capsys: pytest.CaptureFixture[str]
+    linux_env: dict[str, Path], blocker: str, advice: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     original = _managed_linux_layout(linux_env)
     runtime = original["runtime"]
     held = None
     if blocker == "open transition":
         (runtime / "transition.json").write_text("{}", encoding="utf-8")
-    else:
+    elif blocker == "upgrade running":
         held = os.open(runtime / "operator.lock", os.O_RDWR | os.O_CREAT, 0o600)
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    elif blocker == "shared operator lock":
+        (runtime / "operator.lock").touch(mode=0o644)
+        (runtime / "operator.lock").chmod(0o644)
+    else:
+        # Only the exact unit of a run that this install's names started is active; the new names' unit is not.
+        (linux_env["state"] / "exomem-unattended-upgrade-exomem.service.state").write_text(
+            "active\n", encoding="utf-8"
+        )
     try:
         assert install_names.main(["move", "--platform", "Linux"]) == 1
     finally:
         if held is not None:
             os.close(held)
 
-    output = capsys.readouterr().out
-    assert (
-        ("upgrade.sh --resume" in output)
-        if blocker == "open transition"
-        else ("Let it finish" in output)
-    )
+    assert advice in capsys.readouterr().out
     assert (linux_env["config"] / "systemd" / "user" / "exomem.service").read_bytes() == original[
         "unit"
     ]
