@@ -396,6 +396,24 @@ def test_transfer_tools_refuse_to_open_443_without_the_private_exceptions_or_a_g
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_chart_guards_exactly_the_namespace_labels_that_only_the_platform_sets() -> None:
+    """Defect: a label that cellctl's render tooling treats as platform-only (PLATFORM_NAMESPACE_LABELS) with no
+    chart guard lets cellctl relabel a cell's namespace; a guard for a label the list omits leaves the upgrade
+    check's namespace shapes without that label. The CEL stays in the chart, so this reads it back."""
+    from cellctl.manifests import PLATFORM_NAMESPACE_LABELS
+
+    policy = _find(_helm_template(), "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
+    guards = [v["expression"] for v in policy["spec"]["validations"]
+              if v["message"].startswith("Only the platform may set or remove a namespace's")]
+
+    # Each guard names exactly one listed label, and each listed label has a guard of its own.
+    assert [sum(f"'{label}'" in guard for label in PLATFORM_NAMESPACE_LABELS) for guard in guards] == (
+        [1] * len(PLATFORM_NAMESPACE_LABELS))
+    assert {label for label in PLATFORM_NAMESPACE_LABELS if any(f"'{label}'" in guard for guard in guards)} == set(
+        PLATFORM_NAMESPACE_LABELS)
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_cellctl_admission_policy_pins_every_object_cellctl_writes_to_what_it_renders() -> None:
     # Security MED-1: the policy pins NetworkPolicies, the Secret, the PVC,
     # the quota and pod-template placement to cellctl's own renderer, and

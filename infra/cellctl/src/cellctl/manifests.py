@@ -80,6 +80,7 @@ PROTECTED_EXPORTS_LABEL = "exomem.io/protected-exports"
 # The namespace labels that only the platform sets on a cell's namespace, to select a feature for the cell:
 # cellctl reads them (ClusterObservation) and never renders them, and its admission refuses its own writes of
 # them. `cell_labels` enumerates the namespace shapes that carry each.
+# The platform chart's admission guards name the same labels; a chart test fails when the two disagree.
 PLATFORM_NAMESPACE_LABELS = (IMPORT_REGISTRATION_LABEL, PROTECTED_EXPORTS_LABEL)
 EXPORT_WORKER_ACCOUNT = "exomem-export-worker"
 EXPORT_AUTHORITY_VOLUME = "export-authority"
