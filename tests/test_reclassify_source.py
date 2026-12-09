@@ -2495,6 +2495,9 @@ def test_completed_paged_report_stores_held_evidence_only_privately(
         except OpError as error:
             assert error.code == "RECLASSIFICATION_PREVIEW_WARMING", error.code
             summary = {"state": "running"}
+        except request_budget.ReadBudgetExhausted:
+            # A poll that meets the job's own commit: MCP and REST answer it as warming with retry_after.
+            summary = {"state": "running"}
         if summary.get("state") != "running":
             break
         assert time.monotonic() < deadline

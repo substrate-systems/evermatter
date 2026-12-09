@@ -787,7 +787,11 @@ def source_preview_status(
             # Capture liveness before the SQLite snapshot. A later commit can retire the
             # worker while this reader still sees its old RUNNING row.
             registered = _registered_job(run_id) is not None
-            with _store(vault_root, create=False, bounded=True) as conn:
+            # The job's own writes close their connection after each commit, which checkpoints the WAL under
+            # an exclusive lock; a reader that waits for nothing meets that close and answers busy.
+            with _store(
+                vault_root, create=False, bounded=True, busy_seconds=_SOURCE_PREVIEW_SQLITE_WAIT_SECONDS,
+            ) as conn:
                 conn.execute("BEGIN")
                 row = conn.execute(
                     "SELECT * FROM jobs WHERE run_id = ? AND mode = ? AND flags = ?",
