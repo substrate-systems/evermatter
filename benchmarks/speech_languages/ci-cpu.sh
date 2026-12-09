@@ -170,19 +170,22 @@ if [ "$CASE_SET" = map ]; then
                 || log "map $kind on $name failed; the summary reports what ran"
         done
     done
-    baseline=()
+    MAP_FILES=$(ls "$RUNS"/map-*.jsonl 2>/dev/null || true)
+    [ -n "$MAP_FILES" ] || die "no map run files were written"
+    map_score() { # [baseline files...]: map-summary.json over every map file
+        "$PY" -I "$BENCH/run.py" map-score --cases "${BUILT_DIRS[@]}" --runs $MAP_FILES ${1:+--baseline "$@"} \
+            --out "$RUNS/map-summary.json" > "$RUNS/map-summary.txt" 2>&1 || true
+    }
+    map_score  # scored before the baseline runs, so a timeout in S0-cpu still ships parts 1 to 3
     case "$MAP_BASELINE" in
         rerun)
             dir="$ROOT/cases/heldout-2"
             run_arm "$STANDIN_BENCH" A0 S0-cpu "$dir" "$(scope_in_dir "$dir")" --force-sequential
-            mapfile -t baseline < <(ls "$RUNS"/heldout-2-S0-cpu-*.jsonl 2>/dev/null || true) ;;
+            mapfile -t baseline < <(ls "$RUNS"/heldout-2-S0-cpu-*.jsonl 2>/dev/null || true)
+            [ "${#baseline[@]}" -gt 0 ] && map_score "${baseline[@]}" ;;
         skip) ;;
         *) die "MAP_BASELINE is rerun or skip, not $MAP_BASELINE" ;;
     esac
-    MAP_FILES=$(ls "$RUNS"/map-*.jsonl 2>/dev/null || true)
-    [ -n "$MAP_FILES" ] || die "no map run files were written"
-    "$PY" -I "$BENCH/run.py" map-score --cases "${BUILT_DIRS[@]}" --runs $MAP_FILES \
-        ${baseline[@]:+--baseline "${baseline[@]}"} --out "$RUNS/map-summary.json" > "$RUNS/map-summary.txt" 2>&1 || true
     CASE_SET="$CASE_SET" ONLY="$ONLY" THREADS="$THREADS" MAPS="$MAPS" SETTINGS="$SETTINGS" \
         MAP_BASELINE="$MAP_BASELINE" HEAD="$HEAD" BASE="$BASE" python3 - "$RUNS/suite.json" <<'EOF'
 import json, os, sys
