@@ -1755,7 +1755,7 @@ def released_listing(
     can type, and each one it missed leaked. Every page name the reader gets is the path that ``released_path`` resolved
     it to, never the stored text: a name can carry text that resolution ignores, such as everything after a `#`.
     ``log.md`` is the scaffold's head and, for each stored entry that ``withholds`` passes and whose names are
-    released, its date and page (`_released_log`). In a `root` vault every link keeps its full path, not the short form.
+    released, its date and page (`_released_log`).
 
     An index is the shipped scaffold page of its kind, refreshed with counts over only the pages that ``keep`` admits,
     so that its rows name only types and folders that hold such a page. The stored page adds only the list items of
@@ -1763,7 +1763,7 @@ def released_listing(
     code, names no folder, and that ``withholds`` passes, with every name released, rebuilt as its leading date and
     those names (`_released_item`). Hand-written text never reaches the reader. ``released_path`` takes a name's
     spellings, as written and under the managed root, and returns the released page it answers to, or None.
-    ``keep`` decides vault-relative paths.
+    ``keep`` decides vault-relative paths. In a `root` vault an index's links keep their full path, not the short form.
     In file mode the listing stays as stored: file mode has no page cut, and D15 retires it (task 6.2).
     """
     from .vault_store import mode
@@ -1825,12 +1825,9 @@ def released_listing(
             built = _with_released_subfolder_rows(built, owners, owned.notes_by_subfolder)
         return built
 
-    built = _rewritten_in_place(text, _rewrite)
-    if kbdir.bound().layout is kbdir.Layout.ROOT:
-        # A `root` vault's short link is the shortest text that no other file shares, withheld files included, so its
-        # length would tell the reader that a withheld page has the same name. The full path names the page alone.
-        return built
-    return render_wikilinks_for_vault(built, vault_root)
+    # A `root` vault's short link is the shortest text that no other file shares, withheld files included, so its
+    # length would tell the reader that a withheld page has the same name. The full path names the page alone.
+    return render_wikilinks_for_vault(_rewritten_in_place(text, _rewrite), vault_root, shorten=False)
 
 
 def _holding(folders: Mapping[Path, Mapping[str, int]]) -> dict[Path, dict[str, int]]:

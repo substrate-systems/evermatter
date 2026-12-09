@@ -806,8 +806,8 @@ def test_a_restricted_listing_carries_no_hand_written_text_of_the_stored_page(st
         "#### LEAKDEEP (4)\n\n"
         "### LEAKHEADING — unregistered (2)\n\n"
         "- LEAKNAME (3) — tricky (5) — row\n"
-        "- [[{kb}/Sources/Papers/Open study]] opens an item\n  LEAKCONTINUATION carried on\n\n"
-    ).format(kb=kb)
+        f"- [[{kb}/Sources/Papers/Open study]] opens an item\n  LEAKCONTINUATION carried on\n\n"
+    )
     listings = {
         f"{kb}/index.md": (
             "---\nsummary: LEAKFM about Withheld study\n---\n"
@@ -945,4 +945,40 @@ def test_a_restricted_root_vault_listing_does_not_shorten_a_link_around_a_withhe
         external = invoke_command(read_memory, stored_root, path="index.md")["body"]
 
     assert "- 2026-01-01 — [[Sources/Papers/Open study]]\n" in external
-    assert "Sealed" not in external
+    assert "sealed" not in external.casefold()
+
+
+def _withhold_secret_tag_from_external(root):
+    governance = policy.governance_root(root)
+    (governance / "scopes").mkdir(parents=True)
+    (governance / "rules").mkdir()
+    (governance / "scopes" / "secret.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Secret\ntags: ["secret"]\n'
+    )
+    (governance / "rules" / "secret-external.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n"
+        'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\naudience: external\nceiling: 0\n'
+    )
+
+
+def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(stored_root):  # noqa: F811
+    """The listing looked an item's name up by full path or bare name only, so it dropped an item that a `root`
+    vault's writer had linked by the end of its path, although the reader may read the page."""
+    _withhold_secret_tag_from_external(stored_root)
+    index = "# Index\n\n## Recent activity\n\n- 2026-01-01 — [[Papers/Open study]]\n"
+    bound = preview._BOUND.get()[1]
+    write.commit(bound, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut("Sources/Papers/Open study.md", b"# Open study\n"),
+            write.PagePut("Sources/Books/Open study.md", b"# Open study\n"),
+            write.PagePut("Insights/Withheld.md", b"---\ntags: [secret]\n---\n# Withheld\n"),
+            write.PagePut("index.md", index.encode()),
+        ),
+    ))
+    settle(stored_root, bound)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored_root, path="index.md")["body"]
+
+    assert "- 2026-01-01 — [[Sources/Papers/Open study]]\n" in external

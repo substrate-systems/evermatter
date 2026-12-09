@@ -11342,16 +11342,18 @@ def _names_a_page(target: str) -> bool:
 
 
 def render_wikilink_target(
-    target: str, vault_root: Path, *, resolver: WikilinkResolver | None = None
+    target: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool = True
 ) -> str:
     """Render a canonical target for the detected Obsidian vault root.
 
     A `root` vault gets the shortest text that names the page alone (`WikilinkResolver.short_link`); a
     `nested` vault keeps its vault-rooted or KB-relative form. `resolver` is the writer's own, which holds the
-    pages it is about to write; a `root` vault without it reads the process-shared resolver.
+    pages it is about to write; a `root` vault without it reads the process-shared resolver. ``shorten=False``
+    keeps a `root` vault's full path: the short form counts every file, so text for a reader who may not see
+    them all must not use it.
     """
     if kbdir.bound().layout is Layout.ROOT:
-        if not _names_a_page(target):
+        if not shorten or not _names_a_page(target):
             return target
         page, separator, anchor = target.partition("#")
         if resolver is None:
@@ -11379,7 +11381,7 @@ def written_link_target(
 
 
 def render_wikilinks_for_vault(
-    text: str, vault_root: Path, *, resolver: WikilinkResolver | None = None
+    text: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool = True
 ) -> str:
     """Render canonical wikilinks in generated Markdown for this vault root.
 
@@ -11394,14 +11396,15 @@ def render_wikilinks_for_vault(
         inner = full[2:-2]
         target, separator, alias = inner.partition("|")
         if (
-            resolver is None
+            shorten
+            and resolver is None
             and kbdir.bound().layout is Layout.ROOT
             and _names_a_page(target.strip())
         ):
             from . import find
 
             resolver = find.shared_resolver(vault_root)
-        rendered = render_wikilink_target(target.strip(), vault_root, resolver=resolver)
+        rendered = render_wikilink_target(target.strip(), vault_root, resolver=resolver, shorten=shorten)
         if rendered == target.strip():
             continue
         replacement = f"[[{rendered}|{alias}]]" if separator else f"[[{rendered}]]"
