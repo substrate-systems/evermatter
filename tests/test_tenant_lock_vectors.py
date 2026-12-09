@@ -70,6 +70,7 @@ def test_upper_bound_password_case_is_accepted_and_reproduced() -> None:
             }
         )
         assert case["must_accept"] is True
+        assert case["normalised_input"].encode("utf-8").hex() == case["normalised_utf8_hex"]
         output = tenant_lock_vectors.argon2id_derive(
             bytes.fromhex(case["normalised_utf8_hex"]),
             case["memory_cost_kib"],
