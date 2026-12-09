@@ -780,30 +780,30 @@ def test_traefik_rollout_can_replace_the_hostport_pod_on_one_node() -> None:
 # src/exomem-gateway/server.ts validateGatewayEnvironment and cloud-config.ts),
 # plus DATABASE_URL for its own Postgres role and the port the chart probes.
 GATEWAY_ENV = {
-    "EXOMEM_CONTROL_PLANE_KEY",
-    "EXOMEM_PUBLIC_BASE_URL",
-    "EXOMEM_CELL_PROTOCOL_VERSION",
-    "EXOMEM_GATEWAY_CONTROL_HOSTNAME",
-    "EXOMEM_GATEWAY_INTERNAL_ORIGIN",
-    "EXOMEM_GATEWAY_TRUSTED_INGRESS_SOURCE_HEADER",
-    "EXOMEM_GATEWAY_TRUSTED_INGRESS_SOURCE_VALUE",
-    "EXOMEM_CLOUD_MCP_URL",
-    "EXOMEM_CLOUD_MCP_PATH",
-    "EXOMEM_CLOUD_CELL_TOKEN_KEY",
-    "EXOMEM_CLOUD_ENABLED",
-    "EXOMEM_MARKETPLACE_REVIEWER_ACCESS_ENABLED",
+    "EVERMATTER_CONTROL_PLANE_KEY",
+    "EVERMATTER_PUBLIC_BASE_URL",
+    "EVERMATTER_CELL_PROTOCOL_VERSION",
+    "EVERMATTER_GATEWAY_CONTROL_HOSTNAME",
+    "EVERMATTER_GATEWAY_INTERNAL_ORIGIN",
+    "EVERMATTER_GATEWAY_TRUSTED_INGRESS_SOURCE_HEADER",
+    "EVERMATTER_GATEWAY_TRUSTED_INGRESS_SOURCE_VALUE",
+    "EVERMATTER_CLOUD_MCP_URL",
+    "EVERMATTER_CLOUD_MCP_PATH",
+    "EVERMATTER_CLOUD_CELL_TOKEN_KEY",
+    "EVERMATTER_CLOUD_ENABLED",
+    "EVERMATTER_MARKETPLACE_REVIEWER_ACCESS_ENABLED",
     "DATABASE_URL",
-    "EXOMEM_GATEWAY_PORT",
+    "EVERMATTER_GATEWAY_PORT",
     # automate-cloud-releases D5: the hold and the upstream timeouts.
-    "EXOMEM_CLOUD_HOLD_BUDGET_SECONDS",
-    "EXOMEM_CLOUD_HOLD_INTERVAL_MS",
-    "EXOMEM_CLOUD_HOLD_JITTER_MS",
-    "EXOMEM_CLOUD_HOLD_RETRY_AFTER_SECONDS",
-    "EXOMEM_CLOUD_HOLD_MAX",
-    "EXOMEM_CLOUD_HOLD_MAX_PER_TENANT",
-    "EXOMEM_CLOUD_CONNECT_TIMEOUT_MS",
-    "EXOMEM_CLOUD_UPSTREAM_TIMEOUT_SECONDS",
-    "EXOMEM_CLOUD_UPSTREAM_IDLE_SECONDS",
+    "EVERMATTER_CLOUD_HOLD_BUDGET_SECONDS",
+    "EVERMATTER_CLOUD_HOLD_INTERVAL_MS",
+    "EVERMATTER_CLOUD_HOLD_JITTER_MS",
+    "EVERMATTER_CLOUD_HOLD_RETRY_AFTER_SECONDS",
+    "EVERMATTER_CLOUD_HOLD_MAX",
+    "EVERMATTER_CLOUD_HOLD_MAX_PER_TENANT",
+    "EVERMATTER_CLOUD_CONNECT_TIMEOUT_MS",
+    "EVERMATTER_CLOUD_UPSTREAM_TIMEOUT_SECONDS",
+    "EVERMATTER_CLOUD_UPSTREAM_IDLE_SECONDS",
 }
 
 
@@ -825,26 +825,26 @@ def test_the_cloud_gateway_renders_exactly_the_substrate_gateway_env_contract() 
     values = yaml.safe_load((PLATFORM_CHART / "values.validation.yaml").read_text(encoding="utf-8"))
     gateway = values["cloudGateway"]
     hostname = gateway["hostname"]
-    assert env["EXOMEM_GATEWAY_CONTROL_HOSTNAME"]["value"] == hostname
-    assert env["EXOMEM_CLOUD_MCP_PATH"]["value"] == "/mcp"
-    assert env["EXOMEM_CLOUD_MCP_URL"]["value"] == f"https://{hostname}/mcp"
-    assert env["EXOMEM_CELL_PROTOCOL_VERSION"]["value"] == "1"
-    assert env["EXOMEM_PUBLIC_BASE_URL"]["value"] == gateway["publicBaseUrl"]
-    assert env["EXOMEM_GATEWAY_INTERNAL_ORIGIN"]["value"] == (
+    assert env["EVERMATTER_GATEWAY_CONTROL_HOSTNAME"]["value"] == hostname
+    assert env["EVERMATTER_CLOUD_MCP_PATH"]["value"] == "/mcp"
+    assert env["EVERMATTER_CLOUD_MCP_URL"]["value"] == f"https://{hostname}/mcp"
+    assert env["EVERMATTER_CELL_PROTOCOL_VERSION"]["value"] == "1"
+    assert env["EVERMATTER_PUBLIC_BASE_URL"]["value"] == gateway["publicBaseUrl"]
+    assert env["EVERMATTER_GATEWAY_INTERNAL_ORIGIN"]["value"] == (
         "http://exomem-cloud-gateway.exomem-cloud.svc.cluster.local:8080"
     )
-    assert env["EXOMEM_GATEWAY_PORT"]["value"] == "8080"
-    assert env["EXOMEM_CLOUD_ENABLED"] == {
-        "name": "EXOMEM_CLOUD_ENABLED", "value": "true",
+    assert env["EVERMATTER_GATEWAY_PORT"]["value"] == "8080"
+    assert env["EVERMATTER_CLOUD_ENABLED"] == {
+        "name": "EVERMATTER_CLOUD_ENABLED", "value": "true",
     }
     # Ordinary Cloud accounts remain enabled; the separate reviewer authority
     # requires an explicit opt-in after the matched service/schema rollout.
-    assert env["EXOMEM_MARKETPLACE_REVIEWER_ACCESS_ENABLED"] == {
-        "name": "EXOMEM_MARKETPLACE_REVIEWER_ACCESS_ENABLED", "value": "false",
+    assert env["EVERMATTER_MARKETPLACE_REVIEWER_ACCESS_ENABLED"] == {
+        "name": "EVERMATTER_MARKETPLACE_REVIEWER_ACCESS_ENABLED", "value": "false",
     }
     # Secrets come from Secrets. The cell token key is the same Secret entry
     # cellctl reads as its current key (64 hex characters).
-    assert env["EXOMEM_CLOUD_CELL_TOKEN_KEY"]["valueFrom"]["secretKeyRef"] == {
+    assert env["EVERMATTER_CLOUD_CELL_TOKEN_KEY"]["valueFrom"]["secretKeyRef"] == {
         "name": "exomem-cloud-cell-token-key",
         "key": "current",
     }
@@ -852,25 +852,25 @@ def test_the_cloud_gateway_renders_exactly_the_substrate_gateway_env_contract() 
     cellctl_env = {e["name"]: e for e in cellctl["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert (
         cellctl_env["CELLCTL_CELL_TOKEN_KEY_CURRENT"]["valueFrom"]["secretKeyRef"]
-        == env["EXOMEM_CLOUD_CELL_TOKEN_KEY"]["valueFrom"]["secretKeyRef"]
+        == env["EVERMATTER_CLOUD_CELL_TOKEN_KEY"]["valueFrom"]["secretKeyRef"]
     )
-    assert "secretKeyRef" in env["EXOMEM_CONTROL_PLANE_KEY"]["valueFrom"]
+    assert "secretKeyRef" in env["EVERMATTER_CONTROL_PLANE_KEY"]["valueFrom"]
     assert "secretKeyRef" in env["DATABASE_URL"]["valueFrom"]
     # automate-cloud-releases D5: each hold and timeout value reaches the gateway from
     # its chart value; the hold ships off (budget 0) until the client timeouts are measured.
     defaults = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text(encoding="utf-8"))["cloudGateway"]
     hold, upstream = defaults["hold"], defaults["upstream"]
-    assert {name: env[name]["value"] for name in GATEWAY_ENV if name.startswith(("EXOMEM_CLOUD_HOLD_",
-            "EXOMEM_CLOUD_CONNECT_", "EXOMEM_CLOUD_UPSTREAM_"))} == {
-        "EXOMEM_CLOUD_HOLD_BUDGET_SECONDS": str(hold["budgetSeconds"]),
-        "EXOMEM_CLOUD_HOLD_INTERVAL_MS": str(hold["intervalMs"]),
-        "EXOMEM_CLOUD_HOLD_JITTER_MS": str(hold["jitterMs"]),
-        "EXOMEM_CLOUD_HOLD_RETRY_AFTER_SECONDS": str(hold["retryAfterSeconds"]),
-        "EXOMEM_CLOUD_HOLD_MAX": str(hold["max"]),
-        "EXOMEM_CLOUD_HOLD_MAX_PER_TENANT": str(hold["maxPerTenant"]),
-        "EXOMEM_CLOUD_CONNECT_TIMEOUT_MS": str(upstream["connectTimeoutMs"]),
-        "EXOMEM_CLOUD_UPSTREAM_TIMEOUT_SECONDS": str(upstream["timeoutSeconds"]),
-        "EXOMEM_CLOUD_UPSTREAM_IDLE_SECONDS": str(upstream["idleSeconds"]),
+    assert {name: env[name]["value"] for name in GATEWAY_ENV if name.startswith(("EVERMATTER_CLOUD_HOLD_",
+            "EVERMATTER_CLOUD_CONNECT_", "EVERMATTER_CLOUD_UPSTREAM_"))} == {
+        "EVERMATTER_CLOUD_HOLD_BUDGET_SECONDS": str(hold["budgetSeconds"]),
+        "EVERMATTER_CLOUD_HOLD_INTERVAL_MS": str(hold["intervalMs"]),
+        "EVERMATTER_CLOUD_HOLD_JITTER_MS": str(hold["jitterMs"]),
+        "EVERMATTER_CLOUD_HOLD_RETRY_AFTER_SECONDS": str(hold["retryAfterSeconds"]),
+        "EVERMATTER_CLOUD_HOLD_MAX": str(hold["max"]),
+        "EVERMATTER_CLOUD_HOLD_MAX_PER_TENANT": str(hold["maxPerTenant"]),
+        "EVERMATTER_CLOUD_CONNECT_TIMEOUT_MS": str(upstream["connectTimeoutMs"]),
+        "EVERMATTER_CLOUD_UPSTREAM_TIMEOUT_SECONDS": str(upstream["timeoutSeconds"]),
+        "EVERMATTER_CLOUD_UPSTREAM_IDLE_SECONDS": str(upstream["idleSeconds"]),
     }
     assert hold["budgetSeconds"] == 0
 
@@ -882,11 +882,11 @@ def test_cloud_reviewer_access_requires_an_explicit_boolean_switch(enabled: str)
         "--set", f"cloudGateway.marketplaceReviewerAccessEnabled={enabled}",
     ))
     assert set(env) == GATEWAY_ENV
-    assert env["EXOMEM_CLOUD_ENABLED"]["value"] == "true"
-    assert env["EXOMEM_MARKETPLACE_REVIEWER_ACCESS_ENABLED"]["value"] == enabled
+    assert env["EVERMATTER_CLOUD_ENABLED"]["value"] == "true"
+    assert env["EVERMATTER_MARKETPLACE_REVIEWER_ACCESS_ENABLED"]["value"] == enabled
     baseline = _gateway_env(_helm_template())
-    assert {key: value for key, value in env.items() if key != "EXOMEM_MARKETPLACE_REVIEWER_ACCESS_ENABLED"} == {
-        key: value for key, value in baseline.items() if key != "EXOMEM_MARKETPLACE_REVIEWER_ACCESS_ENABLED"
+    assert {key: value for key, value in env.items() if key != "EVERMATTER_MARKETPLACE_REVIEWER_ACCESS_ENABLED"} == {
+        key: value for key, value in baseline.items() if key != "EVERMATTER_MARKETPLACE_REVIEWER_ACCESS_ENABLED"
     }
 
 
@@ -930,8 +930,8 @@ def test_the_cloud_ingress_sets_the_trusted_ingress_source_header_the_gateway_ex
     # client-sent copy, and only Traefik pods reach the gateway.
     documents = _helm_template()
     env = _gateway_env(documents)
-    header = env["EXOMEM_GATEWAY_TRUSTED_INGRESS_SOURCE_HEADER"]["value"]
-    value = env["EXOMEM_GATEWAY_TRUSTED_INGRESS_SOURCE_VALUE"]["value"]
+    header = env["EVERMATTER_GATEWAY_TRUSTED_INGRESS_SOURCE_HEADER"]["value"]
+    value = env["EVERMATTER_GATEWAY_TRUSTED_INGRESS_SOURCE_VALUE"]["value"]
     assert header == "x-exomem-ingress-source"
 
     middleware = _find(documents, "Middleware", "exomem-cloud-trusted-ingress")
@@ -1374,9 +1374,9 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
     assert container["securityContext"]["capabilities"]["drop"] == ["ALL"]
     assert container["securityContext"]["allowPrivilegeEscalation"] is False
-    public_key = next(e for e in container["env"] if e["name"] == "EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY")
+    public_key = next(e for e in container["env"] if e["name"] == "EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY")
     assert public_key["valueFrom"]["secretKeyRef"] == {"name": "exomem-artifact-broker-public-key", "key": "public-key"}
-    assert {e["name"] for e in container["env"]} == {"EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY", "TMPDIR"}
+    assert {e["name"] for e in container["env"]} == {"EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY", "TMPDIR"}
     service = _find(documents, "Service", "exomem-artifact-broker")["spec"]
     assert service["type"] == "ClusterIP"
     assert service["clusterIP"] == "10.43.0.25"
@@ -1472,9 +1472,9 @@ def test_artifact_signer_key_belongs_only_to_gateway_and_issuance_requires_broke
     documents = _helm_template(*ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true")
     gateway = _find(documents, "Deployment", "exomem-cloud-gateway")["spec"]["template"]["spec"]["containers"][0]
     env = {e["name"]: e for e in gateway["env"]}
-    assert env["EXOMEM_CLOUD_ARTIFACT_TRANSPORT_ENABLED"]["value"] == "true"
-    assert env["EXOMEM_CLOUD_ARTIFACT_CELL_IDS"]["value"] == '["aaaaaaaaaaaaaaaa"]'
-    signing_key = env["EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY"]["valueFrom"]["secretKeyRef"]
+    assert env["EVERMATTER_CLOUD_ARTIFACT_TRANSPORT_ENABLED"]["value"] == "true"
+    assert env["EVERMATTER_CLOUD_ARTIFACT_CELL_IDS"]["value"] == '["aaaaaaaaaaaaaaaa"]'
+    signing_key = env["EVERMATTER_CLOUD_ARTIFACT_SIGNING_KEY"]["valueFrom"]["secretKeyRef"]
     assert signing_key == {"name": "exomem-cloud-artifact-signing-key", "key": "signing-key"}
     for doc in documents:
         if doc.get("kind") == "Deployment" and doc["metadata"]["name"] != "exomem-cloud-gateway":
@@ -1502,7 +1502,7 @@ def test_uploads_are_default_off_with_no_env_signing_key_route_or_timeout() -> N
     documents = _helm_template()
     for name in ("cellctl", "exomem-cloud-gateway"):
         assert not any("UPLOAD" in key for key in _container_env(documents, name)), name
-    assert "EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY" not in _container_env(documents, "exomem-cloud-gateway")
+    assert "EVERMATTER_CLOUD_ARTIFACT_SIGNING_KEY" not in _container_env(documents, "exomem-cloud-gateway")
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
     assert not any("/upload" in route["match"] or "/download" in route["match"] for route in routes)
     traefik_args = _find(documents, "Deployment", TRAEFIK)["spec"]["template"]["spec"]["containers"][0]["args"]
@@ -1521,8 +1521,8 @@ def test_one_upload_list_feeds_the_gateway_and_cellctl_and_only_the_gateway_sign
     assert gateway_env["EXOMEM_CLOUD_UPLOAD_CELL_IDS"]["value"] == listed
     assert cellctl_env["CELLCTL_UPLOAD_CELL_IDS"]["value"] == listed
     # Uploads need no artifact transport, and add none.
-    assert "EXOMEM_CLOUD_ARTIFACT_TRANSPORT_ENABLED" not in gateway_env
-    assert gateway_env["EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY"]["valueFrom"]["secretKeyRef"] == {
+    assert "EVERMATTER_CLOUD_ARTIFACT_TRANSPORT_ENABLED" not in gateway_env
+    assert gateway_env["EVERMATTER_CLOUD_ARTIFACT_SIGNING_KEY"]["valueFrom"]["secretKeyRef"] == {
         "name": "exomem-cloud-artifact-signing-key", "key": "signing-key"}
     # Cells receive the public half the broker already verifies with, never the private one.
     assert cellctl_env["CELLCTL_UPLOAD_PUBLIC_KEY"]["valueFrom"]["secretKeyRef"] == {
@@ -1607,7 +1607,7 @@ def test_cellctl_holds_the_proof_key_when_the_gateway_signs_artifacts_and_no_cel
     documents = _helm_template(*ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true")
     gateway_env = _container_env(documents, "exomem-cloud-gateway")
     cellctl_env = _container_env(documents, "cellctl")
-    assert "EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY" in gateway_env
+    assert "EVERMATTER_CLOUD_ARTIFACT_SIGNING_KEY" in gateway_env
     assert "CELLCTL_UPLOAD_PUBLIC_KEY" in cellctl_env
     assert cellctl_env["CELLCTL_UPLOAD_PUBLIC_KEY"]["valueFrom"]["secretKeyRef"] == PUBLIC_KEY_SECRET
     # No cell serves uploads, so no cell is selected for them.
@@ -1618,7 +1618,7 @@ def test_cellctl_holds_the_proof_key_when_the_gateway_signs_artifacts_and_no_cel
 def test_cellctl_holds_no_proof_key_while_the_gateway_signs_nothing() -> None:
     """A staged broker alone changes nothing for cellctl: the key follows the gateway's private half."""
     documents = _helm_template(*ARTIFACT_BROKER_ARGS)
-    assert "EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY" not in _container_env(documents, "exomem-cloud-gateway")
+    assert "EVERMATTER_CLOUD_ARTIFACT_SIGNING_KEY" not in _container_env(documents, "exomem-cloud-gateway")
     assert not any("UPLOAD" in name for name in _container_env(documents, "cellctl"))
 
 
@@ -1868,7 +1868,7 @@ def test_closed_workloads_receive_both_slots_of_their_keys() -> None:
     assert env["CELLCTL_GRANT_NEXT_PUBLIC_KEY"]["value"] == next_grant
     assert env["CELLCTL_ENFORCE_POD_TEMPLATES"]["value"] == "true"
     broker = _container_env(documents, "exomem-artifact-broker")
-    assert broker["EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY"]["value"] == proof
+    assert broker["EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY"]["value"] == proof
     assert broker["EXOMEM_ARTIFACT_BROKER_NEXT_PUBLIC_KEY"]["value"] == next_proof
 
 
@@ -1969,7 +1969,7 @@ def test_an_additional_hostname_is_routed_certified_solved_and_accepted_after_th
     assert solver["selector"]["dnsNames"] == [OLD_HOST, NEW_HOST]
     # The primary stays the one discovery offers; the list accepts both, primary first.
     env = _container_env(documents, "exomem-cloud-gateway")
-    assert env["EXOMEM_CLOUD_MCP_URL"]["value"] == f"https://{OLD_HOST}/mcp"
+    assert env["EVERMATTER_CLOUD_MCP_URL"]["value"] == f"https://{OLD_HOST}/mcp"
     assert env["EXOMEM_CLOUD_MCP_URLS"]["value"] == f"https://{OLD_HOST}/mcp,https://{NEW_HOST}/mcp"
 
 
@@ -2275,7 +2275,7 @@ def test_cellctl_reads_the_export_settings_the_chart_sets(monkeypatch: pytest.Mo
     deployment = _find(documents, "Deployment", "cellctl")
     env = {entry["name"]: entry.get("value") for entry in deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
     for name, value in env.items():
-        if value is not None and name.startswith(("CELLCTL_", "EXOMEM_")):
+        if value is not None and name.startswith(("CELLCTL_", "EVERMATTER_")):
             monkeypatch.setenv(name, value)
     config = build_reconcile_config()
     assert (config.export_ttl, config.export_deadline) == (timedelta(hours=6), timedelta(minutes=12))
@@ -2578,8 +2578,8 @@ def test_media_slot_lease_holds_no_secret_reaches_nothing_and_admits_only_cell_r
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
     assert all("valueFrom" not in e for e in container["env"])
     assert {e["name"]: e["value"] for e in container["env"]} == {
-        "EXOMEM_MEDIA_SLOT_POOL_MIB": "1280", "EXOMEM_MEDIA_SLOT_QUEUE_SECONDS": "60",
-        "EXOMEM_MEDIA_SLOT_MAX_JOB_SECONDS": "900", "EXOMEM_MEDIA_SLOT_MARGIN_SECONDS": "60",
+        "EVERMATTER_MEDIA_SLOT_POOL_MIB": "1280", "EVERMATTER_MEDIA_SLOT_QUEUE_SECONDS": "60",
+        "EVERMATTER_MEDIA_SLOT_MAX_JOB_SECONDS": "900", "EVERMATTER_MEDIA_SLOT_MARGIN_SECONDS": "60",
         "TMPDIR": "/tmp",
     }
     service = _find(documents, "Service", "exomem-media-slot-lease")["spec"]

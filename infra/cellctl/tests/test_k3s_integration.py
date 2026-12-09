@@ -5720,7 +5720,7 @@ def _protected_executor(
         env = ProtectedExecutor(
             k3s=k3s, storage=import_storage, database=database, substrate_state=state,
             grant_public_key=grant_public_key, grant_signer=grant_signer, executor_ca=executor_ca,
-            executor_url=executor_env["EXOMEM_EXECUTOR_URL"],
+            executor_url=executor_env["EVERMATTER_EXECUTOR_URL"],
             cellctl_namespace=cellctl_namespace, created_namespaces=[], created_volumes=[],
             # Expected only where admission confines it: a rendered grant without rule 11 is the defect. The rule is
             # found by the API field it constrains, so rewording its message does not break the scenario.

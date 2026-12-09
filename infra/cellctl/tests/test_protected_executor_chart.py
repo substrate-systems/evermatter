@@ -162,7 +162,7 @@ def test_import_registration_needs_the_executor_and_names_its_address_and_namesp
     assert url == (f"https://{manifests.IMPORT_EXECUTOR_NAME}.exomem-executor-two.svc:{manifests.IMPORT_EXECUTOR_PORT}"
                    "/internal/v1/import-recipient/register")
     assert env["CELLCTL_PROTECTED_EXECUTOR_NAMESPACE"]["value"] == "exomem-executor-two"
-    assert _container_env(documents, "exomem-protected-executor")["EXOMEM_EXECUTOR_URL"]["value"] == url.removesuffix(
+    assert _container_env(documents, "exomem-protected-executor")["EVERMATTER_EXECUTOR_URL"]["value"] == url.removesuffix(
         "/internal/v1/import-recipient/register")
     policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
     pin = _squashed("".join(v["expression"] for v in policy["spec"]["validations"] if "import registration policy" in v["message"]))
@@ -205,7 +205,7 @@ def test_the_protected_export_settings_reach_the_executor_and_cellctl_as_one_set
     outlives its row."""
     off = _helm_template(*EXECUTOR, *CLOSED_TEMPLATES)
     assert "CELLCTL_EXPORT_EXECUTOR_URL" not in _container_env(off, "cellctl")
-    assert "EXOMEM_EXECUTOR_STAGING_BUCKET" not in _container_env(off, "exomem-protected-executor")
+    assert "EVERMATTER_EXECUTOR_STAGING_BUCKET" not in _container_env(off, "exomem-protected-executor")
 
     documents = _helm_template(*EXPORTS, "--set", "cellctl.exportTtlHours=48")
     cellctl = _container_env(documents, "cellctl")
@@ -216,7 +216,7 @@ def test_the_protected_export_settings_reach_the_executor_and_cellctl_as_one_set
 
     assert cellctl["CELLCTL_EXPORT_EXECUTOR_URL"]["value"] == config.url + cloud_export_protocol.EXPORT_PATH
     assert config.staging is not None and config.staging.export_ttl_hours == 48
-    assert cellctl["EXOMEM_EXPORT_TTL_HOURS"]["value"] == "48"
+    assert cellctl["EVERMATTER_EXPORT_TTL_HOURS"]["value"] == "48"
     keys = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in executor["env"] if "secretKeyRef" in e.get("valueFrom", {})}
     assert keys[_chart_name(cloud_executor_service.STAGING_KEY_ID_ENV)]["key"] == "keyId"
     assert keys[_chart_name(cloud_executor_service.STAGING_KEY_ENV)]["key"] == "applicationKey"
