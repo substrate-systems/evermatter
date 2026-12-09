@@ -277,7 +277,7 @@ Keep the non-secret generated host variables in the normal ignored
 `group_vars/hosted_nodes.yml`. Pass the encrypted values through the
 executable wrapper; it refuses a non-tmpfs workspace, writes mode `0600`
 plaintext only inside a private tmpfs directory, and removes it on exit.
-`active_ansible_vars.py` passes the version of each hosted-node Ansible
+These runs are operator-only: the wrapper logs in as `exomem-admin` with become and handles host secrets. `active_ansible_vars.py` passes the version of each hosted-node Ansible
 variable that `infra/contracts/active-ansible-selection-v1.json` selects. It
 refuses when that file names a destination the secret matrix does not declare,
 or a version whose SOPS file is missing. Escrowing a new version activates

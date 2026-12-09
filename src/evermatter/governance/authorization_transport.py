@@ -35,7 +35,9 @@ from .. import (
     state_paths,
     write_intake,
     write_intake_access,
+    write_intake_notice,
 )
+from ..cli_ops import error_dict
 from ..command_surface import (
     agent_refusal_result,
     mcp_preview_warming,
@@ -48,6 +50,7 @@ from . import principal as principal_module
 from .authorization_request import (
     INVALID_CREDENTIAL,
     AuthorizationContextUnavailable,
+    AuthorizationContextUnverified,
     AuthorizationRouteUnclassified,
     RecordsRelease,
     WireOrigin,
@@ -738,9 +741,31 @@ async def prepare_exact_receipt(
 
     `verify()` returns the bound principal and its arguments, `boundary(bound, require_details)` reads the
     host view, `invoke(bound, arguments)` runs the lookup and `render(candidate)` builds the reply.
-    Return None to refuse the receipt as missing. Raise `write_intake_access.StatusUnavailable` when the
-    login or the store could not be checked in time.
+    Return None to refuse the receipt as missing: only a login that the store refused, or the receipt's own
+    ownership refusal, says so. Raise `write_intake_access.StatusUnavailable` when the login or the store
+    could not be checked in time. Any other error, a store or custody that could not be read included,
+    leaves the lookup unverified, so the caller repeats it and never answers it as missing.
     """
+    try:
+        return await _release_exact_receipt(
+            command, verify, boundary, invoke, started=started, render=render, reference_renderer=reference_renderer,
+        )
+    except (AuthorizationContextUnverified, write_intake._StatusUnavailable):
+        raise
+    except (AuthorizationContextUnavailable, write_intake._ReceiptUnavailable):
+        return None
+
+
+async def _release_exact_receipt(
+    command: str,
+    verify: Callable[[], Awaitable[tuple[principal_module.RequestPrincipal, dict[str, Any]]]],
+    boundary: Callable[[principal_module.RequestPrincipal, bool], tuple[tuple, bool]],
+    invoke: Callable[[principal_module.RequestPrincipal, dict[str, Any]], Awaitable[Any]],
+    *,
+    started: float,
+    render: Callable[[Any], Awaitable[Any]] | None,
+    reference_renderer: Callable[[Any], Any] | None,
+) -> Any:
     from ..command_surface import run_exact_receipt_work
 
     bound, arguments = await verify()
@@ -754,7 +779,6 @@ async def prepare_exact_receipt(
         return None
     if (await run_exact_receipt_work(boundary, bound, False))[0] != revision:
         return None
-    write_intake_access.note_rows_read()
     with write_intake.receipt_delivery(
         verified_reference_started=started, reference_renderer=reference_renderer,
     ) as delivery:
@@ -801,24 +825,43 @@ def release_receipt(
     result: Any,
     *,
     check_boundary: Callable[[], None],
-    name_unsettled: Callable[[dict[str, Any] | None], Any],
+    rewrite: Callable[[Callable[[Any], Any]], Any],
     check: Callable[[], None] | None = None,
 ) -> Any:
     """Run the final receipt release checks for both transports, then add any `unsettled_writes` block.
 
     Read the block, check the login and the host boundary, then check the login again before adding it.
-    A failed check raises. A block that the login check cannot release is added as unknown.
+    A failed check raises. A block that the login check cannot release is added as unknown, and a save
+    notice that names failed saves goes without its names. `rewrite` applies a payload change to the reply
+    in the transport's own form.
     """
     unsettled = delivery.pending_unsettled()
-    may_name = delivery.check_release(principal, has_unsettled=unsettled is not None)
+    fallback = delivery.notice_without_names
+    may_name = delivery.check_release(principal, has_unsettled=unsettled is not None or fallback is not None)
     check_boundary()
     if may_name:
-        may_name = delivery.check_release(principal, has_unsettled=unsettled is not None)
+        may_name = delivery.check_release(principal, has_unsettled=unsettled is not None or fallback is not None)
     if check is not None:
         check()
-    if unsettled is None:
+    steps: list[Callable[[Any], Any]] = []
+    if unsettled is not None:
+        steps.append(partial(write_intake.render_unsettled_writes, unsettled if may_name else None))
+    if fallback is not None and not may_name:
+        # The names stay out of a reply whose login the issuer could not confirm. Say so in the log: the person
+        # sees only the count, and nothing else would show why a named failure went unnamed.
+        log_event(_call_log, logging.WARNING, "save_notice_names_withheld", fields={
+            "reason": "final_login_check_not_confirmed",
+        })
+        steps.append(lambda payload: write_intake_notice.without_names(payload, fallback))
+    if not steps:
         return result
-    return name_unsettled(unsettled if may_name else None)
+
+    def apply(payload: Any) -> Any:
+        for step in steps:
+            payload = step(payload)
+        return payload
+
+    return rewrite(apply)
 
 
 class AuthorizationSessionMiddleware(Middleware):
@@ -950,9 +993,7 @@ class AuthorizationSessionMiddleware(Middleware):
                                 with surface, principal_module.request_scope(bound):
                                     return release_receipt(
                                         delivery, bound, result, check_boundary=check_boundary,
-                                        name_unsettled=lambda block: _rewrite_payload(
-                                            result, partial(write_intake.render_unsettled_writes, block),
-                                        ),
+                                        rewrite=lambda change: _rewrite_payload(result, change),
                                     )
 
                             result = await anyio.to_thread.run_sync(finish_receipt)
@@ -984,7 +1025,7 @@ class AuthorizationSessionMiddleware(Middleware):
                                if self.surface_descriptor is not None else nullcontext())
                     with surface:
                         return tool.convert_result(agent_refusal_result(
-                            error.as_public_dict(), error, context.message.name, arguments, arguments, write=True,
+                            error_dict(error), error, context.message.name, arguments, arguments, write=True,
                         ))
                 except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable, write_intake._ReceiptUnavailable):
                     # The result stays withheld, so the reply names no receipt reference: the release

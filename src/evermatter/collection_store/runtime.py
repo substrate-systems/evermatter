@@ -506,6 +506,9 @@ class CollectionStoreRuntime:
         # its unresolved outcome (sync pending or divergence) admits reads only.
         self._resolver = None
         self._takeover = None
+        # The request id of a served import whose collections committed while its marker and replica wait
+        # (`served_import`). Until it finishes, reads go on beside it unresolved and writes refuse as busy.
+        self._served_finish = None
         # A settlement refusal for the current token, raised again until due (takeover.Refused).
         self._refused = None
         # Until when a takeover's settlement waits out release pins; a new pin waits (design D15).
@@ -714,6 +717,14 @@ class CollectionStoreRuntime:
         return True
 
     def _refusal(self):
+        if self._served_finish is not None:
+            from . import served_import
+
+            # The served import's own finish readmits writes; a takeover recorded meanwhile is not the cause.
+            # Busy keeps a caller's retry; the text names the finish, which a tick or the operation ends.
+            error = connection.CollectionStoreError("COLLECTION_STORE_BUSY", served_import.FINISHING)
+            error.lead = served_import.FINISHING_LEAD  # an agent reads it first, not the generic busy sentence
+            return error
         if self._takeover is not None:
             return self._takeover.error()
         return connection.CollectionStoreError(
@@ -805,8 +816,10 @@ class CollectionStoreRuntime:
         from .takeover import SCHEMA_PENDING
 
         pending, refused = self._takeover, self._refused
-        return (pending is not None and pending.code != SCHEMA_PENDING
-                and (refused is None or refused.token != token))
+        if refused is not None and refused.token == token:
+            return False
+        # A served import's committed collections stay unrouted until its finish, so the local copy reads as before.
+        return self._served_finish is not None or (pending is not None and pending.code != SCHEMA_PENDING)
 
     def takeover_without_recheck(self, token):
         """This token's pending takeover while it needs no recheck, else None (design D5).
@@ -826,7 +839,7 @@ class CollectionStoreRuntime:
         thread's checkout rechecks the takeover, or raises the refusal, before the read goes on.
         """
         return (self._takeover_admits_reads(token)
-                and self.takeover_without_recheck(token) is not None)
+                and (self._served_finish is not None or self.takeover_without_recheck(token) is not None))
 
     def _record_schema(self, token, version, **authority):
         """Record what a store at ``version`` requires, around this runtime's migration of an earlier store."""
@@ -879,7 +892,10 @@ class CollectionStoreRuntime:
         from . import capability
 
         capability.require_not_disabled(self.root)
-        if self._bootstrap and not self.reporting_ready(self.manager._fencing_token):
+        if (self._bootstrap and not self.reporting_ready(self.manager._fencing_token)
+                and self._served_finish is None):
+            # A served import's finish settles admission itself: resolving here would record its pending
+            # intent as a takeover that outlives the finish (`served_import`).
             if self._resolver is None:
                 raise connection.CollectionStoreError(
                     "COLLECTION_STORE_LEASE_REQUIRED", "isolated recovery has not admitted this token"
@@ -2038,6 +2054,8 @@ class StoreServer:
         self._folds_checked = None  # the writer handle whose collections were last checked for an unbuilt folded key
         self._fold_refused = {}  # collection id -> when its refused folded build is retried
         self.pending_create = None  # the marker entries a served create left pending, until it finishes
+        self.served_import_owner = None  # the run of a served import's job while it finishes its own imports
+        self.served_import_job = None  # the job run that last imported, which owns the finish until it ends
         self._requests = deque()
         self._record_requests = set()
         self._record_workers = set()
@@ -3928,6 +3946,15 @@ class StoreServer:
             logger.warning("the collection store could not be served; retrying", exc_info=True)
             return
         self._stack, self.session, self.runtime = stack, session, self.manager._collection_store
+        from . import served_import
+
+        try:
+            intent = served_import.pending_intent(self.root)
+        except (connection.CollectionStoreError, sqlite3.Error, OSError):
+            intent = None
+        if served_import.is_served(intent):
+            # A served import left pending before a restart: its finish, not a takeover, readmits writes.
+            self.runtime._served_finish = intent["request_id"]
         from ..vault_store import derivation
 
         # A start retries the intents that the last run left, before it takes any request.
@@ -3993,7 +4020,8 @@ class StoreServer:
             request.result = request.context.run(bound)
         except BaseException as error:  # noqa: BLE001 - raised again on the caller's thread
             if isinstance(error, connection.CollectionStoreError) and error.code == "COLLECTION_STORE_BUSY":
-                error = connection.busy(str(error).removeprefix("COLLECTION_STORE_BUSY: "))
+                error = connection.busy(str(error).removeprefix("COLLECTION_STORE_BUSY: "),
+                                        lead=getattr(error, "lead", None))
             request.error = error
         finally:
             if request.execution == "unit":
@@ -4033,10 +4061,9 @@ class StoreServer:
         retries after the idle interval; any other refusal after the retry interval.
         """
         from ..governance import principal
-        from . import admission, authority, capability
+        from . import admission, authority, capability, served_import
 
-        if self.runtime is None or self.session is None or self._idle_released() \
-                or not capability.records_summary_enabled(self.root):
+        if self.runtime is None or self.session is None or self._idle_released():
             return IMPORT_IDLE_SECONDS
         try:
             # The resume migrates a store an earlier release left with this intent; until then only its head reads.
@@ -4044,6 +4071,17 @@ class StoreServer:
                 intent = authority.pending_create(reader)
             if intent is None:
                 self.pending_create = None
+                return IMPORT_IDLE_SECONDS
+            if served_import.is_served(intent):
+                # A served import rolls forward here once no live job owns its finish; it never restores.
+                if served_import.owns_finish(self) or not capability.collections_migrate_enabled():
+                    return IMPORT_IDLE_SECONDS
+                found = served_import.tick_finish(self)
+                if found["status"] == "pending":
+                    logger.warning("a served collection import is still pending: %s", found.get("reason"))
+                    return IMPORT_RETRY_SECONDS
+                return 0.0
+            if not capability.records_summary_enabled(self.root):
                 return IMPORT_IDLE_SECONDS
             if intent["kind"] != authority.CREATE:
                 # Only the owner's `exomem collections migrate --apply` finishes a migration: it

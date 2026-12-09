@@ -295,7 +295,7 @@ def test_original_reserves_resolved_graph_records_before_writing_them(
     monkeypatch.setattr(lexstore, "fts5_available", lambda: False)
     free = [floor + 4 * floor]
     monkeypatch.setattr(media_capacity.shutil, "disk_usage",
-                        lambda _path: SimpleNamespace(free=free[0]))
+                        lambda _path: SimpleNamespace(total=64 * 1024**3, free=free[0]))
     folder = "Knowledge Base/Notes/" + "/".join(
         f"catalogue-section-{index:02}-" + "region-" * 9 for index in range(31)
     )
@@ -350,7 +350,7 @@ def test_a_small_note_needs_room_for_itself_not_for_the_whole_store(
     writer.connection.commit()
     assert writer.handle.checkpoint()
     free = [floor + 32 * floor]
-    monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
+    monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(total=64 * 1024**3, free=free[0]))
     note = "# Field notes\n\n" + "".join(f"- [rule] Confirm valve {index} before the shift.\n" for index in range(100))
     target = "Knowledge Base/Evidence/Tests/Minutes/valves.md"
 
@@ -370,7 +370,7 @@ def test_a_move_needs_room_for_the_leaves_its_source_records_leave(
     monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     monkeypatch.setattr(lexstore, "fts5_available", lambda: False)
     free = [floor + 1024 * floor]
-    monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
+    monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(total=64 * 1024**3, free=free[0]))
     note = ("# Field notes\n\n" + "".join(f"- [rule] Confirm valve {index} before the shift.\n"
                                            for index in range(3000))).encode()
     first, second = "Knowledge Base/Evidence/Tests/Minutes/first.md", "Knowledge Base/Evidence/Tests/Minutes/second.md"
@@ -411,7 +411,7 @@ def test_an_original_needs_room_for_the_pages_that_link_to_it(
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": floor}}}))
     monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     free = [floor + 1024 * floor]
-    monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
+    monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(total=64 * 1024**3, free=free[0]))
     for target in ("north-survey", "south-survey"):
         body = "".join(f"- [rule] Check gauge {index} against [[{target}]].\n" for index in range(30))
         write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "linking notes", puts=tuple(
@@ -457,7 +457,7 @@ def test_stored_links_to_an_original_resume_with_room_for_each_batch(
     monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     ample = 128 * floor
     free = [ample]
-    monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
+    monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(total=64 * 1024**3, free=free[0]))
     original = "Knowledge Base/Evidence/Tests/Surveys/Survey.md"
     raw = b"# Survey\n\n- [rule] Read the gauge. ^reading\n"
     targets = [f"Knowledge Base/Notes/Survey review {number}.md" for number in range(5)]
@@ -515,7 +515,7 @@ def test_an_original_draws_no_room_for_the_other_pages_its_commit_writes(
     monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     # Room for the original's own commit and derived rows, not for the graph rows of the notes.
     free = [floor + 6 * floor]
-    monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
+    monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(total=64 * 1024**3, free=free[0]))
     notes = tuple(
         write.PagePut(
             f"Knowledge Base/Notes/Gauges/gauge-{note:03}.md",

@@ -86,6 +86,10 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     # A person's outside edit keeps its own bytes; this is the one place that says which
     # registered spelling a governed write would have used, without changing the edit.
     audit_module.OUTSIDE_NAME_ADVICE,
+    # Held files that a store-mode vault's import of a file collection did not take. The
+    # files stay on disk, and only the owner's acknowledgement closes the item; a vault whose
+    # imports took every file never sees it.
+    "collection_import_gaps",
     # A stored original that fixity found missing or damaged, or restored. Its bytes
     # are what every note citing it rests on, so the owner sees it unasked; a vault
     # whose originals all verify never sees it.

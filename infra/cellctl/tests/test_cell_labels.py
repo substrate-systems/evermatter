@@ -8,12 +8,7 @@ import subprocess
 import sys
 
 from cellctl.cell_labels import label_sets
-from cellctl.manifests import JOB_KIND_LABEL
-
-CELL_JOB_KINDS = {
-    "backup", "catalogue-build", "export", "export-pack", "export-pause", "import",
-    "original-offer", "prepare", "restic-verify", "restore",
-}
+from cellctl.manifests import CELL_JOB_KINDS, JOB_KIND_LABEL
 
 
 def test_every_cell_write_kind_cellctl_renders_has_a_label_set() -> None:
@@ -23,12 +18,14 @@ def test_every_cell_write_kind_cellctl_renders_has_a_label_set() -> None:
     object_labels = [entry["labels"] for entry in sets["objects"]]
 
     rendered_job_kinds = {labels[JOB_KIND_LABEL] for labels in object_labels if JOB_KIND_LABEL in labels}
-    assert rendered_job_kinds == CELL_JOB_KINDS
+    assert rendered_job_kinds == set(CELL_JOB_KINDS)
     # The serving StatefulSet and its Pod template carry the cell's own labels.
     assert any(labels.get("app.kubernetes.io/name") == "exomem-cell" and "exomem.io/cell" in labels
                and JOB_KIND_LABEL not in labels for labels in object_labels)
     assert {entry["name"] for entry in sets["namespaces"]}
-    assert all("exomem.io/cloud-cell" in entry["labels"] for entry in sets["namespaces"])
+    assert any("exomem.io/cloud-cell" in entry["labels"] for entry in sets["namespaces"])
+    scratch = [entry for entry in sets["namespaces"] if "exomem.io/scratch-of" in entry["labels"]]
+    assert scratch and all("exomem.io/cloud-cell" not in entry["labels"] for entry in scratch)
 
 
 def test_pod_templates_carry_the_labels_kubernetes_controllers_add() -> None:

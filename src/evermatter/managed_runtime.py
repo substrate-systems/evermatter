@@ -14,8 +14,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-#: The unit `scripts/install-service.sh` installs for the default managed service.
-DEFAULT_UNIT_NAME = "exomem.service"
 #: The report of the latest unattended install. `scripts/upgrade.sh` writes the file by this name; keep them in step.
 UNATTENDED_REPORT = "unattended-install.json"
 LAUNCHER_REFRESH_RECEIPT = "launcher-refresh.json"
@@ -23,8 +21,10 @@ _MAX_REPORT_BYTES = 64 * 1024
 
 
 def default_unit_path() -> Path:
-    config = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    return (Path(config) if config else Path.home() / ".config") / "systemd" / "user" / DEFAULT_UNIT_NAME
+    """The decided installer's Linux unit path."""
+    from . import install_names
+    install = install_names.current_posix_install("Linux", Path.home(), os.environ)
+    return install.unit_path
 
 
 def launcher_recovery_required(runtime: Path) -> bool:

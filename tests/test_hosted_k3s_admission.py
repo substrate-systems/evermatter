@@ -775,10 +775,11 @@ def _floor_jobs(cellctl: Any, tool: Any, image: str, stored_key_id: str) -> dict
         spec(), **store, attempt_id="attempt", part=1, total=10, download_kib_per_second=1024,
         deadline_seconds=300, start_before=4102444800, statefulset_uid="uid")
     jobs["tool-restore"] = tool.in_place_job(
-        cell_id=CELLCTL_CELL_ID, statefulset=statefulset, snapshot=snapshot, settings=settings,
-        started_at=FLOOR_HOLD_STARTED_AT, stored_key_id=stored_key_id)
+        cell_id=CELLCTL_CELL_ID, namespace=f"exo-cell-{CELLCTL_CELL_ID}", statefulset=statefulset, snapshot=snapshot,
+        settings=settings, started_at=FLOOR_HOLD_STARTED_AT, stored_key_id=stored_key_id)
     jobs["tool-offer"] = tool.original_offer_documents(
-        cell_id=CELLCTL_CELL_ID, statefulset=statefulset, settings=settings, stored_key_id=stored_key_id,
+        cell_id=CELLCTL_CELL_ID, namespace=f"exo-cell-{CELLCTL_CELL_ID}", statefulset=statefulset, settings=settings,
+        stored_key_id=stored_key_id,
         request={"snapshot": snapshot, "path": "Vault/photo.bin", "kind": "file", "sha256": "f" * 64})[-1]
     if stored_key_id:
         scratch = tool.scratch_documents(

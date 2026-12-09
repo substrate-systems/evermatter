@@ -498,7 +498,7 @@ In store mode, knowledge writes SHALL take the collection store's writer lease a
 - **AND** a knowledge write runs only after the writer holds the lease and has migrated the store
 
 ### Requirement: Store mode admits no enrolled governance catalog
-Store mode SHALL admit no vault whose governance store is at schema v4, the schema that holds an enrolled catalog, because nothing repairs a catalog publication that fails after a store commit. `store-mode migrate` SHALL refuse such a vault at its preflight, and a store-mode start SHALL refuse to serve it, each with `VAULT_STORE_GOVERNANCE_CATALOG`. Only a readable v4 store SHALL refuse. On an admitted vault, no store-mode write SHALL prepare or publish a catalog.
+Store mode SHALL admit no vault whose governance store is at schema v4, the schema that holds an enrolled catalog, because store mode keeps no governance catalog. `store-mode migrate` SHALL refuse such a vault at its preflight, and a store-mode start SHALL refuse to serve it, each with `VAULT_STORE_GOVERNANCE_CATALOG`. Only a readable v4 store SHALL refuse. No store-mode write SHALL prepare or publish a catalog, and the `governance-schema` migration commands SHALL refuse a store-mode vault.
 
 #### Scenario: The migration refuses a vault with an enrolled catalog
 - **WHEN** an owner runs `store-mode migrate --apply` on a file-mode vault whose governance store is at schema v4
@@ -514,6 +514,49 @@ Store mode SHALL admit no vault whose governance store is at schema v4, the sche
 - **WHEN** a store-mode vault's governance store is at schema v3 and a policy restricts a page that a write trashes
 - **THEN** the vault starts and the trash commits
 - **AND** the trash prepares and publishes no catalog
+
+#### Scenario: The governance schema migration refuses a store-mode vault
+- **WHEN** an owner runs `governance-schema commit-migration` on a store-mode vault
+- **THEN** it refuses with `VAULT_STORE_CLI_REFUSED` and names `governance-schema status`
+
+### Requirement: The service imports a file collection on a store-mode vault
+A store-mode vault SHALL import a collection that still lives in files through the service. `inspect_memory` operation `maintenance.collections` SHALL preview the import and refuse every input that the import refuses. `manage_memory` with that operation, the preview's `plan_id` and a `why` SHALL run it as a maintenance job that rolls forward and never withdraws rows. An import gap SHALL stay visible until the owner acknowledges it, and the code SHALL NOT delete its records.
+
+#### Scenario: The service imports a file collection
+- **WHEN** a store-mode vault holds a file collection and the owner runs `manage_memory` operation `maintenance.collections` with the preview's `plan_id`
+- **THEN** the collection's rows enter the store, its measures equal those of the staged proof, and no page changes
+- **AND** the job's report names each collection's state
+
+#### Scenario: Reads go on and writes wait while an import finishes
+- **WHEN** an import has committed its first hold and has not readmitted
+- **THEN** a page read and a read of another collection succeed, and a write refuses as busy with a retry hint that names the import
+- **AND** the owner's read of the pending collection refuses with `COLLECTION_IMPORT_PENDING` until the import readmits, and another caller's page or item read answers `NOT_FOUND`
+
+#### Scenario: A reader that never pauses does not fail an import
+- **WHEN** a client reads the store continuously while an import runs
+- **THEN** the job completes with every collection in the store
+
+#### Scenario: An interrupted import finishes on a later tick
+- **WHEN** the import's second hold fails after its first commit, and the person edits, deletes and adds files in the collection's folder before readmission
+- **THEN** the store thread finishes the import
+- **AND** each edit, deletion and new file is held with the person's bytes, and no byte is lost
+
+#### Scenario: The preview blocks what the import refuses
+- **WHEN** a file collection's history repeats a transition that the store already holds, or its staged import does not read back as the rows it proved
+- **THEN** the preview reports it as blocked with the reason that the import gives
+
+#### Scenario: An import gap stays until it is acknowledged
+- **WHEN** an import leaves held files on disk that it did not import
+- **THEN** the attention queue, `store-mode status`, `doctor` and the preview name the files
+- **AND** after the owner acknowledges the gap, the attention item clears and both records remain
+
+#### Scenario: The CLI names the service operation
+- **WHEN** an owner runs `collections migrate --apply` on a store-mode vault
+- **THEN** it refuses in one line with `VAULT_STORE_CLI_REFUSED` and names `maintenance.collections`
+
+#### Scenario: Store mode does not wait for file collections
+- **WHEN** an owner runs `store-mode migrate` on a file-mode vault that holds a file collection
+- **THEN** the vault enters store mode, and the result names the collection and `maintenance.collections`
 
 ### Requirement: A change to the schema overlay settles the registry state in the background
 In store mode, a commit that changes a source of the schema overlay (a page under `_Schema/` or the access policy file) SHALL record its revision and return without deriving every page again. A background job SHALL then derive the stored pages again, one bounded transaction per batch, and SHALL record the overlay revision that the derived rows reflect. Status SHALL report `rebuilding` with the target revision while the rows reflect an older overlay, `current` when they reflect the latest, and `unknown` when no record says or the record of the last overlay change cannot be read, and SHALL count the overlay paths that wait for the projector or a hold. No batch of the job SHALL take the vault's mutation boundary, and a batch SHALL run only while no derivation intent is due. A batch and its cursor SHALL commit together, so a kill leaves the rows behind the store and never ahead of it, and the next start SHALL resume at the cursor. The job SHALL run on the store thread's scheduler and SHALL add no thread. The same job SHALL give a store that an older build set up the derived tables that this build adds: until it has created them and derived every page, status SHALL report `unknown` with `owner_schema` as `behind`, and a reader of rows that the store does not hold yet SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` and SHALL NOT answer as if no row matched. The job SHALL record the tables it creates, so a rollback drops them.
@@ -794,11 +837,11 @@ An outside edit, a binary included, SHALL import at the person's path although i
 - **AND** no hold is made, and the count shows the pair
 
 ### Requirement: Store mode becomes the default behind named gates
-Once the owner's vault has switched, the restricted-caller read budgets pass, store paths fold case, the outcome evaluation shows no loss and every command that a self-hosted store-mode vault can meet and that refuses on one is served or retired, and the governance catalog gate is met, a release SHALL make store mode the default. From that release, `exomem init` SHALL create a new vault in store mode on each platform where `store-mode migrate` admits store mode.
+Once the owner's vault has switched, the restricted-caller read budgets pass, store paths fold case, the outcome evaluation shows no loss and every command that a self-hosted store-mode vault can meet and that refuses on one is served or retired, a release SHALL make store mode the default. From that release, `exomem init` SHALL create a new vault in store mode on each platform where `store-mode migrate` admits store mode.
 
-#### Scenario: The default waits for the governance catalog gate
-- **WHEN** every other gate holds while store mode still refuses a vault with an enrolled governance catalog
-- **THEN** no release makes store mode the default until the catalog change lifts that refusal or the owner decides to flip it while such a vault stays in file mode
+#### Scenario: A vault with an enrolled catalog keeps file mode when the default flips
+- **WHEN** a managed upgrade after the default flip finds a file-mode vault whose governance store is at schema v4
+- **THEN** the vault stays in file mode with `VAULT_STORE_GOVERNANCE_CATALOG`, and the refusal names `governance-schema downmigrate`
 
 #### Scenario: Windows keeps file mode until its acceptance passes
 - **WHEN** `exomem init` runs on native Windows before Windows acceptance passes

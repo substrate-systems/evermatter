@@ -14,8 +14,6 @@
 
 set -euo pipefail
 
-LABEL="com.exomem"
-SERVICE_NAME="exomem"
 MODE="repo-dev"
 PROFILE="standard"
 BIND_HOST=""
@@ -29,6 +27,8 @@ SEAMLESS=0
 ENV_FILE_EXPLICIT=0
 BIND_HOST_EXPLICIT=0
 PORT_EXPLICIT=0
+MOVE_TO_NEW_NAMES=0
+UNDO_MOVE_TO_NEW_NAMES=0
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -56,6 +56,8 @@ Options:
   --service-root PATH       Override release state/venv location
   --package-version VERSION Pin the PyPI release version
   --seamless                Enable the managed Linux/WSL release service
+  --move-to-new-names       Move this install to the evermatter names, then exit
+  --undo-move-to-new-names  Move this install back to the exomem names, then exit
   --env-file PATH           Dotenv file (default: <repo>/.env)
   --bind-host HOST          Service bind host (default: 127.0.0.1)
   --port PORT               Service port (default: 8765)
@@ -82,8 +84,30 @@ require_command() {
     command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
+MOVE_FLAG_COUNT=0
+OTHER_INSTALL_OPTION=0
+for argument in "$@"; do
+    case "$argument" in
+        --move-to-new-names|--undo-move-to-new-names) MOVE_FLAG_COUNT=$((MOVE_FLAG_COUNT + 1)) ;;
+        -h|--help) ;;
+        --*) OTHER_INSTALL_OPTION=1 ;;
+    esac
+done
+if (( MOVE_FLAG_COUNT > 0 )); then
+    (( MOVE_FLAG_COUNT == 1 )) || die "--move-to-new-names and --undo-move-to-new-names are mutually exclusive"
+    (( OTHER_INSTALL_OPTION == 0 )) || die "--move-to-new-names and --undo-move-to-new-names cannot be combined with install options"
+fi
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --move-to-new-names)
+            MOVE_TO_NEW_NAMES=1
+            shift
+            ;;
+        --undo-move-to-new-names)
+            UNDO_MOVE_TO_NEW_NAMES=1
+            shift
+            ;;
         --release)
             MODE="release"
             shift
@@ -170,16 +194,22 @@ ARCH="$(uname -m)"
 CURRENT_USER="${USER:-$(id -un)}"
 case "$OS" in
     Darwin)
-        CONFIG_ROOT="$HOME/Library/Application Support/Exomem"
-        DEFAULT_SERVICE_ROOT="$CONFIG_ROOT/service"
+        INSTALLER_NAME="$(exomem_installer_name)" || die "could not decide the installer's service name"
+        SERVICE_NAME="$INSTALLER_NAME"
+        LABEL="com.$INSTALLER_NAME"
+        CONFIG_ROOT="$(_exomem_config_root_for_name "$INSTALLER_NAME")"
+        DEFAULT_SERVICE_ROOT="$(_exomem_default_service_root_for_name "$INSTALLER_NAME")"
         PLIST_SRC="$SCRIPT_DIR/com.exomem.plist"
         PLIST_DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
         EXPECTED_SERVICE_ID="$LABEL"
         require_command launchctl
         ;;
     Linux)
-        CONFIG_ROOT="${XDG_CONFIG_HOME:-$HOME/.config}/exomem"
-        DEFAULT_SERVICE_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/exomem/service"
+        INSTALLER_NAME="$(exomem_installer_name)" || die "could not decide the installer's service name"
+        SERVICE_NAME="$INSTALLER_NAME"
+        LABEL="com.$INSTALLER_NAME"
+        CONFIG_ROOT="$(_exomem_config_root_for_name "$INSTALLER_NAME")"
+        DEFAULT_SERVICE_ROOT="$(_exomem_default_service_root_for_name "$INSTALLER_NAME")"
         UNIT_SRC="$SCRIPT_DIR/exomem.service"
         UNIT_DEST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$SERVICE_NAME.service"
         EXPECTED_SERVICE_ID="$SERVICE_NAME"
@@ -189,6 +219,26 @@ case "$OS" in
         die "unsupported platform $OS; on Windows use scripts/install-service.ps1"
         ;;
 esac
+if [[ "$MOVE_TO_NEW_NAMES" == 1 || "$UNDO_MOVE_TO_NEW_NAMES" == 1 ]]; then
+    if [[ "$MOVE_TO_NEW_NAMES" == 1 ]]; then
+        MOVE_DIRECTION="move"
+        MOVE_SOURCE_NAME="exomem"
+    else
+        MOVE_DIRECTION="undo"
+        MOVE_SOURCE_NAME="evermatter"
+    fi
+    MOVE_UNIT="$(_exomem_unit_file_for_name "$MOVE_SOURCE_NAME")"
+    MOVE_SERVICE_ID="$MOVE_SOURCE_NAME"
+    [[ "$OS" == "Darwin" ]] && MOVE_SERVICE_ID="com.$MOVE_SOURCE_NAME"
+    MOVE_PYTHON="$(exomem_service_python "$MOVE_UNIT" 2>/dev/null || true)"
+    [[ -n "$MOVE_PYTHON" && -x "$MOVE_PYTHON" ]] || MOVE_PYTHON="python3"
+    MOVE_RECEIPT="$(exomem_transition_receipt_path "$MOVE_SERVICE_ID" 2>/dev/null || true)"
+    MOVE_ARGS=(move "--platform" "$OS")
+    [[ "$MOVE_DIRECTION" == "undo" ]] && MOVE_ARGS=(undo "--platform" "$OS")
+    [[ -n "$MOVE_RECEIPT" ]] && MOVE_ARGS+=(--transition-receipt "$MOVE_RECEIPT")
+    "$MOVE_PYTHON" "$REPO_ROOT/src/evermatter/install_names.py" "${MOVE_ARGS[@]}"
+    exit $?
+fi
 if [[ "$SEAMLESS" == 1 ]]; then
     [[ "$OS" == "Linux" && "$MODE" == "release" ]] \
         || die "--seamless is supported only for Linux/WSL --release installs"
@@ -836,12 +886,13 @@ render_launchd_plist() {
         "$WORKING_DIRECTORY" \
         "$BIND_HOST" \
         "$PORT" \
-        "$LOG_DIR" <<'PY'
+        "$LOG_DIR" \
+        "$LABEL" <<'PY'
 from pathlib import Path
 from sys import argv
 from xml.sax.saxutils import escape
 
-src, dest, env_xml, python, working_dir, host, port, log_dir = argv[1:]
+src, dest, env_xml, python, working_dir, host, port, log_dir, label = argv[1:]
 text = Path(src).read_text(encoding="utf-8")
 replacements = {
     "__VENV_PYTHON__": python,
@@ -849,6 +900,7 @@ replacements = {
     "__BIND_HOST__": host,
     "__PORT__": port,
     "__LOG_DIR__": log_dir,
+    "__LABEL__": label,
 }
 for marker, value in replacements.items():
     text = text.replace(marker, escape(value))
@@ -868,12 +920,13 @@ render_systemd_unit() {
         "$WORKING_DIRECTORY" \
         "$SERVICE_ENV_FILE" \
         "$BIND_HOST" \
-        "$PORT" <<'PY'
+        "$PORT" \
+        "$SERVICE_NAME.service" <<'PY'
 import os
 from pathlib import Path
 from sys import argv
 
-src, dest, python, working_dir, env_file, host, port = argv[1:]
+src, dest, python, working_dir, env_file, host, port, unit_name = argv[1:]
 
 def scalar_path(value: str) -> str:
     escaped = {" ": "\\x20", "\t": "\\x09", "\n": "\\x0a", "\r": "\\x0d", "\\": "\\x5c"}
@@ -897,6 +950,7 @@ replacements = {
     "__BIND_HOST__": host,
     "__PORT__": port,
     "__CPU_QUOTA__": quota,
+    "__UNIT_NAME__": unit_name,
 }
 for marker, value in replacements.items():
     text = text.replace(marker, value)

@@ -310,6 +310,9 @@ class ClusterObservation:
     """
 
     namespace_exists: bool = False
+    # D7: a namespace exists under the cell's other name, labelled or not. It fails
+    # closed as an identity conflict, because either name may hold the cell's data.
+    namespace_twin_exists: bool = False
     namespace_cell_label: str | None = None
     namespace_import_registration: bool = False
     # D4: whether enrolment labelled the namespace for protected exports. The platform owns the label.
@@ -367,6 +370,9 @@ class ClusterObservation:
     statefulset_backup_retry_after: datetime | None = None
     statefulset_backup_retry_minutes: int | None = None
     statefulset_render_digest: str | None = None
+    # The applied template's EXOMEM_MEDIA_ENGINES: which media engines the
+    # cell currently renders, for decisions that must not flap back.
+    statefulset_media_engines: str | None = None
     # D3: an hourly backup's recorded outcome (its snapshot id, or "failed").
     # While set, the hold only removes its clone and snapshot.
     statefulset_backup_outcome: str | None = None
@@ -405,6 +411,14 @@ class ClusterObservation:
     ready_pod_image: str | None = None
     # The ready pod's own address: cellctl reads the cell's health-only port there.
     ready_pod_ip: str | None = None
+    # automate-cloud-releases D10: the current revision's pod's address and its containers' restart total, whatever
+    # its readiness; None without such a pod.
+    target_pod_ip: str | None = None
+    target_pod_restarts: int | None = None
+    # automate-cloud-releases D10: what this pass read of the waiting target's catalogue rebuild
+    # (cell_readiness.rebuild_evidence; None unread), and when it last showed progress (from the StatefulSet).
+    target_rebuild_evidence: str | None = None
+    statefulset_rebuild_seen_at: datetime | None = None
     init_running: bool = False
     # N5/D4: this pod's cell-init already completed once, in an earlier pod
     # sandbox (a node reboot recreates the sandbox and re-runs it), and
@@ -489,6 +503,9 @@ class Decision:
     # automate-cloud-releases D4/D3: the attempt's pinned target, and its phase.
     upgrade_target: str | None = None
     upgrade_phase: str | None = None
+    # automate-cloud-releases D10: when the waiting target last showed catalogue rebuild progress, kept on the
+    # StatefulSet so a cellctl restart keeps it.
+    rebuild_seen_at: datetime | None = None
 
     # D6/D8 backup backoff (exomem.io/backup-retry-after): set to start a new
     # backoff, or clear_backup_retry_after=True to reset it on success. When
