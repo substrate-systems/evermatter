@@ -10,15 +10,26 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from evermatter import create_file, file_watcher, move_file, preserve, request_budget, reserved_paths
+from evermatter import (
+    commands,
+    create_file,
+    file_watcher,
+    move_file,
+    preserve,
+    request_budget,
+    reserved_paths,
+)
+from evermatter.cli_ops import OpError
 from evermatter.file_watcher import FileWatcher
 from evermatter.governance import artifact_census, egress, lifecycle, membership, policy
 from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 from evermatter.vault_store.importer import Importer, ImportReport
+from evermatter.writer_lease import invoke_command
 
 KB = "Knowledge Base"
 WITHHELD_DIR = f"{KB}/Notes/Patterns"
@@ -249,27 +260,86 @@ def test_a_cold_gate_obeys_its_deadline_while_indexing_pending_store_pages(
     assert _gate(vault, "See second-pending.md.") == "See [withheld]."
 
 
-def test_a_cold_walk_stops_at_the_request_deadline_without_a_checkpoint_the_caller_bound(
-    vault: Path,
+MEMO = "See orchid-unpublished-memo.txt for the memo."
+
+
+def _dispatch(vault: Path, name: str, leaf, *, seconds_left: float):
+    """The command through the real dispatcher, as an external caller, with `seconds_left` on its request budget.
+
+    A tool call binds a budget and no read checkpoint of its own, so nothing here bounds the census walk but the code
+    under test."""
+    command = replace(next(c for c in commands.COMMANDS if c.name == name), leaf=leaf)
+    budget = request_budget.RequestBudget(seconds=60)
+    budget.deadline = time.monotonic() + seconds_left
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        token = request_budget.set_current(budget)
+        try:
+            return invoke_command(command, vault, content="x")
+        finally:
+            request_budget.reset_current(token)
+
+
+def test_a_read_whose_cold_census_walk_outlasts_its_deadline_gets_the_fixed_budget_refusal(vault: Path) -> None:
+    """The walk stops at the deadline, nothing it cut is kept as the census, and the next call walks it whole."""
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/orchid-unpublished-memo.txt")
+
+    with pytest.raises(OpError) as refused:
+        _dispatch(vault, "get", lambda *_a, **_k: MEMO, seconds_left=0)
+    assert refused.value.code == "AUDIT_BUDGET_EXHAUSTED"
+    assert artifact_census.published_view(vault) is None
+
+    released = _dispatch(vault, "get", lambda *_a, **_k: MEMO, seconds_left=50)
+    assert egress.WITHHELD_REFERENCE in released and "orchid-unpublished-memo" not in released
+
+
+def test_a_gate_whose_index_was_cut_indexes_again_instead_of_releasing_on_an_empty_census(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A tool call carries a request budget but, ordinarily, no read checkpoint of its own. The cold walk that
-    gates its reply must still stop at the deadline, and what it cut is not taken as the census: the next call,
-    with time, walks the whole vault and withholds the file."""
+    """A gate that a caller keeps using after a cut must not take its half-built index for a finished one."""
     _withhold_from_external(vault, "Notes/Patterns/**")
     _write(vault, f"{WITHHELD_DIR}/orchid-unpublished-memo.txt")
     budget = request_budget.RequestBudget(seconds=60)
-    budget.deadline = time.monotonic()
+    add_file = artifact_census._Tables.add_file
 
-    token = request_budget.set_current(budget)
-    try:
-        with pytest.raises(request_budget.ReadBudgetExhausted):
-            _gate(vault, "See orchid-unpublished-memo.txt for the memo.")
-    finally:
-        request_budget.reset_current(token)
+    def add_then_expire(tables, relative):
+        add_file(tables, relative)
+        budget.deadline = time.monotonic()
 
-    assert artifact_census.published_view(vault) is None
-    released = _gate(vault, "See orchid-unpublished-memo.txt for the memo.")
+    monkeypatch.setattr(artifact_census._Tables, "add_file", add_then_expire)
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        with request_budget.checking(request_budget.ReadCheckpoint(budget)):
+            with pytest.raises(request_budget.ReadBudgetExhausted):
+                gate.gate_text(MEMO)
+        monkeypatch.setattr(artifact_census._Tables, "add_file", add_file)
+        released = gate.gate_text(MEMO)
+
     assert egress.WITHHELD_REFERENCE in released and "orchid-unpublished-memo" not in released
+
+
+@pytest.mark.parametrize("outcome", ["returns", "raises"])
+def test_a_write_past_its_deadline_still_reports_its_own_outcome_through_a_cold_census(
+    vault: Path, outcome: str,
+) -> None:
+    """A write's reply and an error's filter are not where a cut becomes a refusal: a cut there would escape the
+    dispatcher as a bare `ReadBudgetExhausted` and drop the write's outcome, committed or not."""
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/orchid-unpublished-memo.txt")
+
+    def leaf(*_args, **_kwargs):
+        if outcome == "raises":
+            raise OpError("NOT_FOUND", "no page named orchid-unpublished-memo.txt")
+        return MEMO
+
+    if outcome == "returns":
+        reply = _dispatch(vault, "note", leaf, seconds_left=0)
+        assert egress.WITHHELD_REFERENCE in reply and "orchid-unpublished-memo" not in reply
+    else:
+        with pytest.raises(OpError) as refused:
+            _dispatch(vault, "note", leaf, seconds_left=0)
+        assert refused.value.code == "NOT_FOUND"
+        assert "orchid-unpublished-memo" not in str(refused.value)
 
 
 def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(

@@ -11244,7 +11244,7 @@ def invoke_command(
     # that touched withheld items before failing.
     from . import access, published_admission
     from .collection_store import preview as store_preview
-    from .governance import companions, lifecycle, policy
+    from .governance import artifact_census, companions, lifecycle, policy
     from .governance.authorization_request import (
         current_records_release,
         records_snapshot_principal,
@@ -11411,6 +11411,8 @@ def invoke_command(
                 # The terminal filter asks the store live rather than replaying the body's verdict.
                 with (
                     call_spans.span("command.terminal_filter"), published_admission.deciding(own=True),
+                    # A cold census walk stops at the deadline here, where the cut becomes the fixed refusal below.
+                    artifact_census.walks_within_request_budget(),
                     exact_report_paths(retained_report.exact_paths) if retained_report is not None else nullcontext(),
                     held_report_evidence(retained_report.held_evidence)
                     if retained_report is not None else nullcontext(),
@@ -11468,7 +11470,7 @@ def invoke_command(
                         try:
                             if error_checkpoint is not None:
                                 error_checkpoint()
-                            with call_spans.span("command.terminal_filter"):
+                            with call_spans.span("command.terminal_filter"), artifact_census.walks_within_request_budget():
                                 postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
                             if error_checkpoint is not None:
                                 error_checkpoint()
