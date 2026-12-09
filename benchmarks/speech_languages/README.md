@@ -309,21 +309,22 @@ cases whose every truth speech language is in the file's `languages`. A case wit
 
    `.venv/bin/python -I /tmp/speech-languages/standin/benchmarks/speech_languages/run.py run --arm PK --cases /tmp/speech-languages/fleurs/cases/heldout-2 --device cpu --threads 4 --within benchmarks/speech_languages/parakeet-languages.json --out /tmp/speech-languages/parakeet/heldout-2-PK.jsonl`
 
-3. Run `A0` and `OracleIsolated` with the same flags, labelled `A0-cpu` and `OracleIsolated-cpu`.
+3. Run `A0` and `OracleIsolated` with the same flags and `--force-sequential`, labelled `S0-cpu` and
+   `OracleIsolated-cpu`. The base code's policy has no CPU batch size, so the run header fails without it.
 4. Score the three runs with the same selection:
 
-   `.venv/bin/python -I benchmarks/speech_languages/run.py score --cases /tmp/speech-languages/fleurs/cases/heldout-2 --runs heldout-2-PK.jsonl heldout-2-A0-cpu.jsonl heldout-2-OracleIsolated-cpu.jsonl --within benchmarks/speech_languages/parakeet-languages.json --pair PK:A0-cpu PK:OracleIsolated-cpu --out heldout-2-score.json`
+   `.venv/bin/python -I benchmarks/speech_languages/run.py score --cases /tmp/speech-languages/fleurs/cases/heldout-2 --runs heldout-2-PK.jsonl heldout-2-S0-cpu.jsonl heldout-2-OracleIsolated-cpu.jsonl --within benchmarks/speech_languages/parakeet-languages.json --pair PK:S0-cpu PK:OracleIsolated-cpu --out heldout-2-score.json`
 
 Expected result: the score tables show CER and passage CER per category for each arm. The pair
-`PK - A0-cpu` gives the one-language comparison in the `monolingual` rows. The pair `PK - OracleIsolated-cpu`
+`PK - S0-cpu` gives the one-language comparison in the `monolingual` rows. The pair `PK - OracleIsolated-cpu`
 gives the passage comparison.
 
 The CI dispatch runs six jobs in parallel, one for each build form and baseline. The forms are the
 heldout-2 build as built, the heldout-2 build trimmed, and the dev and mono-long builds on their
 one-language cases only. The baselines are `A0` and `OracleIsolated`. Each job runs `PK` on its builds
-first, then its baseline, and scores a build after each arm. `BUDGET_MINUTES` stops a running arm before
-the job timeout, and the score then reads the records it wrote. The artifacts are `speech-parakeet-<part>`, each with `<build>-score.json`, `<build>-score.md` and
-the run files.
+first, then its baseline with `--force-sequential`, and scores a build after each arm. `BUDGET_MINUTES`
+stops a running arm before the job timeout, and the score then reads the records it wrote. The artifacts
+are `speech-parakeet-<part>`, each with `<build>-score.json`, `<build>-score.md` and the run files.
 
 `gh workflow run heavy-media.yml --ref <branch> -f suite=speech-cpu -f cases=parakeet`
 

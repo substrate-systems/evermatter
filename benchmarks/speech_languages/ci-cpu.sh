@@ -55,8 +55,8 @@
 #               process per directory, then map-score writes map-summary.json
 #   parakeet    the Parakeet probe (README "Parakeet probe"): builds FORM, where dev
 #               is recipes-dev and recipes-mono-long with one-language cases only, and
-#               runs PK on every build, then each of BASELINES as <arm>-cpu, on the
-#               cases inside parakeet-languages.json. It scores a build after each arm
+#               runs PK on every build, then each of BASELINES sequentially (A0 as
+#               S0-cpu, others as <arm>-cpu), on the cases inside parakeet-languages.json. It scores a build after each arm
 #               on it, so a stopped arm still ships the scores of the arms before it
 set -euo pipefail
 
@@ -176,9 +176,14 @@ if [ "$CASE_SET" = parakeet ]; then
     BASELINES=${BASELINES:-"A0 OracleIsolated"}
     SELECT=(--within "$BENCH/parakeet-languages.json")
     [ "$FORM" = dev ] && SELECT+=(--one-language)  # the development cases enter only as one-language recordings
+    # A Whisper baseline decodes with --force-sequential: the base code's CPU path, and the base policy has no CPU
+    # batch size for the run header. A0 run that way is S0-cpu, its name in the other case sets.
+    label_of() { case "$1" in PK) echo PK ;; A0) echo S0-cpu ;; *) echo "$1-cpu" ;; esac; }
     # Arms outer, builds inner: PK, the cheap arm, finishes on every build before a slow baseline starts.
     for arm in PK $BASELINES; do
-        label=$([ "$arm" = PK ] && echo PK || echo "$arm-cpu")
+        label=$(label_of "$arm")
+        path=()
+        [ "$arm" = PK ] || path=(--force-sequential)
         for dir in "${BUILT_DIRS[@]}"; do
             name=$(basename "$dir")
             ids=$(ids_in_dir "$dir")
@@ -194,11 +199,11 @@ if [ "$CASE_SET" = parakeet ]; then
             # PK runs from the stand-in too: it decodes with no product code. A stopped arm keeps the records it wrote.
             "${limit[@]}" "$PY" -I "$STANDIN_BENCH/run.py" run --arm "$arm" --label "$label" --cases "$dir" \
                 --out "$RUNS/$name-$label.jsonl" --device cpu --threads "$THREADS" --only $ids "${SELECT[@]}" \
-                || log "$label on $name stopped or failed; scoring what it wrote"
+                "${path[@]}" || log "$label on $name stopped or failed; scoring what it wrote"
             # Score every run file this build has so far; PK is paired with each baseline that has one.
             run_files=() pairs=()
             for scored in PK $BASELINES; do
-                scored=$([ "$scored" = PK ] && echo PK || echo "$scored-cpu")
+                scored=$(label_of "$scored")
                 [ -f "$RUNS/$name-$scored.jsonl" ] || continue
                 run_files+=("$RUNS/$name-$scored.jsonl")
                 [ "$scored" = PK ] || pairs+=("PK:$scored")
