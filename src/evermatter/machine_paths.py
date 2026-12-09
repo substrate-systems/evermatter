@@ -21,8 +21,8 @@ state home:
 
 An explicit setting (`EVERMATTER_STATE_ROOT`, `EVERMATTER_CONFIG_PATH`) wins over all of this in its
 caller and never reaches here. The Windows machine-wide directory (mode config, logs and the
-standalone custody root) keeps its name until the installer moves it (task 5.4), so it has its own
-constant.
+standalone custody root) takes its own decision anchored on %PROGRAMDATA%, because the LocalSystem
+service and every account's CLI share it (task 5.4).
 
 Three scripts cannot import this module and mirror the decision: the hooks under `_hooks/`,
 `scripts/_service-common.sh` (`exomem_state_home`) and `scripts/_service-common.ps1`
@@ -32,26 +32,21 @@ Three scripts cannot import this module and mirror the decision: the hooks under
 from __future__ import annotations
 
 import os
-import stat
 import sys
 from pathlib import Path
+
+from . import install_names
 
 NAME = "evermatter"
 #: The directory name of every machine created before the rename. Task 7.1 of the OpenSpec change
 #: reviews it, with the links that `move-state` leaves, after a review of their use.
 LEGACY_NAME = "exomem"
-#: The Windows machine-wide directory under %PROGRAMDATA%. It holds the mode config, the logs and
-#: the standalone custody root, which the LocalSystem service and every account's CLI share, so it
-#: keeps its name until the elevated installer moves it for all of them in one step (task 5.4), on
-#: its own decision anchored on %PROGRAMDATA% — never on one account's state home.
-WINDOWS_MACHINE_DIR = "exomem"
-
 CONFIG_FILE = "config.json"
 #: The import journal folders. On macOS each sits in the application support directory, which the
 #: installer owns as well, so each is moved on its own; elsewhere they sit inside the state home.
-LOCAL_IMPORT_JOURNALS = "local-imports"
-CLOUD_IMPORT_CHECKPOINTS = "cloud-imports"
-JOURNAL_FOLDERS = (LOCAL_IMPORT_JOURNALS, CLOUD_IMPORT_CHECKPOINTS)
+LOCAL_IMPORT_JOURNALS = install_names.LOCAL_IMPORT_JOURNALS
+CLOUD_IMPORT_CHECKPOINTS = install_names.CLOUD_IMPORT_CHECKPOINTS
+JOURNAL_FOLDERS = install_names.JOURNAL_FOLDERS
 
 
 def system() -> str:
@@ -59,6 +54,27 @@ def system() -> str:
     if os.name == "nt":
         return "windows"
     return "macos" if sys.platform == "darwin" else "linux"
+
+
+def installer() -> install_names.PosixInstall | None:
+    """The POSIX installer's decided unit, configuration root and default service root.
+
+    Windows registers its service machine-wide rather than under one account's POSIX-style unit
+    path, so it has no PosixInstall and this returns None there.
+    """
+    layout = system()
+    if layout == "windows":
+        return None
+    platform = "Darwin" if layout == "macos" else "Linux"
+    return install_names.current_posix_install(platform, Path.home(), os.environ)
+
+
+def windows_machine_dir() -> Path:
+    """The machine-wide Windows directory under %PROGRAMDATA% under its own decision."""
+    # Imported here: `mode` imports this module, and only Windows needs its fallback chain.
+    from .mode import windows_machine_wide_root
+
+    return install_names.windows_machine_dir(windows_machine_wide_root())
 
 
 def state_base() -> Path:
@@ -78,10 +94,7 @@ def state_home(name: str) -> Path:
 def config_dir(name: str, home: Path | None = None) -> Path:
     """The directory of the per-machine mode config file under the product name."""
     if system() == "windows":
-        # Imported here: `mode` imports this module, and only Windows needs its fallback chain.
-        from .mode import windows_machine_wide_root
-
-        return windows_machine_wide_root() / WINDOWS_MACHINE_DIR
+        return windows_machine_dir()
     return (home or Path.home()) / f".{name}"
 
 
@@ -103,45 +116,9 @@ def _journal_home(name: str, home: Path, base: Path) -> Path:
     return base / name
 
 
-def is_link(path: Path) -> bool:
-    """Whether `path` is a symbolic link or, on Windows, a directory junction. It never follows the path."""
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return False
-    if stat.S_ISLNK(info.st_mode):
-        return True
-    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
-    return junction is not None and getattr(info, "st_reparse_tag", None) == junction
-
-
-def links_to(link: Path, target: Path) -> bool:
-    """Whether `link` is a link that resolves to where `target` resolves."""
-    return is_link(link) and os.path.realpath(link) == os.path.realpath(target)
-
-
-def links_through(path: Path, waypoint: Path) -> bool:
-    """Whether following `path`'s own links reaches the `waypoint` path itself, not merely where it resolves.
-
-    `links_to` compares resolutions, which cannot tell a forward link at `waypoint` apart from a reverse
-    link at `path` when both end at the same data; this literal walk can. `waypoint` counts as reached
-    the moment a link's target names it, wherever `waypoint` itself leads.
-    """
-    waypoint, seen, current = Path(os.path.normpath(waypoint)), set(), path
-    while is_link(current):
-        if current in seen:
-            return False  # a cycle has no resolution to compare
-        seen.add(current)
-        target = os.readlink(current)
-        # On Windows a junction's substitute name comes back with a \\?\ (or \\?\UNC\) prefix.
-        if target.startswith("\\\\?\\UNC\\"):
-            target = "\\\\" + target[len("\\\\?\\UNC\\"):]
-        elif target.startswith("\\\\?\\"):
-            target = target[len("\\\\?\\"):]
-        current = Path(os.path.normpath(current.parent / target))
-        if current == waypoint:
-            return True
-    return False
+is_link = install_names.is_link
+links_to = install_names.links_to
+links_through = install_names.links_through
 
 
 def _is_real_directory(path: Path) -> bool:

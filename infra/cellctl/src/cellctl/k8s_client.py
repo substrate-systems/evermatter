@@ -74,6 +74,7 @@ from .manifests import (
     PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION,
     PREVIOUS_IMAGE_ANNOTATION,
     PROTECTED_EXPORTS_LABEL,
+    REBUILD_SEEN_ANNOTATION,
     RELOCATION_ANNOTATION,
     RENDER_DIGEST_ANNOTATION,
     RENDER_DIGEST_APPLIED_AT_ANNOTATION,
@@ -160,9 +161,10 @@ READINESS_TIMEOUT = 3.0
 READINESS_MAX_BYTES = 64 * 1024
 
 
-async def _read_pages(urls: dict[str, str], *, timeout: float, max_bytes: int) -> dict[str, bytes]:
+async def _read_pages(urls: dict[str, str], *, timeout: float, max_bytes: int,
+                      any_status: bool = False) -> dict[str, bytes]:
     """The body of each page in `urls` (key -> URL) that answered 2xx within
-    `timeout`; the others are left out."""
+    `timeout`, or any status with `any_status`; the others are left out."""
 
     pages: dict[str, bytes] = {}
 
@@ -170,7 +172,8 @@ async def _read_pages(urls: dict[str, str], *, timeout: float, max_bytes: int) -
         try:
             async with asyncio.timeout(timeout):
                 async with client.stream("GET", url) as response:
-                    response.raise_for_status()
+                    if not any_status:
+                        response.raise_for_status()
                     body = b""
                     # Raw bytes, so the cap counts what the pod sent: a decoded
                     # stream would inflate a small compressed body before the check.
@@ -505,6 +508,20 @@ class ClusterClient:
             for cell_id, address in addresses.items()
         }
         return asyncio.run(_read_pages(urls, timeout=READINESS_TIMEOUT, max_bytes=READINESS_MAX_BYTES))
+
+    def read_target_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]:
+        """automate-cloud-releases D10: each waiting target's readiness answer, read like
+        `read_cell_readiness` from its pod's health-only port, but kept whatever its status: a
+        target that is not ready answers 503 with the phase of its catalogue rebuild. A pod that does
+        not answer in time, or sends more than READINESS_MAX_BYTES, is left out. The body is the
+        caller's to parse and never to log."""
+
+        urls = {
+            cell_id: f"http://{address}:{CELL_HEALTH_PORT}{CELL_READINESS_PATH}"
+            for cell_id, address in addresses.items()
+        }
+        return asyncio.run(_read_pages(urls, timeout=READINESS_TIMEOUT, max_bytes=READINESS_MAX_BYTES,
+                                       any_status=True))
 
     def read_cell_traffic_history(self, addresses: dict[str, str]) -> dict[str, bytes]:
         """automate-cloud-releases D4: each cell's hourly counts, read from its
@@ -1044,7 +1061,7 @@ class ClusterClient:
         update_revision = None
         hold_kind = hold_started_at = previous_image = pre_upgrade_snapshot = None
         pre_upgrade_volume_snapshot = None
-        target_applied_at = restored_snapshot = backup_retry_after = backup_outcome = relocation_volume = None
+        target_applied_at = rebuild_seen_at = restored_snapshot = backup_retry_after = backup_outcome = relocation_volume = None
         backup_family_request = restic_verification = None
         backup_retry_minutes = render_digest = render_digest_applied_at = row_generation = grow_storage_gib = None
         media_engines_rendered = None
@@ -1078,6 +1095,7 @@ class ClusterClient:
                 annotations.get(PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION) or None
             )
             target_applied_at = _parse_timestamp(annotations.get(TARGET_APPLIED_ANNOTATION))
+            rebuild_seen_at = _parse_timestamp(annotations.get(REBUILD_SEEN_ANNOTATION))
             restored_snapshot = annotations.get(RESTORED_SNAPSHOT_ANNOTATION) or None
             backup_outcome = annotations.get(BACKUP_OUTCOME_ANNOTATION) or None
             relocation_volume = annotations.get(RELOCATION_ANNOTATION) or None
@@ -1115,6 +1133,15 @@ class ClusterClient:
         if ready_pod is not None and ready_pod.spec.containers:
             ready_pod_image = ready_pod.spec.containers[0].image
         ready_pod_ip = (ready_pod.status.pod_ip or None) if ready_pod is not None else None
+        # automate-cloud-releases D10: the current revision's pod whatever its readiness, so an upgrade that waits
+        # for readiness can read the target's answer and see whether its process restarted. Never a terminating pod.
+        target_pod = current_revision_pods[0] if current_revision_pods else None
+        target_pod_ip = ((target_pod.status.pod_ip or None) if target_pod is not None and target_pod.status
+                         else None)
+        target_pod_restarts = (
+            sum(status.restart_count or 0 for status in (target_pod.status.container_statuses or []))
+            if target_pod is not None and target_pod.status else None
+        )
         pod_uses_volume = pod_exists  # single PVC per namespace, ReadWriteOnce
         pod_node = next((pod.spec.node_name for pod in live_pods if pod.spec.node_name), None)
         # D4: the init deadline is measured from the current pod's creation,
@@ -1239,6 +1266,9 @@ class ClusterClient:
             init_error_code=init_error_code,
             ready_pod_image=ready_pod_image,
             ready_pod_ip=ready_pod_ip,
+            target_pod_ip=target_pod_ip,
+            target_pod_restarts=target_pod_restarts,
+            statefulset_rebuild_seen_at=rebuild_seen_at,
             **_job_observation(backup_job, prefix="backup_job", snapshot_id=backup_snapshot_id),
             backup_job_used_bytes=backup_used_bytes,
             backup_job_total_bytes=backup_total_bytes,

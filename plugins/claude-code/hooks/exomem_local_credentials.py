@@ -135,16 +135,50 @@ def _rename_aliases(environ: MutableMapping[str, str]) -> list[str]:
     return conflicts
 
 
-def service_env_path() -> Path | None:
+def _posix_install(name: str, platform: str) -> tuple[Path, Path, Path]:
+    """Mirror of `evermatter.install_names.posix_install`: unit, config root and default service root."""
+    home = Path.home()
+    config_text = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    data_text = os.environ.get("XDG_DATA_HOME", "").strip()
+    config_base = Path(config_text) if config_text else home / ".config"
+    data_base = Path(data_text) if data_text else home / ".local" / "share"
+    if platform == "Darwin":
+        config_root = home / "Library" / "Application Support" / name.capitalize()
+        return home / "Library" / "LaunchAgents" / f"com.{name}.plist", config_root, config_root / "service"
+    return (
+        config_base / "systemd" / "user" / f"{name}.service",
+        config_base / name,
+        data_base / name / "service",
+    )
+
+
+def _unlinked(path: Path) -> bool:
+    return os.path.lexists(path) and not path.is_symlink() and not path.parent.is_symlink()
+
+
+def _installer_name(platform: str) -> str:
+    """Mirror of `evermatter.install_names.posix_name`, anchored on the installed unit."""
+    new_unit, _, _ = _posix_install("evermatter", platform)
+    old_unit, old_config, old_service = _posix_install("exomem", platform)
+    if os.path.lexists(new_unit):
+        return "evermatter"
+    if os.path.lexists(old_unit):
+        return "exomem"
+    if _unlinked(old_config / "service.env") or _unlinked(old_service):
+        return "exomem"
+    return "evermatter"
+
+
+def service_env_path(platform: str | None = None) -> Path | None:
     explicit = os.environ.get("EVERMATTER_SERVICE_ENV", "").strip()
     if explicit:
         return Path(explicit).expanduser()
     if os.name == "nt":
         return None
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "Exomem" / "service.env"
-    base = os.environ.get("XDG_CONFIG_HOME", "").strip() or str(Path.home() / ".config")
-    return Path(base) / "exomem" / "service.env"
+    # Release boundary: this hook can be copied by one release while the service installer was written by another.
+    platform = platform or ("Darwin" if sys.platform == "darwin" else "Linux")
+    _, config_root, _ = _posix_install(_installer_name(platform), platform)
+    return config_root / "service.env"
 
 
 def service_env_value(name: str, path: Path | None) -> str:

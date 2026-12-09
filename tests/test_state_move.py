@@ -320,8 +320,8 @@ def test_the_windows_layout_moves_the_state_home_and_then_its_nested_journals(
         local / "evermatter" / "evermatter" / "local-imports",
     )
     assert undo == ["journals:cloud-imports", "journals:local-imports", "state-home"]
-    # The machine-wide folder keeps its name: no move touches it or the mode config it holds.
-    assert mode.config_path() == programdata / "exomem" / "config.json"
+    # The machine-wide folder has its own installer decision: no move-state move touches it or the mode config it holds.
+    assert mode.config_path() == programdata / "evermatter" / "config.json"
     assert not any(
         programdata == path or programdata in path.parents
         for move in (*state_move.plan(), *state_move.plan(undo=True))
