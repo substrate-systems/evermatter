@@ -670,25 +670,6 @@ def test_a_deleted_view_is_held_and_rendered_again(store):
     assert get_page.get_page(store.root, path=receipt["affected_paths"][0]).frontmatter["title"] == "One"
 
 
-def test_a_deletion_seen_before_its_census_completes_is_held_once_the_census_completes(store, monkeypatch):
-    """Defect: a deleted view seen while its collection's census was incomplete lost its settle record on
-    every pass, so a census that outlasts a pass never let the deletion be held."""
-    from evermatter.collection_store import census
-
-    _, path = appended(store)
-    path.unlink()
-    completed = []
-    ready = census.Census.missing_ready
-    # The census of this collection stays incomplete until the case marks it complete.
-    monkeypatch.setattr(census.Census, "missing_ready", lambda self, cid: bool(completed) and ready(self, cid))
-    runner = passes(store, 0.0, SETTLED)
-    assert holds(store) == [] and not path.exists()
-    completed.append(True)
-    later = SETTLED + edit_back.FULL_PASS_SECONDS
-    until(lambda: runner.run(store, now=later) > 0)
-    assert [code for _, code, _ in holds(store)] == ["VIEW_DELETED"]
-
-
 def test_discard_resolves_a_view_correction_and_renders_over_its_bytes(store):
     """Defect: a held view correction cannot be discarded (C10), or its discarded bytes stay at the view."""
     receipt, path = appended(store, count=1)

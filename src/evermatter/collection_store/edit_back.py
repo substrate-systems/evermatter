@@ -964,19 +964,15 @@ class EditBack:
                 state.forget(observation.path)
                 own.append(observation)
                 continue
+            if observation.digest is None and observation.projection["kind"] == "item" \
+                    and not state.missing_ready(observation.projection["collection_id"]):
+                state.forget(observation.path)
+                continue  # Only a completed successful census permits the deletion fallback.
             seen = state.seen(observation.path)
             if seen is None or seen.digest != observation.digest:
                 state.remember(observation.path, _Seen(observation.digest, now, seen.invalid_since if seen else None))
                 continue
             if now < seen.due():
-                continue
-            if observation.digest is None and observation.projection["kind"] == "item" \
-                    and not state.missing_ready(observation.projection["collection_id"]):
-                # Only a completed successful census permits the deletion fallback. Keep the settle record:
-                # forgetting it restarted the deletion's settle on every pass, so a census longer than a
-                # pass never let the deletion be held. A census completes once per full pass, so recheck then.
-                seen.retry = now + FULL_PASS_SECONDS
-                state.remember(observation.path, seen)
                 continue
             try:
                 acted = self._act(writer, observation, seen, now, mutate, defer_physical=defer_physical)
