@@ -227,6 +227,24 @@ def test_parent_overview_counts_an_authorised_empty_folder_and_hides_a_withheld_
     assert depth_capped == missing_depth_capped
 
 
+def test_parent_overview_does_not_count_an_empty_folder_selected_by_a_denied_scope(vault: Path) -> None:
+    scope = "Knowledge Base/Notes/Inventory"
+    parent = vault / scope
+    screened = parent / "Screened"
+    screened.mkdir(parents=True)
+    (parent / "readable.md").write_text("Available note.\n", encoding="utf-8")
+    _govern_browse(vault, "external", 'paths: ["Notes/Inventory/Screened"]')
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        present = commands.op_browse_memory(vault, path=scope, max_depth=0)
+        screened.rmdir()
+        missing = commands.op_browse_memory(vault, path=scope, max_depth=0)
+
+    assert missing["totals"]["dirs"] == 0
+    assert missing["tree"][0]["children_omitted"] == 0
+    assert present == missing
+
+
 def test_an_anonymous_omission_is_reported_on_its_own_page(vault: Path) -> None:
     from evermatter.governance.principal import library_scope
 

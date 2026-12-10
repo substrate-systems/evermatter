@@ -6903,7 +6903,8 @@ def op_delete(
 
         keep = egress_module.restricted_release_filter(vault_root)
         if not list_directory_module._withheld_target(
-            vault_root, rel, keep, True, {}, is_dir=True
+            vault_root, rel, keep, True, {}, is_dir=True,
+            path_concealed=egress_module.browse_path_concealment(vault_root),
         ):
             raise ValueError(_FOLDER_DELETE_REFUSAL)
         if confirm:

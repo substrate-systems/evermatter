@@ -594,7 +594,10 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
     absent: set[str] = set()
     if release_keep is not None or restricted_store_read:
         for rp, st in dirstats.items():
-            if rp and not st.files_rec and (restricted_store_read or st.pruned_rec or rp.rpartition("/")[0] in absent):
+            if not rp or st.files_rec:
+                continue
+            if (restricted_store_read or st.pruned_rec or rp.rpartition("/")[0] in absent
+                    or path_concealed(f"{rel}/{rp}" if rel else rp, True)):
                 absent.add(rp)
 
     # select shown folders: depth cap rolls deeper folders into ancestors,
