@@ -41,6 +41,8 @@ class PartRecord:
     #: The canonical hash of the pack's part as installed, and the version whose kept source holds that text.
     base_hash: str | None = None
     base_version: str | None = None
+    #: Expected manifest after an in-progress guarded revision that closes a reference cycle.
+    closing_hash: str | None = None
     #: A skill's status as its pack file declares it (None: no status), and the status a pack operation last wrote.
     declared_status: str | None = None
     written_status: str | None = None

@@ -179,6 +179,34 @@ def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates
     assert refusal.value.code == "PACK_SOURCE_CHANGED"
     assert preview(service, source)["plan_id"] == plan_id
 
+    skill = service.root / SKILL_PAGE
+    original = skill.read_bytes()
+    skill.unlink()
+    missing = preview(service, source)
+    assert missing["plan_id"] is None and missing["needs"][0]["part"] == "reading"
+    with pytest.raises(PackError) as refusal:
+        install(service, source, None, plan_id)
+    assert refusal.value.code == "PACK_PLAN_INCOMPLETE"
+    skill.write_bytes(original)
+
+    first = next(part for part in unfinished.parts.values() if part.kind == "collection")
+    before = manifest_of(service, first.target)[1]
+
+    def revise_body(text):
+        guards = record_memory.record_memory(service.root, action="validate", collection=first.target, manifest_text=text)["lifecycle_guards"]
+        with writer_lease.mutation_step("test: revise landed part"):
+            record_memory.record_memory(service.root, action="revise", collection=first.target, manifest_text=text,
+                                        why="Owner edits while install is paused", **guards)
+
+    changed = before + "\nThe owner added this note.\n"
+    in_store(service, lambda: revise_body(changed))
+    with pytest.raises(PackError) as refusal:
+        install(service, source, None, plan_id)
+    assert refusal.value.code == "PACK_PLAN_INCOMPLETE"
+    assert "The owner added this note." in manifest_of(service, first.target)[1]
+    assert pack_record.read(service.root).pack("reading-list").parts[first.id].base_hash == first.base_hash
+    in_store(service, lambda: revise_body(before))
+
     result = install(service, source, None, plan_id)
 
     assert result["outcome"].startswith("Installed Reading list 1.0.0")

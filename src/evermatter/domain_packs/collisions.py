@@ -30,7 +30,7 @@ class Inventory:
 
     @cached_property
     def resolver(self):
-        return find.borrow_preview_resolver(self.root)
+        return find.borrow_preview_resolver(self.root, schedule_rebuild=False)
 
     def at_path(self, page: str) -> dict[str, Any] | None:
         selected = self.proof.selected(self.root, page)

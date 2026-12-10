@@ -81,7 +81,7 @@ def assess(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_
 def _hashes(root: Path, part: Part, bindings: apply.Bindings) -> frozenset[str]:
     """The canonical hashes that a part's text can have once stored: a skill page has two spellings, a manifest one."""
     if part.kind == KIND_SKILL:
-        return frozenset(build.skill_hashes(root, part, bindings.links))
+        return frozenset(build.skill_hashes(root, part, bindings.links, read_only=True))
     return frozenset({build.collection_hash(part, bindings.identities, bindings.methods, bindings.links)})
 
 
@@ -127,7 +127,7 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
     pack = opened.pack
     require_upgradable(entry, pack)
     if entry.state == record_mod.UPGRADING:
-        return plan_mod.recorded_plan(pack, entry, resolved, plan_mod.UPGRADE_MODE)
+        return plan_mod.recorded_plan(root, pack, entry, resolved, plan_mod.UPGRADE_MODE)
     plan = Plan(pack, plan_mod.UPGRADE_MODE, resolved)
     plan.strategy = automatic_collection.create_storage(root)
     plan.record_extra = {"from_version": entry.version, "from_state": entry.state}
@@ -207,9 +207,6 @@ def _decision_detail(landed: record_mod.PartRecord, part: Part, found: Assessmen
     if found.decision == compare.APPLY:
         detail["note"] = ("edited in place; its identity, created time and status stay" if part.kind == KIND_SKILL
                           else "revised where the collection accepts the new manifest with the rows it holds, otherwise held for your review")
-        if part.kind == KIND_SKILL:
-            # The text is what the skill will tell an agent to do, so the preview shows it for the user to read.
-            detail.update(name=plan_mod.skill_name(part), text=part.text)
     elif found.decision == compare.HOLD:
         reason, note = hold_reason(landed, found.current)
         detail.update(reason=reason, note=note)

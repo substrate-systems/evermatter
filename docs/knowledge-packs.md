@@ -290,7 +290,7 @@ One rule sets the status of each skill that a pack created. The skill is on when
 
 1. Run `pack.export` with the new pack's `pack` id and a `selection` that names its `version`, `title` and `description` and the `collections`, `skills`, `vocabulary` keys and `capabilities` to export. Export reads no rows.
 2. Read the result. A refused finding blocks the export, and names the part, the field and the fix. Refused findings are references or links that leave the pack, the owner's name, and vault or drive paths.
-3. For each listed finding, check the text. Listed findings are URLs, literal values in saved-view filters and names of self-identity pages. Pass the ids that you accept as `accept`.
+3. Check each listed finding. The list includes URLs, view-filter values, indexed names, and name checks that could not run. Pass the ids you accept in `accept`.
 4. Run `pack.export` again with `accept`. Export writes `<managed root>/_Packs/exports/<id>-<version>.zip` and names the path.
 5. Read the exported text before you share the zip. The check does not read code, HTML, image text or headings, a name that two entities share, or any personal detail that matches no page of the vault.
 

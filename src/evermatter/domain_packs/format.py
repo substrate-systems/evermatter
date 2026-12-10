@@ -227,6 +227,14 @@ def parse(files: Mapping[str, bytes]) -> Pack:
     headers = [_header(raw, files) for raw in raw_parts]
     _check_files(files, headers)
     parts = tuple(_read_part(header, files) for header in headers)
+    entries: dict[tuple[str | None, str], str] = {}
+    for part in parts:
+        for key in part.entries:
+            target = (part.registry, key)
+            if target in entries:
+                raise PackError("PACK_VOCABULARY_INVALID", f"{entries[target]!r} and {part.id!r} both declare {key!r}.",
+                                "Declare each registry key in one part.", part=part.id, key=key)
+            entries[target] = part.id
     parts = _check_symbols(parts)
     capabilities = _capabilities(root.get("capabilities", []), parts)
     digest = hashlib.sha256(b"".join(
@@ -334,10 +342,12 @@ def _check_files(files: Mapping[str, bytes], headers: list[_Header]) -> None:
             raise PackError("PACK_PART_INVALID", f"{header.file} is a SKILL.md outside a skill part.",
                             "Declare it as a skill part or rename the file.", part=header.id, file=header.file)
     for name, content in files.items():
-        if name == PACK_FILE or name in named or name == README:
+        if name == PACK_FILE or name in named:
             continue
         if content[:4] in {b"PK\x03\x04", b"PK\x05\x06"} or content[:2] == b"\x1f\x8b":
             raise PackError("PACK_SOURCE_INVALID", f"{name} is an archive inside the pack.", "Remove it; a pack holds no nested archives.", member=name)
+        if name == README:
+            continue
         if name.rpartition("/")[2] == SKILL_FILE_NAME:
             raise PackError("PACK_SOURCE_INVALID", f"{name} is a SKILL.md outside a skill part.", "Declare it as a skill part or remove it.", member=name)
         raise PackError("PACK_SOURCE_INVALID", f"{name} is not named by any part.",

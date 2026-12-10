@@ -1,7 +1,7 @@
 """What export checks in the text it would write (design D11; task 4.2): findings that refuse, findings that are listed.
 
 A refused finding stops the export. A listed finding has an id, and the export writes only when the caller accepts every
-listed id. The checks read exported text and the vault's own person and organisation pages, never rows.
+listed id. The checks read exported text, the identified owner page and published name spellings.
 """
 
 from __future__ import annotations
@@ -17,10 +17,12 @@ from linkify_it import LinkifyIt
 
 from .. import (
     entity_recurrence,
+    epistemic_graph,
     kbdir,
     markdown_regions,
     name_mentions,
     owner_identity,
+    page_fields,
     semantic_contract,
     vault,
 )
@@ -30,9 +32,9 @@ REFUSED, LISTED = "refused", "listed"
 #: What the checks leave unread, said in every export result. The first four are the design's; the rest are the limits of
 #: the path, vocabulary and link checks, so a reader does not take them for more than they are.
 NOT_COVERED = (
-    "code, HTML, image text and headings are not read for names",
-    "a name that two pages of this vault share matches neither of them",
-    "the names of pages marked name_mentions: skip are not matched",
+    "image text is not read for names",
+    "other people's names in code, HTML or headings are not checked",
+    "other people's names shared by several pages or excluded from the name index are not matched",
     "a personal detail that matches no page of this vault is not found",
     "YAML keys are not read, and a host path is found only when it is this vault's own root or starts with a drive letter",
     "a collection part is checked for the relations its link fields use, and for no other vocabulary key",
@@ -89,38 +91,31 @@ class NameCheck:
 
     owner_state: str
     owner_path: str | None
-    index: name_mentions.NameIndex
-    #: A page's path to the name it answers to first, for a finding that says whose name it found.
-    called: Mapping[str, str]
+    owner_index: name_mentions.NameIndex
+    index: name_mentions.NameIndex | None
 
 
 def name_check(root: Path) -> NameCheck:
-    """Index the names of the self-identity pages with the matcher the graph uses, so both read one set of names."""
+    """Read the identified owner's names directly and borrow the graph's indexed names."""
     root = Path(root)
     types = semantic_contract.entity_type_registry(root)
-    pages = {
-        path: front for path, front in _entity_pages(root, types)
-        if types.carries_self_mark(str(front.get("entity_type") or ""))
-    }
     owner = owner_identity.resolve(root)
-    return NameCheck(
-        owner.state,
-        owner.pages[0].path if owner.state == owner_identity.IDENTIFIED else None,
-        name_mentions.index_frontmatter(root, pages.items()),
-        {path: Path(path).stem for path in pages},
-    )
-
-
-def _entity_pages(root: Path, types: Any) -> Iterator[tuple[str, Mapping[str, Any]]]:
-    """The frontmatter of each page in the folders of the types that carry `self_identity`: the only names the check reads."""
-    prefix = entity_recurrence.entities_prefix()
-    for folder in sorted({item.folder for item in types.active_definitions if item.self_identity}):
-        for page in sorted((root / prefix / folder).rglob("*.md")):
-            try:
-                text, _guard = vault.read_guarded_text(root, page)
-            except (OSError, UnicodeError, vault.PathGuardError):
-                continue
-            yield page.relative_to(root).as_posix(), vault.parse_frontmatter(text)[0]
+    index = epistemic_graph.published_entity_name_index(root, types)
+    empty = name_mentions.index_spellings(())
+    if owner.state != owner_identity.IDENTIFIED:
+        return NameCheck(owner.state, None, empty, index)
+    page = owner.pages[0]
+    try:
+        raw, _ = vault.read_guarded_bytes(root, root / page.path)
+        front = vault.parse_frontmatter(raw.decode("utf-8"), strict=True)[0]
+        if not any(front.get(field) is True for field in page_fields.identity_fields(root)):
+            return NameCheck(owner_identity.UNKNOWN, None, empty, index)
+    except (OSError, UnicodeError, vault.PathGuardError, vault.FrontmatterError):
+        return NameCheck(owner_identity.UNKNOWN, None, empty, index)
+    current_title = vault.display_title_from_bytes(raw, page.path)
+    names = (page.title, current_title or "", Path(page.path).stem, *entity_recurrence.alias_values(front.get("aliases")))
+    owner_index = name_mentions.index_spellings(((page.path, names),))
+    return NameCheck(owner.state, page.path, owner_index, index)
 
 
 def frontmatter_texts(part: str, front: Mapping[str, Any]) -> Iterator[Text]:
@@ -156,14 +151,14 @@ def check_texts(root: Path, texts: list[Text], names: NameCheck) -> list[Finding
         for match in links.match(text.value) or ():
             add(Finding(LISTED, "url", text.part, _place(text, match.index), match.url,
                         "Accept it when the pack may carry this address, or remove it."))
-        for mention in _mentions(text.value, names):
-            owner = mention.path == names.owner_path
-            add(Finding(
-                REFUSED if owner else LISTED, "owner_name" if owner else "name", text.part, _place(text, mention.start), mention.written,
-                "Replace the owner's name with a neutral example, or remove it." if owner else
-                "Accept it when the pack may carry this person or organisation, or replace it with a neutral example.",
-                of=names.called.get(mention.path),
-            ))
+        for mention in name_mentions.find_mentions(text.value, names.owner_index, ()):
+            add(Finding(REFUSED, "owner_name", text.part, _place(text, mention.start), mention.written,
+                        "Replace the owner's name with a neutral example, or remove it.", of=Path(mention.path).stem))
+        for mention in _mentions(text.value, names.index):
+            if mention.path != names.owner_path:
+                add(Finding(LISTED, "name", text.part, _place(text, mention.start), mention.written,
+                            "Accept it when the pack may carry this person or organisation, or replace it with a neutral example.",
+                            of=Path(mention.path).stem))
     return list(found.values())
 
 
@@ -187,25 +182,29 @@ def _paths(root: Path, value: str) -> Iterator[tuple[int, str]]:
         yield match.start(), value[match.start():match.start() + 3]
 
 
-def _mentions(value: str, names: NameCheck) -> list[name_mentions.Mention]:
-    if not names.index.owners:
+def _mentions(value: str, index: name_mentions.NameIndex | None) -> list[name_mentions.Mention]:
+    if index is None or not index.owners:
         return []
     # Most strings of a manifest name nobody, so the cheap pass over the whole text comes before the markdown parse.
-    if not name_mentions.find_mentions(value, names.index, ()):
+    if not name_mentions.find_mentions(value, index, ()):
         return []
     try:
         mask = name_mentions.prose_regions(value).mask
     except markdown_regions.MarkdownPositionError:
         mask = ()
-    return name_mentions.find_mentions(value, names.index, mask)
+    return name_mentions.find_mentions(value, index, mask)
 
 
 def owner_unchecked(names: NameCheck) -> Finding | None:
     """The listed finding for an owner page that could not be named: the owner's own name was not checked."""
     if names.owner_state == owner_identity.IDENTIFIED:
-        return None
+        if names.index is not None:
+            return None
+        return Finding(LISTED, "names_unchecked", "pack.yaml", "name index", "unavailable",
+                       "The indexed name check could not run. Read every exported text for other people's names before accepting.")
+    indexed = " The indexed name check also could not run." if names.index is None else ""
     return Finding(LISTED, "owner_unchecked", "pack.yaml", "owner page", names.owner_state,
-                   f"The owner page is {names.owner_state}, so the owner's own name was not checked. Accept it after you read every exported text for the owner's name.")
+                   f"The owner page is {names.owner_state}, so the owner's name was not checked.{indexed} Read every exported text for names before accepting.")
 
 
 # --- literals a saved view filters on -------------------------------------------------------------------------------------

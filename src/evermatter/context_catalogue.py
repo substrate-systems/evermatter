@@ -490,12 +490,22 @@ class ContextCatalogue:
                 if conn.execute("SELECT value FROM catalogue_meta WHERE key = 'built'").fetchone() != ("1",):
                     return found, False
                 complete = conn.execute("SELECT 1 FROM pending LIMIT 1").fetchone() is None
-                for name in set(names):
-                    rows = conn.execute(
-                        "SELECT path, lifecycle_class FROM entries WHERE skill != '' AND skill = ? "
-                        "AND NOT EXISTS (SELECT 1 FROM pending WHERE pending.path = entries.path) LIMIT ?",
-                        (name, limit + 1),
-                    ).fetchall()
+                # Each name seeks the skill index and has its own cap. The batch shares one read transaction.
+                for name, encoded in conn.execute(
+                    """
+                    SELECT wanted.value, (
+                        SELECT json_group_array(json_array(path, lifecycle_class)) FROM (
+                            SELECT path, lifecycle_class FROM entries
+                            WHERE skill != '' AND skill = wanted.value
+                            AND NOT EXISTS (SELECT 1 FROM pending WHERE pending.path = entries.path)
+                            LIMIT ?
+                        )
+                    )
+                    FROM json_each(?) AS wanted
+                    """,
+                    (limit + 1, json.dumps(sorted(set(names)))),
+                ):
+                    rows = json.loads(encoded)
                     complete = complete and len(rows) <= limit
                     found[name] = [
                         path for path, lifecycle_class in rows[:limit]

@@ -131,8 +131,9 @@ def test_a_skill_file_outside_a_skill_part_is_refused():
     assert error.code == "PACK_SOURCE_INVALID" and "outside a skill part" in error.reason
 
 
-def test_a_nested_archive_is_refused():
-    error = refused({**files_of(), "data.zip": zipped({"a": b"b"})})
+@pytest.mark.parametrize("filename", ["data.zip", "README.md"])
+def test_a_nested_archive_is_refused(filename):
+    error = refused({**files_of(), filename: zipped({"a": b"b"})})
 
     assert error.code == "PACK_SOURCE_INVALID" and "nested archives" in error.fix
 

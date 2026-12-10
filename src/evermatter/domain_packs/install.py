@@ -13,7 +13,7 @@ from .. import create_file, record_memory, vault, writer_lease
 from .. import structured_collections as collections
 from ..cli_ops import OpError
 from ..save_answer import BUSY_CODE
-from . import build, canonical, collisions, switch, symbols, vocab
+from . import apply, build, canonical, collisions, switch, symbols, vocab
 from . import plan as plan_mod
 from . import record as record_mod
 from .errors import PackError
@@ -215,7 +215,9 @@ class _Run:
                 raise _unexpected(part.id, f"{item.page} holds a file that cannot be read as a collection")
             else:
                 self._create(part, str(item.page), leave_out)
-            self.land(record_mod.PartRecord(part.id, part.kind, record_mod.CREATED, self.identities[part_id], base_version=self.pack.version))
+            identity = self.identities[part_id]
+            self.land(record_mod.PartRecord(part.id, part.kind, record_mod.CREATED, identity,
+                                            base_hash=apply.stored_collection_hash(self.root, identity), base_version=self.pack.version))
         for part_id, closing in order.closing.items():
             self._close(self.pack.part(part_id), self.identities[part_id], closing)
 
@@ -231,14 +233,12 @@ class _Run:
         self.identities[part.id] = result["collection_id"]
 
     def _adopt(self, part: Any, collection_id: str, leave_out: frozenset[str]) -> None:
-        """A target that already holds the planned part, with no record entry, belongs to this install.
-
-        The comparison reads the manifest's fields, not its body, because the page writer may rewrite a link in the body.
-        """
+        """Adopt a target only if its declaration and prose match the confirmed pack."""
         _manifest, text = record_memory.collection_manifest(self.root, collection_id)
-        have = canonical.collection(build.page_parts(text)[0], "")
-        wanted = {canonical.collection(build.resolved_front(part, self.identities, self.plan.methods, leave_out=variant), "")
-                  for variant in {leave_out, frozenset()}}
+        have = canonical.collection(*build.page_parts(text))
+        bodies = build.body_spellings(self.root, symbols.resolve_prose(part.body, self.plan.links))
+        wanted = {canonical.collection(build.resolved_front(part, self.identities, self.plan.methods, leave_out=variant), body)
+                  for variant in {leave_out, frozenset()} for body in bodies}
         if have not in wanted:
             raise _unexpected(part.id, "a collection that is not this pack's part already exists at its target")
         self.identities[part.id] = collection_id
@@ -246,14 +246,26 @@ class _Run:
     def _close(self, part: Any, collection_id: str, closing: frozenset[str]) -> None:
         """Add the references that close a cycle, by a guarded revise of the collection that create left without them."""
         manifest, text = record_memory.collection_manifest(self.root, collection_id)
+        landed = self.entry.parts[part.id]
+        current_hash = canonical.collection(*build.page_parts(text))
         declared = {item.collection for item in collections.declared_references(manifest.schema)}
         if {self.identities[target] for target in closing} <= declared:
+            if landed.closing_hash == current_hash:
+                landed.base_hash, landed.closing_hash = current_hash, None
+                self.land(landed)
             return
+        if current_hash != landed.base_hash:
+            raise _unexpected(part.id, "the owner edited the collection before the pack could close its references")
         revised = build.revision_text(part, text, identities=self.identities, methods=self.plan.methods, links=self.plan.links)
-        guards = record_memory.record_memory(self.root, action="inspect", collection=collection_id)["lifecycle_guards"]
+        guards = record_memory.record_memory(self.root, action="validate", collection=collection_id, manifest_text=revised)["lifecycle_guards"]
+        landed.closing_hash = canonical.collection(*build.page_parts(revised))
+        self.land(landed)
         with writer_lease.mutation_step(f"pack:{self.pack.id}:{part.id}:close"):
             record_memory.record_memory(self.root, action="revise", collection=collection_id, manifest_text=revised,
                                         why=why_of(self.plan, f"install {part.id}: add the references that close a cycle"), **guards)
+        landed = self.entry.parts[part.id]
+        landed.base_hash, landed.closing_hash = apply.stored_collection_hash(self.root, collection_id), None
+        self.land(landed)
 
     def _full_hash(self, part: Any) -> str:
         return canonical.collection(build.resolved_front(part, self.identities, self.plan.methods), symbols.resolve_prose(part.body, self.plan.links))
@@ -272,12 +284,11 @@ class _Run:
             if landed is None or landed.kind == KIND_VOCABULARY or landed.disposition == record_mod.SKIPPED:
                 continue
             part = pack.part(item.id)
-            if landed.kind == KIND_COLLECTION and landed.disposition == record_mod.CREATED:
-                # The base is the manifest as the vault holds it now, with every cycle closed.
-                landed.base_hash = canonical.collection(*build.page_parts(record_memory.collection_manifest(self.root, landed.target)[1]))
-            elif landed.kind == KIND_COLLECTION:
+            if landed.disposition != record_mod.MAPPED:
+                continue
+            if landed.kind == KIND_COLLECTION:
                 landed.base_hash = self._full_hash(part)
-            elif landed.disposition == record_mod.MAPPED:
+            else:
                 landed.base_hash = build.skill_hash(part, self.plan.links)
             landed.base_version = pack.version
 

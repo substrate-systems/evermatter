@@ -104,12 +104,19 @@ def second_revise_busy():
         yield calls
 
 
-def test_an_untouched_pack_upgrades_in_place_and_the_skill_keeps_its_identity_created_time_and_status(service, tmp_path):  # noqa: F811
+def test_an_untouched_pack_upgrades_in_place_and_the_skill_keeps_its_identity_created_time_and_status(service, tmp_path, monkeypatch):  # noqa: F811
+    from evermatter import find
+
     confirmed_install(service, write_folder(tmp_path, files_of("v1"), "v1"))
     before = front_of(service.root, SKILL_PAGE)
     source = write_folder(tmp_path, files_of("v2"), "v2")
 
-    shown = preview_upgrade(service, source)
+    def unexpected_walk(*_args, **_kwargs):
+        pytest.fail("Upgrade preview must not use the writer's disk resolver.")
+
+    with monkeypatch.context() as no_walk:
+        no_walk.setattr(find, "writer_resolver_snapshot", unexpected_walk)
+        shown = preview_upgrade(service, source)
     assert shown["outcome"].startswith("Upgrading Reading list from 1.0.0 to 1.1.0") and "pack.upgrade" in shown["outcome"]
     assert entry_of(service).version == "1.0.0" and "long-sittings" not in collection_text(service, "Reading sessions")
 

@@ -28,15 +28,13 @@ class VocabularyState:
     collides: list[str] = field(default_factory=list)
     #: The overlay hash the classification read; the save is guarded by it.
     expected_hash: str = ""
-    #: The registry as validation sees it: the vault's, with ``adds`` applied in memory.
-    view: Any = None
 
 
 def classify(root: Path, part: Part, *, skipped: bool = False) -> VocabularyState:
     """Which of the part's keys install adds, finds present, or finds colliding, and the registry with the additions."""
     spec = _spec(part)
     snapshot = registry.load(spec, Path(root))
-    state = VocabularyState(registry=spec.name, expected_hash=snapshot.content_hash, view=snapshot.typed)
+    state = VocabularyState(registry=spec.name, expected_hash=snapshot.content_hash)
     entries = dict(part.entries)
     for key, raw in entries.items():
         before = snapshot.entries.get(key)
@@ -55,9 +53,14 @@ def classify(root: Path, part: Part, *, skipped: bool = False) -> VocabularyStat
             findings = verdict.get("findings") or [verdict]
             first = findings[0]
             raise _invalid(part, str(first.get("detail") or first.get("reason") or first))
-        document, _touched, _reverted = registry.apply_delta(spec, snapshot, {"upsert": state.adds})
-        state.view = spec.adapter.parse_document(document)
     return state
+
+
+def proposed_view(root: Path, spec: registry.RegistrySpec, adds: dict[str, Any]) -> Any:
+    """The registry as a whole after this plan's additions."""
+    snapshot = registry.load(spec, root)
+    document, _touched, _reverted = registry.apply_delta(spec, snapshot, {"upsert": adds})
+    return spec.adapter.parse_document(document)
 
 
 def _already_holds(spec, snapshot, before, key: str, raw: Any, part: Part) -> bool:

@@ -187,8 +187,9 @@ def test_the_owner_name_in_a_skill_description_refuses_the_export_and_names_the_
 
 
 def test_an_alias_of_the_owner_in_prose_refuses_the_export(vault):
-    person(vault, ADA, aliases="aliases: [Countess Ada]\n")
-    mark_owner(vault, ADA)
+    nested = Path(ADA).parent / "Nested" / Path(ADA).name
+    person(vault, nested.as_posix(), aliases="aliases: [Countess Ada]\n")
+    mark_owner(vault, nested.as_posix())
     fold_catalogue(vault)
     write_skill(vault, "note-keeper", "Use when a note is kept.", "Greet the Countess Ada first.")
 

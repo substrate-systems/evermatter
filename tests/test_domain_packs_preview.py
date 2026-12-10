@@ -37,6 +37,7 @@ def test_a_fresh_vault_preview_lists_the_whole_install_and_writes_nothing(servic
     parts = parts_by_id(result)
     assert [parts[name]["action"] for name in ("books", "sessions", "opinions", "reading")] == ["create"] * 4
     assert parts["relations"]["adds"] == ["vault.reading_note"]
+    assert result["vocabulary"][0]["entries"]["vault.reading_note"]["parent"] == "supports"
     assert result["skills"][0]["text"].startswith("---\nname: reading")
     assert result["capabilities"][0]["without_it"].startswith("Reading sessions come only")
     assert result["plan_id"] and result["preconditions"] == [] and result["needs"] == []
@@ -154,11 +155,26 @@ def test_a_reference_to_a_target_with_a_two_field_natural_key_is_refused_with_cr
 
 
 def test_a_link_relation_that_only_the_pack_adds_is_accepted(service, tmp_path):  # noqa: F811
-    source = write_folder(tmp_path, files_of("v1"))
+    files = edited(files_of(), "pack.yaml", "  - {id: relations,",
+                   "  - {id: other-relations, kind: vocabulary, registry: relations, file: vocabulary/other.yaml}\n  - {id: relations,")
+    files["vocabulary/other.yaml"] = files["vocabulary/relations.yaml"].replace(b"vault.reading_note", b"vault.other_note")
+    source = write_folder(tmp_path, files)
 
     result = preview_in_store(service, source)
 
     assert result["plan_id"]  # Reading sessions has a link field whose relation is added by the pack's own vocabulary part.
+
+
+def test_preview_refuses_a_skill_destination_below_a_file(vault, tmp_path):
+    source = write_folder(tmp_path, files_of())
+    target_folder = (vault / SKILL_PAGE).parent
+    target_folder.parent.mkdir(parents=True, exist_ok=True)
+    target_folder.write_text("A regular file occupies the folder.")
+
+    result = pack_plan.preview(vault, source, surface="local")
+
+    assert result["plan_id"] is None
+    assert parts_by_id(result)["reading"]["collision"]["existing"]["path"] == SKILL_PAGE
 
 
 def test_a_link_relation_that_nothing_adds_is_refused(service, tmp_path):  # noqa: F811

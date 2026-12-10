@@ -174,10 +174,10 @@ Install SHALL resolve every symbol to the identity or path that the target vault
 
 ### Requirement: Install writes parts in an order that is never half-live
 
-Install SHALL record the confirmed plan and its `plan_id` before it writes a part. It SHALL add vocabulary entries, then write each skill with the shipped status for the `retired` class, then create collections in reference order. Where references form a cycle, a self-reference included, it SHALL create each collection without the references that close the cycle and add them by a guarded revise. It SHALL record that the parts have settled before switching on their skills. If the switch stops part-way, the record SHALL show a pending switch and a retry with the confirmed plan SHALL finish it.
+Install SHALL save the plan and its `plan_id` first. It SHALL add vocabulary, write skills with the shipped `retired` class status, then create collections in reference order. If references form a cycle, it SHALL add the closing references by guarded revise. It SHALL settle the parts before switching on their skills. The record SHALL show an interrupted switch, and retrying the original plan SHALL finish it.
 
 #### Scenario: A partial install serves no workflow
-- **WHEN** install has stopped before its last step
+- **WHEN** install stops before its parts settle
 - **THEN** the pack's skill is switched off, so no catalogue, task context or capture route serves it
 
 #### Scenario: A reference cycle installs
@@ -450,7 +450,7 @@ Export SHALL run the existing name-mention matcher over prose and over every str
 
 ### Requirement: Export states its limit and writes one zip
 
-Every export check result SHALL name its limits. They are code, HTML, image text and headings, names shared by two entities, names of pages marked `name_mentions: skip`, and personal details that match no vault page. A successful export SHALL write one zip at `<managed root>/_Packs/exports/<id>-<version>.zip` and name its path. A Cloud cell SHALL refuse export before writing and say that the selected parts must be in a self-hosted vault to export them.
+Every export result SHALL name the name check's limits and report an unavailable check as a listed finding. The owner check SHALL use the identified page's current title and aliases independently of the name index. A successful export SHALL write and name a zip at `<managed root>/_Packs/exports/<id>-<version>.zip`. A Cloud cell SHALL refuse export before writing and say the selected parts must be in a self-hosted vault.
 
 #### Scenario: A clean export names its zip and its limit
 - **WHEN** an export on a self-hosted vault finds nothing to refuse and the caller accepts every listed id
@@ -502,7 +502,7 @@ Each pack result SHALL lead with a short outcome that an agent can repeat to the
 
 ### Requirement: Pack operations stay bounded on a large vault
 
-Preview SHALL read the pack and installed-pack record. An enrolled store SHALL verify ownership of its collection declarations through the existing service boundary. Collision checks SHALL use keyed lookups by path, identity, skill name, and collection title. Preview SHALL NOT walk vault pages or read collection rows. Export SHALL read only the selected parts, and its name check SHALL grow with the exported text, not with the vault. Install and upgrade SHALL add no row work beyond the existing cost of a guarded revise. Pack operations SHALL run only when called.
+Preview SHALL read the pack, provenance, and enrolled store ownership proof. It SHALL use keyed collision lookups and SHALL NOT walk pages or read rows. Export SHALL read selected parts, the identified owner page, and the published name index. Install and upgrade SHALL add no row work beyond a guarded revise. Pack operations SHALL run only on request.
 
 #### Scenario: Preview on a large vault
 - **WHEN** an owner previews a pack in a vault whose collections hold 100,000 rows

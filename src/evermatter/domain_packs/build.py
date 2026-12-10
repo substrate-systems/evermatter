@@ -157,17 +157,22 @@ def skill_hash(part: Part, links: Mapping[str, str]) -> str:
     return canonical.skill(part.frontmatter, symbols.resolve_prose(part.body, links))
 
 
-def skill_hashes(root: Path, part: Part, links: Mapping[str, str]) -> set[str]:
+def skill_hashes(root: Path, part: Part, links: Mapping[str, str], *, read_only: bool = False) -> set[str]:
     """The canonical hashes that a landed skill page can have: the text as the pack wrote it, and as the page writer stores it.
 
     The writer rewrites a link to a page that exists when it writes, so one install can store two spellings of the same step.
     """
-    return {canonical.skill(part.frontmatter, text) for text in body_spellings(root, symbols.resolve_prose(part.body, links))}
+    return {canonical.skill(part.frontmatter, text)
+            for text in body_spellings(root, symbols.resolve_prose(part.body, links), read_only=read_only)}
 
 
-def body_spellings(root: Path, body: str) -> set[str]:
+def body_spellings(root: Path, body: str, *, read_only: bool = False) -> set[str]:
     """The body as the pack wrote it and as the page writer stores it, which rewrites a link to a page that exists."""
-    stored, _warnings = vault.normalize_body_wikilinks(body, root, resolver=find.writer_resolver_snapshot(root))
+    resolver = find.borrow_preview_resolver(root, schedule_rebuild=False) if read_only else find.writer_resolver_snapshot(root)
+    if resolver is None:
+        # The installed hash still recognises the original bytes. A cold comparison never builds a resolver.
+        return {body}
+    stored, _warnings = vault.normalize_body_wikilinks(body, root, resolver=resolver)
     return {body, stored}
 
 
