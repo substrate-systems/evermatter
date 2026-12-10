@@ -13,7 +13,7 @@ import pytest
 import yaml
 from test_passage_evidence import passage_tools  # noqa: F401
 
-from exomem import (
+from evermatter import (
     capture_inventory,
     client_artifacts,
     embeddings,
@@ -21,17 +21,17 @@ from exomem import (
     semantic_contract,
     source_capture,
 )
-from exomem import vault as vault_module
-from exomem.embedding_index import ordered_chunk_digest
+from evermatter import vault as vault_module
+from evermatter.embedding_index import ordered_chunk_digest
 
 
 @pytest.fixture(autouse=True)
 def corpus_cache(monkeypatch):
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
 
 
 def captured_bytes(record="record", revision="one"):
-    fields = {"type": "source", "title": "Stored record", "exomem_id": str(uuid4()),
+    fields = {"type": "source", "title": "Stored record", "evermatter_id": str(uuid4()),
               "source_identity": {"system": "archive", "record_id": record, "revision": revision},
               "capture_input_digest": "a" * 64}
     return ("---\n" + yaml.safe_dump(fields) + "---\n\n# Stored record\n\nOriginal body.\n").encode()
@@ -78,7 +78,7 @@ def test_excluded_bound_original_cannot_forge_identity_and_owner_deletion_reclas
         target = vault / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
-    from exomem import freshness
+    from evermatter import freshness
 
     freshness.seed(vault, "vault", [(str(path), freshness.stat_signature(path)) for path in vault_module.walk_vault_md(vault)])
     context, _ = semantic_contract._build_corpus_context_with_census(vault)
@@ -117,10 +117,10 @@ def test_cursor_scope_validation_and_namespace_authority_precede_disclosure(vaul
     import base64
     import json
 
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     cursor = base64.urlsafe_b64encode(json.dumps({"scope": ["other"], "after": ["other", "r", "v", "p"]}).encode()).decode()
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     with request_scope(owner_principal()), pytest.raises(OpError, match="INVALID_CURSOR"):
         capture_inventory.inventory(vault, system="archive", cursor=cursor)
@@ -151,7 +151,7 @@ def test_exact_receipts_survive_unrelated_publication_but_reject_same_count_wron
 
 def test_cold_receipts_cover_two_hundred_sources_and_constant_sql_work(vault, monkeypatch, record_property):
     """A 64-entry proof cache loses a full inventory page; N per-path reads grow with its size."""
-    from exomem import embedding_index
+    from evermatter import embedding_index
 
     index = embeddings.get_embedding_index(vault)
     identity = recall_space.current_identity(4, model="test-space")
@@ -189,7 +189,7 @@ def test_public_inventory_revocation_before_terminal_release_refuses_disclosure(
     """Authority can disappear after selection; the public reply must not release captured identities."""
     from test_governance_egress import write_rule, write_scope
 
-    from exomem.governance.principal import OWNER_AUDIENCE
+    from evermatter.governance.principal import OWNER_AUDIENCE
 
     call, _encoder = passage_tools
     original = capture_inventory.inventory
@@ -206,7 +206,7 @@ def test_public_inventory_revocation_before_terminal_release_refuses_disclosure(
 
 def test_public_inventory_traverses_live_generations_and_exact_states_without_source_reads(vault, passage_tools, monkeypatch, record_property):
     """The public MCP inventory must paginate published captures without parsing Sources or encoding."""
-    from exomem import file_watcher, semantic_drain
+    from evermatter import file_watcher, semantic_drain
 
     call, encoder = passage_tools
     for revision in ("one", "two", "three"):
@@ -257,8 +257,8 @@ def test_public_inventory_traverses_live_generations_and_exact_states_without_so
 
 def test_raw_directory_moves_excluded_and_sync_conflict_pages_without_semantic_fanout(vault, monkeypatch):
     """Directory-only events must publish every raw child, including semantically excluded Markdown."""
-    from exomem import file_watcher
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import file_watcher
+    from evermatter.governance.principal import owner_principal, request_scope
 
     watcher = file_watcher.FileWatcher(vault)
     watcher._raw_witness.activate()  # This test drives the existing watcher synchronously.
@@ -302,8 +302,8 @@ def test_raw_directory_moves_excluded_and_sync_conflict_pages_without_semantic_f
 @pytest.mark.parametrize("census", [False, True])
 def test_delivered_same_signature_edit_and_event_during_publication_remain_pending(vault, monkeypatch, census):
     """A late event must survive an older batch's acknowledgement, even if signatures collide."""
-    from exomem import file_watcher
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import file_watcher
+    from evermatter.governance.principal import owner_principal, request_scope
 
     path = vault / "Knowledge Base/Sources/_archive/entry.md"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -338,8 +338,8 @@ def test_delivered_same_signature_edit_and_event_during_publication_remain_pendi
 
 def test_raw_reseed_restart_missed_events_and_alias_failure_withdraw_authority(vault, monkeypatch):
     """Only a complete live census can restore absence proof after a missed event or watcher replacement."""
-    from exomem import file_watcher
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import file_watcher
+    from evermatter.governance.principal import owner_principal, request_scope
 
     watcher = file_watcher.FileWatcher(vault)
     watcher._raw_witness.activate()  # This test drives the existing watcher synchronously.
@@ -381,20 +381,20 @@ def test_public_file_inventory_has_constant_sql_for_two_and_two_hundred(vault, p
     """The MCP boundary must keep database work constant as an inventory page reaches its limit."""
     import sqlite3
 
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     call, encoder = passage_tools
     saved = call("save_source", {"title": "Inventory reference", "source_kind": "session", "detail": "full",
                                  "options": {"source_identity": {"system": "inventory-reference", "record_id": "record-000", "revision": "one"},
                                              "passages": [{"key": "entry", "text": "The lantern burns oil."}]}})
-    from exomem import page_names
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import page_names
+    from evermatter.governance.principal import owner_principal, request_scope
 
     with request_scope(owner_principal()):
         path = vault / page_names.resolve_page(vault, saved["source"]["id"])
     fields, body, _ = vault_module.parse_frontmatter(path.read_text())
     for number in range(1, 200):
-        fields = {**fields, "exomem_id": str(uuid4()), "source_identity": {"system": "inventory-reference", "record_id": f"record-{number:03}", "revision": "one"}}
+        fields = {**fields, "evermatter_id": str(uuid4()), "source_identity": {"system": "inventory-reference", "record_id": f"record-{number:03}", "revision": "one"}}
         path.with_name(f"inventory-{number:03}.md").write_text("---\n" + yaml.safe_dump(fields) + "---\n" + body)
     embeddings.index_incremental(vault)
     watcher = file_watcher.FileWatcher(vault)
@@ -429,8 +429,8 @@ def test_public_file_inventory_has_constant_sql_for_two_and_two_hundred(vault, p
 
 def test_excluded_canonical_self_writes_publish_despite_suppressed_echoes(vault, monkeypatch):
     """A suppressed watchdog echo must not leave a canonical excluded capture absent from inventory."""
-    from exomem import file_watcher
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import file_watcher
+    from evermatter.governance.principal import owner_principal, request_scope
 
     watcher = file_watcher.FileWatcher(vault)
     watcher._raw_witness.activate()  # This test drives the existing watcher synchronously.
@@ -464,8 +464,8 @@ def test_raw_directory_publication_waits_for_active_child_intent_and_recovers_ab
     """A directory event cannot bypass an active child's exact-byte publication custody."""
     from test_watcher_publication_intents import _register_active_intent
 
-    from exomem import file_watcher
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import file_watcher
+    from evermatter.governance.principal import owner_principal, request_scope
 
     watcher = file_watcher.FileWatcher(vault)
     watcher._raw_witness.activate()  # This test drives the existing watcher synchronously.
@@ -511,7 +511,7 @@ def test_receipt_cannot_prove_rows_after_active_space_replacement(vault):
 
 def test_public_inventory_cannot_prove_absence_when_raw_lane_becomes_a_file(vault, passage_tools):
     """A non-directory raw root must withdraw inventory authority instead of erasing its captures."""
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     call, _encoder = passage_tools
     saved = call("save_source", {"title": "Captured revision", "source_kind": "session", "detail": "full",

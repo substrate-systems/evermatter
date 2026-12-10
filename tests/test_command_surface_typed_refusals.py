@@ -8,15 +8,15 @@ from pathlib import Path
 import pytest
 from _public_call import public_call
 
-from exomem import server
+from evermatter import server
 
 
 def test_edit_refusal_over_mcp_carries_its_code(
     vault: Path, monkeypatch
 ) -> None:
     monkeypatch.setattr(server, "load_dotenv", lambda *_a, **_k: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     rel = "Knowledge Base/Notes/Research/Taste/scratch-taste.md"
     page = vault / rel
     page.parent.mkdir(parents=True, exist_ok=True)
@@ -53,8 +53,8 @@ def test_unknown_filter_field_over_mcp_is_a_refusal_naming_its_path(
     vault: Path, monkeypatch
 ) -> None:
     monkeypatch.setattr(server, "load_dotenv", lambda *_a, **_k: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     mcp = server.build_server(require_auth=False)
 
     result = asyncio.run(
@@ -75,16 +75,16 @@ def _serve(tmp_path: Path, monkeypatch):
     """An initialized vault and a `call(tool, arguments)` that goes through the MCP middleware."""
     from conftest import initialize_vault_state_offline
 
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
     vault = tmp_path / "vault"
     init_vault(vault)
     initialize_vault_state_offline(vault, source="typed refusal tests")
     monkeypatch.setattr(server, "load_dotenv", lambda *_a, **_k: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
     for switch in ("EMBEDDINGS", "MEDIA_EXTRACTION", "CLIP", "FILE_WATCHER"):
-        monkeypatch.setenv(f"EXOMEM_DISABLE_{switch}", "1")
+        monkeypatch.setenv(f"EVERMATTER_DISABLE_{switch}", "1")
     mcp = server.build_server(require_auth=False)
 
     def call(tool: str, arguments: dict) -> dict:
@@ -225,7 +225,7 @@ def test_a_refused_record_append_names_its_fields_and_resumes_the_held_candidate
 
 def test_a_refusal_carries_diagnostics_when_the_commands_own_default_is_full() -> None:
     """A call that omits `response_detail` means the command's default, and `govern_memory` defaults to `full`."""
-    from exomem import command_surface
+    from evermatter import command_surface
 
     refusal = {"code": "CLOUD_GATEWAY_REQUIRED", "message": "the gateway answers this tool"}
 
@@ -243,8 +243,8 @@ def test_a_refusal_carries_diagnostics_when_the_commands_own_default_is_full() -
 def test_a_refused_write_whose_message_says_nothing_was_saved_does_not_say_it_twice() -> None:
     """The refusal of a check that cannot yet answer says in its own words that nothing was saved
     or changed, and a refused write adds that sentence by default: an agent read it twice."""
-    from exomem import command_surface
-    from exomem.vault_store import read
+    from evermatter import command_surface
+    from evermatter.vault_store import read
 
     error = read.backlog_too_large()
 
@@ -257,7 +257,7 @@ def test_a_refused_write_whose_message_says_nothing_was_saved_does_not_say_it_tw
 
 
 def _refused(code: str, command: str, *, write: bool, extra: dict | None = None) -> dict:
-    from exomem import command_surface
+    from evermatter import command_surface
 
     refusal = {"code": code, "message": "the producer said why in its own words", **(extra or {})}
     return command_surface.agent_refusal_result(refusal, None, command, {}, (), write=write)["error"]
@@ -326,7 +326,7 @@ def test_a_pending_acknowledgement_says_the_save_is_unknown() -> None:
 
 def test_composed_refusal_text_passes_the_identifier_gate() -> None:
     from test_agent_text_plain import _all_tool_allowed, _check
-    from exomem import commands, public_surface
+    from evermatter import commands, public_surface
 
     ctx = {
         "surface": public_surface.public_surface(),
@@ -373,7 +373,7 @@ def test_an_invalid_record_audit_refusal_names_the_repair(tmp_path: Path, monkey
     assert error["diagnostics"]["producer_message"].casefold() == "collection audit head is invalid."
 
     from test_agent_text_plain import _all_tool_allowed, _check
-    from exomem import commands, public_surface
+    from evermatter import commands, public_surface
 
     ctx = {
         "surface": public_surface.public_surface(),
@@ -393,7 +393,7 @@ def test_a_plain_read_refusal_says_nothing_was_read_or_changed() -> None:
 def test_a_gateway_refusal_to_a_write_command_reports_the_write_fate() -> None:
     from types import SimpleNamespace
 
-    from exomem import command_surface
+    from evermatter import command_surface
 
     def leaf(vault, **kwargs):  # noqa: ANN001, ANN003, ARG001
         raise AssertionError("control_plane commands never reach the leaf")
@@ -401,7 +401,7 @@ def test_a_gateway_refusal_to_a_write_command_reports_the_write_fate() -> None:
     command = SimpleNamespace(
         name="cloud_write", leaf=leaf, read_only=False, executor="control_plane"
     )
-    from exomem.governance import principal as principal_module
+    from evermatter.governance import principal as principal_module
 
     with principal_module.request_scope(
         principal_module.RequestPrincipal(audience_id="owner", surface="mcp")
@@ -424,7 +424,7 @@ def test_a_source_saved_without_a_kind_is_refused_before_it_waits_for_the_store(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Behind a long write, a refusal raised on the store thread reaches the agent as an unknown outcome."""
-    from exomem.collection_store import runtime as store_runtime
+    from evermatter.collection_store import runtime as store_runtime
 
     _, call = _serve(tmp_path, monkeypatch)
 
@@ -439,3 +439,46 @@ def test_a_source_saved_without_a_kind_is_refused_before_it_waits_for_the_store(
     assert refused["code"] == "SOURCE_KIND_REQUIRED"
     # The early refusal is the leaf's own: it still lists the kinds the agent can choose.
     assert "article" in refused["candidates"]
+
+
+def test_a_note_its_own_arguments_refuse_is_refused_before_it_waits_for_the_store(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Every refusal the arguments settle, not only a missing kind, answers before the store queue."""
+    from evermatter.collection_store import runtime as store_runtime
+
+    _, call = _serve(tmp_path, monkeypatch)
+
+    def no_route(*_args, **_kwargs):
+        raise AssertionError("the save was routed toward the store queue")
+
+    monkeypatch.setattr(store_runtime, "route_with_proof", no_route)
+    monkeypatch.setattr(store_runtime, "route", no_route)
+
+    refused = call("create_note", {
+        "title": "Release timing", "type": "insight", "summary": "Ships Friday.\nOr Monday.",
+        "content": "The release ships on Friday.\n",
+    })["error"]
+
+    assert refused["code"] == "INVALID_NOTE"
+
+
+def test_an_add_with_no_kind_is_refused_before_it_waits_for_the_store(tmp_path: Path, monkeypatch) -> None:
+    """`add` applies the source-kind rule too, so its refusal also answers before the store queue."""
+    from evermatter import commands, writer_lease
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store import runtime as store_runtime
+
+    vault, _ = _serve(tmp_path, monkeypatch)
+
+    def no_route(*_args, **_kwargs):
+        raise AssertionError("the save was routed toward the store queue")
+
+    monkeypatch.setattr(store_runtime, "route_with_proof", no_route)
+    monkeypatch.setattr(store_runtime, "route", no_route)
+    add = next(command for command in commands.COMMANDS if command.name == "add")
+
+    with pytest.raises(OpError) as refused:
+        writer_lease.invoke_command(add, vault, content="The terms.", title="Pasted terms")
+
+    assert refused.value.code == "SOURCE_KIND_REQUIRED"

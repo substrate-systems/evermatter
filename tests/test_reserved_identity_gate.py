@@ -19,9 +19,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from exomem import embeddings, foreground_priority, lexstore, reserved_paths, writer_lease
-from exomem.cli_ops import OpError
-from exomem.writer_lease import LeaseConfig, LeaseManager
+from evermatter import embeddings, foreground_priority, lexstore, reserved_paths, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.writer_lease import LeaseConfig, LeaseManager
 
 TIMEOUT_SECONDS = 4.0
 PROMPT_SECONDS = 1.0
@@ -197,7 +197,7 @@ def test_catalogue_samples_wait_for_an_owner_that_advanced_in_another_process(
     hold_and_publish = """
 import sys
 from pathlib import Path
-from exomem.writer_lease import LeaseConfig, LeaseManager
+from evermatter.writer_lease import LeaseConfig, LeaseManager
 
 state, vault, private, entered = map(Path, sys.argv[1:])
 manager = LeaseManager(LeaseConfig(state_dir=state))
@@ -267,6 +267,102 @@ def test_an_identity_changing_owner_is_admitted_while_readers_keep_taking_its_do
     assert seconds < 1.5
 
 
+
+def test_the_exclusive_scanner_is_admitted_while_readers_keep_its_domains_busy(
+    tmp_path: Path, vault: Path
+) -> None:
+    """A scanner that released every lock at each busy domain needed an instant with all of them
+    free, so a stream of short readers made it miss its deadline and the inventory never warmed."""
+    manager = _manager(tmp_path, timeout=3.0)
+    domains = ["claims-store", "deferred-index-store", "embeddings-store", "governance-tree",
+               "graph-store", "write-intake-store"]
+    stop = threading.Event()
+
+    def read_loop(offset: int) -> None:
+        turn = offset
+        while not stop.is_set():
+            with manager.reserved_identity_guard(
+                vault, domains={domains[turn % len(domains)]}, exclusive=False, advance_generation=False
+            ):
+                time.sleep(0.005)
+            turn += 1
+            time.sleep(0.0005)
+
+    readers = [threading.Thread(target=read_loop, args=(offset,), daemon=True) for offset in range(8)]
+    for reader in readers:
+        reader.start()
+    try:
+        time.sleep(0.1)
+        for _ in range(3):
+            with manager.reserved_identity_guard(
+                vault, domains=set(domains), exclusive=True, advance_generation=False,
+                deadline=time.monotonic() + 2.0,
+            ):
+                pass
+    finally:
+        stop.set()
+        for reader in readers:
+            reader.join(TIMEOUT_SECONDS)
+
+
+def test_a_scanner_waiting_for_a_later_domain_does_not_hold_the_earlier_ones(
+    tmp_path: Path, vault: Path
+) -> None:
+    """A scanner that kept the domains it won while it waited for a busy later one made a reader of
+    an early domain wait out the later domain's whole hold, where it had run at once before."""
+    manager = _manager(tmp_path)
+    scan = threading.Thread(
+        target=lambda: _scan_domains(manager, vault, {"claims-store", "write-intake-store"}),
+        daemon=True,
+    )
+    with _owner_thread(manager, vault, "write-intake-store") as (inside, release):
+        assert inside.wait(PROMPT_SECONDS)
+        scan.start()
+        time.sleep(0.2)  # The scan has taken claims-store, if it ever would, and waits for the busy one.
+        reader_wait = _seconds_to_enter(manager, vault, "claims-store", advance=False)
+        assert reader_wait < PROMPT_SECONDS
+        assert scan.is_alive(), "the scanner must still wait, or the reader proved nothing"
+    scan.join(TIMEOUT_SECONDS)
+    assert not scan.is_alive()
+
+
+def test_a_scanner_waiting_for_the_gate_does_not_hold_its_domains(tmp_path: Path, vault: Path) -> None:
+    """A scanner that kept its domains while it waited for the gate made a domain read wait out
+    another scan's whole gate hold, where it had run at once before."""
+    manager = _manager(tmp_path)
+    gate_held, release_gate = threading.Event(), threading.Event()
+
+    def reading_scan() -> None:
+        # Like the identity fallback walk: it holds the gate and lets domain readers through.
+        with manager.reserved_identity_guard(
+            vault, domains={"claims-store"}, exclusive=True, allow_domain_reads=True,
+            advance_generation=False,
+        ):
+            gate_held.set()
+            release_gate.wait(TIMEOUT_SECONDS * 2)
+
+    holder = threading.Thread(target=reading_scan, daemon=True)
+    scan = threading.Thread(target=lambda: _scan_domains(manager, vault, {"claims-store"}), daemon=True)
+    holder.start()
+    try:
+        assert gate_held.wait(PROMPT_SECONDS)
+        scan.start()
+        time.sleep(0.2)  # The scan has taken claims-store, if it ever would, and waits for the gate.
+        reader_wait = _seconds_to_enter(manager, vault, "claims-store", advance=False)
+        assert reader_wait < PROMPT_SECONDS
+        assert scan.is_alive(), "the scanner must still wait, or the reader proved nothing"
+    finally:
+        release_gate.set()
+        holder.join(TIMEOUT_SECONDS)
+    scan.join(TIMEOUT_SECONDS)
+    assert not scan.is_alive()
+
+
+def _scan_domains(manager: LeaseManager, vault: Path, domains: set[str]) -> None:
+    with manager.reserved_identity_guard(vault, domains=domains, exclusive=True, advance_generation=False):
+        pass
+
+
 def test_an_owner_that_waits_past_its_deadline_is_refused_naming_its_domain(
     tmp_path: Path, vault: Path
 ) -> None:
@@ -285,7 +381,8 @@ def test_an_owner_that_waits_past_its_deadline_is_refused_naming_its_domain(
     assert "boundary" not in refused.value.message
 
 
-def test_exclusive_scan_does_not_retry_a_lock_after_its_deadline(tmp_path, vault, monkeypatch):
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_an_owner_does_not_retry_a_lock_after_its_deadline(tmp_path, vault, monkeypatch, exclusive):
     manager = _manager(tmp_path)
     try_hold = writer_lease.VaultMutationCoordinator.try_hold
 
@@ -300,7 +397,7 @@ def test_exclusive_scan_does_not_retry_a_lock_after_its_deadline(tmp_path, vault
     monkeypatch.setattr(writer_lease.VaultMutationCoordinator, "try_hold", brief_contention)
     with pytest.raises(OpError) as refused:
         with manager.reserved_identity_guard(
-            vault, domains={"claims-store"}, exclusive=True, deadline=time.monotonic(),
+            vault, domains={"claims-store"}, exclusive=exclusive, deadline=time.monotonic(),
         ):
             pytest.fail("a previous miss cannot retry without budget")
     assert refused.value.details["coordinator_name"] == "claims-store"
@@ -363,7 +460,7 @@ def test_a_search_connect_to_an_existing_store_does_not_advance_the_identity_gen
 
 def test_a_narrow_command_journals_its_own_vault_boundary_hold(tmp_path: Path, monkeypatch) -> None:
     """A later short hold of another lock must not replace the boundary hold in the row."""
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
     vault = tmp_path / "vault"
     vault.mkdir()

@@ -27,13 +27,13 @@ env:
   EXOMEM_TEST_OLDER_READER_SHA256: "a3d18d3abbfcf93b4831950c033197b5ca3f6aecdd89756e6359ca5b51cba626"
   # The newest release one store schema back; move it to the next one with each schema bump.
   # Each pinned release comes with its published wheel's SHA-256 (scripts/ci_install_release.py).
-  EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION: "0.212.0"
-  EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256: "5c6cc6dec64f536f346b8c07ca4c2a4e0a55d13922cdbbb7d9c2491adf828705"
+  EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION: "0.226.0"
+  EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256: "222452c9ce3a291349123841c69ed61d7c162cdecb1abce4a0c9a66d174f60e7"
   # The earlier release that full runs qualify as the rollback application on a migrated store,
   # with its published wheel's SHA-256: any published release that reads the current store schema. A store schema bump empties both, because no earlier
   # release reads the new schema; the next release that ships that schema sets them again.
-  EXOMEM_TEST_COMPATIBLE_APPLICATION_VERSION: ""
-  EXOMEM_TEST_COMPATIBLE_APPLICATION_SHA256: ""
+  EXOMEM_TEST_COMPATIBLE_APPLICATION_VERSION: "0.228.0"
+  EXOMEM_TEST_COMPATIBLE_APPLICATION_SHA256: "e24ad1afa499c509219ebd277a5123f92a8d7bbceea729e07fbb7742462c754a"
   # The dedicated TUI job owns this subtree; its optional conftest must not shadow lean-tier helpers.
   EXOMEM_TUI_TEST_DIRECTORY: tests/tui
 
@@ -132,7 +132,7 @@ jobs:
           # This five-module job does not prepare one; without a cache, Python compiles in memory.
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache
           PYTHONDONTWRITEBYTECODE: "1"
-          EXOMEM_TEST_TIER: core
+          EVERMATTER_TEST_TIER: core
           # core-tests installs restic (scripts/ci-install-restic.sh), so its vault-backup tests fail when it is missing.
           # The cross-platform runners do not install it, and their run skips those tests with a reason.
           EXOMEM_REQUIRE_RESTIC: "1"
@@ -158,8 +158,18 @@ jobs:
           path: test-results/junit-core-${{ matrix.python-version }}-serial.xml
           if-no-files-found: warn
       # Clean snapshots contain only measured cases, so cached values cannot overwrite another job's evidence.
+      - &drop-unmeasured-durations
+        name: Drop an unmeasured durations snapshot
+        # pytest-split rewrites the snapshot only when the session finishes; a run that never got
+        # there leaves the baseline copy, which must not be uploaded as measured timings.
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        env:
+          EXOMEM_DURATIONS_PATH: *duration-snapshot-path
+        run: if cmp -s .test_durations.json "$EXOMEM_DURATIONS_PATH"; then rm -f "$EXOMEM_DURATIONS_PATH"; fi
       - name: Upload refreshed test durations
-        if: needs.scope.outputs.full == 'true'
+        # Timings from a shard with a failing test are still timings; uploading only on success
+        # leaves every test that a red run measured without a duration.
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: test-durations-core-py${{ matrix.python-version }}-serial
@@ -174,7 +184,7 @@ jobs:
   # a pull request runs only its own changed test modules and the guard modules
   # in tests/pr_guard_modules.txt, and main pushes and Full runs run every shard.
   # The split moves no coverage. Tier selection is
-  # EXOMEM_TEST_TIER, applied by tests/conftest.py; tests/test_ci_reliability_contract.py proves the two
+  # EVERMATTER_TEST_TIER, applied by tests/conftest.py; tests/test_ci_reliability_contract.py proves the two
   # tiers plus the latency file partition the previous lean suite exactly.
   # The 180-second per-test limit leaves room for CPU sharing. Disable worker
   # replacement because scheduler recovery previously stalled after a crash.
@@ -272,7 +282,9 @@ jobs:
         env: *core-test-env
         # Full runs replace the scratch snapshot with measured cases and upload it.
         # Refreshing the baseline stays a reviewed change through scripts/refresh_test_durations.py.
-        # Preserve thread stacks before a worker timeout can discard them.
+        # Preserve thread stacks before a worker timeout can discard them, except on 3.11, whose
+        # timed dump can crash the worker while it walks live frames (cpython#140815); there
+        # pytest-timeout still stops a hung test, with stacks only when the hang releases the GIL.
         # Each disposable runner owns this shallow root, which keeps xdist within the calibrated filesystem-call budget.
         run: >-
           uv run --frozen --python ${{ matrix.python-version }} python -m pytest -q
@@ -291,7 +303,7 @@ jobs:
           --group=${{ matrix.shard }}
           --splitting-algorithm=least_duration
           --durations-path="$EXOMEM_DURATIONS_PATH"
-          -o faulthandler_timeout=150
+          -o faulthandler_timeout=${{ matrix.python-version == '3.11' && '0' || '150' }}
           --session-timeout=1400
           --durations=50
           --durations-min=1
@@ -308,8 +320,11 @@ jobs:
           retention-days: 7
           path: test-results/junit-core-${{ matrix.python-version }}-shard-${{ matrix.shard }}*.xml
           if-no-files-found: warn
+      - *drop-unmeasured-durations
       - name: Upload refreshed test durations
-        if: needs.scope.outputs.full == 'true'
+        # Timings from a shard with a failing test are still timings; uploading only on success
+        # leaves every test that a red run measured without a duration.
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: test-durations-core-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
@@ -406,7 +421,7 @@ jobs:
         # Editable source lives outside site-packages; prepare both with the test interpreter.
         run: >-
           uv run --frozen --compile-bytecode --python ${{ matrix.python-version }}
-          python -m compileall -q src/exomem
+          python -m compileall -q src/evermatter
       - *prepare-duration-snapshot
       - name: Select the pull request's own test modules
         # As in core-tests: --changed-tests keeps only these modules, and exit 5 means none is harness.
@@ -421,7 +436,7 @@ jobs:
           OPENBLAS_NUM_THREADS: *native-math-threads
           EXOMEM_DURATIONS_PATH: *duration-snapshot-path
           PYTHONDONTWRITEBYTECODE: "1"
-          EXOMEM_TEST_TIER: harness
+          EVERMATTER_TEST_TIER: harness
           FASTMCP_MCP_CAMELCASE_COMPAT: "false"
         # Contiguous chunks keep most cached fixture consumers on one runner.
         # Six chunks retain 1.5x predicted headroom within the 900-second cap.
@@ -452,8 +467,11 @@ jobs:
           retention-days: 7
           path: test-results/junit-harness-${{ matrix.python-version }}-shard-${{ matrix.shard }}.xml
           if-no-files-found: warn
+      - *drop-unmeasured-durations
       - name: Upload refreshed test durations
-        if: needs.scope.outputs.full == 'true'
+        # Timings from a shard with a failing test are still timings; uploading only on success
+        # leaves every test that a red run measured without a duration.
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: test-durations-harness-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
@@ -540,6 +558,7 @@ jobs:
           uv run --frozen --python 3.13 python -m pytest -q
           tests/test_held_fs_contract.py
           tests/test_held_fs_windows.py
+          tests/test_state_move_windows.py
           tests/test_cloud_import.py::test_success_is_flushed_to_disk_before_it_is_reported
           tests/test_reserved_admin_paths.py
           tests/test_mutation_concurrency.py
@@ -547,6 +566,9 @@ jobs:
           tests/test_writer_lease.py::test_concurrent_cold_idempotency_initialization_keeps_both_clients_usable
           tests/test_writer_lease.py::test_concurrent_legacy_idempotency_initialization_preserves_completed_results
           tests/test_windows_path_alias_guard.py
+          tests/test_vault_store_case_fold.py::test_a_projected_case_only_move_leaves_one_file_and_no_hold
+          tests/test_vault_store_case_fold.py::test_an_outside_case_only_rename_imports_as_a_move_on_a_volume_that_folds_case
+          tests/test_vault_store_case_fold.py::test_an_outside_case_only_folder_rename_imports_every_page_as_a_move_on_a_volume_that_folds_case
           tests/test_artifact_recovery.py::test_retained_copy_rechecks_bytes_even_with_unchanged_mtime
           tests/test_artifact_recovery.py::test_in_place_rewrite_during_final_origin_check_releases_no_stale_original
           "tests/test_collection_store_service.py::test_projection_admission_accepts_the_served_vault_through_a_root_alias[junction]"
@@ -701,11 +723,12 @@ jobs:
         run: >-
           uv run --frozen --extra frame-codecs python -m pytest -q -n 4 --dist worksteal
           -o faulthandler_timeout=100
-          tests/test_cloud_video_frames.py tests/test_image_view.py tests/test_media_previews.py tests/test_camera_raw.py
+          tests/test_cloud_video_frames.py tests/test_cloud_image_view.py tests/test_image_view.py tests/test_media_previews.py tests/test_camera_raw.py
           tests/test_media_preview_recovery.py tests/test_capture_metadata.py
-          tests/test_capture_backfill.py tests/test_capture_backfill_store.py tests/test_capture_recovery.py
+          tests/test_capture_backfill.py tests/test_capture_backfill_store.py tests/test_capture_recovery.py tests/test_capture_match.py
           tests/test_speech_attach_door.py tests/test_speech_track_containers.py tests/test_speech_track_door.py
-          tests/test_takeout_sidecars.py
+          tests/test_takeout_sidecars.py tests/test_transcript_links.py tests/test_transcript_match.py
+          tests/test_vault_store_media.py
           -m frame_codecs -o timeout=120
           --junitxml=test-results/e2e-logs/cloud-frame-junit.xml
       # The harness prints the tail inline; this keeps the whole log for the
@@ -949,25 +972,25 @@ jobs:
       - name: Full Ruff gate for new memory contracts
         run: >-
           uvx ruff check
-          src/exomem/memory_refs.py
-          src/exomem/observe_memory.py
-          src/exomem/memory_context.py
-          src/exomem/memory_schema.py
-          src/exomem/relation_registry.py
-          src/exomem/structure_promotion.py
-          src/exomem/note_cohesion.py
-          src/exomem/ownership_review.py
-          src/exomem/ownership_rotation.py
-          src/exomem/traversal_profiles.py
-          src/exomem/epistemic_graph.py
-          src/exomem/call_ledger.py
-          src/exomem/call_spans.py
-          src/exomem/source_taxonomy.py
-          src/exomem/reclassify_source.py
-          src/exomem/referent_resolution.py
-          src/exomem/entity_registry.py
-          src/exomem/referent_runtime.py
-          src/exomem/entity_types.py
+          src/evermatter/memory_refs.py
+          src/evermatter/observe_memory.py
+          src/evermatter/memory_context.py
+          src/evermatter/memory_schema.py
+          src/evermatter/relation_registry.py
+          src/evermatter/structure_promotion.py
+          src/evermatter/note_cohesion.py
+          src/evermatter/ownership_review.py
+          src/evermatter/ownership_rotation.py
+          src/evermatter/traversal_profiles.py
+          src/evermatter/epistemic_graph.py
+          src/evermatter/call_ledger.py
+          src/evermatter/call_spans.py
+          src/evermatter/source_taxonomy.py
+          src/evermatter/reclassify_source.py
+          src/evermatter/referent_resolution.py
+          src/evermatter/entity_registry.py
+          src/evermatter/referent_runtime.py
+          src/evermatter/entity_types.py
           scripts/e2e_product_loop.py
           scripts/e2e_http_server.py
           scripts/smoke-media-pipeline.py
@@ -992,23 +1015,23 @@ jobs:
       - name: Targeted contract type check
         run: >-
           uvx mypy --follow-imports skip --ignore-missing-imports --check-untyped-defs
-          src/exomem/memory_refs.py
-          src/exomem/observe_memory.py
-          src/exomem/memory_context.py
-          src/exomem/memory_schema.py
-          src/exomem/relation_registry.py
-          src/exomem/structure_promotion.py
-          src/exomem/note_cohesion.py
-          src/exomem/ownership_review.py
-          src/exomem/ownership_rotation.py
-          src/exomem/traversal_profiles.py
-          src/exomem/epistemic_graph.py
-          src/exomem/source_taxonomy.py
-          src/exomem/reclassify_source.py
-          src/exomem/referent_resolution.py
-          src/exomem/entity_registry.py
-          src/exomem/referent_runtime.py
-          src/exomem/entity_types.py
+          src/evermatter/memory_refs.py
+          src/evermatter/observe_memory.py
+          src/evermatter/memory_context.py
+          src/evermatter/memory_schema.py
+          src/evermatter/relation_registry.py
+          src/evermatter/structure_promotion.py
+          src/evermatter/note_cohesion.py
+          src/evermatter/ownership_review.py
+          src/evermatter/ownership_rotation.py
+          src/evermatter/traversal_profiles.py
+          src/evermatter/epistemic_graph.py
+          src/evermatter/source_taxonomy.py
+          src/evermatter/reclassify_source.py
+          src/evermatter/referent_resolution.py
+          src/evermatter/entity_registry.py
+          src/evermatter/referent_runtime.py
+          src/evermatter/entity_types.py
 
   release-evidence:
     needs: scope

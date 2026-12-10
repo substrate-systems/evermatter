@@ -28,9 +28,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import attention as attention_module
-from exomem import audit as audit_module
-from exomem import review_state as review_state_module
+from evermatter import attention as attention_module
+from evermatter import audit as audit_module
+from evermatter import review_state as review_state_module
 
 TODAY = dt.date(2026, 8, 16)
 
@@ -516,7 +516,7 @@ def test_dismissing_a_supersession_row_quiets_its_single_category_view_and_nothi
     `supersession_integrity`. A partitioned row never absorbs them, so its identity is
     the single-category one the counter keys on, and the page's other rows stay open.
     """
-    from exomem import commands
+    from evermatter import commands
 
     rel = _superseded_page(
         vault, "s", status="active", superseded_by=f"{RESEARCH}/gone", updated="2024-01-01"
@@ -556,7 +556,7 @@ def test_an_opt_in_categorys_ref_resolves_for_triage(vault: Path) -> None:
     can be taken from `due_state.served()` — the only ref an agent ever sees. This
     keeps the consumer-side half: the ref resolves at all.
     """
-    from exomem import commands
+    from evermatter import commands
 
     rel = _question_page(vault, "q", created="2026-05-01")
     item = _fused_item(vault, "question_aging", rel)

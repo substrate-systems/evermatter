@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from exomem.governance import store
+from evermatter.governance import store
 
 DIRECT_SOURCE_POLICY_PATH = "scopes/fixture.yaml"
 DIRECT_SOURCE_POLICY_BYTES = (

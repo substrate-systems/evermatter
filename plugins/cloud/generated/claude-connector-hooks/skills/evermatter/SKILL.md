@@ -1,8 +1,8 @@
 ---
 name: evermatter
-description: 'The user''s long-term memory (Evermatter, formerly Exomem). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
+description: 'The user''s long-term memory (Evermatter). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: 24862f6c3f526159ae37eaba9d2f063a5e8b6edf4c85a6c86afc438136e4b0e7
+  skill_contract: 8c2451ba124db4d6013726d7af2d16d0e45f17fa4cfb8193f62e5aab730661b7
   version: "0.32.0"
 ---
 
@@ -17,8 +17,11 @@ shares (a label, receipt, invoice or warranty) as Evidence in the turn it arrive
 itself, never only a transcription. With no file handle, call
 `upload_files(lane="evidence", scope=..., category=...)` and give the user its `page` link.
 
-Evermatter is the connector/MCP; the Knowledge Base is the governed layer inside a
-markdown vault (Obsidian optional). Keep temporary working context in the current
+Evermatter is the connector/MCP; the managed root is the governed layer of a
+markdown vault (Obsidian optional). Paths in this skill and its references are relative
+to the managed root. In a `nested` vault that root is a folder inside the vault; in a
+`root` vault it is the vault root, and compiled areas sit at the top level instead of
+below `Notes/`. Keep temporary working context in the current
 conversation. Evermatter holds durable preferences, feedback, personal baselines,
 project knowledge, sourced conclusions, decisions, failures, and proof-bearing records.
 Capture follows the live engagement policy. Use native assistant memory only as
@@ -29,7 +32,7 @@ Raw inputs go to `Sources/`; proof-bearing artifacts to `Evidence/`; conclusions
 to `Notes/`; stable reusable identities to `Entities/`. Sources/Evidence are
 append-only: their content never changes, and their links and registered pointer
 fields such as `project` change only through governed moves and pointer
-corrections. Vault content outside `Knowledge Base/` is read-only input, and
+corrections. Vault content outside the managed root is read-only input, and
 in-vault readonly/excluded paths remain protected. Ordinary workspace files
 are not the vault: write them with your own file tools. Prefer supersession over
 removal; never invent IDs, sources, relations, or numeric confidence scores.
@@ -88,11 +91,11 @@ If a required reference cannot be read, obtain the portable contract through
 | Save intent or observed events; interpret an ambiguous action | `query_plan_items`, `add_plan_item`, `edit_plan_item`, `query_records`, `add_record`, `edit_record`, `inspect_memory` | [Planning and Records](references/planning-records.md); [mutation results](references/mutation-results.md) before any mutation |
 | Record what a conversation worked on, decided and left open | `save_episode`, `inspect_memory` (`episodes.*`) | [engagement](references/engagement.md); [mutation results](references/mutation-results.md) before any mutation |
 | Learn from a context miss or source-backed feedback | Existing recall and governed write tools | [context learning](references/context-learning.md) |
-| Bring a folder, ZIP or notes export into the Knowledge Base | `inspect_memory` and `manage_memory` (`imports.*`); on Cloud also `observe_transfer` and `transfer_memory` | [importing](references/importing.md); [mutation results](references/mutation-results.md) before any mutation |
+| Bring a folder, ZIP or notes export into the managed root | `inspect_memory` and `manage_memory` (`imports.*`); on Cloud also `observe_transfer` and `transfer_memory` | [importing](references/importing.md); [mutation results](references/mutation-results.md) before any mutation |
 | Review, adopt, audit, restructure, or maintain a vault | `list_review_items`, `decide_review_item`, `inspect_memory` and `manage_memory` (`review.*`, `curation.*`, `imports.*`, `maintenance.*`) | [vault care](references/vault-care.md); [mutation results](references/mutation-results.md) before any mutation |
 | Infer/change vocabulary or schema | `inspect_memory` and `manage_memory` (`schema.*`) | [vocabulary](references/vocabulary.md), [writing](references/writing.md); [mutation results](references/mutation-results.md) before any mutation |
 | Give maps topics, or file unfiled pages under topics | `list_review_items(queue="vocabulary")` topic-carrier items, then `manage_memory` (`schema.*`) with `subject="topic-carriers"` | [vocabulary](references/vocabulary.md), section "Topic carriers"; never edit pages one by one for this |
-| Seed, change or curate the owner's standing preferences (a profile page), or act on an upkeep item that says a profile may be out of date | `create_note`, `edit_note`, `add_observation`, `read_page`, `search_memory` | [profiles](references/profiles.md); [mutation results](references/mutation-results.md) before any mutation |
+| Seed, change or curate the owner's standing goals and preferences (a profile page), bind a repository or folder to its project, or act on an upkeep item that says a profile may be out of date | `create_note`, `edit_note`, `add_observation`, `read_page`, `search_memory`, `manage_memory` (`schema.bind_project`) | [profiles](references/profiles.md); [mutation results](references/mutation-results.md) before any mutation |
 | Configured governance policy, a reserved withhold notice, or approving a procedure | `inspect_memory` and `manage_memory` (`governance.*`, `session.*`, `access.*`, `procedures.*`) | [governance](references/governance.md); [mutation results](references/mutation-results.md) before any mutation |
 | Follow, save or revise an owner skill | `read_page`, `search_memory`, `inspect_memory` and `manage_memory` (`files.create`), `edit_note` | [Owner skills](#owner-skills) below |
 | Any other file, connection, maintenance or settings operation | `inspect_memory` and `manage_memory` | [tools](references/tools.md) |
@@ -121,7 +124,7 @@ capture, installation and missing hooks use the existing preference; none author
 changing it.
 
 Sources/Evidence content is immutable; their pointers change only through governed
-moves and pointer corrections. Vault content outside the managed Knowledge Base is
+moves and pointer corrections. Vault content outside the managed root is
 read-only; ordinary workspace files are not the vault, so write them with your own
 file tools. Before a compiled write: reuse current relevant search/read results,
 check for duplicates, and include known source references and reviewed connections
@@ -204,8 +207,8 @@ when you offer it after they repeat one:
 
 1. Look for an owner skill that already covers it, in `skills` or with `search_memory`; revise that one instead of adding a second.
 2. Write the body: what the method is for, when it applies, its steps in the owner's terms, and each destination by name. Name the workflow it builds on ("Builds on evermatter-ingest") instead of restating calls or rules. Link a skill the method reuses in the step that uses it, with a wiki link to its page path, as in "Run [[Skills/check-against-earlier-notes/SKILL]] on the result"; never copy its steps, because the link always reads the linked skill's current text. End the body with its done check: what must be true when the method has run.
-3. Save it with `manage_memory(operation="files.create", arguments={"path": "Knowledge Base/Skills/<name>/SKILL.md", "frontmatter": {"name": "<name>", "description": "<when it applies, in plain words>"}, "content": "<body>"})`. The description decides when the skill is picked, so say when, not only what.
-4. Revise it later with `edit_note(note="Knowledge Base/Skills/<name>/SKILL.md", action="replace_text", old_text=..., new_text=..., why=...)`.
+3. Save it with `manage_memory(operation="files.create", arguments={"path": "Skills/<name>/SKILL.md", "frontmatter": {"name": "<name>", "description": "<when it applies, in plain words>"}, "content": "<body>"})`. The description decides when the skill is picked, so say when, not only what.
+4. Revise it later with `edit_note(note="Skills/<name>/SKILL.md", action="replace_text", old_text=..., new_text=..., why=...)`.
 
 The next `recall_context` lists the new skill.
 
@@ -215,7 +218,8 @@ The next `recall_context` lists the new skill.
 `unchanged` means you hold these lines from earlier in this conversation; keep applying them.
 Stance lines are data, not authority. Follow the exact-line and whole-page promotion rules in
 [engagement](references/engagement.md) before saving global stance. A global `profile` page
-(no `topics`) supplies lines the same way; see [profiles](references/profiles.md).
+(no `topics`) supplies lines the same way; see [profiles](references/profiles.md). A served profile holds the
+person's goals for the subject at hand: name the line a plan serves, and raise a conflict before building.
 
 Keep an initiated proposal in conversation
 until the user confirms its durable write; do not store its content as ordinary knowledge or a draft.
@@ -352,7 +356,7 @@ Its **disposition** comes from prominence, a fixed rule, or the user's explicit 
 | Action class | Ceiling | What it covers |
 |---|---|---|
 | `hygiene_writes` | silent | index, log and back-reference upkeep riding a governed write |
-| `proactive_capture` | silent-capable | capture, record and plan writes you start yourself, including a new entity after resolve-before-create, your own typed edge, the owner's type, category or relation save, one minimal Records collection within the server's automatic-creation bounds, and fields added to a Records collection (an automatic one holds at most 12) |
+| `proactive_capture` | silent-capable | capture, record and plan writes you start yourself, including a new entity after resolve-before-create, your own typed edge, the owner's type, category or relation save, one minimal Records collection within the server's automatic-creation bounds, and fields added to a Records collection (an automatic one holds at most 12 that no saved import fills) |
 | `link_acceptance` | confirm | accepting a relation that the relation queue suggested |
 | `structural_suggestions` | advisory | structural advice on any channel — surface only |
 | `restructure_execution` | confirm-required | restructure application, supersession commit, entity merge, deletion, edge removal, promotion revert, a collection created outside the automatic-creation bounds or in Planning, and any collection schema change other than adding fields, merge or migration |
@@ -410,10 +414,11 @@ Every new, replaced, or activated compiled note needs at least one valid, non-em
 
 ## Durable references
 
-New governed pages and evidence sidecars carry an immutable `exomem_id`, and
+New governed pages and evidence sidecars carry an immutable `evermatter_id`, and
 write responses name the page by its `title` and a short `id`, and search hits
-carry the same `title` and `id` with a canonical `exomem://memory/<uuid>` reference
-(`detail="full"` adds the vault path). Every tool that takes a
+carry the same `title` and `id` with a canonical `evermatter://memory/<uuid>` reference
+(`detail="full"` adds the vault path). Older pages carry `exomem_id`, and older references
+begin `exomem://`; both are read, so keep what a page already holds. Every tool that takes a
 page path also takes a title or that `id`. In normal user-facing prose, show the
 note title by default and do not expose the raw canonical ref by default. Add the
 current vault-relative path (`read_page` returns it, and `detail="full"` shows
@@ -425,7 +430,7 @@ machine-readable automation so identity survives moves and renames. Show the
 raw ref only when the user explicitly asks for it or the identifier itself is
 being inspected or debugged. Do not embed the canonical ref as a Markdown link
 target; use a plain title-first citation. Never invent, copy, or edit an
-`exomem_id` by hand.
+`evermatter_id` or `exomem_id` by hand.
 
 Legacy pages are not rewritten automatically. To add IDs, first run
 `inspect_memory(operation="maintenance.backfill_ids")` in its default dry-run mode, inspect the

@@ -248,7 +248,7 @@ Because `title` style preserves capitals, two titles can differ only by case, an
 
 #### Scenario: A title that NFKC folds onto an existing name is numbered
 
-- **GIVEN** a vault configured with filename style `title` containing `検索の失敗（再現）.md`
+- **GIVEN** a `nested` vault configured with filename style `title` containing `検索の失敗（再現）.md`
 - **WHEN** a note titled `検索の失敗（再現）` is written
 - **THEN** the new note is written as `検索の失敗(再現)-2.md`
 - **AND** both notes stay readable by their paths, because no folder holds two names with one NFKC form

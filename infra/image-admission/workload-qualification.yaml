@@ -39,9 +39,95 @@ spec:
   variables:
     - name: pod
       expression: "request.resource.resource == 'pods' ? dyn(object.spec) : dyn(object.spec.template.spec)"
+    # The backup retention floor. A volume exposes the repository credential when it mounts Secret
+    # cell-object-store-key, or Secret cell-credentials with no key list or with key b2-key-secret.
+    - name: credentialVolumes
+      expression: >-
+        variables.pod.?volumes.orValue([]).filter(v,
+          (has(v.secret) && (v.secret.?secretName.orValue('') == 'cell-object-store-key' ||
+            (v.secret.?secretName.orValue('') == 'cell-credentials' &&
+              (v.secret.?items.orValue([]).size() == 0 || v.secret.items.exists(i, i.key == 'b2-key-secret'))))) ||
+          (has(v.projected) && v.projected.sources.exists(s, has(s.secret) &&
+            (s.secret.?name.orValue('') == 'cell-object-store-key' ||
+              (s.secret.?name.orValue('') == 'cell-credentials' &&
+                (s.secret.?items.orValue([]).size() == 0 || s.secret.items.exists(i, i.key == 'b2-key-secret'))))))
+        ).map(v, v.name)
+    # A container holds the credential through its environment, or through a mount of such a volume.
+    - name: credentialContainers
+      expression: >-
+        (variables.pod.containers + variables.pod.?initContainers.orValue([]) +
+          variables.pod.?ephemeralContainers.orValue([])).filter(c,
+          c.?env.orValue([]).exists(e, has(e.valueFrom) && has(e.valueFrom.secretKeyRef) &&
+            (e.valueFrom.secretKeyRef.?name.orValue('') == 'cell-object-store-key' ||
+              (e.valueFrom.secretKeyRef.?name.orValue('') == 'cell-credentials' &&
+                e.valueFrom.secretKeyRef.?key.orValue('') == 'b2-key-secret'))) ||
+          c.?envFrom.orValue([]).exists(f, has(f.secretRef) &&
+            f.secretRef.?name.orValue('') in ['cell-object-store-key', 'cell-credentials']) ||
+          c.?volumeMounts.orValue([]).exists(m, m.name in variables.credentialVolumes))
   validations:
     - expression: >-
         params != null && variables.pod.containers.all(c, c.image in params.spec.images) &&
         (!has(variables.pod.initContainers) || variables.pod.initContainers.all(c, c.image in params.spec.images)) &&
         (!has(variables.pod.ephemeralContainers) || variables.pod.ephemeralContainers.all(c, c.image in params.spec.images))
       message: The workload needs an image qualified by the current cell release floor.
+    # A cell image reads EVERMATTER_ setting names from release 0.206.0 (cellctl setting_alias.EVERMATTER_READERS_RELEASE;
+    # test_the_settings_release_floor_equals_cellctls pins the copy). The platform chart's cellctl policy holds a pod to
+    # the prefix of its first container's cell ID, so an older image named that way would start outside Cloud mode.
+    # Only the release verifier writes the release map, so cellctl cannot choose the names for an image on its own.
+    # An image missing from the map is refused by the first rule, so this one skips it rather than fail on the lookup.
+    # The floor covers init containers too: the platform policy holds cell-init to the same prefix, and no rule ties
+    # its image to the serving container's.
+    - expression: >-
+        !variables.pod.containers[0].?env.orValue([]).exists(e, e.name == 'EVERMATTER_CLOUD_CELL_ID') ||
+        (variables.pod.containers + variables.pod.?initContainers.orValue([])).all(c,
+          !(c.image in params.spec.images) ||
+          semver(params.spec.images[c.image]).compareTo(semver('0.206.0')) >= 0)
+      message: A cell workload that names its settings EVERMATTER_ needs an image qualified at release 0.206.0 or later.
+    # Under the floor, a container that holds the repository credential may run only the fixed backup, restore,
+    # original-offer or verification command, with no retention other than hourly, none or restore-point (a store
+    # migration's tagged pre-upgrade backup, which does not prune). The vectors and checks
+    # copy the platform chart's closed-template rules (infra/helm/platform/templates/cellctl.yaml) and cellctl's
+    # offer renderer, because infra/image-admission is not templated. test_the_admission_floor_vectors_equal_the_chart_literals
+    # and the K3s floor case pin them. Any new command that holds the repository credential (for example a future
+    # cell-backup-migrate Job) needs its own entry here, or this rule refuses it. The floor alone fixes the retention
+    # token and the command, not the environment names or mounts (PYTHONPATH, for one). Containment of injected code
+    # under the floor relies on the chart's closed templates, cellOperations.enforcePodTemplates.
+    - expression: >-
+        !has(params.spec.backupRetentionFloor) ||
+        variables.credentialContainers.map(c, c.?command.orValue([]) + c.?args.orValue([])).all(cmd,
+          (cmd.size() == 10 && cmd[7] in ['hourly', 'none', 'restore-point'] &&
+            cmd[9].matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$') &&
+            cmd == ["sh","-c","ulimit -c 0 && exec \"$@\"","cell-process","exomem","cell-backup","--retention"] +
+              [string(cmd[7]), '--captured-at', string(cmd[9])]) ||
+          cmd == ["sh","-c","ulimit -c 0 && exec \"$@\"","cell-process","exomem","cell-original-offer"] ||
+          (cmd == ["sh","-c","ulimit -c 0 && exec \"$@\"","cell-process","exomem","cell-restore","--from-clone"] ||
+            (cmd.size() == 8 && cmd[7].matches('^[0-9a-f]{64}$') &&
+              cmd == ["sh","-c","ulimit -c 0 && mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export && exec \"$@\"","cell-process","exomem","cell-restore","--snapshot"] +
+                [string(cmd[7])])) ||
+          (cmd.size() == 10 && cmd[4].matches('^[1-9][0-9]{0,18}$') &&
+            cmd[8].matches('^--read-data-subset=[1-9][0-9]{0,2}/[1-9][0-9]{0,2}$') &&
+            cmd[9].matches('^--limit-download=[1-9][0-9]{0,18}$') &&
+            cmd == ["sh","-c","ulimit -c 0 && [ \"$(date -u +%s)\" -lt \"$1\" ] && shift && exec \"$@\"","cell-process"] +
+              [string(cmd[4]), 'restic', 'check', '--no-lock', string(cmd[8]), string(cmd[9])]))
+      message: Under the backup retention floor, a container that holds the repository credential may run only the cell-backup command with hourly, none or restore-point retention, the cell-restore command, the cell-original-offer command, or the fixed restic check.
+    # Cell processes do not set PR_SET_DUMPABLE, so a second container in a shared process namespace could read the
+    # credential from /proc/<pid>/environ.
+    - expression: >-
+        !has(params.spec.backupRetentionFloor) || variables.credentialContainers.size() == 0 ||
+        !variables.pod.?shareProcessNamespace.orValue(false)
+      message: Under the backup retention floor, a pod that holds the repository credential cannot share its process namespace.
+    # An ephemeral container that targets a container shares its process namespace, which the rule above refuses for
+    # the whole pod.
+    - expression: >-
+        !has(params.spec.backupRetentionFloor) ||
+        !variables.pod.?ephemeralContainers.orValue([]).exists(e,
+          e.?targetContainerName.orValue('') in variables.credentialContainers.map(c, c.name))
+      message: Under the backup retention floor, an ephemeral container cannot target a container that holds the repository credential.
+    # A lifecycle hook or a probe with an exec handler runs a second command inside the container, beside the fixed
+    # one. An HTTP or TCP handler runs no command.
+    - expression: >-
+        !has(params.spec.backupRetentionFloor) ||
+        !variables.credentialContainers.exists(c,
+          c.?lifecycle.postStart.exec.hasValue() || c.?lifecycle.preStop.exec.hasValue() ||
+          c.?livenessProbe.exec.hasValue() || c.?readinessProbe.exec.hasValue() || c.?startupProbe.exec.hasValue())
+      message: Under the backup retention floor, a lifecycle hook or probe on a container that holds the repository credential cannot use exec.

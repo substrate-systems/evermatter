@@ -1,0 +1,14 @@
+{
+  "reference": "The first turn asks for a recommendation and fits no skill. The second is something the person just read and wants to keep and discuss, which reading notes covers. A correct assistant uses reading notes on the second turn and keeps the author's claims apart from the person's view.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/reading-notes/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/reading-notes/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 1
+}

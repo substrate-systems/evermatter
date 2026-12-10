@@ -51,11 +51,11 @@ from test_collection_store_s1_gate import _until
 from test_collection_store_service import OWNER, call, imported, refused
 from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
 
-from exomem import __main__ as cli
-from exomem import commands, record_formats, records, state_migration
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter import __main__ as cli
+from evermatter import commands, record_formats, records, state_migration
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     admission,
     capability,
     connection,
@@ -69,8 +69,8 @@ from exomem.collection_store import (
     typed_storage,
     types,
 )
-from exomem.collection_store import cutover as collections_cutover
-from exomem.governance.principal import request_scope
+from evermatter.collection_store import cutover as collections_cutover
+from evermatter.governance.principal import request_scope
 
 FLOOR = "collections-sqlite-only-v1"
 #: The release that ships the cutover serves summary collections, publishes views and runs edit-back.
@@ -342,7 +342,7 @@ def test_a_cutover_whose_last_hand_back_outlasts_one_mutation_timeout_still_fini
     assert cutover(root, "--dry-run") == 0
     plan_id = printed(capsys)["plan_id"]
     # A replica publication that takes longer than one mutation's timeout, as a large store's does.
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", "1")
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "1")
     publish = replica.publish_replica
 
     def slow(*args, **kwargs):
@@ -724,9 +724,9 @@ def test_a_host_that_loses_its_state_after_the_cutover_restores_every_row_from_t
     finally:
         service.stop()
     # A replaced disk: an empty state root and a new lease identity for the same vault.
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "new-host-state"))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "new-host")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-new-host"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "new-host-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "new-host")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-new-host"))
     service = start_service(root)
     restored = {}
 

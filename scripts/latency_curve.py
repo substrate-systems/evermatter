@@ -54,12 +54,12 @@ from pathlib import Path
 # --- Isolate this benchmark from any host/service config BEFORE importing exomem.
 # Every measured find() must run all lanes (no hot-cache short-circuit) and must
 # not spawn the warm thread / file watcher / load a committed ranking config.
-os.environ.setdefault("EXOMEM_FIND_CACHE_SIZE", "0")  # measure lanes, not the cache
-os.environ.setdefault("EXOMEM_DISABLE_WARMUP", "1")
-os.environ.setdefault("EXOMEM_DISABLE_FILE_WATCHER", "1")
-os.environ.setdefault("EXOMEM_DISABLE_RANKING_CONFIG", "1")
-os.environ.setdefault("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-os.environ.setdefault("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
+os.environ.setdefault("EVERMATTER_FIND_CACHE_SIZE", "0")  # measure lanes, not the cache
+os.environ.setdefault("EVERMATTER_DISABLE_WARMUP", "1")
+os.environ.setdefault("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+os.environ.setdefault("EVERMATTER_DISABLE_RANKING_CONFIG", "1")
+os.environ.setdefault("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+os.environ.setdefault("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
 
 # Emit UTF-8 regardless of the host console codepage, so the em-dash for an
 # absent lane survives redirection into the markdown report on Windows.
@@ -77,12 +77,12 @@ if str(HERE) not in sys.path:
 
 from synth_vault import gen_dense_vault  # noqa: E402
 
-from exomem import (
+from evermatter import (
     bm25,  # noqa: E402
     freshness,  # noqa: E402
 )
-from exomem import find as find_module  # noqa: E402
-from exomem.vault import walk_vault_md  # noqa: E402
+from evermatter import find as find_module  # noqa: E402
+from evermatter.vault import walk_vault_md  # noqa: E402
 
 DEFAULT_SIZES = [100, 500, 1000, 2000, 5000]
 
@@ -139,7 +139,7 @@ class _NoEmbeddingIndex:
 
 def _install_model_free() -> None:
     """Force the vector + CLIP lanes off for a model-free measurement."""
-    os.environ["EXOMEM_DISABLE_CLIP"] = "1"  # clip_enabled() -> False, lane skipped
+    os.environ["EVERMATTER_DISABLE_CLIP"] = "1"  # clip_enabled() -> False, lane skipped
 
     def _raise(*_a, **_k):
         raise ImportError("model-free latency_curve run: vector lane disabled")
@@ -148,7 +148,7 @@ def _install_model_free() -> None:
     # calls embeddings.get_embedding_index(...) first in the vector span; an
     # ImportError there sends it down the intended lean/BM25 fallback. Patch the
     # module attribute so that lookup resolves to the raiser.
-    from exomem import embeddings as embeddings_module
+    from evermatter import embeddings as embeddings_module
     embeddings_module.get_embedding_index = _raise  # type: ignore[assignment]
 
 
@@ -176,10 +176,10 @@ def _percentile(sorted_vals: list[float], pct: float) -> float:
 
 
 # Vector-lane backend passes (--vec-backend). "binary" = sqlite-vec + binary
-# quantization (EXOMEM_VEC_QUANT=binary). "numpy" is the reference pass: when
+# quantization (EVERMATTER_VEC_QUANT=binary). "numpy" is the reference pass: when
 # present it runs first and the other backends report top-10 overlap against it.
 # numpy is ALSO the product default now (vec0 is opt-in) — there is no `auto`
-# value — so this harness always sets EXOMEM_VEC_BACKEND explicitly for each pass
+# value — so this harness always sets EVERMATTER_VEC_BACKEND explicitly for each pass
 # and must name both `numpy` and `sqlite-vec` to keep a published comparison honest.
 VEC_BACKENDS = ("numpy", "sqlite-vec", "binary")
 
@@ -187,16 +187,16 @@ VEC_BACKENDS = ("numpy", "sqlite-vec", "binary")
 def _apply_vec_backend(name: str) -> None:
     """Point the vector lane at one backend via the env seam `search()` reads.
 
-    Always sets EXOMEM_VEC_BACKEND to an explicit value (`numpy` or `sqlite-vec`);
+    Always sets EVERMATTER_VEC_BACKEND to an explicit value (`numpy` or `sqlite-vec`);
     the harness never relies on the product default, so the pass measures exactly
     the named backend regardless of what production defaults to.
     """
     if name == "binary":
-        os.environ["EXOMEM_VEC_BACKEND"] = "sqlite-vec"
-        os.environ["EXOMEM_VEC_QUANT"] = "binary"
+        os.environ["EVERMATTER_VEC_BACKEND"] = "sqlite-vec"
+        os.environ["EVERMATTER_VEC_QUANT"] = "binary"
     else:
-        os.environ["EXOMEM_VEC_BACKEND"] = name
-        os.environ.pop("EXOMEM_VEC_QUANT", None)
+        os.environ["EVERMATTER_VEC_BACKEND"] = name
+        os.environ.pop("EVERMATTER_VEC_QUANT", None)
 
 
 # Lexical-lane backend passes (--lexical-backend): fts5 = the .lexical.sqlite
@@ -208,9 +208,9 @@ LEX_BACKENDS = ("fts5", "python", "auto")
 def _apply_lexical_backend(name: str) -> None:
     """Point the bm25/keyword lanes at one lexical backend and reset the
     per-process lexstore state so each pass starts clean."""
-    from exomem import lexstore
+    from evermatter import lexstore
 
-    os.environ["EXOMEM_LEXICAL_BACKEND"] = name
+    os.environ["EVERMATTER_LEXICAL_BACKEND"] = name
     lexstore.reset_memo()
     lexstore.clear_stores()
 
@@ -228,7 +228,7 @@ def _sidecar_chunk_count(vault: Path) -> int:
     """Row count of an existing sidecar (corpus-cache reuse path)."""
     import sqlite3
 
-    from exomem import embeddings as embeddings_module
+    from evermatter import embeddings as embeddings_module
 
     sidecar = embeddings_module.sidecar_path(vault)
     if not sidecar.exists():
@@ -389,7 +389,7 @@ def measure_bm25_write_cycle(n: int, *, links_per_note: int) -> list[dict]:
         measured("read after unload_cache()")
         return rows
     finally:
-        os.environ.pop("EXOMEM_LEXICAL_BACKEND", None)
+        os.environ.pop("EVERMATTER_LEXICAL_BACKEND", None)
         find_module.clear_cache()
         bm25.clear_cache()
         freshness.clear()
@@ -469,7 +469,7 @@ def measure_bm25_repair_threshold(
         return rows
     finally:
         bm25.MAX_INCREMENTAL_REPAIR_FRACTION = original_fraction
-        os.environ.pop("EXOMEM_LEXICAL_BACKEND", None)
+        os.environ.pop("EVERMATTER_LEXICAL_BACKEND", None)
         find_module.clear_cache()
         bm25.clear_cache()
         freshness.clear()
@@ -542,7 +542,7 @@ def measure_size(
 
         find_module.clear_cache()
         if embeddings_on:
-            from exomem import embeddings as embeddings_module
+            from evermatter import embeddings as embeddings_module
             embeddings_module.clear_embedding_indexes()
             chunks = _sidecar_chunk_count(vault)
             if not chunks:
@@ -557,7 +557,7 @@ def measure_size(
             for backend in backends:
                 if backend != "off":
                     _apply_vec_backend(backend)
-                    from exomem import embeddings as embeddings_module
+                    from evermatter import embeddings as embeddings_module
                     embeddings_module.clear_embedding_indexes()
                 find_module.clear_cache()
                 # AFTER the cache clear (clear_cache wipes the freshness
@@ -585,9 +585,9 @@ def measure_size(
                 }
         return {"n": n, "chunks": chunks, "backends": results}
     finally:
-        os.environ.pop("EXOMEM_VEC_BACKEND", None)
-        os.environ.pop("EXOMEM_VEC_QUANT", None)
-        os.environ.pop("EXOMEM_LEXICAL_BACKEND", None)
+        os.environ.pop("EVERMATTER_VEC_BACKEND", None)
+        os.environ.pop("EVERMATTER_VEC_QUANT", None)
+        os.environ.pop("EVERMATTER_LEXICAL_BACKEND", None)
         find_module.clear_cache()
         freshness.clear()
         if cleanup:
@@ -681,7 +681,7 @@ def main() -> int:
     ap.add_argument(
         "--vec-backend", type=str, default="numpy",
         help="comma-separated vector backends to measure per size: "
-             "numpy,sqlite-vec,binary (binary = sqlite-vec + EXOMEM_VEC_QUANT=binary). "
+             "numpy,sqlite-vec,binary (binary = sqlite-vec + EVERMATTER_VEC_QUANT=binary). "
              "Only meaningful with --embeddings; numpy runs first as the overlap reference.",
     )
     ap.add_argument(

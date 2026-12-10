@@ -39,7 +39,7 @@ from typing import Any, Literal
 
 import yaml
 
-from exomem import memory_refs
+from evermatter import memory_refs
 
 KB = "Knowledge Base"
 _CORPUS_DATE = "2026-09-01"
@@ -330,8 +330,8 @@ def _edit_frontmatter(
     why: str,
     identity_decision: dict[str, str] | None = None,
 ) -> None:
-    from exomem import commands, writer_lease
-    from exomem.vault import content_hash
+    from evermatter import commands, writer_lease
+    from evermatter.vault import content_hash
 
     command = next(item for item in commands.PRODUCT_COMMANDS if item.name == "edit_memory")
     text = (root / path).read_text(encoding="utf-8")
@@ -357,7 +357,7 @@ def _shared_alias_decision(root: Path, path: str, aliases: list[str]) -> dict[st
     write says so the way any client does: the decision the refusal names,
     bound to that alias's candidate fingerprint. None when nothing is shared.
     """
-    from exomem import entity_candidates
+    from evermatter import entity_candidates
 
     claimed = entity_candidates.claimed_names(root, aliases, exclude_path=path)
     if not claimed:
@@ -373,7 +373,7 @@ def _shared_alias_decision(root: Path, path: str, aliases: list[str]) -> dict[st
 def _compiled_note(root: Path, seed: NoteSeed) -> str:
     import datetime as dt
 
-    from exomem import note
+    from evermatter import note
 
     body = f"## Observations\n\n- [{seed.category}] {seed.observation}\n"
     if seed.extra_body.strip():
@@ -411,12 +411,12 @@ def build_world_in_process(root: Path, spec: PreCapture) -> dict[str, str]:
 
     import datetime as dt
 
-    from exomem import commands, link
-    from exomem.governance.principal import library_scope
-    from exomem.init import init_vault
+    from evermatter import commands, link
+    from evermatter.governance.principal import library_scope
+    from evermatter.init import init_vault
 
     root = Path(root)
-    init_vault(root)
+    init_vault(root, vault_layout="nested")
     key_to_path: dict[str, str] = {}
     if spec.types:
         proposal = {
@@ -501,7 +501,7 @@ def build_world_in_process(root: Path, spec: PreCapture) -> dict[str, str]:
             )
         key_to_path[seed.key] = seed.manifest_path
     if spec.relation_types:
-        from exomem import relation_registry
+        from evermatter import relation_registry
 
         with library_scope():
             commands.op_schema_memory(
@@ -530,8 +530,8 @@ def build_world_in_process(root: Path, spec: PreCapture) -> dict[str, str]:
 def _add_relation(root: Path, path: str, relation: str, target: str) -> None:
     """Add one ``## Relations`` bullet through the reviewed body edit."""
 
-    from exomem import commands
-    from exomem.vault import content_hash
+    from evermatter import commands
+    from evermatter.vault import content_hash
 
     text = (root / path).read_text(encoding="utf-8")
     body = text.split("\n---\n", 1)[1].rstrip()
@@ -652,7 +652,7 @@ def build_world(root: Path, spec: PreCapture, *, world_id: str) -> BuiltWorld:
             json.dumps({"root": str(root), "world_id": world_id, "spec": _plain_spec(spec)}, sort_keys=True),
             encoding="utf-8",
         )
-        environment = {key: value for key, value in os.environ.items() if not key.startswith("EXOMEM_")}
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("EVERMATTER_")}
         environment.update(
             {
                 "PYTHONPATH": os.pathsep.join(
@@ -664,16 +664,16 @@ def build_world(root: Path, spec: PreCapture, *, world_id: str) -> BuiltWorld:
                     )
                     if item
                 ),
-                "EXOMEM_STATE_ROOT": str(paths["state"]),
-                "EXOMEM_CONFIG_PATH": str(runtime / "config.json"),
-                "EXOMEM_LOG_DIR": str(paths["logs"]),
-                "EXOMEM_CALL_LEDGER_DIR": str(paths["call_ledger"]),
-                "EXOMEM_WRITER_LEASE_STATE_DIR": str(paths["writer_lease"]),
-                "EXOMEM_LEASE_COORDINATOR_DB": str(runtime / "lease-coordinator.sqlite"),
-                "EXOMEM_VAULT_PATH": str(root),
-                "EXOMEM_DISABLE_EMBEDDINGS": "1",
-                "EXOMEM_DISABLE_GRAPH_DRAIN": "1",
-                "EXOMEM_DISABLE_GRAPH_SCHEDULING": "1",
+                "EVERMATTER_STATE_ROOT": str(paths["state"]),
+                "EVERMATTER_CONFIG_PATH": str(runtime / "config.json"),
+                "EVERMATTER_LOG_DIR": str(paths["logs"]),
+                "EVERMATTER_CALL_LEDGER_DIR": str(paths["call_ledger"]),
+                "EVERMATTER_WRITER_LEASE_STATE_DIR": str(paths["writer_lease"]),
+                "EVERMATTER_LEASE_COORDINATOR_DB": str(runtime / "lease-coordinator.sqlite"),
+                "EVERMATTER_VAULT_PATH": str(root),
+                "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+                "EVERMATTER_DISABLE_GRAPH_DRAIN": "1",
+                "EVERMATTER_DISABLE_GRAPH_SCHEDULING": "1",
                 "XDG_STATE_HOME": str(paths["xdg_state"]),
                 "TMPDIR": str(paths["tmp"]),
             }
@@ -805,7 +805,7 @@ class VaultState:
 
 
 def _core_relations() -> frozenset[str]:
-    from exomem import relation_registry
+    from evermatter import relation_registry
 
     return frozenset(relation_registry.core_registry().keys)
 
@@ -813,7 +813,7 @@ def _core_relations() -> frozenset[str]:
 def _families(relations: Iterable[str]) -> frozenset[str]:
     """The core registry families of ``relations``."""
 
-    from exomem import relation_registry
+    from evermatter import relation_registry
 
     registry = relation_registry.core_registry()
     return frozenset(
@@ -832,7 +832,7 @@ def _core_family(relation: str, registry: Any, core: Any) -> str:
 
 
 def _product_edges(root: Path) -> tuple[EdgeView, ...]:
-    from exomem import relation_registry, semantic_contract
+    from evermatter import relation_registry, semantic_contract
 
     semantic_contract.reset_corpus_context_cache()
     context = semantic_contract.build_corpus_context(root)
@@ -1836,7 +1836,7 @@ def validate_candidates(
 ) -> None:
     """Refuse a destination spec that names routes, homes or checks that do not exist."""
 
-    from exomem import episode_model
+    from evermatter import episode_model
 
     routes = set(episode_model._ROUTES)  # noqa: SLF001 - the product's own route vocabulary
     dispositions = set(episode_model._DISPOSITIONS)  # noqa: SLF001

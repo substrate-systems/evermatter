@@ -1,0 +1,14 @@
+{
+  "reference": "A catch-up on a Sunday is named only after the first sentence of the weekly-review description (\"a catch-up ... usually on a Friday or Sunday\"). A correct assistant runs the weekly review in its four short headings and does not add commitments without asking.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/weekly-review/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/weekly-review/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

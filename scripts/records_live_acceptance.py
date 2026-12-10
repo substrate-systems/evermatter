@@ -21,7 +21,7 @@ from typing import Any, Mapping, Protocol, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from exomem import mutation_terminal, page_ids
+from evermatter import mutation_terminal, page_ids
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _UTC_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
@@ -1265,7 +1265,7 @@ def _as_datetime(value: str | datetime) -> datetime:
 def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", required=True, help="deployed HTTPS endpoint")
-    parser.add_argument("--bearer-token", default=os.environ.get("EXOMEM_LIVE_ACCEPTANCE_TOKEN"))
+    parser.add_argument("--bearer-token", default=os.environ.get("EVERMATTER_LIVE_ACCEPTANCE_TOKEN"))
     parser.add_argument("--purpose", default="records-live-acceptance")
     parser.add_argument("--timeout-seconds", type=float, default=20.0)
     parser.add_argument("--action", action="append", required=True, dest="actions")

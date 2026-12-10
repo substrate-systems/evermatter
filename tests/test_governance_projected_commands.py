@@ -8,9 +8,9 @@ from types import SimpleNamespace
 import pytest
 from governance_projection_support import verified_namespace
 
-from exomem import commands
-from exomem.find_types import Hit
-from exomem.governance import (
+from evermatter import commands
+from evermatter.find_types import Hit
+from evermatter.governance import (
     authorization_custody,
     authorization_session_authority,
     authorization_session_lifecycle,
@@ -23,8 +23,8 @@ from exomem.governance import (
     schema_v4,
     store,
 )
-from exomem.governance.decisions import Decision
-from exomem.governance.policy import Policy, Scope
+from evermatter.governance.decisions import Decision
+from evermatter.governance.policy import Policy, Scope
 
 
 def test_v4_find_never_acquires_from_the_raw_corpus(monkeypatch, tmp_path) -> None:
@@ -667,7 +667,6 @@ def test_projected_wire_hit_never_emits_the_full_search_body() -> None:
         hit,
         selection=selection,
         rank=1,
-        knowledge_base_name="Knowledge Base",
         keyword=False,
     )
 
@@ -689,7 +688,6 @@ def test_projected_default_scope_reserves_outside_kb_slots() -> None:
         ordered,
         scope="kb",
         page_size=5,
-        knowledge_base_name="Knowledge Base",
     ) == (
         "Knowledge Base/a.md",
         "Knowledge Base/b.md",
@@ -703,7 +701,6 @@ def test_projected_default_scope_reserves_outside_kb_slots() -> None:
         ordered,
         scope="vault",
         page_size=5,
-        knowledge_base_name="Knowledge Base",
     ) == ordered
 
 

@@ -43,7 +43,7 @@ def _manifest_with_audit() -> str:
 
 
 def test_planning_manifest_must_stay_in_the_planning_layer(tmp_path: Path) -> None:
-    from exomem.structured_collections import CollectionError, load_manifest
+    from evermatter.structured_collections import CollectionError, load_manifest
 
     path = tmp_path / "Knowledge Base" / "Elsewhere" / "Work" / "_collection.md"
     path.parent.mkdir(parents=True)
@@ -54,19 +54,19 @@ def test_planning_manifest_must_stay_in_the_planning_layer(tmp_path: Path) -> No
 
 
 def test_planning_item_reference_uses_the_planning_namespace() -> None:
-    from exomem import structured_collections
+    from evermatter import structured_collections
 
     assert (
         structured_collections.plan_ref(
             "2db90f18-70df-4e41-986e-2d7d7db1caca",
             "991acdd4-16b9-4396-8220-2cb37b7e8516",
         )
-        == "exomem://plan/2db90f18-70df-4e41-986e-2d7d7db1caca/991acdd4-16b9-4396-8220-2cb37b7e8516"
+        == "evermatter://plan/2db90f18-70df-4e41-986e-2d7d7db1caca/991acdd4-16b9-4396-8220-2cb37b7e8516"
     )
 
 
 def test_planning_manifest_uses_a_planning_audit_head(tmp_path: Path) -> None:
-    from exomem.structured_collections import load_manifest
+    from evermatter.structured_collections import load_manifest
 
     path = tmp_path / "Knowledge Base" / "Planning" / "Work" / "_collection.md"
     path.parent.mkdir(parents=True)
@@ -78,7 +78,7 @@ def test_planning_manifest_uses_a_planning_audit_head(tmp_path: Path) -> None:
 
 
 def test_planning_profile_uses_distinct_identity_and_audit_names() -> None:
-    from exomem.collection_profiles import PLANNING_PROFILE, RECORDS_PROFILE
+    from evermatter.collection_profiles import PLANNING_PROFILE, RECORDS_PROFILE
 
     assert PLANNING_PROFILE.item_id_property == "plan_id"
     assert PLANNING_PROFILE.manifest_audit_property == "plan_audit"
@@ -87,8 +87,8 @@ def test_planning_profile_uses_distinct_identity_and_audit_names() -> None:
 
 
 def test_planning_creation_refuses_a_manifest_missing_core_fields(tmp_path: Path) -> None:
-    from exomem.planning import create_collection
-    from exomem.structured_collections import CollectionError
+    from evermatter.planning import create_collection
+    from evermatter.structured_collections import CollectionError
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -110,12 +110,13 @@ def test_planning_creation_refuses_a_manifest_missing_core_fields(tmp_path: Path
             "Knowledge Base/Planning/Incomplete/_collection.md",
             incomplete,
             why="attempt invalid planning collection",
+            scaffold=False,
         )
 
 
 def test_markdown_item_adapter_reads_a_planning_item_by_plan_id(tmp_path: Path) -> None:
-    from exomem import record_formats
-    from exomem.structured_collections import load_manifest
+    from evermatter import record_formats
+    from evermatter.structured_collections import load_manifest
 
     directory = tmp_path / "Knowledge Base" / "Planning" / "Work"
     items = directory / "Items"
@@ -142,8 +143,8 @@ title: Capture planning work
 
 
 def test_planning_capture_defaults_are_explicit_and_areas_have_no_delivery_state() -> None:
-    from exomem.planning import normalize_item
-    from exomem.structured_collections import CollectionError
+    from evermatter.planning import normalize_item
+    from evermatter.structured_collections import CollectionError
 
     assert normalize_item({"title": "Keep this for later"}, vault_root=None) == {
         "title": "Keep this for later",
@@ -160,8 +161,8 @@ def test_planning_capture_defaults_are_explicit_and_areas_have_no_delivery_state
 
 
 def test_markdown_item_renderer_uses_planning_system_fields(tmp_path: Path) -> None:
-    from exomem import record_formats
-    from exomem.structured_collections import load_manifest
+    from evermatter import record_formats
+    from evermatter.structured_collections import load_manifest
 
     directory = tmp_path / "Knowledge Base" / "Planning" / "Work"
     directory.mkdir(parents=True)
@@ -181,8 +182,8 @@ def test_markdown_item_renderer_uses_planning_system_fields(tmp_path: Path) -> N
 
 
 def test_markdown_item_renderer_round_trips_nested_planning_descriptors(tmp_path: Path) -> None:
-    from exomem import record_formats, vault
-    from exomem.structured_collections import load_manifest
+    from evermatter import record_formats, vault
+    from evermatter.structured_collections import load_manifest
 
     directory = tmp_path / "Knowledge Base" / "Planning" / "Work"
     directory.mkdir(parents=True)
@@ -207,7 +208,7 @@ def test_markdown_item_renderer_round_trips_nested_planning_descriptors(tmp_path
 
 
 def test_manifest_audit_renderer_uses_planning_audit_name(tmp_path: Path) -> None:
-    from exomem import record_formats
+    from evermatter import record_formats
 
     source = _manifest().replace("lifecycle: active\n", "lifecycle: active\n")
 
@@ -220,7 +221,7 @@ def test_manifest_audit_renderer_uses_planning_audit_name(tmp_path: Path) -> Non
 
 
 def test_planning_inspection_is_report_only_and_exposes_current_contract(tmp_path: Path) -> None:
-    from exomem.planning import inspect
+    from evermatter.planning import inspect
 
     directory = tmp_path / "Knowledge Base" / "Planning" / "Work"
     directory.mkdir(parents=True)
@@ -234,7 +235,7 @@ def test_planning_inspection_is_report_only_and_exposes_current_contract(tmp_pat
 
 
 def test_planning_inspection_reports_semantically_invalid_direct_edits(tmp_path: Path) -> None:
-    from exomem.planning import inspect
+    from evermatter.planning import inspect
 
     directory = tmp_path / "Knowledge Base" / "Planning" / "Work"
     items = directory / "Items"
@@ -269,7 +270,7 @@ health: unknown
 
 
 def test_planning_saved_views_use_plan_id_not_records_identity(tmp_path: Path) -> None:
-    from exomem.structured_collections import CollectionError, load_manifest, resolve_saved_view
+    from evermatter.structured_collections import CollectionError, load_manifest, resolve_saved_view
 
     path = tmp_path / "Knowledge Base" / "Planning" / "Work" / "_collection.md"
     path.parent.mkdir(parents=True)
@@ -311,7 +312,7 @@ def test_an_all_digit_audit_head_survives_a_yaml_round_trip() -> None:
     span includes the surrounding quotes -- so an unquoted replacement would
     strip them and reintroduce the defect on the very next mutation.
     """
-    from exomem import record_formats, structured_collections, vault
+    from evermatter import record_formats, structured_collections, vault
 
     all_digits = "123456789012345678901234"
     successor = "987654321098765432109876"
@@ -345,7 +346,7 @@ def test_a_manifest_already_written_with_a_bare_all_digit_head_still_loads() -> 
     unreadable. The width is fixed at 24, so the integer YAML handed back
     zero-pads to exactly the string that was written.
     """
-    from exomem import structured_collections, vault
+    from evermatter import structured_collections, vault
 
     bare = "plan_audit: {version: 1, head: 123456789012345678901234}"
     document = f"---\ntype: plan\nsemantic_profile: planning\n{bare}\n---\nbody\n"

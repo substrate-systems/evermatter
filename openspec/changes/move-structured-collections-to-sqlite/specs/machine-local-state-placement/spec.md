@@ -104,7 +104,7 @@ cut short by a hard death. A new process cannot prove that it is scratch, so it
 SHALL stay in its workspace. Each interrupted publication SHALL keep at most one
 such workspace; one that holds only the stage costs at most two copies of the
 store, and one with unknown contents holds whatever another program put there.
-The service log SHALL name that workspace, and the owner deletes it by hand. No cap SHALL bound how many such workspaces stay; `doctor` SHALL warn while any that nothing touched for an hour stays, with the count, each path and the bytes each holds. Collection replica staging and retirement SHALL use an exclusively
+The service log SHALL name that workspace, and the owner deletes it by hand. While two entries with the workspace name prefix stay beside a store's replica, publication SHALL NOT allocate another workspace; it SHALL record a held state in the store that names them, and the replica SHALL stay pending until the owner deletes them. Collection writes SHALL continue in the live store meanwhile, also after a restart or an upgrade on the same machine admits the same store instance again. An admission that needs a new store instance, or an import original that the replica lacks, SHALL wait until the owner deletes them. `doctor` SHALL report the held state that publication recorded, with each named entry's path and bytes; without one, it SHALL warn while any workspace that nothing touched for an hour stays, with the count, each path and the bytes each holds. Collection replica staging and retirement SHALL use an exclusively
 owned child workspace under that destination parent, excluded from incoming
 and outgoing file replication before use. Shared replica names SHALL remain
 external inputs; cleanup SHALL NOT unlink them. After migration completes, no persistent machine-local state SHALL
@@ -203,6 +203,7 @@ No plugin bit, declaration, or boolean override SHALL grant custody.
 - **THEN** its target-adjacent intermediate is created under the destination parent on the same volume
 - **AND** it is cleaned after publication or surfaced through bounded crash recovery
 - **AND** an interrupted replica stage that no proof covers stays in its workspace, which the service log names for the owner to delete by hand
+- **AND** while two such entries stay, publication allocates no new workspace and records a held state that `doctor` reports; publication stays held until the owner deletes them, and collection writes continue meanwhile
 - **AND** it is never migrated to the external state root merely because it is reserved
 
 #### Scenario: Ordinary store operations preserve the warm handle until quiescent handoff

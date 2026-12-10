@@ -1,4 +1,4 @@
-"""Every owner reply of the serving process carries a count-only `save_notice`.
+"""Every owner reply of the serving process carries a `save_notice`: counts, and names where disclosure allows.
 
 Each case names the failure that only it catches. The serving process is the one that runs the
 intake drainer (the `drainer` fixture); stdio and the CLI run none.
@@ -6,17 +6,40 @@ intake drainer (the `drainer` fixture); stdio and the CLI run none.
 
 from __future__ import annotations
 
+import json
+import logging
 import sqlite3
+import threading
 import time
 import types
+import uuid
+from dataclasses import replace
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import test_write_intake
 from test_write_no_loss import _mcp, _mcp_call
 
-from exomem import write_intake, write_intake_notice
-from exomem import write_intake_kept as kept
+from evermatter import (
+    auth_sessions,
+    capabilities,
+    commands,
+    write_intake,
+    write_intake_access,
+    write_intake_notice,
+    write_intake_redeem,
+    write_intake_settle,
+)
+from evermatter import write_intake_kept as kept
+from evermatter.cli_ops import OpError
+from evermatter.governance import authorization_transport, connector_boundary
+from evermatter.governance.principal import (
+    ClientBinding,
+    OriginSessionBinding,
+    local_owner_principal,
+    request_scope,
+)
 
 drainer = test_write_intake.drainer
 managers = test_write_intake.managers
@@ -29,8 +52,12 @@ def _refuse_plan_item(mcp, item: str) -> dict:
 
 
 def _end_every_grace(vault: Path) -> None:
-    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+    conn = sqlite3.connect(write_intake.store_path(vault))
+    try:
         conn.execute("UPDATE intake SET told_at = told_at - ?", (kept.GRACE_SECONDS + 1,))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _search(mcp) -> dict:
@@ -38,7 +65,12 @@ def _search(mcp) -> dict:
     return _mcp_call(mcp, "search_memory", {"query": "north meadow"})["result"]
 
 
-def test_a_read_carries_the_count_only_notice_once_a_kept_saves_grace_ends(
+def _counts(notice: str) -> str:
+    """The notice's count line, which leads it before any named save."""
+    return notice.splitlines()[0]
+
+
+def test_a_read_carries_the_notice_once_a_kept_saves_grace_ends(
     vault: Path, managers, drainer, monkeypatch,
 ) -> None:
     """Defect: only save and recall replies named failed saves, so an agent that only read never
@@ -51,7 +83,7 @@ def test_a_read_carries_the_count_only_notice_once_a_kept_saves_grace_ends(
     after_grace = _search(mcp)
 
     assert "save_notice" not in inside_grace
-    assert after_grace["save_notice"] == "1 save failed; see review."
+    assert _counts(after_grace["save_notice"]) == "1 save failed; see review."
 
 
 def test_saves_not_confirmed_are_counted_apart_from_failed_ones(
@@ -70,7 +102,7 @@ def test_saves_not_confirmed_are_counted_apart_from_failed_ones(
 
     notice = _search(mcp)["save_notice"]
 
-    assert notice == "2 saves failed, 1 save not confirmed; see review."
+    assert _counts(notice) == "2 saves failed, 1 save not confirmed; see review."
 
 
 def test_a_dismissal_by_another_process_clears_the_notice_on_the_next_reply(
@@ -81,7 +113,7 @@ def test_a_dismissal_by_another_process_clears_the_notice_on_the_next_reply(
     mcp = _mcp(monkeypatch)
     _refuse_plan_item(mcp, "Ship the beta")
     _end_every_grace(vault)
-    assert _search(mcp)["save_notice"] == "1 save failed; see review."
+    assert _counts(_search(mcp)["save_notice"]) == "1 save failed; see review."
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         conn.execute("DELETE FROM intake")
 
@@ -104,13 +136,14 @@ def test_a_kept_row_joins_the_notice_when_its_grace_ends_with_no_store_change(
 
     notice = _search(mcp)["save_notice"]
 
-    assert notice == "1 save failed; see review."
+    assert _counts(notice) == "1 save failed; see review."
+    assert 'Not saved: "Roadmap".' in notice
 
 
 def test_a_full_kept_cap_shows_its_line_alone(vault: Path, managers, drainer, monkeypatch) -> None:
     """Defect: a scope at its kept cap lost every later input with no word to the person until a
     save of theirs was refused."""
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_MAX_ROWS", "1")
     mcp = _mcp(monkeypatch)
     _refuse_plan_item(mcp, "Ship the beta")
 
@@ -146,8 +179,11 @@ def test_an_intake_that_cannot_be_read_shows_as_unknown(
 
 
 def test_a_first_reply_waiting_for_a_count_refresh_shows_as_unknown(
-    vault: Path, managers, drainer, monkeypatch,
+    vault: Path, managers, drainer, monkeypatch, _intake_bounds_off_the_runner_clock,
 ) -> None:
+    # The session widened this wait for loaded runners; the miss this test forces keeps the shipped bound.
+    monkeypatch.setattr(write_intake_notice, "_LOCK_SECONDS",
+                        _intake_bounds_off_the_runner_clock["notice_lock"])
     mcp = _mcp(monkeypatch)
     with write_intake_notice._counter(vault).lock:
         reply = _search(mcp)
@@ -156,8 +192,11 @@ def test_a_first_reply_waiting_for_a_count_refresh_shows_as_unknown(
 
 
 def test_an_old_empty_notice_cannot_hide_a_new_failure_during_a_refresh(
-    vault: Path, managers, drainer, monkeypatch,
+    vault: Path, managers, drainer, monkeypatch, _intake_bounds_off_the_runner_clock,
 ) -> None:
+    # The session widened this wait for loaded runners; the miss this test forces keeps the shipped bound.
+    monkeypatch.setattr(write_intake_notice, "_LOCK_SECONDS",
+                        _intake_bounds_off_the_runner_clock["notice_lock"])
     mcp = _mcp(monkeypatch)
     _refuse_plan_item(mcp, "Ship the beta")
     assert "save_notice" not in _search(mcp)
@@ -166,7 +205,147 @@ def test_an_old_empty_notice_cannot_hide_a_new_failure_during_a_refresh(
         busy = _search(mcp)
 
     assert busy["save_notice"] == "Evermatter could not check for failed saves; see review."
-    assert _search(mcp)["save_notice"] == "1 save failed; see review."
+    assert _counts(_search(mcp)["save_notice"]) == "1 save failed; see review."
+
+
+def test_a_count_read_slower_than_the_reply_bound_reaches_a_later_reply(
+    vault: Path, managers, drainer, monkeypatch, _intake_bounds_off_the_runner_clock,
+) -> None:
+    """Defect: a count read slower than a reply's bound failed and dropped its connection, so each later read
+    started cold and missed too, and the notice could not name a failed save."""
+    mcp = _mcp(monkeypatch)
+    _refuse_plan_item(mcp, "Ship the beta")
+    _end_every_grace(vault)
+    monkeypatch.setattr(write_intake_notice, "_READ_SECONDS", _intake_bounds_off_the_runner_clock["notice_read"])
+    read, gate = write_intake_notice._read, threading.Event()  # noqa: SLF001
+
+    def busy_read(*args, **kwargs):
+        gate.wait(timeout=3)
+        time.sleep(0.2)
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(write_intake_notice, "_read", busy_read)
+    try:
+        while_reading = _search(mcp).get("save_notice")
+    finally:
+        gate.set()
+    later, deadline = None, time.monotonic() + 5
+    while later != "1 save failed; see review." and time.monotonic() < deadline:
+        notice = _search(mcp).get("save_notice")
+        later = _counts(notice) if notice else None
+        time.sleep(0.05)
+
+    assert while_reading == "Evermatter could not check for failed saves; see review."
+    assert later == "1 save failed; see review."
+
+
+def test_a_short_store_lock_during_a_refresh_still_yields_the_counts(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: a store lock of a few milliseconds failed the background count read at once, so the reply
+    answered unknown and later replies backed off although the lock had already gone."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    lock_acquired, read_started = threading.Event(), threading.Event()
+    errors: list[BaseException] = []
+    stages: list[str] = []
+    limit_sqlite_work = write_intake._limit_sqlite_work  # noqa: SLF001
+
+    def marked_read_start(conn, deadline):
+        read_started.set()
+        return limit_sqlite_work(conn, deadline)
+
+    monkeypatch.setattr(write_intake, "_limit_sqlite_work", marked_read_start)
+
+    def hold_lock() -> None:
+        conn = sqlite3.connect(write_intake.store_path(vault), isolation_level=None)
+        try:
+            stages.append("connected")
+            conn.execute("PRAGMA journal_mode=DELETE")
+            stages.append("rollback-journal")
+            conn.execute("BEGIN EXCLUSIVE")
+            stages.append("writing")
+            conn.execute("UPDATE intake SET told_at = told_at WHERE 0")
+            stages.append("locked")
+            lock_acquired.set()
+            if read_started.wait(timeout=1):
+                time.sleep(0.05)
+            conn.commit()
+        except BaseException as error:  # noqa: BLE001 - the assertion reports whichever lock step failed
+            errors.append(error)
+            conn.rollback()
+        finally:
+            conn.close()
+
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    assert lock_acquired.wait(timeout=5), (stages, errors)
+    counter = write_intake_notice._counter(vault)  # noqa: SLF001
+    ask = write_intake_notice._Ask()  # noqa: SLF001
+    scopes = write_intake._unsettled_scopes(sender)  # noqa: SLF001
+
+    counter._refresh(scopes, ask)  # noqa: SLF001
+
+    holder.join(timeout=5)
+    assert not holder.is_alive()
+    assert errors == []
+    assert read_started.is_set()
+    assert ask.fresh and ask.read is not None
+    counts = ask.read.counts(time.time())
+    assert (counts.failed, counts.unconfirmed, counts.unknown) == (1, 0, False)
+
+
+def test_a_lock_held_past_the_refresh_deadline_ends_it_by_that_deadline(
+    vault: Path, monkeypatch,
+) -> None:
+    """A per-statement busy timeout must not restart the whole refresh deadline inside one refresh."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    monkeypatch.setattr(write_intake_notice, "_REFRESH_SECONDS", 0.4)
+    lock_acquired, read_started = threading.Event(), threading.Event()
+    errors: list[BaseException] = []
+    limit_sqlite_work = write_intake._limit_sqlite_work  # noqa: SLF001
+
+    def slow_read_start(conn, deadline):
+        read_started.set()
+        time.sleep(0.2)
+        return limit_sqlite_work(conn, deadline)
+
+    monkeypatch.setattr(write_intake, "_limit_sqlite_work", slow_read_start)
+
+    def hold_lock() -> None:
+        conn = sqlite3.connect(write_intake.store_path(vault), isolation_level=None)
+        try:
+            conn.execute("PRAGMA journal_mode=DELETE")
+            conn.execute("BEGIN EXCLUSIVE")
+            conn.execute("UPDATE intake SET told_at = told_at WHERE 0")
+            lock_acquired.set()
+            if read_started.wait(timeout=1):
+                time.sleep(0.8)
+            conn.commit()
+        except BaseException as error:  # noqa: BLE001 - the assertion reports whichever lock step failed
+            errors.append(error)
+            conn.rollback()
+        finally:
+            conn.close()
+
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    assert lock_acquired.wait(timeout=5), errors
+    counter = write_intake_notice._counter(vault)  # noqa: SLF001
+    ask = write_intake_notice._Ask()  # noqa: SLF001
+    scopes = write_intake._unsettled_scopes(sender)  # noqa: SLF001
+
+    started = time.monotonic()
+    counter._refresh(scopes, ask)  # noqa: SLF001
+    elapsed = time.monotonic() - started
+
+    holder.join(timeout=5)
+    assert not holder.is_alive()
+    assert errors == []
+    assert elapsed < 0.55
+    assert not ask.fresh
 
 
 @pytest.mark.parametrize("upgrade_step", ["receipt projection", "kept counts"])
@@ -183,3 +362,863 @@ def test_an_incomplete_receipt_upgrade_cannot_publish_counts(
             conn.execute("DROP TABLE intake_kept_totals")
 
     assert _search(mcp)["save_notice"] == "Evermatter could not check for failed saves; see review."
+
+
+# --------------------------------------------------------------------------- named failures
+
+
+def _login(name: str, *, client: str = "client-one"):
+    """A signed owner login of one client registration; each sign-in has its own session."""
+    return replace(local_owner_principal(surface="mcp"),
+                   client_binding=ClientBinding("https://issuer.invalid", client),
+                   origin_session=OriginSessionBinding(name, "1", "mcp"))
+
+
+@pytest.fixture
+def signed_logins(monkeypatch):
+    """Signed logins whose issuer is reachable, so a login check passes."""
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+
+
+def _keep_as(vault: Path, who, title: str | None, *, unknown: bool = False) -> str:
+    """A refused `remember` that `who` sent, kept as the intake keeps it; returns its reference."""
+    principal = write_intake.principal_record(who)
+    code, message = (kept.OUTCOME_UNKNOWN, "the save may have landed") if unknown else (
+        "SCHEMA_ENUM", "status: 'done' is not one of the declared values")
+    arguments = {"content": "# Field notes"} if title is None else {"title": title, "content": f"# {title}"}
+    row = kept.keep(vault, kept.Attempt(
+        command="remember", arguments=arguments, form="leaf",
+        principal=principal, surface=None, scope=write_intake_access.recorded_scope(principal),
+        error_code=code, error={"code": code, "message": message, "remediation": "Use a declared status."},
+        state=write_intake.FAILED if unknown else kept.KEPT, title=title,
+        outcome={"outcome_unknown": True} if unknown else None, ending=unknown, target=(),
+    ))
+    return write_intake.ref_for(row.intake_id)
+
+
+def _notice_for(vault: Path, who) -> str | None:
+    """The notice once a count read succeeds. A failed read answers unknown and backs off, so these tests read
+    again past it. The retry stays as a guard although a short lock now waits inside the refresh; 15 s covers
+    the counter's 1, 2 and 4 s backoff steps with room for the reads."""
+    deadline = time.monotonic() + 15
+    while (notice := write_intake_notice.save_notice(vault, who)) == write_intake_notice.UNKNOWN_LINE:
+        if time.monotonic() > deadline:
+            return notice
+        time.sleep(0.2)
+    return notice
+
+
+def test_a_failed_save_is_named_with_its_reason_on_every_reply_until_it_is_dismissed(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect: the notice said only that a save failed, so the person never learned which note or why."""
+    mcp = _mcp(monkeypatch)
+    ref = _refuse_plan_item(mcp, "Ship the beta")["error"]["kept"]["ref"]
+    _end_every_grace(vault)
+
+    first, second = _search(mcp)["save_notice"], _search(mcp)["save_notice"]
+
+    assert first == second
+    named = first.splitlines()[1]
+    assert named.startswith('Not saved: "Roadmap".')
+    # The line is plain words; the tool's name and the refusal's own words are in the diagnostics.
+    assert "add_plan_item" not in named and "plan_memory" not in named and "`item`" not in named
+    assert first.splitlines()[-1].startswith(f"Diagnostics: {ref} INVALID_ARGUMENT")
+    assert "add_plan_item" in first.splitlines()[-1] and "`item`" in first.splitlines()[-1]
+    write_intake.dismiss(vault, ref)
+    assert "save_notice" not in _search(mcp)
+
+
+def test_a_later_sign_in_of_the_same_client_is_told_which_save_failed(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a re-sign-in starts a new login scope, so the client that sent a refused save never heard of it."""
+    ref = _keep_as(vault, _login("login-a"), "Field notes")
+    _end_every_grace(vault)
+
+    notice = _notice_for(vault, _login("login-b"))
+
+    assert _counts(notice) == "1 save failed; see review."
+    assert notice.splitlines()[1].startswith('Not saved: "Field notes". Use a declared status.')
+    assert notice.splitlines()[-1].startswith(f"Diagnostics: {ref} SCHEMA_ENUM remember: status:")
+
+
+def test_another_client_sees_only_the_count_of_a_failed_save(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: naming the save to every client would show one app the notes another app wrote."""
+    ref = _keep_as(vault, _login("login-a"), "Field notes", unknown=True)
+    other_client = _login("login-c", client="client-two")
+
+    notice = _notice_for(vault, other_client)
+    block = write_intake._pending_unsettled(  # noqa: SLF001
+        vault, write_intake._unsettled_scopes(other_client))  # noqa: SLF001
+
+    assert notice is None
+    assert block is not None and block["diagnostics"]["other_logins_failed"] == 1
+    assert ref not in str(block) and "Field notes" not in str(block)
+
+
+def test_a_reply_with_only_another_logins_failures_says_nothing_about_them_in_its_summary(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: every save reply opened with "1 save from another login failed. Check it with `evermatter intake
+    list`", which a chat client cannot act on, so the person asked what "another login" was."""
+    _keep_as(vault, _login("login-a"), "Field notes", unknown=True)
+    other_client = _login("login-c", client="client-two")
+    block = write_intake._pending_unsettled(  # noqa: SLF001
+        vault, write_intake._unsettled_scopes(other_client))  # noqa: SLF001
+
+    reply = write_intake.render_unsettled_writes(block, {"success": True, "user_summary": "Saved the note."})
+
+    assert reply["user_summary"] == "Saved the note."
+    assert reply["unsettled_writes"]["diagnostics"] == {
+        "other_logins_failed": 1, "next_step": "evermatter intake list"}
+
+
+def test_a_registration_with_a_connector_restriction_sees_only_the_count(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a login whose connector may not read every scope was handed the title of a save it could
+    not otherwise see."""
+    _keep_as(vault, _login("login-a"), "Field notes")
+    _end_every_grace(vault)
+    assert "Field notes" in _notice_for(vault, _login("login-b"))
+    restricted = connector_boundary.Snapshot(
+        revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
+    )
+    monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: restricted)
+
+    notice = _notice_for(vault, _login("login-b"))
+
+    assert notice == "1 save failed; see review."
+
+
+def test_a_save_that_was_not_confirmed_is_named_apart_and_leaves_once_settled_as_committed(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: an outcome-unknown save stayed in the notice after the owner proved it landed, so the person
+    was told a landed save had failed."""
+    sender = _login("login-a")
+    ref = _keep_as(vault, sender, "Field notes", unknown=True)
+    first = _notice_for(vault, sender)
+
+    write_intake_settle.settle(vault, ref, "landed")
+
+    assert _counts(first) == "1 save not confirmed; see review."
+    assert 'Not confirmed: "Field notes". It may have landed. Read its target to check' in first
+    assert _notice_for(vault, sender) is None
+
+
+def test_a_queued_save_that_commits_is_never_named(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a notice that read open saves too would name a save that was still on its way to landing."""
+    sender = _login("login-a")
+    _, holder = managers
+    with test_write_intake._Hold(holder, vault):
+        queued = test_write_intake._send(
+            test_write_intake._command("remember"), vault, test_write_intake._remember_kwargs(vault, 12),
+            principal=sender)
+        named_while_queued = _notice_for(vault, sender)
+    test_write_intake._wait_for_state(vault, queued["queued_write"]["ref"], "applied")
+
+    assert queued["state"] == "queued"
+    # A loaded runner can push the read past its bound, which answers the unknown line and names nothing.
+    assert named_while_queued in (None, write_intake_notice.UNKNOWN_LINE)
+    assert _notice_for(vault, sender) in (None, write_intake_notice.UNKNOWN_LINE)
+
+
+def test_a_notice_names_the_newest_five_and_reads_the_same_statements_however_many_failed(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a read that asked once per failed save would slow every owner reply as failures piled up."""
+    sender = _login("login-a")
+    scopes = write_intake._unsettled_scopes(sender)  # noqa: SLF001
+    statements: list[int] = []
+
+    def read_statements() -> int:
+        conn = write_intake.connect(vault, mode="read")
+        seen: list[str] = []
+        conn.set_trace_callback(seen.append)
+        write_intake_notice._read(conn, scopes)  # noqa: SLF001
+        conn.close()
+        return len(seen)
+
+    for number in range(7):
+        _keep_as(vault, sender, f"Note {number}", unknown=True)
+    statements.append(read_statements())
+    for number in range(7, 50):
+        _keep_as(vault, sender, f"Note {number}", unknown=True)
+    statements.append(read_statements())
+    notice = _notice_for(vault, sender)
+
+    assert statements[0] == statements[1]
+    lines = notice.splitlines()
+    assert _counts(notice) == "50 saves not confirmed; see review."
+    assert [line.split('"')[1] for line in lines[1:6]] == [f"Note {n}" for n in range(49, 44, -1)]
+    assert lines[6] == "And 45 more; see review."
+
+
+def test_a_save_with_neither_title_nor_note_is_named_plainly_and_its_tool_is_the_one_the_caller_sees(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a save that named no title was listed by its internal command name, which no tool list on the
+    caller's surface shows, and the line told the person a tool name."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, None, unknown=True)
+    listed = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=("create_note", "edit_note"),
+        tool_shape="public")
+
+    with capabilities.active_surface(listed):
+        notice = _notice_for(vault, sender)
+        block = write_intake._pending_unsettled(vault, write_intake._unsettled_scopes(sender))  # noqa: SLF001
+
+    assert notice.splitlines()[1].startswith("Not confirmed: a save with no title. It may have landed")
+    assert "create_note" in notice.splitlines()[-1] and "remember" not in notice
+    assert block is not None and block["saves"][0]["command"] == "create_note"
+
+
+# --------------------------------------------------------------------------- how a named failure clears
+
+
+def _refused_with_target(vault: Path, who, title: str) -> str:
+    """A `remember` of `who` that the service refused, kept as the intake keeps it; returns its reference."""
+    command = test_write_intake._command("remember")
+    with request_scope(who):
+        captured = kept.capture(vault, command, {"title": title, "content": f"# {title}"})
+        row = kept.keep(vault, captured.attempted({
+            "code": "SCHEMA_ENUM", "message": "status: 'done' is not one of the declared values",
+            "remediation": "Use a declared status.",
+        }), bound=2)
+    return write_intake.ref_for(row.intake_id)
+
+
+def _failed_in_the_replay(vault: Path, who, call: dict, command: str = "remember") -> str:
+    """A queued `command` of `who` that its replay refused, with its call recorded as the drainer records it."""
+    intake_id = uuid.uuid4().hex
+    with write_intake._write(vault, create=True) as conn:  # noqa: SLF001
+        conn.execute(
+            "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+            "VALUES (?, ?, ?, 'failed', 1, 1, 1)",
+            (intake_id, command, write_intake._json(write_intake.principal_record(who))))  # noqa: SLF001
+    # `record_failed_call` swallows a busy store, so the fixture repeats it until the call is recorded.
+    deadline = time.monotonic() + 10
+    while True:
+        kept.record_failed_call(vault, command, call, intake_id)
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            if conn.execute("SELECT resend_digest FROM intake WHERE id = ?", (intake_id,)).fetchone()[0] is not None:
+                return intake_id
+        assert time.monotonic() < deadline, "the failed call was never recorded"
+        time.sleep(0.1)
+
+
+def _is_cleared(vault: Path, intake_id: str) -> bool:
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        return conn.execute("SELECT superseded_at IS NOT NULL FROM intake WHERE id = ?", (intake_id,)).fetchone()[0] == 1
+
+
+def _settle(vault: Path, command, call: dict) -> None:
+    """Settle a landed `call` as a client's committed save does, repeating it while the store answers busy.
+
+    A busy store settles nothing and rolls back, so the answer is a poll to repeat, as `_wait_for_state` treats a busy
+    read; the tests check what a settlement clears, not whether it met a busy window.
+    """
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            kept._settle_resend(vault, command, call, None)  # noqa: SLF001 - the public wrapper hides a busy store
+            return
+        except Exception as error:  # noqa: BLE001 - only store contention is repeated
+            if not write_intake._store_contention(error) or time.monotonic() >= deadline:  # noqa: SLF001
+                raise
+        time.sleep(0.1)
+
+
+def test_a_failure_is_cleared_by_the_same_call_from_a_later_sign_in_of_the_same_client_only(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a failure stayed named until the person dismissed it, because the agent sent the same call again from a
+    new sign-in of the same client and only the sign-in that sent the failed save could clear it; a restricted sign-in
+    that may not read the failure's details must not clear it, and a call with other content clears nothing."""
+    call = {"title": "Field notes", "content": "# Field notes"}
+    failed = _failed_in_the_replay(vault, _login("login-a"), call)
+    remember = test_write_intake._command("remember")
+
+    with request_scope(_login("login-b")):
+        _settle(vault, remember, {**call, "content": "# Field notes\n\nStatus fixed."})
+    assert not _is_cleared(vault, failed)
+
+    with monkeypatch.context() as restricted, request_scope(_login("login-b")):
+        restricted.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
+        ))
+        _settle(vault, remember, call)
+    assert not _is_cleared(vault, failed)
+
+    with request_scope(_login("login-b")):
+        _settle(vault, remember, call)
+    assert _is_cleared(vault, failed)
+
+
+def test_a_run_of_matching_failures_of_other_registrations_cannot_hide_the_callers_own(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: the own-call lookup limited its digest seek before it read scopes, so enough matching
+    failures of another client filled it and the caller's own failure stayed open, named on every reply."""
+    call = {"title": "Field notes", "content": "# Field notes"}
+    foreign = [_failed_in_the_replay(vault, _login(f"sign-in-{n}", client="client-two"), call)
+               for n in range(70)]
+    own = _failed_in_the_replay(vault, _login("login-a"), call)
+    remember = test_write_intake._command("remember")
+
+    with request_scope(_login("login-b")):
+        _settle(vault, remember, call)
+
+    assert _is_cleared(vault, own)
+    assert not any(_is_cleared(vault, intake_id) for intake_id in foreign)
+
+
+def test_the_same_arguments_recorded_under_another_command_clear_nothing(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: the own-call lookup matched the arguments' digest alone, so a resend under one command could
+    close a failure of another command that carried the same arguments."""
+    call = {"title": "Field notes", "content": "# Field notes"}
+    own = _failed_in_the_replay(vault, _login("login-a"), call)
+    other_command = _failed_in_the_replay(vault, _login("login-a"), call, command="observe_memory")
+    remember = test_write_intake._command("remember")
+
+    with request_scope(_login("login-b")):
+        _settle(vault, remember, call)
+
+    assert _is_cleared(vault, own)
+    assert not _is_cleared(vault, other_command)
+
+
+def _wait_for_recorded_call(vault: Path) -> None:
+    """The drainer records a failed save's call just after it publishes the failure, and recounts its open saves
+    only after the whole apply returns; a resend before that recount would queue behind the stale count, not apply."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            recorded = conn.execute(
+                "SELECT 1 FROM intake WHERE state = 'failed' AND resend_digest IS NOT NULL").fetchone()
+        drainer = write_intake.drainer_for(vault)
+        if recorded and (drainer is None or not drainer.has_backlog()):
+            return
+        time.sleep(0.05)
+    raise AssertionError("the failed save never recorded its call")
+
+
+def _queue_a_save_that_fails_in_the_replay(vault: Path, holder, monkeypatch, command, call, sender):
+    """Send `call` behind a held replay so it queues, let the replay refuse it, and wait for its recorded call."""
+    first, paused = test_write_intake._queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        queued = test_write_intake._send(command, vault, call, principal=sender)
+    finally:
+        paused.set()
+    test_write_intake._wait_for_state(vault, first, "applied")
+    failed = test_write_intake._wait_for_state(vault, queued["queued_write"]["ref"], "failed")
+    _wait_for_recorded_call(vault)
+    return failed
+
+
+def test_a_corrected_update_that_lands_leaves_the_failed_update_named_for_the_person_to_dismiss(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a failed queued edit was cleared by a corrected edit that merely stood at the same target, though the
+    two differ and the agent never learned that the first one was lost; only its own call sent again, or the person's
+    dismissal, ends it."""
+    sender = _login("login-a")
+    _, holder = managers
+    test_write_intake.setup_ledger_collection(vault)
+    record = test_write_intake._command("record_memory")
+    collection = test_write_intake.LEDGER_COLLECTION_PATH
+    test_write_intake._send(record, vault, {
+        "action": "append", "collection": collection, "item": test_write_intake.ledger_item(),
+        "why": "record an entry"}, principal=sender)
+    (row,) = test_write_intake._send(record, vault, {"action": "query", "collection": collection}, principal=sender)["rows"]
+    update = {"action": "update", "collection": collection, "item_id": row["id"], "changes": {"word_count": 43},
+              "why": "correct the count"}
+    test_write_intake._send(record, vault, update, principal=sender)
+
+    failed = _queue_a_save_that_fails_in_the_replay(
+        vault, holder, monkeypatch, record, {**update, "new_fields": [], "changes": {"word_count": 44}}, sender)
+    (current,) = test_write_intake._send(record, vault, {"action": "query", "collection": collection},
+                                         principal=sender)["rows"]
+    test_write_intake._send(record, vault, {**update, "item_id": current["id"], "changes": {"word_count": 44}},
+                            principal=sender)
+
+    notice = _notice_for(vault, sender)
+    assert failed["error"]["code"] == "STALE_ITEM"
+    assert notice is not None and _counts(notice) == "1 save failed; see review."
+    assert write_intake_settle.DISMISSAL_OFFER in notice
+
+
+def test_an_unrelated_edit_to_the_same_note_does_not_clear_a_failed_edit(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a failed `replace_string` edit was cleared by any later edit that landed on the same note, though that
+    edit changed other text, so the reply to it named nothing and the person never learned the first change was lost."""
+    sender = _login("login-a")
+    _, holder = managers
+    edit = test_write_intake._command("edit_memory")
+    failed = _queue_a_save_that_fails_because_its_page_went_missing(
+        vault, holder, monkeypatch, edit, {
+            "path": _OTHER_PAGE, "why": "a source corrected the threshold",
+            "operation": {"kind": "replace_string", "old_string": "autovacuum", "new_string": "auto-vacuum"}}, sender)
+    assert _counts(_notice_for(vault, sender)) == "1 save failed; see review."
+
+    test_write_intake._send(edit, vault, {
+        "path": _OTHER_PAGE, "why": "tidy the wording",
+        "operation": {"kind": "replace_string", "old_string": "lose index-scan performance",
+                      "new_string": "lose index scan performance"}}, principal=sender)
+
+    notice = _notice_for(vault, sender)
+    assert failed["state"] == "failed"
+    assert "lose index scan performance" in (vault / _OTHER_PAGE).read_text(encoding="utf-8")
+    assert notice is not None and _counts(notice) == "1 save failed; see review."
+
+
+def test_an_unrelated_observation_on_the_same_note_does_not_clear_a_failed_observation(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a failed observation was cleared by any later observation that landed on the same note, so the reply
+    to that other observation named nothing and the person never learned that the first one was lost."""
+    sender = _login("login-a")
+    _, holder = managers
+    observe = test_write_intake._command("observe_memory")
+    failed = _queue_a_save_that_fails_in_the_replay(
+        vault, holder, monkeypatch, observe,
+        {**test_write_intake._ADD_TO_THE_FLAG_PAGE, "expected_revision": 9, "relation_disposition": "maybe"}, sender)
+
+    test_write_intake._send(observe, vault, {**test_write_intake._ADD_TO_THE_FLAG_PAGE,
+                                              "content": "Roll back within the hour"}, principal=sender)
+
+    notice = _notice_for(vault, sender)
+    assert failed["error"]["code"] == "STALE_PAGE_REVISION"
+    assert _counts(notice) == "1 save failed; see review."
+    named = next(line for line in notice.splitlines() if line.startswith("Not saved"))
+    assert write_intake_settle.DISMISSAL_OFFER in named
+
+
+_OTHER_PAGE = "Knowledge Base/Notes/Insights/autovacuum-thresholds-prevent-table-bloat.md"
+
+
+def _queue_a_save_that_fails_because_its_page_went_missing(
+    vault: Path, holder, monkeypatch, command, call, sender,
+):
+    """Queue `call` on `_OTHER_PAGE` behind a held replay, take the page away until the replay has refused it, then
+    put the page back. Returns the failed save's view once its call is recorded."""
+    first, paused = test_write_intake._queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    page = vault / _OTHER_PAGE
+    away = page.with_name(page.name + ".away")
+    try:
+        queued = test_write_intake._send(command, vault, call, principal=sender)
+        page.rename(away)
+    finally:
+        paused.set()
+    test_write_intake._wait_for_state(vault, first, "applied")
+    failed = test_write_intake._wait_for_state(vault, queued["queued_write"]["ref"], "failed")
+    away.rename(page)
+    _wait_for_recorded_call(vault)
+    return failed
+
+
+_EDIT_THE_OTHER_PAGE = {
+    "path": _OTHER_PAGE, "why": "a source corrected the threshold",
+    "operation": {"kind": "replace_string", "old_string": "autovacuum", "new_string": "auto-vacuum"}}
+
+
+def test_a_save_with_no_title_is_named_by_its_notes_file_name(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a save that named no title was labelled with the note's full vault path, which reads as a folder
+    listing; the line names the note by its file name."""
+    sender = _login("login-a")
+    _, holder = managers
+    _queue_a_save_that_fails_because_its_page_went_missing(
+        vault, holder, monkeypatch, test_write_intake._command("edit_memory"), _EDIT_THE_OTHER_PAGE, sender)
+
+    named = next(line for line in _notice_for(vault, sender).splitlines() if line.startswith("Not saved"))
+
+    assert named.startswith('Not saved: "autovacuum-thresholds-prevent-table-bloat.md".')
+    assert "Knowledge Base" not in named
+
+
+def test_a_queued_save_whose_outcome_is_not_known_offers_no_settle_and_its_dismissal_says_so(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: the line for an outcome-unknown queued save said that the person settles it in review, and a queued
+    save takes no settlement, so the agent could not follow it; the dismissal also said the save did not save."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    sender = _login("login-a")
+    _, holder = managers
+    failed = _queue_a_save_that_fails_because_its_page_went_missing(
+        vault, holder, monkeypatch, test_write_intake._command("edit_memory"), _EDIT_THE_OTHER_PAGE, sender)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET error_code = ? WHERE id = ?", (
+            kept.OUTCOME_UNKNOWN, failed["ref"].removeprefix(write_intake.REF_PREFIX)))
+
+    named = next(line for line in _notice_for(vault, sender).splitlines() if line.startswith("Not confirmed"))
+    with request_scope(sender):
+        prepared = write_intake_settle.prepare(vault, failed["ref"], "dismiss", None, "the save landed")
+        with pytest.raises(OpError) as settle_refused:
+            write_intake_settle.prepare(vault, failed["ref"], "settle", "landed", "the save landed")
+
+    assert "settle" not in named
+    assert write_intake_settle.UNCONFIRMED_NEXT_STEP in named
+    assert settle_refused.value.code == "QUEUED_WRITE_NOT_FOUND"
+    assert "whose outcome is not known" in prepared["for_the_person"]
+    assert "did not save" not in prepared["for_the_person"]
+
+
+def test_a_queued_observation_that_failed_is_cleared_when_the_same_call_is_sent_again_and_lands(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a whole-note addition that failed in the queue stayed named after the agent sent the identical call
+    again and it landed, because only a kept save's own resend closed its row and a queued failure keeps none."""
+    sender = _login("login-a")
+    _, holder = managers
+    observe = test_write_intake._command("observe_memory")
+    call = {**test_write_intake._ADD_TO_THE_FLAG_PAGE, "path": _OTHER_PAGE, "content": "Tune per table"}
+    failed = _queue_a_save_that_fails_because_its_page_went_missing(vault, holder, monkeypatch, observe, call, sender)
+    assert _counts(_notice_for(vault, sender)) == "1 save failed; see review."
+
+    # Another idempotency scope: in the failed save's own, the same call is answered with that save's receipt.
+    test_write_intake._send(observe, vault, call, scope="principal:session-b", principal=sender)
+
+    assert failed["state"] == "failed"
+    assert "Tune per table" in (vault / _OTHER_PAGE).read_text(encoding="utf-8")
+    assert _notice_for(vault, sender) is None
+
+
+def test_a_queued_add_that_the_collection_held_for_a_value_type_names_its_release_call(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a queued add whose number field held text was kept as a held candidate, and its notice said only to
+    send it again, so the agent resent the same text and was refused again; it never learned that the candidate
+    was kept or the `held` argument that releases it."""
+    sender = _login("login-a")
+    _, holder = managers
+    test_write_intake.setup_ledger_collection(vault)
+    # The declaration allowed the value when the save queued, so the early check did not refuse it.
+    monkeypatch.setattr(commands, "declared_refusal_before_queueing", lambda *_args, **_kwargs: None)
+    call = {"action": "append", "collection": test_write_intake.LEDGER_COLLECTION_PATH,
+            "item": test_write_intake.ledger_item(word_count="many"), "why": "record an entry"}
+
+    failed = _queue_a_save_that_fails_in_the_replay(
+        vault, holder, monkeypatch, test_write_intake._command("record_memory"), call, sender)
+    held_id = failed["error"]["held"]["held_id"]
+    named = next(line for line in _notice_for(vault, sender).splitlines() if line.startswith("Not saved"))
+
+    assert failed["error"]["code"] == "SCHEMA_FIELD_TYPE"
+    assert "kept as a held candidate" in named and f"held={held_id}" in named
+
+
+def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: every named save said to send it again, so the agent resent a save that only the person could dismiss
+    and a save that might already have landed, and repeated error codes, tool names and references to the person."""
+    sender = _login("login-a")
+    refused = _refused_with_target(vault, sender, "Refused note")
+    unconfirmed = _keep_as(vault, sender, "Unconfirmed note", unknown=True)
+    _end_every_grace(vault)
+
+    notice = _notice_for(vault, sender).splitlines()
+
+    said = {line.split('"')[1]: line for line in notice if line.startswith(("Not saved", "Not confirmed"))}
+    assert "Correct it and send it again" in said["Refused note"]
+    assert write_intake_settle.DISMISSAL_OFFER in said["Refused note"]
+    assert "send it again" not in said["Unconfirmed note"] and "check whether it did" in said["Unconfirmed note"]
+    assert not any(word in line for line in said.values() for word in ("SCHEMA_ENUM", "remember", refused, unconfirmed))
+    for ref in (refused, unconfirmed):
+        assert ref in notice[-1]
+
+
+def test_a_long_remediation_is_named_whole() -> None:
+    """Defect: the notice cut a remediation at 240 characters, so the agent read half an instruction."""
+    remediation = ("Read the note again and keep every heading it has. " * 6).strip()
+    refused = write_intake_notice.Named(
+        ref="evermatter://queued-write/example", seq=1, outcome=write_intake_notice.NOT_SAVED, command="remember",
+        label="Field notes", code="SCHEMA_ENUM", message="a refusal", remediation=remediation, held=None,
+        told_at=None,
+    )
+
+    said = write_intake_notice.lines(write_intake_notice.Counts(failed=1, named=(refused,)))
+
+    assert len(remediation) > 240
+    assert remediation in said[1]
+
+
+def test_a_remediation_past_the_notice_bound_is_not_quoted_at_all() -> None:
+    """Defect: a remediation that embeds registry values grows with the vault, and the notice that rides on every
+    reply quoted it whole; cutting it instead would hand the agent half an instruction."""
+    remediation = "Use one of: " + ", ".join(f"precision-{number}" for number in range(80)) + "."
+    refused = write_intake_notice.Named(
+        ref="evermatter://queued-write/example", seq=1, outcome=write_intake_notice.NOT_SAVED, command="remember",
+        label="Field notes", code="SCHEMA_ENUM", message="a refusal", remediation=remediation, held=None,
+        told_at=None,
+    )
+
+    said = write_intake_notice.lines(write_intake_notice.Counts(failed=1, named=(refused,)))
+
+    assert "precision-0" not in said[1]
+    assert "Evermatter refused it" in said[1]
+
+
+def test_the_notices_login_check_has_slots_that_an_exact_receipt_lookup_cannot_hold(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: the notice's login check queued behind exact receipt lookups, which hold their slots through a
+    multi-second round, so a reply fell back to its count while one ran."""
+    monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0)
+    sender = _login("login-a")
+    lookups = [write_intake_access._IssuerReleaseSlot(  # noqa: SLF001
+        write_intake_access._release_login(_login(name)), exact=True) for name in ("login-a", "login-b")]  # noqa: SLF001
+    assert all(lookup.acquire(timeout=0) for lookup in lookups)
+    try:
+        with write_intake.receipt_delivery() as notice_only:
+            notice_only.notice_without_names = "1 save failed; see review."
+            checked = notice_only.check_release(sender, has_unsettled=True)
+        blocked = write_intake_access.release_state(sender)
+    finally:
+        for lookup in lookups:
+            lookup.release()
+
+    assert checked is True
+    assert blocked is auth_sessions.OriginLogin.UNREADABLE
+
+
+def test_two_logins_of_one_client_read_at_once_without_dropping_each_others_names(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect: the notice's login check allowed one check for a whole client, so a second sign-in's read that
+    arrived while the first was checking waited, ran out its wait and answered with the count alone."""
+    monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0.05)
+    first_checking, first_may_finish = threading.Event(), threading.Event()
+    first, second = _login("login-a"), _login("login-b")
+
+    def issuer(who, **_kwargs):
+        if who.origin_session.session_id == "login-a":
+            first_checking.set()
+            first_may_finish.wait(timeout=5)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", issuer)
+    held = threading.Thread(target=write_intake_access.release_state, args=(first,), kwargs={"notice": True})
+    held.start()
+    try:
+        assert first_checking.wait(timeout=5)
+        concurrent = write_intake_access.release_state(second, notice=True)
+    finally:
+        first_may_finish.set()
+        held.join(timeout=5)
+
+    assert concurrent is auth_sessions.OriginLogin.VALID
+
+
+def test_a_notice_that_goes_without_names_logs_why(
+    vault: Path, managers, drainer, monkeypatch, caplog,
+) -> None:
+    """Defect: a final login check that the issuer could not confirm turned a named failure into its count with no
+    trace, so nobody could tell why the names were missing."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    state = {"login": auth_sessions.OriginLogin.VALID}
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: state["login"])
+
+    with write_intake.receipt_delivery() as delivery:
+        named = _notice_for(vault, sender)
+        state["login"] = auth_sessions.OriginLogin.UNREADABLE
+        with caplog.at_level(logging.WARNING):
+            reply = authorization_transport.release_receipt(
+                delivery, sender, {"save_notice": named}, check_boundary=lambda: None, rewrite=lambda apply: apply({"save_notice": named}),
+            )
+
+    assert reply["save_notice"] == "1 save failed; see review."
+    assert "save_notice_names_withheld" in caplog.text
+
+
+def test_a_status_reply_whose_counts_are_withheld_carries_no_named_failure(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect: a status read whose final login check could not confirm the login replaced its counts with unknown
+    but kept the named `save_notice`, so another login's failure left with its title, reason and reference."""
+    sender, reader = _login("login-a"), _login("login-b")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    state = {"login": auth_sessions.OriginLogin.VALID}
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: state["login"])
+
+    with write_intake.receipt_delivery() as delivery:
+        status = write_intake.status(vault, principal=reader)
+        reply = write_intake_notice.with_save_notice(status, _notice_for(vault, reader))
+        state["login"] = auth_sessions.OriginLogin.UNREADABLE
+        with pytest.raises(write_intake._ReceiptCountsUnavailable):
+            authorization_transport.release_receipt(
+                delivery, reader, reply, check_boundary=lambda: None, rewrite=lambda apply: apply(reply))
+
+    withheld = json.dumps(write_intake.withhold_receipt_counts(reply))
+    assert '"Field notes"' in reply["save_notice"]
+    assert "Field notes" not in withheld and "Use a declared status" not in withheld
+    assert write_intake.REF_PREFIX not in withheld
+    assert json.loads(withheld)["write_intake"] == {"state": "unknown"}
+
+
+def test_the_newest_failure_is_named_though_older_ones_stand_in_scopes_that_sort_before_it(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: the notice read the scopes holding a failure in key order, so a failure from a sign-in that sorts after
+    eight older ones was counted but never named, and the person never learned the newest one failed."""
+    for letter in "abcdefgh":
+        _keep_as(vault, _login(f"login-{letter}"), f"Older {letter}")
+    _keep_as(vault, _login("login-z"), "Newest")
+    _end_every_grace(vault)
+
+    lines = _notice_for(vault, _login("login-m")).splitlines()
+
+    assert lines[0].startswith("9 saves failed")
+    assert lines[1].startswith('Not saved: "Newest".')
+    named = [line.split('"')[1] for line in lines if line.startswith("Not saved:")]
+    assert named == ["Newest", "Older h", "Older g", "Older f", "Older e"]
+
+
+def test_names_that_run_past_the_read_bound_go_missing_while_the_counts_stay(
+    vault: Path, managers, drainer, signed_logins, monkeypatch, caplog,
+) -> None:
+    """Defect: a names read that ran past the notice's bound failed the whole read, so the person heard that
+    Evermatter could not check for failed saves although the counts had been read."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    names = write_intake_notice._names  # noqa: SLF001
+
+    def past_the_bound(*_args):
+        raise sqlite3.OperationalError("interrupted")
+
+    monkeypatch.setattr(write_intake_notice, "_names", past_the_bound)
+    with caplog.at_level(logging.WARNING):
+        without_names = _notice_for(vault, sender)
+    monkeypatch.setattr(write_intake_notice, "_names", names)
+    monkeypatch.setattr(write_intake_notice, "_NAMES_RETRY_SECONDS", 0)
+    retried = _notice_for(vault, sender)
+
+    assert without_names == "1 save failed; see review."
+    assert "went without its names" in caplog.text
+    assert '"Field notes"' in retried
+
+
+# --------------------------------------------------------------------------- what the notice offers, the review accepts
+
+_SERVICE = "https://memory.example.test"
+
+
+def _confirm_link(prepared: dict) -> str:
+    (link,) = parse_qs(urlsplit(prepared["prepared"]["confirm_url"]).query)["link"]
+    return link
+
+
+def test_a_queued_save_that_failed_in_the_replay_can_be_dismissed_by_the_sign_in_that_sent_it(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: the notice told the agent to prepare the dismissal of a queued save that its replay refused, and the
+    review answered that no such save existed, because it took only saves that it kept with their input."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    sender = _login("login-a")
+    _, holder = managers
+    _queue_a_save_that_fails_in_the_replay(
+        vault, holder, monkeypatch, test_write_intake._command("observe_memory"),
+        {**test_write_intake._ADD_TO_THE_FLAG_PAGE, "expected_revision": 9, "relation_disposition": "maybe"}, sender)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        ref = write_intake.ref_for(conn.execute("SELECT id FROM intake WHERE state = 'failed'").fetchone()[0])
+    assert "prepare" in _notice_for(vault, sender) and "dismissal" in _notice_for(vault, sender)
+
+    with request_scope(sender):
+        prepared = write_intake_settle.prepare(vault, ref, "dismiss", None, "the person no longer wants it")
+    write_intake_settle.confirm(vault, _confirm_link(prepared))
+
+    assert _notice_for(vault, sender) is None
+
+
+def test_a_later_sign_in_of_the_same_client_reads_and_prepares_the_dismissal_of_the_failure_it_is_told_of(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: the notice named a save of the client's earlier sign-in to the later one and offered its dismissal, and
+    both the read and the prepare refused it, because each took only the caller's own login; another client has no
+    such reach."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    ref = _keep_as(vault, _login("login-a"), "Field notes")
+    _end_every_grace(vault)
+    later = _login("login-b")
+    assert '"Field notes"' in _notice_for(vault, later)
+
+    assert write_intake.read(vault, ref=ref, principal=later)["queued_write"]["state"] == "kept"
+    with request_scope(later):
+        prepared = write_intake_settle.prepare(vault, ref, "dismiss", None, "the person no longer wants it")
+    other_client = _login("login-c", client="client-two")
+    with pytest.raises(OpError) as read_refused:
+        write_intake.read(vault, ref=ref, principal=other_client)
+    with request_scope(other_client), pytest.raises(OpError) as prepare_refused:
+        write_intake_settle.prepare(vault, ref, "dismiss", None, "the person no longer wants it")
+    write_intake_settle.confirm(vault, _confirm_link(prepared))
+
+    assert read_refused.value.code == prepare_refused.value.code == "QUEUED_WRITE_NOT_FOUND"
+    assert _notice_for(vault, later) is None
+
+
+_CORRECTED_NOTE = {
+    "content": "# Field notes\n\n## Observations\n\n- [operating constraint] Keep retries bounded #reliability\n",
+    "relation_disposition": "reviewed_none", "relation_review_reason": "a standalone note",
+}
+
+
+def test_a_later_sign_in_redeems_the_kept_save_it_is_told_of_under_its_own_login(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: the notice offered `review.redeem_save` for a save of the client's earlier sign-in, and the redeem
+    answered that no such save existed, because it took only the caller's own login. Another client and a
+    registration with a connector restriction keep that answer."""
+    sender, later = _login("login-a"), _login("login-b")
+    ref = _refused_with_target(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    other_client = _login("login-c", client="client-two")
+    with request_scope(other_client), pytest.raises(OpError) as other_refused:
+        write_intake_redeem.redeem(vault, ref, {})
+    assert '"Field notes"' in _notice_for(vault, later)
+    with monkeypatch.context() as restricted, request_scope(later), pytest.raises(OpError) as restricted_refused:
+        restricted.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
+        ))
+        write_intake_redeem.redeem(vault, ref, {})
+
+    with request_scope(later):
+        write_intake_redeem.redeem(vault, ref, _CORRECTED_NOTE)
+
+    assert other_refused.value.code == restricted_refused.value.code == "QUEUED_WRITE_NOT_FOUND"
+    assert list(vault.rglob("Field notes.md"))
+    assert _notice_for(vault, later) is None
+
+
+def test_a_sign_in_that_may_not_read_stored_details_neither_reads_nor_prepares_another_logins_failure(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a registration with a connector restriction is told only the count of an earlier sign-in's failure, so
+    it must not read the save, or dismiss it, by its reference."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    ref = _keep_as(vault, _login("login-a"), "Field notes")
+    monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
+        revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
+    ))
+
+    with pytest.raises(OpError) as read_refused:
+        write_intake.read(vault, ref=ref, principal=_login("login-b"))
+    with request_scope(_login("login-b")), pytest.raises(OpError) as prepare_refused:
+        write_intake_settle.prepare(vault, ref, "dismiss", None, "the person no longer wants it")
+
+    assert read_refused.value.code == prepare_refused.value.code == "QUEUED_WRITE_NOT_FOUND"

@@ -18,8 +18,8 @@ from test_episode_memory_command import (
     _withhold_notes_from,
 )
 
-from exomem import audit, commands, due_state, find, review_state
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import audit, commands, due_state, find, review_state
+from evermatter.governance.principal import owner_principal, request_scope
 
 FAMILY = due_state.EPISODE_BACKLOG
 FAMILY_REF = f"exomem://review/family/{FAMILY}"

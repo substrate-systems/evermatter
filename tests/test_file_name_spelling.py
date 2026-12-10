@@ -16,8 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands
-from exomem import vault as vault_module
+from evermatter import commands
+from evermatter import vault as vault_module
+from evermatter.governance import lifecycle
+from evermatter.governance.principal import library_scope
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
 FAILURES = "Knowledge Base/Notes/Failures"
@@ -185,7 +187,7 @@ def test_a_filename_from_a_title_turns_fullwidth_punctuation_into_its_nfkc_form(
 
 
 def test_a_project_folder_named_with_fullwidth_brackets_is_refused_with_the_spelling_to_use() -> None:
-    from exomem.project_keys import InvalidProjectFolderError, require_portable_folder
+    from evermatter.project_keys import InvalidProjectFolderError, require_portable_folder
 
     with pytest.raises(InvalidProjectFolderError) as refused:
         require_portable_folder("研究（2026）")
@@ -207,19 +209,27 @@ def test_a_filename_stays_nfkc_stable_when_a_dropped_character_joins_a_mark_to_i
     os.name != "posix" or (hasattr(os, "geteuid") and os.geteuid() == 0),
     reason="requires unprivileged POSIX permissions",
 )
-def test_one_unreadable_entry_does_not_hide_the_rest_of_its_folder(vault: Path) -> None:
+@pytest.mark.parametrize("tombstoned", [False, True])
+def test_one_unreadable_entry_does_not_hide_the_rest_of_its_folder(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, tombstoned: bool,
+) -> None:
     locked = vault / INSIGHTS / "locked-note.md"
     locked.write_text("---\ntype: insight\n---\n\nbody\n", encoding="utf-8")
+    if tombstoned:
+        monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda _root: frozenset({f"{INSIGHTS}/{locked.name}"}))
     locked.chmod(0)
     try:
-        listed = commands.op_list_directory(vault, path=INSIGHTS)
+        with library_scope():
+            listed = commands.op_list_directory(vault, path=INSIGHTS)
     finally:
         locked.chmod(0o644)
 
     names = [entry["name"] for entry in listed["entries"]]
     assert SEED_PAGE in names
-    assert "locked-note.md" not in names
-    assert [item["name"] for item in listed["diagnostics"]["skipped_entries"]] == ["locked-note.md"]
-    assert listed["outcome"].startswith("This listing is partial")
-    # The line is for the person, so it leaves the field name to the diagnostics.
-    assert "skipped_entries" not in listed["outcome"]
+    assert locked.name not in names
+    if tombstoned:
+        assert "outcome" not in listed and "diagnostics" not in listed
+    else:
+        assert [item["name"] for item in listed["diagnostics"]["skipped_entries"]] == [locked.name]
+        assert listed["outcome"].startswith("This listing is partial")
+        assert "skipped_entries" not in listed["outcome"]

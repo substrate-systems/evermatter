@@ -11,9 +11,9 @@ from types import SimpleNamespace
 import pytest
 from fastmcp.server import dependencies
 
-from exomem.auth_sessions import SessionAuthority, SessionIdentity
-from exomem.governance import egress, policy, principal
-from exomem.session_oauth import ExomemSessionOAuthProxy
+from evermatter.auth_sessions import SessionAuthority, SessionIdentity
+from evermatter.governance import egress, policy, principal
+from evermatter.session_oauth import ExomemSessionOAuthProxy
 
 ISSUER = "https://memory.example.test"
 SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
@@ -53,7 +53,7 @@ def configured_boundary(vault, tmp_path, monkeypatch):
         target.write_text(f"---\nproject: {project}\n---\n{content}\n", encoding="utf-8")
     # Host maintenance establishes the existing immutable global activation
     # manifest before a limited connector can perform ordinary edits.
-    from exomem.activation_manifest import ensure_manifest
+    from evermatter.activation_manifest import ensure_manifest
 
     with principal.request_scope(principal.owner_principal(surface="library")):
         ensure_manifest(vault)
@@ -65,13 +65,13 @@ def configured_boundary(vault, tmp_path, monkeypatch):
                      "writable_scope_ids": writable}
                     for client, denied, writable in (("limited", [SCOPE], [INBOX]), ("full", [], []))],
     }), encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
-    monkeypatch.setenv("EXOMEM_BASE_URL", ISSUER)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "4242")
-    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "github:4242")
+    monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_BASE_URL", ISSUER)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "4242")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:4242")
     authority = SessionAuthority.local(directory=tmp_path / "sessions",
         signing_root="temporary-boundary-signing-root", issuer=ISSUER, audience=f"{ISSUER}/mcp")
-    from exomem import server_auth
+    from evermatter import server_auth
 
     monkeypatch.setattr(server_auth, "build_session_authority", lambda **kwargs: authority)
 
@@ -164,8 +164,8 @@ def test_live_configuration_change_restricts_an_existing_filter(configured_bound
 
 def test_a_filter_built_in_a_request_scope_follows_a_change_after_the_scope_ends(configured_boundary, vault):
     """A filter kept past its request must not answer from that request's pinned configuration."""
-    from exomem import state_paths
-    from exomem.governance import connector_boundary
+    from evermatter import state_paths
+    from evermatter.governance import connector_boundary
 
     config, authenticate = configured_boundary
     who = authenticate("full")
@@ -182,8 +182,8 @@ def test_each_terminal_pass_sees_host_changes_despite_an_outer_request_memo(
     configured_boundary, vault,
 ):
     """A body or earlier release decision cannot hide a changed connector ceiling."""
-    from exomem import state_paths
-    from exomem.governance import connector_boundary
+    from evermatter import state_paths
+    from evermatter.governance import connector_boundary
 
     config, authenticate = configured_boundary
     who = authenticate("full")
@@ -213,8 +213,8 @@ def test_unknown_scope_never_turns_configuration_into_unrestricted_access(config
 
 def test_limited_owner_edits_its_inbox_and_every_other_target_is_refused_alike(configured_boundary, vault):
     """A fenced client edits what its writable scopes hold; a readable page it may not write answers as a hidden or absent one."""
-    from exomem import state_migration
-    from exomem.edit import EditError, edit
+    from evermatter import state_migration
+    from evermatter.edit import EditError, edit
 
     _, authenticate = configured_boundary
     draft = "Knowledge Base/Capture/draft.md"
@@ -238,8 +238,8 @@ def test_limited_owner_edits_its_inbox_and_every_other_target_is_refused_alike(c
 
 def test_proposed_membership_cannot_move_a_writable_page_under_another_scope(configured_boundary, vault):
     """The page is writable before the write; the bytes it would hold are judged as well."""
-    from exomem import state_migration
-    from exomem import vault as vault_module
+    from evermatter import state_migration
+    from evermatter import vault as vault_module
 
     _, authenticate = configured_boundary
     page = vault / "Knowledge Base/Capture/draft.md"
@@ -260,8 +260,8 @@ def test_proposed_membership_cannot_move_a_writable_page_under_another_scope(con
 
 
 def test_global_policy_operations_are_unavailable_before_private_observations(configured_boundary, vault):
-    from exomem import reserved_paths
-    from exomem.governance import tool
+    from evermatter import reserved_paths
+    from evermatter.governance import tool
 
     _, authenticate = configured_boundary
     with principal.request_scope(authenticate("limited")), reserved_paths._owner_authority_scope("govern_memory"):
@@ -272,14 +272,14 @@ def test_global_policy_operations_are_unavailable_before_private_observations(co
 
 
 def test_unknown_and_shared_cell_clients_cannot_borrow_configured_owner_access(configured_boundary, vault, monkeypatch):
-    from exomem.server_auth import CloudCellTokenVerifier
+    from evermatter.server_auth import CloudCellTokenVerifier
 
     _, authenticate = configured_boundary
     unknown = authenticate("re-registered-client")
     cell_id, bearer = "shared-cloud-cell", "temporary-cloud-cell-token" * 2
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", cell_id)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", bearer)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", cell_id)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", bearer)
     token = asyncio.run(CloudCellTokenVerifier(cell_id=cell_id, token=bearer).verify_token(bearer))
     monkeypatch.setattr(dependencies, "get_access_token", lambda: token)
     cell_owner = principal.resolve_mcp_principal()
@@ -291,7 +291,7 @@ def test_unknown_and_shared_cell_clients_cannot_borrow_configured_owner_access(c
 
 
 def test_explicit_local_administration_does_not_travel_in_a_download_capability(configured_boundary, vault):
-    from exomem import upload_tokens
+    from evermatter import upload_tokens
 
     for surface in ("cli", "mcp", "library"):
         who = principal.owner_principal(surface=surface)
@@ -322,8 +322,8 @@ def test_malformed_host_configuration_is_an_unavailable_boundary(configured_boun
 
 
 def test_capture_namespace_preserves_useful_creation_without_hidden_collision_observations(configured_boundary, vault):
-    from exomem import state_migration
-    from exomem.create_file import CreateFileError, create_file
+    from evermatter import state_migration
+    from evermatter.create_file import CreateFileError, create_file
 
     _, authenticate = configured_boundary
     authority = state_migration.assert_offline_migration_authority(source="isolated capture stop window")
@@ -355,8 +355,8 @@ def test_a_restricted_archive_upload_writes_nothing_and_reveals_no_stored_archiv
     import io
     import zipfile
 
-    from exomem import archive_members, state_migration
-    from exomem.preserve import PreserveError
+    from evermatter import archive_members, state_migration
+    from evermatter.preserve import PreserveError
 
     _, authenticate = configured_boundary
     authority = state_migration.assert_offline_migration_authority(source="isolated capture stop window")
@@ -395,9 +395,9 @@ def test_an_archive_kept_as_members_is_refused_in_a_capture_namespace_before_any
     import io
     import zipfile
 
-    from exomem import archive_members, state_migration
-    from exomem.governance import connector_boundary
-    from exomem.preserve import PreserveError
+    from evermatter import archive_members, state_migration
+    from evermatter.governance import connector_boundary
+    from evermatter.preserve import PreserveError
 
     config, authenticate = configured_boundary
     data = json.loads(config.read_text())
@@ -435,7 +435,7 @@ def test_an_upload_session_refuses_a_hidden_destination_alike_whether_or_not_it_
 
     from starlette.testclient import TestClient
 
-    from exomem import server, state_migration
+    from evermatter import server, state_migration
 
     authority = state_migration.assert_offline_migration_authority(source="isolated upload stop window")
     state_migration.arm_connector_boundary_offline(vault, authority=authority)
@@ -444,8 +444,8 @@ def test_an_upload_session_refuses_a_hidden_destination_alike_whether_or_not_it_
     (folder / "stored.json").write_bytes(b"{}")
     (folder / "stored.json.md").write_text("---\nproject: private-project\n---\nprotected canary\n", encoding="utf-8")
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "temporary-boundary-upload-token")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "temporary-boundary-upload-token")
 
     def create(client, filename, **extra):
         metadata = {"filename": filename, "scope": "Private", "category": "Uploads",
@@ -467,8 +467,8 @@ def test_an_upload_session_refuses_a_hidden_destination_alike_whether_or_not_it_
 
 
 def test_capture_namespace_rejects_private_writes_even_from_unrestricted_owner(configured_boundary, vault):
-    from exomem import state_migration
-    from exomem import vault as vault_module
+    from evermatter import state_migration
+    from evermatter import vault as vault_module
 
     authority = state_migration.assert_offline_migration_authority(source="isolated capture stop window")
     state_migration.arm_connector_boundary_offline(vault, authority=authority)
@@ -482,9 +482,9 @@ def test_capture_namespace_rejects_private_writes_even_from_unrestricted_owner(c
 
 
 def test_unresolved_configuration_stays_unavailable_to_reads_and_capture(configured_boundary, vault):
-    from exomem import state_migration
-    from exomem import vault as vault_module
-    from exomem.governance import egress
+    from evermatter import state_migration
+    from evermatter import vault as vault_module
+    from evermatter.governance import egress
 
     _, authenticate = configured_boundary
     target = vault / "Knowledge Base/_Schema/context-roles.yaml"
@@ -506,13 +506,13 @@ def test_unresolved_configuration_stays_unavailable_to_reads_and_capture(configu
 def test_rest_discards_a_result_when_configuration_changes_during_computation(configured_boundary, vault, monkeypatch):
     from starlette.testclient import TestClient
 
-    from exomem import server, state_migration, writer_lease
+    from evermatter import server, state_migration, writer_lease
 
     config, _ = configured_boundary
     authority = state_migration.assert_offline_migration_authority(source="isolated result-consumption stop window")
     state_migration.arm_connector_boundary_offline(vault, authority=authority)
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "temporary-boundary-rest-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "temporary-boundary-rest-key")
     original = writer_lease.invoke_command
 
     def change_after_computation(*args, **kwargs):
@@ -536,8 +536,8 @@ def test_rest_discards_a_result_when_configuration_changes_during_computation(co
 
 
 def test_atomic_artifact_capture_uses_proposed_companion_and_cannot_be_reclassified_private(configured_boundary, vault):
-    from exomem import preserve, state_migration
-    from exomem import vault as vault_module
+    from evermatter import preserve, state_migration
+    from evermatter import vault as vault_module
 
     config, authenticate = configured_boundary
     data = json.loads(config.read_text())
@@ -563,8 +563,8 @@ def test_atomic_artifact_capture_uses_proposed_companion_and_cannot_be_reclassif
 
 def test_unrestricted_writer_cannot_populate_a_capture_namespace_alias(configured_boundary, vault):
     """An unrestricted writer cannot introduce private portable collisions after arming."""
-    from exomem import state_migration
-    from exomem import vault as vault_module
+    from evermatter import state_migration
+    from evermatter import vault as vault_module
 
     authority = state_migration.assert_offline_migration_authority(source="isolated capture alias stop window")
     state_migration.arm_connector_boundary_offline(vault, authority=authority)
@@ -581,7 +581,7 @@ def test_adoption_resources_do_not_disclose_run_presence_or_inventory(configured
     """Global run selection and counts must not reveal protected inventories through MCP decorators."""
     from fastmcp import FastMCP
 
-    from exomem import adoption_run, server
+    from evermatter import adoption_run, server
 
     _, authenticate = configured_boundary
     mcp = FastMCP("connector-adoption-proof")
@@ -616,8 +616,8 @@ def test_mcp_content_is_withheld_when_origin_session_ends_during_read(configured
     from fastmcp import FastMCP
     from fastmcp.exceptions import PromptError, ResourceError
 
-    from exomem import server_auth
-    from exomem.governance.authorization_transport import AuthorizationSessionMiddleware
+    from evermatter import server_auth
+    from evermatter.governance.authorization_transport import AuthorizationSessionMiddleware
 
     _, authenticate = configured_boundary
     who = authenticate("full")
@@ -646,8 +646,39 @@ def test_mcp_content_is_withheld_when_origin_session_ends_during_read(configured
 
     assert "public information" in str(asyncio.run(invoke()))
     revoke = True
-    with pytest.raises(error_type, match="authority changed"):
+    with pytest.raises(error_type, match="AUTHORIZATION_CHANGED_BEFORE_RESULT.*Send the request again.*Nothing was read"):
         asyncio.run(invoke())
+
+
+@pytest.mark.parametrize(("tool", "writes"), [("ask_memory", False), ("create_file", True)])
+def test_mcp_tool_result_withheld_after_origin_session_ends_says_what_to_do(configured_boundary, vault, tool, writes):
+    from fastmcp import FastMCP
+    from mcp.types import ToolAnnotations
+
+    from evermatter import server_auth
+    from evermatter.governance.authorization_transport import AuthorizationSessionMiddleware
+
+    _, authenticate = configured_boundary
+    who = authenticate("full")
+    authority = server_auth.build_session_authority()
+    mcp = FastMCP("tool-origin-proof")
+    mcp.add_middleware(AuthorizationSessionMiddleware(vault))
+
+    @mcp.tool(name=tool, annotations=ToolAnnotations(readOnlyHint=not writes))
+    async def proof_tool() -> dict:
+        await authority.tombstone(who.origin_session.session_id, reason="operator")
+        return {"done": True}
+
+    result = asyncio.run(mcp.call_tool(tool, {}))
+
+    refusal = result.structured_content["error"]
+    assert refusal["code"] == "AUTHORIZATION_CHANGED_BEFORE_RESULT"
+    assert "done" not in json.dumps(result.structured_content)
+    if writes:
+        assert refusal["message"].endswith("Check memory for the change before you send the request again. "
+                                           "Whether it was saved is not known.")
+    else:
+        assert refusal["message"].endswith("Send the request again. Nothing was read or changed.")
 
 
 def test_mcp_preview_deadline_reaches_final_connector_policy(configured_boundary, vault, source_schema, monkeypatch):
@@ -656,7 +687,7 @@ def test_mcp_preview_deadline_reaches_final_connector_policy(configured_boundary
     from test_agent_tool_surface import _call
     from test_reclassify_source import _capture
 
-    from exomem import (
+    from evermatter import (
         file_watcher,
         freshness,
         lexstore,
@@ -665,8 +696,8 @@ def test_mcp_preview_deadline_reaches_final_connector_policy(configured_boundary
         state_migration,
         writer_lease,
     )
-    from exomem import vault as vault_module
-    from exomem.governance import store
+    from evermatter import vault as vault_module
+    from evermatter.governance import store
 
     _, authenticate = configured_boundary
     with principal.request_scope(authenticate("full")):
@@ -728,7 +759,7 @@ def test_mcp_preview_deadline_reaches_final_connector_policy(configured_boundary
 
 def test_private_registries_cannot_change_resolution_bootstrap_or_save_outcomes(configured_boundary, vault):
     """Global vocabulary hashes, aliases and collisions stay unavailable until domains isolate them."""
-    from exomem import commands, entity_types, relation_registry, traversal_profiles
+    from evermatter import commands, entity_types, relation_registry, traversal_profiles
 
     _, authenticate = configured_boundary
     limited = authenticate("limited")
@@ -766,7 +797,7 @@ def test_private_registries_cannot_change_resolution_bootstrap_or_save_outcomes(
 
 def test_a_fenced_client_cannot_publish_into_the_public_relation_registry(configured_boundary, vault):
     """Public registry storage has no scope, so no writable scope holds it: the save is refused and the registry stays."""
-    from exomem import commands, registry_history, relation_registry, state_migration
+    from evermatter import commands, registry_history, relation_registry, state_migration
 
     config, authenticate = configured_boundary
     scope = vault / "Knowledge Base/_Governance/scopes/private.yaml"
@@ -804,7 +835,7 @@ def test_a_fenced_client_cannot_publish_into_the_public_relation_registry(config
 
 def test_private_registry_blocks_vocabulary_currency_before_work_item_lookup(configured_boundary, vault):
     """A private registry cannot surface through review hashes or missing-item distinctions."""
-    from exomem import entity_candidates, vocabulary_review
+    from evermatter import entity_candidates, vocabulary_review
 
     _, authenticate = configured_boundary
     with principal.request_scope(authenticate("limited")):
@@ -827,10 +858,10 @@ def test_review_lookup_hides_missing_and_withheld_work_alike(
     """A hidden ordinary row or proposal cannot change a lookup's complete refusal."""
     import hashlib
 
-    from exomem import entity_types, vocabulary_review
-    from exomem.vocabulary import contract, registry
-    from exomem.vocabulary_state import VocabularyState
-    from exomem.vocabulary_workflow import make_item
+    from evermatter import entity_types, vocabulary_review
+    from evermatter.vocabulary import contract, registry
+    from evermatter.vocabulary_state import VocabularyState
+    from evermatter.vocabulary_workflow import make_item
 
     _, authenticate = configured_boundary
     store = VocabularyState(vault)
@@ -872,8 +903,8 @@ def test_review_lookup_hides_missing_and_withheld_work_alike(
 @pytest.mark.parametrize("implicit", [False, True], ids=["explicit", "implicit"])
 def test_file_retry_separates_clients_and_survives_reauthentication(configured_boundary, vault, monkeypatch, implicit):
     """Owner clients cannot borrow terminals, while the same client's lost response remains replayable."""
-    from exomem import commands, writer_lease
-    from exomem.governance import connector_boundary
+    from evermatter import commands, writer_lease
+    from evermatter.governance import connector_boundary
 
     _, authenticate = configured_boundary
     # Client isolation also corrects existing unarmed mutation caching.
@@ -908,11 +939,11 @@ def test_transfer_issuance_never_persists_a_retry_terminal(configured_boundary, 
     """Explicit and implicit request keys must not persist or replay bearer capability results."""
     import sqlite3
 
-    from exomem import commands, writer_lease
+    from evermatter import commands, writer_lease
 
     _, authenticate = configured_boundary
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "temporary-transfer-bearer")
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "temporary-private-transfer-signing-root")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "temporary-transfer-bearer")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "temporary-private-transfer-signing-root")
     command = next(item for item in commands.PRODUCT_COMMANDS if item.name == "transfer_artifact")
     with principal.request_scope(authenticate("limited")):
         for _ in range(2):
@@ -936,7 +967,7 @@ def test_a_limited_move_answers_the_same_whether_or_not_a_hidden_page_holds_or_l
     """
     import shutil
 
-    from exomem import commands, state_migration
+    from evermatter import commands, state_migration
 
     _, authenticate = configured_boundary
     mine = "Knowledge Base/Capture/mine.md"
@@ -949,7 +980,7 @@ def test_a_limited_move_answers_the_same_whether_or_not_a_hidden_page_holds_or_l
     (twin / PRIVATE).unlink()
     observed = []
     for root in (vault, twin):
-        monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
         stop = state_migration.assert_offline_migration_authority(source="hidden move twin")
         state_migration.arm_connector_boundary_offline(root, authority=stop)
         outcomes = []
@@ -969,7 +1000,7 @@ def test_a_limited_move_answers_the_same_whether_or_not_a_hidden_page_holds_or_l
 
 
 def test_no_writer_moves_protected_content_into_a_capture_namespace(configured_boundary, vault):
-    from exomem import commands, state_migration
+    from evermatter import commands, state_migration
 
     authority = state_migration.assert_offline_migration_authority(source="isolated capture stop window")
     state_migration.arm_connector_boundary_offline(vault, authority=authority)

@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
+import re
 import shutil
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from membench.outcome import billing, record
+from membench.outcome.incidents.store import OPERATOR_ENV, store_unit
 from membench.outcome.vault import (
     judge,
     report,
@@ -114,6 +120,7 @@ def test_a_session_write_to_the_served_copy_is_a_case_change_and_the_servers_own
         "{}\n{}\n",
     )
     _write(vault_state / "collections.sqlite-shm", "read marks")
+    _write(vault_state / f".lexical.sqlite.rebuild-{'a' * 32}.tmp", "a search index being rebuilt")
     assert state.case_changes(settled, state.snapshot(work)) == []
 
     _write(
@@ -189,7 +196,7 @@ def test_one_cases_review_listing_does_not_reach_the_next_case(tmp_path: Path):
 
 def test_a_records_store_of_another_schema_is_refused(tmp_path: Path):
     """Fails when the suite would serve a Records store whose schema this checkout cannot read."""
-    from exomem.collection_store import connection, schema
+    from evermatter.collection_store import connection, schema
 
     source = tmp_path / "records.sqlite"
     with connection.open_writer(source, lease_check=lambda: True):
@@ -403,6 +410,60 @@ def _play(case_id: str, arm_dir: Path, serving: run.Serving) -> dict:
     )
 
 
+def test_the_first_case_waits_for_the_servers_own_writes_after_recall_settles(tmp_path: Path):
+    """Fails when a store write the server makes on its own after recall settles lands inside the first case."""
+    import threading
+
+    work = tmp_path / "work"
+    store = _write(work / "exomem-state" / "state" / "v" / "collections.sqlite", "settled rows")
+    snapshot_at_start = state.snapshot(work)
+    late = threading.Timer(0.1, lambda: store.write_text("rows the view census re-stamped"))
+    late.start()
+
+    waited = run.wait_until_copy_quiet(work, quiet=0.4, poll=0.05, bound=5)
+    late.join()
+
+    assert waited["changing_polls"] >= 1
+    assert state.case_changes(snapshot_at_start, state.snapshot(work)) == [
+        "state/state/v/collections.sqlite"
+    ]
+
+
+@pytest.mark.parametrize(("declared", "command"), [("subscription", "claude"), (None, "harness")])
+def test_a_case_session_bills_the_source_the_run_declares(tmp_path, monkeypatch, declared, command):
+    """Fails when a run declared on the subscription still starts its sessions through the credits launcher."""
+    started: list[list[str]] = []
+
+    class _Recording(_AnsweringSession):
+        def __init__(self, argv, env, cwd, transcript, **kwargs):
+            started.append(argv)
+            super().__init__(argv, env, cwd, transcript, **kwargs)
+
+    if declared:
+        monkeypatch.setenv(billing.ENV_VAR, declared)
+    else:
+        monkeypatch.delenv(billing.ENV_VAR, raising=False)
+    monkeypatch.setattr(run, "ClaudeSession", _Recording)
+    arm_dir, serving = _shipped_server(tmp_path)
+
+    _play("c1", arm_dir, serving)
+
+    assert started[0][0] == command
+    assert ("harness" in started[0]) is (command == "harness")
+
+
+@pytest.mark.parametrize(
+    ("first", "resumed"), [("subscription", "credits"), ("credits", "subscription")]
+)
+def test_a_resumed_run_refuses_a_changed_billing_source(tmp_path, first, resumed):
+    """Fails when resuming a run in a shell with another billing declaration mixes the two sources in one run."""
+    stored = {"billing": {"actor": first}}
+    now = {"billing": {"actor": resumed}}
+
+    with pytest.raises(SystemExit, match="billing"):
+        record.require_same_run(tmp_path / "outcome.json", stored, now, run.RUN_KEYS)
+
+
 def test_a_seed_is_never_written_inside_the_scratch_root_the_build_deletes(tmp_path: Path):
     """Fails when a finished seed is deleted with the scratch root that held it."""
     root = tmp_path / "scratch"
@@ -473,6 +534,217 @@ def test_a_replayed_case_keeps_its_earlier_attempt_and_the_run_total_counts_it(t
     assert built["cost"]["total_cost_usd"] == 1.24
 
 
+def test_no_case_plays_while_a_recall_block_answers_unavailable():
+    """Fails when the arm's first session would run on a recall that still reports a block unavailable."""
+    answers = iter(
+        [
+            {"stance": {"state": "unavailable"}, "positions": {"state": "unavailable"}},
+            {"stance": {"state": "ready"}, "positions": {"state": "empty"}},
+        ]
+    )
+
+    async def ask():
+        return next(answers)
+
+    states = asyncio.run(run.wait_until_recall_whole(ask, budget=30, poll=0))
+
+    assert states == {"stance": "ready", "positions": "empty"}
+
+    async def partial():
+        return {"stance": {"state": "unavailable"}}
+
+    with pytest.raises(run.ServeError, match="stance"):
+        asyncio.run(run.wait_until_recall_whole(partial, budget=0, poll=0))
+
+    async def blocked():
+        return {
+            "stance": {"state": "ready"},
+            "positions": {"state": "unavailable"},
+            "domain_profiles": {"state": "unavailable"},
+        }
+
+    with pytest.raises(run.ServeError, match="positions, domain_profiles"):
+        asyncio.run(run.wait_until_recall_whole(blocked, budget=0, poll=0))
+
+
+@pytest.mark.parametrize(
+    ("packet", "withheld"),
+    [
+        # The Records collections list could not be loaded.
+        ({"skills": {"state": "unavailable"}}, "skills"),
+        # The leads for this message could not be read: one block by `state`, one by `reason`,
+        # as the producers write it.
+        (
+            {
+                "task_context": {"state": "unavailable"},
+                "turn_slice": {"reason": "unavailable"},
+            },
+            "task_context, turn_slice",
+        ),
+        ({"domain_registers": {"state": "unavailable"}}, "domain_registers"),
+        # The store's pages are withheld.
+        ({"generation": {"collection_store": "unavailable"}}, "generation.collection_store"),
+        ({"abstained": True, "abstention": {"reason": "unavailable"}}, "abstains (unavailable)"),
+    ],
+)
+def test_no_case_plays_while_recall_withholds(packet, withheld):
+    """Fails when the arm's first session would run on a recall that is still missing a block, the
+    store's pages, or its whole answer."""
+
+    async def ask():
+        return packet
+
+    with pytest.raises(run.ServeError, match=re.escape(withheld)):
+        asyncio.run(run.wait_until_recall_whole(ask, budget=0, poll=0))
+
+
+def test_a_recall_with_every_block_settled_passes_the_gate_with_their_states():
+    """Fails when a whole recall packet still makes the settle gate wait, or the record drops a
+    block's settled state."""
+
+    async def ask():
+        return {
+            "stance": {"state": "ready"},
+            "skills": {"state": "ready"},
+            "task_context": {"state": "empty"},
+            "positions": {"state": "empty"},
+            "domain_profiles": {"state": "ready"},
+            "domain_registers": {"state": "empty"},
+            "next_action": {"say": "Open a lead."},
+            "generation": {"collection_store": "served", "index_stale": False},
+        }
+
+    states = asyncio.run(run.wait_until_recall_whole(ask, budget=0, poll=0))
+
+    assert states == {
+        "stance": "ready",
+        "skills": "ready",
+        "task_context": "empty",
+        "positions": "empty",
+        "domain_profiles": "ready",
+        "domain_registers": "empty",
+        "next_action": None,
+        "generation": None,
+        "generation.collection_store": "served",
+    }
+
+
+def test_prepare_moves_the_adopted_copy_into_store_mode_before_keeping_the_golden(
+    tmp_path, monkeypatch
+):
+    """Fails when the golden copy is kept before the copy enters store mode, or the owner's
+    migration runs outside the unit's coordinator."""
+    commands, events = [], []
+    coordinator_up = {"up": False}
+
+    def fake_side(root, command, *args, arm_env):
+        commands.append(command)
+        (root / "exomem-state").mkdir(exist_ok=True)
+        return {}
+
+    def activate_store(vault, arm_env=None):
+        commands.append("activate-store")
+        events.append(("activate-store", coordinator_up["up"]))
+        return {"status": "migrated"}
+
+    unit = SimpleNamespace(
+        environment=lambda arm_env: dict(arm_env or {}),
+        operator="operator-token",
+        adopt_local=lambda vault, arm_env=None: commands.append("adopt-local") or [],
+        activate_store=activate_store,
+    )
+
+    @contextlib.contextmanager
+    def fake_store_unit(*args, **kwargs):
+        coordinator_up["up"] = True
+        try:
+            yield unit
+        finally:
+            coordinator_up["up"] = False
+
+    real_copytree = shutil.copytree
+
+    def copytree_watched(src, dst, *args, **kwargs):
+        if Path(dst).parent.name == "golden":
+            events.append(f"golden copy {Path(dst).name}")
+        return real_copytree(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(state, "side", fake_side)
+    monkeypatch.setattr(state, "store_unit", fake_store_unit)
+    monkeypatch.setattr(shutil, "copytree", copytree_watched)
+
+    frozen = tmp_path / "frozen"
+    _write(frozen / "Knowledge Base" / "Notes" / "kettle.md", "The kettle is in the shed.\n")
+
+    def settle(vault, running_unit, arm_env):
+        commands.append("serve-converge")
+        events.append(("serve-converge", coordinator_up["up"]))
+        return {"changed_views": 0}
+
+    made = state.prepare(
+        tmp_path / "arm",
+        {
+            "vault": str(frozen),
+            "records": "unused",
+            "embedding_seed": "unused",
+            "snapshot_sha256": reach.snapshot_digest(frozen),
+        },
+        {},
+        settle=settle,
+    )
+
+    assert commands == ["seed", "warm", "adopt-local", "activate-store", "serve-converge"]
+    # The unit's coordinator was up for the migration and convergence, and the golden copy was kept after them.
+    assert events[:3] == [("activate-store", True), ("serve-converge", True), "golden copy vault"]
+    assert "store_mode" in made
+    assert made["served_settle"] == {"changed_views": 0}
+
+
+def test_the_measured_server_runs_without_the_periodic_store_sweep():
+    """Fails when a completed watcher sweep can write the store while a measured case is running."""
+    unit = SimpleNamespace(environment=lambda arm_env: dict(arm_env or {}))
+
+    env = run.measurement_env(unit, {"EXOMEM_MODE": "normal"})
+
+    assert env["EXOMEM_MODE"] == "normal"
+    assert env["EVERMATTER_DISABLE_FILE_WATCHER"] == "1"
+
+
+def test_the_prepared_copy_moves_into_store_mode(tmp_path, monkeypatch):
+    """Fails when a prepared copy still answers in file mode while the live service serves the store."""
+    from membench.outcome.isolation import fresh_vault
+
+    from evermatter import epistemic_graph, lexstore, state_migration
+    from evermatter.governance.principal import library_scope
+    from evermatter.vault_store import mode
+
+    work = tmp_path / "work"
+    vault = fresh_vault(work, state.REPO_ROOT)
+    _write(
+        vault / "Knowledge Base" / "Notes" / "kettle.md",
+        "---\ntitle: Kettle\ntype: note\n---\nThe spare kettle is in the [[shed]].\n",
+    )
+    _write(
+        vault / "Knowledge Base" / "Notes" / "shed.md",
+        "---\ntitle: Shed\ntype: note\n---\nThe shed holds the spare kettle.\n",
+    )
+    with store_unit(work, state.REPO_ROOT) as unit:
+        unit.enrol(vault)
+        env = state.child_env(
+            work, state.REPO_ROOT, {**unit.environment(None), OPERATOR_ENV: unit.operator}
+        )
+        for name, value in env.items():
+            if name.startswith("EVERMATTER_") or name == "XDG_STATE_HOME":
+                monkeypatch.setenv(name, value)
+        with library_scope():
+            lexstore.search_bm25(vault, "kettle", 3, scope="kb", repair=True)
+            epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+        unit.activate_store(vault)
+
+    assert state_migration.vault_store_recorded(vault)
+    assert mode.state(vault) == mode.STORE_MODE
+
+
 def test_a_session_cut_short_counts_at_its_full_cap_in_the_budget_and_the_report(tmp_path: Path):
     """Fails when a paid session that left a transcript and no record counts as free in the total."""
     run_dir = tmp_path / "run"
@@ -541,6 +813,43 @@ def test_the_report_names_the_cases_that_saw_a_link_graph_that_moved(tmp_path: P
     text = report.markdown(built)
     assert "link graph changed after the server settled for 1 cases (c2)" in text
     assert "1 sessions recorded no link graph signature" in text
+
+
+def test_the_report_line_for_a_server_start_carries_the_recall_settle(tmp_path: Path):
+    """Fails when the start line drops the recall settle's seconds or the states it settled with."""
+    run_dir = tmp_path / "run"
+    _outcome(run_dir, ["S"], ["c1"])
+    _session(run_dir, "c1", "S", "The kettle is in the shed.")
+    _write(
+        run_dir / "arms" / "S" / "serving.jsonl",
+        json.dumps(
+            {
+                "start_seconds": 30.0,
+                "warm_seconds": 10.0,
+                "search_warm_seconds": 12.0,
+                "recall_settle_seconds": 5.0,
+                "recall_states": {"stance": "ready", "positions": "empty"},
+                "start_changed": ["state/logs/exomem.log"],
+                "fault": None,
+            }
+        )
+        + "\n",
+    )
+
+    built = report.build(run_dir, {"c1": _case("c1", ["Notes/a.md"])})
+
+    assert built["servings"]["S"] == [
+        {
+            "start_seconds": 30.0,
+            "warm_seconds": 10.0,
+            "search_warm_seconds": 12.0,
+            "recall_settle_seconds": 5.0,
+            "recall_states": {"stance": "ready", "positions": "empty"},
+            "start_changed_files": 1,
+            "fault": None,
+        }
+    ]
+    assert "then recall blocks 5.0 s as stance ready, positions empty" in report.markdown(built)
 
 
 def test_the_headline_is_the_cases_that_need_two_or_more_references(tmp_path: Path):
@@ -685,7 +994,7 @@ def test_a_rerun_after_a_killed_preparation_prepares_again(tmp_path: Path, monke
     _write(arm_dir / "golden" / "vault" / "half-copied.md", "partial")
     seen = {}
 
-    def prepare(root: Path, inputs, arm_env):
+    def prepare(root: Path, inputs, arm_env, *, settle=None):
         seen["left over"] = (root / "work").exists() or (root / "golden").exists()
         raise state.RestoreError("stop after the check")
 

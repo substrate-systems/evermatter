@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from exomem.lease_coordinator import SQLiteLeaseStore, create_app
+from evermatter.lease_coordinator import SQLiteLeaseStore, create_app
 
 STORE_ID = "a9d3d366-2509-46ca-bc29-3f318ef9d78d"
 STORE_HEAD = {
@@ -814,7 +814,7 @@ def test_coordinator_operations_keep_bounded_descriptors_and_rollback(tmp_path):
     """Coordinator traffic must not consume descriptors until cyclic GC happens."""
     import resource
 
-    from exomem.lease_coordinator import SQLiteStateStore
+    from evermatter.lease_coordinator import SQLiteStateStore
 
     leases = SQLiteLeaseStore(tmp_path / "leases.sqlite")
     now = [0.0]

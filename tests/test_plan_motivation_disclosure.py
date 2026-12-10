@@ -186,7 +186,7 @@ def _write_access_policy(root: Path, excluded: str) -> None:
 
 
 def _seed_planning(root: Path) -> None:
-    from exomem import planning
+    from evermatter import planning
 
     (root / "Knowledge Base").mkdir(parents=True, exist_ok=True)
     (root / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -196,7 +196,7 @@ def _seed_planning(root: Path) -> None:
 
 
 def _add_plan(root: Path, title: str, motivation: list[str], plan_id: str) -> None:
-    from exomem import planning
+    from evermatter import planning
 
     planning.add(
         root,
@@ -227,7 +227,7 @@ def _plan_item_path(root: Path, plan_id: str) -> Path:
 
 
 def _external() -> Any:
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance.principal import RequestPrincipal
 
     return RequestPrincipal(audience_id="external", surface="mcp")
 
@@ -304,8 +304,8 @@ def test_four_unresolvable_motivations_produce_one_indistinguishable_entry(
     resolver would otherwise raise a counting message for, a governance ceiling
     of zero, and the excluded access tier — which governance never even sees.
     """
-    from exomem import plan_progress
-    from exomem.governance.principal import request_scope
+    from evermatter import plan_progress
+    from evermatter.governance.principal import request_scope
 
     _four_way_vault(tmp_path)
 
@@ -356,8 +356,8 @@ def test_a_released_target_is_the_only_thing_that_resolves(tmp_path: Path) -> No
     Without this, an implementation that reported every motivation reference as
     unresolved would pass the whole disclosure suite.
     """
-    from exomem import plan_progress
-    from exomem.governance.principal import request_scope
+    from evermatter import plan_progress
+    from evermatter.governance.principal import request_scope
 
     _four_way_vault(tmp_path, released=True)
 
@@ -405,8 +405,8 @@ def test_an_unreleased_twin_is_invisible_rather_than_ambiguous(
     identity remains an owner-visible repair item through `backfill_ids` and
     `issues()`, which is where it belongs.
     """
-    from exomem import plan_progress
-    from exomem.governance.principal import request_scope
+    from evermatter import plan_progress
+    from evermatter.governance.principal import request_scope
 
     with_twin = tmp_path / "with_twin"
     without_twin = tmp_path / "without_twin"
@@ -443,7 +443,7 @@ def test_a_malformed_stored_reference_refuses_the_collection_without_disclosure(
     path, title, or reason — which is the same non-answer the per-reference
     outcome would have given.
     """
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _seed_planning(tmp_path)
     _write_page(
@@ -510,8 +510,8 @@ def test_the_entire_review_is_equal_whether_or_not_the_hidden_page_exists(
     all, is identical. Count drift, shape drift and tally movement all fail
     here even where the example form would still pass.
     """
-    from exomem import plan_progress
-    from exomem.governance.principal import request_scope
+    from evermatter import plan_progress
+    from evermatter.governance.principal import request_scope
 
     with_page, without_page = _pair(tmp_path)
 
@@ -537,8 +537,8 @@ def test_the_two_vaults_really_do_differ_for_a_reader_that_may_see_the_page(
     same scope is released rather than blocked, must produce *different*
     responses. So the equality above is the ceiling doing the work.
     """
-    from exomem import plan_progress
-    from exomem.governance.principal import request_scope
+    from evermatter import plan_progress
+    from evermatter.governance.principal import request_scope
 
     with_page, without_page = _pair(tmp_path, block=False)
 
@@ -564,8 +564,8 @@ def test_the_budget_verdict_does_not_move_with_hidden_state(tmp_path: Path) -> N
     `motivation_consulted` depending on what exists, which is a probe channel
     the collapsed reason does not close.
     """
-    from exomem import plan_progress
-    from exomem.governance.principal import request_scope
+    from evermatter import plan_progress
+    from evermatter.governance.principal import request_scope
 
     with_page, without_page = _pair(tmp_path)
 
@@ -591,7 +591,7 @@ def test_an_excluded_page_is_equally_invisible_to_the_whole_response(
     pair needs no request scope at all — a second, independent route to the
     same guarantee.
     """
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     with_page = tmp_path / "with"
     without_page = tmp_path / "without"
@@ -623,8 +623,8 @@ def test_an_excluded_page_is_equally_invisible_to_the_whole_response(
 
 def test_no_motivation_key_is_named_ref_and_no_count_is_a_boolean(tmp_path: Path) -> None:
     """Two shipped assertions restated over the surface this change adds."""
-    from exomem import plan_progress
-    from exomem.governance.principal import request_scope
+    from evermatter import plan_progress
+    from evermatter.governance.principal import request_scope
 
     _four_way_vault(tmp_path)
 
@@ -664,8 +664,8 @@ def test_the_resolution_work_is_equal_whether_or_not_the_hidden_page_exists(
     decision to scan, and a timing assertion would be flaky under load while
     proving strictly less.
     """
-    from exomem import freshness, graph_sync, memory_refs, plan_progress, semantic_contract
-    from exomem.governance.principal import request_scope
+    from evermatter import freshness, graph_sync, memory_refs, plan_progress, semantic_contract
+    from evermatter.governance.principal import request_scope
 
     with_page, without_page = _pair(tmp_path)
     for root in (with_page, without_page):
@@ -678,9 +678,9 @@ def test_the_resolution_work_is_equal_whether_or_not_the_hidden_page_exists(
             # An edit made behind the server is pending: the projection is stale.
             freshness.mark_external_pending(root)
 
-    def _counted(root: Path) -> list[Any]:
+    def _counted(root: Path, **kwargs: Any) -> list[Any]:
         scans.append(str(root))
-        return real(root)
+        return real(root, **kwargs)
 
     real = memory_refs._scan_pages
     scans: list[str] = []

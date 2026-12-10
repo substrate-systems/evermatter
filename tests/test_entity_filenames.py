@@ -10,9 +10,9 @@ import pytest
 import yaml
 from test_default_filename_style import _count_snapshots, _hold_the_title_index
 
-from exomem import link as link_module
-from exomem import note as note_module
-from exomem import vault as vault_module
+from evermatter import link as link_module
+from evermatter import note as note_module
+from evermatter import vault as vault_module
 
 TODAY = dt.date(2026, 5, 25)
 
@@ -117,7 +117,7 @@ def test_explicit_slug_still_names_the_file(vault: Path) -> None:
 
 
 def _older_note_named_by_its_slug(vault: Path, title: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
     note_module.note(
         vault,
         content="## Claim\n\nAn invented claim for naming checks.\n",
@@ -126,7 +126,7 @@ def _older_note_named_by_its_slug(vault: Path, title: str, monkeypatch: pytest.M
         status="draft",
         today=TODAY,
     )
-    monkeypatch.delenv("EXOMEM_FILENAME_STYLE")
+    monkeypatch.delenv("EVERMATTER_FILENAME_STYLE")
 
 
 def test_an_entity_does_not_take_the_stem_of_an_older_page_with_its_title(

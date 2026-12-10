@@ -21,7 +21,7 @@ import pytest
 from test_media_store import _offload
 from test_media_store import selected_store as selected_store
 
-from exomem import (
+from evermatter import (
     adopt,
     archive_members,
     attention,
@@ -34,7 +34,7 @@ from exomem import (
     reserved_paths,
     runtime_readiness,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 TRANSCRIPT = b"Field recording, side A: the river gauge read 2.4 m at dawn.\n"
 DAMAGED = b"Field recording, side A: the river gauge read 9.9 m at dawn.\n"  # same size, other bytes
@@ -42,9 +42,9 @@ DAMAGED = b"Field recording, side A: the river gauge read 9.9 m at dawn.\n"  # s
 
 @pytest.fixture(autouse=True)
 def _fixity_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_ORIGINAL_FIXITY", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", raising=False)
     # Local import journals live in the user's state folder; a test reads only its own.
-    monkeypatch.setattr(local_import, "user_state_dir", lambda name: str(tmp_path / "user-state"))
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
 
 
 def _stored(vault: Path, category: str, data: bytes = TRANSCRIPT) -> Path:
@@ -161,6 +161,7 @@ def test_damage_without_a_matching_copy_changes_nothing_and_asks_the_owner(vault
     assert _trash(vault) == {}
     [finding] = _findings(vault)
     assert (finding.severity, finding.meta["state"], finding.meta["route"]) == ("error", "corrupt_no_copy", [])
+    assert "restore it from a backup" in finding.proposed_fix and "cell-original-offer" not in finding.proposed_fix
     # The owner sees it without naming the category.
     assert attention.attention(vault, record_surfacing=False).summary.get("original_fixity") == 1
     assert original_fixity.readiness(vault) == {"state": "measured", "unresolved": 1}
@@ -178,7 +179,263 @@ def test_a_deleted_original_is_reported_with_its_copies_and_never_restored(vault
     assert not original.exists()  # the deletion may be deliberate
     [finding] = _findings(vault)
     assert finding.meta["route"] == [{"source": "stored_original", "path": spare.relative_to(vault).as_posix()}]
+    assert "restore it from a backup" in finding.proposed_fix  # a step that every install can take
+    assert "support's offer or a failed repair" in finding.proposed_fix  # both sources of a kept copy
+    assert "cell-original-offer" not in finding.proposed_fix  # an internal command is no advice for an owner
     assert original_fixity.readiness(vault) == {"state": "measured", "unresolved": 1}
+
+
+def _offer(vault: Path, data: bytes = TRANSCRIPT) -> Path:
+    """What an operator's offer leaves in private state: the original's plaintext, named by its digest."""
+    kept = original_fixity.kept_path(vault, hashlib.sha256(data).hexdigest())
+    kept.write_bytes(data)
+    return kept
+
+
+def _files(vault: Path) -> dict[str, bytes]:
+    return {path.relative_to(vault).as_posix(): path.read_bytes() for path in vault.rglob("*") if path.is_file()}
+
+
+def test_a_deleted_original_is_restored_from_a_kept_copy_outside_the_budget(vault: Path) -> None:
+    original = _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    original.unlink()
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+    kept = _offer(vault)
+
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"restored": 1}
+
+    assert original.read_bytes() == TRANSCRIPT
+    assert not kept.exists()  # no row needs it any more: the sweep removes it
+    [finding] = _findings(vault)
+    assert (finding.severity, [step["source"] for step in finding.meta["route"]]) == ("info", ["kept_copy"])
+    assert original_fixity.readiness(vault) == {"state": "measured", "unresolved": 0}
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {}
+
+
+def test_a_kept_copy_that_cannot_be_staged_for_want_of_space_is_named_in_the_route_and_tried_again(
+        vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+
+    original = _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    original.unlink()
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+    kept = _offer(vault)
+    copy_parts = original_fixity._copy_parts
+
+    def full_disk(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "no space left on device")
+
+    monkeypatch.setattr(original_fixity, "_copy_parts", full_disk)
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+
+    assert not original.exists() and kept.exists()
+    [finding] = _findings(vault)
+    assert {"source": "kept_copy", "failed": "OSError"} in finding.meta["route"]  # the runbook reads the code here
+    assert all("refused" not in step for step in finding.meta["route"])
+    monkeypatch.setattr(original_fixity, "_copy_parts", copy_parts)
+
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"restored": 1}
+    assert original.read_bytes() == TRANSCRIPT
+
+
+def test_a_kept_copy_that_goes_away_while_it_is_staged_leaves_no_failed_entry(
+        vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stale failed code would send the operator to the volume's free space instead of a new offer."""
+    original = _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    original.unlink()
+    original_fixity.run_pass(vault, budget=0)
+    kept = _offer(vault)
+
+    def copy_gone(*args, **kwargs):
+        kept.unlink()
+        raise FileNotFoundError(kept)
+
+    monkeypatch.setattr(original_fixity, "_copy_parts", copy_gone)
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+
+    [finding] = _findings(vault)
+    assert all(step.get("source") != "kept_copy" for step in finding.meta["route"])
+
+
+def test_two_deleted_originals_of_one_digest_both_come_back_from_one_kept_copy(vault: Path) -> None:
+    """The sweep must not drop the copy after the first row: it serves every unresolved row of its digest."""
+    first = _stored(vault, "Recordings")
+    second = _stored(vault, "Spares")
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    first.unlink()
+    second.unlink()
+    _offer(vault)
+
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"restored": 2}
+
+    assert (first.read_bytes(), second.read_bytes()) == (TRANSCRIPT, TRANSCRIPT)
+
+
+@pytest.mark.parametrize(("fault", "code"), [("wrong_bytes", "hash_mismatch"), ("link", "not_regular")])
+def test_a_kept_copy_that_is_a_link_or_hashes_to_other_bytes_writes_nothing_until_a_new_offer(
+        vault: Path, tmp_path: Path, fault: str, code: str) -> None:
+    original = _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    original.unlink()
+    original_fixity.run_pass(vault, budget=0)
+    kept = original_fixity.kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest())
+    if fault == "link":
+        outside = tmp_path / "outside.txt"
+        outside.write_bytes(TRANSCRIPT)
+        kept.symlink_to(outside)
+    else:
+        kept.write_bytes(DAMAGED)
+    before = _files(vault)
+
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+
+    assert _files(vault) == before and not original.exists()
+    [finding] = _findings(vault)
+    assert [step["refused"] for step in finding.meta["route"] if step["source"] == "kept_copy"] == [code]
+    assert not os.path.lexists(kept)  # every row of the digest refused it: the sweep removes it
+
+    _offer(vault)  # a new offer is a new file, which fixity tries again
+
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"restored": 1}
+    assert original.read_bytes() == TRANSCRIPT
+
+
+def test_a_file_that_appears_at_a_missing_original_s_path_before_the_restore_is_never_replaced(
+        vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    original.unlink()
+    beside = [path.name for path in original.parent.iterdir()]
+    _offer(vault)
+    stage = original_fixity._stage
+
+    def stage_then_reuse(*args, **kwargs):
+        staged = stage(*args, **kwargs)
+        original.write_bytes(b"The owner's new file.\n")  # between the check and the placement
+        return staged
+
+    monkeypatch.setattr(original_fixity, "_stage", stage_then_reuse)
+
+    result = original_fixity.run_pass(vault, budget=0)
+
+    assert (result.outcomes, result.rescheduled) == ({"missing": 1}, 1)
+    assert original.read_bytes() == b"The owner's new file.\n"
+    assert sorted(path.name for path in original.parent.iterdir()) == sorted([*beside, original.name])  # no leftover
+
+
+def test_a_missing_original_whose_companion_was_retired_refuses_the_kept_copy_and_writes_nothing(
+        vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A retired companion files nothing: bytes written at its path would revive a deletion."""
+    from evermatter import trash_metadata
+
+    original = _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    original.unlink()
+    monkeypatch.setattr(trash_metadata, "retired_companion", lambda *args, **kwargs: True)  # its verdict is tested there
+    kept = _offer(vault)
+    staged: list[str] = []
+    stage = original_fixity._stage
+    monkeypatch.setattr(original_fixity, "_stage", lambda *args, **kwargs: staged.append("stage") or stage(*args, **kwargs))
+
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+
+    [finding] = _findings(vault)
+    [refusal] = [step for step in finding.meta["route"] if step["source"] == "kept_copy"]
+    assert refusal["refused"] == "companion_retired" and not original.exists()
+    assert not kept.exists()  # every row of the digest refused it
+    # A new offer is a new file: it is tried again, and refused again.
+    os.utime(_offer(vault), ns=(1, 1))
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+    [finding] = _findings(vault)
+    [again] = [step for step in finding.meta["route"] if step["source"] == "kept_copy"]
+    assert (again["refused"], again["kept"] != refusal["kept"]) == ("companion_retired", True)
+    assert staged == [] and not original.exists()
+
+
+def test_a_deleted_member_blob_is_restored_compressed_from_a_kept_copy_of_its_bytes(vault: Path) -> None:
+    blob = _member_blob(vault)
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    blob.unlink()
+    _offer(vault)
+
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"restored": 1}
+
+    assert gzip.decompress(blob.read_bytes()) == TRANSCRIPT  # the member's own encoding, not the plaintext
+
+
+def test_a_damaged_member_blob_is_repaired_once_from_a_kept_copy_in_its_compressed_form(vault: Path) -> None:
+    blob = _member_blob(vault)
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    damaged = gzip.compress(DAMAGED)
+    blob.write_bytes(damaged)
+    _offer(vault)
+
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"restored": 1}
+
+    assert gzip.decompress(blob.read_bytes()) == TRANSCRIPT
+    assert [data for name, data in _trash(vault).items() if not name.endswith(".meta.json")] == [damaged]
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {}
+    assert len(_trash(vault)) == 2  # the payload and its metadata, once
+
+
+def test_a_restore_that_does_not_read_back_is_not_recorded_and_is_not_tried_again_from_that_copy(
+        vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    original.unlink()
+    kept = _offer(vault)
+    rename = original_fixity._rename
+
+    def rename_then_lose_the_bytes(filesystem, parent, name, written, destination, leaf, **kwargs):
+        rename(filesystem, parent, name, written, destination, leaf, **kwargs)
+        if leaf == original.name:
+            original.write_bytes(DAMAGED)  # the medium did not keep what was written
+
+    monkeypatch.setattr(original_fixity, "_rename", rename_then_lose_the_bytes)
+    monkeypatch.setattr(original_fixity, "_drop_unneeded_kept_copies", lambda *args: None)
+
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+
+    [finding] = _findings(vault)
+    assert [step["refused"] for step in finding.meta["route"]] == ["read_back_failed"]
+    staged: list[str] = []
+    stage = original_fixity._stage
+    monkeypatch.setattr(original_fixity, "_stage", lambda vault, row, copy, *a, **k: staged.append(copy["source"])
+                        or stage(vault, row, copy, *a, **k))
+
+    original_fixity.run_pass(vault, budget=0)
+
+    assert "kept_copy" not in staged and kept.exists()
+
+
+def test_the_restorable_index_replaces_the_old_one_without_rebuilding_the_table(vault: Path) -> None:
+    """A schema version change would wipe the table and re-hash every original in every cell."""
+    digest = hashlib.sha256(b"kept").hexdigest()
+    with contextlib.closing(original_fixity._connect(vault)) as connection, connection:
+        connection.execute("INSERT INTO originals(path, sha256, kind, binding, state) VALUES ('a.txt', ?, 'file', "
+                           "'a.txt.md', ?)", (digest, original_fixity.VERIFIED))
+        connection.execute("CREATE INDEX IF NOT EXISTS originals_unresolved ON originals(sha256) "
+                           "WHERE state = 'corrupt_no_copy'")
+
+    with contextlib.closing(original_fixity._connect(vault)) as connection:
+        indexes = {name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+        rows = connection.execute("SELECT path, state FROM originals").fetchall()
+
+    assert "originals_restorable" in indexes and "originals_unresolved" not in indexes
+    assert rows == [("a.txt", original_fixity.VERIFIED)]
 
 
 def test_an_evicted_original_is_never_downloaded(vault: Path, selected_store, monkeypatch) -> None:
@@ -407,12 +664,12 @@ def test_the_retry_after_a_failed_trash_move_reads_the_kept_copy_and_downloads_n
     assert downloads == []
     [finding] = _findings(vault)
     assert [step["source"] for step in finding.meta["route"]] == ["kept_copy"]
-    assert not original_fixity._kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest()).exists()
+    assert not original_fixity.kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest()).exists()
 
 
 def test_a_busy_restore_reuses_the_verified_download(
         vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     original = _stored(vault, "Recordings")
     _offload(vault, original)
@@ -439,7 +696,7 @@ def test_a_busy_restore_reuses_the_verified_download(
 
     assert original.read_bytes() == DAMAGED
     assert len(downloads) == 1
-    kept = original_fixity._kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest())
+    kept = original_fixity.kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest())
     assert kept.read_bytes() == TRANSCRIPT
     [failed] = _findings(vault)
     assert failed.meta["route"][-1]["code"] == "MUTATION_BUSY"
@@ -457,7 +714,7 @@ def test_a_kept_copy_that_no_longer_hashes_to_the_binding_is_never_installed(
         vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch) -> None:
     """The kept copy sits in private state for days: bytes that changed there must not replace the owner's original."""
     original, trash = _damaged_with_a_blocked_trash(vault)
-    kept = original_fixity._kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest())
+    kept = original_fixity.kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest())
     kept.write_bytes(DAMAGED)
     downloads = _count_downloads(monkeypatch)
     trash.unlink()
@@ -468,21 +725,21 @@ def test_a_kept_copy_that_no_longer_hashes_to_the_binding_is_never_installed(
     assert downloads == [None]  # the pointer was read again: the kept copy failed its hash and was dropped
     [finding] = _findings(vault)
     [tried, used] = finding.meta["route"]
-    assert (tried["source"], tried["failed"], used["source"]) == ("kept_copy", "hash_mismatch", "media_store")
+    assert (tried["source"], tried["refused"], used["source"]) == ("kept_copy", "hash_mismatch", "media_store")
 
 
 def test_the_sweep_of_kept_copies_drops_the_stale_ones_of_every_batch_and_keeps_one_that_is_still_needed(vault: Path) -> None:
     """The sweep takes the copies a batch at a time: a copy past the first batch must be judged, not skipped or dropped."""
     digests = [hashlib.sha256(str(number).encode()).hexdigest() for number in range(450)]
     for digest in digests:
-        original_fixity._kept_path(vault, digest).write_bytes(b"plaintext")
+        original_fixity.kept_path(vault, digest).write_bytes(b"plaintext")
     with contextlib.closing(original_fixity._connect(vault)) as connection, connection:
         connection.execute("INSERT INTO originals(path, sha256, kind, binding, state) VALUES ('needs-its-copy', ?, 'file', "
                            "'binding', ?)", (digests[-1], original_fixity.CORRUPT_NO_COPY))
 
         original_fixity._drop_unneeded_kept_copies(vault, connection)
 
-    kept = original_fixity._kept_path(vault, "0" * 64).parent.glob("*.kept")
+    kept = original_fixity.kept_path(vault, "0" * 64).parent.glob("*.kept")
     assert [path.name for path in kept] == [f"{digests[-1]}.kept"]
 
 
@@ -494,9 +751,10 @@ def test_the_sweep_of_kept_copies_asks_a_table_of_many_originals_through_an_inde
             [(f"file-{number}", hashlib.sha256(str(number).encode()).hexdigest(),
               original_fixity.CORRUPT_NO_COPY if number % 100 == 0 else original_fixity.VERIFIED) for number in range(20_000)])
         plan = " | ".join(step[3] for step in connection.execute(
-            "EXPLAIN QUERY PLAN " + original_fixity._KEPT_NEEDED.format(values="(?), (?)"), ("a" * 64, "b" * 64)))
+            "EXPLAIN QUERY PLAN " + original_fixity._KEPT_NEEDED.format(values="(?, ?), (?, ?)"),
+            ("a" * 64, "token", "b" * 64, "token")))
 
-    assert "INDEX originals_unresolved" in plan and "SCAN originals" not in plan
+    assert "INDEX originals_restorable" in plan and "SCAN originals" not in plan
 
 
 def test_the_sweep_of_kept_copies_gets_one_row_for_a_digest_that_many_unresolved_originals_share(vault: Path) -> None:
@@ -507,7 +765,8 @@ def test_the_sweep_of_kept_copies_gets_one_row_for_a_digest_that_many_unresolved
             "INSERT INTO originals(path, sha256, kind, binding, state) VALUES (?, ?, 'file', 'binding', ?)",
             [(f"alias-{number}", shared, original_fixity.CORRUPT_NO_COPY) for number in range(5_000)])
 
-        answered = connection.execute(original_fixity._KEPT_NEEDED.format(values="(?), (?)"), (shared, other)).fetchall()
+        answered = connection.execute(original_fixity._KEPT_NEEDED.format(values="(?, ?), (?, ?)"),
+                                      (shared, "token", other, "token")).fetchall()
 
     assert [row[0] for row in answered] == [shared]
 
@@ -515,7 +774,7 @@ def test_the_sweep_of_kept_copies_gets_one_row_for_a_digest_that_many_unresolved
 def test_a_kept_copy_goes_when_the_original_is_whole_again(vault: Path, selected_store) -> None:
     """A kept copy is the plaintext of an original: it must not outlive the finding that it served."""
     original, _trash = _damaged_with_a_blocked_trash(vault)
-    kept = original_fixity._kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest())
+    kept = original_fixity.kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest())
     assert kept.exists()
 
     original.write_bytes(TRANSCRIPT)  # the owner put the bytes back by hand
@@ -633,7 +892,7 @@ def test_status_reads_unknown_until_the_first_pass_when_stale_and_off_with_the_s
     assert (original_fixity.status(vault), original_fixity.readiness(vault)) == (stale, stale)
     assert original_fixity.attention_findings(vault) == ([], "unknown")
 
-    monkeypatch.setenv("EXOMEM_DISABLE_ORIGINAL_FIXITY", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", "1")
     assert original_fixity.status(vault) == {"state": "off"}
     assert original_fixity.readiness(vault) == {"state": "off"}
     assert original_fixity.attention_findings(vault) == ([], "unknown")
@@ -708,7 +967,7 @@ def test_a_stopped_pass_marks_its_counts_partial(vault: Path) -> None:
 def test_another_audience_never_receives_the_path_of_a_copy_outside_the_vault(vault: Path) -> None:
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     page = _text_source(vault)
     original_fixity.walk(vault)

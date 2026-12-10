@@ -2,8 +2,8 @@ from contextlib import closing
 
 import pytest
 
-from exomem import vocabulary_delivery, vocabulary_recovery
-from exomem.governance.principal import library_scope
+from evermatter import vocabulary_delivery, vocabulary_recovery
+from evermatter.governance.principal import library_scope
 
 
 def test_recovery_scans_a_fixed_window_and_rotates_hidden_work(tmp_path, monkeypatch):
@@ -49,7 +49,7 @@ def test_activation_drains_queued_recovery_once_the_projection_is_current(tmp_pa
     """Queued rows drain in the background, with no client review call (D12)."""
     import threading
 
-    from exomem import graph_sync, server_runtime, vocabulary_review
+    from evermatter import graph_sync, server_runtime, vocabulary_review
 
     with library_scope():
         for index in range(9):
@@ -84,7 +84,7 @@ def test_the_drain_waits_for_a_request_in_flight_between_jobs(tmp_path, monkeypa
     import threading
     import time
 
-    from exomem import foreground_priority, graph_sync, server_runtime
+    from evermatter import foreground_priority, graph_sync, server_runtime
 
     with library_scope():
         for index in range(3):
@@ -120,7 +120,7 @@ def test_the_drain_waits_for_a_request_in_flight_between_jobs(tmp_path, monkeypa
 def test_the_drain_gives_up_when_the_projection_never_becomes_current(tmp_path, monkeypatch):
     import threading
 
-    from exomem import graph_sync, server_runtime
+    from evermatter import graph_sync, server_runtime
 
     with library_scope():
         vocabulary_recovery.enqueue(tmp_path, "0", "Knowledge Base/Notes/0.md")
@@ -136,7 +136,7 @@ def test_the_drain_gives_up_when_the_projection_never_becomes_current(tmp_path, 
 def test_a_shutdown_stops_the_drain(tmp_path, monkeypatch):
     import threading
 
-    from exomem import graph_sync, server_runtime
+    from evermatter import graph_sync, server_runtime
 
     monkeypatch.setattr(graph_sync, "status", lambda root: {"state": "current"})
     shutdown = threading.Event()
@@ -147,7 +147,7 @@ def test_a_shutdown_stops_the_drain(tmp_path, monkeypatch):
 def _published_note(vault):
     import uuid
 
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     path = "Knowledge Base/Notes/Insights/stranded.md"
     page = vault / path
@@ -181,7 +181,7 @@ def test_a_job_stranded_by_a_withdrawn_graph_drains_after_the_next_publish(tmp_p
     """
     import threading
 
-    from exomem import epistemic_graph, mutation_terminal, server_runtime, vocabulary_review
+    from evermatter import epistemic_graph, mutation_terminal, server_runtime, vocabulary_review
 
     path = _published_note(tmp_path)
     reviews = []
@@ -235,7 +235,7 @@ def test_a_job_stranded_by_a_withdrawn_graph_drains_after_the_next_publish(tmp_p
 def test_a_publish_after_the_activation_drain_redrains_nothing(tmp_path, monkeypatch):
     import threading
 
-    from exomem import epistemic_graph, graph_sync, server_runtime
+    from evermatter import epistemic_graph, graph_sync, server_runtime
 
     with library_scope():
         vocabulary_recovery.enqueue(tmp_path, "0", "Knowledge Base/Notes/0.md")
@@ -258,7 +258,7 @@ def test_a_publish_after_the_activation_drain_redrains_nothing(tmp_path, monkeyp
 def test_a_publish_that_never_becomes_readable_leaves_the_job_queued(tmp_path, monkeypatch):
     import threading
 
-    from exomem import epistemic_graph, server_runtime
+    from evermatter import epistemic_graph, server_runtime
 
     with library_scope():
         vocabulary_recovery.enqueue(tmp_path, "0", "Knowledge Base/Notes/0.md")
@@ -291,7 +291,7 @@ def test_a_publish_that_becomes_readable_after_the_window_still_drains(tmp_path,
     import threading
     import time
 
-    from exomem import epistemic_graph, graph_sync, server_runtime
+    from evermatter import epistemic_graph, graph_sync, server_runtime
 
     with library_scope():
         vocabulary_recovery.enqueue(tmp_path, "0", "Knowledge Base/Notes/0.md")
@@ -341,7 +341,7 @@ def test_the_publication_signal_fires_only_once_the_publish_is_readable(tmp_path
     marker sat in the temporary database; the swap, not the transaction, is
     what makes the publication readable.
     """
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     readable_when_signalled = []
     monkeypatch.setattr(
@@ -363,7 +363,7 @@ def test_an_unreadable_publish_probes_readability_with_backoff(tmp_path, monkeyp
     import threading
     import time
 
-    from exomem import epistemic_graph, graph_sync, server_runtime
+    from evermatter import epistemic_graph, graph_sync, server_runtime
 
     with library_scope():
         vocabulary_recovery.enqueue(tmp_path, "0", "Knowledge Base/Notes/0.md")
@@ -397,7 +397,7 @@ def test_an_unreadable_publish_probes_readability_with_backoff(tmp_path, monkeyp
 def test_one_publication_polls_readability_a_bounded_number_of_times(tmp_path, monkeypatch):
     import threading
 
-    from exomem import epistemic_graph, server_runtime
+    from evermatter import epistemic_graph, server_runtime
 
     with library_scope():
         vocabulary_recovery.enqueue(tmp_path, "0", "Knowledge Base/Notes/0.md")

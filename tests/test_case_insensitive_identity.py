@@ -1,6 +1,6 @@
 """Case-insensitive-filesystem path identity: guard, census fold semantics,
 canonicalization helper, and the casefold probe. Platform-free — exercises
-both EXOMEM_CASEFOLD_PATHS=1 and =0 explicitly rather than relying on the
+both EVERMATTER_CASEFOLD_PATHS=1 and =0 explicitly rather than relying on the
 ambient filesystem, so Linux CI covers the fold branch too.
 """
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import memory_schema, relation_registry, semantic_contract, vault
+from evermatter import memory_schema, relation_registry, semantic_contract, vault
 
 _ID_A = "00000000-0000-0000-0000-000000000001"
 _ID_B = "00000000-0000-0000-0000-000000000002"
@@ -100,7 +100,7 @@ def _filesystem_casefolds(directory: Path) -> bool:
 
 @pytest.fixture(autouse=True)
 def _clear_casefold_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.delenv("EXOMEM_CASEFOLD_PATHS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CASEFOLD_PATHS", raising=False)
     vault.reset_casefold_probe_cache()
     yield
     vault.reset_casefold_probe_cache()
@@ -113,7 +113,7 @@ def test_guard_ignores_case_variant_owner_when_folds_enabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The ACME-vs-Acme incident: same physical file, caller-cased path."""
-    monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", "1")
+    monkeypatch.setenv("EVERMATTER_CASEFOLD_PATHS", "1")
     page = _state(
         tmp_path,
         "Knowledge Base/Notes/Research/Acme/terms.md",
@@ -139,7 +139,7 @@ def test_guard_blocks_case_variant_owner_when_folds_disabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Same shape as above, but with folding off: today's byte-for-byte behavior."""
-    monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", "0")
+    monkeypatch.setenv("EVERMATTER_CASEFOLD_PATHS", "0")
     page = _state(
         tmp_path,
         "Knowledge Base/Notes/Research/Acme/terms.md",
@@ -166,7 +166,7 @@ def test_guard_still_blocks_genuine_duplicate_regardless_of_folds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folds: str
 ) -> None:
     """Two real, distinctly-named files sharing an identity always block."""
-    monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", folds)
+    monkeypatch.setenv("EVERMATTER_CASEFOLD_PATHS", folds)
     page = _state(tmp_path, "Knowledge Base/Notes/Insights/page.md", _source(exomem_id=_ID_A))
     duplicate = _state(
         tmp_path, "Knowledge Base/Notes/Insights/duplicate.md", _source(exomem_id=_ID_A)
@@ -268,9 +268,9 @@ def test_vault_casefolds_env_override_short_circuits_probe(
     calls: list[Path] = []
     monkeypatch.setattr(vault, "_probe_casefolds", lambda root: calls.append(root) or True)
 
-    monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", "1")
+    monkeypatch.setenv("EVERMATTER_CASEFOLD_PATHS", "1")
     assert vault.vault_casefolds(tmp_path) is True
-    monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", "0")
+    monkeypatch.setenv("EVERMATTER_CASEFOLD_PATHS", "0")
     assert vault.vault_casefolds(tmp_path) is False
     assert calls == []
 
@@ -530,7 +530,7 @@ def test_edit_resolve_does_not_launder_a_symlink(tmp_path: Path) -> None:
     """`edit._resolve` mirrors `canonical_vault_rel` and had the same hole."""
     if not _symlinks_available(tmp_path):
         pytest.skip("this runner cannot create symlinks (Windows privilege)")
-    from exomem import edit as edit_module
+    from evermatter import edit as edit_module
 
     _seed_symlinked_note(tmp_path, link="link.md", target="shared.md")
     requested = "Knowledge Base/Notes/link.md"

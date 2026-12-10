@@ -24,11 +24,11 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import commands, edit as edit_module, move_file as move_module
-from exomem import replace as replace_module, server
-from exomem.governance import egress, policy
-from exomem.governance.principal import RequestPrincipal, request_scope
-from exomem.vault import content_hash
+from evermatter import commands, edit as edit_module, move_file as move_module
+from evermatter import replace as replace_module, server
+from evermatter.governance import egress, policy
+from evermatter.governance.principal import RequestPrincipal, request_scope
+from evermatter.vault import content_hash
 
 TODAY = dt.date(2026, 5, 24)
 
@@ -116,11 +116,11 @@ def _govern_deny(vault: Path) -> None:
 def _rest_client(vault: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
     for leaky in (
-        "EXOMEM_REST_API_KEY", "EXOMEM_UPLOAD_TOKEN",
-        "EXOMEM_CF_ACCESS_TEAM_DOMAIN", "EXOMEM_CF_ACCESS_AUD",
+        "EVERMATTER_REST_API_KEY", "EVERMATTER_UPLOAD_TOKEN",
+        "EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "EVERMATTER_CF_ACCESS_AUD",
     ):
         monkeypatch.delenv(leaky, raising=False)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     mcp = server.build_server(require_auth=False)
     return TestClient(mcp.http_app())
 
@@ -484,7 +484,7 @@ def test_a_scoped_folder_listing_still_refuses_a_new_alias_spelling(vault: Path,
     """A build refuses an alias that appears while it uses its retained folder listing."""
     import os
 
-    from exomem import held_fs, reserved_paths
+    from evermatter import held_fs, reserved_paths
 
     directory = vault.joinpath(*_DIRECTORY)
     _write_page(directory, _DECOMPOSED_NAME)
@@ -532,7 +532,7 @@ def test_a_scoped_folder_listing_still_refuses_a_new_alias_spelling(vault: Path,
 def test_scoped_folder_listings_keep_a_total_name_budget(vault: Path, monkeypatch, limit: int) -> None:
     import sys
 
-    from exomem import held_fs, reserved_paths
+    from evermatter import held_fs, reserved_paths
 
     if sys.platform != "linux":
         pytest.skip("only Linux reuses held directory listings")

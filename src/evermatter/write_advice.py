@@ -1,0 +1,347 @@
+"""Advice that a store-mode save computes on its request worker, after its leaf returns.
+
+Behind ``EVERMATTER_STORE_WRITE_WORKER`` (``keep-saves-off-the-store-thread``, design D3). The
+request worker opens a collector before it sends the leaf to the store thread. The store
+thread runs the leaf in a copy of the worker's context, so a commit there finds the same
+collector. Such a commit registers its advice instead of computing it, and its result carries
+a slot that names the advice. After the leaf returns, the worker runs the advice in three steps:
+
+1. ``before``: writes of review state that need no snapshot, on the worker. Never skipped. Then,
+   when its advice owes a due block, the worker waits, up to an allowance, for the projection
+   queue to apply the due-state items that the leaf appended (``due_state_queue``).
+2. ``inside``: reads and release decisions, in the served snapshot that releases the reply, bound
+   as the writer, or on the store thread when no snapshot opens.
+3. ``due``: the due-state advice that the reply carries, in the same snapshot, once its items
+   have applied. Only a Records write's recurrence advisory owes one: no reply carries a due block.
+
+The worker then fills each slot and attaches the advice to the stored outcome. Advice that
+could not run is marked, never dropped (``mutation_terminal.with_unavailable_worker_advice``).
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import uuid
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from . import request_budget
+
+log = logging.getLogger(__name__)
+
+#: The key that marks where a deferred commit's advice goes in a leaf result. Server-internal:
+#: the worker replaces it, and `mutation_terminal.project_terminal` strips any that is left.
+SLOT_KEY = "_advice_slot"
+
+#: Why the stored outcome has no advice yet. The worker's attach replaces it.
+NOT_ATTACHED = "advice_not_attached"
+
+#: Why advice that never ran inside a snapshot or on the store thread is missing.
+INSIDE_FAILED = "advice_failed"
+
+#: Why only the records routing is missing: a fault left the route unknown.
+ROUTING_UNVERIFIED = "records_routing_unverified"
+
+#: The inside block that tells `Run.merged` the route could not be computed. Server-internal.
+ROUTING_UNVERIFIED_KEY = "_routing_unverified"
+
+
+class AdviceSkipped(Exception):
+    """An advice step that stopped because the call's deadline passed, so the run marks its advice unavailable."""
+
+
+def stop_at_deadline() -> None:
+    """Raise `AdviceSkipped` when the deadline has passed, between the steps of one advice.
+
+    An advice calls it after its first step, never before: that step can append durable review state (the
+    ownership item of a created page), which a whole-entry skip in `Run.inside` would lose. `_guarded` turns the
+    raise into the `INSIDE_FAILED` mark.
+    """
+    if request_budget.skipped_at_deadline("write_advice"):
+        raise AdviceSkipped
+
+
+class Advice(Protocol):
+    """One commit's advice, in the three steps of the module docstring."""
+
+    #: Whether ``due`` can return a block that the reply carries, so that a skipped ``due`` is marked.
+    owes_due: bool
+
+    def before(self) -> None: ...
+
+    def inside(self) -> Mapping[str, Any]: ...
+
+    def due(self) -> Mapping[str, Any] | None: ...
+
+
+@dataclass
+class Collector:
+    """The advice that one save's leaf left to its request worker."""
+
+    vault_root: Path
+    entries: dict[str, Advice] = field(default_factory=dict)
+    #: Cache warms and other steps that run on the worker before the advice.
+    steps: list[Callable[[], None]] = field(default_factory=list)
+    #: The leaf's mutation trace, so a step on the worker names the same write.
+    trace: Any = None
+    #: Whether the leaf left the vocabulary advice of its terminal to the worker.
+    vocabulary: bool = False
+    #: The projection queue's items that the leaf appended, which the reply waits for.
+    projection: list[int] = field(default_factory=list)
+    #: Set when the worker stops waiting for a leaf that may still run (``close``).
+    closed: bool = False
+    #: Set when a commit's advice met the closed collector, so it left no entry for the worker.
+    refused: bool = False
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def defer(self, advice: Advice) -> str:
+        slot = uuid.uuid4().hex
+        with self._lock:
+            if not self.closed:
+                self.entries[slot] = advice
+                return slot
+            self.refused = True
+        # No worker runs it: the leaf writes the review state itself, as the off arm does.
+        _guarded("advice before", advice.before)
+        return slot
+
+    def close(self) -> None:
+        """Stop taking advice, before the worker reads a leaf that may still run on the store thread.
+
+        A commit after this computes its advice in the leaf (``current`` reads None), so the
+        worker's ``before`` reads entries that no longer change.
+        """
+        with self._lock:
+            self.closed = True
+
+    def deferred(self) -> bool:
+        return bool(self.entries or self.steps or self.vocabulary or self.projection)
+
+    def stranded(self) -> bool:
+        """Whether a commit left advice that no worker will attach, because the worker closed first.
+
+        An entry that a commit registered before the close, or a slot that it took after it.
+        """
+        with self._lock:
+            return self.closed and (self.refused or bool(self.entries))
+
+
+_COLLECTOR: ContextVar[Collector | None] = ContextVar("exomem_write_advice", default=None)
+
+
+@contextmanager
+def collecting(vault_root: Path) -> Iterator[Collector]:
+    """Open the collector of one save on its request worker."""
+    collector = Collector(Path(vault_root).resolve())
+    token = _COLLECTOR.set(collector)
+    try:
+        yield collector
+    finally:
+        _COLLECTOR.reset(token)
+
+
+@contextmanager
+def suspended() -> Iterator[None]:
+    """Keep the advice of a command that another command's leaf invokes inside that leaf."""
+    token = _COLLECTOR.set(None)
+    try:
+        yield
+    finally:
+        _COLLECTOR.reset(token)
+
+
+def current(vault_root: Path, *, in_batch: bool = False) -> Collector | None:
+    """The collector that a commit of ``vault_root`` registers its advice with, or None.
+
+    A batch scope keeps a page's advice in the leaf: the batch's terminal reads what each write's
+    advice notes, such as the names its pages link. ``in_batch`` asks for the collector inside a
+    batch scope too, for advice that notes nothing for the batch. A Source capture keeps its
+    advice in the leaf, because its result carries the attribution of each Source it names.
+    """
+    collector = _COLLECTOR.get()
+    if collector is None or collector.closed or collector.vault_root != Path(vault_root).resolve():
+        return None
+    from . import due_state, source_result_attribution
+
+    if (not in_batch and due_state.batch_active(vault_root)) or source_result_attribution.active():
+        return None
+    return collector
+
+
+def stranded(vault_root: Path) -> bool:
+    """Whether the leaf that runs now left advice with a collector that its worker had closed.
+
+    Such a leaf's result carries a slot that nothing fills, and its stored outcome must say so.
+    """
+    collector = _COLLECTOR.get()
+    return (
+        collector is not None
+        and collector.vault_root == Path(vault_root).resolve()
+        and collector.stranded()
+    )
+
+
+_UNSERVED: ContextVar[list[str] | None] = ContextVar("exomem_write_advice_unserved", default=None)
+
+
+@contextmanager
+def unserved() -> Iterator[list[str]]:
+    """Collect why a command's leaf left out advice that no request worker computes for it."""
+    reasons: list[str] = []
+    token = _UNSERVED.set(reasons)
+    try:
+        yield reasons
+    finally:
+        _UNSERVED.reset(token)
+
+
+def mark_unserved(reason: str) -> None:
+    """Mark the terminal of the command whose leaf runs now. Outside a leaf, no reply exists to mark."""
+    reasons = _UNSERVED.get()
+    if reasons is not None:
+        reasons.append(reason)
+
+
+def note_projection_item(vault_root: Path, seq: int) -> None:
+    """Make the reply of the save whose leaf appended ``seq`` wait for it, in any scope."""
+    collector = _COLLECTOR.get()
+    if collector is not None and collector.vault_root == Path(vault_root).resolve():
+        collector.projection.append(seq)
+
+
+def fill(value: Any, blocks: Mapping[str, Mapping[str, Any]]) -> Any:
+    """Replace each slot in a leaf result with its advice blocks, and drop slots left empty.
+
+    Returns ``value`` itself when it holds no slot. One walk of the result, which is bounded.
+    """
+    if isinstance(value, Mapping):
+        changed = SLOT_KEY in value
+        filled: dict[str, Any] = {}
+        for key, item in value.items():
+            if key == SLOT_KEY:
+                continue
+            filled[key] = fill(item, blocks)
+            changed = changed or filled[key] is not item
+        if not changed:
+            return value
+        slot = value.get(SLOT_KEY)
+        if isinstance(slot, str):
+            filled.update(blocks.get(slot, {}))
+        return filled
+    if isinstance(value, list):
+        items = [fill(item, blocks) for item in value]
+        changed = any(new is not old for new, old in zip(items, value, strict=True))
+        return items if changed else value
+    return value
+
+
+class Run:
+    """The advice of one save on its request worker. Each step logs a failure and goes on."""
+
+    def __init__(self, collector: Collector, canonical: Mapping[str, Any]) -> None:
+        from .vocabulary_delivery import WorkerDelivery
+
+        self.collector = collector
+        self.canonical = canonical
+        self.inside_blocks: dict[str, Mapping[str, Any]] = {}
+        self.inside_failed = False
+        #: Why the due-state advice cannot be computed (`due_state_queue.wait`), or None.
+        self.projection: str | None = None
+        self.delivery = (
+            WorkerDelivery(collector.vault_root, canonical) if collector.vocabulary else None
+        )
+
+    @contextmanager
+    def _leaf_context(self) -> Iterator[None]:
+        from . import writer_lease
+
+        token = writer_lease._ACTIVE_MUTATION_TRACE.set(self.collector.trace)
+        try:
+            yield
+        finally:
+            writer_lease._ACTIVE_MUTATION_TRACE.reset(token)
+
+    def before(self) -> None:
+        with self._leaf_context():
+            for step in self.collector.steps:
+                _guarded("worker step", step)
+            for advice in self.collector.entries.values():
+                _guarded("advice before", advice.before)
+            if self.delivery is not None:
+                _guarded("vocabulary notice", self.delivery.notice)
+        if self.collector.projection:
+            from . import due_state_queue
+
+            # Holds no lock and no snapshot.
+            self.projection = due_state_queue.wait(
+                self.collector.vault_root,
+                self.collector.projection,
+                owed=any(advice.owes_due for advice in self.collector.entries.values()),
+            )
+
+    def inside(self) -> None:
+        """Run in the served snapshot, or on the store thread when none opens."""
+        from . import capture_sweep
+
+        with self._leaf_context(), capture_sweep.one_registry_index():
+            for slot, advice in self.collector.entries.items():
+                blocks = _guarded("advice inside", advice.inside)
+                if blocks is not None:
+                    self.inside_blocks[slot] = blocks
+                else:
+                    self.inside_failed = True
+            if self.delivery is not None:
+                _guarded("vocabulary carrier", self.delivery.carrier_work)
+                # Reserves the carrier's notice in review state, which the snapshot does not hold.
+                _guarded("vocabulary carrier take", self.delivery.take_carrier)
+
+    def merged(self, *, with_due: bool, mark: str | None = None) -> Mapping[str, Any]:
+        """The canonical terminal with every block this run produced, marked when advice is missing.
+
+        ``with_due`` runs the due-state count, which only the snapshot that releases the reply
+        may run. ``mark`` names why a block that should be there is not, when the advice itself ran.
+        """
+        from . import mutation_terminal
+
+        blocks: dict[str, dict[str, Any]] = {}
+        routing_unverified = False
+        projection_missed = False
+        for slot, advice in self.collector.entries.items():
+            produced = dict(self.inside_blocks.get(slot, {}))
+            routing_unverified = bool(produced.pop(ROUTING_UNVERIFIED_KEY, False)) or routing_unverified
+            if self.projection is not None:
+                # Counted from a projection that lacks this save's items, it would be wrong.
+                projection_missed = projection_missed or advice.owes_due
+            elif with_due:
+                with self._leaf_context():
+                    due = _guarded("advice due state", advice.due)
+                if due is None:
+                    self.inside_failed = True
+                else:
+                    produced.update(due)
+            blocks[slot] = {name: value for name, value in produced.items() if value is not None}
+        terminal = dict(self.delivery.result if self.delivery is not None else self.canonical)
+        terminal.pop("_worker_advice_unavailable", None)
+        if "leaf_result" in terminal:
+            terminal["leaf_result"] = fill(terminal["leaf_result"], blocks)
+        reason = INSIDE_FAILED if self.inside_failed else mark
+        if reason is None and projection_missed:
+            reason = self.projection
+        if reason is None and routing_unverified:
+            reason = ROUTING_UNVERIFIED
+        if reason is not None:
+            return mutation_terminal.with_unavailable_worker_advice(terminal, reason)
+        return terminal
+
+
+def _guarded(step: str, work: Callable[[], Any]) -> Any:
+    try:
+        return work()
+    except Exception as error:  # noqa: BLE001 - advice cannot change a committed outcome
+        log.warning("write advice step %s failed (%s)", step, type(error).__name__)
+        return None

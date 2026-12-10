@@ -1,0 +1,123 @@
+{
+  "id": "personal-records",
+  "name": "Personal records",
+  "description": "Purchases, travel, home, vehicles, admin records, and life logistics.",
+  "purpose": "Provide a safe default for everyday records, purchases, travel, home, vehicle, and life-admin knowledge.",
+  "audience": "Fresh Evermatter users and anyone tracking personal logistics, household records, travel, purchases, or administrative documents.",
+  "beginner_description": "Use this as the starter pack for everyday documents, purchases, travel, home, vehicles, and personal admin.",
+  "agent_instructions": "Use this as the default when no stronger domain pack is selected. Route observed purchases, maintenance, mileage, and transactions through {records} when a Record collection exists; use {plans} only for an explicit household, travel, or life-admin goal, priority, or horizon. This is guidance only and selecting the pack creates nothing. Save external documents as Sources, preserve proof as Evidence, and compile only durable conclusions, solved problems, and reusable patterns.",
+  "references": {
+    "records": {
+      "command": "record_memory"
+    },
+    "plans": {
+      "command": "plan_memory"
+    },
+    "append": {
+      "command": "record_memory",
+      "arguments": {
+        "action": "append"
+      }
+    },
+    "update": {
+      "command": "record_memory",
+      "arguments": {
+        "action": "update"
+      }
+    },
+    "query": {
+      "command": "record_memory",
+      "arguments": {
+        "action": "query"
+      }
+    }
+  },
+  "default_note_types": [
+    "research-note",
+    "insight",
+    "failure"
+  ],
+  "default_entity_types": [
+    "person",
+    "concept",
+    "decision"
+  ],
+  "default_block_types": [
+    "record",
+    "receipt",
+    "admin-note",
+    "decision",
+    "proof"
+  ],
+  "suggested_folders": [
+    "Sources/Invoices",
+    "Evidence/Personal",
+    "Notes/Research/Personal",
+    "Notes/Insights",
+    "Entities/People",
+    "Entities/Concepts"
+  ],
+  "suggested_workflows": [
+    {
+      "title": "Save a personal record",
+      "intent": "Capture a document, purchase, travel detail, or administrative record.",
+      "route": "{append} or {update} for a configured Record collection; use Sources or Evidence for the original document or proof",
+      "example": "Save this vehicle maintenance record."
+    },
+    {
+      "title": "Find everyday documents",
+      "intent": "Retrieve records by topic, person, trip, purchase, or household context.",
+      "route": "{query} for bounded Record history; use search_memory for compiled conclusions or original documents",
+      "example": "Find the documents for the trip."
+    }
+  ],
+  "suggested_source_kinds": [
+    "invoice-receipt",
+    "official-guidance",
+    "correspondence",
+    "manual-documentation",
+    "research-report"
+  ],
+  "suggested_domains": [
+    "travel",
+    "finance",
+    "equipment",
+    "health"
+  ],
+  "primitives": [
+    "source",
+    "record",
+    "entity",
+    "evidence",
+    "decision"
+  ],
+  "actions": [
+    "save",
+    "ask",
+    "prove",
+    "review",
+    "update"
+  ],
+  "examples": [
+    "Save this vehicle maintenance record.",
+    "Add this purchase to the equipment history.",
+    "Update the mileage on the car.",
+    "Add this transaction to the ledger.",
+    "Find the documents for the trip."
+  ],
+  "signals": [
+    "personal",
+    "home",
+    "house",
+    "vehicle",
+    "car",
+    "travel",
+    "trip",
+    "purchase",
+    "admin",
+    "records",
+    "passport",
+    "tax",
+    "finance"
+  ]
+}

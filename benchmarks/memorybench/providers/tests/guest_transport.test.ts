@@ -447,41 +447,41 @@ describe("guest transport", () => {
     const transport = await import("../_guest_transport") as Record<string, unknown>
     expect(transport.EXOMEM_LME_PROFILE_PROVENANCE).toBe("benchmarks/lme/adapter.py::lme_profile")
     expect(transport.EXOMEM_LME_ENV).toEqual({
-      EXOMEM_DISABLE_EMBEDDINGS: "",
-      EXOMEM_DISABLE_WARMUP: "1",
-      EXOMEM_DISABLE_FILE_WATCHER: "1",
-      EXOMEM_DISABLE_MODE_WATCH: "1",
-      EXOMEM_DISABLE_CORPUS_CACHE: "1",
-      EXOMEM_VEC_BACKEND: "numpy",
-      EXOMEM_LEXICAL_BACKEND: "python",
-      EXOMEM_MODE: "normal",
-      EXOMEM_DEVICE: "cpu",
-      EXOMEM_EMBED_DEVICE: "cpu",
-      EXOMEM_CLIP_DEVICE: "cpu",
+      EVERMATTER_DISABLE_EMBEDDINGS: "",
+      EVERMATTER_DISABLE_WARMUP: "1",
+      EVERMATTER_DISABLE_FILE_WATCHER: "1",
+      EVERMATTER_DISABLE_MODE_WATCH: "1",
+      EVERMATTER_DISABLE_CORPUS_CACHE: "1",
+      EVERMATTER_VEC_BACKEND: "numpy",
+      EVERMATTER_LEXICAL_BACKEND: "python",
+      EVERMATTER_MODE: "normal",
+      EVERMATTER_DEVICE: "cpu",
+      EVERMATTER_EMBED_DEVICE: "cpu",
+      EVERMATTER_CLIP_DEVICE: "cpu",
       CUDA_VISIBLE_DEVICES: "",
-      EXOMEM_ALLOW_CPU_TORCH: "1",
+      EVERMATTER_ALLOW_CPU_TORCH: "1",
       HF_HUB_OFFLINE: "1",
       TRANSFORMERS_OFFLINE: "1",
     })
     const build = transport.buildExomemChildEnvironment as undefined | ((ambient: Record<string, string>, owned: Record<string, string>) => Record<string, string>)
     expect(typeof build).toBe("function")
     const environment = build!({
-      EXOMEM_DISABLE_EMBEDDINGS: "1",
-      EXOMEM_DISABLE_WARMUP: "0",
-      EXOMEM_VEC_BACKEND: "sqlite-vec",
-      EXOMEM_LEXICAL_BACKEND: "native",
-      EXOMEM_MODE: "performance",
-      EXOMEM_DEVICE: "cuda",
-      EXOMEM_EMBED_DEVICE: "cuda:1",
-      EXOMEM_CLIP_DEVICE: "mps",
+      EVERMATTER_DISABLE_EMBEDDINGS: "1",
+      EVERMATTER_DISABLE_WARMUP: "0",
+      EVERMATTER_VEC_BACKEND: "sqlite-vec",
+      EVERMATTER_LEXICAL_BACKEND: "native",
+      EVERMATTER_MODE: "performance",
+      EVERMATTER_DEVICE: "cuda",
+      EVERMATTER_EMBED_DEVICE: "cuda:1",
+      EVERMATTER_CLIP_DEVICE: "mps",
       CUDA_VISIBLE_DEVICES: "0",
       HF_HUB_OFFLINE: "0",
       TRANSFORMERS_OFFLINE: "0",
-    }, { EXOMEM_VAULT_PATH: "/owned/vault", EXOMEM_REST_API_KEY: "owned-key" })
+    }, { EVERMATTER_VAULT_PATH: "/owned/vault", EVERMATTER_REST_API_KEY: "test-owned-key" })
     expect(Object.fromEntries(Object.keys(transport.EXOMEM_LME_ENV as object).map((key) => [key, environment[key]])))
       .toEqual(transport.EXOMEM_LME_ENV)
-    expect(environment.EXOMEM_VAULT_PATH).toBe("/owned/vault")
-    expect(environment.EXOMEM_REST_API_KEY).toBe("owned-key")
+    expect(environment.EVERMATTER_VAULT_PATH).toBe("/owned/vault")
+    expect(environment.EVERMATTER_REST_API_KEY).toBe("test-owned-key")
   })
 
   test("Exomem doctor preserves a structured nonzero report for fail-closed inspection", async () => {
@@ -521,8 +521,8 @@ describe("guest transport", () => {
     await writeFile(fakeUv, `#!${process.execPath}\n` +
       `import {readFileSync,writeFileSync} from "node:fs";\n` +
       `writeFileSync(${JSON.stringify(observed)},JSON.stringify({args:process.argv.slice(2),` +
-      `cwd:process.cwd(),vault:process.env.EXOMEM_VAULT_PATH,state:process.env.EXOMEM_STATE_ROOT,` +
-      `device:process.env.EXOMEM_DEVICE,work:process.env.MEMORYBENCH_GUEST_WORK_ROOT}));\n` +
+      `cwd:process.cwd(),vault:process.env.EVERMATTER_VAULT_PATH,state:process.env.EVERMATTER_STATE_ROOT,` +
+      `device:process.env.EVERMATTER_DEVICE,work:process.env.MEMORYBENCH_GUEST_WORK_ROOT}));\n` +
       `const r=JSON.parse(readFileSync(${JSON.stringify(outcome)},"utf8"));\n` +
       `console.log(JSON.stringify(r.envelope));process.exit(r.exit);\n`)
     await chmod(fakeUv, 0o700)
@@ -559,8 +559,8 @@ describe("guest transport", () => {
     expect(typeof bind).toBe("function")
     const work = join(await root(), "service")
     expect(bind!(work)).toEqual({
-      EXOMEM_STATE_ROOT: join(work, "state"),
-      EXOMEM_WRITER_LEASE_STATE_DIR: join(work, "writer-lease-state"),
+      EVERMATTER_STATE_ROOT: join(work, "state"),
+      EVERMATTER_WRITER_LEASE_STATE_DIR: join(work, "writer-lease-state"),
     })
 
     const source = await readFile(new URL("../_guest_transport.ts", import.meta.url), "utf8")

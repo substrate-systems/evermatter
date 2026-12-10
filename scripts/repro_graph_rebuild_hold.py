@@ -51,17 +51,17 @@ def publication_hold_ms(timing: dict[str, float | str] | None) -> float:
 
 def _imports(repo_root: Path) -> dict[str, Any]:
     for name in (
-        "EXOMEM_DISABLE_EMBEDDINGS",
-        "EXOMEM_DISABLE_CLIP",
-        "EXOMEM_DISABLE_MEDIA_EXTRACTION",
-        "EXOMEM_DISABLE_RANKING",
+        "EVERMATTER_DISABLE_EMBEDDINGS",
+        "EVERMATTER_DISABLE_CLIP",
+        "EVERMATTER_DISABLE_MEDIA_EXTRACTION",
+        "EVERMATTER_DISABLE_RANKING",
     ):
         os.environ[name] = "1"
     sys.path.insert(0, str(repo_root / "src"))
     sys.path.insert(0, str(repo_root / "scripts"))
     from synth_vault import gen_dense_vault
 
-    from exomem import (
+    from evermatter import (
         deferred_index,
         epistemic_graph,
         find,
@@ -71,8 +71,8 @@ def _imports(repo_root: Path) -> dict[str, Any]:
         mutation_lock,
         vault,
     )
-    from exomem.kbdir import kb_dirname
-    from exomem.vault import walk_vault_md
+    from evermatter.kbdir import kb_dirname
+    from evermatter.vault import walk_vault_md
 
     return {
         "deferred_index": deferred_index,

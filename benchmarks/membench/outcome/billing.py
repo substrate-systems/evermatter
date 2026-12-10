@@ -9,18 +9,30 @@ against the sources its sessions reported (``line``).
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Mapping
+import subprocess
+import tempfile
+import threading
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 #: The variable that makes the CLI bill API credits instead of the login.
 KEY_VARIABLE = "ANTHROPIC_API_KEY"
 
+#: The CLI's own credential and routing namespaces. Claude Code ranks cloud-provider switches, a
+#: bearer token, a named profile and federation credentials above both billing sources this runner
+#: declares, and adds names to that list. So every session drops these whole namespaces instead of
+#: a list of names that goes stale, and gets back only the key a credit declaration needs. An
+#: ``apiKeyHelper`` setting is not in the environment; the init event's ``apiKeySource`` check
+#: still refuses it.
+CREDENTIAL_PREFIXES: tuple[str, ...] = ("ANTHROPIC_", "CLAUDE_CODE_USE_")
+
 #: The declaration: the billing name that this run's sessions must report. Absent means subscription.
-ENV_VAR = "EXOMEM_OUTCOME_BILLING"
+ENV_VAR = "EVERMATTER_OUTCOME_BILLING"
 
 #: How a credit run supplies its key: inherited environment or a managed launcher.
-CREDIT_AUTH_ENV_VAR = "EXOMEM_OUTCOME_CREDIT_AUTH"
+CREDIT_AUTH_ENV_VAR = "EVERMATTER_OUTCOME_CREDIT_AUTH"
 
 #: Billing name -> the ``apiKeySource`` that a session on it reports. The CLI fixes these values:
 #: ``none`` for a subscription login, and the key's variable name when ``ANTHROPIC_API_KEY`` pays
@@ -98,6 +110,7 @@ def claude_session_env(env: Mapping[str, str]) -> dict[str, str]:
     """``env`` as every Claude actor and judge session gets it: the declaration decides who pays.
 
     A subscription declaration drops ``ANTHROPIC_API_KEY``, so a shell that holds a key never bills it.
+    Every declaration drops ``CREDENTIAL_PREFIXES``, whose variables would outrank either source.
     Credits use the environment key by default. An explicit managed launcher supplies its own key
     after this boundary, so the runner drops any inherited key and still declares credits.
     """
@@ -106,7 +119,7 @@ def claude_session_env(env: Mapping[str, str]) -> dict[str, str]:
     # These are the two credential transports this runner implements, not user vocabulary.
     if credit_auth not in ("environment", "launcher"):
         raise SystemExit(f"{CREDIT_AUTH_ENV_VAR} is {credit_auth!r}; it takes environment or launcher")
-    out = {k: v for k, v in env.items() if k != KEY_VARIABLE}
+    out = {k: v for k, v in env.items() if not k.startswith(CREDENTIAL_PREFIXES)}
     if KEY_SOURCES[name] == KEY_VARIABLE and credit_auth == "environment":
         if not env.get(KEY_VARIABLE):
             raise SystemExit(
@@ -147,3 +160,84 @@ def line(declared_name: str | None, observed: list[str]) -> str:
         f"billing: declared {declared_name}; sessions reported {seen}. "
         "The observed sources differ from the declaration: read the figures as a run condition."
     )
+
+
+#: The flags `harness claude-credits run` sets itself and refuses from its caller: closed CLI tokens, each with
+#: whether it takes a value. The launcher keeps the session's model, output format and persistence.
+_LAUNCHER_OWNED = {"--output-format": True, "--verbose": False, "--model": True,
+                   "--no-session-persistence": False}
+
+
+def launches() -> bool:
+    """Whether this run declares credits paid through the managed launcher (``harness claude-credits``)."""
+    return declared() == "credits" and os.environ.get(CREDIT_AUTH_ENV_VAR) == "launcher"
+
+
+def launched_turn(argv: Sequence[str], prompt: str, model: str, cwd, env: Mapping[str, str],
+                  timeout: float) -> subprocess.CompletedProcess:
+    """One single-turn print session, ``argv`` as the turn builder made it, played through the credits launcher.
+
+    The launcher picks the account, holds the key and keeps the spending ledger; it takes the user turn on stdin
+    and relays the CLI's own stream. ``EVERMATTER_OUTCOME_CREDIT_BUDGET`` is each session's spending cap in USD.
+    """
+    budget = os.environ.get("EVERMATTER_OUTCOME_CREDIT_BUDGET")
+    if not budget:
+        raise SystemExit("a launcher credit run needs EVERMATTER_OUTCOME_CREDIT_BUDGET, each session's cap in USD")
+    # The turn builder writes `CLI -p PROMPT FLAGS...`; the launcher is the CLI and takes the prompt on stdin.
+    if list(argv[1:3]) != ["-p", prompt]:
+        raise RuntimeError("the turn builder's argv no longer starts with -p PROMPT")
+    flags, rest = [], list(argv[3:])
+    while rest:
+        token = rest.pop(0)
+        if token in _LAUNCHER_OWNED:
+            if _LAUNCHER_OWNED[token]:
+                rest.pop(0)
+            continue
+        flags.append(token)
+    command = ["harness", "claude-credits", "run", "--account", os.environ.get("EVERMATTER_OUTCOME_CREDIT_ACCOUNT", "auto"),
+               "--model", model, "--budget", budget, "--reason", "membench incident session", "--cd", str(cwd),
+               "--stream-json", "--", *flags]
+    lines: list[str] = []
+    # stderr goes to a file: a pipe nobody reads while stdout streams could fill and stall the CLI.
+    with tempfile.TemporaryFile(mode="w+") as errors:
+        process = subprocess.Popen(command, cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=errors, text=True)
+        # The stream loop below blocks on each line, so the session deadline ends the process from a timer.
+        # terminate() lets the launcher close its native CLI; kill() follows only if it does not exit.
+        expired = threading.Event()
+
+        def end_session() -> None:
+            expired.set()
+            process.terminate()
+
+        deadline = threading.Timer(timeout, end_session)
+        deadline.start()
+        message = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}
+        try:
+            process.stdin.write(json.dumps(message) + "\n")
+            process.stdin.flush()
+            # The launcher keeps the session open for another turn; the turn ends at the CLI's `result` event.
+            for line in process.stdout:
+                lines.append(line)
+                if line.startswith("{") and json.loads(line).get("type") == "result":
+                    break
+            process.stdin.close()
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            expired.set()
+            process.terminate()
+        except (OSError, ValueError):
+            process.terminate()
+        finally:
+            deadline.cancel()
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        errors.seek(0)
+        stderr = errors.read()
+    if expired.is_set():
+        # The same signal the direct path raises, so the runner scores a stalled session as a harness fault.
+        raise subprocess.TimeoutExpired(command, timeout, output="".join(lines), stderr=stderr)
+    return subprocess.CompletedProcess(command, process.returncode, "".join(lines), stderr)

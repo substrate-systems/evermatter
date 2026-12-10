@@ -1,4 +1,4 @@
-<!-- exomem-semantic-authoring:v12 sha256:6febf32f356b61fd0532c092a8d6f5e6cd474267f5b7191c61a889c0477b1638 -->
+<!-- exomem-semantic-authoring:v13 sha256:68f1ebbbd1c228ffbc43295bfe79cddfdb9df99a61c9af3b3139d9e7e7372e3b -->
 ## Semantic authoring contract
 
 Choose homes by future use and accumulated content, not mentions or broad scope. Keep coherent long notes; reuse or create a home for independent material.
@@ -46,7 +46,7 @@ Rich example:
 ## Decision
 - id: commit-to-morning-training
 - tags: health
-- relations: supports: [[Knowledge Base/Notes/Health/Morning training]]
+- relations: supports: [[Morning training]]
 
 Commit to a fixed 6am training block on weekdays so consistency compounds and health stays the durable lens for this decision.
 ```

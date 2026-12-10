@@ -27,7 +27,7 @@ from test_vault_store_migration import vault as store_menu_vault  # noqa: F401
 from test_vault_store_served import commit, store_thread
 from test_vocabulary_registries import _served
 
-from exomem import (
+from evermatter import (
     commands,
     context_catalogue,
     note_types,
@@ -40,12 +40,12 @@ from exomem import (
     topic_carriers,
     vocabulary_topics,
 )
-from exomem.collection_store import runtime
-from exomem.governance import egress
-from exomem.governance.principal import library_scope, request_scope
-from exomem.vault_store import read as store_read
-from exomem.vault_store import write as store_write
-from exomem.vocabulary import registry, registry_specs
+from evermatter.collection_store import runtime
+from evermatter.governance import egress
+from evermatter.governance.principal import library_scope, request_scope
+from evermatter.vault_store import read as store_read
+from evermatter.vault_store import write as store_write
+from evermatter.vocabulary import registry, registry_specs
 
 RELATIONS = f"{KB}/_Schema/relation-registry.yaml"
 
@@ -252,7 +252,7 @@ def test_a_continuation_is_stale_when_a_domain_loses_an_inherited_tie(world: Pat
 
 
 def test_ties_use_admitted_registers_instead_of_generic_bootstrap_announcements(world: Path) -> None:
-    from exomem.vocabulary import bootstrap
+    from evermatter.vocabulary import bootstrap
 
     assert _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))["valid"]
 
@@ -264,8 +264,8 @@ def test_ties_use_admitted_registers_instead_of_generic_bootstrap_announcements(
 def test_a_path_policy_applies_to_tie_authoring_and_registry_bytes(world: Path) -> None:
     from test_governance_egress import write_rule, write_scope
 
-    from exomem.governance import connector_boundary
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance import connector_boundary
+    from evermatter.governance.principal import RequestPrincipal
 
     assert _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))["valid"]
     owner = RequestPrincipal(audience_id="owner", surface="cli")
@@ -283,13 +283,21 @@ def test_a_path_policy_applies_to_tie_authoring_and_registry_bytes(world: Path) 
 
 def test_a_write_door_refuses_the_folder_that_holds_the_tie_table(world: Path) -> None:
     """Moving or trashing that folder would carry the registry's bytes past its own door."""
-    from exomem.governance import connector_boundary
+    from evermatter.governance import connector_boundary
 
     assert _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))["valid"]
     folder = vocabulary_topics.registry_path(world).parent.relative_to(world).as_posix()
 
-    with pytest.raises(ValueError, match="use the vocabulary registry"):
+    with pytest.raises(ValueError, match="use the vocabulary registry") as refused:
         connector_boundary.require_target(world, folder)
+
+    # A "read the page again and resend" answer could never pass here; the agent is sent to the schema tool.
+    from evermatter.cli_ops import error_dict, remediation_for
+
+    answer = error_dict(refused.value)
+    assert answer["committed"] is False
+    assert answer["remediation"] != remediation_for("WRITE_REFUSED")
+    assert f'subject "{vocabulary_topics.SPEC.name}"' in answer["remediation"]
 
 
 def test_an_unreadable_tie_table_names_no_tied_key_to_a_caller_without_registry_access(world: Path) -> None:
@@ -297,7 +305,7 @@ def test_an_unreadable_tie_table_names_no_tied_key_to_a_caller_without_registry_
     import yaml
     from test_governance_egress import write_rule, write_scope
 
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance.principal import RequestPrincipal
 
     assert _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))["valid"]
     overlay = vocabulary_topics.registry_path(world)
@@ -317,8 +325,8 @@ def test_an_unreadable_tie_table_names_no_tied_key_to_a_caller_without_registry_
 def test_a_direct_alias_cannot_read_the_tie_table(world: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from test_governance_egress import write_rule, write_scope
 
-    from exomem import get_page
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter import get_page
+    from evermatter.governance.principal import RequestPrincipal
 
     assert _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))["valid"]
     overlay = vocabulary_topics.registry_path(world)
@@ -345,8 +353,8 @@ def test_a_direct_alias_cannot_read_the_tie_table(world: Path, monkeypatch: pyte
 
 @pytest.mark.parametrize("bound_private_session", ["v1"], indirect=True)
 def test_a_verified_owner_can_create_an_absent_tie_registry(bound_private_session, vault: Path) -> None:
-    from exomem.vocabulary import instances
-    from exomem.vocabulary_authority import VocabularyAuthority
+    from evermatter.vocabulary import instances
+    from evermatter.vocabulary_authority import VocabularyAuthority
 
     assert VocabularyAuthority(vault).runtime_status().mode == "v1"
     owner, _custody = bound_private_session
@@ -368,7 +376,7 @@ def test_a_verified_owner_can_create_an_absent_tie_registry(bound_private_sessio
 def test_a_hidden_topic_cannot_change_visible_register_availability(world: Path) -> None:
     from test_governance_egress import write_rule, write_scope
 
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance.principal import RequestPrincipal
 
     saved = _save_tie(world, "prescribes-dentistry", _tie("relations", "x.prescribes", ["dentistry"]))
     assert saved["valid"]
@@ -385,7 +393,7 @@ def test_a_tie_with_one_hidden_topic_still_ranks_its_readable_domain_for_a_limit
     """A tie dropped whole for one hidden topic left the readable domain's register and menu without it."""
     from test_governance_egress import write_rule, write_scope
 
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance.principal import RequestPrincipal
 
     assert _save_tie(world, "prescribes-both", _tie("relations", "x.prescribes", ["health", "dentistry"]))["valid"]
     write_scope(world, paths="_Schema/source-taxonomy.yaml", name="Controlled taxonomy")
@@ -406,7 +414,7 @@ def test_a_hand_edited_public_tie_to_a_private_key_shows_the_key_to_no_limited_c
     """A dangling tie listed with its raw key would name a private relation that the registry door refuses to tie."""
     import yaml
 
-    from exomem.vocabulary import instances
+    from evermatter.vocabulary import instances
 
     owner, limited = private_instances("full"), private_instances("limited")
     with request_scope(owner):
@@ -437,7 +445,7 @@ def test_a_register_with_a_dangling_tie_never_asks_for_raw_registry_access(
     world: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A register that asked for raw access on each maps turn would pay the whole registry authority for a tie it drops."""
-    from exomem.vocabulary import contract
+    from evermatter.vocabulary import contract
 
     assert _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))["valid"]
     assert _save_tie(world, "gone-health", _tie("relations", "x.gone", ["health"]))["valid"]
@@ -455,8 +463,8 @@ def test_a_private_tie_reaches_no_surface_of_a_caller_outside_its_instance(
 ) -> None:
     """A tie table shared by every instance would show a private tie in its bytes, history,
     promotion rows, bootstrap lines and hashes to a caller who cannot read the private relation."""
-    from exomem import promotions
-    from exomem.vocabulary import bootstrap, contract, instances
+    from evermatter import promotions
+    from evermatter.vocabulary import bootstrap, contract, instances
 
     owner, limited = private_instances("full"), private_instances("limited")
     tie_name, relation, domain = "prescribes-harbour", "vault.prescribes", "harbour-medicine"
@@ -713,4 +721,6 @@ def test_domain_ties_add_no_store_statement_to_the_relation_menu(
                     assert {"x.prescribes", "mentions"} <= menu.ties(project)
 
                 mixed_baseline = measure(relation_only)
-                assert measure(read_changed_project) <= mixed_baseline
+                # After a commit, the first schema path a request names checks the vault's layout record:
+                # one point read that the registry-only baseline does not make.
+                assert measure(read_changed_project) <= mixed_baseline + 1

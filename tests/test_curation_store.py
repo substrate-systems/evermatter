@@ -33,7 +33,7 @@ def _stored_plan() -> dict[str, object]:
 
 
 def test_forward_plan_is_create_only_and_collision_refuses(vault: Path) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     store = curation.CurationStore(vault)
     stored = store.create_forward(_stored_plan(), binding_manifest=[], registry_ids={})
@@ -54,7 +54,7 @@ def test_a_seal_that_fails_for_another_reason_is_not_reported_as_a_collision(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A refused write reported as a collision hides its cause, so the agent retries for nothing."""
-    from exomem import curation
+    from evermatter import curation
 
     def refused(*_args: object, **_kwargs: object) -> None:
         raise ValueError("a store change names no file")
@@ -71,7 +71,7 @@ def test_a_seal_that_fails_for_another_reason_is_not_reported_as_a_collision(
 
 
 def test_store_refuses_symlinked_run_ancestors(vault: Path, tmp_path: Path) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     runs = vault / "Knowledge Base" / "_Governance" / "curation" / "runs"
     runs.parent.mkdir(parents=True, exist_ok=True)
@@ -89,7 +89,7 @@ def test_store_refuses_symlinked_run_ancestors(vault: Path, tmp_path: Path) -> N
 def test_store_read_holds_ancestors_when_run_is_swapped_to_external_symlink(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     store = curation.CurationStore(vault)
     stored = store.create_forward(_stored_plan(), binding_manifest=[], registry_ids={})
@@ -120,7 +120,7 @@ def test_store_read_holds_ancestors_when_run_is_swapped_to_external_symlink(
 def test_store_publication_boundary_refuses_relocation_before_any_run_artifact(
     vault: Path,
 ) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     plan = {
         "version": 1,
@@ -150,7 +150,7 @@ def test_store_publication_boundary_refuses_relocation_before_any_run_artifact(
 
 
 def test_state_reconstructs_from_immutable_approval_witness_and_receipt(vault: Path) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     store = curation.CurationStore(vault)
     stored = curation.propose(vault, _stored_plan())
@@ -172,7 +172,7 @@ def test_state_reconstructs_from_immutable_approval_witness_and_receipt(vault: P
 
 
 def test_competing_committed_receipts_block_reconstruction(vault: Path) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     store = curation.CurationStore(vault)
     stored = store.create_forward(_stored_plan(), binding_manifest=[], registry_ids={})
@@ -198,7 +198,7 @@ def test_competing_committed_receipts_block_reconstruction(vault: Path) -> None:
 
 
 def test_stored_plan_identity_is_anchored_and_tampering_refuses_preview(vault: Path) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     store = curation.CurationStore(vault)
     stored = store.create_forward(_stored_plan(), binding_manifest=[], registry_ids={})
@@ -218,7 +218,7 @@ def test_stored_plan_identity_is_anchored_and_tampering_refuses_preview(vault: P
 def test_stored_episode_plan_refuses_missing_unsupported_or_orphan_reader_marker(
     vault: Path, marker: object, episode_bound: bool
 ) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     store = curation.CurationStore(vault)
     stored = store.create_forward(_stored_plan(), binding_manifest=[], registry_ids={})
@@ -238,7 +238,7 @@ def test_stored_episode_plan_refuses_missing_unsupported_or_orphan_reader_marker
 
 
 def test_episode_plan_reader_marker_keeps_returned_and_anchored_identity_together(vault: Path) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     store = curation.CurationStore(vault)
     stored = store.create_forward(
@@ -250,7 +250,7 @@ def test_episode_plan_reader_marker_keeps_returned_and_anchored_identity_togethe
 
 
 def test_forged_committed_receipt_without_matching_witness_is_refused(vault: Path) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     store = curation.CurationStore(vault)
     stored = store.create_forward(_stored_plan(), binding_manifest=[], registry_ids={})

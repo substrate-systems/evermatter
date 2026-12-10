@@ -38,8 +38,8 @@ class Doors:
     def spell(self, command: str, arguments: Mapping) -> tuple[str, dict]:
         # The arm's own package spells the call, so each arm uses its own
         # tool and operation names; discovery then has to serve that tool.
-        from exomem.commands import product_commands_for
-        from exomem.operation_entries import spell_call
+        from evermatter.commands import product_commands_for
+        from evermatter.operation_entries import spell_call
 
         tool, spelled = spell_call(command, dict(arguments), "public")
         if tool == command:

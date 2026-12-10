@@ -10,7 +10,8 @@ stay files, as the product's tests keep theirs beside the store.
 
 A unit may instead start from a copied vault whose store already exists (the vault suite's working copy). The owner's
 offline ``exomem collections adopt-local`` then admits that store at the unit's coordinator, as it admits a copied
-vault on a replaced coordinator.
+vault on a replaced coordinator, and ``exomem store-mode migrate --apply`` moves the copy into store mode, as the
+live service serves it.
 
 The operator credential reaches the owner's offline commands alone, never the server or the agent. Everything lives
 under the unit's own state root, and the coordinator stops when the unit ends.
@@ -34,10 +35,13 @@ from .server import _stop, free_port
 
 READY_SECONDS = 60
 ENROL_SECONDS = 300
+#: The store-mode migration stages and verifies every page of the copy, so it scales with the vault: a copy of
+#: a large personal vault needs far more than one collection's enrolment. A bound against a hung owner, not a wait.
+MIGRATE_SECONDS = 7200
 #: A copied store's first apply finds its last published replica gone and records the divergence, the second adopts
 #: past it and the third confirms the store admitted; a fourth round would only repeat a refusal.
 ADOPT_ROUNDS = 3
-OPERATOR_ENV = "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"
+OPERATOR_ENV = "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"
 #: The unit's first store collection. The arm's store exists from its first collection on, and the arm creates
 #: that one only offline. It is a plain collection of a kind no case is about, as the personal service's others
 #: are, and never counts as a collection the session made (``seed_unit`` reads the collections after it).
@@ -135,12 +139,41 @@ class StoreUnit:
             f"adopt-local did not admit the collection store in {ADOPT_ROUNDS} rounds: {rounds}"
         )
 
+    def activate_store(self, vault: Path, arm_env: Mapping[str, str] | None = None) -> dict:
+        """Move a copied vault into store mode through the owner's migration; a refusal raises.
+
+        ``store-mode migrate --apply`` stages the pages, verifies the staged rows against the files and
+        the derived state, and installs them under the writer lease, recording ``vault-store-v1`` in the
+        state manifest itself — the route the live service's vault entered store mode by. Runs with the
+        service stopped. Returns the migration's result and its seconds.
+        """
+        started = time.monotonic()
+        result = self._owner(
+            "moving the vault into store mode",
+            vault,
+            arm_env,
+            "migrate",
+            "--apply",
+            "--why",
+            "serve the outcome suite's working copy in store mode, as the live service does",
+            group="store-mode",
+            timeout=MIGRATE_SECONDS,
+        )
+        return {**result, "seconds": round(time.monotonic() - started, 1)}
+
     def _owner(
-        self, doing: str, vault: Path, arm_env: Mapping[str, str] | None, command: str, *args: str
+        self,
+        doing: str,
+        vault: Path,
+        arm_env: Mapping[str, str] | None,
+        command: str,
+        *args: str,
+        group: str = "collections",
+        timeout: float = ENROL_SECONDS,
     ) -> dict:
-        """One owner's offline ``exomem collections`` command under the operator credential; returns its JSON."""
+        """One owner's offline ``exomem <group> <command>`` under the operator credential; returns its JSON."""
         done = subprocess.run(  # noqa: S603 - fixed argv; the interpreter and arm are the runner's own
-            [sys.executable, "-m", "exomem", "collections", command, "--vault", str(vault), *args],
+            [sys.executable, "-m", "evermatter", group, command, "--vault", str(vault), *args],
             env={
                 **child_env(self.root, self.arm, self.environment(arm_env)),
                 OPERATOR_ENV: self.operator,
@@ -148,7 +181,7 @@ class StoreUnit:
             cwd=self.root,
             capture_output=True,
             text=True,
-            timeout=ENROL_SECONDS,
+            timeout=timeout,
         )
         if done.returncode != 0:
             raise RuntimeError(f"{doing} failed ({done.returncode}): {done.stderr.strip()[-300:]}")
@@ -186,14 +219,14 @@ def store_unit(
     writer, operator = secrets.token_hex(16), secrets.token_hex(16)
     env = child_env(root, arm, arm_env)
     # The database the pins name lives under the state root, which the vault's first command makes later.
-    Path(env["EXOMEM_LEASE_COORDINATOR_DB"]).parent.mkdir(parents=True, exist_ok=True)
+    Path(env["EVERMATTER_LEASE_COORDINATOR_DB"]).parent.mkdir(parents=True, exist_ok=True)
     log = root / "coordinator.log"
     with log.open("w") as sink:
         coordinator = subprocess.Popen(  # noqa: S603 - fixed argv; the interpreter and arm are the runner's own
             [
                 sys.executable,
                 "-m",
-                "exomem.lease_coordinator",
+                "evermatter.lease_coordinator",
                 "--host",
                 "127.0.0.1",
                 "--port",
@@ -201,7 +234,7 @@ def store_unit(
             ],
             env={
                 **env,
-                "EXOMEM_LEASE_COORDINATOR_TOKEN": writer,
+                "EVERMATTER_LEASE_COORDINATOR_TOKEN": writer,
                 OPERATOR_ENV: operator,
             },
             # The unit root holds no `.env`; the caller's directory may, and the coordinator loads it over `env`.
@@ -216,14 +249,14 @@ def store_unit(
                 root=root,
                 arm=arm,
                 settings={
-                    "EXOMEM_WRITER_LEASE_URL": f"http://127.0.0.1:{port}",
+                    "EVERMATTER_WRITER_LEASE_URL": f"http://127.0.0.1:{port}",
                     # A coordinator on this host's loopback that only this unit uses: no other replica exists.
-                    "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
-                    "EXOMEM_WRITER_LEASE_VAULT_ID": "incident",
-                    "EXOMEM_WRITER_LEASE_REPLICA_ID": "incident-1",
-                    "EXOMEM_WRITER_LEASE_TOKEN": writer,
+                    "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+                    "EVERMATTER_WRITER_LEASE_VAULT_ID": "incident",
+                    "EVERMATTER_WRITER_LEASE_REPLICA_ID": "incident-1",
+                    "EVERMATTER_WRITER_LEASE_TOKEN": writer,
                     # The unit's server takes the lease at its start, as the personal service does.
-                    "EXOMEM_WRITER_LEASE_PREFERRED": "1",
+                    "EVERMATTER_WRITER_LEASE_PREFERRED": "1",
                 },
                 operator=operator,
             )

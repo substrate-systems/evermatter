@@ -77,7 +77,22 @@ jobs:
       contents: write
       pull-requests: read
       statuses: write
+    env:
+      # The queue's own GitHub App lets it push a candidate that changes workflow files, which
+      # GitHub refuses the workflow token. Without the App's secrets the queue keeps its old
+      # rule: such a pull request lands untested by the queue and main's push run tests it.
+      QUEUE_APP: ${{ secrets.MERGE_QUEUE_APP_PRIVATE_KEY != '' }}
     steps:
+      - name: Mint the merge queue App token
+        id: app-token
+        if: env.QUEUE_APP == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.MERGE_QUEUE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MERGE_QUEUE_APP_PRIVATE_KEY }}
+          # Only the push: statuses, dispatches and reads stay on the workflow token.
+          permission-contents: write
+          permission-workflows: write
       # Always main's code: pull request heads are only merged as data, never run here.
       - uses: actions/checkout@v4
         with:
@@ -85,9 +100,12 @@ jobs:
           # Commits only: merge bases need the history, and trees and blobs load on demand.
           fetch-depth: 0
           filter: tree:0
+          # The candidate push uses these credentials.
+          token: ${{ steps.app-token.outputs.token || github.token }}
       - name: Start the next batch when the queue is free
         env:
           GH_TOKEN: ${{ github.token }}
+          MERGE_QUEUE_PUSHES_WORKFLOWS: ${{ steps.app-token.outputs.token != '' }}
           GIT_AUTHOR_NAME: merge-queue
           GIT_AUTHOR_EMAIL: merge-queue@users.noreply.github.com
           GIT_COMMITTER_NAME: merge-queue

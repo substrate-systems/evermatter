@@ -2,7 +2,7 @@
 
 Substrate signs a deletion grant when it deletes a cell. cellctl relays each grant into one ConfigMap and
 cannot forge one. The key custodian verifies each grant here before it acts. The custodian's image holds
-no `exomem` package, so the media edge has its own verifier in `src/exomem`.
+no `exomem` package, so the media edge has its own verifier in `src/evermatter`.
 `infra/contracts/cell-deletion-grants-v1.json` holds the grants that both verifiers accept or refuse alike.
 """
 

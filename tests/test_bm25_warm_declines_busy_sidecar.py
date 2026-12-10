@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import bm25, lexstore
+from evermatter import bm25, lexstore
 
 
 def _write_page(root: Path, rel: str, body: str) -> None:
@@ -49,7 +49,7 @@ def _fresh_state(monkeypatch: pytest.MonkeyPatch):
     lexstore.reset_memo()
     lexstore.clear_stores()
     bm25.clear_cache()
-    monkeypatch.delenv("EXOMEM_LEXICAL_BACKEND", raising=False)
+    monkeypatch.delenv("EVERMATTER_LEXICAL_BACKEND", raising=False)
     yield
     _wait_for_lexical_repair_idle()
     lexstore.reset_memo()
@@ -132,7 +132,7 @@ def test_an_unsynced_sidecar_declines_the_warm_and_the_next_warm_uses_fts5(
 def test_the_explicit_python_backend_still_warms_the_python_rung(
     tmp_path: Path, python_builds: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     _write_page(tmp_path, "Knowledge Base/a.md", "kubernetes ingress configuration")
     assert bm25.warm(tmp_path, "kb") == "python"
     assert python_builds == ["kb"]

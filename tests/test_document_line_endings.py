@@ -16,13 +16,13 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit_fix as audit_fix_module
-from exomem import commands
-from exomem import edit as edit_module
-from exomem import find as find_module
-from exomem import indexes as indexes_module
-from exomem import replace as replace_module
-from exomem.vault import (
+from evermatter import audit_fix as audit_fix_module
+from evermatter import commands
+from evermatter import edit as edit_module
+from evermatter import find as find_module
+from evermatter import indexes as indexes_module
+from evermatter import replace as replace_module
+from evermatter.vault import (
     document_newline,
     parse_frontmatter,
     render_frontmatter_document,

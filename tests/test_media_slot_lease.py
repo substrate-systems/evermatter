@@ -17,8 +17,8 @@ import time
 import httpx
 import pytest
 
-from exomem import media_slot_lease as lease_module
-from exomem.media_slot_client import ACQUIRE_PATH, POLL_PATH, RELEASE_PATH
+from evermatter import media_slot_lease as lease_module
+from evermatter.media_slot_client import ACQUIRE_PATH, POLL_PATH, RELEASE_PATH
 
 POOL_MIB = 1280
 BIG, SMALL = 1024, 640  # MiB a job reserves: one of the first, or two of the second, fit the pool

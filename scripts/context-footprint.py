@@ -14,11 +14,12 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-HOOKS = ROOT / "src" / "exomem" / "_hooks"
+HOOKS = ROOT / "src" / "evermatter" / "_hooks"
 SKILLS = ROOT / "plugins" / "claude-code" / "skills"
 
 #: (capture min chars, capture cooldown s), (episode substantive turns, cooldown s),
@@ -61,6 +62,15 @@ def fires(level: str, turns: int, step: int) -> tuple[int, int, int]:
             capture += 1
             last_cap = now
     return capture, episode, retrieve
+
+
+def native_prompt_bytes(retrieve, level: str) -> int:
+    """Bytes the prompt hook adds to one prompt in native MCP mode, which sends the full activation text on every
+    prompt. The session-context blocks are left out: they render on a session's first prompt, after a lifecycle event
+    and whenever the vault changed them."""
+    os.environ["EVERMATTER_PROMINENCE"] = level
+    reply = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": retrieve._mcp_activation_context()}}
+    return len(json.dumps(reply))
 
 
 def main() -> None:
@@ -124,6 +134,11 @@ def main() -> None:
             + pointers * short["retrieval pointer (maximal)"]
         )
         print(f"  {'':9} prompt after: {prompt_after:>7} B (one compaction)")
+
+    # Native MCP mode answers every prompt (no control-prompt skip and no cooldown), so every turn is a prompt.
+    print(f"\nnative MCP activation, prompt hook bytes in {args.turns} prompts")
+    for level in ("light", *CADENCE):
+        print(f"  {level:9} {args.turns * native_prompt_bytes(retrieve, level):>7} B")
 
     schemas = json.loads((ROOT / "tests" / "fixtures" / "mcp_tool_schemas.json").read_text())
     description = sum(len(t["description"]) for t in schemas.values())

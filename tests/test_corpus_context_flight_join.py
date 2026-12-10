@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from exomem import (
+from evermatter import (
     freshness,
     index_sync,
     relation_registry,
@@ -29,8 +29,8 @@ from exomem import (
     semantic_language_registry,
     semantic_writes,
 )
-from exomem.cli_ops import OpError, error_dict
-from exomem.writer_lease import LeaseConfig, LeaseManager
+from evermatter.cli_ops import OpError, error_dict
+from evermatter.writer_lease import LeaseConfig, LeaseManager
 
 _PAGE = "Knowledge Base/Notes/Insights/one.md"
 _JOIN_SECONDS = 2.0
@@ -53,7 +53,7 @@ def _page(*, title: str = "One", exomem_id: str | None = None) -> str:
 
 @pytest.fixture(autouse=True)
 def _clean_corpus_state(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.reset_corpus_context_cache()
     freshness.clear()
     with semantic_contract._CORPUS_CONTEXT_CACHE_LOCK:
@@ -631,6 +631,11 @@ _DECLARED_UNBOUNDED_JOINS = {
     ): "S1 startup, standby and link-index warms join the store corpus build's lifetime; only "
     "warm_corpus_context passes wait=True, and no request thread calls it",
     (
+        "cell_original_offer.py",
+        "_dumped",
+        "process.wait",
+    ): "offer Job reaping the restic dump it has just killed, outside request serving",
+    (
         "cloud_export_client.py",
         "_run_age",
         "process.wait",
@@ -729,6 +734,11 @@ _DECLARED_UNBOUNDED_JOINS = {
     ): "enclosed by asyncio.wait_for with the remaining migration/handoff deadline",
     (
         "service_manager.py",
+        "WorkerRuntime.migrate_store_default",
+        "self.child.wait",
+    ): "enclosed by asyncio.wait_for with the remaining default-migration deadline",
+    (
+        "service_manager.py",
         "WorkerRuntime.cleanup_cancellations",
         "self.child.wait",
     ): "enclosed by asyncio.wait_for with the remaining downgrade-cleanup deadline",
@@ -793,6 +803,18 @@ _DECLARED_UNBOUNDED_JOINS = {
         "request.done.wait",
     ): "accepted audited reads stop at their next bounded checkpoint; retain ownership "
     "until worker cleanup sets done in finally instead of abandoning the accepted work",
+    (
+        "due_state_queue.py",
+        "_Projection._drain",
+        "self.lock.wait",
+    ): "the due-state drainer is a background thread per vault that idles until an append, a due "
+    "replay or the stop notifies it; no request thread runs it",
+    (
+        "write_intake_notice.py",
+        "_Counter._refresh_loop",
+        "self.wake.wait",
+    ): "the save notice's refresh thread is one background daemon per vault root that idles until a caller "
+    "asks for counts; a caller waits on its own bounded ask, never on this loop",
 
 }
 

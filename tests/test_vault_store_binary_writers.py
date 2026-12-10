@@ -31,7 +31,7 @@ from test_vault_store_migration import (  # noqa: F401
 )
 from test_vault_store_write_path import commits_since, planned, revision, store_rows, tree
 
-from exomem import (
+from evermatter import (
     curation,
     delete_directory,
     delete_file,
@@ -44,12 +44,13 @@ from exomem import (
     reserved_paths,
     scene_frames,
 )
-from exomem import init as init_module
-from exomem import vault as vault_module
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import most_restrictive_principal, request_scope
-from exomem.vault_store import batch, importer, ownership, projector, read, write
+from evermatter import init as init_module
+from evermatter import vault as vault_module
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import most_restrictive_principal, request_scope
+from evermatter.kbdir import Layout
+from evermatter.vault_store import batch, importer, ownership, projector, read, write
 
 # The fixtures of the suites that build this vault, re-exported by assignment: a test that takes one
 # is then no redefinition of an import.
@@ -123,6 +124,29 @@ def test_a_trash_whose_commit_refuses_puts_the_binary_back(served, writer, monke
     assert refused.value.code == "STALE_DELETE"
     assert commits_since(served, start) == 1, "only the competing commit may have committed"
     assert tree(served) == before, "nothing moved, and no sidecar or temporary stays"
+
+
+def test_a_binary_trash_refuses_a_link_that_a_commit_adds_after_its_inbound_check(
+    served, writer, monkeypatch
+):
+    """A trash that moves a binary to the trash after a page started to link to it: the inbound
+    check counted no link, and the commit must bind the linking pages it counted."""
+    race_after_check(
+        monkeypatch,
+        writer,
+        {"puts": (write.PagePut(LINKER, LINKER_TEXT.encode()),)},
+    )
+    before = tree(served)
+    start = revision(served)
+
+    with pytest.raises(delete_file.DeleteFileError) as refused:
+        delete_file.delete_file(served, path=DIAGRAM, confirm=True)
+
+    assert refused.value.code == "STALE_DELETE"
+    assert "links to it" in refused.value.reason
+    assert commits_since(served, start) == 1, "only the competing commit may have committed"
+    assert tree(served) == before, "nothing moved, and no sidecar or temporary stays"
+    assert binary_record(served, DIAGRAM) == [(sha(DIAGRAM_BYTES), len(DIAGRAM_BYTES))]
 
 
 def test_a_fold_trash_of_a_binary_stops_when_its_verify_refuses(served):
@@ -782,7 +806,7 @@ def test_an_offline_overlay_and_schema_reclaim_commit_to_the_store_and_write_no_
         preview = init_module.reclaim_legacy_shipped_schema(stored)
         applied = init_module.reclaim_legacy_shipped_schema(stored, apply=True)
 
-    scaffold_index = (init_module._SCAFFOLD / "index.md").read_bytes()
+    scaffold_index = init_module.scaffold_markdown(init_module._SCAFFOLD / "index.md", Layout.NESTED).encode("utf-8")
     assert read.owned_bytes(stored, "Knowledge Base/index.md") == scaffold_index
     assert "Knowledge Base/index.md" in overlay["created"]
     assert relative in preview["removed"]

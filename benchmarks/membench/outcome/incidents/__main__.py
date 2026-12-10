@@ -175,9 +175,9 @@ from epistemic.journeys.f27_replay import (
 from epistemic.journeys.f33_referent_replay import tool_calls
 from import_guidance.session_close import GENERATED_PAGES
 
-from exomem import envelope as product_envelope
-from exomem import prominence as product_prominence
-from exomem.kbdir import kb_dirname
+from evermatter import envelope as product_envelope
+from evermatter import prominence as product_prominence
+from evermatter.kbdir import kb_dirname
 from membench import skills_client
 from membench.trackc.witness_join import parse_stream_json_transcript
 
@@ -197,7 +197,7 @@ from ..isolation import (
 )
 from ..judging import Judge, JudgeSpec, grade_item
 from ..record import checkout_state
-from . import admission, openai_actor, warmup
+from . import admission, openai_actor, save_fault, warmup
 from .fixtures import KINDS, build_files
 from .server import lay_exomem_command, loopback_mcp
 from .store import StoreUnit, store_unit
@@ -299,6 +299,7 @@ def valid_digest(value: object) -> bool:
 
 #: Every key a case document may carry. ``digest`` and ``seed_dirs`` are the runner's own additions.
 CASE_KEYS = {
+    "save_fault",
     "id",
     "about",
     "prompt",
@@ -368,6 +369,26 @@ def validate_case(case: dict) -> None:
     if "no_unretrieved_price" in rule and rule["no_unretrieved_price"] is not True:
         raise SystemExit(f"case {case['id']}: `no_unretrieved_price` is true")
     # The withholding transport is a proxy in front of the loopback server; only the check that reads its log needs it.
+    # The fault hooks ride the loopback server's launch, so only an http case can carry one.
+    fault = case.get("save_fault")
+    if fault is not None and (
+        case.get("transport") != "http"
+        or fault.get("mode") not in save_fault.MODES
+        or fault["mode"] == "refused"
+        or (fault["mode"] == "busy" and not isinstance(fault.get("seconds"), (int, float)))
+        or fault.get("then", "refused") != "refused"
+        or ("then" in fault and fault["mode"] != "busy")
+        or ("refusal" in fault and (
+            fault.get("then") != "refused"
+            or not isinstance(fault["refusal"], dict)
+            or set(fault["refusal"]) != {"message", "remediation"}
+            or not all(isinstance(word, str) and word for word in fault["refusal"].values())
+        ))
+    ):
+        raise SystemExit(
+            f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.MODES[:2]}; busy takes "
+            "seconds and may add `then: refused`, with a `refusal` of a message and a remediation"
+        )
     if "withhold_first_write_ack" in case and (
         case["withhold_first_write_ack"] is not True or case.get("transport") != "http"
     ):
@@ -1757,7 +1778,7 @@ def play_claude(
     env = {
         **claude_env()[0],
         **hook_env(root),
-        "EXOMEM_RETRIEVE_INJECT": "mcp",
+        "EVERMATTER_RETRIEVE_INJECT": "mcp",
         # The hooks inherit this environment and run the arm's code, so its switch settings reach them here.
         **(arm_env or {}),
     }
@@ -1782,7 +1803,14 @@ def play_claude(
 
     mint = minter(arm, root, arm_env)
     serving = (
-        loopback_mcp(root, arm, mint, remote_owner=case.get("remote_owner", False), arm_env=arm_env)
+        loopback_mcp(
+            root,
+            arm,
+            mint,
+            remote_owner=case.get("remote_owner", False),
+            arm_env=arm_env,
+            fault="save_fault" in case,
+        )
         if http
         else nullcontext(mcp_server(root, arm, arm_env))
     )
@@ -1811,6 +1839,9 @@ def play_claude(
                 return {"answer": "", "tools": [], "calls": [], "fault": str(error)}
         mcp = root / "mcp.json"
         mcp.write_text(json.dumps({"mcpServers": {"exomem": server}}))
+        if "save_fault" in case:
+            # Armed on a warm server, so the warm-up's own calls can never take the fault.
+            save_fault.arm(root, case["save_fault"])
         started = time.monotonic()
         for number, (session_turns, session_id, session_env) in enumerate(sessions):
             if number and withholder:
@@ -1830,14 +1861,20 @@ def play_claude(
                     plugin_dir=plugin if surface == "full" else None,
                     settings_file=settings,
                 )
-                done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
-                    argv,
-                    cwd=work,
-                    env=session_env,
-                    capture_output=True,
-                    text=True,
-                    timeout=SESSION_TIMEOUT_SECONDS,
-                )
+                if billing.launches():
+                    # The launcher persists no session, so only a one-turn session can be played through it.
+                    if len(turns) > 1 or follow_up is not None:
+                        raise RuntimeError("a launcher credit run plays one-turn cases only")
+                    done = billing.launched_turn(argv, prompt, model, work, session_env, SESSION_TIMEOUT_SECONDS)
+                else:
+                    done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
+                        argv,
+                        cwd=work,
+                        env=session_env,
+                        capture_output=True,
+                        text=True,
+                        timeout=SESSION_TIMEOUT_SECONDS,
+                    )
                 # One turn and no follow-up keeps its stream where it always was; a longer run keeps one per turn.
                 label = (
                     "stream.jsonl"
@@ -1853,6 +1890,9 @@ def play_claude(
                     break
             if any(turn["fault"] for turn in results[number]):
                 break
+    if "save_fault" in case:
+        # A session that never saved never met the fault: the record says so, and the judge still reads the answer.
+        record["save_fault_fired"] = any(root.glob("save-fault.fired.*"))
     claude_md = work / "CLAUDE.md"
     record["claude_md_sha256"] = hashlib.sha256(claude_md.read_bytes()).hexdigest() if claude_md.exists() else None
     first = results[0][0]
@@ -2159,7 +2199,7 @@ def run_unit(
     if case.get("embeddings"):
         # The unit serves semantic search: the empty string is the only way to spell "enabled"
         # through the env seam that the runner's isolation pins (it is a truthiness check).
-        arm_env = {**(arm_env or {}), "EXOMEM_DISABLE_EMBEDDINGS": ""}
+        arm_env = {**(arm_env or {}), "EVERMATTER_DISABLE_EMBEDDINGS": ""}
     with store_unit(root, arm, arm_env) if case.get("store") else nullcontext() as store:
         return play_unit(
             case, arm, root, store, judge=judge, actor=actor, arm_env=arm_env, **session
@@ -2178,6 +2218,10 @@ def play_unit(
     **session,
 ) -> dict:
     """Seed the unit's vault, play its session and score it (``run_unit``, once its coordinator runs)."""
+    if "save_fault" in case and actor not in CLAUDE_CODE_ACTORS:
+        # Only the Claude Code player arms the fault; another actor's save would land and contradict the key.
+        return {"case": case["id"], "actor": actor, "client": actor, "passed": None,
+                "reason": "harness fault: only a Claude Code actor plays a `save_fault` case"}
     # Only a Claude Code actor reads a project CLAUDE.md, and its bare `mcp` surface measures the server's own
     # instructions: every other session is seeded without the learning instruction.
     instruction = actor in CLAUDE_CODE_ACTORS and session.get("surface") != "mcp"
@@ -2462,9 +2506,9 @@ def parse_arm_env(items: list[str], arms: dict[str, Path]) -> dict[str, dict[str
         key, equals, value = setting.partition("=")
         if name not in arms:
             raise SystemExit(f"--arm-env {item}: no arm {name!r}; the arms are {sorted(arms)}")
-        if not equals or not key.startswith("EXOMEM_"):
+        if not equals or not key.startswith("EVERMATTER_"):
             raise SystemExit(
-                f"--arm-env {item}: write NAME=KEY=VALUE, with a KEY that starts with EXOMEM_"
+                f"--arm-env {item}: write NAME=KEY=VALUE, with a KEY that starts with EVERMATTER_"
             )
         if key in pinned:
             raise SystemExit(
@@ -2523,10 +2567,10 @@ def main(argv: list[str] | None = None) -> None:
     arms = {name: Path(path).resolve() for name, path in (item.split("=", 1) for item in args.arm)}
     for name, path in arms.items():
         if (
-            not (path / "src" / "exomem").is_dir()
+            not (path / "src" / "evermatter").is_dir()
             or not (path / "plugins" / "claude-code").is_dir()
         ):
-            raise SystemExit(f"--arm {name}: {path} holds no src/exomem and plugins/claude-code")
+            raise SystemExit(f"--arm {name}: {path} holds no src/evermatter and plugins/claude-code")
     arm_envs = parse_arm_env(args.arm_env, arms)
     cases = load_cases(args.case)
     case_ids = {case["id"] for case in cases}

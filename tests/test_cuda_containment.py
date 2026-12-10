@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import cuda_containment
+from evermatter import cuda_containment
 
 DEPLOYMENT = {"CUDA_VISIBLE_DEVICES": "0"}
 

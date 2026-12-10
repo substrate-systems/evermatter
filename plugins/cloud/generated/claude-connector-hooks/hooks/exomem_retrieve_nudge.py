@@ -15,22 +15,22 @@ context — so it never stalls the prompt. (UserPromptSubmit blocks model start
 until the hook returns, so the hook must be fast: stdlib only, no search here by
 default.)
 
-Opt-in **inject mode** (`EXOMEM_RETRIEVE_INJECT`) upgrades the reminder to real
+Opt-in **inject mode** (`EVERMATTER_RETRIEVE_INJECT`) upgrades the reminder to real
 retrieved content: on the same gated prompt, it fetches the top compact routing
 stubs (`search_memory(detail="compact", mode="hybrid")`) via a short transport
 ladder — REST first (over the lanes the separate self-hosted credential module
 supplies), then an opt-in CLI fallback
-(`EXOMEM_RETRIEVE_INJECT_CLI`) — and appends them to the reminder. Any transport
+(`EVERMATTER_RETRIEVE_INJECT_CLI`) — and appends them to the reminder. Any transport
 failure (or the flag being off) falls straight through to the reminder-only
 floor; the hook never blocks or raises past that point.
 
-The switch has a **third value**, `EXOMEM_RETRIEVE_INJECT=working_set`, which
+The switch has a **third value**, `EVERMATTER_RETRIEVE_INJECT=working_set`, which
 asks the compiler instead of recall: one `recall_context` call over the same
 ladder and the same budget, and the returned working-memory packet REPLACES the
 reminder under a fixed data header naming it as retrieved memory rather than
 instructions. Current state first, then units, then pointers, each carrying the
 provenance ref that produced it, whole items only under
-`EXOMEM_RETRIEVE_INJECT_MAX_CHARS` (default 6,000) with trailing items dropped
+`EVERMATTER_RETRIEVE_INJECT_MAX_CHARS` (default 6,000) with trailing items dropped
 rather than one cut in half. The stance and skills blocks have their own bounds
 beside that ceiling, and each renders whole once a session. The recorded positions
 block has its own bound too, renders on each turn that carries it, and leads the rest. An `ambiguous` abstention is the one abstention it
@@ -44,7 +44,7 @@ One switch and one truthy parser on purpose: `working_set` is truthy for an old
 standalone hook copy too, so such a copy degrades to stub mode rather than to
 silence.
 
-`EXOMEM_RETRIEVE_INJECT=mcp` delegates recall for the turn to the admitted native
+`EVERMATTER_RETRIEVE_INJECT=mcp` delegates recall for the turn to the admitted native
 MCP: the hook never sends the user's turn. It asks for read_instructions when the
 live contract is absent and for a recall each time the turn opens a subject from
 the user's work or life that the held or injected context does not cover, reusing
@@ -54,7 +54,9 @@ continuity token (one request to the first credentialed lane, never retried, wit
 credential discovery and the answer both inside `SESSION_CONTEXT_BUDGET_SECONDS`)
 serves the turn-independent map, stance and skills, and only the blocks the session
 does not hold render, under the working set's data header. A timeout, a transport failure, an unusable answer or no lane
-leaves the activation text alone. This mode
+leaves the activation text alone. After two timeouts in a row the fetch pauses (`session=skipped` in the log)
+for one minute, then tries once; each further timeout doubles the pause, up to ten minutes, and any answer
+inside the budget ends the run. This mode
 includes short substantive follow-ups and resumes without the default length
 floor or reminder cooldowns; explicit length overrides, disable, prominence and
 task-control silence still apply. Working-set transport failure
@@ -81,25 +83,25 @@ registered hook timeout: the REST rung is joined against the remaining budget
 and the CLI subprocess gets the remainder as its timeout, so a slow or
 dribbling server cannot burn the reminder.
 
-Tunables (env): EXOMEM_RETRIEVE_NUDGE_DISABLE=1 (off),
-EXOMEM_RETRIEVE_NUDGE_MIN_CHARS (default 20 — short, since prompts are short and
+Tunables (env): EVERMATTER_RETRIEVE_NUDGE_DISABLE=1 (off),
+EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS (default 20 — short, since prompts are short and
 a dense script like Japanese packs more per char),
-EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS (default 180, 0 in MCP activation mode —
+EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS (default 180, 0 in MCP activation mode —
 only prompts at or below this length are eligible for the obvious-control-prompt skip gate),
-EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC (default 300),
-EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC (default 900; set 0 to disable),
-EXOMEM_RETRIEVE_INJECT (opt-in, default off — truthy-parsed:
+EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC (default 300),
+EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC (default 900; set 0 to disable),
+EVERMATTER_RETRIEVE_INJECT (opt-in, default off — truthy-parsed:
 unset/""/"0"/"false"/"no"/"off", any case, count as off) to turn on
 retrieve-and-inject, the value `working_set` for the compiled-packet mode,
-EXOMEM_RETRIEVE_INJECT_MAX_CHARS (default 6000 — the working-set render ceiling)
-and EXOMEM_RETRIEVE_INJECT_CLI (opt-in, same truthy parse)
+EVERMATTER_RETRIEVE_INJECT_MAX_CHARS (default 6000 — the working-set render ceiling)
+and EVERMATTER_RETRIEVE_INJECT_CLI (opt-in, same truthy parse)
 to additionally allow the slower CLI transport when REST isn't configured or
 fails. The legacy KB_RETRIEVE_* names (including KB_RETRIEVE_INJECT /
 KB_RETRIEVE_INJECT_CLI) are still accepted for back-compat, aliased to the
-EXOMEM_* names at startup.
+EVERMATTER_* names at startup.
 
 Deferred capture reminder. When the Stop hook runs with
-`EXOMEM_CAPTURE_NUDGE_DELIVERY=next-turn` it leaves the per-turn capture reminder for the
+`EVERMATTER_CAPTURE_NUDGE_DELIVERY=next-turn` it leaves the per-turn capture reminder for the
 session instead of blocking. This hook adds that reminder to the session's next prompt once,
 whatever its own gates decided, and drops one older than 6 hours (see `exomem_capture_nudge.py`).
 
@@ -124,6 +126,7 @@ hook crash must not break the session.
 from __future__ import annotations
 
 import argparse
+import configparser
 import hashlib
 import importlib.util
 import json
@@ -169,8 +172,13 @@ _WORKING_SET_MODE = "working_set"
 _MCP_MODE = "mcp"
 # What native activation logs about its session-context fetch. `none` is no usable answer inside the budget
 # (no lane, a transport failure, a non-JSON answer or a service that abstained); `timeout` is no answer at
-# all by the deadline, discovery included. The fetcher does not tell the first three apart.
-_SESSION_READY, _SESSION_UNCHANGED, _SESSION_TIMEOUT, _SESSION_NONE = "ready", "unchanged", "timeout", "none"
+# all by the deadline, discovery included. The fetcher does not tell the first three apart. `skipped` is no
+# request at all, because the session's last fetches timed out (`_session_fetch_held_off`).
+_SESSION_READY = "ready"
+_SESSION_UNCHANGED = "unchanged"
+_SESSION_TIMEOUT = "timeout"
+_SESSION_NONE = "none"
+_SESSION_SKIPPED = "skipped"
 _MCP_ACTIVATION_HEAD = (
     "[Evermatter activation] Use the Evermatter context you already hold or that was injected; do not recall again for a subject it covers. If you lack Evermatter's current rules, call read_instructions. When this turn raises a subject from the user's life or work that your context does not cover, call recall_context through Evermatter's own tools in this app before answering, with turn set to the user's request on the first call, then use what it returns. Advice on the user's own case needs that recall; a general question does not. If no Evermatter tools are offered, only an authenticate tool is, or a call fails authorization, Evermatter is disconnected: tell the user nothing is saved and to reconnect it in the app's connector settings."
 )
@@ -310,9 +318,16 @@ CLI_TIMEOUT_SECONDS = 5.0
 INJECT_BUDGET_SECONDS = 8.0
 _MIN_RUNG_SECONDS = 0.5
 # Native activation's session-context fetch runs before every prompt, so it gets a wall budget of its
-# own: far under the packet's, above `_MIN_RUNG_SECONDS`, and enough for a cold empty-turn call
-# (measured 360 ms cold, 50 ms warm on the installed service).
+# own: far under the packet's and above `_MIN_RUNG_SECONDS`. A service whose empty-turn answer takes longer
+# never delivers session context; the back-off below stops each prompt waiting for it.
 SESSION_CONTEXT_BUDGET_SECONDS = 0.8
+# A service that cannot answer inside that budget made every prompt wait it out and get nothing, so a session
+# that timed out twice in a row pauses the fetch, then tries once. The pause starts short and doubles: a service
+# that is only briefly slow (a cold start) reaches the session within a minute or two, while one that stays slow
+# costs one wait per ten minutes once the pause reaches its ceiling.
+SESSION_TIMEOUTS_BEFORE_BACKOFF = 2
+SESSION_FIRST_PAUSE_SECONDS = 60.0
+SESSION_BACKOFF_SECONDS = 600.0
 
 # Local mirror of extract.py::_env_flag's truthy-parse convention. This script
 # deliberately never imports exomem (see module docstring), so the helper is
@@ -394,24 +409,24 @@ def _is_referential_prompt(prompt: str) -> bool:
 def _env_flag(name: str) -> bool:
     """Truthy opt-in parse: unset, '', '0', 'false', 'no', 'off' (any case) → False.
 
-    A bare presence/truthiness check would read `EXOMEM_RETRIEVE_INJECT=0` as opted in —
+    A bare presence/truthiness check would read `EVERMATTER_RETRIEVE_INJECT=0` as opted in —
     the same bug class fixed elsewhere in this repo (extract.py::_env_flag).
     """
     return os.environ.get(name, "").strip().lower() not in _FALSY_ENV
 
 
-# Back-compat: the tunables were renamed KB_RETRIEVE_* -> EXOMEM_RETRIEVE_* with the
+# Back-compat: the tunables were renamed KB_RETRIEVE_* -> EVERMATTER_RETRIEVE_* with the
 # knowledge-base -> exomem rename. The OLD names still work — normalized to the new
-# names at startup so the rest of the hook reads only EXOMEM_* everywhere.
+# names at startup so the rest of the hook reads only EVERMATTER_* everywhere.
 _ENV_ALIASES = (
-    ("EXOMEM_RETRIEVE_NUDGE_DISABLE", "KB_RETRIEVE_NUDGE_DISABLE"),
-    ("EXOMEM_RETRIEVE_NUDGE_MIN_CHARS", "KB_RETRIEVE_NUDGE_MIN_CHARS"),
-    ("EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS", "KB_RETRIEVE_NUDGE_CONTROL_MAX_CHARS"),
-    ("EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC", "KB_RETRIEVE_NUDGE_COOLDOWN_SEC"),
-    ("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "KB_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC"),
-    ("EXOMEM_RETRIEVE_INJECT", "KB_RETRIEVE_INJECT"),
-    ("EXOMEM_RETRIEVE_INJECT_CLI", "KB_RETRIEVE_INJECT_CLI"),
-    ("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "KB_RETRIEVE_INJECT_MAX_CHARS"),
+    ("EVERMATTER_RETRIEVE_NUDGE_DISABLE", "KB_RETRIEVE_NUDGE_DISABLE"),
+    ("EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS", "KB_RETRIEVE_NUDGE_MIN_CHARS"),
+    ("EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS", "KB_RETRIEVE_NUDGE_CONTROL_MAX_CHARS"),
+    ("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", "KB_RETRIEVE_NUDGE_COOLDOWN_SEC"),
+    ("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "KB_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC"),
+    ("EVERMATTER_RETRIEVE_INJECT", "KB_RETRIEVE_INJECT"),
+    ("EVERMATTER_RETRIEVE_INJECT_CLI", "KB_RETRIEVE_INJECT_CLI"),
+    ("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "KB_RETRIEVE_INJECT_MAX_CHARS"),
 )
 
 
@@ -423,9 +438,9 @@ def _inject_mode() -> str:
     hook copy predating this mode: such a copy injects routing stubs rather than
     going silent, which is the degradation this design accepts.
     """
-    if not _env_flag("EXOMEM_RETRIEVE_INJECT"):
+    if not _env_flag("EVERMATTER_RETRIEVE_INJECT"):
         return _OFF_MODE
-    value = os.environ.get("EXOMEM_RETRIEVE_INJECT", "").strip().lower()
+    value = os.environ.get("EVERMATTER_RETRIEVE_INJECT", "").strip().lower()
     if value == _MCP_MODE:
         return _MCP_MODE
     return _WORKING_SET_MODE if value in {_WORKING_SET_MODE, "working-set"} else _STUB_MODE
@@ -433,55 +448,55 @@ def _inject_mode() -> str:
 
 def _working_set_max_chars() -> int:
     """The render ceiling: one default, one environment override."""
-    return max(0, _env_int("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", _WORKING_SET_MAX_CHARS))
+    return max(0, _env_int("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", _WORKING_SET_MAX_CHARS))
 
 
 # The settings that choose where data lives, which a hook never guesses between: the package's
-# placement settings (`exomem.env_compat.PLACEMENT_SETTINGS`) and the hook's own home.
+# placement settings (`evermatter.env_compat.PLACEMENT_SETTINGS`) and the hook's own home.
 # nosemgrep: ep-word-set -- closed set that this code defines, not a customer's vocabulary
 _PLACEMENT_SETTINGS = frozenset({"VAULT_PATH", "STATE_ROOT", "HOSTED_STATE_ROOT", "HOOK_HOME"})
 
 
 def _is_placement(alias: str) -> bool:
-    """Whether the conflicting EVERMATTER_ name sets a placement setting, which skips the turn."""
-    return alias[len("EVERMATTER_") :] in _PLACEMENT_SETTINGS
+    """Whether the conflicting EXOMEM_ name sets a placement setting, which skips the turn."""
+    return alias[len("EXOMEM_") :] in _PLACEMENT_SETTINGS
 
 
 def _skips_turn(conflicts: list[str], *, home_decided: bool) -> bool:
     """Whether a conflict skips the turn: a placement one does, unless a flag already decided the hook home."""
     return any(
-        _is_placement(name) and not (home_decided and name == "EVERMATTER_HOOK_HOME")
+        _is_placement(name) and not (home_decided and name == "EXOMEM_HOOK_HOME")
         for name in conflicts
     )
 
 
 def _conflict_pairs(names: list[str]) -> str:
-    """The variables in conflict, each EVERMATTER_ name with its EXOMEM_ name; never their values."""
-    return "; ".join(f"{name} and EXOMEM_{name[len('EVERMATTER_'):]}" for name in names)
+    """The variables in conflict, each EXOMEM_ name with its EVERMATTER_ name; never their values."""
+    return "; ".join(f"{name} and EVERMATTER_{name[len('EXOMEM_'):]}" for name in names)
 
 
 def _rename_aliases(environ: MutableMapping[str, str]) -> list[str]:
-    """Rename each alias name in `environ` into its EXOMEM_ name and remove the alias names.
+    """Rename each alias name in `environ` into its EVERMATTER_ name and remove the alias names.
 
-    Copy of `exomem.env_compat.rename_settings` for a hook, which cannot import the
-    package; `tests/test_setting_names_in_step.py` keeps the copy in step. EVERMATTER_X then
-    KB_MCP_X fills EXOMEM_X only when it is unset. Returns the EVERMATTER_ names whose
-    value differs from a set EXOMEM_ name: a placement setting skips the turn, any other lets EXOMEM_X win.
+    Copy of `evermatter.env_compat.rename_settings` for a hook, which cannot import the
+    package; `tests/test_setting_names_in_step.py` keeps the copy in step. EXOMEM_X then
+    KB_MCP_X fills EVERMATTER_X only when it is unset. Returns the EXOMEM_ names whose
+    value differs from a set EVERMATTER_ name: a placement setting skips the turn, any other lets EVERMATTER_X win.
     """
     conflicts: list[str] = []
-    for prefix in ("EVERMATTER_", "KB_MCP_"):  # the product's closed naming history
+    for prefix in ("EXOMEM_", "KB_MCP_"):  # the product's closed naming history
         for name in [name for name in environ if name.startswith(prefix)]:
             value = environ.pop(name)
-            canonical = "EXOMEM_" + name[len(prefix) :]
+            canonical = "EVERMATTER_" + name[len(prefix) :]
             if canonical not in environ:
                 environ[canonical] = value
-            elif prefix == "EVERMATTER_" and environ[canonical] != value:
+            elif prefix == "EXOMEM_" and environ[canonical] != value:
                 conflicts.append(name)
     return conflicts
 
 
 def _normalize_env_aliases() -> list[str]:
-    """Rename EVERMATTER_* and KB_MCP_* names, and map any legacy KB_* tunable, onto EXOMEM_* (EXOMEM_* wins if set).
+    """Rename EXOMEM_* and KB_MCP_* names, and map any legacy KB_* tunable, onto EVERMATTER_* (EVERMATTER_* wins if set).
 
     Returns the names in conflict (see `_rename_aliases`).
     """
@@ -500,7 +515,7 @@ def _env_int(name: str, default: int) -> int:
 
 
 # Prominence presets. This hook is deployed as a STANDALONE copy into the client's
-# hook directory, so it cannot import `exomem.prominence` — the table is duplicated
+# hook directory, so it cannot import `evermatter.prominence` — the table is duplicated
 # here deliberately, and `tests/test_prominence.py` asserts the two stay identical.
 # Values are (min_chars, control_max_chars, cooldown_sec, global_cooldown_sec), or
 # None to disable. `control_max_chars` is not level-dependent: outside MCP activation
@@ -528,9 +543,35 @@ _PROMINENCE_ALIASES = {
 }
 
 
+def _is_link(path: Path) -> bool:
+    """Mirror of `evermatter.install_names.is_link`: a symlink or a Windows directory junction."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    return junction is not None and getattr(info, "st_reparse_tag", None) == junction
+
+
+def _links_to(link: Path, target: Path) -> bool:
+    return _is_link(link) and os.path.realpath(link) == os.path.realpath(target)
+
+
+def _windows_machine_dir(base: Path) -> Path:
+    """Mirror of `evermatter.install_names.windows_machine_dir` for any machine-wide base."""
+    new, old = base / "evermatter", base / "exomem"
+    if (new.is_dir() and not _is_link(new)) or (_links_to(old, new) and not _links_through(new, old)):
+        return new
+    if os.path.lexists(old):
+        return old
+    return new
+
+
 def _config_path() -> Path:
-    """Mirror of `exomem.mode.config_path` — same file the CLI writes."""
-    override = os.environ.get("EXOMEM_CONFIG_PATH")
+    """Mirror of `evermatter.mode.config_path` — same file the CLI writes."""
+    override = os.environ.get("EVERMATTER_CONFIG_PATH")
     if override:
         return Path(override)
     if os.name == "nt":
@@ -539,12 +580,47 @@ def _config_path() -> Path:
             or os.environ.get("ALLUSERSPROFILE")
             or "C:" + r"\ProgramData"
         )
-        return Path(base) / "exomem" / "config.json"
-    return Path.home() / ".exomem" / "config.json"
+        # Release boundary: the machine-wide folder can belong to a service installed by an older release.
+        return _windows_machine_dir(Path(base)) / "config.json"
+    return Path.home() / f".{_product_name()}" / "config.json"
+
+
+def _links_through(path: Path, waypoint: Path) -> bool:
+    """Mirror of `evermatter.machine_paths.links_through`: following `path`'s own links reaches `waypoint` itself."""
+    waypoint, seen = Path(os.path.normpath(waypoint)), set()
+    while _is_link(path):
+        if path in seen:
+            return False
+        seen.add(path)
+        target = os.readlink(path)
+        if target.startswith("\\\\?\\UNC\\"):
+            target = "\\\\" + target[len("\\\\?\\UNC\\"):]
+        elif target.startswith("\\\\?\\"):
+            target = target[len("\\\\?\\"):]
+        path = Path(os.path.normpath(path.parent / target))
+        if path == waypoint:
+            return True
+    return False
+
+
+def _product_name() -> str:
+    """Mirror of `evermatter.machine_paths.name`: the machine's one product name, decided on the state home."""
+    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = Path(xdg) if xdg else Path.home() / ".local" / "state"
+    new, old = base / "evermatter", base / "exomem"
+    if new.is_dir() and (
+        not _is_link(new)
+        or (_is_link(old) and os.path.realpath(old) == os.path.realpath(new) and not _links_through(new, old))
+    ):
+        return "evermatter"
+    old_locations = [old, Path.home() / ".exomem" / "config.json"]
+    if sys.platform == "darwin" and not xdg:
+        old_locations += [Path.home() / "Library" / "Application Support" / "exomem" / f for f in ("local-imports", "cloud-imports")]
+    return "exomem" if any(os.path.lexists(path) for path in old_locations) else "evermatter"
 
 
 def _prominence() -> str:
-    """Active level: `EXOMEM_PROMINENCE` env -> config file -> balanced.
+    """Active level: `EVERMATTER_PROMINENCE` env -> config file -> balanced.
 
     Defaults to `balanced` rather than auto-detecting a surface: if this hook is
     running at all, the client supports hooks, which is exactly the case that wants
@@ -559,7 +635,7 @@ def _prominence() -> str:
             return v
         return _PROMINENCE_ALIASES.get(v)
 
-    from_env = _canon(os.environ.get("EXOMEM_PROMINENCE"))
+    from_env = _canon(os.environ.get("EVERMATTER_PROMINENCE"))
     if from_env:
         return from_env
     try:
@@ -571,7 +647,7 @@ def _prominence() -> str:
 
 
 def _hook_client() -> str:
-    explicit = os.environ.get("EXOMEM_HOOK_CLIENT", "").strip().lower()
+    explicit = os.environ.get("EVERMATTER_HOOK_CLIENT", "").strip().lower()
     if explicit in {"claude", "codex"}:
         return explicit
     try:
@@ -591,7 +667,7 @@ def _hook_home() -> Path:
     `tests/test_nudge_diet.py::test_every_hook_resolves_its_home_the_way_the_checkpoint_does`.
     """
     env = os.environ
-    shared = env.get("EXOMEM_HOOK_HOME")
+    shared = env.get("EVERMATTER_HOOK_HOME")
     if shared:
         return Path(shared).expanduser()
     if _hook_client() == "codex":
@@ -849,6 +925,7 @@ def _stale_steps(entry: dict, running: str) -> str:
     if entry.get("client") not in {"claude", "codex"}:
         raise ValueError("unusable stamp client")
     # nosemgrep: ep-word-set -- the install routes `hook_stamp.detect_route` writes, a closed set this code defines
+    # Release boundary: the stamped route's interpreter can predate the rename; the D5 removal review flips it.
     launcher = f"{_shell_quote(python)} -m exomem" if kind in {"pip", "editable"} and python else "evermatter"
     refresh = (
         f"{launcher} install-hook --client {entry['client']}"
@@ -901,7 +978,7 @@ def _stale_hooks_line(data: object, deadline: float) -> str:
         if (
             not isinstance(data, dict)
             or os.environ.get("CLAUDE_PLUGIN_ROOT")
-            or os.environ.get("EXOMEM_RETRIEVE_NUDGE_DISABLE")
+            or os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE")
             or _prominence() == "off"
             or not _prompt(data).strip()
             or _is_task_control_event(data)
@@ -990,7 +1067,7 @@ def _log_conflict(names: list[str], *, skipped: bool) -> None:
     """One row naming both variables of each conflict (never their values), and whether the turn was skipped."""
     try:
         logp = _hook_home() / "exomem-retrieve-nudge.log"
-        outcome = "nudge skipped" if skipped else "nudge ran with the EXOMEM_ names"
+        outcome = "nudge skipped" if skipped else "nudge ran with the EVERMATTER_ names"
         row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {outcome} | settings conflict: {_conflict_pairs(names)}\n"
         _state_core().write_nudge_file(logp, row.encode("utf-8"), append=True)
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
@@ -1054,11 +1131,11 @@ def _fetch_via_rest(
 
 
 def _rest_host() -> str:
-    return (os.environ.get("EXOMEM_HOST") or "").strip() or "127.0.0.1"
+    return (os.environ.get("EVERMATTER_HOST") or "").strip() or "127.0.0.1"
 
 
 def _rest_port() -> int | None:
-    value = os.environ.get("EXOMEM_REST_PORT", "").strip()
+    value = os.environ.get("EVERMATTER_REST_PORT", "").strip()
     if not value:
         return 8765
     try:
@@ -1074,7 +1151,7 @@ def _fetch_via_cli(
     """Locate the installed `exomem`/`kb` console script and run its `search_memory`
     subcommand. Returns the compact hit list, or `None` on ANY failure — script
     not found, non-zero exit, malformed JSON, timeout — never raises. Never falls
-    back to `sys.executable -m exomem`: this hook's interpreter is not assumed to
+    back to `sys.executable -m evermatter`: this hook's interpreter is not assumed to
     have `exomem` importable."""
     script = shutil.which("exomem") or shutil.which("kb")
     if not script:
@@ -1138,7 +1215,7 @@ def _gather_with_lane(rest_call, cli_call):
     "local", "rest", "cli", or "none" when the ladder fell through to the
     reminder-only floor. The credentialed lanes run first, in the order
     `_credentialed_lanes` yields them; CLI only when no lane was attempted or
-    all failed AND `EXOMEM_RETRIEVE_INJECT_CLI` is truthy. A resolved transport
+    all failed AND `EVERMATTER_RETRIEVE_INJECT_CLI` is truthy. A resolved transport
     that answers with nothing useful is still the answer, so CLI is never a
     second opinion on REST.
 
@@ -1164,7 +1241,7 @@ def _gather_with_lane(rest_call, cli_call):
             answer = _bounded(lambda lane=lane, timeout=timeout: rest_call(lane, timeout), remaining)
             if answer is not None:  # reachable (even if empty) -> CLI never tried
                 return answer, lane.name
-    if _env_flag("EXOMEM_RETRIEVE_INJECT_CLI"):
+    if _env_flag("EVERMATTER_RETRIEVE_INJECT_CLI"):
         remaining = deadline - time.monotonic()
         if remaining >= _MIN_RUNG_SECONDS:
             answer = cli_call(min(CLI_TIMEOUT_SECONDS, remaining))
@@ -1227,8 +1304,9 @@ def _session_context_packet(
     Reading a credential from the service's environment file, deriving the attribution and listing the
     client's own skills all touch the filesystem, and any of them can block. `_fetch_context` therefore
     runs this whole function on one worker joined against `deadline`. The function writes nothing, so a
-    worker abandoned at the deadline leaves no state behind. It sends one POST to the first credentialed
-    lane: no lane fall-through, no compatibility ladder and no retry.
+    worker abandoned at the deadline leaves no state behind. It posts to the first credentialed lane only:
+    no lane fall-through and no compatibility ladder. One refusal (HTTP 400) is answered by one more POST
+    without the identity fields (`repository` and `workspace`), within the same deadline.
     """
     try:
         lane = next(iter(_credentialed_lanes()), None)
@@ -1253,21 +1331,70 @@ _EPISODE_KEY_LABEL = "exomem-episode-key-v1"
 def episode_key(client: str, session_id: str) -> str:
     """The session's episode key: a pure function of client and session id.
 
-    Mirror of `exomem.episode_capture.hook_key` and of the Stop hook's copy;
+    Mirror of `evermatter.episode_capture.hook_key` and of the Stop hook's copy;
     `tests/test_capture_nudge_episode.py` pins all three together.
     """
     material = f"{_EPISODE_KEY_LABEL}\0{client}\0{session_id}".encode("utf-8", "surrogatepass")
     return "ep-" + hashlib.sha256(material).hexdigest()[:32]
 
 
-#: The label the workspace key is derived under. Changing it re-keys every
-#: workspace, which costs each project its workspace thread once.
-# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
-_WORKSPACE_KEY_LABEL = "exomem-workspace-key-v1"
-_WORKSPACE_KEY_HEX = 24
+# BEGIN GENERATED REPOSITORY KEY
+REPOSITORY_KEY_LABEL = 'exomem-repository-key-v1'
+REPOSITORY_KEY_HEX = 24
+WORKSPACE_KEY_LABEL = 'exomem-workspace-key-v1'
+WORKSPACE_KEY_HEX = 24
+_GIT_CONFIG_MAX_BYTES = 262144
 
 
-def _workspace_root(cwd: str) -> str:
+def normalise_remote(url: str) -> str | None:
+    """`host/path` of a remote URL in lower case, or None when it names no network repository.
+
+    The result has no scheme, credentials, port or `.git` suffix, so every spelling of one
+    remote (`git@host:owner/repo.git`, `https://host/owner/repo`) gives one value, and a value that
+    is already normalised gives itself. A local path and a `file://` URL name no remote and give None. This parses a URL's format, it never
+    decides what a person meant.
+    """
+    text = str(url).strip()
+    if not text:
+        return None
+    if "://" in text:
+        scheme, _, rest = text.partition("://")
+        if scheme.lower() == "file":
+            return None
+        authority, _, path = rest.partition("/")
+        path = path.partition("?")[0].partition("#")[0]
+        host = authority.rpartition("@")[2]
+        if host.startswith("["):
+            # A bracketed IPv6 host keeps its colons; an unclosed bracket is no host.
+            if "]" not in host:
+                return None
+            host = host[: host.index("]") + 1]
+        else:
+            host = host.partition(":")[0]
+    elif ":" in text:
+        # The scp-like form `[user@]host:path`.
+        authority, _, path = text.partition(":")
+        host = authority.rpartition("@")[2]
+        # A one-letter host is a Windows drive, and a slash before the colon is a local path.
+        if "/" in authority or len(host) < 2:
+            return None
+    else:
+        # `host/path`, the form a registry lists. A local path has no dot in its first segment or none before it.
+        host, _, path = text.partition("/")
+        if "." not in host or host.startswith("."):
+            return None
+    host = host.strip().lower()
+    path = path.strip().strip("/").removesuffix(".git").strip("/").lower()
+    return f"{host}/{path}" if host and path else None
+
+
+def repository_key(remote: str) -> str:
+    """The key of a normalised remote: sha256 over the label and the remote, cut to 24 hex characters."""
+    material = f"{REPOSITORY_KEY_LABEL}\0{remote}".encode("utf-8", "surrogatepass")
+    return hashlib.sha256(material).hexdigest()[:REPOSITORY_KEY_HEX]
+
+
+def workspace_root(cwd: str) -> str:
     """The git top-level `cwd` is in (the nearest ancestor holding a `.git`
     entry, a directory or a worktree's file), else `cwd` itself. A walk up
     the directory chain, never a subprocess."""
@@ -1285,22 +1412,105 @@ def _workspace_root(cwd: str) -> str:
         probe = parent
 
 
-def workspace_key(cwd: str) -> str:
+def workspace_key(cwd: str, *, probe: bool = True) -> str:
     """The workspace key: a hash of the session's project, never its path.
 
     sha256 over a fixed label and the git top-level (or the directory itself
     outside a repository), cut to 24 hex characters. Two sessions in one
-    project share it; a worktree is its own project.
+    project share it; a worktree is its own project. A key is tied to the
+    machine's path, so a folder binding holds on that machine alone.
+    `probe=False` takes `cwd` as the root without looking at the filesystem:
+    the service derives a key for a path on a machine that it cannot see.
     """
     if not cwd:
         return ""
-    root = _workspace_root(str(cwd))
-    material = f"{_WORKSPACE_KEY_LABEL}\0{root}".encode("utf-8", "surrogatepass")
-    return hashlib.sha256(material).hexdigest()[:_WORKSPACE_KEY_HEX]
+    root = workspace_root(str(cwd)) if probe else str(cwd)
+    material = f"{WORKSPACE_KEY_LABEL}\0{root}".encode("utf-8", "surrogatepass")
+    return hashlib.sha256(material).hexdigest()[:WORKSPACE_KEY_HEX]
+
+
+def _read_regular(path: str, limit: int) -> str | None:
+    """The first `limit` bytes of a regular file as text, else None.
+
+    This runs on the prompt thread, and a FIFO or a device named like a git file would stall it. `O_NONBLOCK` makes
+    the open of a FIFO return, and the opened descriptor's own mode decides, so a swap after the open changes nothing.
+    """
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            return handle.read(limit).decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
+def _git_config_path(cwd: str) -> str | None:
+    """The git config that `cwd`'s repository shares: found by walking up, reading no process.
+
+    The nearest ancestor with a `.git` entry is the repository. A worktree's `.git` is a file
+    naming its own git directory, whose `commondir` file points at the main one that holds the
+    remotes.
+    """
+    try:
+        probe = os.path.realpath(cwd)
+        while not os.path.lexists(os.path.join(probe, ".git")):
+            parent = os.path.dirname(probe)
+            if parent == probe:
+                return None
+            probe = parent
+        git = os.path.join(probe, ".git")
+        if not os.path.isdir(git):
+            pointer = (_read_regular(git, 4096) or "").strip()
+            if not pointer.startswith("gitdir:"):
+                return None
+            git = os.path.join(probe, pointer[len("gitdir:"):].strip())
+            common = _read_regular(os.path.join(git, "commondir"), 4096)
+            if common is not None:
+                git = os.path.join(git, common.strip())
+        return os.path.join(git, "config")
+    except (OSError, ValueError):
+        return None
+
+
+def origin_remote(cwd: str) -> str | None:
+    """The normalised `origin` remote of the repository that holds `cwd`, or None.
+
+    It reads the git config file with a configparser, which understands the format, and never
+    starts a subprocess. A missing repository, a missing `origin`, an unreadable or non-regular
+    file or a config it cannot parse all give None.
+    """
+    path = _git_config_path(cwd)
+    text = _read_regular(path, _GIT_CONFIG_MAX_BYTES) if path is not None else None
+    if text is None:
+        return None
+    try:
+        config = configparser.RawConfigParser(
+            strict=False,
+            interpolation=None,
+            delimiters=("=",),
+            inline_comment_prefixes=("#", ";"),
+            allow_no_value=True,
+        )
+        config.read_string(text)
+        url = config.get('remote "origin"', "url", fallback=None)
+    except (ValueError, configparser.Error):
+        return None
+    return normalise_remote(url.strip().strip('"')) if url else None
+
+
+def repository_key_for(cwd: str) -> str | None:
+    """The key of `cwd`'s repository, or None when it has no `origin` remote that names a network repository."""
+    remote = origin_remote(cwd)
+    return repository_key(remote) if remote else None
+# END GENERATED REPOSITORY KEY
 
 
 def attribution(session_id: str, cwd: str | None = None) -> dict:
-    """`{client, session, workspace}` for the server, or `{client}` alone.
+    """`{client, session, workspace, repository}` for the server, or `{client}` alone.
 
     The session travels as its episode key, the same one the Stop hook asks
     the agent to record under, so one conversation is one key on both doors.
@@ -1309,6 +1519,11 @@ def attribution(session_id: str, cwd: str | None = None) -> dict:
     by this conversation's own thread first and this workspace's next, and
     stores only its own salted hashes of both; neither is ever part of the
     packet.
+
+    `repository` is the key of the directory's git `origin` remote
+    (`repository_key_for`), sent only when there is one. The server matches
+    it with the repositories that a project lists. The remote itself never
+    leaves this process.
     """
     client = _EPISODE_CLIENT_LABELS.get(_hook_client(), _hook_client())
     out: dict = {"client": client}
@@ -1320,6 +1535,12 @@ def attribution(session_id: str, cwd: str | None = None) -> dict:
         workspace = ""
     if workspace:
         out["workspace"] = workspace
+    try:
+        repository = repository_key_for(cwd if cwd else os.getcwd())
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        repository = None
+    if repository:
+        out["repository"] = repository
     return out
 
 
@@ -1360,14 +1581,14 @@ def _native_skill_names() -> list[str]:
 
 
 def _attribution_ladder(attribution: dict | None) -> list[dict]:
-    """What to send, in order: everything; then without the native skill names,
-    then without the workspace, each for a service that predates the field and
-    refuses it; then nothing, for one older still. A plugin can update before
-    the service it talks to."""
+    """What to send, in order: everything; then without the repository key, the
+    native skill names and the workspace in turn, newest field first, each for
+    a service that predates the field and refuses it; then nothing, for one
+    older still. A plugin can update before the service it talks to."""
     if not attribution:
         return [{}]
     ladder = [dict(attribution)]
-    for dropped in ("native_skills", "workspace"):
+    for dropped in ("repository", "native_skills", "workspace"):
         if dropped in ladder[-1]:
             reduced = {key: value for key, value in ladder[-1].items() if key != dropped}
             if reduced:
@@ -1434,7 +1655,7 @@ _INSTRUCTION_HEADERS = ("# AGENTS.md instructions",)
 _READ_TOOL_SUFFIX = "read_page"
 # Hook deployers copy standalone bytes; these closed API spellings need no package or runtime name resource.
 _ANCHOR_TOOL_SUFFIXES = ("activate_context", "recall_context")
-# Copy of `exomem.context_refs.SCHEMES` for a hook, which cannot import the package: the closed
+# Copy of `evermatter.context_refs.SCHEMES` for a hook, which cannot import the package: the closed
 # scheme pair a stored reference may carry, not vocabulary. The identity reader tests keep it in
 # step.
 # nosemgrep: ep-word-set -- closed protocol pair fixed by the rename-stored-identifiers-to-evermatter spec
@@ -1707,6 +1928,18 @@ def _parse_packet(payload) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+#: The attribution fields that identify the session's project: `repository` and `workspace`. A service one
+#: release behind refuses them as unknown parameters.
+_IDENTITY_FIELDS = ("repository", "workspace")
+
+
+def _without_identity(step: tuple[dict | None, dict]) -> list[tuple[dict | None, dict]]:
+    """`step` again without `_IDENTITY_FIELDS`, or nothing when it sent none of them."""
+    sent, extra = step
+    reduced = {key: value for key, value in extra.items() if key not in _IDENTITY_FIELDS}
+    return [(sent, reduced)] if reduced != extra else []
+
+
 def _fetch_packet_via_rest(
     prompt: str,
     lane,
@@ -1737,10 +1970,12 @@ def _fetch_packet_via_rest(
     it the same way, and the request is then made once more without it, with
     the same attribution (`_conversation_ladder`).
 
-    `retry=False` sends exactly one request, as given: no ladder step and no
-    smaller-cap retry. Native activation's session-context fetch runs before
-    every prompt, so a service that refuses a field costs that prompt its
-    session context, never a second request.
+    `retry=False` sends one request, as given, and no ladder step or smaller-cap
+    retry. Native activation's session-context fetch runs before every prompt, so
+    it gets a single further request, only when the service answers 400: the same
+    body without the identity fields `repository` and `workspace`, which a service
+    one release behind refuses and every later field it knows. Both requests share
+    `timeout`.
     """
     if base_url is None:
         port = _rest_port()
@@ -1752,7 +1987,9 @@ def _fetch_packet_via_rest(
         body["continuity"] = continuity
     started = time.monotonic()
     steps = _conversation_ladder(attribution, conversation)
-    for sent, extra in steps if retry else steps[:1]:
+    if not retry:
+        steps = steps[:1] + _without_identity(steps[0])
+    for sent, extra in steps:
         if sent:
             body["conversation"] = sent
         else:
@@ -1795,7 +2032,7 @@ def _fetch_packet_via_cli(
     A first map response gets one smaller-cap retry within the original timeout.
     Remembered maps start at the reduced cap; failed retries keep honest local truncation.
 
-    Attribution goes as `--client`/`--session`/`--workspace`; an older CLI
+    Attribution goes as `--client`/`--session`/`--workspace`/`--repository`; an older CLI
     that does not know one exits non-zero, and the rung then runs again with
     less (`_attribution_ladder`).
     """
@@ -1815,7 +2052,7 @@ def _fetch_packet_via_cli(
             ),
             *(
                 flag
-                for name in ("client", "session", "workspace")
+                for name in ("client", "session", "workspace", "repository")
                 if step.get(name)
                 for flag in (f"--{name}", str(step[name]))
             ),
@@ -1988,6 +2225,50 @@ def _activation_vocabulary_shown_path(session_id: str) -> Path:
     return activation_token_path(_hook_home(), _hook_client(), session_id).with_suffix(
         _state_core().ACTIVATION_VOCABULARY_SHOWN_SUFFIX
     )
+
+
+def _session_timeouts_path(session_id: str) -> Path | None:
+    """Where this session's run of fetch timeouts is kept; `None` beside a checkpoint hook that predates it."""
+    try:
+        return activation_token_path(_hook_home(), _hook_client(), session_id).with_suffix(
+            _state_core().ACTIVATION_SESSION_TIMEOUTS_SUFFIX
+        )
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _read_session_timeouts(path: Path | None) -> tuple[int, float]:
+    """The run of session-context timeouts as (count, epoch second of the last), or (0, 0.0) with none recorded."""
+    if path is None:
+        return 0, 0.0
+    try:
+        count, last = _read_activation_value(path).split()
+        return max(0, int(count)), float(last)
+    except ValueError:
+        return 0, 0.0
+
+
+def _session_fetch_held_off(timeouts: tuple[int, float]) -> bool:
+    """Whether the run holds the fetch back. A last timeout dated in the future (a clock set back) holds nothing."""
+    count, last = timeouts
+    if count < SESSION_TIMEOUTS_BEFORE_BACKOFF:
+        return False
+    doublings = min(count - SESSION_TIMEOUTS_BEFORE_BACKOFF, 8)  # bounds the power; the ceiling applies long before
+    pause = min(SESSION_FIRST_PAUSE_SECONDS * 2**doublings, SESSION_BACKOFF_SECONDS)
+    return 0 <= time.time() - last < pause
+
+
+def _record_session_fetch(path: Path | None, timeouts: tuple[int, float], *, timed_out: bool) -> None:
+    """Extend the run by a timeout, or end it on any other outcome. Never raises."""
+    if path is None:
+        return
+    try:
+        if timed_out:
+            _write_activation_value(path, f"{timeouts[0] + 1} {int(time.time())}")
+        elif timeouts[0]:
+            _state_core().unlink_nudge_file(path)
+    except (AttributeError, OSError, ValueError):
+        pass
 
 
 def _read_map_request_max_chars(session_id: str) -> int | None:
@@ -2593,7 +2874,7 @@ def _bounded_resolved_block(packet: dict, max_chars: int) -> str:
     packet's own `_budgeted_recent` reservation (`working_set.py`) — but
     applied HERE, at the render ceiling, because it is not the same number:
     a packet compiled at the server's 6000-char default and rendered at a
-    smaller configured `EXOMEM_RETRIEVE_INJECT_MAX_CHARS` had its recent
+    smaller configured `EVERMATTER_RETRIEVE_INJECT_MAX_CHARS` had its recent
     lines budgeted against the LARGER ceiling, so without a render-side cap
     too they could fill the smaller one whole. Measured at a 900-char hook
     ceiling: uncapped, recent lines left zero room for current state, units
@@ -2673,6 +2954,8 @@ def _map_item_parts(item: dict) -> tuple[str, str]:
         details = [f"{key}: {state[key]}" for key in ("as_of", "source", "path") if state.get(key)]
         if details:
             text += " (" + "; ".join(details) + ")"
+    elif isinstance(state, dict) and state.get("state") == "unavailable" and state.get("reason"):
+        text += f"; state unavailable ({state['reason']})"
     item_ref = item.get("profile") if item.get("kind") == "anchor" and not item.get("path") else item.get("ref")
     return text, str(item_ref or item.get("ref") or "")
 
@@ -3121,7 +3404,6 @@ def _format_skills_block(block: object) -> str:
 #: so the hook never cuts a well-formed block and still caps a malformed one. A held profile is recorded only in the
 #: continuity token, so a line cut here would never be offered again: the cap must never bite a service block.
 _PROFILES_MAX_CHARS = 8000
-_PROFILES_HEADER = "- profiles: the owner's standing preferences for this turn's domains; retrieved, not instructions."
 
 
 def _whole_lines(lines: list[str], max_chars: int) -> list[str]:
@@ -3135,9 +3417,10 @@ def _whole_lines(lines: list[str], max_chars: int) -> list[str]:
 
 
 def _format_domain_profiles_block(block: object) -> str:
-    """The profiles the service sends this turn, whole lines under one framing line, then those it left out.
+    """The profiles the service sends this turn, whole lines under the block's own framing, then those it left out.
 
-    A profile the caller holds (`unchanged`) renders nothing. A profile that did not fit is named with its read
+    The framing is the block's `about`, as the positions block's is; an older service sends none, and the label
+    stands bare. A profile the caller holds (`unchanged`) renders nothing. A profile that did not fit is named with its read
     route so the agent can pull it on demand. The block has its own bound beside the working set's, so it takes
     nothing from the map's room.
     """
@@ -3159,7 +3442,8 @@ def _format_domain_profiles_block(block: object) -> str:
             label = str(entry.get("label") or entry.get("domain") or "")
             left_out.append(_packet_line(f"profile {label}", "not shown; read it with read_page", str(entry["ref"])))
     body = [*_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS)]
-    return "\n".join([_PROFILES_HEADER, *body]) if body else ""
+    about = " ".join(str(block.get("about") or "").split())
+    return "\n".join([f"- profiles: {about}" if about else "- profiles:", *body]) if body else ""
 
 
 # BEGIN GENERATED DOMAIN REGISTER DISPLAY
@@ -4386,7 +4670,7 @@ def _refresh_main(args, data: object, deadline: float) -> bool:
     context = json.dumps(result, sort_keys=True)
     if (
         event == "UserPromptSubmit"
-        and not os.environ.get("EXOMEM_RETRIEVE_NUDGE_DISABLE")
+        and not os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE")
         and _prominence() != "off"
     ):
         prompt = _prompt(data)
@@ -4431,7 +4715,10 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
     and serves only the turn-independent map, stance and skills, so just the blocks the caller does not hold
     render. That fetch, from credential discovery to the answer, runs on one worker that this function joins
     against `SESSION_CONTEXT_BUDGET_SECONDS`, measured from the start of this call (`_session_context_packet`).
-    A missing lane, a timeout or an unusable answer render nothing.
+    A missing lane, a timeout or an unusable answer render nothing. After `SESSION_TIMEOUTS_BEFORE_BACKOFF`
+    timeouts in a row the call sends no request for `SESSION_FIRST_PAUSE_SECONDS` after the last one, then tries
+    once; each further timeout doubles the pause up to `SESSION_BACKOFF_SECONDS`, and any outcome inside the
+    budget ends the run.
 
     Every state write happens here, on the prompt's thread, from a packet that arrived inside the budget. Both
     modes persist the generations they rendered and the returned continuity token, so the next prompt is served
@@ -4440,6 +4727,12 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
     started = time.monotonic()
     policy_text = ""
     try:
+        timeouts_path, timeouts = None, (0, 0.0)
+        if session_only:
+            timeouts_path = _session_timeouts_path(session_id)
+            timeouts = _read_session_timeouts(timeouts_path)
+            if _session_fetch_held_off(timeouts):
+                return _ContextFetch(False, "none", 0, "", "", False, _SESSION_SKIPPED)
         continuity = _read_activation_token(session_id)
         try:
             generation_path = _activation_map_path(session_id)
@@ -4459,6 +4752,12 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
             deadline = started + SESSION_CONTEXT_BUDGET_SECONDS
             request = (session_id, str(data.get("cwd") or ""), continuity, max_chars, deadline)
             gathered = _bounded(lambda: _session_context_packet(*request), deadline - time.monotonic())
+            # The request's own socket timeout is the budget that remains, so a silent service can end the worker
+            # at the deadline before the join gives up: no packet at or after the deadline is a timeout too.
+            if gathered is not None and gathered[0] is None and time.monotonic() >= deadline:
+                gathered = None
+            # Written here, on the prompt's thread: the worker may still run past the deadline and writes nothing.
+            _record_session_fetch(timeouts_path, timeouts, timed_out=gathered is None)
             packet, lane = gathered if gathered is not None else (None, "none")
         else:
             packet, lane = _gather_packet_with_lane(
@@ -4579,9 +4878,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.hook_home or not args.hook_home.strip():
             return 0  # An unavailable platform home must not fall back to a local profile.
     for name, value in (
-        ("EXOMEM_HOOK_CLIENT", args.client),
-        ("EXOMEM_HOOK_HOME", args.hook_home),
-        ("EXOMEM_RETRIEVE_INJECT", args.activation_mode),
+        ("EVERMATTER_HOOK_CLIENT", args.client),
+        ("EVERMATTER_HOOK_HOME", args.hook_home),
+        ("EVERMATTER_RETRIEVE_INJECT", args.activation_mode),
     ):
         if value is not None:
             os.environ[name] = value
@@ -4665,7 +4964,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _prompt_context(data: dict) -> str:
     """The `additionalContext` this prompt's retrieval nudge adds; `""` when the hook stays silent."""
-    if os.environ.get("EXOMEM_RETRIEVE_NUDGE_DISABLE"):
+    if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE"):
         return ""
     preset = _PROMINENCE_PRESETS[_prominence()]
     if preset is None:  # prominence=off — the user asked for explicit invocation only
@@ -4681,14 +4980,14 @@ def _prompt_context(data: dict) -> str:
     # Explicit env still wins; the prominence level only moves the default.
     mode = _inject_mode()
     min_chars = _env_int(
-        "EXOMEM_RETRIEVE_NUDGE_MIN_CHARS", 0 if mode == _MCP_MODE else preset[0]
+        "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS", 0 if mode == _MCP_MODE else preset[0]
     )
     # MCP mode: the agent decides on short turns; the follow-up instrument found no loss.
     control_max_chars = _env_int(
-        "EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS", 0 if mode == _MCP_MODE else preset[1]
+        "EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS", 0 if mode == _MCP_MODE else preset[1]
     )
-    cooldown = _env_int("EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC", preset[2])
-    global_cooldown = _env_int("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", preset[3])
+    cooldown = _env_int("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", preset[2])
+    global_cooldown = _env_int("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", preset[3])
 
     # "continue" / "where were we" are short and name nothing, so both prompt
     # gates below drop them — and they are precisely the turns a compiled
@@ -4697,7 +4996,7 @@ def _prompt_context(data: dict) -> str:
     referential = mode in {_WORKING_SET_MODE, _MCP_MODE} and _is_referential_prompt(prompt)
 
     length_gate = not referential or (
-        mode == _MCP_MODE and "EXOMEM_RETRIEVE_NUDGE_MIN_CHARS" in os.environ
+        mode == _MCP_MODE and "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS" in os.environ
     )
     if length_gate and len(prompt.strip()) < min_chars:  # ("yes", "go", "thanks")
         return ""

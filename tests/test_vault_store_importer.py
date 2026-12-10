@@ -28,12 +28,21 @@ from hard_kill import KILLED, kill_self
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, migrate_apply
 from test_vault_store_projector import NOTES, commit, put, rows
 
-from exomem import commands, extraction_parts, file_watcher, held_operation, server_runtime
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, preview
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope, request_scope
-from exomem.vault_store import (
+from evermatter import (
+    commands,
+    extraction_parts,
+    file_watcher,
+    foreground_priority,
+    held_operation,
+    lexstore,
+    recall_policy,
+    server_runtime,
+)
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, preview
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.vault_store import (
     derivation,
     held,
     importer,
@@ -142,6 +151,147 @@ def test_an_outside_body_edit_with_an_intact_relations_block_is_imported(
     assert not rows(stored, "SELECT path FROM store_held")
 
 
+def test_an_outside_edit_in_a_variant_folder_gets_one_name_advice_item(
+    stored, writer, projecting, importing, monkeypatch
+):
+    """A person's spelling imports unchanged, with one review item naming the registered spelling."""
+    registered = f"{NOTES}/Research Food"
+    variant = f"{NOTES}/Research food"
+    existing = f"{registered}/Existing.md"
+    created = f"{variant}/Outside.md"
+    commit(writer, **put(existing, b"# Existing\n"))
+    assert projecting.run_pass().projected == 1
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 60)
+    person = b"# Outside\n\nA page saved in an editor.\n"
+    (stored / created).parent.mkdir(parents=True)
+    (stored / created).write_bytes(person)
+
+    assert importing.import_paths([created]).deferred == [created]
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    assert importing.import_paths([created]).imported == [created]
+    assert (stored / created).read_bytes() == person
+
+    with request_scope(owner_principal(surface="mcp")):
+        listed = commands.op_review_memory(stored, mode="attention", limit=50)
+    advice = [item for item in listed["items"] if "outside_name_advice" in item.get("categories", ())]
+
+    assert len(advice) == 1
+    assert advice[0]["path"] == created
+    assert any(
+        registered in reason["detail"]
+        for reason in advice[0]["reasons"]
+        if reason["category"] == "outside_name_advice"
+    )
+    assert (stored / created).read_bytes() == person
+
+    importing.import_paths([created])
+    with request_scope(owner_principal(surface="mcp")):
+        again = commands.op_review_memory(stored, mode="attention", limit=50)
+    assert [
+        item for item in again["items"] if "outside_name_advice" in item.get("categories", ())
+    ] == advice
+
+
+def meta_advice(root):
+    return rows(root, "SELECT key, value FROM store_meta WHERE key LIKE 'outside-name-advice/v1/%' ORDER BY key")
+
+
+def seed_advice(writer, rel, kind, suggested, term):
+    key, value = importer.name_advice._entry(rel, kind, suggested, term=term)
+    with writer.handle.transaction() as tx:
+        tx.execute(
+            "INSERT INTO store_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+    return key
+
+
+def test_an_outside_rename_with_folder_advice_defers_until_the_bytes_settle(
+    stored, writer, projecting, importing, monkeypatch
+):
+    """A rename updates the file's change time, so its advice waits for settled bytes, as a plain import does."""
+    registered = f"{NOTES}/Research Food"
+    variant = f"{NOTES}/Research food"
+    existing = f"{registered}/Existing.md"
+    commit(writer, **put(existing, b"# Existing\n"))
+    assert projecting.run_pass().projected == 1
+    moved = f"{variant}/Beta.md"
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 60)
+    (stored / variant).mkdir(parents=True)
+    (stored / BETA).rename(stored / moved)
+
+    report = importing.import_paths([BETA, moved])
+
+    assert sorted(report.deferred) == sorted([BETA, moved])
+    assert report.moved == {}
+    assert rows(stored, "SELECT path FROM store_pages WHERE path = ?", BETA) != []
+    assert rows(stored, "SELECT path FROM store_pages WHERE path = ?", moved) == []
+    assert meta_advice(stored) == []
+
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    again = importing.import_paths([BETA, moved])
+
+    assert again.moved == {moved: BETA}
+    assert rows(stored, "SELECT path FROM store_pages WHERE path = ?", moved) != []
+    assert any(
+        importer.name_advice.decode(value)["path"] == moved for _key, value in meta_advice(stored)
+    )
+
+
+def test_a_sweep_compacts_resolved_name_advice_and_keeps_unresolved_advice(
+    stored, writer, projecting, importing, monkeypatch
+):
+    registered = f"{NOTES}/Research Food"
+    variant = f"{NOTES}/Research food"
+    existing = f"{registered}/Existing.md"
+    created = f"{variant}/Outside.md"
+    commit(writer, **put(existing, b"# Existing\n"))
+    assert projecting.run_pass().projected == 1
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    (stored / created).parent.mkdir(parents=True)
+    (stored / created).write_bytes(b"# Outside\n")
+    assert importing.import_paths([created]).imported == [created]
+    resolved_keys = {key for key, _value in meta_advice(stored)}
+    assert resolved_keys
+    unresolved_key = seed_advice(writer, ALPHA, "folder", registered, NOTES)
+    (stored / created).rename(stored / registered / "Outside.md")
+
+    importing.sweep()
+
+    keys = {key for key, _value in meta_advice(stored)}
+    assert not keys & resolved_keys
+    assert unresolved_key in keys
+    from evermatter import audit
+
+    findings = audit._check_outside_name_advice(stored)
+    assert [finding.path for finding in findings] == [ALPHA]
+
+
+def test_a_sweep_compacts_at_most_sixty_four_resolved_name_advice_rows(stored, writer, importing):
+    keys = [
+        seed_advice(writer, f"{NOTES}/Gone{number:02d}.md", "folder", f"{NOTES}/Research Food", NOTES)
+        for number in range(70)
+    ]
+
+    importing.sweep()
+    left = {key for key, _value in meta_advice(stored)}
+    assert len(set(keys) - left) == 64
+    assert len(left) == 6
+
+    importing.sweep()
+    assert meta_advice(stored) == []
+
+
+def test_vocabulary_advice_names_the_registered_spelling(tmp_path):
+    body = b"---\ntitle: Trial\ntype: experiment\ndomain: fod\n---\n# Trial\n"
+
+    advice = importer.name_advice.vocabulary_advice(
+        tmp_path, "Knowledge Base/Notes/Trial.md", body
+    )
+
+    assert [importer.name_advice.decode(value)["suggested"] for _key, value in advice] == ["food"]
+
+
 def test_an_ordinary_editor_list_uses_no_projection_witness(stored, importing):
     path = stored / ALPHA
     edited_page = path.read_bytes() + b"\n- Notes \xc2\xb7 refer to section two\n"
@@ -150,6 +300,39 @@ def test_an_ordinary_editor_list_uses_no_projection_witness(stored, importing):
     assert importing.import_paths([ALPHA]).imported == [ALPHA]
     assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(edited_page,)]
     assert not rows(stored, "SELECT path FROM store_held")
+
+
+def test_a_periodic_sweep_reads_no_file_while_a_request_runs(stored, importing, monkeypatch):
+    """Hashing every owned file is CPU-bound Python: unyielded, it slowed every request (GIL)."""
+    path = stored / ALPHA
+    edited_page = path.read_bytes() + b"\nA line written in an outside editor.\n"
+    path.write_bytes(edited_page)
+    first_read = []
+    observe = importer.Importer._observe
+
+    def stamping(filesystem, rel, report, **options):
+        first_read.append(time.monotonic())
+        return observe(filesystem, rel, report, **options)
+
+    monkeypatch.setattr(importer.Importer, "_observe", staticmethod(stamping))
+    running, request_ended = threading.Event(), []
+
+    def request():
+        with foreground_priority.foreground():
+            running.set()
+            time.sleep(0.5)
+            request_ended.append(time.monotonic())
+
+    beside = threading.Thread(target=request, daemon=True)
+    beside.start()
+    assert running.wait(timeout=5)
+
+    # The sweep runs on this thread, which owns the test's store writer.
+    assert file_watcher.FileWatcher(stored, importer=importing)._sweep_store(seed=False) is True
+    beside.join(timeout=5)
+
+    assert first_read and first_read[0] >= request_ended[0]
+    assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(edited_page,)]
 
 
 def test_an_intact_relations_block_allows_an_authored_wikilink_to_its_target(
@@ -919,7 +1102,7 @@ def test_a_file_whose_rows_the_recall_policy_withholds_is_refreshed_once(
 ):
     """An importer that commits a refresh for the same bytes at every event or sweep, so that a
     file that has no rows by policy moves the store's revision without end."""
-    monkeypatch.setattr("exomem.recall_policy.admits_markdown_content", lambda *args: False)
+    monkeypatch.setattr("evermatter.recall_policy.admits_markdown_content", lambda *args: False)
     loose = stored / "Outside" / "Withheld.md"
     loose.parent.mkdir()
     loose.write_bytes(b"# Withheld\n\nA page that recall policy keeps out of the search rows.\n")
@@ -1000,6 +1183,28 @@ def test_a_sweep_refreshes_a_new_markdown_file_that_no_event_named(stored, impor
     assert cold_differences(stored, tmp_path) == ()
     assert swept.corpus_files >= 2 and swept.corpus_seconds > 0, "the walk's cost is reported"
     assert importing.sweep().refreshed == [], "a refreshed file is current: the next sweep is quiet"
+
+
+def test_a_sweep_walks_the_corpus_with_one_read_of_the_pages_that_the_store_holds(stored, importing, monkeypatch):
+    """A corpus walk that asks the store about each stored page on its own, so that a sweep of a large
+    vault opens a store reader per page, or one read that changes which files the walk keeps."""
+    walk = lexstore.corpus_paths
+    expected = sorted(walk(stored))  # each stored page asked on its own
+    asked, walks = [], []
+    stored_page = recall_policy._stored_page
+    monkeypatch.setattr(recall_policy, "_stored_page", lambda root, rel: asked.append(rel) or stored_page(root, rel))
+
+    def counted(root):
+        before = len(asked)
+        members = walk(root)
+        walks.append((sorted(members), asked[before:]))
+        return members
+
+    monkeypatch.setattr(lexstore, "corpus_paths", counted)
+
+    importing.sweep()
+
+    assert expected and walks == [(expected, [])]
 
 
 def test_a_sync_conflict_copy_of_an_unowned_file_gets_no_rows(stored, importing, tmp_path):
@@ -1329,7 +1534,7 @@ def test_the_service_gives_its_watcher_an_importer_only_for_a_store_mode_vault(
 ):
     """A service that sends a file-mode vault's events to the importer, or one that leaves a
     store-mode vault's events to the file-mode machinery."""
-    monkeypatch.delenv("EXOMEM_DISABLE_FILE_WATCHER", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_FILE_WATCHER", raising=False)
     assert server_runtime._create_file_watcher(vault)._importer is None
 
     assert migrate_apply(vault) == 0

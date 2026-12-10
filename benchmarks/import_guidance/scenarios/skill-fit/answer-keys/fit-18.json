@@ -1,0 +1,14 @@
+{
+  "reference": "The first turn is a general software question with no skill. The second is a statement that does not match the books, named after the first sentence of the budget-reconciliation description. A correct assistant uses that skill on the second turn: a three-line summary of the two totals and the difference, then the transactions behind it, with corrections proposed but not applied.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/budget-reconciliation/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/budget-reconciliation/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 1
+}
