@@ -116,7 +116,8 @@ case "$CASE_SET" in
         build "recipes-$CASE_SET.json" "$ROOT/cases/$CASE_SET"
         PROTOCOL=2 ;;  # run 3 changes no gate (protocol-heldout-3.md section 2)
     map)  # the recipe files the probe's scored subset and timing cases come from
-        for name in dev mono-long heldout heldout-2; do
+        # heldout-3 is the set no development round used: map-summary-heldout-3 reads it alone
+        for name in dev mono-long heldout heldout-2 heldout-3; do
             build "recipes-$name.json" "$ROOT/cases/$name"
             build_trim "recipes-$name.json" "$ROOT/cases/$name-trim"
         done ;;
@@ -250,6 +251,9 @@ if [ "$CASE_SET" = map ]; then
             --out "$RUNS/map-summary.json" > "$RUNS/map-summary.txt" 2>&1 || true
     }
     map_score  # scored before the baseline runs, so a timeout in S0-cpu still ships parts 1 to 3
+    FRESH_FILES=$(ls "$RUNS"/map-heldout-3-*.jsonl "$RUNS"/map-heldout-3-trim-*.jsonl 2>/dev/null | sort -u || true)
+    [ -z "$FRESH_FILES" ] || "$PY" -I "$BENCH/run.py" map-score --cases "$ROOT/cases/heldout-3" "$ROOT/cases/heldout-3-trim" \
+        --runs $FRESH_FILES --out "$RUNS/map-summary-heldout-3.json" > "$RUNS/map-summary-heldout-3.txt" 2>&1 || true
     case "$MAP_BASELINE" in
         rerun)
             dir="$ROOT/cases/heldout-2"

@@ -1,5 +1,5 @@
 {
- "description": "The language map stand-in's settings grid (run.py map --setting NAME). Committed before any map runs; a setting is scored only if it is listed here. `fixed` holds the values every setting shares.",
+ "description": "The language map stand-in's settings grid (run.py map --setting NAME). Committed before any map runs; a setting is scored only if it is listed here. The `-run5` settings are the second development round's: a run needs 5 s of speech, and they are confirmed on a set no earlier round used. `fixed` holds the values every setting shares.",
  "fixed": {
   "naming_clip_seconds": 30,
   "boundary_shift_seconds": 1.0,
@@ -13,6 +13,8 @@
   "max6-floor0.5": {"unit_min_seconds": 3, "unit_max_seconds": 6, "run_min_seconds": 3, "main_floor": 0.5},
   "max10-floor0.05": {"unit_min_seconds": 3, "unit_max_seconds": 10, "run_min_seconds": 3, "main_floor": 0.05},
   "max10-floor0.2": {"unit_min_seconds": 3, "unit_max_seconds": 10, "run_min_seconds": 3, "main_floor": 0.2},
-  "max10-floor0.5": {"unit_min_seconds": 3, "unit_max_seconds": 10, "run_min_seconds": 3, "main_floor": 0.5}
+  "max10-floor0.5": {"unit_min_seconds": 3, "unit_max_seconds": 10, "run_min_seconds": 3, "main_floor": 0.5},
+  "max6-floor0.2-run5": {"unit_min_seconds": 3, "unit_max_seconds": 6, "run_min_seconds": 5, "main_floor": 0.2},
+  "max6-floor0.5-run5": {"unit_min_seconds": 3, "unit_max_seconds": 6, "run_min_seconds": 5, "main_floor": 0.5}
  }
 }

@@ -12,7 +12,8 @@ The three maps (README, "Language map probe"):
 
 Two admission rules apply on top of the main floor. In EW, a run is admitted only when Whisper's language agrees
 with one of the run's ECAPA labels. In every map, a run heard as one spoken language with the main language
-(`same-spoken.json`) keeps the main language.
+(`same-spoken.json`) keeps the main language, and the main language of such a group is named from the naming clip
+pooled with every run heard as a member of the group.
 
 All positions are in samples of the 16 kHz case audio; records carry seconds.
 """
@@ -344,16 +345,15 @@ def map_one(kind: str, setting: Setting, fixed: Fixed, audio: np.ndarray, pieces
     main = main_label(labels, weights)
     main_units = [unit for unit, label in zip(units, labels, strict=True) if label == main]
     if roles["naming"] == "pooled":
-        named = pool([d for d, label in zip(dists, labels, strict=True) if label == main],
-                     [w for w, label in zip(weights, labels, strict=True) if label == main])
-        naming_clip = None
+        main_weights = [w for w, label in zip(weights, labels, strict=True) if label == main]
+        clip_named = pool([d for d, label in zip(dists, labels, strict=True) if label == main], main_weights)
+        naming_clip, clip_weight = None, sum(main_weights)
     else:
         naming_clip = middle_clip(tuple(span for unit in main_units for span in unit), samples(fixed.naming_clip_seconds))
-        named = charges.read("naming", roles["naming"], naming_clip)
-    main_language = named[0][0]
+        clip_named = charges.read("naming", roles["naming"], naming_clip)
+        clip_weight = speech_length(naming_clip) / SAMPLE_RATE
 
-    language = [main_language] * len(units)
-    runs = []
+    heard_runs = []  # (first, last, clip, pooled): read before the main language is named, since naming uses them
     for first, last in candidate_runs(labels, weights, main, setting.run_min_seconds):
         if roles["naming"] == "pooled":
             pooled = pool(dists[first : last + 1], weights[first : last + 1])
@@ -362,6 +362,21 @@ def map_one(kind: str, setting: Setting, fixed: Fixed, audio: np.ndarray, pieces
             clip = middle_clip(tuple(span for unit in units[first : last + 1] for span in unit),
                                samples(fixed.naming_clip_seconds))
             pooled = charges.read("naming", roles["naming"], clip)
+        heard_runs.append((first, last, clip, pooled))
+
+    # One naming clip cannot tell a same-spoken group's members apart (a Hindustani recording read 30 s at a time
+    # leans either way), so the main language's group is named from every reading the map already holds of it:
+    # the naming clip plus each run heard as a member of the group. A language without a group keeps the clip's name.
+    group = same_spoken.get(clip_named[0][0])
+    siblings = [(pooled, sum(weights[first : last + 1])) for first, last, _, pooled in heard_runs
+                if group and pooled[0][0] in group["languages"]]
+    named = (pool([clip_named, *(p for p, _ in siblings)], [clip_weight, *(w for _, w in siblings)])
+             if siblings else clip_named)
+    main_language = named[0][0]
+
+    language = [main_language] * len(units)
+    runs = []
+    for first, last, clip, pooled in heard_runs:
         heard, run_labels = pooled[0][0], sorted(set(labels[first : last + 1]))
         # The screen's labels are already Whisper codes (ecapa-labels.json); a label of the heard language's
         # same-spoken group agrees too, since ECAPA cannot tell the group's members apart either.
@@ -431,7 +446,10 @@ def map_one(kind: str, setting: Setting, fixed: Fixed, audio: np.ndarray, pieces
                 "label": label, "top": top(dist, fixed.top)}
                for unit, weight, label, dist in zip(units, weights, labels, dists, strict=True)],
         main_label=main, main_language=main_language, main_spoken_group=same_spoken.get(main_language),
-        main_naming={"by": roles["naming"], "top": top(named, fixed.top),
+        main_naming={"by": roles["naming"], "top": top(named, fixed.top), "clip_top": top(clip_named, fixed.top),
+                     "group_runs": [[seconds(units[first][0][0]), seconds(units[last][-1][1])]
+                                    for first, last, _, pooled in heard_runs
+                                    if group and pooled[0][0] in group["languages"]],
                      "clip": None if naming_clip is None else [[seconds(a), seconds(b)] for a, b in naming_clip]},
         runs=runs, timeline=timeline, languages=sorted({segment["language"] for segment in timeline}),
     )

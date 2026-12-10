@@ -167,3 +167,21 @@ def test_a_run_heard_in_the_main_languages_same_spoken_group_keeps_the_main_lang
     assert [(run["labels"], run["same_spoken_as_main"], run["admitted"]) for run in result["runs"]] == [
         (["ur"], True, False)]
     assert result["languages"] == ["hi"]
+
+
+def test_a_same_spoken_main_language_is_named_from_the_clip_and_the_groups_runs_not_the_clip_alone():
+    # An Urdu recording: ECAPA labels 12 s "hi" (the main label) and three 6 s runs "ur". Whisper reads the main
+    # label's clip as Hindi 0.6, but each run as Urdu 0.9. One clip would name the recording Hindi.
+    URDU = 0.9
+    audio = audio_of((0, 6, HI), (7, 13, URDU), (14, 20, HI), (21, 27, URDU), (28, 34, HI), (35, 41, URDU))
+    pieces = [(0, s(6)), (s(7), s(13)), (s(14), s(20)), (s(21), s(27)), (s(28), s(34)), (s(35), s(41))]
+    ecapa = Stub({HI: {"hi": 1.0}, URDU: {"ur": 1.0}})
+    whisper = Stub({HI: {"hi": 0.6, "ur": 0.4}, URDU: {"ur": 0.9, "hi": 0.1}})
+
+    result = lm.map_case("EW", [setting()], FIXED, audio, pieces, {"ecapa": ecapa, "whisper": whisper},
+                         same_spoken=SAME_SPOKEN)[0]["s"]
+
+    assert result["main_naming"]["clip_top"][0][0] == "hi"
+    assert result["main_language"] == "ur"
+    assert [run["admitted"] for run in result["runs"]] == [False, False, False]
+    assert result["languages"] == ["ur"]
