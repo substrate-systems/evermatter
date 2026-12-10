@@ -659,7 +659,8 @@ def _is_vault(path: Path) -> bool:
     from .vault_store import mode, readonly
 
     try:
-        # Through the read-only opener, so a backup Job's read-only clone is a vault, or its store is unknown.
+        # The backup Job calls this inside `readonly.clone_reads`, where both reads take the read-only opener:
+        # its read-only clone is a vault, or its store is unknown. Outside it, the mode read is the live one.
         return mode.store_mode_active(path) and readonly.holds_page(
             path, managed_join(f"_Schema/{_SCHEMA_SENTINEL}", layout=Layout.NESTED))
     except (ValueError, OSError, state_migration.StateMigrationManifestError):
