@@ -447,6 +447,23 @@ def test_a_non_owners_over_cap_session_is_refused_before_the_spend_and_the_ticke
     assert sent.json()["outcome"] == "Saved Held recording."
 
 
+def test_a_session_whose_digest_differs_from_the_bound_one_is_refused_before_the_spend(
+        upload_env, source_schema):  # noqa: F811
+    """A save bound to a digest refuses a parts send of other bytes at open, as `/upload` does, not after every part."""
+    payload = b"the kept bytes"
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"},
+                         expected_sha256=hashlib.sha256(payload).hexdigest())
+    ticket = _ticket(reply)
+
+    opened = _open_session(upload_env, ticket, upload_sessions.ticket_request_max_bytes() + 1)
+    assert opened.status_code == 400 and opened.json()["code"] == "SOURCE_HASH_MISMATCH", opened.text
+    assert "still works" in opened.json()["outcome"], opened.text
+    assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "not_received"
+
+    sent = _send(upload_env, ticket, payload)
+    assert sent.status_code == 201, sent.text
+
+
 def test_a_quota_refusal_at_session_open_spends_nothing(upload_env, source_schema, monkeypatch):  # noqa: F811
     reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
     ticket = _ticket(reply)

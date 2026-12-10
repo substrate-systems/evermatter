@@ -2530,6 +2530,12 @@ def register_transfer_routes(
             nonlocal lane
             if declared > session_max_bytes:
                 raise upload_sessions.SessionError("TOO_LARGE", f"a session holds at most {session_max_bytes:,} bytes", 413)
+            bound_sha256 = ticket_record.get("expected_sha256")
+            if bound_sha256 and sha256 != bound_sha256:
+                # As `/upload` refuses a `sha256` field that differs, before any part moves or the ticket is spent.
+                raise upload_sessions.SessionError(
+                    "SOURCE_HASH_MISMATCH",
+                    _ticket_kept("the send's sha256 differs from the digest this upload was bound to"), 400)
             lane = ticket_record["lane"]
             if metadata.get("lane", lane) != lane:
                 raise upload_sessions.SessionError("INVALID_UPLOAD", f"a {lane} ticket cannot select another lane", 400)
