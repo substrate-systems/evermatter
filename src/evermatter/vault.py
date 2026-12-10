@@ -8789,9 +8789,11 @@ class FrontmatterError(ValueError):
         ValueError.__init__(self, f"{self.code}: {self.reason}")
 
 
-# PyYAML's safe constructors reject a malformed scalar (`!!bool invalid`, `2026-99-99`) with these
-# exceptions, not a YAMLError, so `parse_frontmatter` raises them in every mode. FrontmatterError is a ValueError.
-MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError)
+# PyYAML's safe constructors reject a malformed scalar with these exceptions, not a YAMLError: `2026-02-30` and
+# `!!int abc` raise ValueError, `!!bool maybe` KeyError, `!!int ''` IndexError and `!!timestamp x` AttributeError.
+# `parse_frontmatter` and the page parser in `find_corpus` treat them as a YAMLError; a direct caller of
+# `yaml_safe_load` catches them itself. FrontmatterError is a ValueError.
+MALFORMED_FRONTMATTER_ERRORS = (ValueError, LookupError, AttributeError)
 
 
 def yaml_safe_load(text: str):
@@ -8906,22 +8908,23 @@ def parse_frontmatter(
             )
         else:
             fm = yaml_safe_load(fm_text)
-        fm = fm or {}
-        if not isinstance(fm, dict):
-            if strict:
-                raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter root must be a mapping")
-            fm = {}
     except _DuplicateYamlKey as error:
         if strict:
             raise FrontmatterError(
                 "DUPLICATE_FRONTMATTER_KEY", "frontmatter contains a duplicate key"
             ) from error
         fm = {}
-    except yaml.YAMLError as error:
+    # PyYAML's constructors reject a value such as `2026-02-30` with ValueError, LookupError or AttributeError.
+    except (yaml.YAMLError, *MALFORMED_FRONTMATTER_ERRORS) as error:
         if strict:
             raise FrontmatterError(
                 "INVALID_FRONTMATTER", "frontmatter is not valid safe YAML"
             ) from error
+        fm = {}
+    fm = fm or {}
+    if not isinstance(fm, dict):
+        if strict:
+            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter root must be a mapping")
         fm = {}
     return fm, body, fm_text
 

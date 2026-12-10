@@ -1044,16 +1044,17 @@ def _parse_page_after_checkpoint(
     fm_match = FRONTMATTER_PATTERN.match(text)
     frontmatter_valid = True
     if fm_match:
-        try:
-            # Hot path: every page-cache miss parses here (warm-up walks the
-            # whole vault through it). libyaml loader via the vault seam.
-            from .vault import yaml_safe_load
+        # Hot path: every page-cache miss parses here (warm-up walks the
+        # whole vault through it). libyaml loader via the vault seam.
+        from .vault import MALFORMED_FRONTMATTER_ERRORS, yaml_safe_load
 
+        try:
             frontmatter = yaml_safe_load(fm_match.group(1)) or {}
             if not isinstance(frontmatter, dict):
                 frontmatter = {}
                 frontmatter_valid = False
-        except yaml.YAMLError as e:
+        # PyYAML's constructors reject a value such as `2026-02-30` with ValueError, LookupError or AttributeError.
+        except (yaml.YAMLError, *MALFORMED_FRONTMATTER_ERRORS) as e:
             if privacy_log.content_private_logging_enabled():
                 log.warning("hosted content parse failed code=HOSTED_CONTENT_PARSE_FAILED")
             else:

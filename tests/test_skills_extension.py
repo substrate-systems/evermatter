@@ -122,6 +122,16 @@ def test_a_skill_whose_frontmatter_keys_read_as_dates_is_listed_and_leaves_the_o
     assert _entry(trip_vault, "plan-a-trip")["frontmatter"]["history"] == {"2026-03-14": "created"}
 
 
+def test_a_skill_whose_frontmatter_holds_a_date_that_does_not_exist_drops_alone_and_the_lexical_refresh_still_runs(trip_vault):
+    # PyYAML refuses `2026-02-30` with a ValueError, not a YAMLError: it failed the lexical refresh and the whole list.
+    _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\nupdated: 2026-02-30\n---\n\n# Plan a trip\n")
+    _refresh(trip_vault)  # runs the lexical refresh
+
+    names = [entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]]
+
+    assert "plan-a-trip" not in names and "book-a-hotel" in names
+
+
 def test_a_served_skill_page_ends_with_the_follow_text_and_names_the_linked_skill_from_this_server(trip_vault):
     page = _bytes(trip_vault, "skill://plan-a-trip/SKILL.md").decode()
 
