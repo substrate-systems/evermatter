@@ -370,7 +370,9 @@ def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
     vault: Path, managers, monkeypatch, form, pins_available
 ) -> None:
     """Defect: a busy capture that stored some files kept nothing, and a resend of their spent
-    handles failed; the reply also said nothing of the files that were saved."""
+    handles failed; the reply also omitted the saved and reused files."""
+    from evermatter import lexstore
+
     found = evidence_reuse.reuse
     looked = []
 
@@ -384,9 +386,18 @@ def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
     def unavailable(*_args, **_kwargs):
         raise OSError("the pin store is unavailable")
 
-    monkeypatch.setattr(evidence_reuse, "reuse", store_busy_at_the_third_file)
     files = []
     with _local_session("session-a"):
+        existing = held_uploads.hold(
+            vault, io.BytesIO(_PHOTO + bytes([0])), lane="evidence",
+            filename="card-0.png", content_type="image/png", max_bytes=1024 * 1024,
+        )["file"]
+        first = _send(_command("preserve_artifacts"), vault, {
+            "scope": "Clinic", "category": "Appointments", "files": [existing],
+        }, principal=_OWNER)["files"][0]
+        assert first["state"] == "stored", first
+        lexstore.get_store(vault).rebuild_atomic()
+        monkeypatch.setattr(evidence_reuse, "reuse", store_busy_at_the_third_file)
         for number in range(3):
             files.append(held_uploads.hold(
                 vault, io.BytesIO(_PHOTO + bytes([number])), lane="evidence",
@@ -437,6 +448,7 @@ def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
     assert [(vault / file["path"]).read_bytes() for file in saved["saved_before"]] == [
         _PHOTO + bytes([0]), _PHOTO + bytes([1]),
     ]
+    assert saved["saved_before"][0]["path"] == first["stored_path"]
 
 
 def _after_the_grace(monkeypatch) -> None:

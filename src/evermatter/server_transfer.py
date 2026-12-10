@@ -37,7 +37,6 @@ from . import (
     artifact_recovery,
     auth_sessions,
     cf_access,
-    client_artifacts,
     cloud_cell,
     disk_report,
     download_links,
@@ -1246,8 +1245,9 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     restored = (kept_nothing and body.get("code") != "UPLOAD_HANDOFF_UNAVAILABLE"
                 and await run_in_threadpool(upload_handoff.restore_ticket, vault_root, ticket,
                                             refusal_code=body.get("code")))
+    title_requested = bool(ticket.get("save", {}).get("arguments", {}).get("title"))
+    recovered = None
     if bound and name is not None and not restored:
-        title_requested = bool(ticket.get("save", {}).get("arguments", {}).get("title"))
         with principal_module.request_scope(ticket["principal"]):
             if recovered := await run_in_threadpool(
                     _record_send_outcome, vault_root, name, status, body, title_requested=title_requested):
@@ -1265,7 +1265,9 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
         status = 202
     response_headers = dict(headers)
     if status == 201 and "save" in ticket:
-        body = _saved_answer(body)
+        body = (_saved_answer(body) if recovered else await run_in_threadpool(
+            _saved_ticket_answer, vault_root, ticket["principal"], body, title_requested=title_requested,
+        ))
         if not cloud_cell.is_cloud_issuer_family(ticket["principal"].issuer_family):
             response_headers[upload_handoff.RECEIPT_HEADER] = _receipt_header(body)
     if "save" in ticket and cloud_cell.is_cloud_issuer_family(ticket["principal"].issuer_family):
@@ -1290,11 +1292,13 @@ def _saved_answer(body: Mapping[str, Any]) -> dict:
     The hash, size and warnings stay on the Source's page and in the status read, which keeps the full receipt;
     an agent repeats what it sees, so the answer the line prints carries none of them.
     """
+    from .client_artifacts import reused_copy
+
     diagnostics = body.get("diagnostics") if isinstance(body.get("diagnostics"), Mapping) else {}
     receipt = diagnostics.get("receipt")
     kept = ({field: receipt[field] for field in _SAVED_FIELDS if receipt.get(field)}
             if isinstance(receipt, Mapping) else {"receipt": receipt} if receipt == "pending" else {})
-    if isinstance(receipt, Mapping) and client_artifacts.reused_copy(receipt):
+    if isinstance(receipt, Mapping) and reused_copy(receipt):
         # Only a reuse is told apart: its page is an earlier save's. The sender reads these flat fields alone.
         kept["state"] = upload_sessions.STATE_ALREADY_SAVED
     return {"outcome": body.get("outcome"), "diagnostics": {"status": diagnostics.get("status"), **kept}}
@@ -1305,18 +1309,22 @@ def _receipt_header(body: Mapping[str, Any]) -> str:
     return json.dumps(body["diagnostics"], ensure_ascii=True, separators=(",", ":"))
 
 
-def _saved_parts_answer(vault_root: Path, who: principal_module.RequestPrincipal,
-                        cached: Mapping[str, Any], *, title_requested: bool) -> dict:
-    """Project a cached receipt for the login and policy of this GET."""
+def _saved_ticket_answer(vault_root: Path, who: principal_module.RequestPrincipal,
+                         saved: Mapping[str, Any], *, title_requested: bool, recheck: bool = False) -> dict:
+    """Disclose the receipt separately from the private save record."""
+    from .client_artifacts import reused_copy
+
+    diagnostics = saved["diagnostics"]
+    receipt = diagnostics.get("receipt")
     with principal_module.request_scope(who):
-        diagnostics = cached["diagnostics"]
-        receipt = diagnostics.get("receipt")
-        if isinstance(receipt, Mapping) and client_artifacts.reused_copy(receipt):
+        if isinstance(receipt, Mapping) and reused_copy(receipt):
             return _saved_answer(_reused_upload_answer(vault_root, receipt, diagnostics["status"],
                                                        title_requested=title_requested))
-        receipt, _ = upload_handoff.visible_saved_receipt(vault_root, receipt)
-        outcome = cached["outcome"] if receipt else "Saved the file."
-        return _saved_answer({"outcome": outcome, "diagnostics": {**diagnostics, "receipt": receipt}})
+        if recheck:
+            receipt, _ = upload_handoff.visible_saved_receipt(vault_root, receipt)
+            outcome = saved["outcome"] if receipt else "Saved the file."
+            saved = {"outcome": outcome, "diagnostics": {**diagnostics, "receipt": receipt}}
+    return _saved_answer(saved)
 
 
 def _upload_response(body: dict, *, status: int = 200, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -1377,10 +1385,12 @@ def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict, *
 
 
 def _saved_send_outcome(vault_root: Path, name: str, status: Mapping | None, *, title_requested: bool) -> dict | None:
+    from .client_artifacts import reused_copy
+
     if status is None or status.get("state") != "saved":
         return None
     receipt = status.get("receipt", "pending")
-    if isinstance(receipt, Mapping) and client_artifacts.reused_copy(receipt):
+    if isinstance(receipt, Mapping) and reused_copy(receipt):
         return _reused_upload_answer(vault_root, receipt, name, title_requested=title_requested)
     receipt, _ = upload_handoff.visible_saved_receipt(vault_root, receipt)
     return {"outcome": "Saved the file.", "diagnostics": {"receipt": receipt, "status": name}}
@@ -1654,7 +1664,7 @@ def _save_on_arrival(
     the reply carries the held handle and the refusal, and the agent can still redeem it with `save_evidence`.
     `key` is the save's idempotency key; the rename retry below runs under its own.
     """
-    from . import commands
+    from . import client_artifacts, commands
     from .cli_ops import OpError
     from .vault_store import media as store_media
     from .vault_store import mode as store_mode
@@ -1834,6 +1844,7 @@ def _arrival_key(ticket_key: str) -> str:
 def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, *, ticket_key: str) -> dict:
     """Run the save a bound ticket carries on its just-held file; the reply leads with one plain sentence."""
     from . import held_uploads
+    from .client_artifacts import reused_copy
 
     key, remember = _arrival_key(ticket_key), _remembering(vault_root, name)
     if save["command"] == "preserve_artifacts":
@@ -1844,12 +1855,12 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
     if refusal is not None and refusal.get("state") in ("failed", "unknown") and row.get("file"):
         if (found := upload_handoff.reused_save(vault_root, name)) is not None:
             # The save found the file already saved and spent the hold; only its reply was lost.
-            return _reused_upload_answer(vault_root, found, name, title_requested=bool(save["arguments"].get("title")))
+            row, refusal = found, None
         elif refusal["state"] == "failed" and held_uploads.live(vault_root, row["file"]["download_url"]) is None:
             # A save that wrote nothing leaves its hold; a spent hold means the file went where no reply says.
             refusal = {**refusal, "state": "unknown"}
-    if refusal is None and client_artifacts.reused_copy(row):
-        return _reused_upload_answer(vault_root, row, name, title_requested=bool(save["arguments"].get("title")))
+    if refusal is None and reused_copy(row):
+        return {"outcome": "Already saved.", "diagnostics": {"receipt": row, "status": name}}
     # The sentence the agent repeats names the save by the title the call gave it, never a path or ref.
     label = save["arguments"].get("title") or row.get("title") or held["file"]["file_name"]
     if refusal is not None and refusal.get("state") == "committed":
@@ -2489,8 +2500,8 @@ async def _serve_upload_session(
         if (headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_SAVED and who is not None
                 and bound_save is not None and isinstance(view.get("receipt"), Mapping)):
             answer = await run_in_threadpool(
-                _saved_parts_answer, vault_root, who, view["receipt"],
-                title_requested=bool(bound_save["arguments"].get("title")),
+                _saved_ticket_answer, vault_root, who, view["receipt"],
+                title_requested=bool(bound_save["arguments"].get("title")), recheck=True,
             )
             outcome = answer["outcome"]
             view = {**view, "outcome": outcome, "receipt": answer}

@@ -542,7 +542,7 @@ def keep_with_files(vault_root: Path, attempt: Attempt, *,
     keeps = attempt.keeps_input and attempt.state != write_intake.APPLIED
     files = write_intake_pins.waiting() if keeps else []
     pinning = write_intake_pins.plan(attempt.arguments, files, declared) if files else None
-    states = [{"state": "stored", **receipt} for receipt in saved]
+    states = [{**receipt, "state": "stored"} for receipt in saved]
     if pinning is None:
         return keep(vault_root, replace(attempt, identity=identity, files=states))
     with write_intake_pins.holding(pinning) as held:

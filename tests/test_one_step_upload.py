@@ -35,6 +35,7 @@ from test_agent_upload_handoff import (  # noqa: F401 - `upload_env` is the fixt
     upload_env,
 )
 from test_upload_sessions import _listening
+from test_write_intake import _Hold, managers  # noqa: F401 - managers is a fixture
 
 from evermatter import (
     commands,
@@ -530,6 +531,17 @@ def test_a_second_save_of_a_kept_file_answers_already_saved_as_the_kept_page(upl
         lexstore.get_store(upload_env[0]).rebuild_atomic()
         second = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {"title": "Board pack draft", **upload})
         rc, output = _run_line(second["send"]["shell"], tmp_path)
+        third = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {"title": "Board pack draft", **upload})
+        with monkeypatch.context() as during_reply:
+            disclose = upload_handoff.visible_saved_receipt
+
+            def withhold_reply(vault, receipt, *, record=True, include_title=False):
+                if include_title:
+                    return {"state": "already_stored"}, None
+                return disclose(vault, receipt, record=record)
+
+            during_reply.setattr(upload_handoff, "visible_saved_receipt", withhold_reply)
+            withheld_rc, withheld_output = _run_line(third["send"]["shell"], tmp_path)
 
     assert first_rc == 0, first_output
     kept_page = json.loads(first_output.splitlines()[1].removeprefix("diagnostics: "))["page"]
@@ -538,6 +550,16 @@ def test_a_second_save_of_a_kept_file_answers_already_saved_as_the_kept_page(upl
     assert sentence == "Already saved as Board pack; this save's title and details were not added.", output
     named = json.loads(diagnostics.removeprefix("diagnostics: "))
     assert named["page"] == kept_page and named["state"] == "already_stored", named
+    assert withheld_rc == 0, withheld_output
+    withheld_sentence, withheld_diagnostics = withheld_output.splitlines()
+    assert withheld_sentence == "Already saved; this save's title and details were not added."
+    later_name = third["diagnostics"]["status"]
+    assert json.loads(withheld_diagnostics.removeprefix("diagnostics: ")) == {
+        "status": later_name, "state": "already_stored",
+    }
+    later = _status(upload_env, later_name)
+    assert later["state"] == "saved" and later["receipt"]["page"] == kept_page
+    assert later["receipt"]["ref"] == named["ref"]
     status_name = second["diagnostics"]["status"]
     assert _status(upload_env, status_name)["state"] == "saved"
     with principal.request_scope(upload_env[1]):
@@ -789,6 +811,56 @@ def test_head_and_get_report_the_same_uncertain_save_after_parts_commit(
     get, head = asyncio.run(read_both())
     assert get.headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_UNKNOWN
     assert head.headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_UNKNOWN
+
+
+def test_a_busy_parts_save_with_pinned_bytes_reports_how_to_retry(
+        upload_env, monkeypatch, managers):  # noqa: F811
+    from evermatter import write_intake_pins
+
+    vault, *_ = upload_env
+    _, holder = managers
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "0.3")
+    _lower_caps(monkeypatch, one=16 * 1024, part=48 * 1024)
+    payload = _payload(40 * 1024)
+    issued = _save_evidence(upload_env, upload={"path": "/data/recording.bin"})
+    opened = _open_session(upload_env, _ticket(issued), len(payload), payload=payload)
+    assert opened.status_code == 201, opened.text
+    url = opened.headers["Location"]
+    secret = opened.headers[upload_sessions.SECRET_HEADER]
+    headers = {upload_sessions.SECRET_HEADER: secret, "Tus-Resumable": upload_sessions.TUS_VERSION}
+
+    async def send_and_read():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upload_env[-1]),
+                                     base_url="https://capture.example") as client:
+            with _Hold(holder, vault):
+                part = await client.patch(url, headers={**headers, "Upload-Offset": "0",
+                                          "Content-Type": "application/offset+octet-stream"}, content=payload)
+                assert part.status_code == 204, part.text
+                # Reading the session over HTTP triggers a retry. Wait for the worker's parked state first.
+                for _ in range(300):
+                    session = upload_sessions.open_session(vault, url.rsplit("/", 1)[-1], secret)
+                    if session.record["state"] == upload_sessions.RETRYABLE:
+                        break
+                    await asyncio.sleep(0.1)
+                else:
+                    pytest.fail("The busy save did not park")
+                with upload_sessions._session_lock(session.store, session.id, timeout=5):
+                    pins = list(write_intake_pins._store(vault).glob("*.bin"))
+                    assert [pin.read_bytes() for pin in pins] == [payload]
+                    waiting = _status(upload_env, issued["diagnostics"]["status"])
+                assert waiting["state"] == "waiting", waiting
+                assert "run the same send line" in waiting["retry"]
+            for _ in range(300):
+                saved = await client.get(url, headers=headers)
+                if saved.headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_SAVED:
+                    return
+                await asyncio.sleep(0.1)
+            pytest.fail(f"The released save did not finish: {saved.text}")
+
+    asyncio.run(send_and_read())
+    assert _status(upload_env, issued["diagnostics"]["status"])["state"] == "saved"
+    assert len(_stored(vault, payload)) == 1
 
 
 @pytest.mark.parametrize("lane", ["source", "evidence"])

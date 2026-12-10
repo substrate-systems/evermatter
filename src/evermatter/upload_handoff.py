@@ -380,14 +380,16 @@ def wait_for_save(vault_root: Path, name: str, *, code: str, reason: str) -> Non
     also retries one that waits only for a busy or warming vault.
     """
     def waiting(record: dict) -> dict | None:
-        if record.get("state") not in _UNSETTLED:
+        # Pinning publishes kept before the parts session can publish its retry.
+        if record.get("state") not in (*_UNSETTLED, "kept"):
             return None
         action = "run the same send line" if record.get("save_bound") is True else "run the `check` step"
         retry = (f"To retry the save, {action}. The server keeps every byte until the upload expires, "
                  "including after a restart." if upload_sessions.retries_itself(code) else
                  f"Once the cause is resolved, {action} to retry the save. The server keeps every byte "
                  "until the upload expires.")
-        return {**record, "state": "waiting", "code": code, "reason": reason, "retry": retry}
+        return {**{key: value for key, value in record.items() if key not in _UNSAVED_FIELDS},
+                "state": "waiting", "code": code, "reason": reason, "retry": retry}
 
     _change_status(vault_root, name, waiting)
 
@@ -416,7 +418,7 @@ def mark_saved(vault_root: Path, name: str, receipt: Mapping[str, Any]) -> None:
 
     A status still in its arrival is left to the arrival, which records its own fuller receipt.
     """
-    _change_status(vault_root, name, lambda record: None if record.get("state") in _UNSETTLED else _merged(
+    _change_status(vault_root, name, lambda record: None if record.get("state") == "arriving" else _merged(
         {key: value for key, value in record.items() if key not in ("code", "reason")},
         {"state": "saved", "receipt": dict(receipt)}), terminal=True)
 
