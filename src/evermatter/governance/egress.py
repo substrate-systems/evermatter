@@ -9083,6 +9083,11 @@ class _ArtifactReferenceGate:
             # Obsidian's trailing-path rule comes last, and only for link text: a path that Evermatter writes in
             # inline code or a log heading is exact.
             if wikilink:
+                # The census may predate the exact page, and the disk check above used the link's literal spelling.
+                suffix = obsidian_links.MARKDOWN_SUFFIX
+                if self.census.published and not token.lower().endswith(suffix):
+                    if named := self._directly_named(token + suffix):
+                        return tuple(sorted(named))
                 return self._trailing(token)
         return ()
 

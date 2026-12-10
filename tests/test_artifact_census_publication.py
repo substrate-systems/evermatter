@@ -175,19 +175,17 @@ def test_a_path_shaped_reference_to_an_unindexed_file_is_checked_on_disk(
     assert walks == []
 
 
-def test_an_unindexed_file_that_a_path_names_exactly_is_checked_before_a_namesake_it_ends_like(
-    vault: Path, walks: list[str]
+@pytest.mark.parametrize("link_suffix", [".md", ""])
+def test_an_unindexed_file_that_a_wikilink_names_exactly_wins_over_a_trailing_match(
+    vault: Path, link_suffix: str
 ) -> None:
-    """Obsidian takes a path to name a file whose path ends with it only when no file has the path in full. A released
-    file that ends like the reference must not stand in for the withheld file the reference names exactly."""
     _withhold_from_external(vault, "Notes/Patterns/**")
-    _write(vault, f"{KB}/Sources/Notes/Patterns/orchid-direct-memo.txt")
+    _write(vault, f"{KB}/Sources/Notes/Patterns/orchid-direct-memo.md")
     _publish(vault)
-    _write(vault, f"{WITHHELD_DIR}/orchid-direct-memo.txt")  # no event reached the watcher
+    _write(vault, f"{WITHHELD_DIR}/orchid-direct-memo.md")  # no event reached the watcher
 
-    gated = _gate(vault, "See Notes/Patterns/orchid-direct-memo.txt for the memo.")
-    assert egress.WITHHELD_REFERENCE in gated
-    assert "orchid-direct-memo" not in gated
+    gated = _gate(vault, f"See [[Notes/Patterns/orchid-direct-memo{link_suffix}]] for the memo.")
+    assert gated == f"See {egress.WITHHELD_REFERENCE} for the memo."
 
 
 def test_a_path_shaped_reference_that_names_no_file_or_leaves_the_vault_passes_unchanged(
