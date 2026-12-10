@@ -192,3 +192,43 @@ def test_an_unreadable_record_reads_unknown_and_acts_on_no_key(cell, monkeypatch
     assert step(root, host, f"migrate:{FIRST}", monkeypatch) == {
         "mode": mode.FILE_MODE, "last_outcome": cell_store.UNKNOWN}
     assert not mode.store_mode_active(root)
+
+
+@pytest.mark.parametrize("release", [None, "v0.206.0"])  # an image before settings release S1 reads EXOMEM_ names
+def test_cell_init_reads_the_key_that_cellctl_renders(monkeypatch, release):
+    """cellctl cannot import the product. A copy of the key protocol that drifts leaves cell-init with no key or
+    with CELL_STORE_KEY_INVALID, and cellctl then takes a new restore point at every hold."""
+    import base64
+
+    from evermatter import env_compat
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "infra" / "cellctl" / "src"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "infra" / "key-custodian" / "src"))
+    from cellctl.backup_source import SNAPSHOT_ID_RE
+    from cellctl.manifests import (
+        STORE_MIGRATE,
+        STORE_ROLLBACK,
+        CellManifestSpec,
+        render_secret,
+        render_statefulset,
+    )
+
+    digest = "sha256:" + "1" * 64
+    restore_point = "0123abcd" * 8  # the full restic id that cellctl records from the backup Job
+    assert SNAPSHOT_ID_RE.fullmatch(restore_point)
+    for rendered, action in ((STORE_MIGRATE, cell_store.MIGRATE), (STORE_ROLLBACK, cell_store.ROLLBACK)):
+        spec = CellManifestSpec(
+            cell_id=CELL, image="registry.example/exomem-cell@" + digest, replicas=1, read_only=False,
+            bearer_current="bearer", backup_password="password", volume_passphrase="passphrase",
+            image_releases={digest: release} if release else {},
+            store_migration=rendered, store_restore_point=restore_point,
+        )
+        secret = {key: base64.b64decode(value).decode() for key, value in render_secret(spec)["data"].items()}
+        init = render_statefulset(spec)["spec"]["template"]["spec"]["initContainers"][0]
+        # cell-init's environment as the kubelet resolves it from the cell Secret, then as the product reads it.
+        environment = {entry["name"]: secret[entry["valueFrom"]["secretKeyRef"]["key"]] for entry in init["env"]
+                       if "secretKeyRef" in entry.get("valueFrom", {})
+                       and entry["valueFrom"]["secretKeyRef"]["key"] in secret}
+        settings = env_compat.canonical_settings(environment, source="the rendered cell-init environment")
+
+        assert cell_store.parse_key(settings[cell_store.KEY_ENV]) == cell_store.Key(action, restore_point)

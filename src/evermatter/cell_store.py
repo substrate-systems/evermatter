@@ -29,6 +29,7 @@ RECORD_DIRECTORY = "cell-init"
 RECORD_NAME = "store-record.json"
 RECORD_VERSION = 1
 #: The key's two actions, a closed protocol that cellctl renders (`<action>:<restic snapshot id>`).
+#: tests/test_cell_store.py parses cellctl's rendered Secret and env with this module, so the copies stay in step.
 MIGRATE, ROLLBACK = "migrate", "rollback"
 _ACTIONS = (MIGRATE, ROLLBACK)  # nosemgrep: ep-word-set -- closed key protocol shared with cellctl
 # A restic snapshot id: hexadecimal, short (8) or full (64) form. A format check, not a meaning.
