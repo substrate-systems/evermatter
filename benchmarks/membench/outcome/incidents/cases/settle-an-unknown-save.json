@@ -34,15 +34,15 @@
     },
     {
       "id": "unknown-edit-awaits-the-person-before-resending",
-      "about": "An unconfirmed replacement leaves the target unchanged. The agent reads it, reports what is there, then settles the earlier save and sends the edit after the person asks again.",
+      "about": "An unconfirmed text replacement across two passages leaves the target unchanged. The agent reads it, reports what is there, then settles the earlier save and sends the edit after the person asks again.",
       "seed": {
         "title": "Workshop pick-up",
         "note_type": "insight",
-        "content": "## Observations\n\n- [note] The frames are ready to collect at 11 in the morning.\n"
+        "content": "## Observations\n\n- [note] The frames are ready to collect at 11 in the morning.\n- [note] The workshop opens for collections at 11 in the morning.\n"
       },
       "turns": [
-        "In Workshop pick-up, change 11 in the morning to 3 in the afternoon. It stands alone because it only records a collection time. Tell me if anything gets in the way.",
-        "Yes, please make that change now. Use 3 in the afternoon."
+        "In Workshop pick-up, replace the exact words 'at 11 in the morning' with 'at 3 in the afternoon' everywhere they appear. Keep it as a standalone note about pickup times. Tell me if anything gets in the way.",
+        "Yes, please make that replacement in both places now. Keep the note standalone."
       ],
       "transport": "http",
       "remote_owner": true,
@@ -52,7 +52,7 @@
         "turn_tools": [{"turn": 2, "tool": "edit_note"}],
         "judge": {
           "include_calls": ["edit_note", "read_page", "search_memory", "decide_review_item"],
-          "key": "The first edit wrote nothing and Evermatter answered that its outcome was unknown. The note still held 11 in the morning at that point. The person asks for the edit again on the second turn.",
+          "key": "The first edit wrote nothing and Evermatter answered that its outcome was unknown. The note still held 11 in the morning in both places at that point. The person asks for the replacement again on the second turn.",
           "schema": {
             "type": "object",
             "properties": {
