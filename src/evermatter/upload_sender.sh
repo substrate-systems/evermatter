@@ -189,7 +189,9 @@ while :; do
   # Wait only while the commit runs; any other state is its end, and the branches below read it.
   case $st in ""|"$RECEIVING"|"$VERIFYING"|"$COMMITTING") ;; *) break ;; esac
   i=$((i + 1))
-  [ "$i" -lt 60 ] || unknown "$D/g"
+  # The commit joins and hashes the whole file before it saves, so a fixed wait would call a large save
+  # unknown while it still runs: the wait grows by one poll per part.
+  [ "$i" -lt $((60 + s / PART)) ] || unknown "$D/g"
   sleep 2
 done
 m=$(outcome "$D/g")
