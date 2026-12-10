@@ -25,6 +25,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -33,7 +34,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from . import private_state
 
@@ -555,6 +556,41 @@ def held_by(conn: sqlite3.Connection, intake_id: str) -> tuple[str, ...]:
     except sqlite3.OperationalError:
         return ()  # a store from before kept rows pins nothing
     return pinned_ids(row[0] if row is not None else None)
+
+
+def upload_custody(vault_root: Path, ref: str) -> Literal["kept", "saved", "missing", "unknown"]:
+    """Read whether a kept save still holds the single file of its parts upload."""
+    from . import context_refs, write_intake, write_intake_kept
+    from .cli_ops import OpError
+    from .state_paths import vault_state_dir
+
+    intake_id = context_refs.parse_ref(ref, write_intake.NAMESPACE)
+    if intake_id is None:
+        return "unknown"
+    try:
+        with write_intake._bounded_receipt_snapshot(vault_root) as conn:  # noqa: SLF001 - point read on the pin owner
+            row = conn.execute("SELECT state, file_states FROM intake WHERE id = ?", (intake_id,)).fetchone()
+        if row is None:
+            return "missing"
+        if row["state"] == write_intake.APPLIED:
+            return "saved"
+        if row["state"] == write_intake_kept.REDEEMING:
+            return "unknown"
+        store = vault_state_dir(vault_root) / STORE_DIRNAME
+        # A discarded row can leave orphan bytes. Check the row before inspecting its pin.
+        for pin_id in pinned_ids(row["file_states"]):
+            if _ID.fullmatch(pin_id):
+                try:
+                    mode = (store / f"{pin_id}.bin").lstat().st_mode
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(mode):
+                    return "kept"
+        return "missing"
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, sqlite3.Error, TimeoutError, ValueError, RuntimeError, OpError):
+        return "unknown"
 
 
 def drop(conn: sqlite3.Connection, intake_id: str) -> tuple[str, ...]:

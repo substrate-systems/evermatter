@@ -169,7 +169,8 @@ A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-Sta
 
 - **WHEN** the server keeps a parked save's file in intake
 - **THEN** its upload status reads `waiting` with the retry step while the parts session lives
-- **AND** if the parts session expires before the save completes, the upload status reads `kept` and names the kept save
+- **AND** if the parts session expires with the file still kept, the upload status reads `kept` and names the kept save
+- **AND** a discarded file has no kept reference in the upload status
 
 #### Scenario: A saved parts read has no readable outcome
 

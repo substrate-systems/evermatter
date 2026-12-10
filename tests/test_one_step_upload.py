@@ -818,10 +818,10 @@ def test_head_and_get_report_the_same_uncertain_save_after_parts_commit(
     assert head.headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_UNKNOWN
 
 
-@pytest.mark.parametrize("expires", [False, True])
+@pytest.mark.parametrize("ending", ["resume", "expire", "dismiss-before-expiry", "dismiss-after-expiry"])
 def test_a_busy_parts_save_with_pinned_bytes_reports_how_to_retry(
-        upload_env, monkeypatch, managers, expires):  # noqa: F811
-    from evermatter import write_intake_pins
+        upload_env, monkeypatch, managers, ending):  # noqa: F811
+    from evermatter import private_state, write_intake, write_intake_pins
 
     vault, *_ = upload_env
     _, holder = managers
@@ -836,6 +836,7 @@ def test_a_busy_parts_save_with_pinned_bytes_reports_how_to_retry(
     session_id = url.rsplit("/", 1)[-1]
     secret = opened.headers[upload_sessions.SECRET_HEADER]
     headers = {upload_sessions.SECRET_HEADER: secret, "Tus-Resumable": upload_sessions.TUS_VERSION}
+    status_name = issued["diagnostics"]["status"]
 
     async def send_and_read():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upload_env[-1]),
@@ -855,20 +856,31 @@ def test_a_busy_parts_save_with_pinned_bytes_reports_how_to_retry(
                 with upload_sessions._session_lock(session.store, session.id, timeout=5):
                     pins = list(write_intake_pins._store(vault).glob("*.bin"))
                     assert [pin.read_bytes() for pin in pins] == [payload]
-                    waiting = _status(upload_env, issued["diagnostics"]["status"])
+                    waiting = _status(upload_env, status_name)
                 assert waiting["state"] == "waiting", waiting
                 assert "run the same send line" in waiting["retry"]
                 assert "kept_as" not in waiting
-                if expires:
+                if ending != "resume":
+                    status_store = private_state.store(vault, upload_handoff.STATUS_STORE_DIRNAME)
+                    kept_ref = json.loads((status_store / f"{status_name}.json").read_text())["kept_as"]
+                    if ending == "dismiss-before-expiry":
+                        write_intake.dismiss(vault, kept_ref, effect_checked=True)
                     # The intake pin remains after the parts session drops its own copy.
                     with monkeypatch.context() as elapsed:
                         elapsed.setattr(upload_sessions, "_now", lambda: float(session.record["expires"]) + 1)
                         with pytest.raises(upload_sessions.SessionError) as gone:
                             upload_sessions.open_session(vault, session_id, secret)
                     assert gone.value.code == "UPLOAD_SESSION_EXPIRED"
-                    kept = _status(upload_env, issued["diagnostics"]["status"])
-                    assert kept["state"] == "kept" and kept["kept_as"], kept
-                    assert "retry" not in kept and pins[0].read_bytes() == payload
+                    if ending != "dismiss-before-expiry":
+                        kept = _status(upload_env, status_name)
+                        assert (kept["state"], kept["kept_as"]) == ("kept", kept_ref), kept
+                        assert "retry" not in kept and pins[0].read_bytes() == payload
+                    if ending == "dismiss-after-expiry":
+                        write_intake.dismiss(vault, kept_ref, effect_checked=True)
+                    if ending.startswith("dismiss"):
+                        failed = _status(upload_env, status_name)
+                        assert failed["state"] == "failed" and "kept_as" not in failed, failed
+                        assert not pins[0].exists() and not _stored(vault, payload)
                     return
             for _ in range(300):
                 saved = await client.get(url, headers=headers)
@@ -878,8 +890,8 @@ def test_a_busy_parts_save_with_pinned_bytes_reports_how_to_retry(
             pytest.fail(f"The released save did not finish: {saved.text}")
 
     asyncio.run(send_and_read())
-    if not expires:
-        assert _status(upload_env, issued["diagnostics"]["status"])["state"] == "saved"
+    if ending == "resume":
+        assert _status(upload_env, status_name)["state"] == "saved"
         assert len(_stored(vault, payload)) == 1
 
 

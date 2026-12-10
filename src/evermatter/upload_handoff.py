@@ -368,8 +368,8 @@ def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: s
         if record.get("state") not in (*_UNSETTLED, "not_received"):
             return None
         kept = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
-        if kept.get("kept_as"):
-            return {**kept, "state": "kept"}
+        if isinstance(kept.get("kept_as"), str):
+            return {**kept, "state": "kept", "expired_custody": {"state": state, "code": code, "reason": reason}}
         return {**kept, "state": state, "code": code, "reason": reason}
 
     _change_status(vault_root, name, settled, terminal=True)
@@ -518,7 +518,9 @@ def _status_record(vault_root: Path, name: object) -> dict:
             if settled.get("state") == "saved":
                 record = {key: value for key, value in record.items() if key not in _UNSAVED_FIELDS}
             record = {**record, **settled}
-            hidden = ("binding", "expires", "ticket_expires", "hold_expires", "replay", "save_bound")
+            if record.get("state") == "kept" and isinstance(record.get("expired_custody"), Mapping):
+                record = _expired_pin_status(vault_root, record)
+            hidden = ("binding", "expires", "ticket_expires", "hold_expires", "replay", "save_bound", "expired_custody")
             if record.get("state") == "waiting":
                 hidden += ("kept_as",)
             answer = {"status": name, **{key: value for key, value in record.items() if key not in hidden}}
@@ -530,6 +532,24 @@ def _status_record(vault_root: Path, name: object) -> dict:
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     return answer
+
+
+def _expired_pin_status(vault_root: Path, record: dict) -> dict:
+    """Resolve the candidate pin when the parts session can no longer retry it."""
+    from .write_intake_pins import upload_custody
+
+    custody = upload_custody(vault_root, record["kept_as"])
+    if custody == "kept":
+        return record
+    fields = {key: value for key, value in record.items() if key not in _UNSAVED_FIELDS}
+    if custody == "missing":
+        ended = record["expired_custody"]
+        if ended["state"] == "failed":
+            ended = {**ended, "reason": "the upload ended and its kept file is no longer available"}
+        return {**fields, **ended}
+    if custody == "saved":
+        return {**fields, "state": "saved", "receipt": "pending"}
+    return {**fields, "state": "unknown", "next": _READ_AGAIN}
 
 
 #: What a status reads while a save of its held file runs.
