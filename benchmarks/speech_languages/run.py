@@ -48,6 +48,15 @@ import map_score  # noqa: E402
 import product_arm  # noqa: E402
 
 REPO = HERE.parents[1]
+RELATIVES = HERE / "close_relatives.json"
+
+# FLEURS config -> Whisper language code where the first config component is not the code (both sets are fixed by
+# the dataset and the model).
+LANG = {"nb_no": "no", "cmn_hans_cn": "zh", "yue_hant_hk": "yue", "jv_id": "jw"}
+
+
+def whisper_code(config: str) -> str:
+    return LANG.get(config, config.split("_")[0])
 
 FLEURS_REPO = "google/fleurs"
 FLEURS_REVISION = "70bb2e84b976b7e960aa89f1c648e09c59f894dd"
@@ -636,6 +645,7 @@ class Capture:
         self.switch: dict | None = None  # {"probability": T, "previous": language, "lookahead": bool} when the switch rule is on
         self.parents: list[str] | None = None  # switch rule, tail decodes: the language each tail's parent decode used
         self.ahead: list[str | None] | None = None  # look-ahead rule, tail decodes: the next main chunk's top-1 language
+        self.prompt_languages: list[str] | None = None  # direction C: every language named in each window's prompt
 
     def record(self, result):
         """Record one `detect_language` call and return what the engine should see.
@@ -742,6 +752,28 @@ def routed_language(truth_regions: list[dict], intervals: list[tuple[float, floa
     return max(seconds, key=seconds.__getitem__) if seconds else None
 
 
+def with_prompt_languages(tokenizer, languages: list[str]):
+    """A copy of `tokenizer` whose start sequence names every language in `languages` (direction C's prompt).
+
+    faster-whisper builds each window's prompt and its word alignment from the `sot_sequence` property, so a subclass
+    that overrides it changes the prompt without editing the library (an instance attribute would not shadow a
+    property). The forced language must come first: it stays the tokenizer's `language`, which the library reads
+    elsewhere.
+    """
+    if tokenizer.language_code != languages[0]:
+        raise CaptureMismatch(f"the forced language {tokenizer.language_code!r} is not the prompt's first {languages[0]!r}")
+    sequence = [tokenizer.sot, *(tokenizer.tokenizer.token_to_id(f"<|{code}|>") for code in languages), tokenizer.task]
+
+    class PromptTokenizer(type(tokenizer)):
+        @property
+        def sot_sequence(self) -> list[int]:
+            return sequence
+
+    shown = copy.copy(tokenizer)
+    shown.__class__ = PromptTokenizer
+    return shown
+
+
 def capturing_pipeline(base: type, capture: Capture) -> type:
     """A BatchedInferencePipeline whose `forward` tags each batch's detections and keeps its chunk metadata.
 
@@ -838,6 +870,8 @@ def capturing_pipeline(base: type, capture: Capture) -> type:
             if capture.truth is not None:
                 routed = [routed_language(capture.truth, spans) for spans in intervals]
             capture.routed = routed
+            if capture.prompt_languages is not None:
+                tokenizer = with_prompt_languages(tokenizer, capture.prompt_languages)
             if capture.switch is not None and capture.switch["previous"] is None:
                 capture.switch["previous"] = tokenizer.language_code  # the file-level detection, as the library resolved it
             try:
@@ -983,7 +1017,8 @@ class Session:
         return self.extract._decode_audio_float32(path)
 
     def decode(self, audio: np.ndarray, *, language: str | None, multilingual: bool,
-               route: list[dict] | None = None, resume: dict | None = None, switch: str | None = None) -> Decoded:
+               route: list[dict] | None = None, resume: dict | None = None, switch: str | None = None,
+               prompt_languages: list[str] | None = None) -> Decoded:
         """One decode under the product's policy. A forced `language` skips detection altogether.
 
         `route` is a list of truth speech regions: every per-chunk detection is then replaced by the truth
@@ -991,15 +1026,18 @@ class Session:
         `{"drop_silent": bool}` to resume each early-stopped chunk (see `capturing_pipeline`); batched path only.
         `switch` applies the language switch rule at `self.switch_probability` to every window: "causal" (A1RH) or
         "lookahead" (A1RHL: the next main chunk of the same batch may confirm a change); batched path only.
+        `prompt_languages` names every language in each window's prompt, the forced `language` first (direction C);
+        batched path only.
         """
         supported = self.whisper.supported_languages
-        for wanted in [language, *(region["language"] for region in route or [])]:
+        for wanted in [language, *(region["language"] for region in route or []), *(prompt_languages or [])]:
             if wanted is not None and wanted not in supported:
                 fail(f"the model does not support language code {wanted!r}")
         capture, extract = self.capture, self.extract
         capture.reset()
         capture.truth = route
         capture.resume = resume
+        capture.prompt_languages = prompt_languages
         capture.switch = {"probability": self.switch_probability, "previous": None, "lookahead": {"lookahead": "same", "leaves": "leaves"}.get(switch)} if switch else None
         original, runs_on_cuda = self.faster_whisper.BatchedInferencePipeline, extract._runs_on_cuda
         # The product builds its batched pipeline by name inside `_start_decoding`; the subclass is the only
@@ -1026,8 +1064,9 @@ class Session:
         finally:
             self.faster_whisper.BatchedInferencePipeline = original
             extract._runs_on_cuda = runs_on_cuda
-        if (route is not None or resume is not None or switch) and decoding != extract.DECODING_BATCHED:
-            raise CaptureMismatch(f"routing, tail resume and the switch rule need the batched path; this decode ran {decoding}")
+        if (route is not None or resume is not None or switch or prompt_languages) and decoding != extract.DECODING_BATCHED:
+            raise CaptureMismatch("routing, tail resume, the switch rule and a language-set prompt need the batched path; "
+                                  f"this decode ran {decoding}")
         # produced[i][1] was read when segment i was yielded; a segment of the sequential path gets the
         # detection of its own window because the generator yields only after that window's detection.
         if decoding == extract.DECODING_BATCHED:
@@ -1304,6 +1343,35 @@ def decode_oracle_routing(session: Session, case: Case, audio: np.ndarray) -> De
     return session.decode(audio, language=None, multilingual=True, route=speech)
 
 
+def truth_prompt_languages(truth: dict, relatives: dict, supported) -> list[str]:
+    """Direction C's ceiling prompt: the truth languages, the main one first, then the others as first heard.
+
+    A one-language case gets one wrong extra language, its first close relative the model knows: the screen's false
+    admissions so far were close relatives, so that is the realistic wrong token.
+    """
+    main = map_score.host_language(truth)
+    speech = map_score.speech_regions(truth)
+    languages = [main, *dict.fromkeys(r["language"] for r in speech if r["language"] != main)]
+    if len(languages) == 1:
+        config = next(r["config"] for r in speech)
+        extra = next((whisper_code(c) for c in relatives.get(config, [])
+                      if whisper_code(c) != main and whisper_code(c) in supported), None)
+        if extra is None:
+            fail(f"no close relative of {config!r} that the model knows in {RELATIVES.name}")
+        languages.append(extra)
+    return languages
+
+
+def decode_truth_prompt(session: Session, case: Case, audio: np.ndarray) -> Decoded:
+    relatives = json.loads(RELATIVES.read_text())
+    languages = truth_prompt_languages(case.truth, relatives, session.whisper.supported_languages)
+    return session.decode(audio, language=languages[0], multilingual=False, prompt_languages=languages)
+
+
+def decode_main_forced(session: Session, case: Case, audio: np.ndarray) -> Decoded:
+    return session.decode(audio, language=map_score.host_language(case.truth), multilingual=False)
+
+
 ARMS = {
     arm.name: arm
     for arm in (
@@ -1334,6 +1402,12 @@ ARMS = {
         Arm(*product_arm.ARM_A1, product=True),
         Arm(*product_arm.ARM_O0, onnx=True),
         Arm(*product_arm.ARM_O1, product=True, onnx=True, onnx_decoding=product_arm.O1_DECODING),
+        Arm("CP", "direction C's ceiling: the whole file with the main truth language forced and every truth language in "
+            "each window's prompt, main first; a one-language case gets its first close relative as a wrong extra "
+            "language. Segments carry the main language, so language metrics do not apply",
+            decode_truth_prompt, needs_truth=True, batched_only=True, language_labels=False),
+        Arm("CF", "CP's comparator: the whole file with the main truth language forced and no other language in the prompt",
+            decode_main_forced, needs_truth=True),
         Arm("PK", "Parakeet TDT 0.6B v3 (int8) through onnx-asr with Silero VAD on CPU: no language token, so no "
             "segment language", decode_parakeet, engine=ParakeetSession, language_labels=False),
     )

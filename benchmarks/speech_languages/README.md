@@ -101,6 +101,8 @@ example loudness normalisation or a routing rule, is one function and one row.
 | `OracleIsolated` | Each speech region decoded alone with its true language forced. It measures isolated decoding as well as language, so it is the ceiling for transcript quality, not for routing. `Oracle` is its old name; `run --arm Oracle` still works and run files written under that name still score |
 | `OracleRouting` | The A1 decode of the whole file (same VAD chunks, same product decode) with each chunk's language detection replaced by its truth language: the language with the most speech time in the chunk. It isolates the language decision from isolated decoding. It cannot name a language that is not the majority of a chunk, so a short utterance inside a host-language chunk stays in the host language. Needs `--cases`, for the truth, and the batched path: CUDA, or `--force-batched` for a wiring check |
 | `PK` | Parakeet TDT 0.6B v3 (int8) through onnx-asr on CPU. onnx-asr cuts the file at Silero's speech segments and transcribes each one. The model has no language token, so no segment has a language. It uses no product code. See "Parakeet probe" |
+| `CP` | The whole file decoded once with the main truth language forced and every truth language in each window's prompt, main first. A one-language case gets its first close relative from `close_relatives.json` as one wrong extra language. Its segments carry the main language, so the score gives it no language metrics. Needs `--cases` and the batched path. See "Language-set prompt probe" |
+| `CF` | The whole file decoded with the main truth language forced and no other language in the prompt: `CP`'s comparator. Needs `--cases` |
 
 Every Whisper arm except `P` is a stand-in: it calls the product's own `_start_decoding` with the policy from
 `media_models.json` (`speech` → `faster_whisper`), on the model `_get_whisper()` loads, and adds the
@@ -341,6 +343,27 @@ stops a running arm before the job timeout, and the score then reads the records
 are `speech-parakeet-<part>`, each with `<build>-score.json`, `<build>-score.md` and the run files.
 
 `gh workflow run heavy-media.yml --ref <branch> -f suite=speech-cpu -f cases=parakeet`
+
+## Language-set prompt probe
+
+Direction C gives Whisper's decoder the recording's language set: `<|startoftranscript|><|et|><|en|><|transcribe|>`
+in place of one language token. Arm `CP` measures its ceiling, because it reads the language set from the truth.
+`with_prompt_languages` makes the change through faster-whisper's `sot_sequence` property, so the library builds
+every window's prompt and word alignment from the set.
+
+The probe kills direction C when any of these holds on heldout-2:
+
+1. The upper end of the 95% interval of `CP - OracleIsolated` passage CER on minority cases exceeds 0.10.
+2. `CP` mean CER on rapid cases is not below the window candidate's.
+3. A one-language case loses more than 0.5 CER points in `CP - CF`.
+
+`CP` and `CF` are stand-in arms. Run them on the GPU:
+
+`.venv/bin/python -I benchmarks/speech_languages/run.py run --arm CP --cases /tmp/speech-languages/fleurs/cases/heldout-2 --device cuda --out heldout-2-CP.jsonl`
+
+Score them against `OracleIsolated` and `CF`:
+
+`.venv/bin/python -I benchmarks/speech_languages/run.py score --cases /tmp/speech-languages/fleurs/cases/heldout-2 --runs heldout-2-CP.jsonl heldout-2-OracleIsolated.jsonl heldout-2-CF.jsonl --pair CP:OracleIsolated CP:CF --out heldout-2-C-summary.json`
 
 ## Metrics
 

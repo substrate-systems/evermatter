@@ -58,8 +58,6 @@ RUNS = {
                              "recipes-heldout-2.json", "recipes-heldout-3.json")),
 }
 
-# config -> Whisper language code where the first config component is not the code.
-LANG = {"nb_no": "no", "cmn_hans_cn": "zh", "yue_hant_hk": "yue", "jv_id": "jw"}
 NOWORDSPACE = {"cmn_hans_cn", "ja_jp", "yue_hant_hk", "th_th", "lo_la", "km_kh", "my_mm"}
 
 # large-v3's language codes. CLI use refreshes this from faster-whisper when installed;
@@ -76,8 +74,7 @@ WHISPER_LANGUAGES = {
 }
 
 
-def whisper_code(config: str) -> str:
-    return LANG.get(config, config.split("_")[0])
+whisper_code = run.whisper_code
 
 
 def model_languages() -> set[str]:
