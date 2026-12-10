@@ -1314,16 +1314,23 @@ def test_connect_subresources_in_cell_namespaces_are_admitted_only_for_break_gla
     # namespaces (exo-scratch-<cell id>-<8 hex>), which hold a restored
     # plaintext vault.
     scope = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
-    assert "matches('^(exo-cell-|evm-cell-)[a-z2-7]{16}$')" in " ".join(v["expression"] for v in scope["spec"]["validations"])
+    cells = "^(exo-cell-|evm-cell-)[a-z2-7]{16}$"
+    assert f"matches('{cells}')" in " ".join(v["expression"] for v in scope["spec"]["validations"])
     guarded = "^((exo|evm)-cell-[a-z2-7]{16}|exo-scratch-[a-z2-7]{16}-[0-9a-f]{8})$"
     assert f"request.namespace.matches('{guarded}')" in expression
-    import re
-
     pattern = re.compile(guarded)
     for name in ("exo-cell-" + "a" * 16, "evm-cell-" + "a" * 16, "exo-scratch-" + "a" * 16 + "-0123abcd"):
         assert pattern.fullmatch(name), name
     for name in ("exo-cell-" + "a" * 15, "exo-scratch-" + "a" * 16, "exo-scratch-" + "a" * 8, "exomem-cloud", "exo-cell-" + "A" * 16, "evm-scratch-" + "a" * 16 + "-0123abcd"):
         assert not pattern.fullmatch(name), name
+    # The runbook's canary scan defines these two patterns once and selects every namespace it reads with
+    # them (the listing, the kubelet files and the audit log), so a guarded namespace kind that the scan
+    # misses fails here, not on the node.
+    runbook = (REPO_ROOT / "docs" / "runbooks" / "cloud-operator-access.md").read_text()
+    scan = re.search(r"<!-- rehearsed: canary-scan -->\n```bash\n(.*?)\n```", runbook, flags=re.DOTALL)
+    assert scan, "no rehearsed canary-scan block in the operator access runbook"
+    assert f"\nGUARDED_NAMESPACES='{guarded}'\n" in scan.group(1)
+    assert f"\nCELL_NAMESPACES='{cells}'\n" in scan.group(1)
     binding = _find(documents, "ValidatingAdmissionPolicyBinding", "exomem-cell-connect-guard")["spec"]
     assert binding == {"policyName": "exomem-cell-connect-guard", "validationActions": ["Deny"]}
 
