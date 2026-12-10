@@ -601,7 +601,10 @@ def _stored_receipt(
     return {
         key: value
         for key, value in (
-            ("file_id", artifact.file_id), ("ref", outcome.get("ref")), ("path", path)
+            ("file_id", artifact.file_id), ("ref", outcome.get("ref")), ("path", path),
+            ("page", outcome.get("page")), ("cite", outcome.get("cite")),
+            ("state", outcome.get("state") if reused_copy(outcome) else None),
+            ("hash", outcome.get("hash")), ("hash_algorithm", outcome.get("hash_algorithm")),
         )
         if value
     }

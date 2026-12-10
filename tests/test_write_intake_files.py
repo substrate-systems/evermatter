@@ -189,6 +189,7 @@ def test_a_kept_file_from_an_upload_ticket_says_so_on_its_status(
     assert "kept_as" not in status and "next" not in status
     assert answer["outcome"] == "Saved the file."
     assert answer["diagnostics"]["receipt"] == status["receipt"]
+    assert server_transfer._saved_answer(answer)["diagnostics"]["cite"] == saved["files"][0]["cite"]
 
 
 def test_a_failed_pin_reports_a_retention_miss_and_the_same_hold_can_still_send(

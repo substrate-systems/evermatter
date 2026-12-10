@@ -832,6 +832,7 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
         raise upload_sessions.CommitFailed(exc.code, exc.reason, retryable=retryable) from exc
     if status is None:
         return handle
+    title_requested = bool(target.get("save", {}).get("arguments", {}).get("title"))
     try:
         if "save" in target:
             saved = _save_bound_on_arrival(vault_root, handle, target["save"], status,
@@ -851,12 +852,13 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     # A covered save's kept row is still a retryable save failure: the session parks until its redeem path can finish.
     if (isinstance(save_reply, Mapping) and save_reply.get("state") in ("failed", "kept")
             and upload_sessions.retries_itself(str(save_reply.get("code")))):
-        if save_reply.get("state") == "kept" and (recovered := _record_send_outcome(vault_root, status, 201, saved)):
+        if save_reply.get("state") == "kept" and (recovered := _record_send_outcome(
+                vault_root, status, 201, saved, title_requested=title_requested)):
             return recovered
         raise upload_sessions.CommitFailed(
             str(save_reply["code"]), str(save_reply.get("reason") or "the save could not be preserved yet"),
             retryable=True)
-    return _record_send_outcome(vault_root, status, 201, saved) or saved
+    return _record_send_outcome(vault_root, status, 201, saved, title_requested=title_requested) or saved
 
 
 def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager: Any, preserve_module: Any) -> dict:
@@ -1242,8 +1244,11 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
                 and await run_in_threadpool(upload_handoff.restore_ticket, vault_root, ticket,
                                             refusal_code=body.get("code")))
     if bound and name is not None and not restored:
-        if recovered := await run_in_threadpool(_record_send_outcome, vault_root, name, status, body):
-            status, body, headers = 201, recovered, {}
+        title_requested = bool(ticket.get("save", {}).get("arguments", {}).get("title"))
+        with principal_module.request_scope(ticket["principal"]):
+            if recovered := await run_in_threadpool(
+                    _record_send_outcome, vault_root, name, status, body, title_requested=title_requested):
+                status, body, headers = 201, recovered, {}
     if status != 201:
         # A save-bound ticket's remedy is the save call again; a `destination` ticket's is upload_files.
         reason = upload_handoff.say_ticket(body["reason"], usable=restored, bound="save" in ticket)
@@ -1325,7 +1330,8 @@ def _bound_verdict(save: object) -> str:
     return upload_sessions.STATE_HELD
 
 
-def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict) -> dict | None:
+def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict, *,
+                         title_requested: bool = False) -> dict | None:
     """Publish the send outcome and return a saved reply if redemption already kept its file."""
     details = body.get("diagnostics") if isinstance(body.get("diagnostics"), dict) else body
     save = details.get("save")
@@ -1351,8 +1357,10 @@ def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict) -
             fields["diagnostics"] = save["diagnostics"]
     published = upload_handoff.update_status(vault_root, name, **fields)
     if published is not None and published.get("state") == "saved":
-        return {"outcome": "Saved the file.",
-                "diagnostics": {"receipt": published.get("receipt", "pending"), "status": name}}
+        receipt = published.get("receipt", "pending")
+        if isinstance(receipt, Mapping) and receipt.get("state") == upload_sessions.STATE_ALREADY_SAVED:
+            return _reused_upload_answer(vault_root, receipt, name, title_requested=title_requested)
+        return {"outcome": "Saved the file.", "diagnostics": {"receipt": receipt, "status": name}}
     return None
 
 
@@ -1819,13 +1827,7 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
             # A save that wrote nothing leaves its hold; a spent hold means the file went where no reply says.
             refusal = {**refusal, "state": "unknown"}
     if refusal is None and client_artifacts.reused_copy(row):
-        # An earlier save keeps these exact bytes and this one wrote nothing: the answer names the earlier page by
-        # its own title, and says that what this save brought was not added.
-        title = _page_title(vault_root, row.get("page"))
-        brought = "title and details" if save["arguments"].get("title") else "details"
-        return {"outcome": upload_handoff.outcome_sentence(
-                    f"Already saved{' as ' + title if title else ''}; this save's {brought} were not added."),
-                "diagnostics": {"receipt": row, "status": name}}
+        return _reused_upload_answer(vault_root, row, name, title_requested=bool(save["arguments"].get("title")))
     # The sentence the agent repeats names the save by the title the call gave it, never a path or ref.
     label = save["arguments"].get("title") or row.get("title") or held["file"]["file_name"]
     if refusal is not None and refusal.get("state") == "committed":
@@ -1855,6 +1857,16 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
                 "diagnostics": {"save": refusal, "status": name, **extra}}
     return {"outcome": upload_handoff.outcome_sentence(f"Saved {label}."),
             "diagnostics": {"receipt": row, "status": name}}
+
+
+def _reused_upload_answer(vault_root: Path, receipt: Mapping[str, Any], status: str, *,
+                          title_requested: bool) -> dict:
+    """Name the earlier save using its own title and receipt."""
+    title = _page_title(vault_root, receipt.get("page"))
+    brought = "title and details" if title_requested else "details"
+    return {"outcome": upload_handoff.outcome_sentence(
+                f"Already saved{' as ' + title if title else ''}; this save's {brought} were not added."),
+            "diagnostics": {"receipt": receipt, "status": status}}
 
 
 def _page_title(vault_root: Path, page: object) -> str | None:
