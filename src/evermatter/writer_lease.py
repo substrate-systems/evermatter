@@ -8582,7 +8582,11 @@ class LeaseManager:
             redeeming.effect = effect
         if not worker_terminal:
             return present(result)
-        committed = effect in (WriteEffect.COMPLETE, WriteEffect.PARTIAL)
+        committed = (
+            True if effect in (WriteEffect.COMPLETE, WriteEffect.PARTIAL)
+            else False if effect is WriteEffect.NO_WRITE
+            else None
+        )
         canonical_request = result.get("request_id") if committed else None
         advice = write_advice.current(injected[0])
         deferred = None
@@ -10527,7 +10531,8 @@ class _DeferredAdvice:
 @dataclass(frozen=True)
 class _WorkerTerminal:
     present: Callable[[], Any]
-    committed: bool
+    #: True once a commit landed, False when the leaf wrote nothing, None when its result cannot tell.
+    committed: bool | None
     advisory_ref: str | None
     canonical_request_id: str
     advice: _DeferredAdvice | None = None
@@ -10892,7 +10897,7 @@ def _worker_write_reply(
             return reply
         if committed is False:
             # The store could not release the refusal and nothing committed: a retry is safe.
-            refusal = store_connection.busy("the store could not release this write's refusal")
+            refusal = store_connection.busy("the store could not release this write's reply; nothing was saved")
             refusal.details.update(details)
             raise refusal from None
         raise OpError(
@@ -10964,10 +10969,13 @@ def _worker_write_reply(
             advised = advice.merged(
                 with_due=False, mark=unavailable_reason(failure) or "terminal_filter_failed"
             )
-        if isinstance(terminal, _WorkerTerminal) and terminal.committed:
-            return withheld(failure, committed=True, advisory_ref=terminal.advisory_ref,
-                            canonical_request_id=terminal.canonical_request_id)
-        return withheld(failure, committed=None)
+        if not isinstance(terminal, _WorkerTerminal):
+            return withheld(failure, committed=None)
+        if terminal.committed is False and not isinstance(failure, TerminalReadUnavailable):
+            # A filter fault fails each retry the same way. Use the store-thread behavior.
+            raise
+        return withheld(failure, committed=terminal.committed, advisory_ref=terminal.advisory_ref,
+                        canonical_request_id=terminal.canonical_request_id)
     finally:
         if deferred is not None and deferred.key is not None and advised is not None:
             # The outcome lives in the state directory, not in the store, so the attach needs no
