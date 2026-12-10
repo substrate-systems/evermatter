@@ -11676,12 +11676,14 @@ def _prior_path_claimants(
     *,
     targeted: bool,
     visible: Callable[[str], bool] | None,
+    claimants: Callable[[str], Iterable[str]] | None = None,
 ) -> list[WikilinkCandidate]:
     """The visible live pages that left the path `cleaned`, as written or under the managed root."""
-    claims = _current_claims(resolver, vault_root)
+    if claimants is None:
+        claimants = _current_claims(resolver, vault_root).claimants
     for key in (cleaned, managed_join(cleaned)):
         claimed = _live_claimants(
-            claims.claimants(key), resolver, contains, targeted=targeted, visible=visible
+            claimants(key), resolver, contains, targeted=targeted, visible=visible
         )
         if claimed:
             return claimed
@@ -11694,10 +11696,12 @@ def prior_path_pages(
     resolver: WikilinkResolver,
     *,
     visible: Callable[[str], bool] | None,
+    claimants: Callable[[str], Iterable[str]] | None = None,
 ) -> list[str]:
     """The live pages whose lineage names the path `value`, as a link to that path resolves it.
 
     A page that `visible` hides counts for nothing, so a hidden page reads as no page.
+    A caller may supply `claimants` from one indexed lookup for a batch of links.
     """
     cleaned = wikilink_page_key(split_wikilink_target(value)[0])
     if "/" not in cleaned:
@@ -11706,7 +11710,7 @@ def prior_path_pages(
         candidate.path
         for candidate in _prior_path_claimants(
             cleaned, vault_root, resolver, resolver.full_paths.__contains__,
-            targeted=False, visible=visible,
+            targeted=False, visible=visible, claimants=claimants,
         )
     ]
 

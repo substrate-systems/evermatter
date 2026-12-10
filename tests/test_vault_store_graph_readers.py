@@ -1978,6 +1978,7 @@ def test_a_retired_collection_alias_cannot_supply_an_ordinary_family_endpoint(se
     """A legacy alias still resolves to its row but cannot qualify a unit through a removed item file."""
     from test_collection_store_migration import WORK
 
+    from evermatter import semantic_contract
     from evermatter.collection_store import aliases, conversion
 
     (retired,) = writer.connection.execute(
@@ -1996,7 +1997,10 @@ def test_a_retired_collection_alias_cannot_supply_an_ordinary_family_endpoint(se
             title, served,
             resolver=vaults.WikilinkResolver.from_entries(served, (("Knowledge Base/Notes/Retired title.md", title),)),
         )
+        corpus = semantic_contract.build_corpus_context(served)
+        resolved = semantic_contract.resolve_corpus_wikilinks(corpus, (title,))[title]
     assert (canonical, warning) == (title, None)
+    assert (resolved.status, resolved.path) == ("retired", None)
     source = "Knowledge Base/Notes/Retired origin.md"
     write.commit(writer, put(source, (
         "# Retired origin\n\n## Claim\n- relations: derived_from: [[" + retired + "]]\n\n"

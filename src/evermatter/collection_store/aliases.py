@@ -102,7 +102,8 @@ def link_target(vault_root, target):
 @canonical_read
 def stored_link_targets(vault_root, targets):
     """The requested names reserved by rows this in-process store request can read."""
-    from .. import get_page
+    from .. import get_page, request_budget
+    from ..query_engine import reference_resolution, runtime
 
     writer = bound_writer(vault_root)
     if writer is None or _CHECKING_LINK.get():
@@ -114,17 +115,28 @@ def stored_link_targets(vault_root, targets):
     checking = _CHECKING_LINK.set(True)
     try:
         rows = writer.connection.execute(
-            f"SELECT i.view_path,i.collection_id,i.item_key {_SUMMARY_ITEMS} "
+            f"SELECT i.view_path,i.collection_id,i.row_id {_SUMMARY_ITEMS} "
             "AND i.view_path IN (SELECT value FROM json_each(?)) ORDER BY i.collection_id",
             (SUMMARY, json.dumps(sorted(paths))),
         ).fetchall()
-        released = {}
+        groups = {}
+        for path, cid, row_id in rows:
+            groups.setdefault(cid, {})[row_id] = path
         admitted = set()
-        for path, cid, key in rows:
-            if cid not in released:
-                released[cid] = _released_keys(writer, cid)
-            if key in released[cid]:
-                admitted.add(path)
+        for cid, by_id in groups.items():
+            request_budget.checkpoint()
+            try:
+                with writer.read_collection(cid):
+                    runtime.charge_queued_record_visits(len(by_id))
+                    released = reference_resolution.decide_release(
+                        writer._operation, writer.connection, cid, list(by_id), check=request_budget.checkpoint,
+                    )
+            except collections.CollectionError as error:
+                # Withheld collections reserve no name for this caller. A budget refusal proves nothing.
+                if error.code == "COLLECTION_NOT_FOUND":
+                    continue
+                raise
+            admitted.update(by_id[row_id] for row_id in released)
         return {target for target, forms in spellings.items() if not admitted.isdisjoint(forms)}
     finally:
         _CHECKING_LINK.reset(checking)

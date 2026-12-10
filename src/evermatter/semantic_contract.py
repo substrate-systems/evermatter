@@ -17,7 +17,7 @@ import threading
 import time
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from dataclasses import fields as dataclass_fields
@@ -2179,7 +2179,7 @@ class ReferenceIdentitySnapshot:
 
 @dataclass(frozen=True, slots=True)
 class ReferenceWikilinkResolution:
-    """One I/O-free wikilink resolution from an exact cached corpus context."""
+    """One wikilink resolution from an exact corpus and the caller's path history."""
 
     status: str
     path: str | None = None
@@ -2513,15 +2513,60 @@ def current_writer_resolver_entries(
             return decline(CHANGED_DURING_PROOF)
 
 
+def resolve_corpus_wikilinks(
+    context: SemanticCorpusContext, raw_targets: Iterable[str], visible: Callable[[str], bool] | None = None,
+) -> dict[str, ReferenceWikilinkResolution]:
+    """Resolve one operation's links after bounded reads of the histories they can name."""
+    from . import prior_claims
+    from .collection_store import aliases
+
+    targets = tuple(dict.fromkeys(raw_targets))
+    exact: dict[str, ReferenceWikilinkResolution] = {}
+    slashed: set[str] = set()
+    for raw in targets:
+        cleaned = vault.wikilink_page_key(vault.split_wikilink_target(raw)[0])
+        if "/" not in cleaned:
+            continue
+        for axis, key in vault.wikilink_key_stages(cleaned):
+            if axis != "path":
+                continue
+            matches = vault.wikilink_candidates(context.resolver_candidates_by_key, (key,), visible=visible)
+            if matches:
+                exact[raw] = (ReferenceWikilinkResolution("resolved", matches[0].path) if len(matches) == 1
+                              else ReferenceWikilinkResolution("ambiguous"))
+                break
+        else:
+            slashed.add(cleaned)
+    bound_claims = getattr(context, "prior_claims", None)
+    if bound_claims is not None:
+        claimants = bound_claims.claimants
+    else:
+        claims = prior_claims.claimants_for_keys(context.vault_root, slashed | {managed_join(key) for key in slashed})
+
+        def claimants(key: str) -> Iterable[str]:
+            return claims.get(key, ())
+
+    retired = aliases.stored_link_targets(context.vault_root, slashed) if slashed else set()
+    return {
+        raw: exact[raw] if raw in exact else _resolve_reference_wikilink_from_context(
+            context, raw, visible, claimants=claimants, retired=retired,
+        )
+        for raw in targets
+    }
+
+
 def _resolve_reference_wikilink_from_context(
     context: SemanticCorpusContext,
     raw_target: str,
     visible: Callable[[str], bool] | None = None,
+    *,
+    claimants: Callable[[str], Iterable[str]] | None = None,
+    retired: Collection[str] = (),
 ) -> ReferenceWikilinkResolution:
     """Resolve against immutable context maps, preserving union ambiguity for bare names.
 
-    A slashed target checks its exact path, its managed-relative form, a prior path, and then the title, so a slashed
-    name that no path owns still reaches a page titled exactly that way. A bare name keeps
+    A slashed target checks live, prior, and retired paths before the title. A retired row
+    resolves the name without an ordinary page endpoint. A bare name keeps
     this copy's own rule: its stem and title matches are one set, so a page whose file name
     is the name and another whose title is the name make the link ambiguous. A relation's
     end must name one page, and `normalize_wikilink`'s stem-first answer could pick the
@@ -2536,25 +2581,27 @@ def _resolve_reference_wikilink_from_context(
     stages = vault.wikilink_key_stages(cleaned) if cleaned else []
     if not stages:
         return ReferenceWikilinkResolution("unresolved")
-    if all(axis != "stem" for axis, _key in stages):
-        for axis, key in stages:
-            if axis == "title":
-                prior = vault.prior_path_pages(context.vault_root, cleaned, context.link_resolver(), visible=visible)
-                if len(prior) > 1:
-                    return ReferenceWikilinkResolution("ambiguous")
-                if prior:
-                    return ReferenceWikilinkResolution("resolved", prior[0])
-            keys: Iterable[str] = (
-                (key,) if axis == "path" else context.resolver_titles.get(key, ())
-            )
-            matches = vault.wikilink_candidates(
-                context.resolver_candidates_by_key, keys,
-                title_key=key if axis == "title" else None, visible=visible,
-            )
-            if len(matches) > 1:
-                return ReferenceWikilinkResolution("ambiguous")
-            if matches:
-                return ReferenceWikilinkResolution("resolved", matches[0].path)
+    if "/" in cleaned:
+        if claimants is None:
+            return resolve_corpus_wikilinks(context, (raw_target,), visible)[raw_target]
+        # The batch has already ruled out an ordinary path without reading path history.
+        prior = vault.prior_path_pages(
+            context.vault_root, raw_target, context.link_resolver(), visible=visible, claimants=claimants,
+        )
+        if len(prior) > 1:
+            return ReferenceWikilinkResolution("ambiguous")
+        if prior:
+            return ReferenceWikilinkResolution("resolved", prior[0])
+        if cleaned in retired:
+            return ReferenceWikilinkResolution("retired")
+        key = vault.title_key(cleaned)
+        matches = vault.wikilink_candidates(
+            context.resolver_candidates_by_key, context.resolver_titles.get(key, ()), title_key=key, visible=visible,
+        )
+        if len(matches) > 1:
+            return ReferenceWikilinkResolution("ambiguous")
+        if matches:
+            return ReferenceWikilinkResolution("resolved", matches[0].path)
         return _obsidian_reference(context, cleaned, visible)
 
     found: set[str] = set()
@@ -2601,17 +2648,27 @@ def resolve_reference_wikilink(
     snapshot: ReferenceIdentitySnapshot | None,
     raw_target: str,
 ) -> ReferenceWikilinkResolution:
+    return resolve_reference_wikilinks(vault_root, snapshot, (raw_target,))[raw_target]
+
+
+def resolve_reference_wikilinks(
+    vault_root: Path,
+    snapshot: ReferenceIdentitySnapshot | None,
+    raw_targets: Iterable[str],
+) -> dict[str, ReferenceWikilinkResolution]:
     """Resolve from one exact current cached context without walking the vault or rereading pages."""
     root = Path(vault_root)
+    targets = tuple(dict.fromkeys(raw_targets))
+    unavailable = ReferenceWikilinkResolution("unavailable")
     if snapshot is None or not reference_identity_snapshot_is_current(root, snapshot):
-        return ReferenceWikilinkResolution("unavailable")
+        return dict.fromkeys(targets, unavailable)
     context = snapshot._cache_context_identity
     if not isinstance(context, SemanticCorpusContext):
-        return ReferenceWikilinkResolution("unavailable")
-    result = _resolve_reference_wikilink_from_context(context, raw_target)
+        return dict.fromkeys(targets, unavailable)
+    results = resolve_corpus_wikilinks(context, targets)
     if not reference_identity_snapshot_is_current(root, snapshot):
-        return ReferenceWikilinkResolution("unavailable")
-    return result
+        return dict.fromkeys(targets, unavailable)
+    return results
 
 
 @dataclass(frozen=True, slots=True)

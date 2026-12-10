@@ -495,12 +495,12 @@ def _unpaged_links(
     is_path = _path_check(corpus, visible)
     previous: frozenset[str] | None = None
     seen: set[str] = set()
+    links = tuple(links)
+    resolutions = semantic_contract.resolve_corpus_wikilinks(corpus, (target for target, _ in links), visible)
     for raw_target, _line in links:
         # Resolved before it is parsed: only an unresolved slashed link asks the folder check,
         # so a write whose links all name pages never builds the folder index.
-        resolution = semantic_contract._resolve_reference_wikilink_from_context(
-            corpus, raw_target, visible
-        )
+        resolution = resolutions[raw_target]
         if resolution.status != "unresolved":
             continue
         link = entity_recurrence.parse_link(raw_target, is_path)

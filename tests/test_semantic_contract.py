@@ -2905,22 +2905,23 @@ def test_a_slashed_title_resolves_through_the_context_maps(tmp_path: Path) -> No
     )
 
 
+@pytest.mark.parametrize("stem", ["garden-plan", "garden-plan.md"])
 def test_reference_snapshot_checks_prior_paths_before_slashed_titles(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stem: str,
 ) -> None:
     from evermatter import memory_refs
 
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     notes = tmp_path / "Knowledge Base" / "Notes"
     notes.mkdir(parents=True)
-    target = "Notes/Former/garden-plan"
+    target = f"Notes/Former/{stem}.md"
     moved = "Knowledge Base/Notes/moved.md"
     (notes / "moved.md").write_text(
         "---\ntitle: Moved plan\nmoved_from:\n"
-        "  - path: Knowledge Base/Notes/Former/garden-plan.md\n---\n\n# Plan\n",
+        f"  - path: Knowledge Base/{target}\n---\n\n# Plan\n",
         encoding="utf-8",
     )
-    (notes / "other.md").write_text(f"---\ntitle: {target}\n---\n\n# Other\n", encoding="utf-8")
+    (notes / "other.md").write_text(f"---\ntitle: {target.removesuffix('.md')}\n---\n\n# Other\n", encoding="utf-8")
     memory_refs.ReferenceIndex(tmp_path).rebuild_all()
     freshness.clear()
     freshness.rebaseline(tmp_path)

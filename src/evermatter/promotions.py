@@ -22,7 +22,7 @@ import datetime as dt
 import json
 import logging
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -220,18 +220,21 @@ class _Resolver:
 
 
 def authored_edges(
-    vault_root: Path, text: str, resolve: Callable[[str], str | None] | None = None
+    vault_root: Path, text: str, resolve: Callable[[str], str | None] | None = None, *,
+    resolve_many: Callable[[Iterable[str]], Mapping[str, str | None]] | None = None,
 ) -> list[tuple[int, str, str]]:
     """`(line index, predicate, target path)` per `## Relations` bullet that resolves.
 
     The scan is the relation grammar's own; a bullet whose target does not
     resolve to a page is not an edge.
     """
+    candidates = [candidate for candidate in markdown_relations.scan_markdown_relations(text).candidates
+                  if candidate.canonical and candidate.grammar_valid]
+    if resolve_many is not None:
+        resolve = resolve_many(candidate.target for candidate in candidates).get
     resolve = resolve or _Resolver(vault_root)
     edges: list[tuple[int, str, str]] = []
-    for candidate in markdown_relations.scan_markdown_relations(text).candidates:
-        if not (candidate.canonical and candidate.grammar_valid):
-            continue
+    for candidate in candidates:
         target = resolve(candidate.target)
         if target is not None:
             edges.append((candidate.line - 1, candidate.kind, target))
@@ -283,8 +286,9 @@ def record_page_write(
         if source_ref is None:
             return
 
-        def resolve(raw: str) -> str | None:
-            return semantic_contract._resolve_reference_wikilink_from_context(corpus, raw).path
+        def resolve_many(targets: Iterable[str]) -> Mapping[str, str | None]:
+            return {raw: resolution.path
+                    for raw, resolution in semantic_contract.resolve_corpus_wikilinks(corpus, targets).items()}
 
         registry = (
             semantic_contract._authored_relations(source_state, corpus.registry)
@@ -294,7 +298,7 @@ def record_page_write(
         def edges(source: str) -> set[tuple[str, str]]:
             return {
                 (canonical, target)
-                for _line, kind, target in authored_edges(vault_root, source, resolve)
+                for _line, kind, target in authored_edges(vault_root, source, resolve_many=resolve_many)
                 if (canonical := registry.resolve(kind).canonical) is not None
             }
 

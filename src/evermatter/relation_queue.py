@@ -592,12 +592,10 @@ def _authors_toward(
     snapshot = semantic_contract_module.current_reference_identity_snapshot(vault_root)
     if snapshot is None:
         return None
-    for relation in matching_relations:
-        resolution = semantic_contract_module.resolve_reference_wikilink(
-            vault_root,
-            snapshot,
-            str(relation.target or ""),
-        )
+    resolutions = semantic_contract_module.resolve_reference_wikilinks(
+        vault_root, snapshot, (str(relation.target or "") for relation in matching_relations),
+    )
+    for resolution in resolutions.values():
         if resolution.status == "unavailable":
             return None
         if resolution.status == "resolved" and resolution.path == target:
