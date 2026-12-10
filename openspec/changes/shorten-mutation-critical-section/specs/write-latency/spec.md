@@ -84,7 +84,7 @@ Every commit for a narrowed-boundary command SHALL record whether its
 pre-boundary validation was reused, revalidated on a census mismatch, or
 unavailable (no pre-boundary result to compare), as a counter labeled by
 outcome and an accompanying log event. This telemetry, together with the
-existing `exomem_boundary_hold_ms` measurement and the mutation journal's
+existing `evermatter_boundary_hold_ms` measurement and the mutation journal's
 hold fields, is the mechanism for observing whether the narrowed boundary
 achieves its latency goal in production.
 
@@ -92,9 +92,9 @@ achieves its latency goal in production.
 
 - **WHEN** a commit reuses pre-boundary validation under an exact census
   match
-- **THEN** `exomem_prevalidated_commit_total{outcome="reused"}` increments
+- **THEN** `evermatter_prevalidated_commit_total{outcome="reused"}` increments
 - **AND** a commit that instead falls back to in-boundary revalidation
-  increments `exomem_prevalidated_commit_total{outcome="revalidated"}`
+  increments `evermatter_prevalidated_commit_total{outcome="revalidated"}`
   instead
 
 ### Requirement: Episode Derived Work Does Not Hold the Canonical Boundary
@@ -335,7 +335,7 @@ to every keyed write.
 #### Scenario: Only refusals a client saw are counted
 
 - **WHEN** a keyed write retries on the server and then commits
-- **THEN** `exomem_mutation_busy_total` does not increase
+- **THEN** `evermatter_mutation_busy_total` does not increase
 - **AND** the one refusal that does reach a client increases it once
 
 #### Scenario: A store read is not held behind a store write that waits its turn

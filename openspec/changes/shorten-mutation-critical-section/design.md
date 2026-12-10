@@ -166,8 +166,8 @@ returns.
 
 ## Telemetry
 
-`exomem_prevalidated_commit_total{outcome="reused"|"revalidated"|"unavailable"}`
-plus a matching log event. `exomem_boundary_hold_ms` and the mutation
+`evermatter_prevalidated_commit_total{outcome="reused"|"revalidated"|"unavailable"}`
+plus a matching log event. `evermatter_boundary_hold_ms` and the mutation
 journal's hold fields, both added by `eliminate-mutation-busy-failure-modes`
 R1, are the acceptance measurement for the narrowed hold — no new timing
 mechanism is introduced here.
@@ -220,7 +220,7 @@ narrowed list.
    `create_only` at commit time regardless of what the token says.
 4. **In-boundary full rebuild on a concurrent config/registry change** —
    rare, bounded at today's warm cost, and visible via the existing
-   long-hold warning and `exomem_boundary_overdue_total`.
+   long-hold warning and `evermatter_boundary_overdue_total`.
 5. **Journal timing expectations** — `tests/test_mutation_journal.py` now
    measures narrower holds for narrowed commands, which is the intended
    effect; the nested-hold timing rule (`mutation_lock.py:44-53`) protects

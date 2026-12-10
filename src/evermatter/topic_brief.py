@@ -59,11 +59,11 @@ if TYPE_CHECKING:
 
 #: The shipped traversal profile whose relation families the member walk follows.
 PROFILE = "brief"
-#: The brief's own metric series. A brief read is also a `read_page` call that `exomem_tool_*` already counts, so a series
+#: The brief's own metric series. A brief read is also a `read_page` call that `evermatter_tool_*` already counts, so a series
 #: of its own, not a second `tool` label on that one, keeps a sum over `tool` equal to the calls served.
-READS = "exomem_brief_reads_total"
-FAILURES = "exomem_brief_failures_total"
-DURATION = "exomem_brief_read_duration_ms"
+READS = "evermatter_brief_reads_total"
+FAILURES = "evermatter_brief_failures_total"
+DURATION = "evermatter_brief_read_duration_ms"
 
 #: Resource bounds of the brief contract (spec: "Brief members are bounded"), not vault vocabulary.
 MAX_HOPS = 2

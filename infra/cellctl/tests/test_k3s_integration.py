@@ -6014,11 +6014,11 @@ def _executor_outcomes(k3s_name: str, counter: str) -> dict[str, float]:
 
 
 def _permission_outcomes(k3s_name: str) -> dict[str, float]:
-    return _executor_outcomes(k3s_name, "exomem_executor_restore_permission_total")
+    return _executor_outcomes(k3s_name, "evermatter_executor_restore_permission_total")
 
 
 def _registration_outcomes(k3s_name: str) -> dict[str, float]:
-    return _executor_outcomes(k3s_name, "exomem_executor_import_registration_total")
+    return _executor_outcomes(k3s_name, "evermatter_executor_import_registration_total")
 
 
 def _substrate_requests(env: ProtectedExecutor) -> list[dict[str, Any]]:
@@ -6277,7 +6277,7 @@ def test_a_serving_pod_reaches_registration_and_unverifiable_storage_never_regis
 
 
 def _export_outcomes(k3s_name: str) -> dict[str, float]:
-    return _executor_outcomes(k3s_name, "exomem_executor_export_total")
+    return _executor_outcomes(k3s_name, "evermatter_executor_export_total")
 
 
 def _age_recipient(image_tag: str) -> str:

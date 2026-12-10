@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 # This mailbox size is the bounded hand-off in the anchor request contract.
 HANDOFF_LIMIT = 256
 BATCH_LIMIT = 32
-DROPPED_COUNTER = "exomem_unit_anchor_handoffs_dropped_total"
+DROPPED_COUNTER = "evermatter_unit_anchor_handoffs_dropped_total"
 _TERMINAL_COUNTER_PREFIX = "store.unit-anchor-requests."
 
 
