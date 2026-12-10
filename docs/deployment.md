@@ -2083,7 +2083,8 @@ A client then points at `http://127.0.0.1:8764/mcp` with
   `--raw-protection` keeps a directly preserved original owner-only until you
   release the whole artifact; a held file takes that choice when its command
   redeems it. A direct preserve on the local listener never crosses the proxy
-  edge, so its cap is `EVERMATTER_LOCAL_UPLOAD_MAX_BYTES` (default 1 GiB), not the
+  edge, so its cap is `EVERMATTER_LOCAL_UPLOAD_MAX_BYTES` (default 1 GiB, and at most
+  `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`), not the
   public `EVERMATTER_UPLOAD_MAX_BYTES` (default 100 MB, Cloudflare's edge cap). A held
   file stays within what `save_evidence` can fetch, which on this server is
   the session maximum below. The held files of one local session together stay
@@ -2140,15 +2141,32 @@ Both lanes accept `diarize` as `true` or `false` for audio and video.
 Source uses the canonical Source writer and stores its original beside the
 Source page. It does not accept `archive=members`. Evidence also accepts
 `raw_protection` and `archive`. One request carries at most 64 MiB, and one session holds at most
-`EVERMATTER_UPLOAD_SESSION_MAX_BYTES` (default 2 GiB). A session expires 24 hours
+`EVERMATTER_UPLOAD_SESSION_MAX_BYTES` (default 10 GiB). A session expires 24 hours
 after its last part.
 
-For a large original on the personal HTTP listener, call `upload_files` with
-`lane="source"`, the file's `expected_sha256`, its exact `size_bytes` and its `filename`.
-Above the one-shot limit, the reply describes a resumable Source upload.
-Save that reply privately as a handoff file and run `evermatter attach --handoff-file handoff.json original.bin`.
-The same command resumes from the server's offset after a dropped request.
-It returns a Source receipt after the full hash matches and the Source commits.
+For a large file on the personal HTTP listener, call `upload_files` with the
+lane, the file's `expected_sha256`, its exact `size_bytes` and its `filename`.
+This works on every lane: `source`, `evidence` with or without a destination,
+and `import`. Above the single-request limit, the reply describes a resumable
+upload. Its `next` steps `open`, `send` and `check` give the curl lines that
+send the file in parts from a POSIX shell, such as a chat client's sandbox. Run
+the `send` line again after an interruption: it reads the server's offset and
+goes on from there. When the server refuses a part, the `send` line prints the
+HTTP status and the server's answer and exits with an error. For a `source` or
+`evidence` upload, you can instead save
+that reply privately as a handoff file and run
+`evermatter attach --handoff-file handoff.json original.bin`, which does the same.
+A client that has only a native Windows shell uses `evermatter attach`.
+`evermatter attach` refuses an `import` upload; on the server's own machine,
+`evermatter import <folder>` copies a folder into the vault instead.
+An Evidence or import session, a held Source session and a Source session with
+an import identity end as a held file. Its lane's save, or `imports.file`,
+redeems it as for a small file. That save copies and hashes the whole file, so
+for a large file it can take a while. An Evidence session with a destination saves
+the file on arrival, and its `status` step then reads `saved` with the stored
+file's hash. While the save waits, for example for disk room, the step reads
+`waiting` with the code, the reason and what retries the save. A Source session without a hold returns a Source receipt
+after the full hash matches and the Source commits.
 It can retrieve the same receipt for 24 hours after settlement. The account
 must retain its owner binding and the issuing MCP login must remain active.
 Refreshing the access token keeps that login active.
@@ -2157,12 +2175,29 @@ original. If the policy withholds either path, the upload keeps its receipt
 and reports that it cannot release it.
 
 If creation reports a spent handoff without returning a session, request a
-new handoff. If a known session becomes unavailable, check Source custody
+new handoff. A refused creation that does not report `handoff_spent` leaves the
+handoff usable. If a known session becomes unavailable, check Source custody
 before starting another upload.
 
-Requests within the one-shot limit still produce a held file for `save_source`.
-An explicit hold or import identity keeps that limit. Cloud's gateway also uses
-the one-shot limit. The tool reports the applicable limit for an oversized request.
+Requests within the single-request limit still produce a held file for `save_source`.
+Cloud's gateway takes every file in one request, so it keeps its own limit. A
+file above `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` is refused before any byte,
+and the refusal names that setting.
+
+Three settings bound uploads on a personal server. `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`
+(default 10 GiB) is the largest file that one upload may hold, on every route
+except an import archive (below). `EVERMATTER_UPLOAD_MAX_BYTES` (default 100 MB) is
+the most that one `/upload` request carries; a larger file goes in parts. It never
+exceeds the first setting. `EVERMATTER_UPLOAD_EDGE_MAX_BYTES` (default 100 MB,
+Cloudflare's edge cap on one request body) is the most that an `upload_files`
+ticket sends in one request; a ticket sends a larger file in parts even when the
+second setting is higher. Raise the second and third settings only when no proxy
+with a smaller body cap sits in front of the listener.
+
+An import archive has a lower bound. `upload_files` with lane `import` refuses an
+archive larger than `EVERMATTER_IMPORT_MAX_EXPANDED_BYTES` (default 512 MiB), the
+most that one import unpacks, before any byte is sent. A zip member above 2 GiB
+is refused when the archive is unpacked.
 
 A Source capability does not grant read access to its destination. If governance
 withholds the custody receipt, the session retains the bytes and reports
@@ -2200,8 +2235,9 @@ refusal.
 
 The handoff supplies `create_url`, `max_part_bytes`, `max_bytes` and the required
 metadata keys. The minted token authorizes creation. Later requests carry the
-session secret, so an existing upload can outlast that token. These personal
-server routes do not lift the separate Cloud gateway exclusion.
+session secret, so an existing upload can outlast that token. On Evermatter
+Cloud the gateway relays the same routes for a cell that serves sessions, and
+the session secret it returns is longer than a personal server's.
 
 For local Evidence uploads, use the maintained client:
 
@@ -2211,8 +2247,9 @@ evermatter attach export.zip --scope Device --category Exports --resumable
 
 The client reads its local token and port from the configuration above. It
 keeps its session secret in a private file. Run the same command after an
-interruption to resume accepted bytes or retry a pending commit. Held file
-handles and `--handoff-file` keep their separate one-request contract.
+interruption to resume accepted bytes or retry a pending commit. A held file
+handle keeps its one-request contract. `--handoff-file` follows its handoff: one
+request, or the session steps when the handoff is resumable.
 
 For a remote or Source upload, use a tus client that retains the additional
 session-secret header. Follow this sequence:

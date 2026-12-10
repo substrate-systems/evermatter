@@ -8,6 +8,7 @@ import base64
 import binascii
 import json
 import re
+import sys
 import unicodedata
 from pathlib import Path
 
@@ -21,6 +22,11 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# The cell id format comes from the key custodian package in the same tree, never from a copy.
+sys.path.insert(0, str(REPO_ROOT / "infra" / "key-custodian" / "src"))
+
+from keycustodian.cells import CELL_ID_RE  # noqa: E402
+
 OUTPUT_PATH = REPO_ROOT / "docs" / "contracts" / "tenant-lock-v1-vectors.json"
 
 CELL_ID = "abcdefghijklmnop"
@@ -39,8 +45,20 @@ ARGON2_SALT = bytes(range(0x60, 0x70))
 ARGON2_MEMORY_KIB = 65536
 ARGON2_ITERATIONS = 3
 ARGON2_LANES = 4
+# The accepted Argon2id bounds (inclusive), defined once: the validator, the refusal reasons and the
+# upper-bound case below all read them, so a changed bound cannot leave a stale copy.
+ARGON2_BOUNDS = {
+    "memory_cost_kib": (65536, 262144),
+    "iterations": (3, 8),
+    "lanes": (4, 8),
+}
 # The upper end of the accepted bounds: a client that treats a bound as exclusive fails this case.
-ARGON2_UPPER_BOUND = {"memory_cost_kib": 262144, "iterations": 8, "lanes": 8}
+ARGON2_UPPER_BOUND = {name: high for name, (_, high) in ARGON2_BOUNDS.items()}
+ARGON2_MEMORY_REASON = "memory_cost_kib must be from {} to {} KiB".format(
+    *ARGON2_BOUNDS["memory_cost_kib"]
+)
+ARGON2_ITERATIONS_REASON = "iterations must be from {} to {}".format(*ARGON2_BOUNDS["iterations"])
+ARGON2_LANES_REASON = "lanes must be from {} to {}".format(*ARGON2_BOUNDS["lanes"])
 PASSWORD_CHALLENGE = bytes(range(0xC0, 0xE0))
 SIGNIN_CHALLENGE = bytes(range(0xA0, 0xC0))
 RECOVERY_CODE_BYTES = bytes(range(0x00, 0x10))
@@ -92,8 +110,8 @@ PUBLISHED_SIGNIN_SIGNATURE = (
 
 
 def assert_fixed_inputs() -> None:
-    if not re.fullmatch(r"[a-z2-7]{16}", CELL_ID):
-        raise ValueError("the vector cell ID does not match [a-z2-7]{16}")
+    if not CELL_ID_RE.fullmatch(CELL_ID):
+        raise ValueError(f"the vector cell ID does not match {CELL_ID_RE.pattern}")
     for value in (ROOT_KEY, PRF_OUTPUT, PRF_SALT, PASSWORD_CHALLENGE, SIGNIN_CHALLENGE):
         if len(value) != 32:
             raise ValueError("a fixed 32-byte input has the wrong length")
@@ -298,19 +316,34 @@ def validate_prf_output(output: bytes) -> None:
         raise ValueError("PRF output must be 32 bytes")
 
 
-def validate_argon2_parameters(parameters: dict[str, int]) -> None:
+# A case override that leaves its key out of the case, to model a row with a missing field.
+ABSENT_FIELD = object()
+# The stored cost fields, taken from the bounds table so the two cannot drift. Version 1 fixes version
+# 0x13 and the 32-byte output, so a row may omit them; one that carries them must hold them.
+ARGON2_ROW_FIELDS = tuple(ARGON2_BOUNDS)
+
+
+def validate_argon2_parameters(parameters: dict[str, object]) -> None:
+    # A tampered row controls its shape as well as its values, so a missing or fractional field is
+    # a refusal like an out-of-bound one, never a KeyError or a silent float comparison.
+    for name in ARGON2_ROW_FIELDS:
+        value = parameters.get(name)
+        # A JavaScript parser reads 65536.0 as 65536, so an integral float is a whole number here too.
+        is_whole = isinstance(value, int) or (isinstance(value, float) and value.is_integer())
+        if isinstance(value, bool) or not is_whole:
+            raise ValueError(f"{name} must be present as a whole number")
     memory = parameters["memory_cost_kib"]
     iterations = parameters["iterations"]
     lanes = parameters["lanes"]
-    version = parameters["version"]
-    salt_length = parameters["salt_length"]
-    output_length = parameters["output_length"]
-    if not 65536 <= memory <= 262144:
-        raise ValueError("memory_cost_kib must be from 65536 to 262144 KiB")
-    if not 3 <= iterations <= 8:
-        raise ValueError("iterations must be from 3 to 8")
-    if not 4 <= lanes <= 8:
-        raise ValueError("lanes must be from 4 to 8")
+    version = parameters.get("version", 0x13)
+    salt_length = parameters.get("salt_length")
+    output_length = parameters.get("output_length", 32)
+    if not ARGON2_BOUNDS["memory_cost_kib"][0] <= memory <= ARGON2_BOUNDS["memory_cost_kib"][1]:
+        raise ValueError(ARGON2_MEMORY_REASON)
+    if not ARGON2_BOUNDS["iterations"][0] <= iterations <= ARGON2_BOUNDS["iterations"][1]:
+        raise ValueError(ARGON2_ITERATIONS_REASON)
+    if not ARGON2_BOUNDS["lanes"][0] <= lanes <= ARGON2_BOUNDS["lanes"][1]:
+        raise ValueError(ARGON2_LANES_REASON)
     if version != 0x13:
         raise ValueError("version must be 0x13")
     if salt_length != 16:
@@ -532,7 +565,7 @@ def render_vectors() -> dict[str, object]:
         compatibility_output, "evermatter/lock/v1/check/password"
     )
     upper_bound_output = argon2id_derive(
-        password_composed.encode("utf-8"),
+        normalised_password.encode("utf-8"),
         ARGON2_UPPER_BOUND["memory_cost_kib"],
         ARGON2_UPPER_BOUND["iterations"],
         ARGON2_UPPER_BOUND["lanes"],
@@ -552,9 +585,12 @@ def render_vectors() -> dict[str, object]:
     )
     password_upper_bound_cases = [
         {
-            "name": "upper_bound_m262144_t8_p8",
+            "name": "upper_bound_m{memory_cost_kib}_t{iterations}_p{lanes}".format(
+                **ARGON2_UPPER_BOUND
+            ),
             "input": password_composed,
-            "normalised_utf8_hex": password_composed.encode("utf-8").hex(),
+            "normalised_input": normalised_password,
+            "normalised_utf8_hex": normalised_password.encode("utf-8").hex(),
             "salt_hex": ARGON2_SALT.hex(),
             "memory_cost_kib": upper_bound_parameters["memory_cost_kib"],
             "iterations": upper_bound_parameters["iterations"],
@@ -749,35 +785,131 @@ def render_vectors() -> dict[str, object]:
     inner_layer_key = derive_cell_key(ROOT_KEY, "evermatter/lock/v1/content/inner-layer")
     media_bundle_key = derive_cell_key(ROOT_KEY, "evermatter/lock/v1/content/media-bundle")
 
-    memory_reason = "memory_cost_kib must be from 65536 to 262144 KiB"
-    iterations_reason = "iterations must be from 3 to 8"
-    lanes_reason = "lanes must be from 4 to 8"
+    memory_reason = ARGON2_MEMORY_REASON
+    iterations_reason = ARGON2_ITERATIONS_REASON
+    lanes_reason = ARGON2_LANES_REASON
     refused_parameter_specs = [
         ("memory_below_floor", {"memory_cost_kib": 8192}, memory_reason),
-        ("memory_above_cap", {"memory_cost_kib": 262145}, memory_reason),
+        (
+            "memory_one_below_floor",
+            {"memory_cost_kib": ARGON2_BOUNDS["memory_cost_kib"][0] - 1},
+            memory_reason,
+        ),
+        (
+            "memory_above_cap",
+            {"memory_cost_kib": ARGON2_UPPER_BOUND["memory_cost_kib"] + 1},
+            memory_reason,
+        ),
         ("iterations_below_floor_t1", {"iterations": 1}, iterations_reason),
-        ("iterations_below_floor_t2", {"iterations": 2}, iterations_reason),
-        ("iterations_above_cap_t9", {"iterations": 9}, iterations_reason),
+        (
+            f"iterations_below_floor_t{ARGON2_BOUNDS['iterations'][0] - 1}",
+            {"iterations": ARGON2_BOUNDS["iterations"][0] - 1},
+            iterations_reason,
+        ),
+        (
+            f"iterations_above_cap_t{ARGON2_UPPER_BOUND['iterations'] + 1}",
+            {"iterations": ARGON2_UPPER_BOUND["iterations"] + 1},
+            iterations_reason,
+        ),
         ("lanes_below_floor_p1", {"lanes": 1}, lanes_reason),
-        ("lanes_below_floor_p3", {"lanes": 3}, lanes_reason),
-        ("lanes_above_cap_p9", {"lanes": 9}, lanes_reason),
+        (
+            f"lanes_below_floor_p{ARGON2_BOUNDS['lanes'][0] - 1}",
+            {"lanes": ARGON2_BOUNDS["lanes"][0] - 1},
+            lanes_reason,
+        ),
+        (
+            f"lanes_above_cap_p{ARGON2_UPPER_BOUND['lanes'] + 1}",
+            {"lanes": ARGON2_UPPER_BOUND["lanes"] + 1},
+            lanes_reason,
+        ),
+        (
+            "memory_fractional",
+            {"memory_cost_kib": ARGON2_MEMORY_KIB + 0.5},
+            "memory_cost_kib must be present as a whole number",
+        ),
+        (
+            "iterations_fractional",
+            {"iterations": ARGON2_ITERATIONS + 0.5},
+            "iterations must be present as a whole number",
+        ),
+        (
+            "lanes_fractional",
+            {"lanes": ARGON2_LANES + 0.5},
+            "lanes must be present as a whole number",
+        ),
+        (
+            "memory_missing",
+            {"memory_cost_kib": ABSENT_FIELD},
+            "memory_cost_kib must be present as a whole number",
+        ),
+        (
+            "iterations_missing",
+            {"iterations": ABSENT_FIELD},
+            "iterations must be present as a whole number",
+        ),
+        (
+            "lanes_missing",
+            {"lanes": ABSENT_FIELD},
+            "lanes must be present as a whole number",
+        ),
+        (
+            "memory_string",
+            {"memory_cost_kib": str(ARGON2_MEMORY_KIB)},
+            "memory_cost_kib must be present as a whole number",
+        ),
+        (
+            "iterations_string",
+            {"iterations": str(ARGON2_ITERATIONS)},
+            "iterations must be present as a whole number",
+        ),
+        (
+            "lanes_string",
+            {"lanes": str(ARGON2_LANES)},
+            "lanes must be present as a whole number",
+        ),
+        ("salt_length_missing", {"salt_length": ABSENT_FIELD}, "salt length must be 16 bytes"),
         ("obsolete_version", {"version": 0x10}, "version must be 0x13"),
+        ("version_null", {"version": None}, "version must be 0x13"),
         ("salt_length_15", {"salt_length": 15}, "salt length must be 16 bytes"),
         ("salt_length_17", {"salt_length": 17}, "salt length must be 16 bytes"),
         ("output_length_31", {"output_length": 31}, "output length must be 32 bytes"),
         ("output_length_33", {"output_length": 33}, "output length must be 32 bytes"),
+        ("output_length_null", {"output_length": None}, "output length must be 32 bytes"),
     ]
-    refused_parameter_cases = []
-    for name, overrides, reason in refused_parameter_specs:
-        parameters = {
-            "memory_cost_kib": 65536,
-            "iterations": 3,
-            "lanes": 4,
+
+    def argon2_row(overrides: dict[str, object]) -> dict[str, object]:
+        row = {
+            "memory_cost_kib": ARGON2_MEMORY_KIB,
+            "iterations": ARGON2_ITERATIONS,
+            "lanes": ARGON2_LANES,
             "version": 0x13,
             "salt_length": 16,
             "output_length": 32,
             **overrides,
         }
+        return {key: value for key, value in row.items() if value is not ABSENT_FIELD}
+
+    accepted_row_specs = [
+        ("enrolment_values", {}),
+        (
+            "whole_number_floats",
+            {
+                "memory_cost_kib": float(ARGON2_MEMORY_KIB),
+                "iterations": float(ARGON2_ITERATIONS),
+                "lanes": float(ARGON2_LANES),
+            },
+        ),
+        ("no_version_or_output_length", {"version": ABSENT_FIELD, "output_length": ABSENT_FIELD}),
+    ]
+    accepted_row_cases = []
+    for name, overrides in accepted_row_specs:
+        row = argon2_row(overrides)
+        validate_argon2_parameters(row)
+        accepted_row_cases.append({"name": name, "parameters": row, "must_accept": True})
+
+    refused_parameter_cases = []
+    for name, overrides, reason in refused_parameter_specs:
+        parameters = argon2_row(overrides)
         try:
             validate_argon2_parameters(parameters)
         except ValueError as error:
@@ -790,7 +922,13 @@ def render_vectors() -> dict[str, object]:
                 "name": name,
                 "parameters": {
                     **parameters,
-                    "version_hex": f"{parameters['version']:02x}",
+                    # A version that is not an integer, such as null, has no hex form,
+                    # so that case carries no convenience copy.
+                    **(
+                        {"version_hex": f"{parameters['version']:02x}"}
+                        if isinstance(parameters["version"], int)
+                        else {}
+                    ),
                 },
                 "refuse_before_deriving": True,
                 "reason": reason,
@@ -822,7 +960,7 @@ def render_vectors() -> dict[str, object]:
         "version": 1,
         "deterministic_inputs": {
             "cell_id": CELL_ID,
-            "cell_id_pattern": "[a-z2-7]{16}",
+            "cell_id_pattern": CELL_ID_RE.pattern,
             "root_key_version": ROOT_KEY_VERSION,
             "root_key_hex": ROOT_KEY.hex(),
             "fixed_hkdf_input_hex": ROOT_KEY.hex(),
@@ -900,13 +1038,14 @@ def render_vectors() -> dict[str, object]:
             "compatibility_cases": password_compatibility_cases,
             "upper_bound_cases": password_upper_bound_cases,
             "accepted_parameter_bounds": {
-                "memory_cost_kib": [65536, 262144],
-                "iterations": [3, 8],
-                "lanes": [4, 8],
+                "memory_cost_kib": list(ARGON2_BOUNDS["memory_cost_kib"]),
+                "iterations": list(ARGON2_BOUNDS["iterations"]),
+                "lanes": list(ARGON2_BOUNDS["lanes"]),
                 "version_hex": "13",
                 "salt_length_bytes": 16,
                 "output_length_bytes": 32,
             },
+            "accepted_row_cases": accepted_row_cases,
             "refused_parameter_cases": refused_parameter_cases,
         },
         "root_derived_keys": {

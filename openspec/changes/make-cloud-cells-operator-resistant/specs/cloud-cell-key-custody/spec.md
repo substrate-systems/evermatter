@@ -293,12 +293,17 @@ A restore of a tenant-locked cell SHALL receive the backup password only on the 
 
 ### Requirement: Each derivation has its own label
 
-Every key that the client derives SHALL use HKDF with a label of its own: each wrap key, the password check key, the key-check value, each code's sign-in key pair, the ceremony key pair, the escrow identity and every content key. The info field SHALL hold the label, the cell ID and the key version. For a code's sign-in key pair, it SHALL hold the label, the account ID and the code-key version instead. No derivation SHALL take a TOTP seed or a TOTP code as input.
+For the tenant lock, every key that the client or the node agent derives SHALL use HKDF with its own label: the client for each wrap, check, key-check, sign-in, ceremony and escrow key, the node agent for the content keys. The info field SHALL hold the label, the cell ID and the key version. For a code's sign-in key pair, it SHALL hold the label, the account ID and the code-key version instead. No derivation SHALL take a TOTP seed or a TOTP code as input.
 
 #### Scenario: Labels in the client build
 
 - **WHEN** the client's derivation table is checked
 - **THEN** every label is distinct, every info field holds the cell ID and key version, except a code's sign-in key, whose info field holds the account ID and code-key version, and no derivation lists a TOTP seed or code among its inputs
+
+#### Scenario: Labels in the node agent build
+
+- **WHEN** the node agent's content-key derivations are checked
+- **THEN** each uses a content label that no client label shares, and its info field holds the cell ID and key version
 
 ### Requirement: Enrolment warns about untested passkey providers
 
@@ -490,7 +495,7 @@ These operations SHALL need a fresh owner session and an unwrap ceremony: leavin
 
 ### Requirement: An unwrap ceremony proves the cell root key
 
-In an unwrap ceremony, the client SHALL unwrap the cell root key with a passkey's PRF output, the unlock password or a code, then sign a platform challenge with the ceremony key pair that HKDF derives from that root. The challenge SHALL be for one use, SHALL expire within minutes, and SHALL bind the cell ID, the session, the operation and a hash of its arguments. The platform SHALL store only the public key and SHALL refuse the operation unless the signature verifies.
+In an unwrap ceremony, the client SHALL unwrap the cell root key with a passkey's PRF output, the unlock password or a code, then sign a challenge of its own choosing with the ceremony key pair that HKDF derives from that root. The platform SHALL hold the challenge by digest, accept it once within minutes, and bind it to the cell ID, the session, the operation and a hash of its arguments. The platform SHALL store only the public key and SHALL refuse the operation unless the signature verifies.
 
 #### Scenario: A replayed ceremony
 
@@ -590,7 +595,7 @@ Enabling the lock on an existing standard cell SHALL need, in the same flow, a f
 
 ### Requirement: An owner with no secret left waits for notice
 
-A re-key, owner export or deletion requested without any secret SHALL run only after a configured wait: 7 days by default, never under 3 days. The platform SHALL notify the owner at the start and end of the wait, by email, in Home and in the cell's replies to assistants. Any unwrap ceremony during the wait SHALL cancel the request. For a re-key, the running cell SHALL provide the export, and the owner's client SHALL mint the new root and save the new codes.
+A re-key, owner export or deletion requested without any secret SHALL run only after a configured wait: 7 days by default, never under 3 days. The wait SHALL start only with a fresh emailed code and a passkey or authenticator-app check when the account holds either. The platform SHALL notify the owner at the start, the end and the use, by email, in Home and in the cell's replies. An unwrap ceremony SHALL cancel the request until it is used.
 
 #### Scenario: Re-key without a secret after the wait
 
@@ -600,12 +605,33 @@ A re-key, owner export or deletion requested without any secret SHALL run only a
 #### Scenario: Notice during the wait
 
 - **WHEN** a request without a secret starts the wait
-- **THEN** the owner receives an email, a notice in Home and a notice in the cell's replies to assistants, at the start and again at the end of the wait
+- **THEN** the owner receives an email and a notice in Home at the start and again at the end of the wait
+- **AND** the cell's replies to assistants carry the notice on every request while the wait runs
 
 #### Scenario: The real owner cancels
 
 - **WHEN** a passkey, password or code unwrap ceremony completes during the wait
 - **THEN** the pending request is cancelled, and the cell keeps its root, wraps and data
+
+#### Scenario: The reply notice outlasts the use
+
+- **WHEN** an owner's matured wait is used for an export
+- **THEN** the cell's replies carry the notice on every request for the configured hours after the use, 72 by default
+
+#### Scenario: A session cookie cannot use a matured wait
+
+- **WHEN** a thief who holds only an owner session cookie tries to use a matured wait to export the vault
+- **THEN** the platform refuses, because using a matured wait needs the start checks again
+
+#### Scenario: A matured wait is used once and lapses
+
+- **WHEN** an owner has used a matured wait for one export, or the matured wait has lasted as long as the wait did
+- **THEN** a further export, deletion or re-key without a secret needs a new wait
+
+#### Scenario: The real owner cancels after maturity
+
+- **WHEN** a passkey, password or code unwrap ceremony completes after the wait has matured and before it is used
+- **THEN** the request is cancelled
 
 #### Scenario: The cell locks during the wait
 
@@ -621,6 +647,11 @@ While a tenant-locked cell is `locking` or `locked`, the gateway SHALL refuse a 
 - **WHEN** an assistant saves to a locked cell
 - **THEN** the reply leads with a sentence that says memory is locked, the save was not kept, and where to unlock
 - **AND** no copy of the save is stored anywhere
+
+#### Scenario: The lock state is unknown
+
+- **WHEN** cellctl has lost the node or the agent, so the cell's lock state is unknown
+- **THEN** the gateway forwards the request and lets the cell answer, with its ordinary unavailable reply if the cell does not, and queues no save in plaintext
 
 #### Scenario: A cell stays locked for a day
 

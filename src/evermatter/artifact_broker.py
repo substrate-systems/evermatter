@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -16,15 +17,17 @@ from dataclasses import dataclass, field
 import jwt
 
 from . import client_artifacts as artifacts
+from .acquisition_broker import DEFAULT_BACKLOG, AcquisitionBroker
 from .cloud_artifact_transport import (
+    ACQUIRE_PATH,
+    BROKER_METRICS_PORT,
     BROKER_PORT,
     FETCH_PATH,
     GRANT_AUDIENCE,
     GRANT_OPERATIONS,
     MAX_GRANT_CHARS,
+    artifact_head_headers,
     descriptor_digest,
-    encode_filename,
-    transport_content_type,
 )
 from .cloud_origin import load_public_key
 
@@ -62,12 +65,13 @@ class ArtifactBroker:
         self.records: dict[str, GrantRecord] = {}
         self.active_cells: set[str] = set()
         self.max_records = _MAX_RECORDS
+        self.acquisition = AcquisitionBroker(self)
 
-    def _verify_grant(self, grant: str) -> dict:
+    def _verify_grant(self, grant: str, required: set[str] = _CLAIMS) -> dict:
         for key in self.public_keys:
             try:
                 return jwt.decode(
-                    grant, key, algorithms=["EdDSA"], audience=GRANT_AUDIENCE, options={"require": sorted(_CLAIMS)},
+                    grant, key, algorithms=["EdDSA"], audience=GRANT_AUDIENCE, options={"require": sorted(required)},
                 )
             except jwt.InvalidSignatureError:
                 continue
@@ -267,15 +271,7 @@ class ArtifactBroker:
                 if disconnected in done:
                     return
                 staged = worker.result()
-                headers = [
-                    (b"content-length", str(staged.size).encode("ascii")),
-                    (b"content-type", transport_content_type(staged.content_type).encode("ascii")),
-                    (b"x-exomem-artifact-sha256", staged.sha256.encode("ascii")),
-                    (
-                        b"x-exomem-artifact-filename",
-                        encode_filename(staged.filename).encode("ascii"),
-                    ),
-                ]
+                headers = artifact_head_headers(staged)
                 started = True
                 await send({"type": "http.response.start", "status": 200, "headers": headers})
                 with staged.path.open("rb") as source:
@@ -333,23 +329,66 @@ class ArtifactBroker:
             await send({"type": "http.response.body", "body": b""})
         elif scope["path"] == FETCH_PATH and scope["method"] == "POST":
             await self._fetch(scope, receive, send)
+        elif scope["path"] == ACQUIRE_PATH and scope["method"] == "POST":
+            await self.acquisition.serve(scope, receive, send)
         else:
             await self._error(send, status=404)
+
+
+class MetricsApp:
+    """ASGI app for `/metrics` on `BROKER_METRICS_PORT` only, never on the port the cells reach."""
+
+    def __init__(self, broker: ArtifactBroker) -> None:
+        self.broker = broker
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            return
+        if scope["path"] == "/metrics" and scope["method"] == "GET":
+            payload = self.broker.acquisition.metrics()
+            status, body = 200, payload
+            headers = [(b"content-type", b"text/plain; version=0.0.4"), (b"content-length", str(len(payload)).encode())]
+        else:
+            status, body, headers = 404, b"", [(b"content-length", b"0")]
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
 
 
 def main() -> None:
     import uvicorn
 
     app = ArtifactBroker(os.environ.get(PUBLIC_KEY_ENV, ""), os.environ.get(NEXT_PUBLIC_KEY_ENV, ""))
-    uvicorn.run(
+    config = uvicorn.Config(
         app,
         host="0.0.0.0",
         port=BROKER_PORT,
         workers=1,
-        limit_concurrency=16,
+        # Room for the file fetches and for every acquisition that may wait for a slot (`DEFAULT_BACKLOG` for each pool).
+        limit_concurrency=16 + 2 * DEFAULT_BACKLOG + 12,
         timeout_keep_alive=5,
         access_log=False,
     )
+    metrics_config = uvicorn.Config(
+        MetricsApp(app), host="0.0.0.0", port=BROKER_METRICS_PORT, lifespan="off", limit_concurrency=4,
+        timeout_keep_alive=5, access_log=False,
+    )
+
+    class MetricsServer(uvicorn.Server):
+        # Only the main server owns the process's signals; this one stops when the main server does.
+        @contextlib.contextmanager
+        def capture_signals(self):
+            yield
+
+    async def serve() -> None:
+        metrics = MetricsServer(metrics_config)
+        metrics_task = asyncio.create_task(metrics.serve())
+        try:
+            await uvicorn.Server(config).serve()
+        finally:
+            metrics.should_exit = True
+            await metrics_task
+
+    asyncio.run(serve(), loop_factory=config.get_loop_factory())
 
 
 if __name__ == "__main__":

@@ -762,6 +762,10 @@ def _propose(
         else _managed_preview_inbound(vault_root, rel, owner, read_hashes=read_hashes,
                                      candidate_limit=candidate_limit, visible=visible)
     )
+    # A busy registry answers warming only after the inbound read above, which schedules the
+    # build a cold cache needs; answering first would leave nothing building.
+    if owner is not None and generation is None:
+        raise preview_warming()
     outcome = (
         _referrer_outcome(vault_root, rel, text, destination, inbound, read_hashes=read_hashes,
                           candidate_limit=candidate_limit,
@@ -938,11 +942,14 @@ def _preview_referrer_view(
     return visible
 
 
-def _preview_generation(vault_root: Path) -> tuple:
-    """Bind both the literal inbound index and the projected prose candidates."""
+def _preview_generation(vault_root: Path) -> tuple | None:
+    """Bind both the literal inbound index and the projected prose candidates.
+
+    None when the registry lock is busy, which proves nothing about either.
+    """
     generation = freshness.preview_reference_generation(vault_root)
     if generation is None:
-        raise preview_warming()
+        return None
     return generation, recall_policy.recall_policy_identity(vault_root)
 
 

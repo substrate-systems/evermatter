@@ -1548,7 +1548,7 @@ def test_a_ref_addressed_add_with_compact_metadata_is_refused_without_a_vault_wa
     expected = str(after_page_read.value.leaf_error())
     assert expected.startswith("COMPACT_METADATA_REQUIRES_RICH_KIND: ")
 
-    def no_walk(*_args: object) -> list:
+    def no_walk(*_args: object, **_kwargs: object) -> list:
         raise AssertionError("a refusal its arguments decide must not walk the vault")
 
     monkeypatch.setattr(memory_refs, "_scan_pages", no_walk)

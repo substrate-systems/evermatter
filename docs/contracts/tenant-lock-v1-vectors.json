@@ -248,6 +248,42 @@
       "salt_length_bytes": 16,
       "version_hex": "13"
     },
+    "accepted_row_cases": [
+      {
+        "must_accept": true,
+        "name": "enrolment_values",
+        "parameters": {
+          "iterations": 3,
+          "lanes": 4,
+          "memory_cost_kib": 65536,
+          "output_length": 32,
+          "salt_length": 16,
+          "version": 19
+        }
+      },
+      {
+        "must_accept": true,
+        "name": "whole_number_floats",
+        "parameters": {
+          "iterations": 3.0,
+          "lanes": 4.0,
+          "memory_cost_kib": 65536.0,
+          "output_length": 32,
+          "salt_length": 16,
+          "version": 19
+        }
+      },
+      {
+        "must_accept": true,
+        "name": "no_version_or_output_length",
+        "parameters": {
+          "iterations": 3,
+          "lanes": 4,
+          "memory_cost_kib": 65536,
+          "salt_length": 16
+        }
+      }
+    ],
     "argon2id": {
       "iterations": 3,
       "lanes": 4,
@@ -295,6 +331,20 @@
           "iterations": 3,
           "lanes": 4,
           "memory_cost_kib": 8192,
+          "output_length": 32,
+          "salt_length": 16,
+          "version": 19,
+          "version_hex": "13"
+        },
+        "reason": "memory_cost_kib must be from 65536 to 262144 KiB",
+        "refuse_before_deriving": true
+      },
+      {
+        "name": "memory_one_below_floor",
+        "parameters": {
+          "iterations": 3,
+          "lanes": 4,
+          "memory_cost_kib": 65535,
           "output_length": 32,
           "salt_length": 16,
           "version": 19,
@@ -402,6 +452,142 @@
         "refuse_before_deriving": true
       },
       {
+        "name": "memory_fractional",
+        "parameters": {
+          "iterations": 3,
+          "lanes": 4,
+          "memory_cost_kib": 65536.5,
+          "output_length": 32,
+          "salt_length": 16,
+          "version": 19,
+          "version_hex": "13"
+        },
+        "reason": "memory_cost_kib must be present as a whole number",
+        "refuse_before_deriving": true
+      },
+      {
+        "name": "iterations_fractional",
+        "parameters": {
+          "iterations": 3.5,
+          "lanes": 4,
+          "memory_cost_kib": 65536,
+          "output_length": 32,
+          "salt_length": 16,
+          "version": 19,
+          "version_hex": "13"
+        },
+        "reason": "iterations must be present as a whole number",
+        "refuse_before_deriving": true
+      },
+      {
+        "name": "lanes_fractional",
+        "parameters": {
+          "iterations": 3,
+          "lanes": 4.5,
+          "memory_cost_kib": 65536,
+          "output_length": 32,
+          "salt_length": 16,
+          "version": 19,
+          "version_hex": "13"
+        },
+        "reason": "lanes must be present as a whole number",
+        "refuse_before_deriving": true
+      },
+      {
+        "name": "memory_missing",
+        "parameters": {
+          "iterations": 3,
+          "lanes": 4,
+          "output_length": 32,
+          "salt_length": 16,
+          "version": 19,
+          "version_hex": "13"
+        },
+        "reason": "memory_cost_kib must be present as a whole number",
+        "refuse_before_deriving": true
+      },
+      {
+        "name": "iterations_missing",
+        "parameters": {
+          "lanes": 4,
+          "memory_cost_kib": 65536,
+          "output_length": 32,
+          "salt_length": 16,
+          "version": 19,
+          "version_hex": "13"
+        },
+        "reason": "iterations must be present as a whole number",
+        "refuse_before_deriving": true
+      },
+      {
+        "name": "lanes_missing",
+        "parameters": {
+          "iterations": 3,
+          "memory_cost_kib": 65536,
+          "output_length": 32,
+          "salt_length": 16,
+          "version": 19,
+          "version_hex": "13"
+        },
+        "reason": "lanes must be present as a whole number",
+        "refuse_before_deriving": true
+      },
+      {
+        "name": "memory_string",
+        "parameters": {
+          "iterations": 3,
+          "lanes": 4,
+          "memory_cost_kib": "65536",
+          "output_length": 32,
+          "salt_length": 16,
+          "version": 19,
+          "version_hex": "13"
+        },
+        "reason": "memory_cost_kib must be present as a whole number",
+        "refuse_before_deriving": true
+      },
+      {
+        "name": "iterations_string",
+        "parameters": {
+          "iterations": "3",
+          "lanes": 4,
+          "memory_cost_kib": 65536,
+          "output_length": 32,
+          "salt_length": 16,
+          "version": 19,
+          "version_hex": "13"
+        },
+        "reason": "iterations must be present as a whole number",
+        "refuse_before_deriving": true
+      },
+      {
+        "name": "lanes_string",
+        "parameters": {
+          "iterations": 3,
+          "lanes": "4",
+          "memory_cost_kib": 65536,
+          "output_length": 32,
+          "salt_length": 16,
+          "version": 19,
+          "version_hex": "13"
+        },
+        "reason": "lanes must be present as a whole number",
+        "refuse_before_deriving": true
+      },
+      {
+        "name": "salt_length_missing",
+        "parameters": {
+          "iterations": 3,
+          "lanes": 4,
+          "memory_cost_kib": 65536,
+          "output_length": 32,
+          "version": 19,
+          "version_hex": "13"
+        },
+        "reason": "salt length must be 16 bytes",
+        "refuse_before_deriving": true
+      },
+      {
         "name": "obsolete_version",
         "parameters": {
           "iterations": 3,
@@ -411,6 +597,19 @@
           "salt_length": 16,
           "version": 16,
           "version_hex": "10"
+        },
+        "reason": "version must be 0x13",
+        "refuse_before_deriving": true
+      },
+      {
+        "name": "version_null",
+        "parameters": {
+          "iterations": 3,
+          "lanes": 4,
+          "memory_cost_kib": 65536,
+          "output_length": 32,
+          "salt_length": 16,
+          "version": null
         },
         "reason": "version must be 0x13",
         "refuse_before_deriving": true
@@ -470,6 +669,20 @@
         },
         "reason": "output length must be 32 bytes",
         "refuse_before_deriving": true
+      },
+      {
+        "name": "output_length_null",
+        "parameters": {
+          "iterations": 3,
+          "lanes": 4,
+          "memory_cost_kib": 65536,
+          "output_length": null,
+          "salt_length": 16,
+          "version": 19,
+          "version_hex": "13"
+        },
+        "reason": "output length must be 32 bytes",
+        "refuse_before_deriving": true
       }
     ],
     "upper_bound_cases": [
@@ -483,6 +696,7 @@
         "memory_cost_kib": 262144,
         "must_accept": true,
         "name": "upper_bound_m262144_t8_p8",
+        "normalised_input": "neutral-test-passphrase-\u00e9",
         "normalised_utf8_hex": "6e65757472616c2d746573742d706173737068726173652dc3a9",
         "output_length_bytes": 32,
         "salt_hex": "606162636465666768696a6b6c6d6e6f",

@@ -465,6 +465,7 @@ def build_runtime_readiness(
     originals: Mapping[str, Any] | None = None,
     original_storage: Mapping[str, Any] | None = None,
     matrix_warm: str | None = None,
+    vault_store: Mapping[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Build the public readiness payload from already-measured coordination state.
 
@@ -584,6 +585,9 @@ def build_runtime_readiness(
         payload["original_storage"] = dict(original_storage)
     if matrix_warm is not None:
         payload["matrix_warm"] = {"state": matrix_warm}
+    if vault_store is not None:
+        # A Cloud cell's mode (a closed set) and cell-init's last outcome code (any code-shaped token; `cell_store`).
+        payload["vault_store"] = {"mode": vault_store["mode"], "last_outcome": vault_store["last_outcome"]}
     return payload
 
 
@@ -895,7 +899,33 @@ def runtime_readiness(
         originals=_measure_originals(configured_vault),
         original_storage=original_pool.held_activation(),
         matrix_warm=readiness.matrix_warm_state(),
+        vault_store=_vault_store_at_start,
     )
+
+
+# Read once at start, not per probe: only cell-init changes the mode and the outcome, and it runs before this
+# process, so a per-probe read would tie the kubelet's health check to the store for the same answer.
+_vault_store_at_start: dict[str, str | None] | None = None
+
+
+def measure_vault_store_at_start(vault: Path) -> None:
+    """Hold the serving process's ``vault_store`` block; a block it could not read at start stays unknown."""
+    global _vault_store_at_start
+    _vault_store_at_start = _measure_vault_store(vault)
+
+
+def _measure_vault_store(vault: Path | None) -> dict[str, str | None] | None:
+    """A Cloud cell's ``vault_store`` block, which cellctl reads as it reads ``retrieval.state``; local installs omit it."""
+    from . import cloud_cell
+
+    if not cloud_cell.cloud_mode_enabled():
+        return None
+    from . import cell_store
+
+    try:
+        return cell_store.readiness_block(vault)
+    except Exception:  # noqa: BLE001 - readiness must answer; an unknown block is still an answer
+        return {"mode": cell_store.UNKNOWN, "last_outcome": cell_store.UNKNOWN}
 
 
 def _measure_originals(vault: Path | None) -> dict[str, Any]:

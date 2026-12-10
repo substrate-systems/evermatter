@@ -15,6 +15,8 @@ dependencies = [
     "prometheus-client>=0.26,<1",
     # automate-cell-storage-deletion D1: the relay reads a grant's cell ID before it relays the grant.
     "pyjwt[crypto]>=2.8,<3",
+    # cellctl reads the link-providers pack's deployment-column metadata; it does not import the cell runtime.
+    "pyyaml>=6.0,<7",
 ]
 
 [project.scripts]
@@ -40,6 +42,10 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cellctl"]
+
+# The wheel carries the runtime pack beside cellctl (its one source stays in the repository), as the image does.
+[tool.hatch.build.targets.wheel.force-include]
+"../../src/evermatter/vocabulary/packs/core/link-providers.yaml" = "cellctl/link-providers.yaml"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -3,6 +3,7 @@
 # elsewhere can break, and it stays cheap: a pull request runs it on each runtime
 # its tier covers. One path per line; scripts/ci_change_scope.py reads this file.
 tests/test_bounded_graph_join.py
+tests/test_cell_id_format_in_step.py
 tests/test_ci_reliability_contract.py
 tests/test_corpus_context_flight_join.py
 tests/test_epistemic_projector.py

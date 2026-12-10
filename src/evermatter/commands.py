@@ -7759,7 +7759,7 @@ def op_activate_context(
     # What the final guard kept of the task context compile found, read for the activation log below.
     from . import context_task as context_task_module
 
-    guard_counts: dict[str, int] = {}
+    guard_counts: dict[str, object] = {}
     activation_scope.callback(context_task_module.GUARD_COUNTS.reset, context_task_module.GUARD_COUNTS.set(guard_counts))
     try:
         from .collection_store import ownership
@@ -9390,6 +9390,11 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     path = options["path"]
     if context_refs.parse_ref(path, NAMESPACE) is not None:
         return {"canonical_read": "not_requested"}
+    from . import link_acquisition
+
+    if context_refs.parse_ref(path, link_acquisition.NAMESPACE) is not None:
+        # An acquisition ref names a fetch job, not a page: the read reports its state and never waits for it.
+        return link_acquisition.read_reply(vault_root, path, principal_module.effective_principal())
     result = read_memory_stored(vault_root, *args, **kwargs)
     # The citations are decided under the purpose the read declared, as the page itself was.
     with principal_module.declared_purpose_scope(options.get("purpose")):
@@ -10181,6 +10186,7 @@ def op_capture_source(
     sensitivity: list[str] | None = None,
     link: dict[str, Any] | None = None,
     transcriptions: _OptionalClientTranscriptions = (),  # noqa: B006 - read-only
+    fetch_link: bool = False,
 ) -> dict:
     """Save Source text or original files.
 
@@ -10217,8 +10223,20 @@ def op_capture_source(
             address; it becomes the Source url), published (YYYY-MM-DD), uploader, title and description. The
             description is kept as inert text.
         transcriptions: With files, {file_id, text} for a file whose text you already hold.
+        fetch_link: Derived: url with no content, files or options. Evermatter fetches the link and saves what it finds.
     """
     from . import link_record, source_imports
+
+    if fetch_link:
+        from . import link_acquisition
+
+        if (content or "").strip() or files:
+            raise ValueError(
+                "INVALID_FETCH_LINK: a link fetch takes url only; remove content and files and send them in a "
+                "separate save_source call")
+        return link_acquisition.acquire(
+            vault_root, title=title, url=url, source_kind=source_kind or source_type, domain=domain,
+            projects=projects, tags=tags, why=why_captured, sensitivity=sensitivity, document_form=document_form)
 
     sensitivity = _checked_sensitivity(vault_root, sensitivity)
     link_warnings: list[str] = []
@@ -10346,15 +10364,11 @@ def op_capture_source(
                 vault_root, source_schema=source_schema, title=title, correction=correction, **source_fields,
             )
         else:
-            from .cli_ops import OpError
-
-            try:
+            with client_artifacts.batch_refusal(files):
                 captured = client_artifacts.capture_source_artifacts(
                     vault_root, source_schema=source_schema, title=title, files=files, adoption=adoption,
                     correction=plan, import_key=import_key, transcriptions=transcriptions, **source_fields,
                 )
-            except OpError as error:
-                raise client_artifacts.store_busy_refusal(error) from error
         _note_committed_artifact_targets(captured)
         out = captured
         # Stored/replayed are the successful outcomes fixed by the artifact receipt protocol.
@@ -10884,26 +10898,22 @@ def op_preserve_artifacts(
     """
     from . import client_artifacts
     from . import due_state as due_state_module
-    from .cli_ops import OpError
 
     # One invocation preserves N artifacts. The batch scope is what keeps that
     # one counters block rather than N: see `due_state.batch_scope`.
-    with due_state_module.batch_scope(vault_root):
-        try:
-            result = client_artifacts.preserve_artifacts(
-                vault_root,
-                scope=scope,
-                category=category,
-                files=files,
-                adoption=adoption,
-                transcriptions=transcriptions,
-                raw_protection=raw_protection,
-                archive=archive,
-                description=description,
-                sensitivity=sensitivity,
-            )
-        except OpError as error:
-            raise client_artifacts.store_busy_refusal(error) from error
+    with due_state_module.batch_scope(vault_root), client_artifacts.batch_refusal(files):
+        result = client_artifacts.preserve_artifacts(
+            vault_root,
+            scope=scope,
+            category=category,
+            files=files,
+            adoption=adoption,
+            transcriptions=transcriptions,
+            raw_protection=raw_protection,
+            archive=archive,
+            description=description,
+            sensitivity=sensitivity,
+        )
     _note_committed_artifact_targets(result)
     # No batch deltas: Evidence blobs author no predictions, questions,
     # experiments or supersession pointers, so this leaf's own writes never move
@@ -11867,9 +11877,17 @@ def op_read_media(
         from . import cloud_cell
 
         if cloud_cell.cloud_mode_enabled() and not _cloud_images_selected():
+            asked = ([path] if path else []) + list(paths or [])
+            # One asked path of shell-safe characters gives the command to run as is. Any other path stays
+            # out of the command, because no quoting parses the same in a POSIX shell and in PowerShell.
+            # The character set is a format check on the path, not a reading of its meaning.
+            single = asked[0] if len(asked) == 1 else None
+            safe = single is not None and re.fullmatch(r"[A-Za-z0-9._/-]+", single) is not None
+            shown = single if safe else "<path>"
+            named = f" (replace `<path>` with `{single}`)" if single is not None and not safe else ""
             raise ValueError(
                 "IMAGE_VIEW_UNAVAILABLE: images are not shown here yet. Download the original with "
-                "`evermatter cloud download -- <path>`, or ask the operator to turn images on."
+                f"`evermatter cloud download -- {shown}`{named}, or ask the operator to turn images on."
             )
         return _show_images(vault_root, path=path, paths=paths, max_side=max_side, region=region)
     if path is None or paths is not None:
@@ -16811,6 +16829,9 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
     if command.name == "adoption_studio" and kwargs.get("action") == "file" and kwargs.get("wait") is False:
         # Registers a stage in the cell's private filing record and files nothing, so it never waits for a filing call.
         return True
+    if command.name == "capture_source" and kwargs.get("fetch_link"):
+        # A fetch call files nothing itself: it starts a job that files later as the owner, through the normal write.
+        return True
     if invocation_dispatches_write(command, kwargs):
         return True
     return command.name == "transfer_artifact" and kwargs.get("operation") == "cancel"
@@ -17499,10 +17520,11 @@ def _declared_value_refusal(
     Planning the vault's Planning values), so the intake runs it only for a save that is about to queue.
     A refusal for a collection's values holds only while no queued save can
     change that declaration before this one replays: a save of a
-    command that declares `Command.sets_any_frontmatter_field`, whichever page it names, or a save that
-    carries a manifest's text (`write_intake.may_change_declaration`, which each queued save keeps). The queue
+    command that declares `Command.sets_any_frontmatter_field`, or a save that carries a manifest's text
+    (`write_intake.may_change_declaration`, which each queued save keeps). An edit counts only where it can reach a
+    manifest or a registry overlay (`write_intake.declaration_pages_changed_since`). The queue
     is marked before the declaration is read, and only a refusal looks at it again from that mark, each at a
-    cost that does not grow with the queue (`write_intake.declaration_mark`), so a queued save that commits
+    bounded cost that does not grow with the queue (`write_intake.declaration_mark`), so a queued save that commits
     between the two reads queues this one too. A declaration change made outside the queue and not committed at
     this check, such as a direct revise that holds the boundary or a saved Planning value, is not seen: the check
     refuses a value that the change adds, and the refusal tells the caller to send it again once that change
@@ -17528,6 +17550,9 @@ def _declared_value_refusal(
     changed = write_intake.declaration_changed_since(
         vault_root, marker, seconds=budget.remaining(), guard_sensitive=guard_sensitive,
     )
+    if changed is True and not guard_sensitive:
+        # An open edit of an ordinary note cannot change what this refusal read, so it no longer hides the refusal.
+        changed = write_intake.declaration_pages_changed_since(vault_root, marker, seconds=budget.remaining())
     return refusal if changed is False else None
 
 

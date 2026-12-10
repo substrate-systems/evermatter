@@ -133,14 +133,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `upload_files.uploads`, up to eight files with their own name, size, digest and caption in one call, added 457 B on
 # 2026-12-05 (keep-originals-until-the-disk-is-full) with no prose beyond the field's own line; the total rounds
 # the merged wire up to 10.
+# `save_source` says that a title and an https `url` alone fetch the link (2026-12-06, acquire-sources-from-links); the
+# total and the save_source ceiling round the measured wire up to 10.
 # The write door's `maintenance.collections` operation, the owner's import of a file collection into the store
 # (make-vault-store-canonical D16), adds to manage_memory; the total rounds the merged wire up to 10.
 # The door operations `maintenance.rewrite_identity` and `maintenance.rollback_identity`, the owner's rename of the
 # stored note identity key and its reverse, add 63 B to each of the two door enums, 126 B in all
-# (rename-stored-identifiers-to-evermatter); the merged wire measures 37,128 B and the total rounds it up to 10.
+# (rename-stored-identifiers-to-evermatter); the total rounds the merged wire up to 10.
 # save_episode's `about` names the page-ref shape and the refs it refuses, 26 B on 2026-12-09: agents had passed
-# project anchors and map refs there. The merged wire measures 37,154 B and the total rounds it up to 10.
-TOTAL_BUDGET = 37_160
+# project anchors and map refs there. The total rounds the merged wire up to 10.
+TOTAL_BUDGET = 37_240
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -182,7 +184,8 @@ TOOL_CEILINGS: dict[str, int] = {
     # it refuses took it to 1,627 B on 2026-12-09.
     "save_episode": 1630,
     "save_evidence": 1650,
-    "save_source": 1850,
+    # The one-call fetch sentence took it to 1,913 B on 2026-12-06 (acquire-sources-from-links).
+    "save_source": 1920,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24
