@@ -2042,10 +2042,11 @@ class Rehearsal:
         ]
         failed = [s["step"] for s in self.steps if s["ok"] is False]
         # A phase measured while a search lane was still warming can differ by warmth, not by mode.
+        # Read from the report itself, so a phase added later cannot be left out of the verdict.
         warming = [
             name
-            for name in ("file_baseline", "store_after_migrate", "store_after_stream", "file_after_rollback")
-            if ((self.report.get(name) or {}).get("lanes_warm") or {}).get("still_warming")
+            for name, value in self.report.items()
+            if isinstance(value, dict) and (value.get("lanes_warm") or {}).get("still_warming")
         ]
         totals = {
             "steps": len(self.steps),

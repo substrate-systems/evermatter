@@ -277,6 +277,7 @@ def test_a_phase_whose_search_lane_stays_warming_is_reported_as_still_warming(va
         return {"hits": [], "warming": {"components": ["dataset_values"]}}
 
     monkeypatch.setattr(commands, "op_find", warming)
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: False)  # a checkout's .env must not reroute the vault
     case = SimpleNamespace(id="c", tool="search_memory",
                            arguments={"query": "anything", "options": {"mode": "keyword"}})
 
