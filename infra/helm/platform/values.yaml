@@ -204,7 +204,7 @@ cellctl:
   # whose readiness reports file mode migrates in that hold's cell-init, behind a tagged restore point.
   # None of these values restarts a cell. The canary cells, e.g. ["<cell id>"]:
   storeMigrationCellIds: []
-  # true admits every cell, including a cell created later. cellctl refuses true until
+  # true admits every cell, including a cell created later. The chart schema and cellctl refuse true until
   # make-vault-store-canonical task 7.5 stops re-admitting a cell whose last attempt failed.
   storeMigrationFleetDefault: false
   # Cells to roll back to file mode in their next upgrade hold. A listed cell never migrates while listed.

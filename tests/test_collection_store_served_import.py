@@ -525,8 +525,8 @@ def test_an_import_whose_coordinator_is_lost_after_its_commit_names_why_until_th
         arrived, monkeypatch, capsys):
     """Defect: a finish that cannot reach the coordinator leaves writes busy with no surface naming the pending
     import and its cause, or with no step that ends it once the cause is fixed."""
-    # The operation, not the store thread's retry, ends this import once the coordinator is back.
-    monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 3600.0)
+    # Reserve the finish for the maintenance operation when the coordinator returns.
+    monkeypatch.setattr(served_import, "owns_finish", lambda _server: True)
     hold_a = served_import._hold_a
     fence = writer_lease.LeaseCoordinatorClient.collection_store_fence
 

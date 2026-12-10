@@ -15,6 +15,7 @@ from contextlib import closing
 import pytest
 import test_vault_store_migration as migration_suite
 import test_vault_store_read_write as read_write
+from test_cell_backup import CAPTURED, job  # noqa: F401
 from test_collection_store_cutover import (
     LEDGER_COLLECTION_PATH,
     WORK,
@@ -468,3 +469,26 @@ def test_a_wal_without_its_shm_is_unknown(companion, tmp_path, monkeypatch, caps
     with readonly.clone_reads(), pytest.raises(cli_fence.StoreFenceRefusal) as refused:
         cli_fence.require("cell-media-manifest", companion)
     assert refused.value.code == readonly.UNKNOWN
+
+
+def test_the_backup_job_takes_a_store_mode_clone_whose_sentinel_only_its_store_holds(
+    stored, job, tmp_path, monkeypatch  # noqa: F811
+):
+    """Defect: the backup Job's vault check opened a read-only clone's store with the live reader. The open
+    raised, and the Job failed with BACKUP_VAULT_CHECK_FAILED when no sentinel file was on disk."""
+    from evermatter import cell_backup
+    from evermatter import vault as vault_module
+
+    # An older vault's sentinel, which store mode keeps as a page; neither sentinel file is on disk.
+    legacy_sentinel = "Knowledge Base/_Schema/SKILL.md"
+    commit_pages(stored, {legacy_sentinel: b"---\nname: exomem\n---\nThe vault's skill.\n"})
+    for sentinel in (vault_module.shipped_schema_target(stored) / "SKILL.md", stored / legacy_sentinel):
+        sentinel.unlink(missing_ok=True)
+    read_only_clone(stored, tmp_path, monkeypatch, backup_copy)
+    monkeypatch.setattr(cell_backup, "DATA", stored.parent)
+
+    status = cli.main(["cell-backup", "--retention", "none", "--captured-at", CAPTURED])
+
+    report = (job / "report").read_text()
+    assert status == 0, report
+    assert report.startswith("a" * 64)
