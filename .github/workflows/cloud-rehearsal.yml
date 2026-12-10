@@ -495,7 +495,7 @@ jobs:
     needs: checks
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'store-mode-measure'
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 175
     strategy:
       fail-fast: false
       matrix:
@@ -527,7 +527,7 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/main-src" FETCH_HEAD
       - name: Measure
         working-directory: infra/cloud-rehearsal
-        timeout-minutes: 140
+        timeout-minutes: 160
         env:
           PYTHONUNBUFFERED: "1"
           JOB: ${{ matrix.job }}

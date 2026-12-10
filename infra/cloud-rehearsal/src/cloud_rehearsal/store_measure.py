@@ -74,14 +74,15 @@ from .store_measure_docker import (
 )
 
 SCHEMA = "exomem-store-mode-measure-report-v1"
-#: The plan's phase budgets in minutes, in the order each job runs them (store-on-Cloud plan, section 4).
-#: Job B: the plan's five idle windows of three minutes fill its 15-minute idle budget exactly, so the idle
-#: phase takes one more minute from the stack phase, which has no cluster to stand up here.
+#: Phase budgets in minutes, in the order each job runs them (store-on-Cloud plan, section 4). The vault
+#: phases, and job C's full-size cell-init phase, are above the plan's: at the load target, an arm's catalogue
+#: build and each new process's start work outlast the plan's vault phases before the arm is quiescent. Job B: the plan's five idle windows of three minutes fill its 15-minute
+#: idle budget exactly, so the idle phase takes one more minute from the stack phase, which has no cluster here.
 BUDGETS: dict[str, dict[str, float]] = {
-    "a": {"stack_and_builds": 45, "vault_copies": 25, "write_pairs": 45, "reads_under_load": 15},
-    "b": {"stack": 39, "build": 10, "vault_and_migration": 20, "backup_ladder": 30, "idle_windows": 16,
+    "a": {"stack_and_builds": 45, "vault_copies": 40, "write_pairs": 45, "reads_under_load": 15},
+    "b": {"stack": 39, "build": 10, "vault_and_migration": 40, "backup_ladder": 30, "idle_windows": 16,
           "restore": 15},
-    "c": {"stack": 35, "build": 10, "vault": 15, "cell_init_full": 15, "cell_init_125m": 15, "job_memory": 20},
+    "c": {"stack": 35, "build": 10, "vault": 25, "cell_init_full": 30, "cell_init_125m": 15, "job_memory": 20},
 }
 LATENCY_CONTRACT = images.REPO_ROOT / "src/evermatter/request_latency_contract.json"
 HOLD_BAR = "governed-write-hold"

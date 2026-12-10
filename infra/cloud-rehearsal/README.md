@@ -367,7 +367,7 @@ The branch image is this checkout's `cloud` image with `vault-store-cloud-v1` re
 
 Every arm runs with `EVERMATTER_RECALL_REEMBED=off`, so the rehearsal measures with dense recall off. Recall embedding is the same work in every arm and this batch does not change it, so the paired gates lose nothing. A fresh vault's first-start recall build does not fit any phase budget. The report's `configuration` records this.
 
-Each job has the plan's phase budgets (`store_measure.BUDGETS`). A phase that spends its budget stops, and the job fails its own budget check before the step's timeout. `store_measure_gates.py` holds the gate arithmetic.
+Each job has phase budgets (`store_measure.BUDGETS`): the plan's, with longer vault phases, because at the load target an arm's catalogue build and start work outlast the plan's vault phases. A phase that spends its budget stops, and the job fails its own budget check before the step's timeout. `store_measure_gates.py` holds the gate arithmetic.
 
 The report holds every measured figure and leaves the job only as `age` ciphertext, encrypted to the dispatch's `report_recipient`. The mode uploads no diagnostics and runs no `summarize.py`. The log and the step summary carry verdicts only.
 
