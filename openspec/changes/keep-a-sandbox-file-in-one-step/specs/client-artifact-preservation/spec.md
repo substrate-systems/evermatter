@@ -44,22 +44,24 @@ A personal server SHALL serve the sender at `GET /upload/sessions/sender` with `
 #### Scenario: The sandbox cannot reach Evermatter
 
 - **WHEN** the served line's fetch fails on the network, with curl exit 6, 7, 28, 35 or 56
-- **THEN** it prints "Not sent: this sandbox could not reach Evermatter. Nothing was kept." and exits non-zero
+- **THEN** it prints "This sandbox could not reach Evermatter.", gives the status read, and exits non-zero
 
 #### Scenario: The sandbox has no curl
 
 - **WHEN** the shell that runs the served line finds no curl
-- **THEN** it prints "Not sent: this sandbox has no curl." and exits non-zero
+- **THEN** it prints "This sandbox has no curl.", gives the status read, and exits non-zero
 
 #### Scenario: Evermatter refuses, or something else answers
 
 - **WHEN** the fetch is refused, or answers with a page whose SHA-256 is not the digest the line pins, even one that starts with the sender's marker
-- **THEN** the line runs nothing and prints "Not sent: Evermatter refused the upload. Nothing was kept; save it again."
+- **THEN** the line runs nothing and prints "Evermatter refused this send."
+- **AND** it gives the status read so an earlier attempt's save can be recovered
 
 #### Scenario: The sandbox has no hash tool
 
 - **WHEN** the shell that runs the served line has neither `sha256sum` nor `shasum`
 - **THEN** it runs nothing and prints "Not sent: this sandbox has no sha256sum or shasum."
+- **AND** it gives the status read
 
 #### Scenario: The sender is well formed
 
@@ -236,7 +238,7 @@ A send refused on a spent or expired save-bound ticket SHALL answer "This upload
 
 ### Requirement: A Cloud cell keeps one inline one-request line
 
-A Cloud `upload` reply SHALL serve one inline line that measures the file and refuses a file over the cell's cap before any byte moves, naming the cap and the file's size. It SHALL send one request and print a plain sentence from the cell's upload verdict. It SHALL preserve the gateway's body in diagnostics. The Cloud line does not resume. Its run text SHALL say that a rerun sends the whole file again.
+A Cloud `upload` reply SHALL serve one inline line. The line SHALL refuse an over-cap file before sending and name the cap and file size. It SHALL use one request, print a plain verdict, and preserve the gateway body in diagnostics. The run text SHALL say that a rerun sends the whole file. Curl 7.84.0 or later reads the upload verdict header. If the verdict is unreadable, the line SHALL give the status read.
 
 #### Scenario: A measured file over the cell's cap
 

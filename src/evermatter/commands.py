@@ -10394,6 +10394,14 @@ def op_capture_source(
     if upload is not None:
         from . import document_forms, upload_handoff
 
+        # A file supplies the generated page body on arrival. Validate its declared metadata before issuing a ticket.
+        try:
+            add_module.prepare_source_metadata(
+                vault_root, source_schema, content=upload["filename"], title=title, source_type=kind,
+                domain=domain, url=url, slug=slug,
+            )
+        except add_module.AddError as error:
+            raise ValueError(f"{error.code}: {error.reason}") from error
         # Planning checks the supplied form before any bytes move. The arriving save plans it again.
         document_forms.plan(vault_root, document_form)
         arguments = {

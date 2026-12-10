@@ -251,12 +251,12 @@ def test_a_held_file_answers_202_through_the_gateway_and_the_line_says_so(cell, 
     assert "review.redeem_save" in lines[2] and "save_source with this" not in output, output
 
 
-def _answering_gateway(status: int, headers: dict):
-    """The gateway answering for itself, before or instead of the cell: a JSON body with no `outcome` of the cell's."""
+def _answering_gateway(status: int, headers: dict, body: str = '{"error":"gateway"}'):
+    """Return a fixed gateway response after the sender uploads the file."""
 
     async def upload(request):
         await request.body()
-        return Response('{"error":"gateway"}', status_code=status, headers=headers, media_type="application/json")
+        return Response(body, status_code=status, headers=headers, media_type="application/json")
 
     return Starlette(routes=[Route("/upload", upload, methods=["POST"])])
 
@@ -286,6 +286,21 @@ def test_the_gateways_own_answers_print_a_whole_sentence(cell, tmp_path, monkeyp
 
     assert rc != 0
     assert output.splitlines() == [*sentences, 'diagnostics: {"error":"gateway"}'], output
+
+
+@needs_shell
+def test_a_valid_cloud_201_without_the_relayed_state_asks_for_status(cell, tmp_path, monkeypatch):  # noqa: F811
+    key, app, _ = cell
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"a recording\n")
+    body = '{"outcome":"Saved Held recording.","diagnostics":{"page":"Sources/recording.md"}}'
+
+    with _listening(_answering_gateway(201, {}, body)) as listener:
+        _behind_gateway(monkeypatch, listener)
+        reply = _save_source(app, key, str(file))
+        rc, output = _run_line(reply["send"]["shell"], tmp_path)
+
+    assert rc != 0 and output.splitlines() == [NOT_KNOWN, READ_STATUS, f"diagnostics: {body}"], output
 
 
 @needs_shell

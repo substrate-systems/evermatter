@@ -252,6 +252,22 @@ def test_a_refused_save_leaves_no_ticket(upload_env, source_schema):  # noqa: F8
     assert after - before == set()
 
 
+@pytest.mark.parametrize(("title", "kind", "reason"), [
+    ("   ", "session", "title is empty"),
+    ("A published article", "article", "url is required"),
+], ids=["blank-title", "missing-url"])
+def test_source_upload_checks_its_metadata_before_issuing_a_ticket(upload_env, source_schema, title, kind, reason):  # noqa: F811
+    from evermatter import private_state
+
+    vault, who, *_ = upload_env
+    tickets = private_state.store(vault, upload_handoff.STORE_DIRNAME)
+    with principal.request_scope(who), pytest.raises(ValueError, match=f"INVALID_SOURCE: {reason}"):
+        commands.op_capture_source(vault, source_schema=source_schema, title=title, source_kind=kind,
+                                   upload={"path": "/data/original.pdf"})
+
+    assert not list(tickets.glob("*.json"))
+
+
 def test_each_files_branch_of_the_saves_validation_answers_under_upload(upload_env, source_schema):  # noqa: F811
     from evermatter import vault as vault_module
 
@@ -1110,8 +1126,37 @@ def _sender_app(status: int, text: str):
                                    lambda request: PlainTextResponse(text, status_code=status))])
 
 
-NO_REACH = "Not sent: this sandbox could not reach Evermatter. Nothing was kept."
-REFUSED_START = "Not sent: Evermatter refused the upload. Nothing was kept; save it again."
+NO_REACH = "This sandbox could not reach Evermatter."
+REFUSED_START = "Evermatter refused this send."
+
+
+@needs_shell
+def test_an_upgraded_sender_points_a_repeat_to_its_confirmed_save(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    changed = False
+
+    async def transport(scope, receive, send):
+        if changed and scope.get("path") == upload_handoff.SENDER_PATH:
+            await PlainTextResponse(upload_handoff.SENDER_MARKER + "\n# new version\n")(scope, receive, send)
+        else:
+            await upload_env[-1](scope, receive, send)
+
+    file = tmp_path / "recording.bin"
+    payload = b"one original held in a recording\n"
+    file.write_bytes(payload)
+    with _listening(transport) as listener:
+        _serve_at(monkeypatch, "http://{}:{}".format(*listener))
+        reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
+            "title": "Held recording", "source_kind": "session", "upload": {"path": str(file)},
+        })
+        line = reply["send"]["shell"]
+        first, output = _run_line(line, tmp_path)
+        assert first == 0, output
+        changed = True
+        again, output = _run_line(line, tmp_path)
+
+    assert again != 0 and output.splitlines() == ["Evermatter refused this send.", upload_handoff._READ_STATUS], output
+    assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "saved"
+    assert len(_stored(upload_env[0], payload)) == 1
 
 
 @needs_shell
@@ -1202,7 +1247,7 @@ def test_a_sender_that_cannot_be_fetched_is_never_run_and_the_line_says_why(
             line = reply["send"]["shell"].replace("https://capture.example", "http://{}:{}".format(*listener))
             rc, output = _run_line(line, tmp_path)
     assert rc != 0
-    assert output.splitlines() == [sentence], output
+    assert output.splitlines() == [sentence, upload_handoff._READ_STATUS], output
 
 
 def _save_source_line(upload_env, monkeypatch, tmp_path, file: Path) -> dict:  # noqa: F811
@@ -1214,7 +1259,7 @@ def _save_source_line(upload_env, monkeypatch, tmp_path, file: Path) -> dict:  #
 @needs_shell
 @pytest.mark.parametrize(
     ("uploaded", "first_line"),
-    [("0", "Not sent: this sandbox could not reach Evermatter. Nothing was kept."), ("2048", NOT_KNOWN)],
+    [("0", NO_REACH), ("2048", NOT_KNOWN)],
     ids=["no-byte-moved", "bytes-moved"],
 )
 def test_a_connection_lost_before_the_answer_says_what_it_proves(upload_env, monkeypatch, tmp_path, uploaded, first_line):  # noqa: F811
@@ -1290,7 +1335,7 @@ def test_a_line_in_a_sandbox_without_a_digest_tool_says_so_and_sends_nothing(
             "title": "Small recording", "source_kind": "session", "upload": {"path": str(file)}})
         rc, output = _run_line("set -e; " + reply["send"]["shell"], tmp_path, tools=tools)
     assert rc != 0
-    assert output.splitlines() == ["Not sent: this sandbox has no sha256sum or shasum."], output
+    assert output.splitlines() == ["Not sent: this sandbox has no sha256sum or shasum.", upload_handoff._READ_STATUS], output
     assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "not_received"
 
 

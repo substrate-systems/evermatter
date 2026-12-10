@@ -591,7 +591,7 @@ def _send_step(endpoint: str, lane: str, what: str, placeholder: str, *, filenam
 _SENT_FILE = "The file could not be read. This attempt sent nothing."
 _SENT_CHANGED = "The file changed. This attempt sent nothing."
 _SENT_FOLDER = "Not sent: the sandbox could not open a private upload folder."
-_SENT_NETWORK = "Not sent: this sandbox could not reach Evermatter. Nothing was kept."
+_SENT_NETWORK = "This sandbox could not reach Evermatter."
 _SENT_PART = ("Not sent: a part of the file could not be sent. The file is not kept yet; "
               "run the same line again to resume.")
 SENT_UNKNOWN = "Whether it was saved is not known yet."
@@ -608,12 +608,10 @@ SENT_SPENT = "This upload was already used or has expired; it may have been save
 #: already answered. No save of it can be pending, so the sentence names none.
 SENT_NOT_VALID = "Not sent: this upload was never valid here, or it was already used; ask for a new upload."
 _READ_STATUS = 'diagnostics: inspect_memory operation="uploads.status"'
-#: The personal line's own sentences, for the fetch it makes before any sender runs. A failed fetch whose
-#: curl got no HTTP answer is the sandbox's network (`_SENT_NETWORK`); an HTTP refusal or a page whose digest
-#: is not the sender's is Evermatter's, or the deployment's in front of it. A changed sender (an upgrade or replicas
-#: out of step) is the likely cause, and its ticket is unspent, so the sentence asks for a fresh line.
-_SENT_NO_CURL = "Not sent: this sandbox has no curl."
-_LINE_REFUSED = "Not sent: Evermatter refused the upload. Nothing was kept; save it again."
+#: Failures before the personal sender runs still direct a repeat to status. An upgrade can change the
+#: sender's digest after a previous attempt saved the file.
+_SENT_NO_CURL = "This sandbox has no curl."
+_LINE_REFUSED = "Evermatter refused this send."
 #: The gateway's own answers on the Cloud line, which carry no `outcome` of the cell's. A 429 and a 503 share
 #: one sentence that names no time: the gateway puts it in `Retry-After`, which only a curl from 7.84 on can
 #: print, and as a number of seconds or a date.
@@ -715,7 +713,7 @@ def _personal_line(endpoint: str, path: str, credential: str) -> str:
 
     Piping the fetch into a shell would run an empty script after a failed fetch and half a script after
     a cut one. The pinned digest keeps a page or a sender this server did not render from running with the
-    ticket. `! echo` prints the sentence and still fails the line, which never calls `exit`, so it cannot
+    ticket. `! printf` prints the failure and its status read, then fails the line without calling `exit`, so it cannot
     close an agent's persistent shell.
     """
     base = endpoint.removesuffix("/upload")
@@ -727,9 +725,9 @@ def _personal_line(endpoint: str, path: str, credential: str) -> str:
     return (f"x=0;s=$(curl -fsm60 {shlex.quote(base + SENDER_PATH)} 2>/dev/null)||x=$?;"
             f"h=$(printf %s \"$s\"|(sha256sum||shasum -a 256)2>/dev/null)||h=;case $x/$h in "
             f"0/{digest}*)T={_sh(credential)} sh -c \"$s\" s {_shell_path(path)};;"
-            f"0/)! echo {_sh(_SENT_NO_DIGEST)};;"
-            f"127/*)! echo {_sh(_SENT_NO_CURL)};;[67]/*|28/*|35/*|56/*)! echo {_sh(_SENT_NETWORK)};;"
-            f"*)! echo {_sh(_LINE_REFUSED)};esac")
+            f"*)case $x/$h in 0/)m={_sh(_SENT_NO_DIGEST)};;127/*)m={_sh(_SENT_NO_CURL)};;"
+            f"[67]/*|28/*|35/*|56/*)m={_sh(_SENT_NETWORK)};;*)m={_sh(_LINE_REFUSED)};esac;"
+            f"! printf '%s\\n' \"$m\" {_sh(_READ_STATUS)};esac")
 
 
 def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
@@ -767,8 +765,9 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
 #: What the agent does with a bound upload's line. Only the personal sender resumes a cut send; the Cloud line
 #: sends the whole file again, and a ticket that a save already spent is refused, so it never saves twice.
 _RUN = ("Run `shell` exactly as given in sh or bash, allowing it a long timeout. If your shell will not run it, "
-        "tell the person so. Use its first line to decide what to do next. When it says the outcome is "
-        'not known, read inspect_memory operation="uploads.status" with diagnostics.status before you answer. '
+        "tell the person so. Use its first line to decide what to do next. If the result is unknown or a previous "
+        'attempt may have saved the file, read inspect_memory operation="uploads.status" with diagnostics.status '
+        "before you answer. "
         "When the file is still available, save it with the step that diagnostics `next` names. Tell the person "
         "only the final outcome and any refusal reason. Leave out the steps, the command, its output, and the "
         "file's hash and size.")
