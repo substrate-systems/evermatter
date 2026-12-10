@@ -94,9 +94,12 @@ def manifest_metadata(
         "tags": sorted(set(page.tags)),
         "classes": sorted({str(value).lower() for value in (data.get("classes") or [])}),
     }
-    if vault_root is not None and data.get(SENSITIVITY):
+    if vault_root is not None:
         try:
-            sensitivity_classes.validated(vault_root, data[SENSITIVITY], carried)
+            sensitivity_classes.require_owner_removal(
+                vault_root, carried, data.get(SENSITIVITY) or (), item="the collection's class floor")
+            if data.get(SENSITIVITY):
+                sensitivity_classes.validated(vault_root, data[SENSITIVITY], carried)
         except sensitivity_classes.SensitivityError as error:
             raise collections.CollectionError(error.code, error.reason) from error
     return _json(_with_sensitivity(metadata, data.get(SENSITIVITY) or []))
@@ -124,13 +127,16 @@ def require_registered(
 ) -> None:
     """Refuse a row that names a `sensitivity` class the registry does not hold. A revision does not call this:
     a stored row keeps a class that the registry has since retired. An update passes the stored row as `before`,
-    so it keeps a deprecated class the row already carries and cannot add one."""
-    if own := _own_classes(schema, values):
-        try:
-            sensitivity_classes.validated(
-                vault_root, own, _own_classes(schema, before) if before is not None else ())
-        except sensitivity_classes.SensitivityError as error:
-            raise collections.CollectionError(error.code, error.reason) from error
+    so it keeps a deprecated class the row already carries and cannot add one, and under a class policy only the
+    owner drops one (`sensitivity_classes.require_owner_removal`)."""
+    own = _own_classes(schema, values)
+    carried = _own_classes(schema, before) if before is not None else []
+    try:
+        sensitivity_classes.require_owner_removal(vault_root, carried, own, item="this record")
+        if own:
+            sensitivity_classes.validated(vault_root, own, carried)
+    except sensitivity_classes.SensitivityError as error:
+        raise collections.CollectionError(error.code, error.reason) from error
 
 
 def classification(
@@ -662,8 +668,21 @@ def subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, ident
     return tuple(iter_subjects(conn, cid, logical_vault_id, identity=identity, view_path=view_path))
 
 
-#: The ``items`` columns that a row's subject is built from (`_row_subject`), in its order.
+#: The ``items`` columns that a row's subject is built from (`_row_subject`), in its order, before its classes.
 _ROW_COLUMNS = "row_id,item_key,row_version,payload_hash,view_path,governance_json"
+
+
+def _row_columns(conn: sqlite3.Connection, *, history: bool = False) -> str:
+    """`_ROW_COLUMNS` and the row's proven effective classes, which the statement that loads the rows joins.
+
+    A store without lineage tables proves no class, which only a class policy reads. `history` adds the classes
+    that earlier versions held, for a read that shows one.
+    """
+    from ..vault_store import sensitivity_lineage
+
+    if not sensitivity_lineage.owner_tables_present(conn):
+        return f"{_ROW_COLUMNS},NULL"
+    return f"{_ROW_COLUMNS},{sensitivity_lineage.row_classes_sql('row_id', 'row_version', history=history)}"
 
 #: The held subject includes the quarantine of corrections to a summary view.
 _HELD_SUBJECT_COLUMNS = (
@@ -676,13 +695,16 @@ _HELD_SUBJECT_COLUMNS = (
 
 def _row_subject(cid: str, contract, row) -> CanonicalSubject:
     """The subject of one row, from its collection's `subject_factory` ``contract`` and its `_ROW_COLUMNS`."""
+    from ..vault_store import sensitivity_lineage
+
     manifest_meta, declared, make = contract[4:7]
-    row_id, key, row_version, payload, view_path, raw_metadata = row
+    row_id, key, row_version, payload, view_path, raw_metadata, classes = row
     # Projects are inherited from the exact current manifest contract.
     if _metadata(raw_metadata)["projects"] != manifest_meta["projects"]:
         raise ValueError("canonical row project differs from its manifest")
     return make(row_prefix(declared.item_type, cid) + key, row_id, _row_policy_path(contract, view_path),
-                declared.item_type, raw_metadata, row_version, payload, "row")
+                declared.item_type, raw_metadata, row_version, payload, "row",
+                classes=sensitivity_lineage.decoded(classes))
 
 
 def _row_policy_path(contract, view_path: str) -> str:
@@ -769,11 +791,17 @@ def _subject_contract(cid, logical_vault_id, store_id, row):
     # Summary rows have no view file; ordinary declared row policy still governs them.
     audience = declared.default_audience
 
-    def make(ref, row_id, policy_path, item_type, raw_metadata, row_version, payload, domain, quarantined=False):
+    def make(ref, row_id, policy_path, item_type, raw_metadata, row_version, payload, domain, quarantined=False,
+             classes=None):
         meta = _metadata(raw_metadata)
+        if domain in ("manifest", "held"):
+            # A manifest cites nothing, so its own floor is all it holds. A held candidate is no lineage item: its
+            # own classes bound it, and `held_targets` meets it with the lineage of the row it would change. A row's
+            # classes come from stored lineage (`classes`); None leaves them unproven, which a class policy withholds.
+            classes = tuple(meta.get(SENSITIVITY, ()))
         subject = membership.MetadataSubject(
             policy_path, (ref,), tuple(meta["projects"]), tuple(meta["tags"]),
-            (item_type.lower(),), tuple(meta["classes"]),
+            (item_type.lower(),), tuple(meta["classes"]), sensitivity=classes,
         )
         basis = CanonicalGrantBasis(logical_vault_id, store_id, ref, row_version, payload,
                                     subject, audience, version, content_hash,
@@ -864,7 +892,7 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         # without a sorter whose spill files escape the private TEMP-table quota.
         item_order = "item_key" if query_order else "row_id"
         with closing(conn.execute(
-            f"SELECT {_ROW_COLUMNS} " + ("FROM item_rows" if retained else "FROM items")
+            f"SELECT {_row_columns(conn, history=retained)} " + ("FROM item_rows" if retained else "FROM items")
             + " WHERE collection_id=?" + item_filter + " ORDER BY " + item_order,
             (cid, *item_args),
         )) as cursor:
@@ -982,7 +1010,7 @@ def _queued_retained_targets(conn, cid, logical_vault_id, keys, whole_log, recor
     for batch in batches:
         condition = " AND item_key IN (" + ",".join("?" for _ in batch) + ")" if batch else ""
         with closing(conn.execute(
-            f"SELECT {_ROW_COLUMNS} FROM item_rows WHERE collection_id=?" + condition,
+            f"SELECT {_row_columns(conn)} FROM item_rows WHERE collection_id=?" + condition,
             (cid, *batch),
         )) as cursor:
             for rows in _subject_batches(cursor, batch_size, record_visits):
@@ -1061,11 +1089,15 @@ def _store_stamp(conn):
 
     ``PRAGMA data_version`` is not: it counts another connection's commits as each connection saw them.
     """
+    from ..vault_store import sensitivity_lineage
     from .schema import META_INSTANCE_ID, META_LINEAGE, META_SCHEMA_VERSION, META_STORE_ID
 
+    # The lineage stamps move when classes spread to items no commit wrote, which the transaction head misses.
+    rows_stamps = sensitivity_lineage.ROWS_STAMP
     meta = conn.execute(
-        "SELECT key, value FROM store_meta WHERE key IN (?, ?, ?, ?) ORDER BY key",
-        (META_STORE_ID, META_INSTANCE_ID, META_LINEAGE, META_SCHEMA_VERSION),
+        "SELECT key, value FROM store_meta WHERE key IN (?, ?, ?, ?, ?) OR (key > ? AND key < ?) ORDER BY key",
+        (META_STORE_ID, META_INSTANCE_ID, META_LINEAGE, META_SCHEMA_VERSION, sensitivity_lineage.PAGES_STAMP,
+         rows_stamps, rows_stamps[:-1] + chr(ord(rows_stamps[-1]) + 1)),
     ).fetchall()
     # The header's schema cookie moves with any DDL, an unrecorded one included, which the recorded version misses.
     cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
@@ -1724,6 +1756,8 @@ class OperationAuthorization:
         self.access_fingerprint, self.access, self.access_blocked = access_state or access._policy_state(root)
         self.context = self.who.verified_authorization_session
         self.purpose = self.who.purpose
+        #: The lineage gate of this operation's snapshot, read at its first row decision under a class policy.
+        self._lineage = None
         self.authority = None
         self.grants = {}
         self.catalogs = {}
@@ -1997,6 +2031,8 @@ class OperationAuthorization:
         if self.failed or self.policy.blocked or (not self.who.resolved and not self.policy.empty) or self.access_blocked:
             return Decision(0)
         active = self.grants.get(basis.identity, ()) if session else ()
+        if basis.domain == "row" and self.policy.class_scope_ids and not self._lineage_serves(subject.row_id):
+            return Decision(0)
         try:
             inputs = path_inputs(self, subject, path, mutation=mutation)
             if not inputs.shown or (mutation and inputs.write_withheld):
@@ -2010,10 +2046,34 @@ class OperationAuthorization:
                            for grant in active if member in grant.membership]
             return self._scopes_decision(basis, inputs.scopes, mutation=mutation, capture=inputs.capture,
                                          key=lambda: self._decision_key(subject), granted=granted)
+        except membership.ClassesUnproven:
+            # Before UNDECIDED, which holds its base class.
+            if basis.subject.sensitivity != () and not egress.caller_restricted(self.root, principal=self.who):
+                # Nothing is withheld from this caller, so classes that the store cannot prove decide nothing: the
+                # owner reads and writes a row whose lineage is pending or unreadable as before.
+                unclassified = replace(basis.subject, sensitivity=())
+                return self._subject_decision(replace(subject, basis=replace(basis, subject=unclassified)),
+                                              session=session, mutation=mutation)
+            # Withheld for this operation only, as UNDECIDED: the row tick proves the classes soon.
+            self.undecided += 1
+            return Decision(0)
         except connector_boundary.UNDECIDED:
             # Withheld for this operation only: the input may read again on the next one.
             self.undecided += 1
             return Decision(0)
+
+    def _lineage_serves(self, row_id) -> bool:
+        """Whether stored lineage decides the row for this operation: not while a pending change may grow it.
+
+        A filtering read refuses with the retry outcome while the vault's lineage is unsettled; a write withholds.
+        """
+        from ..vault_store import sensitivity_lineage
+
+        if self._lineage is None:
+            self._lineage = sensitivity_lineage.gate(self.conn, self.root)
+        if self.mutation and self._lineage.overlay.unsettled is not None:
+            return not self._lineage.filtering
+        return self._lineage.serves(sensitivity_lineage.row_key(row_id))
 
     def _scopes_decision(self, basis, scope_ids, *, mutation=False, capture=None, key=None,
                          granted=None) -> Decision:
@@ -2298,6 +2358,11 @@ class OperationAuthorization:
         if selecting - varying and (cid in self.collections_declaring_row_metadata((cid,))
                                     if row_metadata is None else row_metadata):
             varying |= selecting
+        # A stored row inherits classes through its links and sources, which no declared field shows. A derived
+        # collection's rows cite nothing and hold the manifest's floor, so its class scopes place every row alike.
+        if self.policy.class_scope_ids and not self.conn.execute(
+                "SELECT derived FROM collections WHERE collection_id=?", (cid,)).fetchone()[0]:
+            varying |= self.policy.class_scope_ids
         return tuple(sorted(varying))
 
     def _released_in_any_scopes(self, cid: str, prefix: str, varying: tuple[str, ...]) -> bool:
@@ -2327,7 +2392,11 @@ class OperationAuthorization:
         Callers decide only reads: a write reads its capture membership as a whole.
         """
         residual = self.policy.residual_scope_id
-        alone = sorted({*self.cache.scopes(sample, self.policy), *varying, *((residual,) if residual else ())})
+        try:
+            placed = self.cache.scopes(sample, self.policy)
+        except membership.MembershipUnresolved:
+            return False  # an unproven sample proves nothing about the rows; each is decided by itself
+        alone = sorted({*placed, *varying, *((residual,) if residual else ())})
         return all(self._scopes_released(sample.basis, scope_ids)
                    for scope_ids in ((), *((scope_id,) for scope_id in alone)))
 
@@ -2361,13 +2430,15 @@ class OperationAuthorization:
         tests = () if folder is None else self._path_tests(folder)
         alike: dict[tuple, list[tuple]] = {}
         with closing(self.conn.execute(
-                f"SELECT {_ROW_COLUMNS} FROM items WHERE collection_id=? AND row_id IN (SELECT value FROM json_each(?))",
+                f"SELECT {_row_columns(self.conn)} FROM items WHERE collection_id=? "
+                "AND row_id IN (SELECT value FROM json_each(?))",
                 (cid, json.dumps(sorted(set(row_ids)))))) as cursor:
             for row in cursor:
                 ref = prefix + row[1]
                 path = _row_policy_path(contract, row[4])
                 place = tuple(test(path) for test in tests) if folder is not None and _below(folder, path) else path
-                inputs = (place, row[5],
+                # The row's proven classes (`row[6]`) are an input too: rows equal in metadata may inherit apart.
+                inputs = (place, row[5], row[6],
                           tuple(index for index, refs in enumerate(lists) if context_refs.stored(ref) in refs),
                           marked and lifecycle.is_tombstoned_in(self.tombstones, ref),
                           row[0] if ref in self.grants else None)
@@ -2393,7 +2464,8 @@ class OperationAuthorization:
         or lie outside its folder, or whose rows carry more than MAX_FILTER_METADATA metadata values,
         answers None, and so does a write.
         """
-        if self.mutation:
+        if self.mutation or self.policy.class_scope_ids:
+            # A class scope reads a row's inherited classes, which rows equal in `governance_json` need not share.
             return None
         self._load_grants()
         contract = subject_factory(self.conn, cid, self.logical_vault_id)
@@ -2604,6 +2676,8 @@ class OperationAuthorization:
             self.refuse()
 
     def require_collection(self, cid: str, *, complete: bool = True, refresh=False) -> tuple[CanonicalSubject, ...]:
+        if refresh:
+            self._lineage = None  # The publication may have derived rows since the operation's first proof.
         if complete and self.mutation:
             self.require_complete_fields(cid)
         try:
@@ -3519,7 +3593,14 @@ class OperationAuthorization:
                 scope_ids = membership.evaluate_metadata(metadata, self.policy)
             else:
                 # A caller's proof must name the bytes classified here, or the caller would use other bytes.
-                scope_ids, placed = egress.file_scopes(self.root, path, self.policy)
+                try:
+                    scope_ids, placed = egress.file_scopes(self.root, path, self.policy)
+                except membership.ClassesUnproven:
+                    if egress.caller_restricted(self.root, principal=self.who):
+                        raise
+                    # As `egress` decides it: classes that the store cannot prove decide nothing for a caller from
+                    # whom nothing is withheld, so the owner binds a Source whose lineage is pending or unknown.
+                    scope_ids, placed = frozenset(), None
                 if placed is not None:
                     proved = content_sha256() if callable(content_sha256) else content_sha256
                     if proved is not None and proved != placed:
@@ -3612,7 +3693,7 @@ class OperationAuthorization:
                 return False
             inputs = path_inputs(self, subject, subject.basis.subject.path, mutation=True)
             return (not inputs.write_withheld
-                    and not connector_boundary.capture_refuses(inputs.scopes, inputs.capture)
+                    and not connector_boundary.capture_refuses(inputs.scopes, inputs.capture, compiled=self.policy)
                     and connector_boundary.ceiling_refuses(self.root, self.who, inputs.scopes))
         except (*connector_boundary.UNDECIDED, ValueError, TypeError, sqlite3.Error,
                 authorization_session_lifecycle.AuthorizationSessionUnavailable):

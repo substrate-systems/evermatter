@@ -47,6 +47,7 @@ def grant_writer(
     writable_scopes: Sequence[str] = (),
     config_dir: Path | None = None,
     audience: str = "external",
+    assign_public_vocabulary: bool = False,
 ) -> Callable[[str], RequestPrincipal]:
     """Arm the connector boundary for one writer client; return the audience-to-principal factory.
 
@@ -62,6 +63,7 @@ def grant_writer(
     of the test's own scopes still lowers the ceiling. The host refuses writable scopes in a
     vault with no residual scope, so the vault declares one when the test has not; the writer
     and `audience` read the pages that it holds, so a test's unclassified pages stay readable.
+    `assign_public_vocabulary` assigns the fixture's existing registries to the public instance.
     """
     governance = vault / "Knowledge Base" / "_Governance"
     (governance / "scopes").mkdir(parents=True, exist_ok=True)
@@ -100,11 +102,22 @@ def grant_writer(
         ensure_manifest(vault)
     config = (config_dir or tmp_path) / "host-boundary.json"
     writable = [GRANT_ID, *writable_scopes]
-    config.write_text(json.dumps({
+    host = {
         "version": 1, "default_denied_scope_ids": [*protected, FENCE_ID, *writable, residual], "capture_paths": list(capture_paths),
         "clients": [{"issuer": ISSUER, "client_id": CLIENT, "denied_scope_ids": [*protected, FENCE_ID],
                      "writable_scope_ids": writable}],
-    }), encoding="utf-8")
+    }
+    if assign_public_vocabulary:
+        from evermatter.vocabulary import registry_specs
+
+        # A stopped host assigns the fixture's existing definitions and history before readers use them.
+        overrides = {spec.stem: {"overlay": spec.overlay(vault).relative_to(vault).as_posix(), "history": spec.stem}
+                     for spec in registry_specs().values()}
+        host["vocabulary"] = {
+            "public": {"namespace": "Knowledge Base/_Schema/public", "history": "public", "overrides": overrides},
+            "private": {}, "destinations": dict.fromkeys(capture_paths), "selections": {},
+        }
+    config.write_text(json.dumps(host), encoding="utf-8")
     monkeypatch.setenv(connector_boundary.CONFIG_ENV, str(config))
     policy._CACHE.clear()
     policy._LAST_GOOD.clear()

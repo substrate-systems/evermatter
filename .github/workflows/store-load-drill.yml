@@ -20,6 +20,8 @@
 # clients, one of them restricted, while a synthetic maintenance job holds the store thread and saves arrive at
 # the vault rate. It reports each measurement and asserts none. A dispatch on main records the "after" of S1 and
 # the "before" of the later stages of openspec/changes/serve-records-reads-from-the-last-commit (task 1.6).
+# The store-mode Records job compares edits and imports with the merge base on the same runner. It also measures
+# a restricted query at both sizes with a quarter of the rows bound to a classified Source.
 name: Store load drill
 
 on:
@@ -37,6 +39,13 @@ on:
         description: Samples per cell. A dispatch with fewer than the store-load bars' min_samples is refused.
         type: number
         default: 3
+      report_recipient:
+        description: Optional age public key for encrypting the reports and detailed logs.
+        type: string
+
+env:
+  REPORT_RECIPIENT: ${{ inputs.report_recipient }}
+  REPORT_SUFFIX: ${{ inputs.report_recipient != '' && '.age' || '' }}
 
 permissions:
   contents: read
@@ -112,6 +121,7 @@ jobs:
           EVERMATTER_ADMISSION_DRILL_TIMEOUT_SECONDS: "10200"
           EVERMATTER_ADMISSION_DRILL_REPORT: ${{ runner.temp }}/store-load-drill.json
         run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-load-drill-head
           uv run --frozen --python 3.13 python -m pytest tests/test_vault_store_graph_readers.py
           -k restricted_admission_drill -p no:randomly -q -rP
       - name: Add a worktree of the merge base with main
@@ -139,6 +149,7 @@ jobs:
           EVERMATTER_ADMISSION_DRILL_TIMEOUT_SECONDS: "10200"
           EVERMATTER_ADMISSION_DRILL_REPORT: ${{ runner.temp }}/store-load-drill-base.json
         run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-load-drill-base
           uv run --frozen --python 3.13 python -m pytest tests/test_vault_store_graph_readers.py
           -k restricted_admission_drill -p no:randomly -q -rP
       - name: Judge the run against main's merge base
@@ -146,14 +157,21 @@ jobs:
           EVERMATTER_DRILL_REPORT: ${{ runner.temp }}/store-load-drill.json
           EVERMATTER_DRILL_BASE_REPORT: ${{ github.ref != 'refs/heads/main' && format('{0}/store-load-drill-base.json', runner.temp) || '' }}
         run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-load-drill-comparison
           uv run --frozen --python 3.13 python -m pytest tests/test_vault_store_graph_readers.py
           -k store_load_drill_acceptance -p no:randomly -q -rP
+      - name: Encrypt the store load reports
+        if: always() && inputs.report_recipient != ''
+        run: bash scripts/ci-store-load-proof.sh seal "$RUNNER_TEMP"/store-load-drill*.json "$RUNNER_TEMP"/store-load-drill*.log
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: store-load-drill
-          path: ${{ runner.temp }}/store-load-drill.json
+          path: |
+            ${{ runner.temp }}/store-load-drill.json${{ env.REPORT_SUFFIX }}
+            ${{ runner.temp }}/store-load-drill-head.log.age
+            ${{ runner.temp }}/store-load-drill-comparison.log.age
           if-no-files-found: warn
           # The report is read in the days after a dispatch; the 90-day default keeps it for nothing.
           retention-days: 7
@@ -162,7 +180,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: store-load-drill-base
-          path: ${{ runner.temp }}/store-load-drill-base.json
+          path: |
+            ${{ runner.temp }}/store-load-drill-base.json${{ env.REPORT_SUFFIX }}
+            ${{ runner.temp }}/store-load-drill-base.log.age
           if-no-files-found: warn
           retention-days: 7
 
@@ -192,14 +212,99 @@ jobs:
           EVERMATTER_RECORDS_DRILL_REPEATS: ${{ inputs.repeats }}
           EVERMATTER_RECORDS_DRILL_REPORT: ${{ runner.temp }}/records-contention-drill.json
         run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run records-contention-drill
           uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
           -p no:randomly -q -rP --timeout 13800
+      - name: Encrypt the contention report
+        if: always() && inputs.report_recipient != ''
+        run: bash scripts/ci-store-load-proof.sh seal "$RUNNER_TEMP"/records-contention-drill.{json,log}
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: records-contention-drill
-          path: ${{ runner.temp }}/records-contention-drill.json
+          path: |
+            ${{ runner.temp }}/records-contention-drill.json${{ env.REPORT_SUFFIX }}
+            ${{ runner.temp }}/records-contention-drill.log.age
+          if-no-files-found: warn
+          retention-days: 7
+
+  store-records-drill:
+    name: Store-mode Records drill
+    needs: repeats
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      EVERMATTER_DISABLE_CLIP: "1"
+      EVERMATTER_DISABLE_EMBEDDINGS: "1"
+      EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      EVERMATTER_RECORDS_DRILL_REPEATS: ${{ inputs.repeats }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install uv
+        id: setup_uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          prune-cache: true
+      - name: Measure Records edits and imports on this branch
+        timeout-minutes: 70
+        env:
+          EVERMATTER_STORE_RECORDS_DRILL_REPORT: ${{ runner.temp }}/store-records-drill.json
+        run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-records-drill-head
+          uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
+          -k store_records_without_class_scope -p no:randomly -q -rP --timeout 4000
+      - name: Add a worktree of the merge base with main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          git worktree add --detach "${{ runner.temp }}/base" "$(git merge-base HEAD origin/main)"
+          cp tests/test_records_contention_drill.py "${{ runner.temp }}/base/tests/"
+      - name: Measure the same Records edits and imports on the merge base
+        if: github.ref != 'refs/heads/main'
+        timeout-minutes: 70
+        working-directory: ${{ runner.temp }}/base
+        env:
+          EVERMATTER_STORE_RECORDS_DRILL_REPORT: ${{ runner.temp }}/store-records-drill-base.json
+        run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-records-drill-base
+          uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
+          -k store_records_without_class_scope -p no:randomly -q -rP --timeout 4000
+      - name: Judge the Records cells against the merge base
+        if: github.ref != 'refs/heads/main'
+        env:
+          EVERMATTER_STORE_RECORDS_DRILL_REPORT: ${{ runner.temp }}/store-records-drill.json
+          EVERMATTER_STORE_RECORDS_DRILL_BASE_REPORT: ${{ runner.temp }}/store-records-drill-base.json
+        run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-records-drill-comparison
+          uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
+          -k store_records_merge_base_acceptance -p no:randomly -q -rP
+      - name: Measure the restricted Records query at both sizes
+        if: ${{ !cancelled() && steps.setup_uv.outcome == 'success' }}
+        timeout-minutes: 200
+        env:
+          EVERMATTER_STORE_RECORDS_CLASS_REPORT: ${{ runner.temp }}/store-records-class.json
+        run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-records-drill-class
+          uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
+          -k store_records_class_dense -p no:randomly -q -rP --timeout 11900
+      - name: Encrypt the Records reports
+        if: always() && inputs.report_recipient != ''
+        run: >-
+          bash scripts/ci-store-load-proof.sh seal "$RUNNER_TEMP"/store-records-drill*.json
+          "$RUNNER_TEMP"/store-records-class-*.json "$RUNNER_TEMP"/store-records-drill*.log
+      - name: Upload the Records reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: store-records-drill
+          path: |
+            ${{ runner.temp }}/store-records-drill*.json${{ env.REPORT_SUFFIX }}
+            ${{ runner.temp }}/store-records-class-*.json${{ env.REPORT_SUFFIX }}
+            ${{ runner.temp }}/store-records-drill*.log.age
           if-no-files-found: warn
           retention-days: 7
 
@@ -231,13 +336,19 @@ jobs:
           EVERMATTER_SERVED_WRITE_DRILL_TIMEOUT_SECONDS: "13800"
           EVERMATTER_SERVED_WRITE_DRILL_REPORT: ${{ runner.temp }}/served-write-load.json
         run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run served-write-load
           uv run --frozen --python 3.13 python -m pytest tests/test_served_write_load.py
           -p no:randomly -q -rP
+      - name: Encrypt the served save report
+        if: always() && inputs.report_recipient != ''
+        run: bash scripts/ci-store-load-proof.sh seal "$RUNNER_TEMP"/served-write-load.{json,log}
       - name: Upload the served save report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: served-write-load
-          path: ${{ runner.temp }}/served-write-load.json
+          path: |
+            ${{ runner.temp }}/served-write-load.json${{ env.REPORT_SUFFIX }}
+            ${{ runner.temp }}/served-write-load.log.age
           if-no-files-found: warn
           retention-days: 7

@@ -67,6 +67,9 @@ VAULT_STORE_READ_SCHEMA_VERSION = 16
 #: would refuse 0.119.0 and 0.120.0, which read it; the launcher's schema check covers 11.
 FIRST_GUARDED_SCHEMA_VERSION = 12
 
+# Effects and row versions can name this transaction before its event is recorded.
+NEXT_TXN_ID_SQL = "SELECT COALESCE(MAX(txn_id), 0) + 1 FROM txns"
+
 META_SCHEMA_VERSION = "schema_version"
 META_STORE_ID = "store_id"
 META_INSTANCE_ID = "instance_id"

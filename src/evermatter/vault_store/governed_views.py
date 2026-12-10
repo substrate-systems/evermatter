@@ -202,7 +202,7 @@ class Admitted(Protocol):
     def fill(self) -> int | None: ...
     def set_levels(self) -> str: ...
     def overrides(self) -> str: ...
-    def stale_level(self, path: str, subject: str) -> int: ...
+    def stale_level(self, path: str, subject: str, classes: str | None) -> int: ...
     def recall_excluded(self, path: str) -> bool: ...
     def cut(self, floor: str, read: Callable[[], dict[str, frozenset[str]]], store: tuple | None = None) -> PageCut: ...
 
@@ -230,6 +230,7 @@ def _floor_levels() -> dict[str, int]:
 def install(conn: sqlite3.Connection) -> None:
     """Create the connection's functions and views. Call it before `PRAGMA query_only=ON`."""
     from ..governance import page_admission, scope_sets
+    from . import sensitivity_lineage
 
     inner = f"gv_{secrets.token_hex(8)}_pages"
     slot = Slot(
@@ -253,7 +254,9 @@ def install(conn: sqlite3.Connection) -> None:
     conn.create_function("exomem_gv_fill", 0, lambda: bound().fill())
     conn.create_function("exomem_gv_sets", 0, lambda: bound().set_levels())
     conn.create_function("exomem_gv_over", 0, lambda: bound().overrides())
-    conn.create_function("exomem_gv_stale", 2, lambda path, subject: bound().stale_level(path, subject))
+    conn.create_function(
+        "exomem_gv_stale", 3, lambda path, subject, classes: bound().stale_level(path, subject, classes),
+    )
     conn.create_function("exomem_recall_excluded", 1, lambda path: int(bound().recall_excluded(path)))
     # `ctl`, `lv` and `ov` are materialized once for each statement, and the joins to them are index probes (an
     # automatic index with a bloom filter), so a page that no override names and whose row answers runs no Python.
@@ -263,6 +266,12 @@ def install(conn: sqlite3.Connection) -> None:
     # Each statement parses `exomem_gv_sets()` and `exomem_gv_over()` again; their size is bounded by the distinct
     # scope sets and the named exceptions, never by the number of pages.
     proof = scope_sets.proof_conditions("s", "p", None)
+    # A statement that names a missing table fails whole, so a store without lineage tables passes no classes: the
+    # stale route then holds a page unproven, which a class policy withholds and any other policy ignores.
+    classes = (
+        sensitivity_lineage.classes_sql("p.path", "p.sha256")
+        if sensitivity_lineage.owner_tables_present(conn) else "NULL"
+    )
     conn.execute(f"""CREATE TEMP VIEW "{inner}" AS
         WITH ctl(epoch, fill) AS MATERIALIZED (SELECT exomem_gv_epoch(), exomem_gv_fill()),
              lv(id, level) AS MATERIALIZED (SELECT key, value FROM json_each((SELECT exomem_gv_sets()))),
@@ -272,7 +281,7 @@ def install(conn: sqlite3.Connection) -> None:
                  WHEN ov.path IS NOT NULL THEN ov.level
                  WHEN (SELECT fill FROM ctl) IS NOT NULL THEN (SELECT fill FROM ctl)
                  WHEN s.epoch = (SELECT epoch FROM ctl) THEN COALESCE(lv.level, 0)
-                 WHEN f.subject IS NOT NULL THEN exomem_gv_stale(p.path, f.subject)
+                 WHEN f.subject IS NOT NULL THEN exomem_gv_stale(p.path, f.subject, {classes})
                  ELSE 0
                END AS level
         FROM store_pages AS p INDEXED BY {META_INDEX}
@@ -363,7 +372,7 @@ def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
     """
     from ..collection_store import schema
     from ..governance.egress import LEVEL_FULL
-    from . import rederive
+    from . import rederive, sensitivity_lineage
 
     if floor not in CUT_FLOORS:
         raise ValueError(f"no page cut is read at {floor!r}")
@@ -375,11 +384,12 @@ def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
     # What names the rows that the cut reads: the revision moves on a commit, derivation or registry batch, the
     # scope-pass count on its batches, `changed_at` when the store is set up again, and the instance names the store.
     # A restore over the same file can repeat all four; the token, which each revision move draws at random, cannot.
+    # The pages stamp moves when the lineage tick spreads a class to pages whose bytes did not move.
     store = conn.execute(
         "SELECT revision, changed_at, (SELECT value FROM store_meta WHERE key = ?), "
-        "(SELECT value FROM store_meta WHERE key = ?), (SELECT value FROM store_meta WHERE key = ?) "
-        "FROM store_mode WHERE id = 1",
-        (rederive.SCOPE_ROWS, schema.META_INSTANCE_ID, schema.META_REVISION_TOKEN),
+        "(SELECT value FROM store_meta WHERE key = ?), (SELECT value FROM store_meta WHERE key = ?), "
+        "(SELECT value FROM store_meta WHERE key = ?) FROM store_mode WHERE id = 1",
+        (rederive.SCOPE_ROWS, schema.META_INSTANCE_ID, schema.META_REVISION_TOKEN, sensitivity_lineage.PAGES_STAMP),
     ).fetchone()
 
     def read() -> dict[str, frozenset[str]]:

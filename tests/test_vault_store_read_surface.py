@@ -645,6 +645,25 @@ def prepare_sample(root, monkeypatch, request, sample):
 PROTECTED_READ = "protected read outside a governed or trusted view"
 
 
+def store_read_violations(events):
+    violations = []
+    if events["page_io"]:
+        violations.append("page filesystem read")
+    if events["sidecars"]:
+        violations.append("sidecar connection")
+    if len(events["snapshots"]) != 1:
+        violations.append(f"snapshots={len(events['snapshots'])}")
+    if set(events["snapshot_threads"]) != set(events["request_threads"]):
+        violations.append("off-thread snapshot")
+    if events["machinery"]:
+        violations.append("file-mode machinery")
+    if events["checkpoints"]:
+        violations.append("file-mode graph checkpoint read")
+    if events["protected_reads"]:
+        violations.append(PROTECTED_READ)
+    return violations
+
+
 #: Each registered read that still breaks the store-mode read contract, why, and the only violations
 #: it may show. Its marker is strict, so a fix that makes the read pass fails here until its entry
 #: goes, and any other violation fails it as a regression.
@@ -808,23 +827,9 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                     raw, inbound_links=links, graph_root=vault,
                     prospective_relationships=sample == "observe_memory:supersede" and caller == "owner",
                 )
-            violations = []
+            violations = store_read_violations(events)
             if actual != expected[caller]:
-                violations.append("answer differs")
-            if events["page_io"]:
-                violations.append("page filesystem read")
-            if events["sidecars"]:
-                violations.append("sidecar connection")
-            if len(events["snapshots"]) != 1:
-                violations.append(f"snapshots={len(events['snapshots'])}")
-            if set(events["snapshot_threads"]) != set(events["request_threads"]):
-                violations.append("off-thread snapshot")
-            if events["machinery"]:
-                violations.append("file-mode machinery")
-            if events["checkpoints"]:
-                violations.append("file-mode graph checkpoint read")
-            if events["protected_reads"]:
-                violations.append(PROTECTED_READ)
+                violations.insert(0, "answer differs")
             observations.append({
                 "caller": caller, "damage": damage, "violations": violations,
                 "events": events, "file_answer": before[caller], "expected_answer": expected[caller],

@@ -82,6 +82,9 @@ def classify(
         classes = (
             sensitivity_classes.validated(root, sensitivity, previous) if sensitivity is not None else ()
         )
+        if sensitivity is not None:
+            # Checked here as well as at the write boundary, so a `validate_only` call answers the same.
+            sensitivity_classes.require_owner_removal(root, previous, classes, item=rel)
     except sensitivity_classes.SensitivityError as error:
         raise ClassifyError(error.code, error.reason) from None
     field = sensitivity_classes.FIELD
@@ -138,4 +141,11 @@ def _report(
         result["revert_with"] = {"operation": "classify", "path": rel, "revert_record": record}
     if semantic is not None:
         result["semantic"] = semantic
+    removed = set(previous) - set(now)
+    if changed and removed:
+        from .vault_store import sensitivity_lineage
+
+        note = sensitivity_lineage.removal_note(root, rel, removed)
+        if note is not None:
+            result["released_citers"] = note
     return result

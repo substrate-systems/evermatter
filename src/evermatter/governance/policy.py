@@ -71,7 +71,8 @@ def is_workflow_state_path(rel_path: str) -> bool:
     Doors write these records for every caller, and no audience is served them. Nothing compiles
     them as policy. The match is exact, so a variant spelling stays a policy path.
     """
-    from .. import relation_review  # the review folder is its owner's constant; a top-level import would cycle
+    # Keep the review folder constant with its owner. A top-level import would cycle.
+    from .. import relation_review
 
     parts = tuple(str(rel_path or "").split("/"))
     # These are canonical path components and fixed storage folders, not a vocabulary or a meaning classifier.
@@ -133,7 +134,10 @@ def is_conflict_copy(name: str) -> bool:
 # fail-closed floor, not "no governance in effect". See `_blocked`.
 BLOCKED_FINGERPRINT = "blocked"
 
-_SCOPE_SELECTOR_FIELDS = ("paths", "projects", "tags", "types", "classes", "refs")
+_SCOPE_SELECTOR_FIELDS = ("paths", "projects", "tags", "types", "classes", "refs", "sensitivity")
+#: The selector that reads an item's effective sensitivity classes: it stands alone in its scope and
+#: never in `exclude`, because a class scope only restricts (`membership._scope_matches`).
+SENSITIVITY_SELECTOR = "sensitivity"
 _SCOPE_ALLOWED_FIELDS = frozenset(
     {
         "governance_version",
@@ -146,7 +150,7 @@ _SCOPE_ALLOWED_FIELDS = frozenset(
         *_SCOPE_SELECTOR_FIELDS,
     }
 )
-_SCOPE_EXCLUDE_ALLOWED_FIELDS = frozenset(_SCOPE_SELECTOR_FIELDS)
+_SCOPE_EXCLUDE_ALLOWED_FIELDS = frozenset(_SCOPE_SELECTOR_FIELDS) - {SENSITIVITY_SELECTOR}
 _RULE_ALLOWED_FIELDS = frozenset(
     {
         "governance_version",
@@ -280,6 +284,8 @@ class Scope:
     types: tuple[str, ...] = ()
     classes: tuple[str, ...] = ()
     refs: tuple[str, ...] = ()
+    #: Sensitivity class keys in registry token form. A scope that holds them holds no other selector.
+    sensitivity: tuple[str, ...] = ()
     exclude_paths: tuple[str, ...] = ()
     exclude_projects: tuple[str, ...] = ()
     exclude_tags: tuple[str, ...] = ()
@@ -361,6 +367,11 @@ class Policy:
     def residual_scope_id(self) -> str | None:
         """The one scope that selects what no other scope selects, if declared."""
         return next((key for key, scope in self.scopes.items() if scope.residual), None)
+
+    @functools.cached_property
+    def class_scope_ids(self) -> frozenset[str]:
+        """The class scopes: those that select an item by its effective sensitivity classes."""
+        return frozenset(key for key, scope in self.scopes.items() if scope.sensitivity)
 
     @property
     def blocked(self) -> bool:
@@ -801,11 +812,11 @@ def canonical_compiled_bytes(policy: Policy) -> bytes:
     value = {
         "schema": "exomem.compiled-policy/v1",
         "fingerprint": policy.fingerprint,
-        # `residual` joins the bytes only when set, so a policy authored before the
-        # field existed keeps the authority bytes its stored digest was taken over.
+        # `residual` and `sensitivity` join the bytes only when set, so a policy authored before
+        # the field existed keeps the authority bytes its stored digest was taken over.
         "scopes": [
             {key: value for key, value in dataclasses.asdict(scope).items()
-             if key != "residual" or value}
+             if key not in {"residual", SENSITIVITY_SELECTOR} or value}
             for _scope_id, scope in sorted(policy.scopes.items())
         ],
         "rules": [dataclasses.asdict(rule) for rule in policy.rules],
@@ -1304,6 +1315,7 @@ def _load_unguarded(vault_root: Path) -> Policy:
         return cached[1]
 
     findings, scopes, rules, grants, release_grants = _compile(root, files)
+    findings = [*findings, *vault_findings(Path(vault_root), scopes)]
     errors = [f for f in findings if f["severity"] == "error"]
     if errors:
         if cached is not None:
@@ -1924,20 +1936,19 @@ def protective_scope_documents(compiled: Policy, scope_ids: frozenset[str]) -> d
     documents = {}
     for scope_id in sorted(scope_ids):
         scope = compiled.scopes[scope_id]
+        document: dict[str, Any] = {"governance_version": GOVERNANCE_VERSION, "id": scope_id}
         if scope.residual:
             # A residual scope has no selector, so its pinned document is only its marker.
-            documents[scope_id] = {
-                "governance_version": GOVERNANCE_VERSION, "id": scope_id, "residual": True,
-            }
-            continue
-        # Selector names belong to the canonical Scope schema, not host configuration.
-        documents[scope_id] = {
-            "governance_version": GOVERNANCE_VERSION,
-            "id": scope_id,
-            **{field: sorted(set(getattr(scope, field))) for field in _SCOPE_SELECTOR_FIELDS},
-            "exclude": {field: sorted(set(getattr(scope, f"exclude_{field}")))
-                        for field in _SCOPE_SELECTOR_FIELDS},
-        }
+            document["residual"] = True
+        elif scope.sensitivity:
+            # The pinned selector must stand alone, as in an authored class scope.
+            document[SENSITIVITY_SELECTOR] = sorted(set(scope.sensitivity))
+        else:
+            document.update({field: sorted(set(getattr(scope, field))) for field in _SCOPE_SELECTOR_FIELDS
+                             if field != SENSITIVITY_SELECTOR})
+            document["exclude"] = {field: sorted(set(getattr(scope, f"exclude_{field}")))
+                                   for field in _SCOPE_SELECTOR_FIELDS if field in _SCOPE_EXCLUDE_ALLOWED_FIELDS}
+        documents[scope_id] = document
     return documents
 
 
@@ -2028,8 +2039,21 @@ def compile_prospective(
     return ProspectiveCompile(
         snapshot=snapshot,
         target_documents=target,
-        policy=compile_documents(target_documents),
+        policy=_with_vault_findings(vault_root, compile_documents(target_documents)),
     )
+
+
+def _with_vault_findings(vault_root: Path, compiled: Policy) -> Policy:
+    """`compiled` with the findings its vault gives it; an error among them refuses it."""
+    if compiled.empty or compiled.blocked:
+        return compiled
+    extra = vault_findings(Path(vault_root), compiled.scopes)
+    if not extra:
+        return compiled
+    findings = (*compiled.findings, *extra)
+    if any(finding["severity"] == "error" for finding in findings):
+        return _blocked(findings)
+    return dataclasses.replace(compiled, findings=findings)
 
 
 def _check_common(
@@ -2125,6 +2149,74 @@ def _reject_reserved_audience(
     return value
 
 
+def _sensitivity_keys(data: dict[str, Any], rel: str, findings: list[dict[str, str]]) -> tuple[str, ...]:
+    """A scope's class keys in registry token form; the selector stands alone in its scope.
+
+    Whether each key is registered and whether the vault is in store mode is checked against the
+    vault in `vault_findings`, because this compile reads only document bytes.
+    """
+    from ..vocabulary.registry import token
+
+    keys = _as_str_tuple(data.get(SENSITIVITY_SELECTOR), rel, SENSITIVITY_SELECTOR, findings)
+    if not keys:
+        return ()
+    others = [field for field in _SCOPE_SELECTOR_FIELDS if field != SENSITIVITY_SELECTOR and field in data]
+    if others or data.get("exclude"):
+        findings.append(_finding(
+            "invalid_field", f"{rel}:{SENSITIVITY_SELECTOR}",
+            "a sensitivity scope selects by class alone; remove "
+            f"{', '.join([*others, *(['exclude'] if data.get('exclude') else [])])}"))
+    return tuple(dict.fromkeys(token(key) for key in keys))
+
+
+def vault_findings(vault_root: Path, scopes: Mapping[str, Scope]) -> list[dict[str, str]]:
+    """The findings a scope earns from the vault it governs: the store and the class registry.
+
+    A `sensitivity` scope reads stored lineage, which only a store-mode vault keeps, and names
+    registry keys. A `classes` selector that names a sensitivity class reads detector classes, which
+    is rarely what the author meant, so it warns.
+    """
+    class_scopes = [scope for scope in scopes.values() if scope.sensitivity]
+    detector_scopes = [scope for scope in scopes.values() if scope.classes]
+    if not class_scopes and not detector_scopes:
+        return []
+    from .. import sensitivity_classes
+    from ..vault_store import mode
+    from ..vocabulary.registry import RegistryError, token
+
+    findings: list[dict[str, str]] = []
+    try:
+        held = sensitivity_classes.policy_keys(vault_root)
+    except RegistryError:
+        return [_finding("sensitivity_registry_unavailable", SENSITIVITY_SELECTOR,
+                         "the class registry is unavailable for compiling this policy",
+                         severity="error" if class_scopes else "warning")]
+    try:
+        in_store = mode.store_mode_for_reads(vault_root)
+    except Exception:  # noqa: BLE001 - an unreadable mode refuses nothing here: the kernel withholds unproven items
+        in_store = True
+    if class_scopes and not in_store:
+        findings.extend(_finding(
+            "invalid_field", f"{scope.source}:{SENSITIVITY_SELECTOR}",
+            "a sensitivity scope needs a vault in store mode, which keeps the classes each page "
+            "inherits; migrate the vault into the store first") for scope in class_scopes)
+    for scope in class_scopes:
+        unknown = [key for key in scope.sensitivity if key not in held]
+        if unknown:
+            findings.append(_finding(
+                "invalid_field", f"{scope.source}:{SENSITIVITY_SELECTOR}",
+                f"{', '.join(unknown)} is not a registered sensitivity class; the registered classes are "
+                f"{', '.join(held)}"))
+    for scope in detector_scopes:
+        named = [value for value in scope.classes if token(value) in held]
+        if named:
+            findings.append(_finding(
+                "SCOPE_CLASSES_NAMES_SENSITIVITY", f"{scope.source}:classes",
+                f"{', '.join(named)} is a sensitivity class; `classes` selects detector classes, so "
+                "select it with `sensitivity` instead", severity="warning"))
+    return findings
+
+
 def _parse_scope(data: dict[str, Any], rel: str) -> tuple[Scope | None, list[dict[str, str]]]:
     findings, doc_id = _check_common(data, rel, _SCOPE_ALLOWED_FIELDS)
 
@@ -2214,6 +2306,7 @@ def _parse_scope(data: dict[str, Any], rel: str) -> tuple[Scope | None, list[dic
         types=_as_str_tuple(data.get("types"), rel, "types", findings),
         classes=_as_str_tuple(data.get("classes"), rel, "classes", findings),
         refs=_as_str_tuple(data.get("refs"), rel, "refs", findings),
+        sensitivity=_sensitivity_keys(data, rel, findings),
         exclude_paths=_as_str_tuple(exclude.get("paths"), rel, "exclude.paths", findings),
         exclude_projects=_as_str_tuple(exclude.get("projects"), rel, "exclude.projects", findings),
         exclude_tags=_as_str_tuple(exclude.get("tags"), rel, "exclude.tags", findings),

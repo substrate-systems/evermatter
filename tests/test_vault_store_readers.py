@@ -981,13 +981,18 @@ def test_a_governed_write_and_a_reconcile_in_store_mode_start_no_file_mode_repai
     assert lexstore.get_store(served)._stranded_scopes == set()
 
 
+@pytest.mark.parametrize("neutral_scope", [False, True], ids=["tag-scope", "with-class-scope"])
 def test_a_store_page_tagged_into_a_restricted_scope_is_withheld_whatever_its_projected_file_says(
-    stored, writer  # noqa: F811
+    stored, writer, neutral_scope  # noqa: F811
 ):
     """A decision read from the projected file releases a page that the store already holds in a
     restricted scope (the file still has the old tags, or none), and withholds an open page whose
     file has not been written yet."""
+    from test_governance_egress import write_neutral_class_scope
+
     restrict_external(stored, 'tags: ["secret"]')
+    if neutral_scope:
+        write_neutral_class_scope(stored)
     restricted = "Knowledge Base/Notes/Gen/Restricted.md"
     open_page = "Knowledge Base/Notes/Gen/Open.md"
     write.commit(
@@ -1000,7 +1005,7 @@ def test_a_store_page_tagged_into_a_restricted_scope_is_withheld_whatever_its_pr
                     restricted,
                     b"---\ntitle: R\ntype: note\ntags: [secret]\n---\n# R\n\nHeld back.\n",
                 ),
-                write.PagePut(open_page, b"---\ntitle: O\ntype: note\n---\n# O\n\nOpen.\n"),
+                write.PagePut(open_page, b"---\ntitle: O\ntype: note\nsensitivity: [health]\n---\n# O\n\nOpen.\n"),
             ),
         ),
     )

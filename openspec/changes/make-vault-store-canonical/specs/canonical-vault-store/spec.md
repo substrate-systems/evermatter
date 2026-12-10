@@ -955,7 +955,7 @@ The derivation SHALL compute the scope set with the unchanged membership evaluat
 
 ### Requirement: A scope set answers only under its currency proof
 
-A row SHALL answer a request only while its path and hash match the page at the request's snapshot, its epoch equals the request's epoch, which the request takes from the same basis that wrote the rows, over the resolved vault root, its parent hash matches the parent's current hash, and its path is not in the scope-set queue. Under a policy with a sensitivity selector, the further requirement on sensitivity proofs SHALL also hold. A stale row SHALL never answer.
+A row SHALL answer a request only while its path and hash match the page at the request's snapshot, its epoch equals the request's epoch, which the request takes from the same basis that wrote the rows, over the resolved vault root, its parent hash matches the parent's current hash, and its path is not in the scope-set queue. A stale row SHALL never answer.
 
 #### Scenario: A parent change re-derives its children
 
@@ -969,31 +969,25 @@ A row SHALL answer a request only while its path and hash match the page at the 
 - **THEN** the parent's derivation adds no child whose row was derived against those bytes to the scope-set queue
 - **AND** each child's row answers as it did before the pass
 
-### Requirement: A row under a sensitivity policy also proves its generation
+### Requirement: A change to a page's effective classes queues its row
 
-Under a policy with a sensitivity selector, a row SHALL answer only while its sensitivity generation equals the page's published generation and the page lies outside the pending lineage set.
+The store transaction that changes a page's effective sensitivity classes, as `derive-sensitivity-lineage` defines them, SHALL add the page's path and the paths of its scope children to the scope-set queue, so the queue check of the currency proof refuses the row until the scope-set pass re-derives it. The row SHALL record the page's lineage generation in `sensitivity_generation` for inspection only; no read SHALL probe it.
 
-#### Scenario: The terms keep the meaning that the sensitivity change gives them
+#### Scenario: An inherited class arrives with no byte change
 
-- **WHEN** a reader applies the proof above
-- **THEN** a sensitivity selector is a scope selector over a page's effective sensitivity class, and the published generation is the page's generation in `page_sensitivity`, which rises whenever its effective value changes
-- **AND** the pending lineage set holds the pages that a commit marks pending under the requirement "A commit marks affected lineage pending" of the sensitivity propagation change
-
-#### Scenario: A sensitivity publication re-derives the row
-
-- **WHEN** a derivation publication changes a page's effective sensitivity under a policy that selects by sensitivity
-- **THEN** the same transaction re-derives that page's row with the new generation
-- **AND** no request reads the page's old scope set with its new sensitivity
+- **WHEN** a derivation gives a note a new inherited class and the note's bytes do not change
+- **THEN** the same transaction adds the note's path to the scope-set queue
+- **AND** a filtering caller finds the note absent until the scope-set pass re-derives its row with the new class
 
 #### Scenario: A parent's class rises with no byte change
 
-- **WHEN** a derivation publication raises a parent's effective class under a sensitivity policy and the parent's bytes do not change
+- **WHEN** a derivation raises a parent's effective classes and the parent's bytes do not change
 - **THEN** the same transaction adds the parent's scope children to the scope-set queue
 - **AND** a filtering caller finds a part absent until the scope-set pass re-derives its row
 
 ### Requirement: The stale route covers only a simple page whose epoch moved
 
-The stale route SHALL apply only to a simple page, one whose admission fact `simple` is 1, whose admission facts are current and whose row fails only the epoch check, under a policy with no sensitivity selector. It SHALL evaluate the stored subject through the membership evaluation and recompute no recall-exclusion flag. It SHALL read no page and run no SQL.
+The stale route SHALL apply only to a simple page, one whose admission fact `simple` is 1, whose admission facts are current and whose row fails only the epoch check. Under a class policy it SHALL take the page's stored effective classes. It SHALL evaluate the stored subject through the membership evaluation and recompute no recall-exclusion flag. It SHALL read no page and run no SQL.
 
 #### Scenario: A policy-document edit starts a background pass
 
@@ -1026,9 +1020,9 @@ The stale route SHALL apply only to a simple page, one whose admission fact `sim
 - **THEN** the parent's derivation adds the child's path to the scope-set queue
 - **AND** the scope-set pass derives the row that the membership evaluation gives the child
 
-#### Scenario: A page in pending lineage is absent on every route
+#### Scenario: A page with unproven lineage is absent on every route
 
-- **WHEN** a page is in the pending lineage set
+- **WHEN** under a class policy a page's effective classes are unproven
 - **THEN** it is absent for a filtering caller
 - **AND** the stale route never evaluates it
 
@@ -1044,7 +1038,7 @@ A page that the stale route does not cover SHALL be a named exception, decided b
 
 #### Scenario: Three cases are absent until derived
 
-- **WHEN** a filtering caller reads a page with a pending derivation intent, a page in the pending lineage set, or a part, frame or inheriting page whose row fails its proof
+- **WHEN** a filtering caller reads a page with a pending derivation intent, a page with unproven lineage under a class policy, or a part, frame or inheriting page whose row fails its proof
 - **THEN** the page is absent until the store derives its row
 - **AND** a RAW-marked page is absent for a caller that is not the owner, unless it has RAW authority or a release grant that names the path
 

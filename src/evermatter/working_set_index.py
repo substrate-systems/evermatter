@@ -1096,7 +1096,8 @@ def _walk_kb(
     while stack:
         directory = stack.pop()
         try:
-            entries = sorted(directory.iterdir(), key=lambda item: item.name)
+            with os.scandir(directory) as scan:
+                entries = sorted(scan, key=lambda item: item.name)
         except OSError:
             continue
         top = directory is root
@@ -1105,12 +1106,19 @@ def _walk_kb(
             # The managed root's own entries: in a `root` vault, the ones that sit outside it (`kbdir`'s rule).
             if _skipped_name(name, skip_folders) or (top and outside_managed_root(name)):
                 continue
-            if skip is not None and entry.suffix.lower() == ".md" and skip(entry):
+            path = directory / name
+            markdown = path.suffix.lower() == ".md"
+            if skip is not None and markdown and skip(path):
                 continue
-            if entry.is_dir():
-                stack.append(entry)
-            elif entry.suffix.lower() == ".md":
-                yield entry
+            try:
+                # The directory listing already supplies file types, including for schema projections.
+                is_directory = entry.is_dir()
+            except OSError:
+                continue
+            if is_directory:
+                stack.append(path)
+            elif markdown:
+                yield path
 
 
 def _source_signature(path: Path, stored: freshness.FileSignature | None = None) -> str:
