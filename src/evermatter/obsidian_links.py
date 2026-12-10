@@ -137,6 +137,16 @@ def build_index(paths: Iterable[str]) -> dict[str, list[str]]:
     return index
 
 
+def ends_with_link_text(path: str, text: str) -> bool:
+    """Whether the link text `text` names the file at `path` by Obsidian's trailing-path rule: the file's path,
+    without `.md`, is the text or ends with it at a folder boundary, compared under `vault_name_key`.
+
+    `IndexResolver.resolve` applies the same comparison through keys it builds once per basename group."""
+    full = vault_name_key(_without_suffix(path))
+    key = vault_name_key(_without_suffix(text.strip()))
+    return full == key or full.endswith("/" + key)
+
+
 class IndexResolver:
     """`resolve_link` over a single index, for a caller that resolves many link texts.
 

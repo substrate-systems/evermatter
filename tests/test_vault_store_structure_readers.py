@@ -17,7 +17,7 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 
 from evermatter import access, commands, find, overview, semantic_census
 from evermatter.collection_store import preview
-from evermatter.governance import policy, trusted_views
+from evermatter.governance import trusted_views
 from evermatter.governance.principal import library_scope, request_scope
 from evermatter.vault_store import derivation, read, write
 from evermatter.writer_lease import invoke_command
@@ -864,16 +864,7 @@ def test_a_restricted_caller_reads_a_root_vault_listings_without_withheld_pages(
     """A root vault keeps its generated listings at the vault root. The filter named them under the wrapper folder of a
     nested vault, matched none of them and served each whole, withheld page names included."""
     secret = b"---\ntags: [secret]\n---\n# Withheld\n"
-    governance = policy.governance_root(stored_root)
-    (governance / "scopes").mkdir(parents=True)
-    (governance / "rules").mkdir()
-    (governance / "scopes" / "secret.yaml").write_text(
-        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Secret\ntags: ["secret"]\n'
-    )
-    (governance / "rules" / "secret-external.yaml").write_text(
-        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n"
-        'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\naudience: external\nceiling: 0\n'
-    )
+    restrict_external(stored_root, 'tags: ["secret"]')
     listings = {
         "index.md": (
             "# Index\n\nOWNERPROSE kept for the owner\n\n## Recent activity\n\n"
@@ -919,16 +910,7 @@ def test_a_restricted_root_vault_listing_does_not_shorten_a_link_around_a_withhe
     its links counted withheld files too, so `[[Papers/Open study]]` in place of `[[Open study]]` told the reader that
     a withheld page has the same name."""
     secret = b"---\ntags: [secret]\n---\n# Withheld\n"
-    governance = policy.governance_root(stored_root)
-    (governance / "scopes").mkdir(parents=True)
-    (governance / "rules").mkdir()
-    (governance / "scopes" / "secret.yaml").write_text(
-        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Secret\ntags: ["secret"]\n'
-    )
-    (governance / "rules" / "secret-external.yaml").write_text(
-        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n"
-        'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\naudience: external\nceiling: 0\n'
-    )
+    restrict_external(stored_root, 'tags: ["secret"]')
     index = "# Index\n\n## Recent activity\n\n- 2026-01-01 — [[Sources/Papers/Open study]]\n"
     bound = preview._BOUND.get()[1]
     write.commit(bound, write.StoreChange(
@@ -948,23 +930,10 @@ def test_a_restricted_root_vault_listing_does_not_shorten_a_link_around_a_withhe
     assert "sealed" not in external.casefold()
 
 
-def _withhold_secret_tag_from_external(root):
-    governance = policy.governance_root(root)
-    (governance / "scopes").mkdir(parents=True)
-    (governance / "rules").mkdir()
-    (governance / "scopes" / "secret.yaml").write_text(
-        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Secret\ntags: ["secret"]\n'
-    )
-    (governance / "rules" / "secret-external.yaml").write_text(
-        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n"
-        'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\naudience: external\nceiling: 0\n'
-    )
-
-
 def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(stored_root):  # noqa: F811
     """The listing looked an item's name up by full path or bare name only, so it dropped an item that a `root`
     vault's writer had linked by the end of its path, although the reader may read the page."""
-    _withhold_secret_tag_from_external(stored_root)
+    restrict_external(stored_root, 'tags: ["secret"]')
     index = "# Index\n\n## Recent activity\n\n- 2026-01-01 — [[Papers/Open study]]\n"
     bound = preview._BOUND.get()[1]
     write.commit(bound, write.StoreChange(
@@ -982,3 +951,34 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
         external = invoke_command(read_memory, stored_root, path="index.md")["body"]
 
     assert "- 2026-01-01 — [[Sources/Papers/Open study]]\n" in external
+
+
+def test_a_restricted_listing_names_the_page_a_managed_relative_item_names_exactly(stored, writer):  # noqa: F811
+    """`add` writes a recent item as a path below the managed root. A deeper page whose path ends with the same text
+    must not take its place: the item names its page exactly, and Obsidian's trailing-path rule applies only when no
+    page has the path in full."""
+    kb = "Knowledge Base"
+    restrict_external(stored, 'tags: ["secret"]')
+    index = (
+        "# Index\n\n## Recent activity\n\n"
+        '- 2026-01-01 — `Sources/Papers/Open study` (source, papers) — "Open study"\n'
+    )
+    log = "# Log\n\n---\n\n## [2026-01-01] add | Sources/Papers/Open study\n\n> Captured a study.\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Sources/Papers/Open study.md", b"# Open study\n"),
+            write.PagePut(f"{kb}/Notes/Imported/Sources/Papers/Open study.md", b"---\ntags: [secret]\n---\n# Deeper\n"),
+            write.PagePut(f"{kb}/index.md", index.encode()),
+            write.PagePut(f"{kb}/log.md", log.encode()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored, path=f"{kb}/index.md")["body"]
+        external_log = invoke_command(read_memory, stored, path=f"{kb}/log.md")["body"]
+
+    assert "- 2026-01-01 — `Sources/Papers/Open study`\n" in external
+    assert "## [2026-01-01] Sources/Papers/Open study\n" in external_log
+    assert "Imported" not in external + external_log

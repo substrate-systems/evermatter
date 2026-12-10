@@ -175,6 +175,21 @@ def test_a_path_shaped_reference_to_an_unindexed_file_is_checked_on_disk(
     assert walks == []
 
 
+def test_an_unindexed_file_that_a_path_names_exactly_is_checked_before_a_namesake_it_ends_like(
+    vault: Path, walks: list[str]
+) -> None:
+    """Obsidian takes a path to name a file whose path ends with it only when no file has the path in full. A released
+    file that ends like the reference must not stand in for the withheld file the reference names exactly."""
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{KB}/Sources/Notes/Patterns/orchid-direct-memo.txt")
+    _publish(vault)
+    _write(vault, f"{WITHHELD_DIR}/orchid-direct-memo.txt")  # no event reached the watcher
+
+    gated = _gate(vault, "See Notes/Patterns/orchid-direct-memo.txt for the memo.")
+    assert egress.WITHHELD_REFERENCE in gated
+    assert "orchid-direct-memo" not in gated
+
+
 def test_a_path_shaped_reference_that_names_no_file_or_leaves_the_vault_passes_unchanged(
     vault: Path,
 ) -> None:

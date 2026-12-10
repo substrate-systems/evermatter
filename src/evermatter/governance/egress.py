@@ -57,6 +57,7 @@ from .. import (
     find_corpus,
     held_fs,
     memory_refs,
+    obsidian_links,
     originals,
     request_budget,
     reserved_paths,
@@ -9065,8 +9066,6 @@ class _ArtifactReferenceGate:
                 key = Path(token).stem.casefold()
                 if (stemmed := self._with_filings(self.census.stems(key), self.filings.stems(key))) != ():
                     return stemmed
-        elif (trailing := self._trailing(token, wikilink)) != ():
-            return trailing
         if self.census.published:
             # A published census lists no directory, so a file created a moment
             # ago may be missing from it. A token with the shape of a vault path
@@ -9076,28 +9075,35 @@ class _ArtifactReferenceGate:
                     named = self._directly_named(shaped)
                     if named:
                         return tuple(sorted(named))
+        if "/" in token:
+            # A path that names a file exactly, here or under the managed root, names only that file even when a
+            # deeper file's path ends with the same text.
+            if (rooted := managed_form(token)) != token and (direct := self._paths_for(rooted)) != ():
+                return direct
+            # Obsidian's trailing-path rule comes last, and only for link text: a path that Evermatter writes in
+            # inline code or a log heading is exact.
+            if wikilink:
+                return self._trailing(token)
         return ()
 
-    def _trailing(self, token: str, wikilink: bool) -> tuple[str, ...] | None:
+    def _trailing(self, token: str) -> tuple[str, ...] | None:
         """The files whose path ends with ``token`` at a folder boundary, which Obsidian takes a path to name when no
         file has it in full (`obsidian_links.IndexResolver.resolve`). A `root` vault's writers write that form for a
         page that shares its name; without this a restricted listing could not tie such an item to its page and
         dropped it, and a reference in that form went unjudged."""
         name = token.rsplit("/", 1)[-1].casefold()
-        tail = "/" + token.casefold()
-        lookups = [(self.census.names(name), self.filings.names(name))]
-        if wikilink or "." not in name:
-            stem = Path(name).stem
-            lookups.append((self.census.stems(stem), self.filings.stems(stem)))
-        for found, proposed in lookups:
-            candidates = self._with_filings(found, proposed)
-            if candidates is None:
-                return None
-            ending = tuple(
-                path for path in candidates
-                if path.casefold().endswith(tail) or path.casefold().rpartition(".")[0].endswith(tail)
+        stem = Path(name).stem
+        # A link text names a page without `.md` and any other file with its extension: the name or the stem group.
+        for found, proposed in (
+            (self.census.names(name), self.filings.names(name)),
+            (self.census.stems(stem), self.filings.stems(stem)),
+        ):
+            # Filter before `_with_filings` reads any page: an unrelated original of the same name decides nothing.
+            ending = self._with_filings(
+                (path for path in found if obsidian_links.ends_with_link_text(path, token)),
+                tuple(path for path in proposed if obsidian_links.ends_with_link_text(path, token)),
             )
-            if ending:
+            if ending != ():
                 return ending
         return ()
 
