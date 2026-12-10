@@ -420,6 +420,19 @@ def test_a_second_apply_on_a_migrated_vault_reports_nothing_to_migrate(env, caps
     assert printed(capsys)["verdict"] == "nothing_to_migrate" and authority.read_marker(root) == routed
 
 
+def test_the_owner_still_reads_stored_receipt_details_after_the_collections_move_to_the_store(env, capsys):
+    """An owner of a file-mode vault whose collections the store now routes, refused the details of
+    its own stored receipts, so an exact receipt read fails with AuthorizationContextUnavailable."""
+    from evermatter import write_intake
+    from evermatter.collection_store import ownership
+    from evermatter.governance.principal import effective_principal
+
+    root = legacy_vault(env)
+    assert migrate(root, "apply") == 0 and printed(capsys)["status"] == "marker_admitted"
+    assert not ownership.routes_no_path(root)
+    assert write_intake.stored_receipt_details_admitted(root, effective_principal()) is True
+
+
 def test_a_failed_proof_leaves_no_store_marker_or_fence_and_names_the_collection_and_check(
         env, capsys, monkeypatch):
     """A migration that publishes a store, a marker or a fence cut although one collection's
