@@ -2475,7 +2475,8 @@ def _file_policy_empty(
     # restricts keeps the gate, as it always has, so only an unrestricted caller's answers change. `principal` is
     # the caller being decided, which can differ from the request's own, as for a context provider. A caller that
     # no surface bound resolves to the most restrictive one here: `caller_restricted(None)` would read it as
-    # unrestricted wherever no connector boundary is armed.
+    # unrestricted wherever no connector boundary is armed. When this fires wrongly, an owner-local path that
+    # forgot to bind gets an empty result under a bound writer: the owner sees a missing answer, never a leak.
     if bound_writer(vault_root) is not None and caller_restricted(
         vault_root, principal=principal if principal is not None else effective_principal()
     ):
