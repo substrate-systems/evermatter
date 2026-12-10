@@ -853,9 +853,11 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     # A covered save's kept row is still a retryable save failure: the session parks until its redeem path can finish.
     if (isinstance(save_reply, Mapping) and save_reply.get("state") in ("failed", "kept")
             and upload_sessions.retries_itself(str(save_reply.get("code")))):
-        if save_reply.get("state") == "kept" and (recovered := _record_send_outcome(
-                vault_root, status, 201, saved, title_requested=title_requested)):
-            return recovered
+        if save_reply.get("state") == "kept":
+            # A concurrent redeem may have saved. Leave the arrival state open for the parked session's wait.
+            current = upload_handoff.read_status(vault_root, status)
+            if recovered := _saved_send_outcome(vault_root, status, current, title_requested=title_requested):
+                return recovered
         raise upload_sessions.CommitFailed(
             str(save_reply["code"]), str(save_reply.get("reason") or "the save could not be preserved yet"),
             retryable=True)
@@ -1371,13 +1373,17 @@ def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict, *
         if isinstance(save.get("diagnostics"), Mapping):
             fields["diagnostics"] = save["diagnostics"]
     published = upload_handoff.update_status(vault_root, name, **fields)
-    if published is not None and published.get("state") == "saved":
-        receipt = published.get("receipt", "pending")
-        if isinstance(receipt, Mapping) and client_artifacts.reused_copy(receipt):
-            return _reused_upload_answer(vault_root, receipt, name, title_requested=title_requested)
-        receipt, _ = upload_handoff.visible_saved_receipt(vault_root, receipt)
-        return {"outcome": "Saved the file.", "diagnostics": {"receipt": receipt, "status": name}}
-    return None
+    return _saved_send_outcome(vault_root, name, published, title_requested=title_requested)
+
+
+def _saved_send_outcome(vault_root: Path, name: str, status: Mapping | None, *, title_requested: bool) -> dict | None:
+    if status is None or status.get("state") != "saved":
+        return None
+    receipt = status.get("receipt", "pending")
+    if isinstance(receipt, Mapping) and client_artifacts.reused_copy(receipt):
+        return _reused_upload_answer(vault_root, receipt, name, title_requested=title_requested)
+    receipt, _ = upload_handoff.visible_saved_receipt(vault_root, receipt)
+    return {"outcome": "Saved the file.", "diagnostics": {"receipt": receipt, "status": name}}
 
 
 async def _hold_ticket_upload(
