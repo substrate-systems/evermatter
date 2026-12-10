@@ -94,6 +94,8 @@ CELL_PORT = 8765
 # cellctl runs in GATEWAY_NAMESPACE; the chart schema pins that namespace.
 CELLCTL_POD_LABEL_VALUE = "cellctl"
 ARTIFACT_BROKER_PORT = 8767
+# The broker's /metrics port, apart from the cells' port: the chart opens it to cellctl alone.
+ARTIFACT_BROKER_METRICS_PORT = 8771
 ARTIFACT_BROKER_POD_LABEL_VALUE = "exomem-artifact-broker"
 MEDIA_EDGE_PORT = 8769
 MEDIA_EDGE_POD_LABEL_VALUE = "exomem-media-edge"

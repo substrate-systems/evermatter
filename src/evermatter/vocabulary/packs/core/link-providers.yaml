@@ -23,7 +23,9 @@ registry: link-providers
 # `columns` names each deployment column and what a site's TDM reservation (a `tdm-reservation` marker, in a
 # header, a `tdmrep.json` rule or the page's meta) does under it: `record` fetches the item and records the
 # reservation with the save; `link-only` keeps the link and fetches nothing. The cell and the broker read
-# this one value, so a reservation means the same on every path.
+# this one value, so a reservation means the same on every path. `reservations` closes the answers a column
+# may give; the service and cellctl both read it from here.
+reservations: [record, link-only]
 columns:
   personal: {reservation: record}
   hosted: {reservation: link-only}

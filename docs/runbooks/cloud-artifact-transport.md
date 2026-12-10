@@ -223,7 +223,7 @@ file grant. A cell waits for a slot until its window ends, then the fetch ends
 used-grant table, which holds each used grant until it expires. File grants keep
 their own table of 1024 records.
 
-cellctl reads the broker's `/metrics` once a minute and sends the platform alert
+cellctl reads the broker's `/metrics` on TCP 8771 once a minute, a port that only cellctl's pod reaches, and sends the platform alert
 `artifact-broker-acquire-saturated` while any pool or the grant table is full.
 It sends nothing while the broker cannot be read. To resolve the alert, raise the
 pool sizes and `scratchMiB` together. A broker restart ends every grant issued
