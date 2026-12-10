@@ -47,29 +47,58 @@ The server uploads an etcd snapshot every 30 minutes to the etcd snapshot bucket
 
 Never list snapshots through K3s, `k3s etcd-snapshot ls --s3` included. K3s lists with the prefix `etcd-snapshot` without the slash. Both keys allow only `etcd-snapshot/`, so B2 answers "not entitled". A read of one exact object name works.
 
-1. On the operator machine, list the snapshots with an S3 client, the restore key and the prefix `etcd-snapshot/`:
+A restore needs the server token the snapshot was taken with. K3s rewrites `/var/lib/rancher/k3s/server/token` only after a successful start, and `--cluster-reset` exits before that. After the reset the server-token guard still sees the token from before the restore. The converge that follows the reset therefore takes one explicit operator input, the wrapper flag `--k3s-etcd-restore`. The guard accepts it only while K3s's reset flag `/var/lib/rancher/k3s/server/db/reset-flag` exists. A successful reset writes that flag, and the server's first start removes it, so the input has no effect on any later converge. The order below is unrehearsed on a real restore. The `Cloud k3s-link rehearsal` proves the guard part.
+
+1. On the operator machine, list the snapshots with an S3 client, the restore key and the prefix `etcd-snapshot/`. The endpoint and region come from `infra/ansible/group_vars/hosted_nodes.yml`, the bucket from the durability Terraform output, and the folder is `etcd-snapshot` (the same values `config.yaml.j2` renders). The keys reach `aws` only through the command's environment; never put them in argv, echo them or write them to a regular file:
 
    ```bash
-   AWS_ACCESS_KEY_ID="$KEY_ID" AWS_SECRET_ACCESS_KEY="$KEY" aws s3api list-objects-v2 --endpoint-url "$ENDPOINT" --bucket "$BUCKET" --prefix etcd-snapshot/ --query 'Contents[].[Key,LastModified]' --output text
+   ENDPOINT="$(sed -n 's/^k3s_etcd_s3_endpoint: *//p' infra/ansible/group_vars/hosted_nodes.yml)"
+   REGION="$(sed -n 's/^k3s_etcd_s3_region: *//p' infra/ansible/group_vars/hosted_nodes.yml)"
+   BUCKET="$(terraform -chdir=infra/terraform/durability output -raw etcd_snapshot_bucket_name)"
+   KEY_ID="$(sops decrypt --extract '["application_key_id"]' infra/secrets/escrow/etcd-snapshot-restore-key-id.v1.sops.json)"
+   KEY="$(sops decrypt --extract '["application_key"]' infra/secrets/escrow/etcd-snapshot-restore-key.v1.sops.json)"
+   AWS_ACCESS_KEY_ID="$KEY_ID" AWS_SECRET_ACCESS_KEY="$KEY" AWS_DEFAULT_REGION="$REGION" aws s3api list-objects-v2 --endpoint-url "https://$ENDPOINT" --bucket "$BUCKET" --prefix etcd-snapshot/ --query 'Contents[].[Key,LastModified]' --output text
+   unset KEY_ID KEY
    ```
 
    Expect one line per snapshot, each key starting with `etcd-snapshot/`.
 2. Choose the newest snapshot taken before the fault. Set `SNAPSHOT` to its key without the `etcd-snapshot/` prefix.
-3. On the server, stop K3s: `systemctl stop k3s`.
-4. Restore that exact snapshot with the restore key. The endpoint, bucket and folder come from `/etc/rancher/k3s/config.yaml`:
+3. Set `V` to the server-token version the server ran when the snapshot was taken. Each rotation's state file, under `~/.local/state/exomem/k3s-credential-rotation/<previous>-to-<new>/` by default, records when its step `14-rotate-server-token` completed. A snapshot from before that time needs the rotation's previous version; one from after it needs its new version, even before the rotation's selection merged. Without the state file, read the selection's history on main and take the version of the last change before the snapshot:
 
    ```bash
-   k3s server --cluster-reset --etcd-s3 --etcd-s3-access-key="$KEY_ID" --etcd-s3-secret-key="$KEY" --cluster-reset-restore-path="$SNAPSHOT"
+   git log --format='%H %cI' origin/main -- infra/contracts/active-ansible-selection-v1.json | while read -r commit date; do printf '%s %s\n' "$date" "$(git show "$commit:infra/contracts/active-ansible-selection-v1.json" | jq -r '.destinations["ansible.hosted-node.k3s-server-token.active"]')"; done
+   ```
+
+   A selection merges after its rotation's step 14, so for a snapshot that falls between a rotation's start and its merge, take the newer version.
+4. On the server, stop K3s: `systemctl stop k3s`.
+5. Restore that exact snapshot with the restore key and version `V` of the server token. The endpoint, bucket and folder still come from `/etc/rancher/k3s/config.yaml`; that file holds no keys, so K3s takes the keys from the environment. `--token-file=/dev/stdin` overrides the configured token file. The pipe carries three lines: key ID, key and token. The remote shell's `read` consumes only the two key lines and leaves the token for K3s, so no value appears in local or remote argv:
+
+   ```bash
+   remote=$(printf '%s' 'read -r AWS_ACCESS_KEY_ID; read -r AWS_SECRET_ACCESS_KEY; export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; exec k3s server --cluster-reset --etcd-s3 --cluster-reset-restore-path="$SNAPSHOT" --token-file=/dev/stdin')
+   { sops decrypt --extract '["application_key_id"]' infra/secrets/escrow/etcd-snapshot-restore-key-id.v1.sops.json; sops decrypt --extract '["application_key"]' infra/secrets/escrow/etcd-snapshot-restore-key.v1.sops.json; sops decrypt --extract '["token"]' "infra/secrets/escrow/k3s-server-token.$V.sops.json"; } | ssh exomem-admin@<server> "sudo env SNAPSHOT=$(printf '%q' "$SNAPSHOT") sh -c $(printf '%q' "$remote")"
+   unset remote
    ```
 
    Expect K3s to report the reset complete and exit.
+6. Check the reset flag: `ssh exomem-admin@<server> 'sudo test -e /var/lib/rancher/k3s/server/db/reset-flag && echo pending'`. Expect `pending`.
+7. If `V` is not the version `ansible.hosted-node.k3s-server-token.active` names in `infra/contracts/active-ansible-selection-v1.json`, set it to `V` in a commit on the operator's restore branch.
+8. Converge from that branch with the restore input. The operator runs it outside any agent session, with the inventory and variables of [Add the host](cloud-dedicated-host.md#add-the-host): `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" --k3s-etcd-restore`. The server play writes version `V` to the token file and starts K3s. Expect the server-token guard to pass and the play to finish.
+9. In a second terminal, as soon as the API answers during step 8, pause cellctl. It restarts with the snapshot's state:
 
-Step 5 starts the server on the CAs that the snapshot holds. Warning: if the
+   ```bash
+   kubectl -n exomem-cloud scale deployment cellctl --replicas=0
+   ```
+
+   Until then, the identity check and the empty-vault guard keep cells off empty volumes.
+10. Check that the first start cleared the reset flag: `ssh exomem-admin@<server> 'sudo test -e /var/lib/rancher/k3s/server/db/reset-flag || echo cleared'`. Expect `cleared`. From now on the guard refuses any selection other than `V`, with or without the input.
+11. If `V` is older than the newest escrowed server-token version, rotate forward to the next unused version with [Rotate the server token and etcd upload key](cloud-dedicated-host.md#rotate-the-server-token-and-etcd-upload-key), then merge the restore branch with that rotation's selection.
+
+Step 8 starts the server on the CAs that the snapshot holds. Warning: if the
 snapshot is older than the last completed
 [client-CA rotation](cloud-dedicated-host.md#rotate-the-client-ca), the server
 runs on the old client CA again. Every agent holds certificates from the new
 one, so the agents get 401 and stay NotReady until they restart. In that case,
-after step 6, restart K3s on every agent at once, so that they return on the
+after step 9, restart K3s on every agent at once, so that they return on the
 snapshot's client CA:
 
 ```bash
@@ -78,14 +107,7 @@ cd infra/ansible && ansible k3s_agents --forks 20 -m ansible.builtin.systemd_ser
 
 Then rotate the client CA again.
 
-5. Start K3s: `systemctl start k3s`. Expect the agents to rejoin within a few minutes.
-6. As soon as the API answers, pause cellctl. It restarts with the snapshot's state:
-
-   ```bash
-   kubectl -n exomem-cloud scale deployment cellctl --replicas=0
-   ```
-
-   Until then, the identity check and the empty-vault guard keep cells off empty volumes.
+Expected result: `/readyz` answers `ok`, every agent rejoins within a few minutes, step 10 prints `cleared` and cellctl shows `0` replicas. The restore key stays in SOPS escrow.
 
 Then reconcile the volumes, below.
 
@@ -181,6 +203,10 @@ First, as soon as the API answers, re-issue the routine reader, as in [cloud-ope
       kubectl wait --for=condition=Established crd/cellimagequalifications.release.exomem.io --timeout=60s
       kubectl apply -f infra/image-admission/workload-qualification.yaml -f infra/image-admission/workload-qualification-bindings.yaml
       ```
+
+      If the release verifier is on, apply its list, policy and binding again, in the order that
+      [Start the release verifier](cloud-platform-deploy.md#start-the-release-verifier) gives. A snapshot from before
+      the policy leaves the verifier able to append from any `ghcr.io` repository.
 
    2. If you had set the backup retention floor before the loss, read it.
 

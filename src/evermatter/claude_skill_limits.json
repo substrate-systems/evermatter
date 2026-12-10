@@ -1,0 +1,29 @@
+{
+  "client": "Claude Code and claude.ai connectors",
+  "source": {
+    "url": "https://code.claude.com/docs/en/mcp",
+    "section": "MCP skill limitations",
+    "read": "2026-12-08"
+  },
+  "notes": [
+    "The documentation says 100 KB per text file and 400 KB per skill; it does not say whether a KB is 1000 or 1024 bytes, so the smaller reading is kept and a borderline skill is reported rather than missed.",
+    "Dependency lock files are not enumerated in the documentation; this list names the common ones, so a large lock file is not reported as an oversized text file.",
+    "Text in folders such as dist/ does not load; the documentation names only dist, so only it is listed."
+  ],
+  "skills_per_server": 100,
+  "text_file_bytes": 100000,
+  "skill_bytes": 400000,
+  "unscanned_suffixes": [
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".svg", ".pdf",
+    ".woff", ".woff2", ".ttf", ".eot",
+    ".mp3", ".mp4", ".wav", ".avi", ".mov"
+  ],
+  "dependency_lock_files": [
+    ".terraform.lock.hcl", "bun.lock", "bun.lockb", "cargo.lock", "composer.lock",
+    "conan.lock", "deno.lock", "flake.lock", "gemfile.lock", "go.sum", "mix.lock",
+    "npm-shrinkwrap.json", "package-lock.json", "packages.lock.json", "paket.lock",
+    "pipfile.lock", "pnpm-lock.yaml", "podfile.lock", "poetry.lock", "pubspec.lock",
+    "requirements.lock", "uv.lock", "yarn.lock"
+  ],
+  "blocked_text_folders": ["dist"]
+}

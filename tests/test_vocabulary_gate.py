@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import vault, vocabulary_authority, vocabulary_gate
-from exomem.governance.principal import library_scope, request_scope
+from evermatter import vault, vocabulary_authority, vocabulary_gate
+from evermatter.governance.principal import library_scope, request_scope
 
 
 def test_activated_generic_batch_cannot_bypass_gate_without_operation(tmp_path, monkeypatch):
@@ -68,7 +68,7 @@ def test_inactive_batch_preserves_existing_write_behavior(tmp_path, monkeypatch)
 
 
 def test_operation_identity_does_not_escape_context(tmp_path):
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance.principal import owner_principal
 
     assert vocabulary_gate._OPERATION.get() is None
     with vocabulary_gate.operation_context(
@@ -95,8 +95,8 @@ def test_real_registry_batch_waits_for_exact_approval_and_publishes_receipt(tmp_
         install_unit_session_boundary,
     )
 
-    from exomem import reserved_paths
-    from exomem.governance.principal import request_scope
+    from evermatter import reserved_paths
+    from evermatter.governance.principal import request_scope
 
     install_unit_session_boundary(monkeypatch)
     root = tmp_path / "vault"
@@ -132,14 +132,14 @@ def test_real_registry_batch_waits_for_exact_approval_and_publishes_receipt(tmp_
     request_id = denied.value.details["vocabulary_request_id"]
     _approve_request(authority, principal, request_id)
     if failure == "evidence-close":
-        from exomem import vocabulary_gate_evidence
+        from evermatter import vocabulary_gate_evidence
 
         def close(_self):
             raise OSError("simulated read snapshot close failure")
 
         monkeypatch.setattr(vocabulary_gate_evidence.EvidenceBinding, "close", close)
     if failure == "postcommit-log":
-        from exomem import writer_lease
+        from evermatter import writer_lease
         original = writer_lease.log_active_mutation_phase
 
         def log(phase, **kwargs):
@@ -175,7 +175,7 @@ def test_v2_link_creation_with_connection_requires_and_uses_each_effect_authorit
         install_unit_session_boundary,
     )
 
-    from exomem import activation_manifest, epistemic_graph, find, freshness, link, memory_refs
+    from evermatter import activation_manifest, epistemic_graph, find, freshness, link, memory_refs
 
     install_unit_session_boundary(monkeypatch)
     target = vault / "Knowledge Base/Entities/Decisions/Established.md"
@@ -247,7 +247,7 @@ def test_v2_existing_entity_edit_reaches_existing_owner_after_derived_outputs(
         install_unit_session_boundary,
     )
 
-    from exomem import activation_manifest, edit, epistemic_graph, find, freshness
+    from evermatter import activation_manifest, edit, epistemic_graph, find, freshness
 
     install_unit_session_boundary(monkeypatch)
     path = vault / "Knowledge Base/Entities/People/Hydrated.md"
@@ -358,7 +358,7 @@ def _prepared(data: bytes) -> vault.PreparedBinaryContent:
 
 def test_v2_source_original_whose_bytes_changed_after_its_declaration_is_refused(tmp_path, monkeypatch):
     """The original is opaque, so its declared digest is the only thing that binds it to its Source page."""
-    from exomem import vocabulary_auxiliaries
+    from evermatter import vocabulary_auxiliaries
 
     root = _activated_root(tmp_path, monkeypatch)
     page = vault.PlannedWrite(
@@ -413,7 +413,7 @@ def test_v2_generic_write_of_a_non_markdown_file_without_a_source_page_is_refuse
 def test_v2_source_original_outside_its_source_is_refused(activated_vault, smuggled_name):
     import dataclasses
 
-    from exomem import vocabulary_auxiliaries
+    from evermatter import vocabulary_auxiliaries
 
     root = activated_vault
     page = vault.PlannedWrite(
@@ -448,8 +448,8 @@ def test_v2_source_original_outside_its_source_is_refused(activated_vault, smugg
 
 def test_v2_capture_that_links_to_a_missing_page_is_refused_cleanly(activated_vault):
     """Reading the identity of a page that does not exist crashed the classifier instead of refusing the link."""
-    from exomem import add
-    from exomem import schema as schema_module
+    from evermatter import add
+    from evermatter import schema as schema_module
 
     with library_scope(), pytest.raises(
         vocabulary_authority.VocabularyAuthorityDenied, match="current supported evidence",
@@ -477,7 +477,7 @@ def test_v2_new_page_without_an_identity_that_links_to_an_existing_page_is_refus
 
 def test_v2_internal_write_of_a_page_into_the_episode_journal_folder_is_classified(activated_vault):
     """The episode journal folder passes the gate only for the store's JSON, so a page there keeps its links governed."""
-    from exomem import episode_store
+    from evermatter import episode_store
 
     page = vault.PlannedWrite(
         episode_store.EpisodeStore(activated_vault).root / "smuggled.md",
@@ -495,7 +495,7 @@ def test_v2_refuses_an_undeclared_write_above_the_image_bound_without_reading_it
     """Reading an oversized image into memory only to refuse it is the allocation the byte bound exists to prevent."""
     import os
 
-    from exomem import vocabulary_effects
+    from evermatter import vocabulary_effects
 
     class CountingOS:
         """`os` as the gate sees it, counting the bytes that the gate reads."""
@@ -525,7 +525,7 @@ def test_v2_refuses_an_undeclared_write_above_the_image_bound_without_reading_it
 
 
 def test_v2_repair_accepts_an_opaque_original_bound_to_a_retained_source(tmp_path, monkeypatch):
-    from exomem import vocabulary_auxiliaries
+    from evermatter import vocabulary_auxiliaries
 
     root = _activated_root(tmp_path, monkeypatch)
     artifact = "Knowledge Base/Sources/Sessions/log.bin"

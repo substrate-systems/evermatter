@@ -28,8 +28,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import graph_sync
-from exomem import vault as vault_module
+from evermatter import graph_sync
+from evermatter import vault as vault_module
 
 
 def _census(path: Path) -> tuple[str, ...]:

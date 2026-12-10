@@ -1,0 +1,11 @@
+{
+  "id": "fit-44",
+  "title": "Two allotment questions",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "What's the best way to store vegetable seeds over winter?",
+    "And remind me what's in my raised bed layout note."
+  ]
+}

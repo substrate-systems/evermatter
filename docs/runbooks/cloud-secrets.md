@@ -167,7 +167,7 @@ digest locally; never send the token itself to Vercel:
 
 ```bash
 token="$(openssl rand -hex 32)"
-printf '%s' "https://substratesystems.io/api/exomem/alerts/${token}" \
+printf '%s' "https://evermatter.ai/api/evermatter/alerts/${token}" \
   | infra/scripts/secret_handoff.py \
     --matrix "$matrix" \
     --repository-root "$repo_root" \
@@ -277,7 +277,7 @@ Keep the non-secret generated host variables in the normal ignored
 `group_vars/hosted_nodes.yml`. Pass the encrypted values through the
 executable wrapper; it refuses a non-tmpfs workspace, writes mode `0600`
 plaintext only inside a private tmpfs directory, and removes it on exit.
-`active_ansible_vars.py` passes the version of each hosted-node Ansible
+These runs are operator-only: the wrapper logs in as `exomem-admin` with become and handles host secrets. `active_ansible_vars.py` passes the version of each hosted-node Ansible
 variable that `infra/contracts/active-ansible-selection-v1.json` selects. It
 refuses when that file names a destination the secret matrix does not declare,
 or a version whose SOPS file is missing. Escrowing a new version activates

@@ -105,7 +105,7 @@ def test_a_credits_declaration_without_a_key_is_refused_before_any_session(monke
 def test_a_launcher_credit_run_starts_without_a_parent_key(monkeypatch, tmp_path):
     """A managed launcher supplies the key later, while the run still requires credits in init."""
     monkeypatch.setenv(billing.ENV_VAR, "credits")
-    monkeypatch.setenv("EXOMEM_OUTCOME_CREDIT_AUTH", "launcher")
+    monkeypatch.setenv("EVERMATTER_OUTCOME_CREDIT_AUTH", "launcher")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(command, "runs_dir", lambda: tmp_path)
     monkeypatch.setattr(command.record, "checkout_state", lambda: {})
@@ -127,7 +127,7 @@ def test_a_launcher_credit_run_starts_without_a_parent_key(monkeypatch, tmp_path
 def test_a_launcher_credit_session_drops_an_inherited_key(monkeypatch):
     """The launcher owns key selection, so the runner must not forward the caller's key."""
     monkeypatch.setenv(billing.ENV_VAR, "credits")
-    monkeypatch.setenv("EXOMEM_OUTCOME_CREDIT_AUTH", "launcher")
+    monkeypatch.setenv("EVERMATTER_OUTCOME_CREDIT_AUTH", "launcher")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-inherited")
     assert "ANTHROPIC_API_KEY" not in claude_env()[0]
 
@@ -135,12 +135,12 @@ def test_a_launcher_credit_session_drops_an_inherited_key(monkeypatch):
 def test_an_unknown_credit_auth_stops_before_a_record_or_session(monkeypatch, tmp_path):
     """A misspelt transport must not silently launch on a different credential path."""
     monkeypatch.setenv(billing.ENV_VAR, "credits")
-    monkeypatch.setenv("EXOMEM_OUTCOME_CREDIT_AUTH", "launchre")
+    monkeypatch.setenv("EVERMATTER_OUTCOME_CREDIT_AUTH", "launchre")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-inherited")
     monkeypatch.setattr(command, "runs_dir", lambda: tmp_path)
     started = []
     monkeypatch.setattr(command, "run_lab_suite", lambda *a, **k: started.append(a))
-    with pytest.raises(SystemExit, match="EXOMEM_OUTCOME_CREDIT_AUTH"):
+    with pytest.raises(SystemExit, match="EVERMATTER_OUTCOME_CREDIT_AUTH"):
         command.run_suite("lab", "unknown-auth")
     assert started == []
     assert not (tmp_path / "unknown-auth").exists()
@@ -153,6 +153,26 @@ def test_the_declaration_decides_whether_a_session_gets_the_key(monkeypatch, dec
     monkeypatch.setenv(billing.ENV_VAR, declared)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-key")
     assert ("ANTHROPIC_API_KEY" in claude_env()[0]) is kept
+
+
+@pytest.mark.parametrize("declared", ["subscription", "credits"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_PROFILE",
+        "ANTHROPIC_FEDERATION_RULE_ID",
+        "ANTHROPIC_ORGANIZATION_ID",
+        "CLAUDE_CODE_USE_BEDROCK",
+    ],
+)
+def test_no_session_inherits_a_credential_that_outranks_the_declared_source(monkeypatch, declared, name):
+    """Fails when a shell's bearer token, named profile, federation credential or cloud-provider
+    switch reaches a session: the CLI ranks each above both sources, so it would decide who pays."""
+    monkeypatch.setenv(billing.ENV_VAR, declared)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-key")
+    monkeypatch.setenv(name, "inherited")
+    assert name not in claude_env()[0]
 
 
 def test_a_refused_judge_leaves_no_judge_record_behind(monkeypatch, tmp_path):

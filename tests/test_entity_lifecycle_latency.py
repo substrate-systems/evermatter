@@ -6,8 +6,8 @@ from pathlib import Path
 from time import perf_counter, thread_time
 from types import SimpleNamespace
 
-from exomem import entity_recurrence, entity_types, epistemic_graph
-from exomem.vault import WikilinkResolver
+from evermatter import entity_recurrence, entity_types, epistemic_graph
+from evermatter.vault import WikilinkResolver
 
 ESTABLISHED_CORPUS_SIZE = 2_000
 COLD_RUNTIME_CEILING_SECONDS = 2.0

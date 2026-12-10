@@ -1,3 +1,4 @@
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the service parameters it writes are a unit; the D5 removal review flips it.
 # Install exomem as a Windows service via NSSM.
 #
 # Prereqs:
@@ -16,12 +17,12 @@
 #   pwsh -File scripts/install-service.ps1 -Release -Profile media
 #
 # Uninstall:
-#   nssm stop exomem
-#   nssm remove exomem confirm
+#   nssm stop <service-name>
+#   nssm remove <service-name> confirm
 
 param(
     [string]$NssmPath = "nssm",
-    [string]$ServiceName = "exomem",
+    [string]$ServiceName = "",
     [string]$BindHost = "127.0.0.1",
     [int]$Port = 8765,
     [ValidateSet("lean", "hybrid", "standard", "media")]
@@ -31,10 +32,20 @@ param(
     [string]$PackageVersion = "",
     [ValidateSet("auto", "always", "never")]
     [string]$CudaTorch = "auto",
-    [switch]$ResumeStoppedTransition
+    [switch]$ResumeStoppedTransition,
+    [switch]$MoveToNewNames,
+    [switch]$UndoMoveToNewNames
 )
 
 $ErrorActionPreference = "Stop"
+
+. "$PSScriptRoot\_service-common.ps1"
+if ($MoveToNewNames -and $UndoMoveToNewNames) { throw "-MoveToNewNames and -UndoMoveToNewNames are mutually exclusive." }
+$moveRequested = $MoveToNewNames -or $UndoMoveToNewNames
+if ($moveRequested -and @($PSBoundParameters.Keys | Where-Object { $_ -notin @("NssmPath", "MoveToNewNames", "UndoMoveToNewNames") }).Count -gt 0) {
+    throw "The install-name move switches cannot be combined with install options."
+}
+if (-not $ServiceName) { $ServiceName = Get-ExomemInstallServiceName }
 
 # Service install/config needs a full admin token. With UAC enabled, a normal admin
 # shell gets a *filtered* token and the nssm/sc calls fail ("Administrator access is
@@ -60,11 +71,18 @@ if (-not $isAdmin) {
     if ($ServiceRoot) { $relaunchArgs += @("-ServiceRoot", "`"$ServiceRoot`"") }
     if ($PackageVersion) { $relaunchArgs += @("-PackageVersion", "`"$PackageVersion`"") }
     if ($ResumeStoppedTransition) { $relaunchArgs += "-ResumeStoppedTransition" }
+    if ($moveRequested) {
+        $moveSwitch = if ($UndoMoveToNewNames) { "-UndoMoveToNewNames" } else { "-MoveToNewNames" }
+        $relaunchArgs = @("-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-NssmPath", "`"$NssmPath`"", $moveSwitch)
+    }
     Start-Process -FilePath $hostExe -Verb RunAs -ArgumentList $relaunchArgs
     exit
 }
 
-. "$PSScriptRoot\_service-common.ps1"
+if ($moveRequested) {
+    $moveResult = Invoke-ExomemInstallNameMove -NssmPath $NssmPath -Undo:$UndoMoveToNewNames
+    exit $moveResult
+}
 
 $script:StateRootTransitionBegan = $false
 $workerBefore = 0
@@ -255,7 +273,7 @@ function Install-ReleaseVenv {
 # worker before stopping; SCM state alone cannot reveal an orphan after NSSM's
 # parent pid has disappeared.
 $existingService = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-$vault = Get-DotenvValue "EXOMEM_VAULT_PATH"
+$vault = Get-DotenvValue "EVERMATTER_VAULT_PATH"
 if (-not $vault) {
     throw "EVERMATTER_VAULT_PATH is required in .env for explicit offline state migration."
 }
@@ -317,7 +335,7 @@ $receiptStateRoot = if ($transitionReceipt) { [string]$transitionReceipt.state_r
 $pinnedStateRoot = Ensure-ExomemDotenvStateRootBinding `
     -AppDirectory $repoRoot `
     -ExpectedStateRoot $receiptStateRoot
-Set-ExomemProcessSetting -Name "EXOMEM_STATE_ROOT" -Value $pinnedStateRoot
+Set-ExomemProcessSetting -Name "EVERMATTER_STATE_ROOT" -Value $pinnedStateRoot
 if ($existingTransition) {
     Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "bound"
 }
@@ -325,15 +343,9 @@ if ($existingTransition) {
 if ($Release) {
     $python = Install-ReleaseVenv
     # Wheel-backed service venv: `resolve_log_dir()` resolves an unset
-    # EVERMATTER_LOG_DIR to %ProgramData%\exomem\logs there (not a checkout).
-    # The last tier is spelled as a concatenation, exactly as the Python side
-    # (`_user_log_dir()`, `mode.config_path()`) spells its own `"C:" + r"\ProgramData"`:
-    # the literal must stay byte-identical to Python's, so `$env:SystemDrive` is
-    # deliberately NOT used -- it resolves to a non-C: volume on a box where Windows
-    # was installed elsewhere, which would silently pin a directory the service's own
-    # `resolve_log_dir()` would never pick.
-    $logDirBase = if ($env:ProgramData) { $env:ProgramData } elseif ($env:ALLUSERSPROFILE) { $env:ALLUSERSPROFILE } else { "C:" + "\ProgramData" }
-    $pinnedLogDir = Join-Path $logDirBase "exomem\logs"
+    # EVERMATTER_LOG_DIR to the decided machine-wide logs folder there (not a checkout).
+    # `Get-ExomemMachineDir` owns the same machine-wide decision and fallback root as the Python readers.
+    $pinnedLogDir = Join-Path (Get-ExomemMachineDir) "logs"
 } else {
     $python = Join-Path $repoRoot ".venv\Scripts\python.exe"
     if (-not (Test-Path $python)) {
@@ -358,9 +370,8 @@ if ($existingTransition) {
 # independently re-derive its own fallback. `$pinnedLogDir` is computed per
 # install mode above to be the SAME value `resolve_log_dir()` (issue #552)
 # already resolves an unset EVERMATTER_LOG_DIR to for the interpreter this
-# install will actually run -- %ProgramData%\exomem\logs for the wheel-backed
-# -Release venv, <repo>\logs for a repo-mode editable checkout -- so the pin
-# changes behavior in NEITHER mode today. What it buys is that the service
+# install will actually run -- the decided machine-wide logs folder for the
+# wheel-backed -Release venv, <repo>\logs for a repo-mode editable checkout. What it buys is that the service
 # (via AppEnvironmentExtra below) and any operator-run CLI on this box
 # (`exomem doctor`, `exomem trace`) PROVABLY agree, rather than merely
 # happening to because both sides independently compute the identical
@@ -370,10 +381,10 @@ if ($existingTransition) {
 # only pins when unset there.
 $serviceEnv = Read-DotenvMap
 # The .env may name the log directory under any of its names; pin only when it names none.
-if ($null -eq (Get-ExomemMapSetting -Map $serviceEnv -Name "EXOMEM_LOG_DIR" -Source ".env")) {
+if ($null -eq (Get-ExomemMapSetting -Map $serviceEnv -Name "EVERMATTER_LOG_DIR" -Source ".env")) {
     $serviceEnv["EVERMATTER_LOG_DIR"] = $pinnedLogDir
 }
-$appLogDir = Get-ExomemMapSetting -Map $serviceEnv -Name "EXOMEM_LOG_DIR" -Source ".env"
+$appLogDir = Get-ExomemMapSetting -Map $serviceEnv -Name "EVERMATTER_LOG_DIR" -Source ".env"
 Set-ExomemProcessEnvFromMap -Map $serviceEnv -Source ".env"
 
 $script:StateRootTransitionBegan = $true

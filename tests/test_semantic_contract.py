@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     capabilities,
     command_surface,
@@ -118,7 +118,7 @@ def _cached_reference_snapshot(
     entries: tuple[tuple[str, str], ...],
     monkeypatch: pytest.MonkeyPatch,
 ) -> semantic_contract.ReferenceIdentitySnapshot:
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     for rel_path, title in entries:
         path = root / rel_path
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -485,7 +485,7 @@ def test_tag_only_exemption_cannot_hide_noncompiled_type(tmp_path: Path) -> None
 def test_configured_kb_root_preserves_compiled_destination_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Archive")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Archive")
     valid = _state(
         tmp_path, "Archive/Notes/Experiments/Workflow/page.md",
         _source(page_type="experiment", body="## Observations\n\n- [constraint] Preserve the boundary.\n"),
@@ -2167,7 +2167,7 @@ def test_grandfathering_is_key_subset_not_error_count_and_posthoc_never_blocks(
 def test_evaluate_is_pure_over_supplied_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import page_fields
+    from evermatter import page_fields
 
     page = _state(
         tmp_path,

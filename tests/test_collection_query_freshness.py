@@ -4,7 +4,7 @@ import pytest
 from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 
-from exomem.collection_store import query_freshness
+from evermatter.collection_store import query_freshness
 
 
 def basis(store, fields):

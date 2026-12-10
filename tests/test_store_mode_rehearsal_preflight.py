@@ -136,17 +136,17 @@ def test_a_port_that_already_listens_is_refused(layout, live):
 
 
 def test_inherited_exomem_settings_never_reach_a_child(layout, settings, monkeypatch):
-    for name in ("EXOMEM_STATE_ROOT", "EXOMEM_VAULT_PATH", "EXOMEM_LOG_DIR", "XDG_STATE_HOME"):
+    for name in ("EVERMATTER_STATE_ROOT", "EVERMATTER_VAULT_PATH", "EVERMATTER_LOG_DIR", "XDG_STATE_HOME"):
         monkeypatch.setenv(name, "/the/live/installation")
-    monkeypatch.setenv("EXOMEM_SOMETHING_NEW", "inherited")
+    monkeypatch.setenv("EVERMATTER_SOMETHING_NEW", "inherited")
     env = rehearsal.child_env(layout, settings)
-    assert "EXOMEM_SOMETHING_NEW" not in env
+    assert "EVERMATTER_SOMETHING_NEW" not in env
     scratch = layout.scratch.resolve()
     for name in (
-        "EXOMEM_STATE_ROOT",
-        "EXOMEM_LOG_DIR",
-        "EXOMEM_CONFIG_PATH",
-        "EXOMEM_WRITER_LEASE_STATE_DIR",
+        "EVERMATTER_STATE_ROOT",
+        "EVERMATTER_LOG_DIR",
+        "EVERMATTER_CONFIG_PATH",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR",
         "HOME",
         "TMPDIR",
         "XDG_STATE_HOME",
@@ -155,8 +155,8 @@ def test_inherited_exomem_settings_never_reach_a_child(layout, settings, monkeyp
         "XDG_DATA_HOME",
     ):
         assert Path(env[name]).resolve().is_relative_to(scratch), name
-    assert env["EXOMEM_VAULT_PATH"] == str(layout.vault)
-    assert env["EXOMEM_WRITER_LEASE_URL"] == settings.coordinator_url
+    assert env["EVERMATTER_VAULT_PATH"] == str(layout.vault)
+    assert env["EVERMATTER_WRITER_LEASE_URL"] == settings.coordinator_url
 
 
 def test_a_child_neither_asks_pypi_for_a_release_nor_writes_bytecode(layout, settings):
@@ -183,11 +183,11 @@ def test_an_interpreter_that_sets_a_setting_after_the_run_passed_is_refused(
     """
     launcher = tmp_path / "python-with-a-hidden-setting"
     launcher.write_text(
-        f'#!/bin/sh\nEXOMEM_STATE_ROOT="{live}/state" exec "{sys.executable}" "$@"\n',
+        f'#!/bin/sh\nEVERMATTER_STATE_ROOT="{live}/state" exec "{sys.executable}" "$@"\n',
         encoding="utf-8",
     )
     launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
-    with pytest.raises(rehearsal.Refusal, match="EXOMEM_STATE_ROOT"):
+    with pytest.raises(rehearsal.Refusal, match="EVERMATTER_STATE_ROOT"):
         rehearsal.preflight(layout, [live], settings, python=str(launcher))
 
 

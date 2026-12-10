@@ -46,9 +46,9 @@ from test_collection_store_service import (  # noqa: F401 - the service fixture
 )
 from test_collection_store_writer import CID, manifest_path
 
-from exomem import archive_members, commands, foreground_priority, writer_lease
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter import archive_members, commands, foreground_priority, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     capability,
     connection,
     derived_rows,
@@ -58,9 +58,9 @@ from exomem.collection_store import (
     runtime,
     tokens,
 )
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
 
 DERIVED = "88888888-8888-4888-8888-888888888888"
 PATH = manifest_path().replace("Work", "Samples")
@@ -118,7 +118,7 @@ def _rows_file(found, cid=DERIVED):
 def _digests_of_rebuilt_rows(store_path, cid=DERIVED):
     """Each logged member's digest recomputed from the rebuilt rows: a SHA-256 chained over the item key
     and payload hash of each of the member's rows, taken in row order, member by member."""
-    from exomem.collection_store import native_identity, typed_storage
+    from evermatter.collection_store import native_identity, typed_storage
 
     with closing(connection.open_reader(store_path)) as main, \
             closing(sqlite3.connect(derived_rows.path(store_path))) as derived:
@@ -261,7 +261,7 @@ def _restart_into_a_slow_rebuild(running, monkeypatch):
         return apply(*args, **kwargs)
 
     monkeypatch.setattr(importer, "_derived_apply", slow_batch)
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", "1")
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "1")
     return Service(root, writer_lease.start_server_lifecycle()), before, batches
 
 
@@ -374,7 +374,7 @@ def derived(tmp_path, monkeypatch):
 @pytest.mark.query_deadline
 def test_timeout_observation_separates_derived_metadata_without_changing_the_refusal(derived, monkeypatch, tmp_path):
     """A metadata admission timeout must retain its CPU and offsets without claiming SQL wait or changing results."""
-    from exomem.query_engine import route, runtime
+    from evermatter.query_engine import route, runtime
 
     writer, job = derived("metadata-timeout")
     assert finish(writer, job)["state"] == "complete"
@@ -456,8 +456,8 @@ def test_guarded_heterogeneous_rows_rebuild_with_exact_types_and_logged_member_d
     makes the collection hashed; every other new derived collection is ordered."""
     from dataclasses import replace
 
-    from exomem import structured_collections as collections
-    from exomem.collection_store.typed_storage import canonical_json
+    from evermatter import structured_collections as collections
+    from evermatter.collection_store.typed_storage import canonical_json
 
     text = _mixed_manifest(location_key=scheme == "hashed-v1")
     writer, job = derived("mixed", {"samples/mixed.json": MIXED_DOCUMENT}, text=text, mapping=MIXED_MAPPING)
@@ -652,8 +652,8 @@ def test_a_revision_13_store_upgrades_its_derived_collection_as_hashed_without_t
     The revision-13 store is made by removing exactly what revision 14 adds from a hashed collection's store."""
     from dataclasses import replace
 
-    from exomem import structured_collections as collections
-    from exomem.collection_store import schema
+    from evermatter import structured_collections as collections
+    from evermatter.collection_store import schema
 
     writer, job = derived("upgrade", {"samples/mixed.json": MIXED_DOCUMENT}, text=_mixed_manifest(location_key=True),
                           mapping=MIXED_MAPPING)
@@ -770,8 +770,8 @@ def test_a_recipient_who_cannot_see_a_natural_key_field_cannot_read_it_back_thro
     natural-key field reads that value by selecting, filtering or sorting on `item_key`."""
     from test_collection_field_admission import GUEST
 
-    from exomem import item_keys
-    from exomem.query_engine import route
+    from evermatter import item_keys
+    from evermatter.query_engine import route
 
     if scheme == "hashed-v1":
         monkeypatch.setattr(CollectionWriter, "_new_item_key_scheme", lambda self, manifest: item_keys.HASHED_V1)
@@ -812,7 +812,7 @@ def test_a_recipient_pages_past_long_ordered_keys_with_cursors_of_one_length(der
     cursor's length tells a recipient how long the hidden natural key is."""
     from test_collection_field_admission import GUEST
 
-    from exomem.query_engine import route
+    from evermatter.query_engine import route
 
     devices = ["u", "unit-" + "y" * 20, "unit-" + "z" * 60, "unit-" + "w" * 100]
     members = {}

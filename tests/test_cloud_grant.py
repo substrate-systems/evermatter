@@ -18,8 +18,8 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from exomem import cloud_containment, cloud_grant
-from exomem.cloud_grant import Operation, OperationRefused, Reason
+from evermatter import cloud_containment, cloud_grant
+from evermatter.cloud_grant import Operation, OperationRefused, Reason
 
 CELL = "cellabcdefgh2345"
 OTHER_CELL = "cellzyxwvuts5432"
@@ -48,9 +48,9 @@ def signer() -> Ed25519PrivateKey:
 def env(signer) -> dict[str, str]:
     """The three trust anchors a Job receives, under the names cellctl renders them (a rename here fails a test)."""
     return {
-        "EXOMEM_CLOUD_GRANT_PUBLIC_KEY": _pem(signer),
-        "EXOMEM_CLOUD_OBJECT_STORE_ENDPOINT": ENDPOINT,
-        "EXOMEM_CLOUD_OBJECT_STORE_BUCKET": BUCKET,
+        "EVERMATTER_CLOUD_GRANT_PUBLIC_KEY": _pem(signer),
+        "EVERMATTER_CLOUD_OBJECT_STORE_ENDPOINT": ENDPOINT,
+        "EVERMATTER_CLOUD_OBJECT_STORE_BUCKET": BUCKET,
     }
 
 
@@ -94,7 +94,7 @@ def test_staging_an_operation_key_keeps_both_grant_signers_valid(signer, env):
     next_grant = _grant(next_signer)
     assert _reasons(env, grant=next_grant, urls=[_url()]) == [Reason.GRANT_INVALID]
 
-    env["EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY"] = _pem(next_signer)
+    env["EVERMATTER_CLOUD_GRANT_NEXT_PUBLIC_KEY"] = _pem(next_signer)
     assert _reasons(env, grant=next_grant, urls=[_url()]) == []
     assert _reasons(env, grant=_grant(signer), urls=[_url()]) == []
 
@@ -102,7 +102,7 @@ def test_staging_an_operation_key_keeps_both_grant_signers_valid(signer, env):
 def test_a_protected_export_accepts_a_grant_from_the_staged_key(signer, env):
     next_signer = Ed25519PrivateKey.generate()
     grant = _grant(next_signer, object_key=ENCRYPTED_EXPORT_KEY, recipient=RECIPIENT)
-    env["EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY"] = _pem(next_signer)
+    env["EVERMATTER_CLOUD_GRANT_NEXT_PUBLIC_KEY"] = _pem(next_signer)
     authorised = cloud_grant.authorize_encrypted_export(grant=grant, cell_id=CELL, operation_id=OPERATION_ID, env=env)
     assert authorised.recipient == RECIPIENT
 
@@ -406,8 +406,8 @@ def test_a_cell_id_that_is_not_a_cell_id_cannot_forge_a_second_event_line(env, c
 ])
 def test_restic_repository_reports_the_exact_pinned_location(repository, anchor, reason, caplog):
     caplog.set_level(logging.INFO)
-    env = {"RESTIC_REPOSITORY": repository, "EXOMEM_CLOUD_BACKUP_ENDPOINT": anchor,
-           "EXOMEM_CLOUD_BACKUP_BUCKET": BUCKET}
+    env = {"RESTIC_REPOSITORY": repository, "EVERMATTER_CLOUD_BACKUP_ENDPOINT": anchor,
+           "EVERMATTER_CLOUD_BACKUP_BUCKET": BUCKET}
     cloud_grant.check_repository(operation="backup", cell_id=CELL, env=env)
     event, = _events(caplog)
     assert event.fields["reason"] == reason
@@ -419,7 +419,7 @@ def test_restic_repository_reports_the_exact_pinned_location(repository, anchor,
 def test_a_repository_cannot_pass_without_a_valid_cell_id(cell_id, caplog):
     caplog.set_level(logging.INFO)
     env = {"RESTIC_REPOSITORY": f"s3:{ENDPOINT}/{BUCKET}/cells/{cell_id}",
-           "EXOMEM_CLOUD_BACKUP_ENDPOINT": ENDPOINT, "EXOMEM_CLOUD_BACKUP_BUCKET": BUCKET}
+           "EVERMATTER_CLOUD_BACKUP_ENDPOINT": ENDPOINT, "EVERMATTER_CLOUD_BACKUP_BUCKET": BUCKET}
     cloud_grant.check_repository(operation="backup", cell_id=cell_id, env=env)
 
     event, = _events(caplog)

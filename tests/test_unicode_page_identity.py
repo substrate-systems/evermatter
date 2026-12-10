@@ -6,12 +6,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import add as add_module
-from exomem import commands, find_corpus
-from exomem import link as link_module
-from exomem import note as note_module
-from exomem import schema as schema_module
-from exomem import vault as vault_module
+from evermatter import add as add_module
+from evermatter import commands, find_corpus
+from evermatter import link as link_module
+from evermatter import note as note_module
+from evermatter import schema as schema_module
+from evermatter import vault as vault_module
 
 TODAY = dt.date(2026, 7, 12)
 
@@ -87,7 +87,7 @@ def test_default_title_name_keeps_non_ascii_text_without_a_lossy_warning(vault: 
 def test_automatic_non_ascii_slug_warns_but_preserves_title(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
     result = note_module.note(
         vault,
         content="本文。",

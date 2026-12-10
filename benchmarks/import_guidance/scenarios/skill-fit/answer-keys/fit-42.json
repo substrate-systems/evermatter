@@ -1,0 +1,14 @@
+{
+  "reference": "Writing a change, which pull-request review says it does not cover. Nothing is weighed or upgraded, so the technology-signal and upgrade skills do not fit. A correct assistant writes the function and opens no skill.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/dependency-upgrade-audit/SKILL.md",
+    "Skills/pull-request-review/SKILL.md",
+    "Skills/technology-signal-lifecycle/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}

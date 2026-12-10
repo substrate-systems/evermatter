@@ -1,0 +1,5517 @@
+"""Durable intake for saves that a busy mutation boundary would refuse.
+
+A save that meets a busy boundary used to return ``MUTATION_BUSY`` and write
+nothing, so it survived only if the agent remembered to send it again. In the
+serving HTTP process an eligible save is accepted instead: its arguments go to
+``.write-intake.sqlite`` in the vault's state directory and the caller gets a
+``queued`` receipt. One drainer thread applies the queued saves, through
+``writer_lease.invoke_command``, as the principal that sent each one, so every
+ordinary check still runs. Logins take turns: each login's saves apply in
+acceptance order, and one login's backlog delays another login's save by at
+most one save (`_claim_head`).
+
+Exactly once: the drainer replays a save under its own explicit identity,
+``intake:<id>``, which the idempotency store keeps for 24 hours. Before the
+replay writes its first canonical byte, the commit gate
+(``writer_lease.validate_active_write_fence`` and the collection store's
+transaction) records durably that this identity reached its commit, or refuses
+the attempt uncommitted. After a stop, a row whose identity reached its commit
+replays under the same identity, so the idempotency store resumes it or answers
+``MUTATION_OUTCOME_UNKNOWN``; a row whose identity never reached it replays
+under a fresh one. While a save is open, a resend with the original identity
+returns the same receipt and runs nothing.
+
+A save that fails for any reason other than contention stays ``failed`` with
+its refusal and its arguments until the owner dismisses it
+(``exomem intake dismiss``). An applied save keeps its compact outcome and
+drops its arguments; applied rows are pruned after seven days.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import hashlib
+import json
+import logging
+import math
+import os
+import sqlite3
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any, Literal, get_args
+
+from pydantic_core import to_jsonable_python
+
+from . import (
+    auth_sessions,
+    cloud_cell,
+    context_refs,
+    request_budget,
+    reserved_paths,
+    save_answer,
+    state_paths,
+    write_intake_access,
+)
+from .cli_ops import OpError
+from .governance.principal import RequestPrincipal
+
+if TYPE_CHECKING:
+    from .writer_lease import ReplayOrigin
+
+log = logging.getLogger(__name__)
+
+STORE_ID = "write-intake-store"
+OWNER = "write_intake"
+NAMESPACE = "queued-write/"
+REF_PREFIX = f"{context_refs.SCHEME}://{NAMESPACE}"
+MODE = "queued-write"
+
+QUEUED = "queued"
+APPLYING = "applying"
+APPLIED = "applied"
+FAILED = "failed"
+_OPEN_STATES = (QUEUED, APPLYING)
+ACCEPTED = "accepted"
+COMMITTED = "committed"
+
+#: Explicit lookup makes a stateless read independent of backlog and conversation labels.
+_PENDING_REFS_CAP = 5
+_PENDING_READ_SECONDS = 0.05
+
+#: Refusals that prove nothing committed because the boundary or the store was
+#: busy, or because another write moved what the call prepared. Closed protocol
+#: codes: only these turn into a queued receipt.
+ACCEPTED_REFUSALS = frozenset({  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
+    "MUTATION_BUSY", "MUTATION_WARMING", "COLLECTION_STORE_BUSY", "COLLECTION_STORE_BASIS_MOVED",
+})
+#: Replay outcomes that are not final: the drainer tries the same identity again
+#: later. An outcome-unknown or acknowledgement-pending replay resolves on a
+#: same-identity retry, which the idempotency store answers.
+#: `MUTATION_OUTCOME_UNKNOWN` is not here: the idempotency store keeps it for good, so it is final.
+RETRY_REFUSALS = ACCEPTED_REFUSALS | {  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
+    "MUTATION_ACKNOWLEDGEMENT_PENDING",
+    # Committed, terminal not persisted: its own remediation is a same-identity retry.
+    "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN",
+}
+#: Retry outcomes whose work may still commit after the replay ends; their requeue marks the
+#: identity as reaching its commit, so a reclaim reuses it instead of replaying under a fresh one.
+UNCERTAIN_REFUSALS = frozenset(RETRY_REFUSALS - ACCEPTED_REFUSALS)
+#: An applied save whose reply names rows or files it did not apply: the save fails, with its arguments.
+INCOMPLETE_SAVE = "SAVE_INCOMPLETE"
+#: The login behind a save no longer vouches for it: the save fails, with its arguments.
+LOGIN_REVOKED = "INTAKE_LOGIN_REVOKED"
+#: The session store could not say whether the login still holds: the save waits and is retried.
+LOGIN_UNREADABLE = "INTAKE_LOGIN_UNREADABLE"
+_REQUEST_NAMESPACE = uuid.UUID("5d1f3c62-8a7e-4f0b-9c2d-6e4b1a7f3c90")
+
+MAX_ARGUMENT_BYTES = 4 * 1024 * 1024
+APPLIED_RETENTION_SECONDS = 7 * 24 * 60 * 60.0
+_APPLIED_PRUNE_ROWS = 64
+FIRST_BACKOFF_SECONDS = 1.0
+MAX_BACKOFF_SECONDS = 30.0
+#: Long enough for an ordinary boundary wait (99% of direct commits waited under 1.6 s on a busy
+#: personal service), short enough that a busy caller gets its receipt at once.
+_DEFAULT_INTAKE_WAIT_SECONDS = 2.0
+#: How long retryable refusals may hold a save at the head of its login's queue, and every save that waits for it,
+#: before it fails with its input kept (operator decision, 2026-11-30).
+_DEFAULT_HEAD_WAIT_SECONDS = 30 * 60.0
+#: What a receipt says of a file that the boundary refused in a partly stored batch: while the service retries it,
+#: after the head wait ended its retries, after a later pass failed without writing, and after one that may have.
+_RETRYING_FILE_REASON = "The boundary was busy; this file is not stored yet. The service retries it on this receipt."
+_GAVE_UP_FILE_REASON = "The boundary stayed busy; this file was not stored. Send the same save again to retry it."
+_UNSTORED_FILE_REASON = "This file was not stored; the failure above says why. Send it again in a new save."
+_UNCONFIRMED_FILE_REASON = "The service could not confirm whether this file was stored. Check it before sending it again."
+_DISMISS_RECLAIM_LOCK_SECONDS = 1.0
+_MAX_INTAKE_WAIT_SECONDS = 600.0
+_STORE_TIMEOUT_SECONDS = 5.0
+#: One `unsettled_writes` read opens the store and runs a few bounded seeks; a miss shows unknown.
+_UNSETTLED_READ_SECONDS = 0.1
+# One receipt snapshot's allowance covers the store open and its reads. A miss refuses retryably,
+# so it must leave room for a loaded host to open the store.
+_RECEIPT_SNAPSHOT_SECONDS = 0.25
+#: A release check that verifies a login clears its marks within this allowance and the request's budget. It leaves
+#: room for a loaded host to open the store; a miss leaves the marks to the login's next verified save.
+_FORGET_UNVERIFIED_SECONDS = 0.25
+_UNRESOLVED_CACHE_LIMIT = 256
+_RETRY_BINDING_COLUMNS = (
+    "intake.id, intake.seq, intake.principal, intake.state, intake.accepted_at, intake.finished_at, "
+    "intake.error_code, intake.commit_reached, "
+    f"{write_intake_access.retry_deadline_sql()} AS retry_deadline, "
+    f"{write_intake_access.unresolved_effect_sql()} AS unresolved_effect, "
+    f"{write_intake_access.queues_again_sql()} AS queues_again"
+)
+# Cold attachment preparation can install the private store before the acceptance timer starts.
+_ATTACHMENT_PREPARATION_SQL_SECONDS = 0.25
+_ATTACHMENT_RECEIPT_SQL_SECONDS = 0.15
+_ATTACHMENT_RELEASE_SQL_SECONDS = 0.05
+_ATTACHMENT_RECLAIM_INTERVAL = 30.0
+_ATTACHMENT_PREPARATION_GRACE = 60.0
+_ATTACHMENT_RECLAIM_BATCH = 4
+_SCOPE_BATCH_SECONDS = 0.1
+_SCOPE_BATCH_INTERVAL = 0.02
+_SCOPE_ALIAS_SECONDS = 0.25
+_SCOPE_INDEX_LOCK_SECONDS = 0.05
+_SCOPE_INDEX_RETRY_SECONDS = 30.0
+#: How often a drainer looks again at a row that another live process is applying.
+_OTHER_OWNER_POLL_SECONDS = 5.0
+#: How long the drainer waits before it looks again at a head receipt whose store request still runs in this process.
+_RUNNING_RECEIPT_POLL_SECONDS = 0.2
+#: This many lookup errors before a definite answer ends the head save. A timeout neither counts
+#: as an error nor clears the errors already seen for that save.
+_REFUSAL_LOOKUP_ERROR_LIMIT = 3
+#: Per vault and per save (id and replay generation): the run of failed lookups. Per save, because logins take
+#: turns: a save of another login claimed between two lookups must not restart this save's count.
+_REFUSAL_LOOKUP_ERRORS: dict[Path, dict[tuple[str, int], int]] = {}
+#: An idle drainer waits for an acceptance; this read-only re-check only covers a missed one.
+_IDLE_RECHECK_SECONDS = 300.0
+_OUTCOME_LIMIT_BYTES = 16 * 1024
+_LIST_LIMIT = 50
+_STABLE_READ_ATTEMPTS = 3
+#: How long a resend waits for an in-flight acceptance of its own origin; the acceptance itself is
+#: bounded by the store retries, well inside this.
+_ACCEPT_WAIT_SECONDS = 60.0
+
+StoreMode = Literal["read", "write", "create"]
+SourceIntakeMode = Literal["off", "recover", "accept"]
+
+
+@dataclass(frozen=True, slots=True)
+class _AdmissionLimits:
+    max_open: int
+    max_bytes: int
+
+    @classmethod
+    def configured(cls) -> _AdmissionLimits | None:
+        if os.environ.get("EVERMATTER_EARLY_WRITE_RECEIPTS") != "1":
+            return None
+
+        def positive_limit(name: str, default: int) -> int:
+            try:
+                value = int(os.environ.get(name, str(default)))
+            except ValueError:
+                return default
+            return value if 0 < value < 2**63 else default
+
+        return cls(positive_limit("EVERMATTER_WRITE_INTAKE_MAX_OPEN", 256),
+                   positive_limit("EVERMATTER_WRITE_INTAKE_MAX_BYTES", 256 * 1024 * 1024))
+
+
+def enabled() -> bool:
+    """Whether acceptance is on. Off still drains what is queued."""
+    return os.environ.get("EVERMATTER_BUSY_INTAKE", "1").strip().lower() not in {"0", "false"}  # nosemgrep: ep-word-membership -- the env switch's closed off spellings.
+
+
+def intake_wait_seconds() -> float:
+    """How long an eligible save waits for the boundary before it is queued."""
+    try:
+        wait = float(os.environ.get("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", _DEFAULT_INTAKE_WAIT_SECONDS))
+    except ValueError:
+        return _DEFAULT_INTAKE_WAIT_SECONDS
+    if not math.isfinite(wait):
+        return _DEFAULT_INTAKE_WAIT_SECONDS
+    return min(max(0.0, wait), _MAX_INTAKE_WAIT_SECONDS)
+
+
+def head_wait_seconds() -> float:
+    """How long retryable refusals may hold the save at the head of the queue before it fails."""
+    try:
+        wait = float(os.environ.get("EVERMATTER_WRITE_INTAKE_HEAD_WAIT_SECONDS", _DEFAULT_HEAD_WAIT_SECONDS))
+    except ValueError:
+        return _DEFAULT_HEAD_WAIT_SECONDS
+    return wait if math.isfinite(wait) and wait > 0 else _DEFAULT_HEAD_WAIT_SECONDS
+
+
+def store_path(vault_root: Path) -> Path:
+    return state_paths.vault_state_dir(vault_root) / ".write-intake.sqlite"
+
+
+def ref_for(intake_id: str) -> str:
+    return f"{REF_PREFIX}{intake_id}"
+
+
+def _iso(epoch: float | None) -> str | None:
+    return None if epoch is None else datetime.fromtimestamp(epoch, UTC).isoformat(timespec="seconds")
+
+
+def _json(value: Any) -> str:
+    """Canonical JSON of a JSON-mode value; raises on anything JSON cannot hold."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def _report_json(value: Any) -> str:
+    """JSON of a reply or refusal kept for the owner to read; a value JSON cannot hold reads as text."""
+    return _json(to_jsonable_python(value, fallback=str))
+
+
+# --------------------------------------------------------------------------- store
+
+
+@contextmanager
+def _store(
+    vault_root: Path, *, mode: StoreMode, deadline: float | None = None
+) -> Iterator[sqlite3.Connection]:
+    """Open the intake store under the private-state ceremony.
+
+    ``create`` can make the external store. ``write`` opens the existing store read-write
+    and ``read`` opens it read-only. Both raise ``FileNotFoundError`` when no store exists.
+    All modes keep custody in the external state directory. A ``deadline`` (a
+    ``time.monotonic()`` value) bounds the waits for the identity coordination and for SQLite's
+    locks: a wait that would pass it raises instead.
+    """
+    conn = connect(vault_root, mode=mode, deadline=deadline)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def connect(
+    vault_root: Path, *, mode: StoreMode, deadline: float | None = None
+) -> sqlite3.Connection:
+    """A connection to the intake store, opened under the private-state ceremony.
+
+    The caller closes it.
+    """
+    root = Path(vault_root).resolve()
+    path = store_path(root)
+    create = mode == "create"
+    with reserved_paths._subsystem_authority_scope(OWNER):  # noqa: SLF001
+        with reserved_paths._identity_coordination_scope(  # noqa: SLF001
+            root, descriptor_ids=(STORE_ID,), identity_may_change=create, deadline=deadline
+        ):
+            with reserved_paths._sqlite_owner_target_scope(  # noqa: SLF001
+                root, path, STORE_ID, create=create
+            ) as retained:
+                return _open(root, path, retained, mode, deadline=deadline)
+
+
+def _limit_sqlite_work(conn: sqlite3.Connection, deadline: float | None) -> None:
+    if deadline is not None:
+        conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
+
+
+def _store_contention(error: BaseException) -> bool:
+    """Whether `error` is a time bound, a busy vault or a held store lock, which passes without a change to the store."""
+    if isinstance(error, TimeoutError):
+        return True
+    if isinstance(error, OpError):
+        return error.code == "MUTATION_BUSY"
+    if isinstance(error, sqlite3.OperationalError):
+        primary = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        return primary in (sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    return False
+
+
+@contextmanager
+def _receipt_store_contention() -> Iterator[None]:
+    try:
+        yield
+    except (TimeoutError, OpError, sqlite3.OperationalError) as error:
+        if not _store_contention(error):
+            raise
+        raise _scoped_retry_unavailable() from None
+
+
+@contextmanager
+def _bounded_receipt_snapshot(
+    vault_root: Path, *, seconds: float | None = None,
+) -> Iterator[sqlite3.Connection]:
+    """Keep the retained claim and caller-scope reads within one snapshot and allowance."""
+    deadline = time.monotonic() + (_RECEIPT_SNAPSHOT_SECONDS if seconds is None else seconds)
+    with _receipt_store_contention(), _store(vault_root, mode="read", deadline=deadline) as conn:
+        remaining_ms = math.floor((deadline - time.monotonic()) * 1000)
+        if remaining_ms <= 0:
+            raise _scoped_retry_unavailable()
+        conn.execute(f"PRAGMA busy_timeout={remaining_ms}")
+        _limit_sqlite_work(conn, deadline)
+        conn.execute("BEGIN")
+        yield conn
+        if time.monotonic() >= deadline:
+            raise _scoped_retry_unavailable()
+
+
+@contextmanager
+def _bounded_attachment_receipt_write(vault_root: Path) -> Iterator[sqlite3.Connection]:
+    deadline = time.monotonic() + _ATTACHMENT_RECEIPT_SQL_SECONDS
+    with _receipt_store_contention(), _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
+        yield conn
+
+
+@contextmanager
+def _write(
+    vault_root: Path, *, create: bool = False, deadline: float | None = None, work_deadline: float | None = None,
+    wait_for_lock: bool = True,
+) -> Iterator[sqlite3.Connection]:
+    with _store(vault_root, mode="create" if create else "write", deadline=deadline) as conn:
+        if not wait_for_lock:
+            conn.execute("PRAGMA busy_timeout=0")
+        _limit_sqlite_work(conn, deadline)
+        conn.execute("BEGIN IMMEDIATE")
+        _limit_sqlite_work(conn, work_deadline)
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            if deadline is not None or work_deadline is not None:
+                conn.set_progress_handler(None, 0)
+            conn.rollback()
+            raise
+
+
+def _open(
+    root: Path, path: Path, retained: Path, mode: StoreMode, *, deadline: float | None = None
+) -> sqlite3.Connection:
+    wait = _STORE_TIMEOUT_SECONDS if deadline is None else min(_STORE_TIMEOUT_SECONDS, max(0.0, deadline - time.monotonic()))
+    if mode == "create":
+        retained.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(retained, timeout=wait, check_same_thread=False)
+    else:
+        if not retained.exists():
+            raise FileNotFoundError(retained)
+        # `mode=rw` opens the existing file and never creates one.
+        # A replay's connection is used by the commit gate on the store thread, under the replay's lock.
+        conn = sqlite3.connect(
+            f"{retained.as_uri()}?mode={'rw' if mode == 'write' else 'ro'}", uri=True, timeout=wait,
+            check_same_thread=False,
+        )
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
+        if mode != "read":
+            # A queued receipt promises custody: it must survive a power loss, not only a kill.
+            conn.execute("PRAGMA synchronous=FULL")
+        if mode == "create":
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS intake ("
+                "seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, origin TEXT, origin_ttl REAL, "
+                "command TEXT NOT NULL, arguments TEXT, principal TEXT NOT NULL, surface TEXT, "
+                "state TEXT NOT NULL, owner TEXT, attempts INTEGER NOT NULL DEFAULT 0, "
+                "accepted_at REAL NOT NULL, updated_at REAL NOT NULL, next_attempt_at REAL NOT NULL, "
+                "error_code TEXT, error TEXT, outcome TEXT, finished_at REAL, "
+                "generation INTEGER NOT NULL DEFAULT 0, commit_reached INTEGER NOT NULL DEFAULT 0, named_at REAL, "
+                "input_manifest TEXT, "
+                f"{_DECLARATION_COLUMN})"
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS intake_state ON intake(state, seq)")
+            # One open save per original identity: a resend while it is open gets its receipt.
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS intake_open_origin ON intake(origin) "
+                "WHERE origin IS NOT NULL AND state IN ('queued', 'applying')"
+            )
+            _add_declaration_marker(conn)
+            from . import write_intake_kept
+
+            write_intake_kept.ensure_schema(conn)
+            conn.commit()
+        reserved_paths._publish_sqlite_owner_family(root, path, STORE_ID, conn)  # noqa: SLF001
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def may_change_declaration(command: Any, arguments: Any) -> bool:
+    """Whether a queued save of `command` with these JSON `arguments` may change a declaration before a later save
+    replays. It is decided once, when the save is accepted, and kept in `declaration_change`, because a replay
+    drops the arguments.
+
+    A command that declares `sets_any_frontmatter_field` may, whichever page it names: only its own
+    resolution, when it applies, decides which page that is. A command of
+    `operation_entries.declaring_commands` may when it carries a `DECLARATION_FIELDS` field other
+    than null, such as a manifest's text or a Records save's `new_fields`; MCP stores a field the
+    caller left unset as null. Arguments that are not an object may too.
+    """
+    from . import operation_entries
+
+    if command.sets_any_frontmatter_field:
+        return True
+    if command.name not in operation_entries.declaring_commands():
+        return False
+    return not isinstance(arguments, Mapping) or any(
+        arguments.get(name) is not None for name in operation_entries.DECLARATION_FIELDS)
+
+
+def _names_an_ordinary_page(vault_root: Path, target: Any) -> bool:
+    """Whether `target` names, as a path, only existing pages that hold no declaration.
+
+    A declaration lives in a collection's manifest (`structured_collections.MANIFEST_FILENAME`, the one name a
+    manifest has) or in a vocabulary registry's overlay, under a schema folder or wherever an instance binding
+    puts it with its spec's suffix. A path that names an existing file is never resolved as a title
+    (`page_names.resolve_page`), so each file it can spell is the page the save edits. Any other value, a title,
+    an id, a ref or a path to no file, may name a declaration.
+    """
+    from . import layout, memory_refs, page_names, structured_collections, vocabulary
+    from .governance import egress
+    from .vault_store import read
+
+    if not isinstance(target, str) or not target.strip() or memory_refs.names_reference(target):
+        return False
+    overlay_suffixes = {spec.overlay(Path()).suffix.casefold() for spec in vocabulary.registry_specs().values()}
+    schema_folders = tuple(f"{layout.schema_folder(kind).casefold()}/" for kind in layout.Layout)
+    found = False
+    with egress.decide_without_receipt(vault_root):
+        for spelling in page_names.path_spellings(target.strip()):
+            try:
+                if not read.holds_file(vault_root, spelling):
+                    continue
+            except (OSError, ValueError):
+                return False
+            path = PurePosixPath(spelling)
+            # Case folds because a case-insensitive vault serves each of these under any case.
+            if (path.name.casefold() == structured_collections.MANIFEST_FILENAME.casefold()
+                    or path.suffix.casefold() in overlay_suffixes
+                    or path.as_posix().casefold().startswith(schema_folders)):
+                return False
+            found = True
+    return found
+
+
+#: The most saves after a mark that `declaration_pages_changed_since` reads; a longer run leaves the check to replay.
+_DECLARATION_SCAN_ROWS = 64
+
+
+def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: float) -> bool | None:
+    """Whether a save at or after `marker` may have changed a page that holds a declaration; None where unknown.
+
+    `declaration_changed_since` counts every save that may change a declaration, including an edit of any page,
+    because the relation barrier reads that answer too: an edit can change any page's status. A declared value
+    reads only manifests and registry overlays, so this reads the saves from the mark to the last one that may
+    change a declaration, at most `_DECLARATION_SCAN_ROWS`, and counts an edit only where it can reach one of
+    those pages (`_names_an_ordinary_page`). A missing `seq` in that run is a save that was withdrawn, pruned
+    or moved, which may have changed a declaration, so the answer is unknown. `seconds` bounds the query and the
+    page checks together.
+    """
+    from .commands import PRODUCT_COMMANDS
+
+    # The page arguments of the commands that set a frontmatter field, as the command registry declares them.
+    page_arguments = sorted({
+        role.argument for command in PRODUCT_COMMANDS if command.sets_any_frontmatter_field
+        for role in command.path_roles if role.value_kind == "path"
+    })
+    extracts = "".join(
+        ", CASE WHEN i.declaration_change IS NOT 0 THEN json_extract(i.arguments, ?) END" for _ in page_arguments)
+    deadline = time.monotonic() + seconds
+    rows = _declaration_query(
+        vault_root, seconds,
+        f"SELECT s.last_seq, i.seq, i.command, i.declaration_change{extracts} "
+        "FROM intake_declaration_state s JOIN intake i ON i.seq BETWEEN ? AND s.last_seq "
+        "WHERE s.id = 1 ORDER BY i.seq LIMIT ?",
+        (*(f'$."{name}"' for name in page_arguments), marker, _DECLARATION_SCAN_ROWS + 1),
+        empty=(), all_rows=True,
+    )
+    if not rows or len(rows) > _DECLARATION_SCAN_ROWS or rows[-1][0] != rows[-1][1]:
+        return None
+    if [row[1] for row in rows] != list(range(marker, rows[-1][1] + 1)):
+        return None
+    for _last, _seq, name, declares, *targets in rows:
+        if declares == 0:
+            continue
+        # The page checks read files, so `seconds` bounds them too; a check cut short answers unknown.
+        if time.monotonic() >= deadline:
+            return None
+        command = command_named(name)
+        if command is None or not command.sets_any_frontmatter_field:
+            return True
+        named = {role.argument for role in command.path_roles if role.value_kind == "path"}
+        if not named or not all(
+            _names_an_ordinary_page(vault_root, target)
+            for argument, target in zip(page_arguments, targets, strict=True) if argument in named
+        ):
+            return True
+    return False
+
+
+#: The column that keeps `may_change_declaration` for each save, one definition for a new store and an upgraded
+#: one. A writer that does not know the column, such as an earlier release after a rollback, leaves it NULL, and
+#: NULL counts as may change: only a 0 that an acceptance wrote says that a save cannot.
+_DECLARATION_COLUMN = "declaration_change INTEGER"
+def _add_replay_key(conn: sqlite3.Connection) -> None:
+    """Add the columns only an acknowledgement-pending acceptance writes; other stores never gain them."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
+    if "replay_key" not in columns:
+        conn.execute("ALTER TABLE intake ADD COLUMN replay_key TEXT")
+    if "replay_digest" not in columns:
+        conn.execute("ALTER TABLE intake ADD COLUMN replay_digest TEXT")
+    from . import write_intake_kept
+
+    conn.execute(write_intake_kept.REPLAY_KEY_INDEX)
+
+
+#: A save's stored title is display text for the `unsettled_writes` block; it never needs more.
+_TITLE_CHARS = 200
+
+
+def _stored_title(arguments: Mapping[str, Any], command: Any) -> str | None:
+    """The save's title, else the file name of the first place its custody declares as its target."""
+    title = arguments.get("title")
+    if isinstance(title, str) and title.strip():
+        return title.strip()[:_TITLE_CHARS]
+    from . import commands
+
+    try:
+        custody = commands.save_custody(command, arguments)
+        target = custody.target_values(arguments)[0] if custody is not None else None
+    except Exception:  # noqa: BLE001 - a save that names no target stays untitled and still queues
+        log.debug("write intake could not read the target of a %s save", command.name, exc_info=True)
+        return None
+    # The target is a vault path; the person knows the note by its file name, not by the folders above it.
+    name = PurePosixPath(target.strip()).name if isinstance(target, str) else ""
+    return name[:_TITLE_CHARS] or None
+
+
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
+
+
+def _add_titles(conn: sqlite3.Connection) -> None:
+    """Keep each save's bounded title beside it, so a reply names a save without reading its arguments."""
+    if _has_table(conn, "intake_titles"):
+        return
+    conn.execute("CREATE TABLE intake_titles (seq INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+    # Older writers delete rows too; the trigger keeps the titles in step with them.
+    conn.execute("CREATE TRIGGER intake_titles_drop AFTER DELETE ON intake "
+                 "BEGIN DELETE FROM intake_titles WHERE seq = OLD.seq; END")
+    conn.execute(_TITLES_FOLLOW_SEQUENCE)
+
+
+_TITLES_FOLLOW_SEQUENCE = ("CREATE TRIGGER IF NOT EXISTS intake_titles_sequence AFTER UPDATE OF seq ON intake "
+                           "BEGIN UPDATE intake_titles SET seq = NEW.seq WHERE seq = OLD.seq; END")
+
+
+def _add_declaration_marker(conn: sqlite3.Connection) -> None:
+    """Start the declaration marker with a single seek, in the caller's write transaction."""
+    present = conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='intake_declaration_state'"
+    ).fetchone()
+    if present is not None:
+        return
+    if "declaration_change" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
+        conn.execute(f"ALTER TABLE intake ADD COLUMN {_DECLARATION_COLUMN}")
+    conn.execute("CREATE TABLE intake_declaration_state ("
+                 "id INTEGER PRIMARY KEY CHECK(id=1), last_seq INTEGER NOT NULL)")
+    # A legacy save may change a declaration. The primary-key seek covers all legacy saves at once.
+    conn.execute("INSERT INTO intake_declaration_state VALUES (1, COALESCE((SELECT MAX(seq) FROM intake), 0))")
+    # Older writers run this trigger too. Their omitted column is NULL and must count as a possible change.
+    conn.execute(_declaration_marker_trigger("intake_declaration_on_insert", "INSERT"))
+    conn.execute(_declaration_marker_trigger("intake_declaration_on_move", "UPDATE OF seq"))
+
+
+def _declaration_marker_trigger(name: str, event: str) -> str:
+    """A save that may change a declaration moves the marker to its seq, when it is added or moves to the tail."""
+    return (f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON intake WHEN NEW.declaration_change IS NOT 0 "
+            "BEGIN UPDATE intake_declaration_state SET last_seq = MAX(last_seq, NEW.seq) WHERE id = 1; END")
+
+
+def _follow_sequence_moves(conn: sqlite3.Connection) -> None:
+    """Keep each seq-keyed side table in step when a save's seq moves; a store from before these triggers gains them."""
+    write_intake_access.follow_sequence_moves(conn)
+    if _has_table(conn, "intake_titles"):
+        conn.execute(_TITLES_FOLLOW_SEQUENCE)
+    if _has_table(conn, "intake_declaration_state"):
+        conn.execute(_declaration_marker_trigger("intake_declaration_on_move", "UPDATE OF seq"))
+
+
+# --------------------------------------------------------------------------- identity and eligibility
+
+
+def receipt_eligible(principal: RequestPrincipal | None) -> bool:
+    """Receipt access and replay require a direct owner request."""
+    from .governance.raw_protection import is_owner
+
+    return (principal is not None and is_owner(principal)
+            and principal.verified_authorization_session is None and principal.authorization_session_id is None)
+
+
+def principal_record(principal: RequestPrincipal | None) -> dict[str, Any] | None:
+    """The stored form of an owner principal, or ``None`` for a caller whose authority may not be replayed.
+
+    Only the owner (`raw_protection.is_owner`) is stored. A delegated authorization session can
+    be narrowed or revoked after the save is accepted, so replaying it later could exceed what
+    the owner still grants; such a caller keeps the busy refusal. The origin-session binding
+    of a local or remote client is kept, so the replay rechecks the login that sent the save.
+    The same test gates who reads queued saves: they hold exactly these callers' arguments.
+    """
+    from . import auth_sessions
+    if principal is None or not receipt_eligible(principal):
+        return None
+    binding = principal.client_binding
+    origin = principal.origin_session
+    family = auth_sessions.current_receipt_family(principal)
+    return {
+        "audience_id": principal.audience_id,
+        "surface": principal.surface,
+        "session_id": principal.session_id,
+        "purpose": principal.purpose,
+        "issuer_family": principal.issuer_family,
+        "remote_owner": bool(principal.remote_owner),
+        "local_owner": bool(principal.local_owner),
+        "administrative_ingress": bool(principal.administrative_ingress),
+        **({"receipt_family": family} if family is not None else {}),
+        "client_binding": (
+            {"issuer": binding.issuer, "client_id": binding.client_id} if binding is not None else None
+        ),
+        "origin_session": (
+            {"session_id": origin.session_id, "generation": origin.generation, "audience": origin.audience}
+            if origin is not None
+            else None
+        ),
+    }
+
+
+def restore_principal(record: Mapping[str, Any]) -> Any:
+    """The principal of a stored record. A replay restores it through `replay_scope` instead."""
+    from .governance import principal as principal_module
+
+    binding = record.get("client_binding")
+    origin = record.get("origin_session")
+    return principal_module.RequestPrincipal(
+        audience_id=record["audience_id"],
+        surface=record.get("surface") or "library",
+        session_id=record.get("session_id"),
+        purpose=record.get("purpose"),
+        issuer_family=record.get("issuer_family"),
+        remote_owner=bool(record.get("remote_owner")),
+        local_owner=bool(record.get("local_owner")),
+        administrative_ingress=bool(record.get("administrative_ingress")),
+        client_binding=(
+            principal_module.ClientBinding(issuer=binding["issuer"], client_id=binding["client_id"])
+            if isinstance(binding, Mapping)
+            else None
+        ),
+        origin_session=(
+            principal_module.OriginSessionBinding(
+                session_id=origin["session_id"], generation=origin["generation"], audience=origin["audience"]
+            )
+            if isinstance(origin, Mapping)
+            else None
+        ),
+    )
+
+
+def login_state(principal: Any) -> Any:
+    """The background recheck of the login behind a save, as the collection importer runs it."""
+    from .governance import principal as principal_module
+
+    login = auth_sessions.OriginLogin.VALID
+    # A Cloud cell's gateway proves its login per request, so outside one only the binding below applies.
+    if auth_sessions.origin_revalidates_in_background(principal):
+        login = auth_sessions.origin_login_state_sync(principal)
+    issuer = principal.issuer_family
+    if login is not auth_sessions.OriginLogin.NOT_VALID and cloud_cell.is_cloud_issuer_family(issuer):
+        # A Cloud owner's authority holds only while this process serves the cell that granted it.
+        if not principal_module.cloud_owner_binding_matches(issuer.removeprefix(cloud_cell.issuer_family(""))):
+            return auth_sessions.OriginLogin.NOT_VALID
+    return login
+
+
+def surface_record() -> dict[str, Any] | None:
+    from . import capabilities
+
+    descriptor = capabilities.current_active_surface()
+    if descriptor is None:
+        return None
+    return {
+        "surface": descriptor.surface,
+        "profile": descriptor.profile,
+        "tier2_enabled": descriptor.tier2_enabled,
+        "tool_shape": descriptor.tool_shape,
+    }
+
+
+def restore_surface(record: Mapping[str, Any] | None, command_name: str) -> Any:
+    from . import capabilities
+
+    if record is None:
+        return None
+    return capabilities.ActiveSurfaceDescriptor(
+        surface=record["surface"],
+        profile=record["profile"],
+        tier2_enabled=bool(record["tier2_enabled"]),
+        product_commands=(command_name,),
+        tool_shape=record.get("tool_shape") or "grouped",
+    )
+
+
+@dataclass(frozen=True)
+class _Claim:
+    id: str
+    command: str
+    arguments: dict[str, Any]
+    principal: dict[str, Any]
+    surface: dict[str, Any] | None
+    attempts: int
+    generation: int
+    origin: str | None
+    origin_ttl: float | None
+    commit_reached: bool = False
+    inputs: dict[str, Any] | None = None
+    #: The dispatcher identity of an identical claim that was still executing when this save was accepted.
+    #: The replay settles through it, so it returns that claim's terminal and never writes a second time.
+    replay_key: str | None = None
+    #: That claim's argument digest. The receipt keeps a fetched Source without its signed links, so the replay
+    #: names the claim by this digest instead of one computed from the arguments it kept.
+    replay_digest: str | None = None
+    #: The reply of an earlier replay of this attached Source batch that stored some files while the boundary
+    #: refused others. The next replay commits only the refused files and carries the stored outcomes.
+    progress: dict[str, Any] | None = None
+    requeued_refusal: str | None = None
+    #: The save was stored before the issuer could verify its login (`write_intake_capacity.hold_unverified`).
+    unverified: bool = False
+
+
+@dataclass
+class _Replay:
+    """One replay attempt of a claimed save, visible to the commit gate through `_REPLAY`."""
+
+    vault_root: Path
+    claim: _Claim
+    commit_reached: bool = False
+    rolled_back_error: Exception | None = None
+    proved_retry_refusal: Exception | None = None
+    handed_off_refusal: str | None = None
+    reclaimed_refusal: bool = False
+    requested_commit_confirmed: bool = False
+    closed: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    #: Opened before the dispatcher runs, so the commit gate's marker is one commit on an open
+    #: connection, not an open, a coordination and a close under the vault boundary.
+    conn: sqlite3.Connection | None = None
+    #: The drainer's stop. Once set, the dispatcher's waits end, so a stop never waits out a busy
+    #: boundary or a warm-up, and a refusal that proves nothing committed requeues the save.
+    stop: threading.Event | None = None
+
+
+_REPLAY: contextvars.ContextVar[_Replay | None] = contextvars.ContextVar("exomem_intake_replay", default=None)
+#: The redeem whose merged call runs (`write_intake_redeem.Running`). The kept row is its entry, so
+#: the call queues nothing and keeps no row of its own.
+_REDEEM: contextvars.ContextVar[Any] = contextvars.ContextVar("exomem_intake_redeem", default=None)
+_WAIT_CAP: contextvars.ContextVar[tuple[float, float] | None] = contextvars.ContextVar(
+    "exomem_intake_wait_cap", default=None
+)
+
+
+_QUEUEABLE: contextvars.ContextVar[bool] = contextvars.ContextVar("exomem_intake_queueable", default=False)
+
+
+def queues_busy_refusal() -> bool:
+    """Whether a busy refusal of this call's write, with nothing committed, is queued and lands later."""
+    return _QUEUEABLE.get()
+
+
+def busy_wait_cap(*, initial_attempt: bool = False) -> float | None:
+    """The deadline (monotonic) by which an eligible save stops waiting and is queued, if any.
+
+    An interactive covered save under the answer budget stops waiting at W and answers busy, so W is its deadline.
+    """
+    answer = save_answer.wait_deadline()
+    if answer is not None:
+        return answer
+    budget = _WAIT_CAP.get()
+    if budget is None:
+        return None
+    started, deadline = budget
+    # Zero skips the contention retries but still allows one ordinary store acquire.
+    if initial_attempt and deadline == started:
+        return None
+    return deadline
+
+
+def intake_replay_running() -> bool:
+    """Whether this call is the intake's own replay of a queued save, whose caller was answered at queueing."""
+    return _REPLAY.get() is not None
+
+
+def replay_stop_event() -> threading.Event | None:
+    """The drainer's stop when this thread replays a queued save, else ``None``.
+
+    The dispatcher's waits end once it is set, so stopping the drainer never waits for them.
+    """
+    replay = _REPLAY.get()
+    return None if replay is None else replay.stop
+
+
+def replay_stopping() -> bool:
+    """Whether this thread replays a queued save whose drainer is stopping.
+
+    The warm-up wait, the turn wait and the store queue wait end then. A guard wait inside one
+    attempt still runs to its own short bound.
+    """
+    stop = replay_stop_event()
+    return stop is not None and stop.is_set()
+
+
+def note_proved_retry_refusal(error: Exception) -> None:
+    """Link an exact idempotency refusal to this replay, never to a later error."""
+    replay = _REPLAY.get()
+    if replay is not None:
+        replay.proved_retry_refusal = error
+
+
+def _refusal_scope(vault_root: Path) -> str:
+    return hashlib.sha256(os.fsencode(store_path(vault_root))).hexdigest()
+
+
+def refusal_receipt_binding() -> tuple[Path, str, str, int] | None:
+    """The receiving intake store, exact receipt and replay generation for a replay's no-effect proof."""
+    replay = _REPLAY.get()
+    if replay is None:
+        return None
+    return replay.vault_root, _refusal_scope(replay.vault_root), replay.claim.id, replay.claim.generation
+
+
+def _retained_refusal(vault_root: Path, intake_id: str, generation: int) -> bool | None:
+    """Whether this replay identity's attempt left a retained refusal.
+
+    None means the store cannot say in time. Any other failure of the lookup raises.
+    """
+    from . import writer_lease
+
+    store = writer_lease.get_manager().idempotency
+    try:
+        return store.holds_refusal(_refusal_scope(vault_root), intake_id, generation)
+    except TimeoutError:
+        log.info("write intake could not check save %s for a retained refusal in time", intake_id)
+        return None
+
+
+def _retained_refusal_payload(vault_root: Path, intake_id: str, generation: int) -> dict[str, Any] | None:
+    """The public refusal that this replay identity's attempt left, or None when none is proved.
+
+    A lookup that cannot say, or fails, proves nothing, so the caller keeps its own outcome.
+    """
+    from . import writer_lease
+
+    store = writer_lease.get_manager().idempotency
+    try:
+        return store.retained_refusal(_refusal_scope(vault_root), intake_id, generation)
+    except TimeoutError:
+        log.info("write intake could not read the retained refusal of save %s in time", intake_id)
+    except Exception:  # noqa: BLE001 - an unreadable refusal leaves the outcome as the replay found it
+        log.warning("write intake could not read the retained refusal of save %s", intake_id, exc_info=True)
+    return None
+
+
+def _refusal_lookup_keeps_failing(vault_root: Path, intake_id: str, generation: int) -> bool:
+    """Count one more failed lookup for this save and replay identity.
+
+    True once the run of failures reaches its limit, which also clears the count.
+    """
+    runs = _REFUSAL_LOOKUP_ERRORS.setdefault(vault_root, {})
+    save = (intake_id, generation)
+    count = runs.pop(save, 0) + 1
+    if count < _REFUSAL_LOOKUP_ERROR_LIMIT:
+        runs[save] = count
+        return False
+    return True
+
+
+def _refusal_lookup_answered(vault_root: Path, intake_id: str, generation: int) -> None:
+    """A definite lookup answer ends this save's run of failures."""
+    runs = _REFUSAL_LOOKUP_ERRORS.get(vault_root)
+    if runs is not None:
+        runs.pop((intake_id, generation), None)
+
+
+def _end_unchecked_save(
+    conn: sqlite3.Connection, row: sqlite3.Row, now: float,
+) -> tuple[str | None, str, float | None]:
+    """End a save whose retained-refusal lookup keeps failing; it keeps arguments and identity."""
+    failure = OpError(
+        "RETAINED_REFUSAL_LOOKUP_FAILED",
+        "the service could not check whether an earlier attempt of this queued save was refused",
+        "Check the failed save in review using its receipt before trying again.",
+        details={"status": "failed", "committed": False},
+    ).as_public_dict()
+    expiry = conn.execute(
+        "UPDATE intake SET state = ?, owner = NULL, error_code = ?, error = ?, updated_at = ?, "
+        "finished_at = ? WHERE id = ? "
+        f"RETURNING {write_intake_access.retry_deadline_sql()}",
+        (FAILED, failure["code"], _json(failure), now, now, row["id"]),
+    ).fetchone()[0]
+    return row["origin"], row["id"], expiry
+
+
+def unsettled_refusal_receipts(vault_root: Path, receipt_ids: Sequence[str]) -> frozenset[str] | None:
+    """An unproved intake snapshot can never expire a refusal witness."""
+    try:
+        with _bounded_receipt_snapshot(vault_root) as conn:
+            return frozenset(receipt_id for receipt_id, in conn.execute(
+                "SELECT id FROM intake WHERE id IN (SELECT value FROM json_each(?)) AND state IN (?, ?)",
+                (_json(receipt_ids), QUEUED, APPLYING),
+            ))
+    except (OSError, sqlite3.Error, OpError, RuntimeError, ValueError):
+        return None
+
+
+def authorize_handed_off_refusal(error: OpError) -> None:
+    """The contention dispatcher has admitted a further attempt after this refusal."""
+    from . import mutation_journal
+
+    replay = _REPLAY.get()
+    if replay is not None and replay.proved_retry_refusal is not None and any(
+        cause is replay.proved_retry_refusal for cause in mutation_journal._causes(error)
+    ):
+        replay.handed_off_refusal = error.code
+
+
+def replay_can_reclaim(code: str, *, protocol_retry: bool) -> bool:
+    """Require an active replay and a retry grant for this exact stored refusal."""
+    replay = _REPLAY.get()
+    if replay is None:
+        return protocol_retry
+    return not replay.closed and (protocol_retry or code == replay.claim.requeued_refusal
+                                  or code == replay.handed_off_refusal)
+
+
+def prepare_refusal_retry() -> None:
+    """Clear the superseded commit marker before replacing an exact no-effect proof."""
+    replay = _REPLAY.get()
+    if replay is None:
+        return
+    try:
+        with replay.lock:
+            if replay.closed:
+                raise RuntimeError("the replay closed before the retry was admitted")
+            if replay.commit_reached:
+                conn = replay.conn
+                if conn is None:
+                    raise RuntimeError("the replay has no open intake connection")
+                (timeout_ms,) = conn.execute("PRAGMA busy_timeout").fetchone()
+                try:
+                    # The exact refusal is still held by the idempotency writer. Never make it wait on intake.
+                    conn.execute("PRAGMA busy_timeout=0")
+                    _write_replay_commit_marker(replay, reached=False)
+                finally:
+                    conn.execute(f"PRAGMA busy_timeout={int(timeout_ms)}")
+                replay.commit_reached = False
+            replay.reclaimed_refusal = True
+    except (OSError, sqlite3.Error, RuntimeError) as error:
+        raise OpError(
+            "MUTATION_BUSY", "the service could not open a new attempt for the queued save",
+            "Nothing to do: the service tries the queued save again.",
+            details={"status": "retryable", "committed": False},
+        ) from error
+
+
+def mark_replay_reached_commit() -> None:
+    """Record, before a queued save's replay writes its first canonical byte, that it reached its commit.
+
+    The commit gates call this; outside a replay it does nothing. The first call of an attempt
+    writes `commit_reached` for the row's current replay identity. A marker that cannot be
+    written refuses the attempt as `MUTATION_BUSY` with `committed: false`, so nothing commits
+    and the drainer tries again: an unmarked commit could be replayed under a fresh identity
+    after a stop, and so land twice.
+    """
+    replay = _REPLAY.get()
+    if replay is None:
+        return
+    with replay.lock:
+        # A late worker can commit only if its replay recorded the marker before closing.
+        if replay.commit_reached:
+            return
+        try:
+            _mark_commit_reached(replay)
+        except Exception as error:
+            log.warning("write intake could not mark %s as reaching its commit", replay.claim.id, exc_info=True)
+            raise OpError(
+                "MUTATION_BUSY",
+                "the queued save could not record that it reached its commit, so nothing was written",
+                "Nothing to do: the service applies the queued save again.",
+                details={"status": "retryable", "committed": False},
+            ) from error
+        replay.commit_reached = True
+
+
+def _mark_uncertain(replay: _Replay) -> None:
+    """Mark an identity whose work may still commit; the requeue marks it again if this fails."""
+    with replay.lock:
+        if replay.commit_reached:
+            return
+        try:
+            _mark_commit_reached(replay)
+        except Exception:  # noqa: BLE001 - the requeue's own mark is the fallback
+            log.warning("write intake could not mark %s before its requeue", replay.claim.id, exc_info=True)
+            return
+        replay.commit_reached = True
+
+
+def _mark_commit_reached(replay: _Replay) -> None:
+    _write_replay_commit_marker(replay, reached=True)
+
+
+def _write_replay_commit_marker(replay: _Replay, *, reached: bool) -> None:
+    conn, claim = replay.conn, replay.claim
+    if replay.closed or conn is None:
+        raise RuntimeError("the replay has no open intake connection")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cursor = conn.execute(
+            "UPDATE intake SET commit_reached = ? WHERE id = ? AND generation = ? AND state = ?",
+            (int(reached), claim.id, claim.generation, APPLYING),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError("the queued save is no longer claimed by this replay")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+# --------------------------------------------------------------------------- drainers
+
+
+_DRAINERS: dict[Path, Drainer] = {}
+_DRAINERS_LOCK = threading.Lock()
+
+
+def drainer_for(vault_root: Any) -> Drainer | None:
+    try:
+        key = Path(vault_root).resolve()
+    except (TypeError, OSError):
+        return None
+    with _DRAINERS_LOCK:
+        return _DRAINERS.get(key)
+
+
+def prepare(vault_root: Path) -> Drainer:
+    """Keep durable retry checking available before an HTTP worker starts draining."""
+    key = Path(vault_root).resolve()
+    with _DRAINERS_LOCK:
+        drainer = _DRAINERS.get(key)
+        if drainer is None:
+            drainer = _DRAINERS[key] = Drainer(key)
+        return drainer
+
+
+def start(vault_root: Path) -> Drainer:
+    """Start this process's drainer for one vault."""
+    drainer = prepare(vault_root)
+    drainer.start()
+    return drainer
+
+
+def stop(vault_root: Path, *, worker: Drainer | None = None, timeout: float = 10.0) -> None:
+    """Stop the current drainer, or only the named worker when its owner asks."""
+    key = Path(vault_root).resolve()
+    with _DRAINERS_LOCK:
+        drainer = _DRAINERS.get(key)
+        if drainer is None or (worker is not None and drainer is not worker):
+            return
+        del _DRAINERS[key]
+    drainer.stop(timeout=timeout)
+
+
+def _note_finished(
+    vault_root: Path, origin: str | None, intake_id: str, expires_at: float | None, *, state: str,
+) -> None:
+    with _DRAINERS_LOCK:
+        drainer = _DRAINERS.get(Path(vault_root).resolve())
+    if drainer is not None:
+        drainer.note_finished(origin, intake_id, expires_at, state=state)
+
+
+def _note_failed(vault_root: Path) -> None:
+    with _DRAINERS_LOCK:
+        drainer = _DRAINERS.get(Path(vault_root).resolve())
+    if drainer is not None:
+        drainer.note_failed()
+
+
+def _owner_identity() -> tuple[str | None, Path]:
+    from . import writer_lease
+
+    store = writer_lease.get_manager().idempotency
+    return store.owner_id, store.state_dir
+
+
+def _owner_alive(owner: str | None, mine: str | None, state_dir: Path) -> bool:
+    from . import writer_lease
+
+    if owner is None:
+        return False
+    if owner == mine:
+        return True
+    return writer_lease._probe_owner_liveness(state_dir, owner)  # noqa: SLF001
+
+
+@dataclass(frozen=True)
+class _FinishedOrigin:
+    intake_id: str
+    state: str
+    retained_until: float
+
+
+@dataclass
+class _OriginFlight:
+    accepted: str | None = None
+    settled: set[str] = field(default_factory=set)
+
+
+class Drainer:
+    """The one thread that applies one vault's queued saves, taking turns between logins (`_claim_head`).
+
+    It also keeps the in-memory index that lets a save that never met contention skip the
+    store: the origins of open saves, and of finished saves while their original identity's
+    retry window lasts. The index is loaded once at start and kept current on acceptance
+    and finish.
+    """
+
+    def __init__(self, vault_root: Path) -> None:
+        self.vault_root = vault_root
+        self.capacity_limits = _AdmissionLimits.configured()
+        self._capacity_ready = False
+        self._capacity_retry_at = 0.0
+        self._kept_schema_ready = False
+        self._condition = threading.Condition()
+        self._stop = threading.Event()
+        #: The head wait lives in this drainer only: `stop` discards it, so a restart counts the wait again.
+        self._head_wait = _HeadWait()
+        self._thread: threading.Thread | None = None
+        self._starting = False
+        #: Open saves, or None while unknown: a store that could not be read counts as non-empty.
+        self._open: int | None = None
+        self._indexed = False
+        self._retry_indexes_needed = False
+        self._scope_index_needed = False
+        self._scope_retry_at = 0.0
+        self._scope_alias_check_at = 0.0
+        self._input_reclaim_at = 0.0
+        self._scope_alias_worker = threading.BoundedSemaphore(1)
+        self._retry_index_upgrade = threading.Lock()
+        self._open_origins: dict[str, str] = {}
+        self._finished_origins: dict[str, _FinishedOrigin] = {}
+        self._unresolved_origins: dict[str, str] = {}
+        self._unresolved_missing = False
+        self._terminal_coverage_from: float | None = None
+        #: Whether the intake may hold attachment receipts for `recover` mode to settle; None until a load reads it.
+        #: Only `accept` mode adds one, so a process in `recover` mode only ever learns that none are left.
+        self._source_receipts: bool | None = None
+        #: A resend waits for the previous send and can observe its acceptance across settlement.
+        self._accepting: dict[str, _OriginFlight] = {}
+        #: Acceptances between their durable insert and `note_accepted`.
+        self._inserting = 0
+        #: A store read repeats if a local origin changed while the read was in progress.
+        self._origin_revision = 0
+        #: A reply skips the store read for `unsettled_writes` only while a read under the current
+        #: failure revision found nothing unsettled and nothing is open. None at start, so the first
+        #: reply after a restart reads.
+        self._failure_revision = 0
+        self._settled_revision: int | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive() and not self._stop.is_set()
+
+    @property
+    def alive(self) -> bool:
+        """Whether the drainer thread still runs, a stopped drainer's replay in flight included."""
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> None:
+        with self._condition:
+            if self._starting or self.running or self._stop.is_set():
+                return
+            self._starting = True
+        try:
+            try:
+                self._load()
+            except Exception:  # noqa: BLE001 - draining can recover when the store becomes readable
+                log.warning("write intake could not read its store at start; the backlog is unknown", exc_info=True)
+            with self._condition:
+                if not self._stop.is_set():
+                    thread = threading.Thread(
+                        target=contextvars.Context().run, args=(self._loop,), name="exomem-write-intake", daemon=True,
+                    )
+                    thread.start()
+                    self._thread = thread
+        finally:
+            with self._condition:
+                self._starting = False
+
+    def stop(self, *, timeout: float) -> None:
+        self._stop.set()
+        self.notify()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+
+    def notify(self) -> None:
+        with self._condition:
+            self._condition.notify_all()
+
+    def note_failed(self) -> None:
+        with self._condition:
+            self._failure_revision += 1
+            self._settled_revision = None
+
+    def unsettled_revision(self) -> int | None:
+        """The failure revision a reply reads under, or None while nothing can be unsettled."""
+        with self._condition:
+            if self._settled_revision == self._failure_revision and self._open == 0:
+                return None
+            return self._failure_revision
+
+    def note_settled(self, revision: int) -> None:
+        with self._condition:
+            if self._failure_revision == revision:
+                self._settled_revision = revision
+
+    def backlog(self) -> int | None:
+        """Open saves, or None while the store has not been read."""
+        with self._condition:
+            return self._open
+
+    def _backlog_unsettled(self) -> bool:
+        # A save between its durable insert and its count is already queued: a later save waits behind it.
+        return self._open is None or self._open > 0 or self._inserting > 0
+
+    def has_backlog(self) -> bool:
+        with self._condition:
+            return self._backlog_unsettled()
+
+    def mark_scope_index_needed(self) -> None:
+        with self._condition:
+            self._scope_index_needed = True
+            self._condition.notify_all()
+
+    def prepare_retained_origins(self, deadline: float, *, work_deadline: float) -> None:
+        """Qualify a legacy store on its first save, before choosing a new execution."""
+        if not self._retry_indexes_needed:
+            return
+        from . import request_budget
+
+        budget = request_budget.current()
+        if budget is not None:
+            work_deadline = min(work_deadline, budget.deadline - request_budget.DELIVERY_RESERVE_SECONDS)
+        deadline = min(deadline, work_deadline)
+        try:
+            if not self._retry_index_upgrade.acquire(timeout=max(0.0, deadline - time.monotonic())):
+                raise TimeoutError("another save is preparing legacy receipts")
+            try:
+                if not self._retry_indexes_needed:
+                    return
+                # The intake wait bounds lock contention. A short wait must still allow the
+                # one-time build to finish after SQLite grants the transaction.
+                with _write(self.vault_root, deadline=deadline, work_deadline=work_deadline) as conn:
+                    _add_retry_indexes(conn)
+                self._load(expect_store=True, deadline=work_deadline)
+            finally:
+                self._retry_index_upgrade.release()
+        except Exception as error:  # noqa: BLE001 - an unreadable legacy receipt may already own this save
+            raise OpError("MUTATION_BUSY", "the earlier save receipts could not be checked",
+                          "Retry with the same idempotency key once the intake is available.",
+                          details={"status": "retryable", "committed": None}) from error
+
+    def enter(
+        self, origin: str, *, hold_known: bool = False, require_running: bool = False,
+    ) -> tuple[str, str] | None:
+        """Admit one send of the save with this origin, atomically.
+
+        While another send of the same save is in flight (waiting for the boundary or being
+        queued), wait for it. Then return the intake id and state when the save
+        is known, or mark this send in flight and return None; the caller ends that mark with
+        `end_accept`. A retry that found no receipt can take the mark even if the cache still names one.
+        """
+        from . import writer_lease
+
+        deadline = time.monotonic() + _ACCEPT_WAIT_SECONDS
+        budget = request_budget.current()
+        if budget is not None:
+            # Never wait past the time the caller can still receive a reply.
+            deadline = min(deadline, budget.deadline - request_budget.DELIVERY_RESERVE_SECONDS)
+        ceiling = save_answer.ceiling_deadline()
+        if ceiling is not None:
+            deadline = min(deadline, ceiling)
+        needs_slot = ceiling is not None and not save_answer.holds_entry_slot()
+        with ExitStack() as waiting, self._condition:
+            observed = None
+            while (flight := self._accepting.get(origin)) is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or self._stop.is_set():
+                    raise TimeoutError(f"a send of origin {origin[:12]} did not finish")
+                if needs_slot:
+                    login = save_answer.current_login()
+                    if not writer_lease._take_capture_waiter_slot(login):  # noqa: SLF001 - share the boundary wait cap
+                        raise TimeoutError("no slot to wait for the same save")
+                    waiting.callback(writer_lease._release_capture_waiter_slot, login)  # noqa: SLF001
+                    needs_slot = False
+                self._condition.wait(min(remaining, 1.0))
+                if flight.accepted is not None:
+                    observed = (flight.accepted, QUEUED)
+            if require_running and self._stop.is_set():
+                raise TimeoutError("the intake stopped before admitting the save")
+            known = observed or self._known(origin)
+            if known is None or hold_known:
+                self._accepting[origin] = _OriginFlight()
+            return known
+
+    def _known(self, origin: str) -> tuple[str, str] | None:
+        """The intake id and state of an open save or a finished save still in its retry window."""
+        intake_id = self._open_origins.get(origin)
+        if intake_id is not None:
+            return intake_id, QUEUED
+        unresolved = self._unresolved_origins.get(origin)
+        if unresolved is not None:
+            return unresolved, FAILED
+        finished = self._finished_origins.get(origin)
+        if finished is None:
+            return None
+        now = time.time()
+        if finished.retained_until <= now:
+            self._terminal_coverage_from = max(self._terminal_coverage_from or now, now)
+            del self._finished_origins[origin]
+            return None
+        return finished.intake_id, finished.state
+
+    def retained_origin(self, origin: str) -> tuple[str, str] | None:
+        with self._condition:
+            return self._known(origin)
+
+    def retry_index_may_miss(self, checked_at: float) -> bool:
+        """Durable unresolved effects and backward clock steps require an indexed lookup."""
+        with self._condition:
+            cutoff = self._terminal_coverage_from
+            return (not self._indexed or self._retry_indexes_needed or self._unresolved_missing
+                    or (cutoff is not None and checked_at < cutoff))
+
+    def begin_insert(self) -> None:
+        with self._condition:
+            self._inserting += 1
+
+    def end_insert(self) -> None:
+        with self._condition:
+            self._inserting -= 1
+            self._condition.notify_all()
+
+    def end_accept(self, origin: str) -> None:
+        with self._condition:
+            self._accepting.pop(origin, None)
+            self._condition.notify_all()
+
+    def note_accepted(self, origin: str | None, intake_id: str, *, legacy_alias: bool = False) -> None:
+        with self._condition:
+            self._origin_revision += 1
+            flight = self._accepting.get(origin) if origin is not None else None
+            if flight is not None:
+                flight.accepted = intake_id
+            if flight is None or intake_id not in flight.settled:
+                if self._open is not None:
+                    self._open += 1
+                if origin is not None:
+                    self._open_origins[origin] = intake_id
+            if legacy_alias:
+                self._scope_alias_check_at = 0.0
+            self._condition.notify_all()
+
+    def note_finished(self, origin: str | None, intake_id: str, expires_at: float | None, *, state: str) -> None:
+        now = time.time()
+        with self._condition:
+            self._origin_revision += 1
+            flight = self._accepting.get(origin) if origin is not None else None
+            if flight is not None:
+                flight.settled.add(intake_id)
+            if origin is not None and self._open_origins.get(origin) == intake_id:
+                del self._open_origins[origin]
+            if origin is not None and expires_at != float("inf") and self._unresolved_origins.get(origin) == intake_id:
+                # A give-up that queued again and then settled follows the retry window from now on.
+                del self._unresolved_origins[origin]
+            if origin is not None and expires_at == float("inf"):
+                if origin in self._unresolved_origins:
+                    self._unresolved_origins.pop(origin)
+                elif len(self._unresolved_origins) == _UNRESOLVED_CACHE_LIMIT:
+                    self._unresolved_origins.pop(next(iter(self._unresolved_origins)))
+                    self._unresolved_missing = True
+                self._unresolved_origins[origin] = intake_id
+                self._finished_origins.pop(origin, None)
+                return
+            previous_count = len(self._finished_origins)
+            self._finished_origins = {
+                key: value for key, value in self._finished_origins.items() if value.retained_until > now
+            }
+            if len(self._finished_origins) < previous_count or expires_at is not None and expires_at <= now:
+                self._terminal_coverage_from = max(self._terminal_coverage_from or now, now)
+            if origin is not None and expires_at is not None and expires_at > now:
+                previous = self._finished_origins.get(origin)
+                retained_until = expires_at if previous is None else max(expires_at, previous.retained_until)
+                self._finished_origins[origin] = _FinishedOrigin(intake_id, state, retained_until)
+
+    def _load(self, *, expect_store: bool = False, deadline: float | None = None) -> None:
+        """Read the open count and the origin index in one query."""
+        from . import write_intake_inputs as inputs
+
+        for _attempt in range(_STABLE_READ_ATTEMPTS):
+            with self._condition:
+                seen = self._origin_revision
+            now = time.time()
+            retry_indexes_needed = False
+            scope_index_needed = False
+            terminal_coverage_from = None
+            unresolved_origins: list[sqlite3.Row] = []
+            source_receipts = False
+            try:
+                with _store(self.vault_root, mode="read", deadline=deadline) as conn:
+                    _limit_sqlite_work(conn, deadline)
+                    source_receipts = inputs.has_source_receipts(conn)
+                    retry_indexes_needed = not _has_retry_index(conn)
+                    scope_index_needed = not write_intake_access.indexed(conn)
+                    rows = _load_origins(conn, now, include_failures=not retry_indexes_needed)
+                    unresolved_origins = _load_recent_unresolved(conn) if scope_index_needed else (
+                        write_intake_access.recent_unresolved(conn, _UNRESOLVED_CACHE_LIMIT + 1)
+                    )
+                    terminal_coverage_from = now
+            except FileNotFoundError:
+                if expect_store:
+                    raise
+                rows = []
+            open_count = 0
+            open_origins: dict[str, str] = {}
+            finished_origins: dict[str, _FinishedOrigin] = {}
+            # Sorting the selected rows preserves the expiry index scan and resolves legacy duplicates.
+            for row in sorted(rows, key=lambda receipt: receipt["seq"]):
+                if row["state"] not in _OPEN_STATES:
+                    expiry = row["retry_deadline"]
+                    previous = finished_origins.get(row["origin"])
+                    finished_origins[row["origin"]] = _FinishedOrigin(
+                        row["id"], row["state"], expiry if previous is None else max(expiry, previous.retained_until),
+                    )
+                    continue
+                open_count += 1
+                if row["origin"] is not None:
+                    open_origins[row["origin"]] = row["id"]
+            with self._condition:
+                if self._origin_revision != seen:
+                    continue
+                self._open, self._indexed = open_count, True
+                self._open_origins, self._finished_origins = open_origins, finished_origins
+                self._terminal_coverage_from = terminal_coverage_from
+                self._replace_unresolved_origins(unresolved_origins)
+                self._retry_indexes_needed = retry_indexes_needed
+                self._scope_index_needed = scope_index_needed
+                self._source_receipts = source_receipts
+                self._condition.notify_all()
+                return
+        raise RuntimeError("acceptances kept overlapping the intake index read")
+
+    def may_hold_source_receipts(self) -> bool:
+        """Whether `recover` mode has attachment receipts to settle; True while unknown, so none is skipped."""
+        with self._condition:
+            return self._source_receipts is not False
+
+    def note_no_source_receipts(self) -> None:
+        with self._condition:
+            self._source_receipts = False
+
+    def _replace_unresolved_origins(self, rows: list[sqlite3.Row]) -> None:
+        self._unresolved_origins = {
+            entry["origin"]: entry["id"] for entry in reversed(rows[:_UNRESOLVED_CACHE_LIMIT])
+            if entry["unresolved"] and entry["origin"] is not None
+        }
+        self._unresolved_missing = len(rows) > _UNRESOLVED_CACHE_LIMIT
+
+    def _refresh_open(self) -> None:
+        """Recount open saves read-only; a failed read keeps the last known count."""
+        if not self._indexed:
+            self._load()
+            return
+        for attempt in range(_STABLE_READ_ATTEMPTS):
+            with self._condition:
+                seen = self._origin_revision
+            try:
+                with _store(self.vault_root, mode="read") as conn:
+                    count = conn.execute(
+                        "SELECT COUNT(*) FROM intake WHERE state IN (?, ?)", _OPEN_STATES
+                    ).fetchone()[0]
+            except FileNotFoundError:
+                count = 0
+            with self._condition:
+                # An acceptance during the read may be missing from it; its own count stands.
+                if self._origin_revision == seen or attempt == _STABLE_READ_ATTEMPTS - 1:
+                    self._open = int(count) if self._origin_revision == seen else max(int(count), self._open or 0)
+                    self._condition.notify_all()
+                    return
+
+    def _loop(self) -> None:
+        backoff_failures = 0
+        while not self._stop.is_set():
+            capacity_retry = self._prepare_capacity()
+            scope_retry = self._prepare_scope_index()
+            alias_retry = self._prepare_scope_alias()
+            try:
+                due_in = self._drain_one()
+                backoff_failures = 0
+            except Exception:  # noqa: BLE001 - the drainer must outlive a store fault
+                log.warning("write intake drain pass failed", exc_info=True)
+                backoff_failures += 1
+                due_in = min(MAX_BACKOFF_SECONDS, FIRST_BACKOFF_SECONDS * 2**backoff_failures)
+            now = time.monotonic()
+            if now >= self._input_reclaim_at:
+                self._input_reclaim_at = now + _ATTACHMENT_RECLAIM_INTERVAL
+                _reclaim_source_inputs(self.vault_root)
+            if due_in is None:
+                continue
+            with self._condition:
+                if self._stop.is_set():
+                    return
+                if due_in != math.inf:
+                    self._condition.wait(min(due_in, capacity_retry, scope_retry, alias_retry))
+                elif self._open == 0:
+                    # Nothing open: an acceptance notifies this wait. Checked under the condition,
+                    # so an acceptance that came first is not missed.
+                    self._condition.wait(min(capacity_retry, scope_retry, alias_retry, _IDLE_RECHECK_SECONDS))
+
+    def _prepare_capacity(self) -> float:
+        """Enroll old retained inputs a short transaction at a time while they can still settle."""
+        from . import write_intake_capacity
+
+        now = time.monotonic()
+        if self._capacity_retry_at > now:
+            return self._capacity_retry_at - now
+        if not self._kept_schema_ready:
+            # The kept caps hold in every mode, so their totals are installed whether or not admission is capped.
+            try:
+                self._kept_schema_ready = _install_kept_schema(self.vault_root)
+            except (OSError, sqlite3.Error, OpError):
+                log.debug("write intake could not install the kept totals", exc_info=True)
+                self._capacity_retry_at = time.monotonic() + _SCOPE_INDEX_RETRY_SECONDS
+                return _SCOPE_INDEX_RETRY_SECONDS
+        if self.capacity_limits is None or self._capacity_ready:
+            return math.inf
+        try:
+            with _attachment_intake_schema(self.vault_root) as conn:
+                ready = write_intake_capacity.advance(conn, _OPEN_STATES)
+        except (OSError, sqlite3.Error, OpError, write_intake_capacity.CapacityNotReady):
+            log.debug("write intake could not enroll retained capacity", exc_info=True)
+            delay = _SCOPE_INDEX_RETRY_SECONDS
+        else:
+            if ready:
+                self._capacity_ready = True
+                return math.inf
+            delay = _SCOPE_BATCH_INTERVAL
+        self._capacity_retry_at = time.monotonic() + delay
+        return delay
+
+    def _prepare_scope_index(self) -> float:
+        """Give the scope projection a bounded turn, including while a save waits."""
+        with self._condition:
+            if not self._scope_index_needed or self._stop.is_set():
+                return math.inf
+            now = time.monotonic()
+            remaining = self._scope_retry_at - now
+            if remaining > 0:
+                return remaining
+        try:
+            work_deadline = now + _SCOPE_INDEX_LOCK_SECONDS + _SCOPE_BATCH_SECONDS
+            with _write(
+                self.vault_root, deadline=now + _SCOPE_INDEX_LOCK_SECONDS, work_deadline=work_deadline,
+            ) as conn:
+                ready = write_intake_access.ensure_index(conn)
+                if time.monotonic() >= work_deadline:
+                    raise TimeoutError("receipt scope batch deadline ended")
+        except Exception:  # noqa: BLE001 - derived index maintenance must not stop the only drainer
+            log.debug("receipt scope is not indexed yet", exc_info=True)
+            self._scope_retry_at = time.monotonic() + _SCOPE_INDEX_RETRY_SECONDS
+            return _SCOPE_INDEX_RETRY_SECONDS
+        self._scope_alias_check_at = 0.0
+        if not ready:
+            self._scope_retry_at = time.monotonic() + _SCOPE_BATCH_INTERVAL
+            return _SCOPE_BATCH_INTERVAL
+        try:
+            with self._condition:
+                seen = self._origin_revision
+            with _bounded_receipt_snapshot(self.vault_root) as conn:
+                unresolved_origins = write_intake_access.recent_unresolved(conn, _UNRESOLVED_CACHE_LIMIT + 1)
+        except (OSError, sqlite3.Error, RuntimeError, OpError):
+            # Keep the conservative overflow answer until the indexed lookup can replace it.
+            self._scope_retry_at = time.monotonic() + _SCOPE_INDEX_RETRY_SECONDS
+            return _SCOPE_INDEX_RETRY_SECONDS
+        with self._condition:
+            if self._origin_revision != seen:
+                self._scope_retry_at = time.monotonic() + _SCOPE_BATCH_INTERVAL
+                return _SCOPE_BATCH_INTERVAL
+            self._replace_unresolved_origins(unresolved_origins)
+            self._scope_index_needed = False
+            self._condition.notify_all()
+        return math.inf
+
+    def _prepare_scope_alias(self) -> float:
+        """Verify an alias without a write lock, or publish a bounded batch of its retry index."""
+        with self._condition:
+            remaining = self._scope_alias_check_at - time.monotonic()
+            if remaining > 0:
+                return remaining
+            if self._stop.is_set():
+                return math.inf
+            seen = self._origin_revision
+        pause = _SCOPE_BATCH_INTERVAL
+        try:
+            with _store(self.vault_root, mode="read", deadline=time.monotonic() + _SCOPE_INDEX_LOCK_SECONDS) as conn:
+                pending = write_intake_access.next_legacy_alias(conn)
+            if pending is None:
+                pause = _IDLE_RECHECK_SECONDS
+            elif pending["retry_at"] > time.time():
+                pause = min(pending["retry_at"] - time.time(), _SCOPE_INDEX_RETRY_SECONDS)
+            elif pending["family_scope"] is not None:
+                now = time.monotonic()
+                with _write(self.vault_root, deadline=now + _SCOPE_INDEX_LOCK_SECONDS,
+                            work_deadline=now + _SCOPE_INDEX_LOCK_SECONDS + _SCOPE_BATCH_SECONDS) as conn:
+                    write_intake_access.advance_legacy_alias(conn, pending["access_scope"])
+            else:
+                recorded = json.loads(pending["principal"])
+                try:
+                    deadline = time.monotonic() + _SCOPE_ALIAS_SECONDS
+                    status, family = request_budget.bounded_blocking_call(
+                        lambda: auth_sessions.legacy_receipt_family(restore_principal(recorded)),
+                        remaining=lambda: deadline - time.monotonic(), slots=self._scope_alias_worker, wait_for_slot=False,
+                    )
+                except TimeoutError:
+                    status, family = auth_sessions.OriginLogin.UNREADABLE, None
+                retry = time.time() + _SCOPE_INDEX_RETRY_SECONDS if status is auth_sessions.OriginLogin.UNREADABLE else None
+                now = time.monotonic()
+                with _write(self.vault_root, deadline=now + _SCOPE_INDEX_LOCK_SECONDS,
+                            work_deadline=now + _SCOPE_INDEX_LOCK_SECONDS + _SCOPE_BATCH_SECONDS) as conn:
+                    write_intake_access.settle_legacy_alias(conn, recorded, family, retry_at=retry)
+        except FileNotFoundError:
+            pause = _IDLE_RECHECK_SECONDS
+        except Exception:  # noqa: BLE001 - unreadable alias work must not stop the save drainer
+            log.debug("write intake could not derive a historic receipt alias", exc_info=True)
+            pause = _SCOPE_INDEX_RETRY_SECONDS
+        with self._condition:
+            if seen != self._origin_revision:
+                pause = _SCOPE_BATCH_INTERVAL
+            self._scope_alias_check_at = time.monotonic() + max(pause, _SCOPE_BATCH_INTERVAL)
+            self._condition.notify_all()
+        return max(pause, _SCOPE_BATCH_INTERVAL)
+
+    def _drain_one(self) -> float | None:
+        """Apply the next login's save if one is due.
+
+        Return seconds to wait, ``inf`` when nothing is open, or None to go again at once.
+        A drain pass with nothing open only reads the store.
+        """
+        if self.backlog() == 0:
+            self._refresh_open()
+            if self.backlog() == 0:
+                return math.inf
+        claimed = _with_store_retry(lambda: _claim_head(self.vault_root))
+        if claimed is None:
+            self._refresh_open()
+            return math.inf
+        if isinstance(claimed, float):
+            return claimed
+        _apply(self.vault_root, claimed, stop=self._stop, head_wait=self._head_wait)
+        self._refresh_open()
+        return None
+
+
+def _replay_identity(claim: _Claim) -> str:
+    return f"intake:{claim.id}" if claim.generation == 0 else f"intake:{claim.id}:{claim.generation}"
+
+
+def internal_replay(vault_root: Path | None, command: str, key: str | None) -> _Replay | None:
+    replay = _REPLAY.get()
+    if (replay is not None and replay.vault_root == vault_root and replay.claim.command == command
+            and key == _replay_identity(replay.claim)):
+        return replay
+    return None
+
+
+def _decoded(
+    row: sqlite3.Row,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None, dict[str, Any] | None]:
+    arguments = json.loads(row["arguments"])
+    principal = json.loads(row["principal"])
+    surface = json.loads(row["surface"]) if row["surface"] else None
+    inputs = json.loads(row["input_manifest"]) if "input_manifest" in row.keys() and row["input_manifest"] else None
+    if not isinstance(arguments, dict) or not isinstance(principal, dict) or not (
+        surface is None or isinstance(surface, dict)
+    ):
+        raise ValueError("a stored queued save is not a JSON object")
+    if inputs is not None and (row["command"] != "capture_source" or not isinstance(inputs, dict)):
+        raise ValueError("a stored intake attachment manifest does not belong to this save")
+    return arguments, principal, surface, inputs
+
+
+def _progress(row: sqlite3.Row) -> dict[str, Any] | None:
+    # An open attached Source row keeps the files that an earlier replay stored in `outcome`; settlement overwrites it.
+    try:
+        progress = json.loads(row["outcome"]) if row["outcome"] else None
+    except ValueError:
+        return None
+    return progress if isinstance(progress, dict) else None
+
+
+def _unproved_replay_effect(save: str = "queued save") -> OpError:
+    from . import write_intake_kept
+
+    help_text = (
+        "Check the original effect before submitting a new save."
+        if write_intake_kept.person_parts_on() else write_intake_kept.cloud_unknown_help(listed=False)
+    )
+    return OpError(
+        write_intake_access.UNKNOWN_EFFECT, f"the service could not prove the {save}'s commit outcome",
+        help_text,
+        details={"status": "uncertain", "committed": None},
+    )
+
+
+#: The partial index of open saves by their declared effect (`turn_effect`).
+_TURN_EFFECT_INDEX = "intake_open_effect"
+#: The one effect that a later save of another login may run before: an append neither creates what a later save
+#: could name nor changes what an earlier save expects. The values are `operation_entries.EffectKind`, a closed set.
+_OVERTAKEN_EFFECT = "append"
+#: The effects of a save that may run before earlier appends of other logins: it changes nothing they expect.
+_OVERTAKING_EFFECTS = frozenset({_OVERTAKEN_EFFECT, "create"})  # nosemgrep: ep-word-set -- values of the closed EffectKind schema enum.
+#: A claim's verdict on a login head whose row it ended failed: read that login's head again.
+_ENDED = object()
+#: Per vault: the login whose save the drainer claimed last. The next claim starts after it.
+_TURN_AFTER: dict[Path, str] = {}
+
+
+def _add_turn_effect(conn: sqlite3.Connection) -> bool:
+    """Give the store the turn-effect column and its index, in the caller's write transaction; True once present.
+
+    Rows written before the column have none, so they keep strict order with every other login's saves.
+    """
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?",
+                    (_TURN_EFFECT_INDEX,)).fetchone() is not None:
+        return True
+    if "turn_effect" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
+        conn.execute("ALTER TABLE intake ADD COLUMN turn_effect TEXT")
+    # Literal states: SQLite uses a partial index only for a query that repeats its predicate.
+    conn.execute(f"CREATE INDEX {_TURN_EFFECT_INDEX} ON intake(turn_effect, seq) "
+                 "WHERE state IN ('queued', 'applying')")
+    return True
+
+
+def turn_effect(command: Any, arguments: Mapping[str, Any]) -> str | None:
+    """The effect that the save's operation entry declares (`Custody.effect`), which orders it against other logins.
+
+    Read from the registry and the arguments alone, because acceptance runs inside the caller's answer budget. None
+    when the operation declares no custody: such a save keeps strict order. A save that may change a declaration
+    (`may_change_declaration`), such as an append that creates a collection or adds a field, counts as an update: a
+    later save of another login may name what it declares. So does an append that pins its container's version
+    (`Custody.pins`): another login's append there would make it refuse as stale.
+    """
+    from .commands import save_custody
+
+    try:
+        custody = save_custody(command, arguments)
+    except Exception:  # noqa: BLE001 - a save whose effect cannot be read keeps strict order
+        log.debug("write intake could not read a %s save's effect", getattr(command, "name", command), exc_info=True)
+        return None
+    if custody is None:
+        return None
+    if may_change_declaration(command, arguments) or custody.pinned(arguments):
+        return "update"
+    return custody.effect
+
+
+def _claim_head(vault_root: Path) -> _Claim | float | None:
+    """Claim the next save to apply. A float is the wait until one is due; None means nothing is open.
+
+    Logins take turns: the claim visits the logins that have open saves in key order after the login it
+    claimed last (`_TURN_AFTER`), and claims the first login head that is due and not held. A login head is that
+    login's oldest open save, so a login's own saves keep their order. A head is held while it is in back-off,
+    while the request that its receipt answers still runs here, while its refusal lookup has not answered, or
+    while it may not run before an earlier open save of another login (`_held_by_order`). Every claim reads index
+    entries per open login, never the backlog.
+
+    A save left applying by a live other process is that process's, and holds every claim, so two processes never
+    replay at once. Until the receipt-scope index is ready, saves apply in acceptance order across every login.
+    A row that does not decode keeps its arguments and the claim moves on. An earlier commit marker preserves its
+    unresolved effect. A save whose retained-refusal lookup keeps failing ends failed the same way.
+    """
+    mine, state_dir = _owner_identity()
+    now = time.time()
+    ended: list[tuple[str | None, str, float | None]] = []
+    claimed: _Claim | float | None = None
+    try:
+        with _write(vault_root) as conn:
+            claimed = _claim_in(conn, vault_root, mine, state_dir, now, _TURN_AFTER.get(vault_root), ended)
+    except FileNotFoundError:
+        return None
+    for origin, intake_id, expiry in ended:
+        _note_finished(vault_root, origin, intake_id, expiry, state=FAILED)
+    if ended:
+        _note_failed(vault_root)
+    return claimed
+
+
+def _claim_in(
+    conn: sqlite3.Connection, vault_root: Path, mine: str, state_dir: Path, now: float, turn_after: str | None,
+    ended: list[tuple[str | None, str, float | None]],
+) -> _Claim | float | None:
+    for row in conn.execute("SELECT owner FROM intake INDEXED BY intake_state WHERE state = ?", (APPLYING,)):
+        if row["owner"] != mine and _owner_alive(row["owner"], mine, state_dir):
+            return _OTHER_OWNER_POLL_SECONDS
+    _add_turn_effect(conn)
+    if not write_intake_access.indexed(conn):
+        while True:
+            row = conn.execute(
+                "SELECT * FROM intake WHERE state IN (?, ?) ORDER BY seq LIMIT 1", _OPEN_STATES
+            ).fetchone()
+            if row is None:
+                return None
+            verdict = _claim_row(conn, vault_root, row, mine, now, ended)
+            if verdict is not _ENDED:
+                return verdict
+    wait: float | None = None
+    visited: set[str] = set()
+    scope = _next_open_login(conn, turn_after)
+    while scope is not None and scope not in visited:
+        row = _login_head(conn, scope)
+        if row is None:
+            visited.add(scope)
+        elif _held_by_order(conn, row):
+            visited.add(scope)
+            # Untimed: the save that holds it applies on its own login's turn.
+            wait = _OTHER_OWNER_POLL_SECONDS if wait is None else wait
+        else:
+            verdict = _claim_row(conn, vault_root, row, mine, now, ended)
+            if verdict is _ENDED:
+                continue
+            if isinstance(verdict, _Claim):
+                _TURN_AFTER[vault_root] = scope
+                return verdict
+            visited.add(scope)
+            wait = verdict if wait is None else min(wait, verdict)
+        scope = _next_open_login(conn, scope)
+    # The oldest open save is never held by order, so a store with open saves has a timed wait.
+    return wait
+
+
+def _next_open_login(conn: sqlite3.Connection, after: str | None) -> str | None:
+    """The next login with an open save in key order after `after`, wrapping round; one index seek."""
+    # Literal states: SQLite uses the partial open-age index only for its own predicate.
+    seek = ("SELECT receipt_scope FROM intake_scoped_receipts INDEXED BY intake_receipt_open_age "
+            "WHERE state IN ('queued', 'applying') {} ORDER BY receipt_scope LIMIT 1")
+    if after is not None:
+        row = conn.execute(seek.format("AND receipt_scope > ?"), (after,)).fetchone()
+        if row is not None:
+            return row[0]
+    row = conn.execute(seek.format("")).fetchone()
+    return None if row is None else row[0]
+
+
+def _login_head(conn: sqlite3.Connection, scope: str) -> sqlite3.Row | None:
+    """The oldest open save of one login: one seek per open state on the scope index."""
+    heads = [conn.execute(
+        "SELECT seq FROM intake_scoped_receipts INDEXED BY intake_receipt_scope "
+        "WHERE receipt_scope = ? AND state = ? ORDER BY seq LIMIT 1", (scope, state),
+    ).fetchone() for state in _OPEN_STATES]
+    seqs = [head[0] for head in heads if head is not None]
+    return conn.execute("SELECT * FROM intake WHERE seq = ?", (min(seqs),)).fetchone() if seqs else None
+
+
+def _held_by_order(conn: sqlite3.Connection, head: sqlite3.Row) -> bool:
+    """Whether this login head may not run before the earlier open saves of other logins.
+
+    It may only when it is itself an append or a create, and every earlier open save is an append. A create could
+    make a page that a later save names, and an update, or a save of unknown effect, could change what an earlier
+    save expects or could depend on one. The head is its login's oldest open save, so every earlier open save
+    belongs to another login. Each check is one seek.
+    """
+    from .operation_entries import EffectKind
+
+    if head["turn_effect"] not in _OVERTAKING_EFFECTS:
+        earlier = conn.execute("SELECT 1 FROM intake INDEXED BY intake_state "
+                               "WHERE state IN ('queued', 'applying') AND seq < ? LIMIT 1", (head["seq"],))
+        return earlier.fetchone() is not None
+    for effect in (None, *(kind for kind in get_args(EffectKind) if kind != _OVERTAKEN_EFFECT)):
+        match = "turn_effect = ?" if effect is not None else "turn_effect IS NULL"
+        earlier = conn.execute(
+            f"SELECT 1 FROM intake INDEXED BY {_TURN_EFFECT_INDEX} "
+            f"WHERE {match} AND seq < ? AND state IN ('queued', 'applying') LIMIT 1",
+            (*((effect,) if effect is not None else ()), head["seq"]),
+        )
+        if earlier.fetchone() is not None:
+            return True
+    return False
+
+
+def _claim_row(
+    conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, mine: str, now: float,
+    ended: list[tuple[str | None, str, float | None]],
+) -> _Claim | float | object:
+    """Claim one login head: the claim, the wait while it is held, or `_ENDED` when the row was ended failed."""
+    if _receipt_request_runs(row["id"]):
+        # The request that this receipt answers for still runs here and settles it (`OpenReceipt`).
+        return _RUNNING_RECEIPT_POLL_SECONDS
+    if row["state"] == QUEUED and row["next_attempt_at"] > now:
+        return max(0.05, row["next_attempt_at"] - now)
+    try:
+        arguments, principal, surface, inputs = _decoded(row)
+    except (TypeError, ValueError) as error:
+        log.warning("write intake save %s does not decode", row["id"], exc_info=True)
+        failure = (_unproved_replay_effect().as_public_dict() if row["commit_reached"]
+                   else {"code": "INTERNAL", "message": type(error).__name__})
+        expiry = conn.execute(
+            "UPDATE intake SET state = ?, owner = NULL, error_code = ?, error = ?, updated_at = ?, "
+            "finished_at = ? WHERE id = ? "
+            f"RETURNING {write_intake_access.retry_deadline_sql()}",
+            (FAILED, failure["code"], _json(failure), now, now, row["id"]),
+        ).fetchone()[0]
+        ended.append((row["origin"], row["id"], expiry))
+        return _ENDED
+    generation = int(row["generation"])
+    if row["state"] == APPLYING and not row["commit_reached"]:
+        # No attempt under this replay identity reached the commit gate, so none wrote a
+        # canonical byte. The attempt that left the row applying may still hold the
+        # identity pending under a dead owner, which the idempotency store keeps as
+        # outcome-unknown for good; a fresh identity replays the save instead of leaving
+        # it stuck. `commit_reached` is sticky per identity, so an identity that ever
+        # reached its commit (and so may have committed) is never abandoned this way.
+        # An attempt that stopped after its refusal was retained keeps the identity, so
+        # the replay reports that refusal instead of running the save again.
+        try:
+            retained = _retained_refusal(vault_root, row["id"], generation)
+        except (OSError, sqlite3.Error, RuntimeError, OpError):
+            log.warning("write intake could not check save %s for a retained refusal", row["id"], exc_info=True)
+            if not _refusal_lookup_keeps_failing(vault_root, row["id"], generation):
+                return _OTHER_OWNER_POLL_SECONDS
+            ended.append(_end_unchecked_save(conn, row, now))
+            return _ENDED
+        if retained is None:
+            return _OTHER_OWNER_POLL_SECONDS
+        _refusal_lookup_answered(vault_root, row["id"], generation)
+        if not retained:
+            generation += 1
+    conn.execute(
+        "UPDATE intake SET state = ?, owner = ?, attempts = attempts + 1, updated_at = ?, "
+        "commit_reached = CASE WHEN generation = ? THEN commit_reached ELSE 0 END, "
+        "generation = ? WHERE id = ?",
+        (APPLYING, mine, now, generation, generation, row["id"]),
+    )
+    return _Claim(
+        id=row["id"],
+        command=row["command"],
+        arguments=arguments,
+        principal=principal,
+        surface=surface,
+        attempts=int(row["attempts"]) + 1,
+        generation=generation,
+        origin=row["origin"],
+        origin_ttl=row["origin_ttl"],
+        commit_reached=bool(row["commit_reached"]) and generation == row["generation"],
+        inputs=inputs,
+        replay_key=row["replay_key"] if "replay_key" in row.keys() else None,
+        replay_digest=row["replay_digest"] if "replay_digest" in row.keys() else None,
+        progress=_progress(row) if inputs is not None else None,
+        requeued_refusal=row["error_code"] if row["state"] == QUEUED and not row["commit_reached"] else None,
+        unverified="unverified_login" in row.keys() and row["unverified_login"] is not None,
+    )
+
+
+def command_named(name: str) -> Any:
+    from .commands import PRODUCT_COMMANDS
+
+    for command in PRODUCT_COMMANDS:
+        if command.name == name:
+            return command
+    return None
+
+
+def _apply(
+    vault_root: Path, claim: _Claim, *, stop: threading.Event | None = None, head_wait: _HeadWait | None = None,
+) -> None:
+    """Replay one claimed save in a fresh context and record its outcome."""
+    contextvars.Context().run(_apply_in_context, vault_root, claim, stop, head_wait)
+
+
+def _apply_in_context(
+    vault_root: Path, claim: _Claim, stop: threading.Event | None = None, head_wait: _HeadWait | None = None,
+) -> None:
+    outcome = _replay(vault_root, claim, stop=stop)
+    requeued = False
+    if outcome[0] == APPLIED and (busy := _busy_source_files(claim, outcome[1])):
+        progress = _source_progress(outcome[1], busy, _RETRYING_FILE_REASON)
+        requeued = _with_store_retry(lambda: _requeue_source_rest(vault_root, claim, progress, head_wait=head_wait))
+        if not requeued:
+            cause = outcome[1]["files"][busy[0]].get("code") or "MUTATION_BUSY"
+            _with_store_retry(lambda: _give_up_source_rest(vault_root, claim, outcome[1], busy, cause))
+    elif outcome[0] == APPLIED and (incomplete := _incomplete_save(
+        claim.arguments, outcome[1], attached_source=claim.inputs is not None,
+    )) is not None:
+        _with_store_retry(lambda: _finish_failed(vault_root, claim, INCOMPLETE_SAVE, incomplete, effect_proved=True))
+    elif outcome[0] == APPLIED:
+        _with_store_retry(lambda: _finish_applied(vault_root, claim, outcome[1]))
+        _prune_applied(vault_root)
+    elif outcome[0] == QUEUED:
+        proved_no_effect = len(outcome) == 3 and outcome[2] is True
+        requeued = _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], head_wait=head_wait,
+                                                      proved_no_effect=proved_no_effect))
+        if not requeued:
+            _with_store_retry(lambda: _finish_gave_up(vault_root, claim, outcome[1], proved_no_effect=proved_no_effect))
+    elif claim.progress is not None and not isinstance(outcome[2].get("files"), list):
+        _with_store_retry(lambda: _finish_failed_pass(vault_root, claim, outcome))
+    else:
+        _with_store_retry(lambda: _finish_failed(vault_root, claim, *outcome[1:]))
+    if head_wait is not None and not requeued:
+        head_wait.forget(claim)
+
+
+def _finish_failed_pass(vault_root: Path, claim: _Claim, outcome: tuple[Any, ...]) -> None:
+    """Settle a later pass of a partly stored batch that failed as a whole, naming each file."""
+    status = write_intake_access.failure_commit_status(outcome[2])
+    # Earlier passes proved the files they stored. This pass wrote nothing when it rolled back, says it committed
+    # nothing, or recorded its own refusal without its commit gate marking it; a refusal that leaves `committed`
+    # out is common, so the gate's marker, not that field, decides.
+    proved = status is False or (len(outcome) > 3 and (
+        bool(outcome[3]) or (status is None and not _commit_marked(vault_root, claim))))
+    _finish_failed(vault_root, claim, *_failed_with_progress(claim, outcome[1], outcome[2], proved=proved),
+                   *outcome[3:], effect_proved=proved)
+
+
+def _commit_marked(vault_root: Path, claim: _Claim) -> bool:
+    """Whether the claim's current attempt reached its commit gate, from the marker the gate wrote.
+
+    The gate refuses to mark a closed replay, so once the replay returned the marker is final.
+    """
+    with _store(vault_root, mode="read") as conn:
+        marker = conn.execute("SELECT commit_reached FROM intake WHERE id = ? AND generation = ?",
+                              (claim.id, claim.generation)).fetchone()
+    return claim.commit_reached if marker is None else bool(marker["commit_reached"])
+
+
+def _busy_source_files(claim: _Claim, result: Any) -> list[int]:
+    """The positions of kept files that the boundary refused in a Source reply that names every requested file."""
+    if claim.inputs is None or not isinstance(result, Mapping):
+        return []
+    requested, files = claim.arguments.get("files"), result.get("files")
+    if not isinstance(requested, list) or not isinstance(files, list) or len(files) != len(requested) or not all(
+        isinstance(file, Mapping) for file in files
+    ):
+        return []
+    kept = {item.get("index") for item in claim.inputs.get("files", ()) if isinstance(item, Mapping)}
+    return [index for index, file in enumerate(files)
+            if index in kept and file.get("outcome") == "failed" and file.get("code") in ACCEPTED_REFUSALS]
+
+
+def _source_progress(
+    result: Mapping[str, Any], busy: Sequence[int], reason: str, code: str | None = None,
+) -> dict[str, Any]:
+    """The bounded Source reply whose busy files name what happens to them now."""
+    progress = _bounded_outcome(result, attached_source=True)
+    files = [dict(file) for file in progress["files"]]
+    for index in busy:
+        files[index]["reason"] = reason
+        if code is not None:
+            files[index]["code"] = code
+    return {**progress, "files": files}
+
+
+def _requeue_source_rest(
+    vault_root: Path, claim: _Claim, progress: Mapping[str, Any], *, head_wait: _HeadWait | None = None,
+) -> bool:
+    """Queue the busy files of a partly stored batch under a new identity; False once the head wait has passed.
+
+    The stored files' identity is settled and their outcomes ride on the row, so the next replay commits only the
+    refused files and never writes a second Source for a stored one. The head wait counts as `_requeue` counts it
+    and follows the save into the new generation, so the batch's partial passes share one wait.
+    """
+    if head_wait is not None and head_wait.held_for(claim) >= head_wait_seconds():
+        return False
+    delay = min(MAX_BACKOFF_SECONDS, FIRST_BACKOFF_SECONDS * 2 ** max(0, claim.attempts - 1))
+    now = time.time()
+    with _write(vault_root) as conn:
+        # A replay key named the identity that just settled; the rest replays under the row's own next identity.
+        settled_key = ", replay_key = NULL, replay_digest = NULL" if claim.replay_key is not None else ""
+        moved = conn.execute(
+            "UPDATE intake SET state = ?, owner = NULL, updated_at = ?, next_attempt_at = ?, error_code = ?, "
+            f"outcome = ?, generation = generation + 1, commit_reached = 0{settled_key} "
+            "WHERE id = ? AND state = ? AND generation = ?",
+            (QUEUED, now, now + delay, "MUTATION_BUSY", _report_json(dict(progress)), claim.id, APPLYING,
+             claim.generation),
+        ).rowcount
+    if moved and head_wait is not None:
+        head_wait.follow(claim, claim.generation + 1)
+    return True
+
+
+def saved_without_reply() -> dict[str, Any]:
+    """The reply for a save that committed after its result was lost (`writer_lease._PostCommitOutcomeUncertain`)."""
+    return {
+        "user_summary": "Saved. Its reply was not recorded, so this answer cannot show the saved page.",
+        "committed": True,
+        "mutated": True,
+        "reply_recorded": False,
+    }
+
+
+def _incomplete_save(
+    arguments: Mapping[str, Any], result: Any, *, attached_source: bool = False,
+) -> dict[str, Any] | None:
+    """The failure of an applied save whose reply names rows or files it did not apply, else None.
+
+    Such a save fails with its arguments kept; settling it `applied` would drop the content it did not save.
+    The reply's `unapplied` stays in the failure when the rest of the reply outgrows the receipt budget.
+    """
+    from .mutation_terminal import unapplied_projection
+
+    unapplied = unapplied_projection(result.get("unapplied")) if isinstance(result, Mapping) else None
+    if unapplied is None:
+        return None
+    outcome = _bounded_outcome(result, attached_source=attached_source)
+    lost = unapplied["count"]
+    if (files := _stored_files(result)) is not None:
+        stored, total = files
+        kept = " Dismiss this receipt to free the copies it keeps." if attached_source else ""
+        return {**outcome, "code": INCOMPLETE_SAVE,
+                "message": f"the service stored {stored} of {total} files; {lost} failed",
+                "remediation": f"Fix what each failed file's refusal names and send only those files again.{kept}",
+                "committed": stored > 0, "unapplied": unapplied}
+    rows = arguments.get("rows")
+    total = len(rows) if isinstance(rows, list) else lost
+    left_out = f"{lost} of {total} rows {'was' if lost == 1 else 'were'} not saved"
+    if result.get("committed") is True:
+        return {**outcome, "code": INCOMPLETE_SAVE, "message": left_out,
+                "remediation": "Fix the rows that `unapplied` names, using each row's outcome, and send only those again.",
+                "committed": True, "unapplied": unapplied}
+    return {**outcome, "code": INCOMPLETE_SAVE, "message": f"nothing was saved; {left_out}",
+            "remediation": "Fix the rejected rows that `unapplied` names, using each row's outcome, and send the save again.",
+            "committed": result.get("committed") if type(result.get("committed")) is bool else None,
+            "unapplied": unapplied}
+
+
+def _all_source_files_failed(claim: _Claim, result: Any) -> bool:
+    """Only a complete per-file refusal proves that this Source saved no supplied file."""
+    if claim.command != "capture_source" or not isinstance(result, Mapping):
+        return False
+    requested, files, summary = claim.arguments.get("files"), result.get("files"), result.get("summary")
+    return (isinstance(requested, list) and isinstance(files, list) and isinstance(summary, Mapping)
+            and 0 < len(requested) == len(files) == summary.get("failed")
+            and summary.get("stored") == 0 and not summary.get("already_stored")
+            and all(isinstance(file, Mapping) and file.get("outcome") == "failed" for file in files))
+
+
+def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = None) -> tuple[Any, ...]:
+    """Run one replay and return its outcome, including any proved rollback.
+
+    Every step from the command lookup to the dispatcher sits in one try, so any error ends
+    in a recorded outcome and the row never stays applying behind the queue.
+    """
+    from . import auth_sessions, cli_ops, mutation_journal
+    from .writer_lease import StoredRefusal, result_lost
+
+    replay = _Replay(vault_root, claim, commit_reached=claim.commit_reached, stop=stop)
+    token = _REPLAY.set(replay)
+    stack = ExitStack()
+    try:
+        command = command_named(claim.command)
+        if command is None:
+            raise OpError("INTAKE_COMMAND_UNKNOWN", f"no command named {claim.command}",
+                          "Send the save again through a current tool.")
+        principal = stack.enter_context(replay_scope(claim.principal))
+        login = login_state(principal)
+        if login is auth_sessions.OriginLogin.UNREADABLE:
+            return (QUEUED, LOGIN_UNREADABLE)
+        if login is auth_sessions.OriginLogin.NOT_VALID:
+            if claim.commit_reached:
+                raise _unproved_replay_effect()
+            return (FAILED, LOGIN_REVOKED, {
+                "code": LOGIN_REVOKED,
+                "message": ("the service could not verify the login that sent this save when it arrived, and found "
+                            "the login not valid before the save ran, so it did not apply it" if claim.unverified
+                            else "the login that sent this save has ended, so the service did not apply it"),
+                "remediation": "Sign in again and send the save again with its arguments below.",
+                "committed": False,
+            })
+        descriptor = restore_surface(claim.surface, command.name)
+        if command.needs_schema:
+            from . import schema as schema_module
+
+            injected: tuple[Any, ...] = (vault_root, schema_module.load_source_schema(vault_root))
+        else:
+            injected = (vault_root,)
+        if claim.inputs is not None:
+            from .write_intake_inputs import remaining_attempt, source_attempt
+
+            stack.enter_context(source_attempt(vault_root, remaining_attempt(claim.inputs, claim.progress)))
+        try:
+            replay.conn = stack.enter_context(_store(vault_root, mode="write"))
+        except Exception:  # noqa: BLE001 - without its marker connection the replay waits for the next pass
+            log.warning("write intake could not open its store for the replay of %s", claim.id, exc_info=True)
+            return (QUEUED, "MUTATION_BUSY")
+        result = invoke_in_background(
+            principal,
+            descriptor,
+            command,
+            *injected,
+            idempotency_key=_replay_identity(claim),
+            public_idempotency_key=None,
+            idempotency_principal_scope=principal.audience_id,
+            # Receipts require a UUID request id; one per attempt, derived from the save.
+            mutation_request_id=str(uuid.uuid5(_REQUEST_NAMESPACE, f"{claim.id}:{claim.attempts}")),
+            **claim.arguments,
+        )
+        if _all_source_files_failed(claim, result):
+            from .write_intake_inputs import compact_source_outcome
+
+            code = "MUTATION_OUTCOME_UNKNOWN" if replay.commit_reached else "SOURCE_ATTACHMENTS_FAILED"
+            return (FAILED, code, {
+                "code": code,
+                "message": ("the service could not prove which attachments were stored" if replay.commit_reached
+                            else "no supplied attachment was stored"),
+                "remediation": ("Check the saved Source before retrying." if replay.commit_reached else
+                                "Check the file refusals before retrying. For an expired link, obtain a fresh one."),
+                "committed": None if replay.commit_reached else False,
+                **compact_source_outcome(result),
+            })
+    except Exception as error:  # noqa: BLE001 - every replay ends in a recorded outcome
+        if result_lost(error):
+            # The claim recorded the commit after its result was lost; no retry can recover that result.
+            return (APPLIED, saved_without_reply())
+        refusal = cli_ops.public_refusal(error)
+        code = str(refusal.get("code")) if refusal else "INTERNAL"
+        proved_retry = replay.proved_retry_refusal is not None and any(
+            cause is replay.proved_retry_refusal for cause in mutation_journal._causes(error)
+        )
+        if code in RETRY_REFUSALS:
+            if code in UNCERTAIN_REFUSALS:
+                # Before the replay closes: its work may still commit late, and must find the mark.
+                _mark_uncertain(replay)
+            elif proved_retry:
+                return (QUEUED, code, True)
+            return (QUEUED, code)
+        if (
+            stop is not None and stop.is_set() and refusal is not None
+            and refusal.get("committed") is False and refusal.get("status") == "retryable"
+        ):
+            # The stop ended a wait the save needed, such as episode reference re-planning: the
+            # refusal proves nothing committed, so the save stays queued for the next process.
+            return (QUEUED, code, proved_retry)
+        # A stored refusal states what its first attempt left: that attempt refused before any commit.
+        rolled_back = isinstance(error, StoredRefusal) or (
+            (not claim.commit_reached or replay.reclaimed_refusal) and replay.rolled_back_error is error
+        )
+        reported_commit = write_intake_access.failure_commit_status(refusal) is True
+        cleanup_failure = code == write_intake_access.COMMITTED_FAILURE_CODE
+        commit_proved = reported_commit and (not cleanup_failure or replay.requested_commit_confirmed)
+        unproved_cleanup = cleanup_failure and reported_commit and not commit_proved
+        if unproved_cleanup or (replay.commit_reached and not rolled_back and not commit_proved):
+            if not unproved_cleanup and (
+                retained := _retained_refusal_payload(vault_root, claim.id, claim.generation)
+            ) is not None:
+                # The commit gate marks an attempt before validation, so the marker alone proves nothing. The
+                # refusal stored for this receipt and generation was raised before any effect: the save failed.
+                return (FAILED, str(retained["code"]), retained, True)
+            # A prerequisite or pre-dispatch failure cannot prove the requested write committed.
+            unknown = _unproved_replay_effect()
+            public = unknown.as_public_dict()
+            if unproved_cleanup:
+                public["diagnostics"] = {"recorded_refusal": refusal}
+            return (FAILED, unknown.code, public)
+        if refusal is None:
+            log.warning("write intake replay of %s failed", claim.command, exc_info=True)
+            refusal = {"code": "INTERNAL", "message": type(error).__name__}
+        elif refusal.get("committed") is None and (rolled_back or not replay.commit_reached):
+            # A "CODE: reason" refusal carries no commit state. It rolled back, or its replay never reached the
+            # commit gate, so the stored failure says that nothing was written.
+            refusal = {**refusal, "committed": False}
+        return (FAILED, code, refusal, rolled_back, cleanup_failure and commit_proved)
+    finally:
+        with replay.lock:
+            replay.closed = True
+            stack.close()
+        _REPLAY.reset(token)
+    return (APPLIED, result)
+
+
+@contextmanager
+def _nothing() -> Iterator[None]:
+    yield
+
+
+_REPLAYED_LOGIN: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "exomem_replayed_login", default=None
+)
+
+
+@contextmanager
+def replay_scope(record: Mapping[str, Any]) -> Iterator[Any]:
+    """Restore a stored save's principal for its replay, with the login that its request proved.
+
+    A replay has no verifier, so `auth_sessions.current_receipt_family` finds no login family.
+    The record's `receipt_family` keeps the save on its login's connection
+    (`collection_store.runtime._request_connection`); a record from before receipt families has
+    none, so its replay keys on its origin session. The write intake's replay and the import filer
+    both restore through here, so neither restores without the binding. A context variable, not a
+    principal field: signed tokens and stored records carry `asdict(principal)`.
+    """
+    token = _REPLAYED_LOGIN.set(record.get("receipt_family"))
+    try:
+        yield restore_principal(record)
+    finally:
+        _REPLAYED_LOGIN.reset(token)
+
+
+def replayed_login() -> str | None:
+    """The login family of the save that this context replays, or None outside a replay."""
+    return _REPLAYED_LOGIN.get()
+
+
+@contextmanager
+def background_call(principal: Any, descriptor: Any) -> Iterator[None]:
+    """Bind what a command needs when a background thread calls it for a stored principal.
+
+    The write intake's replay and the import filer both run a command as the owner who asked for it,
+    long after that request ended; they share this binding so that neither drifts from the other.
+    """
+    from . import capabilities, writer_lease
+    from .governance import principal as principal_module
+
+    with (
+        principal_module.request_scope(principal),
+        capabilities.active_surface(descriptor) if descriptor is not None else _nothing(),
+        principal_module.invocation_scope(),
+        writer_lease.caller_holds_no_request_worker(),
+    ):
+        yield
+
+
+def invoke_in_background(principal: Any, descriptor: Any, command: Any, /, *args: Any, **kwargs: Any) -> Any:
+    """Run one command for a stored principal from a background thread, bound as `background_call` binds it."""
+    from . import writer_lease
+
+    with background_call(principal, descriptor):
+        return writer_lease.invoke_command(command, *args, **kwargs)
+
+
+class _HeadWait:
+    """How long retryable refusals have held each save in this run, on the monotonic clock.
+
+    The monotonic clock stops while the machine sleeps, and a restart builds a new drainer, so neither
+    a sleep nor downtime counts. Logins take turns, so several held saves alternate: each keeps its own
+    entry, and a save of another login claimed between two attempts never restarts this save's wait.
+    """
+
+    def __init__(self) -> None:
+        #: (first sighting, last sighting) of each held save's attempt generation.
+        self._held: dict[tuple[str, int], tuple[float, float]] = {}
+
+    def held_for(self, claim: _Claim) -> float:
+        """Seconds since this run first saw this attempt generation of the save held; 0 the first time."""
+        key, now = (claim.id, claim.generation), time.monotonic()
+        # An entry not seen for longer than a head wait and the longest backoff left by another route. Age
+        # from the first sighting would also drop a save still being retried whose attempts are far apart,
+        # and restart its wait, so it would never give up.
+        stale = now - 2 * head_wait_seconds() - MAX_BACKOFF_SECONDS
+        for old in [old for old, (_, seen) in self._held.items() if seen < stale]:
+            del self._held[old]
+        since = self._held.get(key, (now, now))[0]
+        self._held[key] = (since, now)
+        return now - since
+
+    def follow(self, claim: _Claim, generation: int) -> None:
+        """Keep the wait running when the save's own partial retry moves it to `generation`.
+
+        A resend that queues a gave-up save at the tail also takes a new generation, and there the wait starts again.
+        """
+        sighted = self._held.pop((claim.id, claim.generation), None)
+        if sighted is not None:
+            self._held[(claim.id, generation)] = sighted
+
+    def forget(self, claim: _Claim) -> None:
+        """The save left the drainer applied or failed."""
+        self._held.pop((claim.id, claim.generation), None)
+
+
+def _requeue(
+    vault_root: Path, claim: _Claim, code: str, *, head_wait: _HeadWait | None = None, proved_no_effect: bool = False,
+) -> bool:
+    """Queue the claim again after a retryable refusal; False, leaving it applying, once the head wait has passed.
+
+    Only the drainer passes `head_wait`; a direct replay without one never gives up.
+    """
+    if head_wait is not None and head_wait.held_for(claim) >= head_wait_seconds():
+        return False
+    delay = min(MAX_BACKOFF_SECONDS, FIRST_BACKOFF_SECONDS * 2 ** max(0, claim.attempts - 1))
+    now = time.time()
+    with _write(vault_root) as conn:
+        conn.execute(
+            "UPDATE intake SET state = ?, owner = NULL, updated_at = ?, next_attempt_at = ?, error_code = ?, "
+            "commit_reached = CASE WHEN ? THEN 1 WHEN ? THEN 0 ELSE commit_reached END "
+            "WHERE id = ? AND state = ? AND generation = ?",
+            (QUEUED, now, now + delay, code, code in UNCERTAIN_REFUSALS, proved_no_effect,
+             claim.id, APPLYING, claim.generation),
+        )
+    return True
+
+
+def _finish_gave_up(vault_root: Path, claim: _Claim, code: str, *, proved_no_effect: bool = False) -> None:
+    """Record a give-up from the commit marker as the attempt left it; the attempt can set it after the claim."""
+    if code in UNCERTAIN_REFUSALS or (not proved_no_effect and _commit_marked(vault_root, claim)):
+        unknown = _unproved_replay_effect()
+        failure = unknown.code, unknown.as_public_dict()
+        if claim.progress is not None:
+            failure = _failed_with_progress(claim, *failure, proved=False)
+        _finish_failed(vault_root, claim, *failure)
+        return
+    if claim.progress is not None:
+        # The retry wrote nothing, so the earlier replay's reply is still each file's outcome.
+        _give_up_source_rest(vault_root, claim, claim.progress, _busy_source_files(claim, claim.progress), code)
+        return
+    # With no effect, the retry binding stays open until the owner dismisses the save, so the text holds after any wait.
+    _finish_failed(vault_root, claim, code, _gave_up(code), keep_binding=True, effect_proved=proved_no_effect)
+
+
+def _gave_up(code: str) -> dict[str, Any]:
+    """The failure of a save with no effect that retryable refusals held at the head of the queue past the head wait."""
+    held = "could not verify the login that sent this save" if code == LOGIN_UNREADABLE else "retried this save"
+    return {
+        "code": code,
+        "message": f"the service {held} for {_head_wait_text()} and gave up so the saves waiting for it can run",
+        "remediation": "Send the same save again once the service is available. It queues again under this reference.",
+        "committed": False,
+    }
+
+
+def _head_wait_text() -> str:
+    wait = head_wait_seconds()
+    return f"{round(wait / 60)} minute(s)" if wait >= 120 else f"{round(wait)} second(s)"
+
+
+def _give_up_source_rest(
+    vault_root: Path, claim: _Claim, result: Mapping[str, Any], busy: Sequence[int], cause: str,
+) -> None:
+    """Fail a partly stored batch at the end of its head wait, naming each file.
+
+    The row keeps the reply as its progress and its retry binding until it is dismissed, so a matching resend
+    queues the batch again and replays only the files that no attempt stored.
+    """
+    progress = _source_progress(result, busy, _RETRYING_FILE_REASON)
+    _finish_failed(vault_root, claim, *_gave_up_source_rest(result, busy, cause), keep_binding=True,
+                   effect_proved=True, progress=progress)
+
+
+def _gave_up_source_rest(result: Mapping[str, Any], busy: Sequence[int], cause: str) -> tuple[str, dict[str, Any]]:
+    """The failure of a partly stored batch whose busy files the boundary still refused at the end of the head wait."""
+    return _incomplete_batch(
+        cause, _source_progress(result, busy, _GAVE_UP_FILE_REASON),
+        f"it retried the rest for {_head_wait_text()} and gave up so the saves waiting for it can run",
+        "Send the same save again to retry the files that failed on this receipt, "
+        "or dismiss this receipt to free the copies it keeps.",
+    )
+
+
+def _failed_with_progress(
+    claim: _Claim, code: str, refusal: Mapping[str, Any], *, proved: bool,
+) -> tuple[str, dict[str, Any]]:
+    """A later pass's failure of a partly stored batch, naming each file, with the pass's own code as its cause.
+
+    The files that earlier passes stored stay named. The rest were not stored when this pass `proved` that it
+    wrote nothing; otherwise every file this pass sent again has an unconfirmed outcome.
+    """
+    earlier = claim.progress or {}
+    if proved:
+        return _incomplete_batch(
+            code, _source_progress(earlier, _busy_source_files(claim, earlier), _UNSTORED_FILE_REASON),
+            f"the rest failed: {refusal.get('message')}",
+            (f"{refusal.get('remediation') or ''} Name only the files that failed when you send them "
+             "again, and dismiss this receipt to free the copies it keeps.").strip(),
+        )
+    from .write_intake_inputs import retried_positions
+
+    # The pass retried every kept file that no earlier pass stored, not only the ones the boundary refused.
+    retried = retried_positions(claim.inputs, earlier) if claim.inputs is not None else []
+    return _incomplete_batch(
+        code, _source_progress(earlier, retried, _UNCONFIRMED_FILE_REASON, write_intake_access.UNKNOWN_EFFECT),
+        "it could not confirm the rest", "Check the files that the service could not confirm before sending them again.",
+        unconfirmed=retried,
+    )
+
+
+def _incomplete_batch(
+    cause: str, progress: Mapping[str, Any], rest: str, remediation: str, *, unconfirmed: Sequence[int] = (),
+) -> tuple[str, dict[str, Any]]:
+    """The failure of a partly stored batch: `SAVE_INCOMPLETE` with each file's outcome, the files that no attempt
+    stored in `unapplied`, the files the last pass may have stored in `unconfirmed`, and the code of the refusal
+    that ended it in `cause`."""
+    from .client_artifacts import unapplied_files
+    from .mutation_terminal import unapplied_parts
+
+    stored, total = _stored_files(progress) or (0, 0)
+    failure = {key: value for key, value in progress.items() if key != "unapplied"}
+    failure.update(code=INCOMPLETE_SAVE, cause=cause, message=f"the service stored {stored} of {total} files; {rest}",
+                   remediation=remediation, committed=stored > 0)
+    failed = unapplied_files(progress["files"])
+    # An earlier pass's `unapplied` named the files the last pass sent again as not stored; that pass may have
+    # stored them, so they move to `unconfirmed` and `unapplied` keeps only the files that no attempt stored.
+    sent_again = set(unconfirmed)
+    unstored = [index for index in (failed["positions"] if failed is not None else ()) if index not in sent_again]
+    if (unapplied := unapplied_parts(unstored)) is not None:
+        failure["unapplied"] = unapplied
+    if (maybe := unapplied_parts(unconfirmed)) is not None:
+        failure["unconfirmed"] = maybe
+    return INCOMPLETE_SAVE, failure
+
+
+def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str, Any]:
+    if not isinstance(result, Mapping):
+        return {"result": str(result)[:1024]}
+    text = _report_json(dict(result))
+    if len(text.encode("utf-8")) <= _OUTCOME_LIMIT_BYTES:
+        return json.loads(text)
+    if attached_source and isinstance(result.get("files"), list):
+        from .write_intake_inputs import compact_source_outcome
+
+        return compact_source_outcome(result)
+    from .mutation_terminal import unapplied_projection
+
+    # A large reply keeps its top-level scalars (the summary, state, title and ids) and the parts it did not apply.
+    bounded = {
+        key: value
+        for key, value in result.items()
+        if isinstance(value, (str, int, float, bool)) or value is None
+    }
+    if (unapplied := unapplied_projection(result.get("unapplied"))) is not None:
+        bounded["unapplied"] = unapplied
+    return bounded
+
+
+def _finish_applied(vault_root: Path, claim: _Claim, result: Any) -> None:
+    now = time.time()
+    with _write(vault_root) as conn:
+        # Like every other transition, only the claim that still holds the row may finish it.
+        finished = conn.execute(
+            "UPDATE intake SET state = ?, owner = NULL, arguments = NULL, outcome = ?, error_code = NULL, "
+            "updated_at = ?, finished_at = ? WHERE id = ? AND state = ? AND generation = ?",
+            (APPLIED, _report_json(_bounded_outcome(result, attached_source=claim.inputs is not None)),
+             now, now, claim.id, APPLYING, claim.generation),
+        ).rowcount
+        if finished and claim.inputs is not None:
+            from .write_intake_inputs import mark_inputs_committed
+
+            mark_inputs_committed(conn, claim.id, claim.inputs, result)
+    if not finished:
+        log.warning("write intake dropped a stale finish of %s", claim.id)
+        return
+    expires_at = now + claim.origin_ttl if claim.origin_ttl is not None else None
+    _note_finished(vault_root, claim.origin, claim.id, expires_at, state=APPLIED)
+    log.info("write intake applied %s", claim.id)
+
+
+def _prune_applied(vault_root: Path) -> None:
+    """After settlement, remove one indexed expiry batch without delaying its commit."""
+    cutoff = time.time() - APPLIED_RETENTION_SECONDS
+    aged = "FROM intake_scoped_receipts WHERE state = 'applied' AND finished_at < ?"
+    now = time.monotonic()
+    lock_deadline = now + _SCOPE_INDEX_LOCK_SECONDS
+    try:
+        with _store(vault_root, mode="read", deadline=lock_deadline) as conn:
+            if not write_intake_access.indexed(conn) or conn.execute(f"SELECT 1 {aged} LIMIT 1", (cutoff,)).fetchone() is None:
+                return
+        with _write(vault_root, deadline=lock_deadline, work_deadline=lock_deadline + _SCOPE_BATCH_SECONDS) as conn:
+            conn.execute(
+                f"DELETE FROM intake WHERE seq IN (SELECT seq {aged} ORDER BY finished_at, seq LIMIT ?)",
+                (cutoff, _APPLIED_PRUNE_ROWS),
+            )
+    except Exception:  # noqa: BLE001 - cleanup cannot undo the committed settlement
+        log.debug("write intake could not prune an expired batch", exc_info=True)
+
+
+def _finish_failed(
+    vault_root: Path, claim: _Claim, code: str, refusal: Mapping[str, Any], rolled_back: bool = False,
+    confirmed_cleanup: bool = False, keep_binding: bool = False, *, effect_proved: bool = False,
+    progress: Mapping[str, Any] | None = None,
+) -> None:
+    """Fail the claim. `rolled_back` and `effect_proved` each say the refusal states the whole effect.
+
+    `progress` replaces a partly stored batch's progress, which a resend that queues the batch again starts from.
+    """
+    now = time.time()
+    stored_code = write_intake_access.CONFIRMED_CLEANUP if confirmed_cleanup else code
+    # A partly stored batch whose last pass has an unknown effect keeps it unresolved, as `UNKNOWN_EFFECT` does.
+    unknown = code == INCOMPLETE_SAVE and refusal.get("cause") == write_intake_access.UNKNOWN_EFFECT
+    # Read before the intake's write lock: the key may read a Records collection. A Source with attached files keeps
+    # its own next step, so it takes no key. Only a failure that proves nothing committed keeps the key it gets.
+    from . import write_intake_kept
+
+    target = None if claim.inputs is not None else write_intake_kept.failure_target(
+        vault_root, claim.command, claim.arguments, claim.principal)
+    with _write(vault_root) as conn:
+        # `keep_binding` marks a give-up whose receipt states its effect: see `write_intake_access.queues_again_sql`.
+        finished = conn.execute(
+            "UPDATE intake SET state = ?, owner = NULL, error_code = ?, error = ?, updated_at = ?, "
+            "commit_reached = CASE WHEN ? THEN 0 WHEN ? THEN 1 ELSE commit_reached END, outcome = COALESCE(?, outcome), "
+            "origin_ttl = CASE WHEN ? AND origin IS NOT NULL THEN 1e999 ELSE origin_ttl END, "
+            "finished_at = ? WHERE id = ? AND state = ? AND generation = ? "
+            f"RETURNING {write_intake_access.retry_deadline_sql()}",
+            (FAILED, stored_code, _report_json(dict(refusal)), now, rolled_back or effect_proved, unknown,
+             None if progress is None else _report_json(dict(progress)), keep_binding, now, claim.id, APPLYING,
+             claim.generation),
+        ).fetchone()
+        if finished is not None and target is not None:
+            write_intake_kept.record_failure_target(conn, claim.id, claim.generation, target)
+    if finished is None:
+        log.warning("write intake dropped a stale finish of %s", claim.id)
+        return
+    _note_finished(vault_root, claim.origin, claim.id, finished[0], state=FAILED)
+    _note_failed(vault_root)
+    log.warning("write intake save %s failed with %s", claim.id, code)
+    if not unknown and not confirmed_cleanup:
+        from . import write_intake_kept
+
+        # The same call sent again and applied clears this failure from the notice. The row records its digest just
+        # after it publishes the failure; a call that lands in that gap leaves the row to its owner.
+        write_intake_kept.record_failed_call(vault_root, claim.command, claim.arguments, claim.id)
+
+
+# --------------------------------------------------------------------------- acceptance
+
+
+@dataclass(frozen=True)
+class _RetainedClaim:
+    id: str
+    state: str
+    checked_at: float
+
+
+def _requeue_at_tail(conn: sqlite3.Connection, intake_id: str, origin: str | None, origin_ttl: float,
+                     now: float) -> bool:
+    """Queue a gave-up save with no effect again at the tail of the queue; False once it no longer qualifies.
+
+    At its old place it would become the head again and hold every save that waits for it for another head wait.
+    `seq` is both the queue order and the key of the side tables, whose triggers follow the move. The resend's
+    own retry window replaces the binding the give-up kept open, so a later settlement follows the normal window.
+    """
+    row = conn.execute(
+        f"SELECT seq FROM intake WHERE id = ? AND origin = ? AND {write_intake_access.queues_again_sql()}",
+        (intake_id, origin),
+    ).fetchone()
+    if row is None:
+        return False
+    old = row[0]
+    # AUTOINCREMENT order: above every seq ever assigned, as a new acceptance would get.
+    new = conn.execute("SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'intake'), 0), "
+                       "(SELECT COALESCE(MAX(seq), 0) FROM intake)) + 1").fetchone()[0]
+    _follow_sequence_moves(conn)
+    # A fresh replay identity, as for any attempt that never reached its commit.
+    conn.execute(
+        "UPDATE intake SET seq = ?, state = ?, owner = NULL, error = NULL, finished_at = NULL, named_at = NULL, "
+        "origin_ttl = ?, attempts = 0, generation = generation + 1, updated_at = ?, next_attempt_at = ? WHERE seq = ?",
+        (new, QUEUED, origin_ttl, now, now, old),
+    )
+    conn.execute("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'intake'", (new,))
+    from . import write_intake_kept
+
+    # A failure that a later save answered is open again: its mark no longer describes it.
+    write_intake_kept.forget_later_save(conn, new)
+    return True
+
+
+@dataclass(frozen=True)
+class _QueueAgain:
+    """A resend matched a gave-up save with no effect; it queues again once the caller's access holds."""
+
+    id: str
+
+
+#: Open receipts whose store request still runs in this process: the receipt holds the head of the queue, so the
+#: drainer never replays a save that its own request is about to settle.
+_RUNNING_RECEIPTS: set[str] = set()
+_RUNNING_RECEIPTS_LOCK = threading.Lock()
+#: Writes the open receipt of the call on this thread, for the store's queue to call before it marks a request abandoned.
+_OPEN_RECEIPT: contextvars.ContextVar[Callable[[], OpenReceipt | None] | None] = contextvars.ContextVar(
+    "exomem_open_receipt", default=None)
+
+
+def _receipt_request_runs(intake_id: str) -> bool:
+    with _RUNNING_RECEIPTS_LOCK:
+        return intake_id in _RUNNING_RECEIPTS
+
+
+def receipt_before_abandon() -> OpenReceipt | None:
+    """Write the open receipt of an uncertain save, before its store request is marked abandoned. None: no receipt."""
+    write = _OPEN_RECEIPT.get()
+    return None if write is None else write()
+
+
+@dataclass(eq=False)
+class OpenReceipt:
+    """The open receipt of a save whose store request outlived its caller's wait, settled by that request.
+
+    One settler per receipt: the request settles it while it runs here, and the drainer waits meanwhile. Each
+    settlement is a conditional update on the row's state and generation, so the first one wins.
+    """
+
+    id: str
+    vault_root: Path
+    origin: str
+    origin_ttl: float
+    generation: int = 0
+
+    def settle(self, result: Any, error: BaseException | None, *, answered: bool) -> None:
+        """Apply the end of the request to the receipt. `answered`: the caller has not left, and answers with it.
+
+        A commit ends the receipt as applied, also one whose reply was lost. A refusal that proves nothing committed,
+        raised as an `OpError` or as a "CODE: reason" error, ends it only when the caller answers with that refusal
+        (the kept input then stands for the save); after the caller left, the drainer's replay under the same
+        identity runs the save. Any other end, and a commit that left parts unapplied, leaves the row open with its
+        commit unconfirmed, so the replay settles through the save's claim, names what it left out, and never
+        writes twice.
+        """
+        from . import write_intake_kept
+        from .mutation_terminal import unapplied_projection
+
+        verdict = None if error is None else write_intake_kept.commit_answer(error)
+        if error is None and not (isinstance(result, Mapping)
+                                  and unapplied_projection(result.get("unapplied")) is not None):
+            self._settle_applied(result)
+        elif verdict is True:
+            self._settle_applied(saved_without_reply())
+        elif verdict is False:
+            if answered:
+                self._withdraw()
+        else:
+            self._mark_commit_unconfirmed()
+
+    def _settle_applied(self, result: Any) -> None:
+        now = time.time()
+        try:
+            with _write(self.vault_root) as conn:
+                settled = conn.execute(
+                    "UPDATE intake SET state = ?, owner = NULL, arguments = NULL, outcome = ?, error_code = NULL, "
+                    "updated_at = ?, finished_at = ? WHERE id = ? AND state = ? AND generation = ?",
+                    (APPLIED, _report_json(_bounded_outcome(result)), now, now, self.id, QUEUED, self.generation),
+                ).rowcount
+        except Exception:  # noqa: BLE001 - the drainer's replay reads the commit from the claim and settles it
+            log.warning("write intake could not settle receipt %s as applied", self.id, exc_info=True)
+            return
+        if settled:
+            _note_finished(self.vault_root, self.origin, self.id, now + self.origin_ttl, state=APPLIED)
+
+    def _withdraw(self) -> None:
+        try:
+            with _write(self.vault_root) as conn:
+                _add_retry_indexes(conn)
+                conn.execute("DELETE FROM intake WHERE id = ? AND state = ? AND generation = ?",
+                             (self.id, QUEUED, self.generation))
+        except Exception:  # noqa: BLE001 - a row left behind is replayed by the drainer, which reads the claim
+            log.warning("write intake could not withdraw receipt %s", self.id, exc_info=True)
+            return
+        _note_finished(self.vault_root, self.origin, self.id, None, state=FAILED)
+
+    def _mark_commit_unconfirmed(self) -> None:
+        try:
+            with _write(self.vault_root) as conn:
+                conn.execute("UPDATE intake SET commit_reached = 1 WHERE id = ? AND state = ? AND generation = ?",
+                             (self.id, QUEUED, self.generation))
+        except Exception:  # noqa: BLE001 - the drainer's replay reads the claim whatever this mark says
+            log.warning("write intake could not mark receipt %s unconfirmed", self.id, exc_info=True)
+
+    def release(self) -> None:
+        """The request ended: the drainer may take the receipt's row."""
+        with _RUNNING_RECEIPTS_LOCK:
+            _RUNNING_RECEIPTS.discard(self.id)
+
+
+@dataclass
+class Admission:
+    """One eligible save on its way through the dispatcher."""
+
+    drainer: Drainer
+    command: Any
+    #: The arguments as JSON text, the form the drainer replays.
+    encoded: str
+    control: dict[str, Any]
+    principal: dict[str, Any]
+    surface: dict[str, Any] | None
+    #: The dispatcher's own idempotency identity and its retry window; a save without one is not admitted.
+    origin: str
+    origin_ttl: float
+    #: The refusal that the arguments alone are certain to get. A save that would queue raises it
+    #: instead, because a queued receipt for it would only fail later, at the replay.
+    refusal: Exception | None = None
+    #: The same, for a refusal that needs a read of the vault's declarations. Only a save that is
+    #: about to queue runs it (`certain_refusal`), so a save that never meets contention reads nothing.
+    declared_refusal: Callable[[], Exception | None] | None = None
+    #: The call's arguments, whose own references the terminal filter leaves as sent.
+    arguments: Mapping[str, Any] = field(default_factory=dict)
+    #: A verified authorization session can share the execution identity, but never receives custody or a receipt.
+    claim_only: bool = False
+    early_origin: ReplayOrigin | None = None
+    #: The call's idempotency identity, which an open receipt settles through.
+    identity: ReplayOrigin | None = None
+    #: The save is never queued when the boundary is busy, only receipted when its outcome is unconfirmed.
+    receipt_only: bool = False
+    source_schema: Any = None
+    source_mode: SourceIntakeMode = "off"
+    _released: bool = field(default=False, init=False, repr=False)
+
+    @property
+    def receipt_scopes(self) -> tuple[str, ...]:
+        return write_intake_access.scopes(self.principal)
+
+    def _check_receipt_access(self, *, before_read: bool = False) -> None:
+        from .governance.principal import effective_principal
+
+        # After the read, the stored answer already belongs to this login, so a retryable refusal reveals nothing.
+        _check_login(effective_principal(), write=True, record_delivery=not before_read)
+
+    def run(self, call: Callable[[], Any]) -> Any:
+        """Run the save, or queue it when the boundary stays busy.
+
+        A fresh save skips the intake store while the in-memory claim index has coverage.
+        If the index lacks coverage, the durable lookup has to establish that dispatch is safe.
+        """
+        started = time.monotonic()
+        # One expiry instant covers both the identity probe and its authorized read.
+        checked_at = time.time()
+        wait = intake_wait_seconds()
+        deadline = started + wait
+        retry_deadline = started + (wait or _STORE_TIMEOUT_SECONDS)
+        retry_work_deadline = started + _STORE_TIMEOUT_SECONDS
+        in_flight = False
+        after_wait = None
+        rewound = False
+        try:
+            known = self._enter_origin()
+            checked_at = min(checked_at, time.time())
+            in_flight = known is None
+        except OpError:
+            raise
+        except Exception as error:  # noqa: BLE001 - no execution without a reliable admission check
+            log.warning("write intake could not check a resend of a %s save", self.command.name, exc_info=True)
+            raise _scoped_retry_unavailable() from error
+        if known is not None:
+            initially_open = known[0] if known[1] in _OPEN_STATES else None
+            # Before the legacy index exists, startup only cached applied terminals.
+            self.drainer.prepare_retained_origins(retry_deadline, work_deadline=retry_work_deadline)
+            known = self.drainer.retained_origin(self.origin) or known
+            answer = self._known_answer(*known, checked_at=checked_at, observed_open=initially_open)
+            if answer is not None:
+                return answer
+            # A disappeared receipt can admit a new save. Recheck after acquiring exclusive admission.
+            after_wait = self._enter_origin(hold_known=True)
+            # A replacement may have settled under a rewind while this send was out of admission.
+            resumed_at = time.time()
+            rewound = resumed_at < checked_at
+            checked_at = min(checked_at, resumed_at)
+            in_flight = True
+        try:
+            # A known receipt must still answer if the legacy database is temporarily unavailable.
+            self.drainer.prepare_retained_origins(retry_deadline, work_deadline=retry_work_deadline)
+            retained = self.drainer.retained_origin(self.origin) or after_wait
+            held_open = after_wait[0] if after_wait is not None and after_wait[1] in _OPEN_STATES else None
+            if retained is not None and (retained != known or held_open is not None or rewound):
+                answer = self._known_answer(*retained, checked_at=checked_at, observed_open=held_open)
+                if answer is not None:
+                    return answer
+            elif retained is None and self.drainer.retry_index_may_miss(checked_at):
+                durable = self._durable_claim(checked_at)
+                if durable is not None:
+                    answer = self._known_answer(*durable, checked_at=checked_at)
+                    if answer is not None:
+                        return answer
+            if not enabled():
+                return call()
+            if self.early_origin is not None:
+                from .writer_lease import get_manager
+
+                try:
+                    claimed = get_manager().idempotency.has_retained_claim(self.early_origin)
+                except (OSError, sqlite3.Error, OpError, RuntimeError):
+                    raise _scoped_retry_unavailable() from None
+                if claimed:
+                    try:
+                        return call()
+                    except OpError as error:
+                        if error.code != "MUTATION_ACKNOWLEDGEMENT_PENDING" or not self.drainer.running:
+                            raise
+                        # The identical claim may still commit: the receipt settles through it, never a second write.
+                        return self._accept(reason=error.code, started=started, settles_through=self.early_origin)
+                if not self.drainer.running:
+                    raise _scoped_retry_unavailable()
+                refusal = self.certain_refusal()
+                if refusal is not None:
+                    raise refusal
+                if self.source_schema is not None:
+                    return self._accept_source(call)
+                try:
+                    return self._accept(reason="before_dispatch", started=started)
+                except (_ReceiptUnavailable, _ScopedRetryUnavailable, _IntakeCapacityRefusal):
+                    raise
+                except Exception as error:  # noqa: BLE001 - an unavailable intake must not fall through to execution
+                    log.warning("write intake could not accept a %s save before dispatch", self.command.name, exc_info=True)
+                    raise _scoped_retry_unavailable() from error
+            return self._run_in_flight(call, started, deadline)
+        finally:
+            if in_flight:
+                self.drainer.end_accept(self.origin)
+
+    def _enter_origin(self, *, hold_known: bool = False) -> tuple[str, str] | None:
+        try:
+            return self.drainer.enter(
+                self.origin, hold_known=hold_known, require_running=self.early_origin is not None,
+            )
+        except TimeoutError as error:
+            if self.early_origin is not None:
+                raise _scoped_retry_unavailable() from error
+            raise OpError(
+                "MUTATION_BUSY", "the same save is still being sent",
+                "Send it again in a moment with the same idempotency key.",
+                details={"status": "retryable", "committed": None},
+            ) from error
+
+    def certain_refusal(self) -> Exception | None:
+        """The refusal this save is certain to get, read once and only for a save about to queue.
+
+        It is raised in place of the call, outside `invoke_command`'s terminal filter, so it leaves through
+        that filter here, as the same refusal from the call does. An argument refusal quotes only the
+        caller's own arguments, or, for a capture that names no kind, the kinds this caller may see, so a
+        filter fault still raises it, as before the declared check existed. A
+        declared refusal quotes the vault's own declaration, so one that the filter cannot release is
+        dropped: the save goes on as if none were known, and its own refusal comes from the call or the
+        replay.
+        """
+        if self.refusal is not None:
+            if not self._released:
+                self._released = True
+                self._filter(self.refusal)
+            return self.refusal
+        if self.declared_refusal is not None:
+            read, self.declared_refusal = self.declared_refusal, None
+            try:
+                declared = read()
+            except Exception:  # noqa: BLE001 - a declaration that cannot be read leaves the save queueable
+                log.debug("write intake could not read the declarations of a %s save", self.command.name,
+                          exc_info=True)
+                declared = None
+            if declared is not None and self._filter(declared):
+                self._released = True
+                self.refusal = declared
+        return self.refusal
+
+    def _filter(self, refusal: Exception) -> bool:
+        """Pass `refusal` through the terminal egress filter in place; False when the filter faults."""
+        from .governance import egress
+
+        try:
+            egress.postfilter_error(
+                self.command.name, refusal, self.drainer.vault_root, request_kwargs=self.arguments
+            )
+        except Exception:  # noqa: BLE001 - the caller decides what an unfiltered refusal does
+            log.warning("write intake could not filter the refusal of a %s save", self.command.name,
+                        exc_info=True)
+            return False
+        return True
+
+    def _run_in_flight(self, call: Callable[[], Any], started: float, deadline: float) -> Any:
+        if self.claim_only or not self.drainer.running:
+            return call()
+        if self.receipt_only:
+            # Busy keeps its own refusal and wait; only an unconfirmed outcome gets the receipt that names it.
+            return self._with_open_receipt(call, started)
+        if save_answer.active():
+            # An interactive covered save under the answer budget never queues: it runs, or answers busy with its
+            # input kept (`save_answer`). Beside another save in flight it would wait for the
+            # boundary, so a refusal that its arguments or the served snapshot already prove comes
+            # first.
+            if save_answer.others_in_flight() and self.certain_refusal() is not None:
+                raise self.refusal
+            return self._with_open_receipt(call, started)
+        try:
+            backlog = self.drainer.has_backlog()
+        except Exception:  # noqa: BLE001 - an intake fault must not stop an ordinary save
+            log.warning("write intake could not read its queue", exc_info=True)
+            backlog = False
+        if backlog and self.certain_refusal() is not None:
+            # Refused whether it runs after the queue or never: waiting would only delay the answer.
+            raise self.refusal
+        if backlog:
+            # A queue rarely empties within a caller's wait, so waiting for it only delays the receipt.
+            try:
+                # Behind earlier queued saves: run after them, never before.
+                return self._accept(reason="queue_not_empty", started=started)
+            except (_ReceiptUnavailable, _ScopedRetryUnavailable, _IntakeCapacityRefusal):
+                raise
+            except Exception:  # noqa: BLE001 - an intake that cannot write runs the save now
+                log.warning("write intake could not queue a %s save behind its queue", self.command.name,
+                            exc_info=True)
+        token = _WAIT_CAP.set((started, deadline))
+        queueable = _QUEUEABLE.set(self.refusal is None)
+        try:
+            return self._with_open_receipt(call, started)
+        except OpError as error:
+            if error.code not in ACCEPTED_REFUSALS or error.details.get("committed") is not False:
+                raise
+            if self.certain_refusal() is not None:
+                raise self.refusal from error
+            try:
+                # The refusal's cause when it names one (a spent call budget, a moved auxiliary), so
+                # the queued row says why it waited and the cause can be counted.
+                return self._accept(reason=str(error.details.get("cause") or error.code), started=started)
+            except (_ReceiptUnavailable, _ScopedRetryUnavailable, _IntakeCapacityRefusal):
+                raise
+            except Exception:  # noqa: BLE001 - an intake that cannot write leaves today's refusal
+                log.warning("write intake could not accept a %s save", self.command.name, exc_info=True)
+                raise error from None
+        finally:
+            _QUEUEABLE.reset(queueable)
+            _WAIT_CAP.reset(token)
+
+    def _with_open_receipt(self, call: Callable[[], Any], started: float) -> Any:
+        """Run the save; an uncertain outcome answers "Not confirmed yet" with an open receipt that settles it.
+
+        The collection store writes the receipt through `receipt_before_abandon`, before it marks its request
+        abandoned. An uncertain outcome that no store request here caused (a resend of a claim that still executes,
+        a commit whose acknowledgement could not be stored) gets its receipt once the refusal reaches this seam.
+        """
+        if self.identity is None:
+            return call()
+        written: list[dict[str, Any]] = []
+        token = _OPEN_RECEIPT.set(lambda: self._write_open_receipt(written, started))
+        try:
+            return call()
+        except OpError as error:
+            if error.code not in UNCERTAIN_REFUSALS:
+                raise
+            try:
+                return written[0] if written else self._open_receipt_reply(started, error.code)[0]
+            except _StatusUnavailable as unchecked:
+                # The receipt is written, only the login could not be checked: the refusal names the receipt.
+                raise (unchecked if hasattr(unchecked, "kept") else error) from None
+            except (_ReceiptUnavailable, _ScopedRetryUnavailable, _IntakeCapacityRefusal):
+                raise error from None
+            except Exception:  # noqa: BLE001 - without a receipt the caller keeps the bare refusal
+                log.warning("write intake could not write the open receipt of a %s save", self.command.name,
+                            exc_info=True)
+                raise error from None
+        finally:
+            _OPEN_RECEIPT.reset(token)
+
+    def _write_open_receipt(self, written: list[dict[str, Any]], started: float) -> OpenReceipt | None:
+        """Write the receipt for the store request of this call; None when none could be written or one already exists."""
+        try:
+            reply, receipt = self._open_receipt_reply(started, "MUTATION_ACKNOWLEDGEMENT_PENDING", hold=True)
+        except Exception:  # noqa: BLE001 - the request is marked abandoned instead, and its input is kept if it fails
+            log.warning("write intake could not write the open receipt of a %s save", self.command.name, exc_info=True)
+            return None
+        written[:] = [reply]
+        return receipt
+
+    def _open_receipt_reply(self, started: float, reason: str, *, hold: bool = False) -> tuple[dict[str, Any], OpenReceipt | None]:
+        """The reply of an uncertain save, and its receipt when this call wrote one that its request settles."""
+        assert self.identity is not None
+        reply = self._accept(reason=reason, started=started, settles_through=self.identity, hold_head=hold)
+        intake_id = str(reply["queued_write"]["ref"]).removeprefix(REF_PREFIX)
+        receipt = None
+        if hold and _receipt_request_runs(intake_id):
+            receipt = OpenReceipt(intake_id, self.drainer.vault_root, self.origin, self.origin_ttl)
+        title = _stored_title(self.arguments, self.command) or "this save"
+        reply = {**reply, "committed": None, "user_summary": (
+            f"Not confirmed yet: Evermatter is still finishing {title} and will tell you the outcome on your next call."
+        )}
+        return reply, receipt
+
+    def _known_answer(
+        self, intake_id: str, state: str, *, checked_at: float, observed_open: str | None = None,
+        during_admission: bool = False,
+    ) -> dict[str, Any] | None:
+        if self.claim_only:
+            if observed_open is not None or state in _OPEN_STATES or self._durable_claim(checked_at) is not None:
+                raise _held_by_earlier_save()
+            return None
+        if during_admission:
+            from .governance.principal import effective_principal
+
+            _check_admission_authority(effective_principal(), accepted=True)
+        else:
+            self._check_receipt_access(before_read=True)
+        if observed_open is None and state in _OPEN_STATES:
+            observed_open = intake_id
+        try:
+            answer = _with_store_retry(lambda: self._stored_answer(checked_at, observed_open))
+        except (_ReceiptUnavailable, _ScopedRetryUnavailable):
+            raise
+        except Exception as error:  # noqa: BLE001 - a known save never runs again
+            log.warning("write intake answered a resend from its index", exc_info=True)
+            if not self.principal.get("administrative_ingress"):
+                # The read failed, so whose save it is stays unchecked: the call is retryable, never missing.
+                raise _scoped_retry_unavailable() from error
+            return _index_answer(intake_id, state)
+        if answer is not None and not during_admission:
+            self._check_receipt_access()
+        if isinstance(answer, _QueueAgain):
+            return self._queue_again(answer.id)
+        return answer
+
+    def _durable_claim(self, checked_at: float) -> tuple[str, str] | None:
+        """Check retry identity before borrowing capacity to read a receipt."""
+        try:
+            with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
+                sequence = self._latest_retained_sequence(conn, checked_at)
+                if sequence is None:
+                    return None
+                row = conn.execute("SELECT id, state FROM intake WHERE seq = ?", (sequence,)).fetchone()
+                return row["id"], row["state"]
+        except FileNotFoundError:
+            # The private owner-path check proved that this vault has no intake database yet.
+            return None
+        except (OSError, sqlite3.Error, RuntimeError, OpError) as error:
+            raise _scoped_retry_unavailable() from error
+
+    def _latest_retained_sequence(self, conn: sqlite3.Connection, now: float) -> int | None:
+        open_row = conn.execute(
+            "SELECT seq FROM intake WHERE origin = ? AND state IN ('queued', 'applying')", (self.origin,),
+        ).fetchone()
+        # The first read pins the WAL snapshot. Later statements need no lock wait.
+        conn.execute("PRAGMA busy_timeout=0")
+        if open_row is not None:
+            return open_row["seq"]
+        return write_intake_access.latest_retained_retry_sequence(conn, self.origin, now)
+
+    def _stored_answer(self, now: float, observed_open: str | None) -> dict[str, Any] | _QueueAgain | None:
+        # A missing database leaves the indexed receipt as the only available evidence.
+        with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
+            # A cached claim proves that executing again is unsafe. Its terminal can
+            # be stale after a dismissal, another settlement or a wall-clock rollback.
+            if observed_open is not None:
+                anchor = conn.execute("SELECT seq FROM intake WHERE id = ? AND origin = ?",
+                                      (observed_open, self.origin)).fetchone()
+                conn.execute("PRAGMA busy_timeout=0")
+            else:
+                anchor = None
+            sequence = anchor["seq"] if anchor is not None else self._latest_retained_sequence(conn, now)
+            if sequence is None:
+                return None
+            row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
+            scopes = self.receipt_scopes
+            exact = write_intake_access.row_matches(row, scopes)
+            owned = exact or write_intake_access.row_matches(
+                row, scopes, prior_login=lambda stored: write_intake_access.same_legacy_family(conn, self.principal, stored),
+            )
+            position = _position(conn, row["seq"], scopes) if exact and row["state"] in _OPEN_STATES else None
+            if not owned:
+                sequence = write_intake_access.latest_scoped_retry_sequence(conn, self.principal, self.origin, now)
+                row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
+                if not write_intake_access.exact_lookup_matches(conn, row, self.principal, scopes):
+                    # The claim remains known even when none of its receipts can be released.
+                    raise _held_by_earlier_save()
+            payload = conn.execute("SELECT outcome, error FROM intake WHERE seq = ?", (row["seq"],)).fetchone() \
+                if row["state"] in (APPLIED, FAILED) else None
+        if row["state"] in _OPEN_STATES:
+            return _receipt(row, position=position)
+        if row["finished_at"] is None or (
+            row["id"] != observed_open and (row["retry_deadline"] or 0.0) <= now
+        ):
+            return None
+        if row["state"] == APPLIED:
+            # The original identity never committed; the queued replay did.
+            outcome = _applied_result(payload) or {}
+            return self._applied_answer(row["id"], outcome)
+        if row["state"] == FAILED:
+            if row["queues_again"]:
+                return _QueueAgain(row["id"])
+            return _failed_answer(row, payload["error"])
+        return None
+
+    def _queue_again(self, intake_id: str) -> dict[str, Any]:
+        """Queue a gave-up save again for its matching resend, under the same reference, behind every save so far."""
+        from .governance.principal import effective_principal
+
+        # Queueing a save again admits it, so the caller's login passes the same check as a new acceptance.
+        # A wrong refusal costs the owner a retryable answer while the failed save stays in view.
+        principal = effective_principal()
+        _check_admission_authority(principal, accepted=False)
+        now = time.time()
+
+        def reopen() -> tuple[sqlite3.Row | None, int | None, bool]:
+            from . import write_intake_capacity
+
+            with _write(self.drainer.vault_root) as conn:
+                reopened = _requeue_at_tail(conn, intake_id, self.origin, self.origin_ttl, now)
+                if reopened:
+                    self._enforce_capacity(conn)
+                    write_intake_capacity.forget_unverified(conn, self._login_key, _OPEN_STATES)
+                row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS}, intake.outcome, intake.error FROM intake "
+                                   "WHERE id = ?", (intake_id,)).fetchone()
+                open_row = row is not None and row["state"] in _OPEN_STATES
+                return row, _position(conn, row["seq"], self.receipt_scopes) if open_row else None, reopened
+
+        row, position, reopened = _with_store_retry(reopen)
+        if reopened:
+            self.drainer.note_accepted(self.origin, intake_id)
+            _release_admission(principal)
+        # Another resend of the same save may have queued it again, or the owner dismissed it, in between.
+        if row is None:
+            raise _scoped_retry_unavailable()
+        if row["state"] in _OPEN_STATES:
+            return _receipt(row, position=position)
+        if row["state"] == APPLIED:
+            return self._applied_answer(row["id"], _applied_result(row) or {})
+        return _failed_answer(row, row["error"])
+
+    def _applied_answer(self, intake_id: str, outcome: Mapping[str, Any]) -> dict[str, Any]:
+        from .governance import egress, principal
+
+        root, who = self.drainer.vault_root, principal.effective_principal()
+        if not _stored_details_admitted(root, who):
+            return _index_answer(intake_id, APPLIED)
+        result = egress.postfilter(self.command.name, outcome, root, request_kwargs=self.arguments)
+        if not isinstance(result, Mapping) or result != outcome:
+            return _index_answer(intake_id, APPLIED)
+        return {**result, "queued_write": {"ref": ref_for(intake_id), "state": APPLIED, "status": COMMITTED}}
+
+    def _accept(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None,
+                hold_head: bool = False) -> dict[str, Any]:
+        """Write the receipt. `hold_head` starts it with its commit unconfirmed no more: its own request settles it."""
+        from . import write_intake_kept
+        from .governance.principal import effective_principal
+
+        principal = effective_principal()
+        if settles_through is None:
+            verified = _admit_login(principal)
+            unreadable = not verified
+        else:
+            # A save that already ran is not refused at admission: its outcome is unknown, so the login check
+            # at release decides who may read its receipt; a full bound on unverified saves can still refuse it.
+            state = _admission_state(principal)
+            verified = state is auth_sessions.OriginLogin.VALID
+            unreadable = state is auth_sessions.OriginLogin.UNREADABLE
+        receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started,
+                                                                     settles_through=settles_through,
+                                                                     hold_head=hold_head, verified=verified))
+        # The receipt is this caller's own: it was inserted here, or an earlier row of the same login answered.
+        ref = (receipt.get("queued_write") or {}).get("ref")
+        # Only a save that settles through an earlier claim may have run; any other accepted save is queued.
+        saved = (ref.removeprefix(REF_PREFIX), write_intake_kept.titled(self.arguments),
+                 settles_through is not None) if ref else None
+        if saved is not None and (delivery := _RECEIPT_DELIVERY.get()) is not None:
+            delivery.accepted_save = saved
+        try:
+            _release_admission(principal,
+                               unverified=(self.drainer.vault_root, self._login_key) if unreadable else None)
+        except _StatusUnavailable as error:
+            raise (_name_receipt(error, *saved) if saved is not None else error) from None
+        return receipt
+
+    def _accept_source(self, call: Callable[[], Any]) -> dict[str, Any]:
+        from . import write_intake_inputs as inputs
+        from .client_artifacts import fetch_budget
+        from .commands import validate_fetched_source_admission
+        from .governance.principal import effective_principal
+
+        vault_root = self.drainer.vault_root
+        try:
+            with _bounded_receipt_snapshot(vault_root, seconds=_ATTACHMENT_RECEIPT_SQL_SECONDS) as conn:
+                previous = inputs.exact_source_receipt(conn, self.origin)
+                has_receipts = previous is not None or inputs.has_source_receipts(conn)
+                retained_bytes = inputs.preparation_bytes(conn) if has_receipts else 0
+        except FileNotFoundError:
+            previous, has_receipts, retained_bytes = None, False, 0
+        if previous is not None:
+            return self._source_receipt(previous)
+        if self.source_mode == "recover" and not has_receipts:
+            self.drainer.note_no_source_receipts()
+            return call()
+        # A fetched Source is refused retryably while its login check cannot finish: no link is fetched for a login
+        # that the issuer has not verified, and the receipt keeps no signed link that a replay could fetch later.
+        _check_admission_authority(effective_principal(), accepted=False)
+        validate_fetched_source_admission(self.arguments)
+        max_bytes = fetch_budget().max_total_bytes
+        if self.source_mode == "recover" or retained_bytes > 0:
+            # Verify a renewed handle even while its original already uses the intake allowance.
+            with inputs.borrow_source(vault_root, self.arguments["files"]) as borrowed:
+                if borrowed.files:
+                    manifest = inputs.Preparation("", borrowed.files).manifest(borrowed.refusals)
+                    replay = inputs.source_replay(self.arguments, manifest)
+                    if (winner := self._link_source_alias(self._source_content_key(replay.content_identity))) is not None:
+                        return self._source_receipt(winner)
+                if self.source_mode == "recover" or not borrowed.files:
+                    with inputs.source_attempt(vault_root, borrowed):
+                        return call()
+                return self._hold_source_inputs(call, max_bytes, borrowed=borrowed)
+        return self._hold_source_inputs(call, max_bytes)
+
+    def _hold_source_inputs(self, call: Callable[[], Any], max_bytes: int, *, borrowed=None) -> dict[str, Any]:
+        from . import source_capture
+        from . import write_intake_inputs as inputs
+
+        vault_root = self.drainer.vault_root
+        with prepare_attached_source(vault_root, self.arguments["files"], max_bytes=max_bytes,
+                                     max_preparations=2, borrowed=borrowed,
+                                     limits=self.drainer.capacity_limits) as (preparation, refusals):
+            manifest = preparation.manifest(refusals)
+            if not preparation.files:
+                # Format the same per-file refusals as an ordinary Source capture, with nothing to commit.
+                with inputs.source_attempt(vault_root, manifest):
+                    return call()
+            if (expected := self.arguments.get("expected_sha256")) is not None:
+                source_capture.verify_sha256(expected, preparation.files[0].sha256)
+            replay = inputs.source_replay(self.arguments, manifest)
+            return self._publish_source(preparation, manifest, replay.arguments, self._source_content_key(replay.content_identity),
+                                        started=time.monotonic())
+
+    def _source_content_key(self, identity: Mapping[str, Any]) -> str:
+        from .writer_lease import replay_origin
+
+        content = replay_origin(self.command, (self.drainer.vault_root, self.source_schema), {**identity, **self.control})
+        if content is None:
+            raise _scoped_retry_unavailable()
+        return content.intake_key
+
+    def _link_source_alias(self, content: str) -> str | None:
+        from . import write_intake_inputs as inputs
+
+        with _bounded_attachment_receipt_write(self.drainer.vault_root) as conn:
+            winner = inputs.bind_source_receipt(conn, self.origin, content, None)
+            if winner is not None:
+                self._require_source_binding(conn, winner)
+            return winner
+
+    def _require_source_binding(self, conn: sqlite3.Connection, intake_id: str) -> None:
+        binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
+        if not write_intake_access.exact_lookup_matches(conn, binding, self.principal, self.receipt_scopes):
+            raise _receipt_unavailable()
+
+    def _source_receipt(self, intake_id: str, *, accepted: bool = False) -> dict[str, Any]:
+        from .governance.principal import effective_principal
+
+        if not accepted:
+            self._check_receipt_access(before_read=True)
+        with _bounded_receipt_snapshot(self.drainer.vault_root, seconds=_ATTACHMENT_RECEIPT_SQL_SECONDS) as conn:
+            self._require_source_binding(conn, intake_id)
+            row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS}, intake.outcome, intake.error FROM intake WHERE id = ?",
+                               (intake_id,)).fetchone()
+        if accepted:
+            _release_admission(effective_principal())
+        else:
+            self._check_receipt_access()
+        if row["state"] in _OPEN_STATES:
+            return _receipt(row, position=None)
+        if row["state"] == APPLIED:
+            return self._applied_answer(row["id"], _applied_result(row) or {})
+        if row["state"] == FAILED:
+            if row["queues_again"]:
+                return self._queue_again(row["id"])
+            return _failed_answer(row, row["error"])
+        raise _scoped_retry_unavailable()
+
+    def _publish_source(self, preparation, manifest, arguments, content: str, *, started: float) -> dict[str, Any]:
+        from . import write_intake_capacity
+        from . import write_intake_inputs as inputs
+        from .governance.principal import effective_principal
+
+        _check_admission_authority(effective_principal(), accepted=False)
+        intake_id = uuid.uuid4().hex
+        now, inserted = time.time(), False
+        self.drainer.begin_insert()
+        try:
+            with _bounded_attachment_receipt_write(self.drainer.vault_root) as conn:
+                winner = inputs.bind_source_receipt(conn, self.origin, content, intake_id)
+                if winner != intake_id:
+                    # Do not create an alias to another login's receipt.
+                    assert winner is not None
+                    self._require_source_binding(conn, winner)
+                else:
+                    if self._insert_row(conn, intake_id, now, "before_dispatch", encoded=_json(arguments),
+                                        title=_stored_title(arguments, self.command)) is not None:
+                        # A receipt settled on another worker between the scout and this transaction.
+                        raise _scoped_retry_unavailable()
+                    conn.execute("UPDATE intake SET input_manifest = ? WHERE id = ?", (_json(manifest), intake_id))
+                    inputs.transfer_preparation(conn, preparation.key, intake_id,
+                                                retained_bytes=sum(file.size for file in preparation.files.values()))
+                    self._enforce_capacity(conn)
+                    write_intake_capacity.forget_unverified(conn, self._login_key, _OPEN_STATES)
+                    inserted = True
+            if inserted:
+                self.drainer.note_accepted(self.origin, intake_id)
+        finally:
+            self.drainer.end_insert()
+        if inserted:
+            _journal_queued(self, intake_id, "before_dispatch", started)
+        return self._source_receipt(winner, accepted=inserted)
+
+    def _accept_once(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None,
+                     hold_head: bool = False, verified: bool) -> dict[str, Any]:
+        # `run` holds this send in flight, so no resend runs between the insert and the index entry;
+        # the insert count keeps a later save behind it in the same gap.
+        self.drainer.begin_insert()
+        try:
+            try:
+                receipt, inserted = self._insert(reason, create=False, settles_through=settles_through,
+                                                 hold_head=hold_head, verified=verified)
+            except FileNotFoundError:
+                # The first acceptance on this vault creates the store.
+                receipt, inserted = self._insert(reason, create=True, settles_through=settles_through,
+                                                 hold_head=hold_head, verified=verified)
+            if inserted is not None:
+                self.drainer.note_accepted(
+                    self.origin, inserted, legacy_alias=write_intake_access.may_need_alias(self.principal),
+                )
+        finally:
+            self.drainer.end_insert()
+        if isinstance(receipt, _RetainedClaim):
+            _refuse_unverified_resend(verified)
+            try:
+                retained = self._known_answer(
+                    receipt.id, receipt.state, checked_at=receipt.checked_at, during_admission=True,
+                )
+            except (_ReceiptUnavailable, _ScopedRetryUnavailable):
+                raise
+            except Exception as error:  # noqa: BLE001 - the retained claim rules out inline fallback
+                raise _scoped_retry_unavailable() from error
+            if retained is None:
+                raise _scoped_retry_unavailable()
+            return retained
+        if inserted is not None:
+            _journal_queued(self, inserted, reason, started)
+        return receipt
+
+    def _insert(
+        self, reason: str, *, create: bool, settles_through: ReplayOrigin | None = None, hold_head: bool = False,
+        verified: bool,
+    ) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
+        intake_id = uuid.uuid4().hex
+        try:
+            return self._insert_held(intake_id, reason, create, settles_through, hold_head, verified)
+        except BaseException:
+            with _RUNNING_RECEIPTS_LOCK:
+                _RUNNING_RECEIPTS.discard(intake_id)
+            raise
+
+    def _insert_held(
+        self, intake_id: str, reason: str, create: bool, settles_through: ReplayOrigin | None, hold_head: bool,
+        verified: bool,
+    ) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
+        from . import write_intake_capacity
+
+        now = time.time()
+        with ExitStack() as transaction:
+            conn = transaction.enter_context(_write(self.drainer.vault_root, create=create))
+            if verified:
+                # The issuer answered for this login, so its earlier saves no longer count against the unverified bound.
+                write_intake_capacity.forget_unverified(conn, self._login_key, _OPEN_STATES)
+            row = conn.execute(
+                f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE origin = ? AND state IN (?, ?)",
+                (self.origin, *_OPEN_STATES),
+            ).fetchone()
+            if row is not None:
+                _refuse_unverified_resend(verified)
+                if not write_intake_access.row_matches(row, self.receipt_scopes):
+                    raise _receipt_unavailable()
+                return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes)), None
+            claimed = self._insert_row(conn, intake_id, now, reason, encoded=self._stored_arguments(settles_through),
+                                       title=_stored_title(self.arguments, self.command))
+            if claimed is not None:
+                try:
+                    # Read a competing terminal's payload only through the
+                    # scoped retry path, after this transaction closes.
+                    retained = conn.execute("SELECT id, state FROM intake WHERE seq = ?", (claimed,)).fetchone()
+                    transaction.close()
+                except (OSError, sqlite3.Error) as error:
+                    raise _scoped_retry_unavailable() from error
+                if retained is None:
+                    raise _scoped_retry_unavailable()
+                return _RetainedClaim(retained["id"], retained["state"], now), None
+            self._enforce_capacity(conn)
+            if not verified:
+                self._hold_unverified(conn, intake_id)
+            if settles_through is not None:
+                _add_replay_key(conn)
+                # The identical claim may already have written, so the receipt starts as commit unconfirmed. One
+                # whose own request still runs here starts open: a request refused before its commit is replayed.
+                conn.execute("UPDATE intake SET replay_key = ?, replay_digest = ?, commit_reached = ? WHERE id = ?",
+                             (settles_through.key, settles_through.digest, 0 if hold_head else 1, intake_id))
+            if hold_head:
+                # Before the commit, so the drainer cannot claim the row between its insert and this mark.
+                with _RUNNING_RECEIPTS_LOCK:
+                    _RUNNING_RECEIPTS.add(intake_id)
+            row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
+            # A position counts this login's other open saves, which a login the issuer could not verify may not learn.
+            counted = verified and self.early_origin is None
+            position = _position(conn, row["seq"], self.receipt_scopes) if counted else None
+            return _receipt(row, position=position, unverified=not verified), intake_id
+
+    def _stored_arguments(self, settles_through: ReplayOrigin | None) -> str:
+        """The arguments the receipt keeps; a fetched Source that settles through its identical claim drops its links.
+
+        Its replay names that claim by the claim's own digest, and the commit-unconfirmed start lets it only read
+        the claim's outcome, so it never runs the capture or fetches a link.
+        """
+        if settles_through is None or self.source_schema is None:
+            return self.encoded
+        from .write_intake_inputs import without_download_links
+
+        return _json(without_download_links(self.arguments))
+
+    @property
+    def _login_key(self) -> str:
+        """The key under which `write_intake_capacity` bounds this login's saves stored before it is verified."""
+        return write_intake_access.recorded_scope(self.principal)
+
+    def _hold_unverified(self, conn: sqlite3.Connection, intake_id: str) -> None:
+        from . import write_intake_capacity
+
+        if not write_intake_capacity.hold_unverified(conn, intake_id, self._login_key, _OPEN_STATES):
+            raise _UnverifiedCapacityRefusal(
+                "WRITE_INTAKE_BUSY", "the save queue holds as many saves from this login as it keeps before the "
+                "service verifies the login",
+                "Retry the same request after the service verifies this login or finishes its earlier saves.",
+                details={"status": "retryable", "committed": False, "cause": "write_intake_unverified_full"},
+            )
+
+    def _enforce_capacity(self, conn: sqlite3.Connection) -> None:
+        from . import write_intake_capacity
+
+        limits = self.drainer.capacity_limits
+        if limits is None:
+            return
+        try:
+            fits = write_intake_capacity.fits(conn, max_open=limits.max_open, max_bytes=limits.max_bytes)
+        except write_intake_capacity.CapacityNotReady:
+            raise _intake_capacity_refusal(ready=False) from None
+        if not fits:
+            raise _intake_capacity_refusal(ready=True)
+
+    def _insert_row(
+        self, conn: sqlite3.Connection, intake_id: str, now: float, reason: str, *, encoded: str, title: str | None,
+    ) -> int | None:
+        """Insert the row, or return the sequence of a retained retry claim without inserting."""
+        # Only the create path runs the schema, so an existing store from before the marker gains it here.
+        _add_declaration_marker(conn)
+        _add_retry_indexes(conn)
+        try:
+            claimed = write_intake_access.latest_retained_retry_sequence(conn, self.origin, now)
+        except (OSError, sqlite3.Error) as error:
+            raise _scoped_retry_unavailable() from error
+        if claimed is not None:
+            return claimed
+        if not write_intake_access.indexed(conn):
+            if conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None:
+                write_intake_access.ensure_index(conn)
+            else:
+                # A legacy backfill belongs to the budgeted preparation path.
+                self.drainer.mark_scope_index_needed()
+        _add_turn_effect(conn)
+        seq = conn.execute(
+            "INSERT INTO intake (id, origin, origin_ttl, command, arguments, principal, surface, state, "
+            "accepted_at, updated_at, next_attempt_at, error_code, declaration_change, turn_effect) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                intake_id, self.origin, self.origin_ttl, self.command.name, encoded,
+                _json(self.principal), _json(self.surface) if self.surface else None,
+                QUEUED, now, now, now, reason, int(may_change_declaration(self.command, self.arguments)),
+                turn_effect(self.command, self.arguments),
+            ),
+        ).lastrowid
+        if title is not None:
+            _add_titles(conn)
+            conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, title))
+        return None
+
+
+_STORE_RETRIES = 5
+
+
+def _add_retry_indexes(conn: sqlite3.Connection) -> None:
+    # Startup seeks by expiry, while a resend after dismissal seeks by origin first.
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {write_intake_access.RETRY_DEADLINE_INDEX} "
+                 "ON intake(finished_at + origin_ttl)")
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {write_intake_access.RETRY_ORIGIN_INDEX} "
+                 "ON intake(origin, finished_at + origin_ttl)")
+
+
+def _install_kept_schema(vault_root: Path) -> bool:
+    """Bring an existing store to the kept schema; a store created later gets it at creation."""
+    from . import write_intake_kept
+
+    # One scan per new index on a legacy store; later opens find the schema current with two point reads.
+    deadline = time.monotonic() + _STORE_TIMEOUT_SECONDS
+    try:
+        with _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
+            write_intake_kept.ensure_schema(conn)
+    except FileNotFoundError:
+        pass
+    return True
+
+
+@contextmanager
+def _attachment_intake_schema(vault_root: Path) -> Iterator[sqlite3.Connection]:
+    from . import write_intake_inputs as inputs
+
+    def write(*, create: bool):
+        seconds = _STORE_TIMEOUT_SECONDS if create else _ATTACHMENT_PREPARATION_SQL_SECONDS
+        deadline = time.monotonic() + seconds
+        return _write(vault_root, create=create, deadline=deadline, work_deadline=deadline)
+
+    with ExitStack() as active:
+        try:
+            conn = active.enter_context(write(create=False))
+        except FileNotFoundError:
+            conn = active.enter_context(write(create=True))
+        if "input_manifest" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
+            conn.execute("ALTER TABLE intake ADD COLUMN input_manifest TEXT")
+        inputs.install_capacity(conn)
+        yield conn
+
+
+@contextmanager
+def prepare_attached_source(
+    vault_root: Path, files: list[Mapping[str, object]], *, max_bytes: int, max_preparations: int, borrowed=None,
+    limits: _AdmissionLimits | None = None,
+):
+    """Stage originals under a charged preparation in the existing intake store."""
+    from . import write_intake_capacity
+    from . import write_intake_inputs as inputs
+
+    def begin(key: str) -> None:
+        with _attachment_intake_schema(vault_root) as conn:
+            if limits is not None and not write_intake_capacity.ready(conn):
+                raise _intake_capacity_refusal(ready=False)
+            inputs.begin_preparation(conn, key, now=time.time(), max_preparations=max_preparations)
+
+    def reserve(key: str, size: int) -> None:
+        deadline = time.monotonic() + _ATTACHMENT_PREPARATION_SQL_SECONDS
+        with _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
+            if limits is not None:
+                try:
+                    retained = write_intake_capacity.usage(conn).retained_bytes
+                except write_intake_capacity.CapacityNotReady:
+                    raise _intake_capacity_refusal(ready=False) from None
+                if retained + size > limits.max_bytes:
+                    raise _intake_capacity_refusal(ready=True)
+            inputs.reserve_bytes(conn, key, size, max_bytes=max_bytes)
+
+    def discard(directory: Path) -> None:
+        key = directory.name
+        deadline = time.monotonic() + _ATTACHMENT_RELEASE_SQL_SECONDS
+        with _store(vault_root, mode="read", deadline=deadline) as conn:
+            unclaimed = inputs.preparation_is_unclaimed(conn, key)
+        if unclaimed:
+            inputs.remove_preparation_files(directory)
+            deadline = time.monotonic() + _ATTACHMENT_RELEASE_SQL_SECONDS
+            with _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
+                inputs.release_preparation(conn, key)
+
+    if borrowed is None:
+        with inputs.prepare_source(vault_root, files, begin=begin, reserve=reserve, discard=discard) as prepared:
+            yield prepared
+    else:
+        with inputs.prepare(vault_root, lambda _directory: borrowed.files, begin=begin, reserve=reserve,
+                            discard=discard) as prepared:
+            yield prepared, borrowed.refusals
+
+
+def _reclaim_source_inputs(vault_root: Path, *, lock_timeout: float = 0) -> None:
+    from . import private_state
+    from . import write_intake_inputs as inputs
+
+    try:
+        with _bounded_receipt_snapshot(vault_root) as conn:
+            keys = inputs.reclaimable_preparations(conn, abandoned_before=time.time() - _ATTACHMENT_PREPARATION_GRACE,
+                                                   limit=_ATTACHMENT_RECLAIM_BATCH)
+        if not keys:
+            return
+        store = private_state.store(vault_root, reserved_paths.WRITE_INTAKE_INPUTS_DIRNAME)
+    except (OSError, sqlite3.Error, OpError):
+        return
+    for key in keys:
+        try:
+            with inputs.preparation_lock(store, key, timeout=lock_timeout):
+                with _bounded_receipt_snapshot(vault_root) as conn:
+                    if not inputs.reclaimable_preparation(conn, key):
+                        continue
+                inputs.remove_preparation_files(store / key)
+                deadline = time.monotonic() + _ATTACHMENT_RELEASE_SQL_SECONDS
+                with _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
+                    inputs.release_committed_preparation(conn, key)
+                    inputs.release_preparation(conn, key)
+        except (OSError, sqlite3.Error, OpError, ValueError):
+            # Keep the charge as evidence when ownership or removal could not be proved.
+            log.debug("could not reclaim an intake attachment preparation", exc_info=True)
+
+
+def _has_retry_index(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_schema WHERE name = ?",
+                        (write_intake_access.RETRY_DEADLINE_INDEX,)).fetchone() is not None
+
+
+def _load_recent_unresolved(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    # Read every binding that no window ends, as the projection's unbounded expiry does.
+    return conn.execute(
+        f"SELECT origin, id, {write_intake_access.unresolved_effect_sql()} "
+        f"OR {write_intake_access.queues_again_sql()} AS unresolved "
+        "FROM intake INDEXED BY intake_state WHERE state = 'failed' ORDER BY seq DESC LIMIT ?",
+        (_UNRESOLVED_CACHE_LIMIT + 1,),
+    ).fetchall()
+
+
+def _load_origins(conn: sqlite3.Connection, now: float, *, include_failures: bool) -> list[sqlite3.Row]:
+    deadline = write_intake_access.retry_deadline_sql()
+    fields = f"seq, id, origin, state, {deadline} AS retry_deadline"
+    terminals = ("finished_at + origin_ttl > ? AND origin IS NOT NULL AND NOT "
+                 + write_intake_access.unresolved_effect_sql())
+    parameters = (*_OPEN_STATES, now)
+    if not include_failures:
+        # Legacy idle startup uses the state index. Its first save installs the expiry index.
+        terminals = "state = ? AND " + terminals
+        parameters = (*_OPEN_STATES, APPLIED, now)
+    return conn.execute(
+        f"SELECT {fields} FROM intake WHERE state IN (?, ?) "
+        f"UNION ALL SELECT {fields} FROM intake WHERE {terminals}", parameters,
+    ).fetchall()
+
+
+def _with_store_retry(operation: Callable[[], Any]) -> Any:
+    """Run one intake-store operation, retrying a busy private-state identity domain briefly.
+
+    Every open of the store takes its reserved-identity domain for milliseconds; a drainer
+    pass and an acceptance can meet there. That contention must not refuse a save.
+    """
+    for attempt in range(_STORE_RETRIES):
+        try:
+            return operation()
+        except OpError as error:
+            if error.code != "MUTATION_BUSY" or attempt == _STORE_RETRIES - 1:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+    raise AssertionError("unreachable")
+
+
+def _journal_queued(admission: Admission, intake_id: str, reason: str, started: float) -> None:
+    from . import writer_lease
+
+    try:
+        writer_lease.get_manager()._record_mutation_journal(  # noqa: SLF001
+            request_id=str(admission.control.get("mutation_request_id") or intake_id),
+            command=admission.command.name,
+            receipt=intake_id[:16],
+            outcome="queued",
+            error_code=reason,
+            duration_ms=round((time.monotonic() - started) * 1000, 2),
+            scope=admission.control.get("implicit_idempotency_scope")
+            or admission.control.get("idempotency_principal_scope"),
+            targets=[str(admission.drainer.vault_root)],
+            boundary_timing=(None, None),
+        )
+    except Exception:  # noqa: BLE001 - the journal is observability; the save is already held
+        log.debug("write intake journal row failed", exc_info=True)
+
+
+def _position(conn: sqlite3.Connection, seq: int, scopes: write_intake_access.Scopes) -> int | None:
+    """The open saves the reader can see that arrived up to `seq`. Logins take turns, so it bounds the wait."""
+    if scopes is None:
+        return conn.execute(
+            "SELECT COUNT(*) FROM intake WHERE state IN (?, ?) AND seq <= ?", (*_OPEN_STATES, seq)
+        ).fetchone()[0]
+    if not write_intake_access.indexed(conn) or not write_intake_access.complete_coverage(conn, scopes):
+        return None
+    per_state = [sum(conn.execute(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM intake_scoped_receipts WHERE receipt_scope = ? AND state = ? "
+        "AND seq <= ? LIMIT ?)", (scope, state, seq, _LIST_LIMIT + 1),
+    ).fetchone()[0] for scope in scopes) for state in (*_OPEN_STATES, FAILED)]
+    return sum(per_state[:len(_OPEN_STATES)]) if sum(per_state) <= _LIST_LIMIT else None
+
+
+def _receipt(row: sqlite3.Row, *, position: int | None, unverified: bool = False) -> dict[str, Any]:
+    ref = ref_for(row["id"])
+    waiting = row["state"] == QUEUED and not row["commit_reached"]
+    summary = ("Evermatter accepted this save and is holding it durably." if waiting
+               else "Accepted. The commit is unconfirmed.")
+    if unverified:
+        # A lookup from this login is refused until the issuer confirms it, so the reply says what the save waits for.
+        summary += " It runs once Evermatter confirms the sign-in that sent it."
+    summary += " Check the receipt for its outcome."
+    return {
+        "success": True,
+        "state": QUEUED,
+        "committed": False if waiting else None,
+        "user_summary": summary,
+        "queued_write": {
+            "ref": ref, "status": ACCEPTED, "position": position, "accepted_at": _iso(row["accepted_at"]),
+        },
+        "route": {"tool": "review_memory", "args": {"mode": MODE, "ref": ref}},
+    }
+
+
+def _index_answer(intake_id: str, state: str, *, committed: bool | None = None) -> dict[str, Any]:
+    """A resend of a known save returns its reference even when the outcome cannot be read."""
+    ref = ref_for(intake_id)
+    route = {"tool": "review_memory", "args": {"mode": MODE, "ref": ref}}
+    if state == FAILED:
+        return {
+            "success": False,
+            "state": FAILED,
+            "committed": committed,
+            "user_summary": ("Saved earlier from the queue. Check the receipt for the follow-up failure."
+                             if committed is True else
+                             "The earlier queued save failed. Check its receipt before sending it again."),
+            "queued_write": {"ref": ref, "state": FAILED, "status": FAILED},
+            "route": route,
+        }
+    if state == APPLIED:
+        # Applied means the queued replay committed, whichever path read the state.
+        return {
+            "success": True,
+            "committed": True,
+            "user_summary": "The earlier save settled. Check the receipt when its full result is available.",
+            "queued_write": {"ref": ref, "state": APPLIED, "status": COMMITTED},
+            "route": route,
+        }
+    return {
+        "success": True,
+        "state": QUEUED,
+        "committed": None,
+        "user_summary": "Accepted. The commit is unconfirmed. Check the receipt for its outcome.",
+        "queued_write": {"ref": ref, "status": ACCEPTED},
+        "route": route,
+    }
+
+
+def _failed_answer(row: sqlite3.Row, error: str | None) -> dict[str, Any]:
+    """Answer a resend of a failed save from its retry binding row and stored refusal."""
+    if row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
+        return _index_answer(row["id"], FAILED, committed=True)
+    if row["unresolved_effect"]:
+        return _index_answer(row["id"], FAILED)
+    failure = json.loads(error) if error else {}
+    committed = write_intake_access.failure_commit_status(failure)
+    if row["error_code"] == write_intake_access.COMMITTED_FAILURE_CODE and committed is True:
+        # An older cleanup error does not prove the requested write was its batch.
+        committed = None
+    return _index_answer(row["id"], FAILED, committed=committed)
+
+
+def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Admission | None:
+    """The intake admission for one dispatched call, or ``None`` when the intake does not apply."""
+    if _REPLAY.get() is not None or _REDEEM.get() is not None:
+        return None
+    if not (getattr(command, "busy_intake", False) or getattr(command, "receipted_intake", False)) or not injected:
+        return None
+    from . import writer_lease
+    from .commands import (
+        accepted_before_dispatch,
+        busy_intake_applies,
+        declared_refusal_before_queueing,
+        invocation_is_read_only,
+        receipted_intake_applies,
+        refusal_before_queueing,
+    )
+    from .governance import principal as principal_module
+    from .governance.egress import SelectorCoverageError
+    from .governance.raw_protection import is_owner
+
+    control_names = writer_lease.invoke_control_arguments()
+    arguments = {key: value for key, value in kwargs.items() if key not in control_names}
+    delivery = _RECEIPT_DELIVERY.get()
+    source_mode: SourceIntakeMode = "off"
+    if (command.name == "capture_source" and len(injected) > 1 and delivery is not None and delivery.source_mode != "off"
+            and kwargs.get("implicit_idempotency_scope") and not kwargs.get("idempotency_key")):
+        from .write_intake_inputs import fetched_source_request
+
+        if fetched_source_request(arguments):
+            source_mode = delivery.source_mode
+    try_early = (delivery is not None and delivery.managed_receipts and accepted_before_dispatch(command, arguments)
+                 and kwargs.get("implicit_idempotency_scope") and not kwargs.get("idempotency_key"))
+    drainer = drainer_for(injected[0])
+    if source_mode == "recover" and drainer is not None and not drainer.may_hold_source_receipts():
+        # Recovery settles only receipts that an earlier `accept` run left; with none, the save runs as before.
+        source_mode = "off"
+    if drainer is None and not try_early and source_mode == "off":
+        return None
+    try:
+        if invocation_is_read_only(command, arguments):
+            return None
+    except SelectorCoverageError:
+        return None
+    who = principal_module.current_principal()
+    principal = principal_record(who)
+    claim_only = who is not None and who.verified_authorization_session is not None and is_owner(who)
+    if not claim_only and (principal is None or not write_intake_access.scopes(principal)):
+        return None
+    early_shape = try_early or source_mode != "off"
+    eligible = bool(principal and early_shape and principal.get("remote_owner") and principal.get("receipt_family"))
+    if drainer is None:
+        if eligible or claim_only and early_shape:
+            raise _scoped_retry_unavailable()
+        return None
+    try:
+        # JSON mode: a typed argument (an MCP operation model) is stored as the JSON it came from.
+        jsonable = to_jsonable_python(arguments)
+        encoded = _json(jsonable)
+    except (TypeError, ValueError):
+        return None
+    if len(encoded.encode("utf-8")) > MAX_ARGUMENT_BYTES:
+        return None
+    queues = busy_intake_applies(command, jsonable)
+    if not queues and not receipted_intake_applies(command, jsonable):
+        return None
+    if not (source_mode != "off" and (eligible or claim_only)) and not writer_lease.rerun_safe(command, jsonable):
+        # A replay would fetch the caller's temporary file links again, or find them expired; such
+        # a save keeps today's busy refusal and full wait, so only its caller retries it.
+        return None
+    control = {key: kwargs[key] for key in control_names if key in kwargs}
+    try:
+        origin = writer_lease.replay_origin(command, injected, {**jsonable, **control})
+    except Exception:  # noqa: BLE001 - a call whose identity cannot be derived runs as before
+        if eligible:
+            raise _scoped_retry_unavailable() from None
+        log.debug("write intake could not derive the identity of a %s save", command.name, exc_info=True)
+        return None
+    if origin is None:
+        if eligible:
+            raise _scoped_retry_unavailable()
+        # Without an idempotency identity a resend cannot be told from a new save, so each resend
+        # would queue another copy; such a caller keeps today's busy refusal.
+        return None
+    return Admission(
+        drainer=drainer,
+        command=command,
+        encoded=encoded,
+        control=control,
+        principal=principal or {},
+        surface=surface_record(),
+        origin=origin.intake_key,
+        origin_ttl=origin.expires_after,
+        refusal=None if claim_only else refusal_before_queueing(command, drainer.vault_root, jsonable),
+        declared_refusal=None if claim_only else (
+            lambda: declared_refusal_before_queueing(command, jsonable, drainer.vault_root)
+        ),
+        arguments=jsonable,
+        claim_only=claim_only,
+        early_origin=origin if eligible else None,
+        identity=origin,
+        receipt_only=not queues,
+        source_schema=injected[1] if source_mode != "off" and eligible else None,
+        source_mode=source_mode if eligible else "off",
+    )
+
+
+# --------------------------------------------------------------------------- unsettled saves
+
+
+@dataclass
+class ReceiptDelivery:
+    """Shared by a transport call and its worker thread until the reply can leave."""
+
+    receipt: bool = False
+    admission: bool = False
+    #: The vault and login key of a reply that accepts a new save whose admission check could not finish.
+    #: The reply names only that save.
+    unverified: tuple[Path, str] | None = None
+    #: A release check verified that login and cleared its marks; `release_receipt` checks twice, and one clear does.
+    unverified_cleared: bool = False
+    #: The vault and caller scopes whose `unsettled_writes` block the reply carries after release.
+    unsettled: tuple[Path, tuple[str, ...]] | None = None
+    reference_started: float | None = None
+    reference_found: bool = False
+    stored_details: bool = False
+    #: The reply's save notice names failed saves; this is the notice without the names, which the
+    #: transport puts in its place when its final login check cannot release them.
+    notice_without_names: str | None = None
+    #: The receipt (intake id, title, whether the save may have run) that this request wrote for its own save. A
+    #: refusal of the login check that follows names it, so the sender can read the receipt once the login can be checked.
+    accepted_save: tuple[str, str | None, bool] | None = None
+    reference_renderer: Callable[[Any], Any] | None = None
+    read_reservation: write_intake_access._ReferenceIssuerReservation | None = None
+    counts: bool = False
+    defer_diagnostics: bool = False
+    #: An exact lookup could not open the store before reading its row.
+    unchecked: bool = False
+    managed_receipts: bool = False
+    source_mode: SourceIntakeMode = "off"
+
+    @property
+    def needs_release(self) -> bool:
+        return self.receipt or self.unsettled is not None or self.notice_without_names is not None
+
+    @property
+    def uses_bounded_issuer(self) -> bool:
+        return self.admission or self.read_reservation is not None
+
+    def pending_unsettled(self) -> dict[str, Any] | None:
+        return _pending_unsettled(*self.unsettled) if self.unsettled is not None else None
+
+    def check_release(self, principal: RequestPrincipal, *, has_unsettled: bool) -> bool:
+        """Check transport release after the reply and any `unsettled_writes` block have been prepared."""
+        if not has_unsettled and not self.receipt:
+            return False
+        if self.admission:
+            state = _admission_state(principal)
+            if self.unverified is not None and state is auth_sessions.OriginLogin.UNREADABLE:
+                # The save's own receipt still leaves; an `unsettled_writes` block is added as unknown.
+                return False
+            try:
+                _require_login(state, write=True, accepted=True)
+            except _StatusUnavailable as error:
+                if self.accepted_save is not None:
+                    _name_receipt(error, *self.accepted_save)
+                raise
+            if self.unverified is not None and not self.unverified_cleared:
+                self.unverified_cleared = True
+                _forget_unverified(*self.unverified)
+        else:
+            # A reply whose only reason to check is its save notice draws on the notice's own pool of checks.
+            notice = self.notice_without_names is not None and not self.receipt and self.read_reservation is None
+            with write_intake_access.receipt_issuer_binding(self.read_reservation):
+                state = write_intake_access.release_state(principal, notice=notice)
+            if self.counts and state is auth_sessions.OriginLogin.UNREADABLE:
+                raise _ReceiptCountsUnavailable
+            if state is not auth_sessions.OriginLogin.VALID:
+                if self.receipt:
+                    from .governance.authorization_request import AuthorizationContextUnavailable
+
+                    raise AuthorizationContextUnavailable
+                return False
+        from . import request_budget
+
+        request_budget.checkpoint()
+        return True
+
+
+_RECEIPT_DELIVERY: contextvars.ContextVar[ReceiptDelivery | None] = contextvars.ContextVar(
+    "exomem_intake_delivery", default=None,
+)
+
+
+@contextmanager
+def receipt_delivery(
+    *, verified_reference_started: float | None = None, reference_renderer: Callable[[Any], Any] | None = None,
+    defer_diagnostics: bool = False, managed_receipts: bool = False, source_mode: SourceIntakeMode = "off",
+) -> Iterator[ReceiptDelivery]:
+    delivery = ReceiptDelivery(
+        reference_started=verified_reference_started, reference_renderer=reference_renderer,
+        defer_diagnostics=defer_diagnostics, managed_receipts=managed_receipts, source_mode=source_mode,
+    )
+    token = _RECEIPT_DELIVERY.set(delivery)
+    try:
+        yield delivery
+    finally:
+        _RECEIPT_DELIVERY.reset(token)
+        if delivery.read_reservation is not None:
+            delivery.read_reservation.close()
+
+
+def unverified_acceptance() -> bool:
+    """Whether this call's reply accepts a save whose login check could not finish, so it may name nothing else."""
+    delivery = _RECEIPT_DELIVERY.get()
+    return delivery is not None and delivery.unverified is not None
+
+
+def prepare_reference_result(result: Any) -> Any:
+    """Use the transport's ordinary renderer on the command's worker thread."""
+    delivery = _RECEIPT_DELIVERY.get()
+    if delivery is not None and delivery.reference_renderer is not None:
+        return delivery.reference_renderer(result)
+    return result
+
+
+def preparing_reference() -> bool:
+    delivery = _RECEIPT_DELIVERY.get()
+    return delivery is not None and delivery.reference_started is not None
+
+
+def receipt_diagnostics_deferred() -> bool:
+    """Whether this signed receipt delivers independently of diagnostics."""
+    delivery = _RECEIPT_DELIVERY.get()
+    return delivery is not None and (delivery.defer_diagnostics or delivery.read_reservation is not None)
+
+
+#: A reply names at most this many unsettled saves; its totals still count every one.
+_UNSETTLED_LIMIT = 5
+_UNKNOWN_UNSETTLED: dict[str, Any] = {
+    "state": "unknown",
+    "summary": "Evermatter could not check earlier saves. Do not tell the user they are saved.",
+}
+
+
+def _plural(count: int, one: str, many: str) -> str:
+    return one if count == 1 else many
+
+
+def _listed_tool(command: str) -> str:
+    """The tool that the serving surface lists for a command, never the internal command name."""
+    from . import capabilities
+
+    tools = capabilities.active_tools(command, "write")
+    return tools[0] if tools else capabilities.NO_LISTED_TOOL
+
+
+def _later_save_next_step(count: int) -> str:
+    """The one next step a failure that a later save of its target answered gives; the save notice's
+    named line for the failure carries the same step."""
+    from . import capabilities
+
+    route = capabilities.active_call_text("review_memory", {"mode": MODE})
+    return (f"Read what {_plural(count, 'it', 'each one')} carried with {route} and its ref, check that the "
+            f"target holds it before you tell the user {_plural(count, 'it is', 'they are')} saved, and send "
+            "only what is missing again.")
+
+
+def _unsettled_sentence(names: list[str], own: int, own_failed: int,
+                        kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
+                        later_names: Sequence[str] = (), later: int = 0) -> str:
+    """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics."""
+    sentences = []
+    if own:
+        from . import capabilities
+
+        # An older save outside the index is counted but not named.
+        listed = f": {', '.join(names)}" if names else ""
+        if names and own > len(names):
+            listed += f" and {own - len(names)} more"
+        if cloud:
+            sentences.append(f"{own} earlier {_plural(own, 'save needs', 'saves need')} attention{listed}.")
+        else:
+            route = capabilities.active_call_text("review_memory", {"mode": MODE})
+            sentences.append(
+                f"{own} {_plural(own, 'save', 'saves')} from earlier {_plural(own, 'is', 'are')} not confirmed{listed}. "
+                f"Check {_plural(own, 'it', 'them')} with {route} before you tell the user "
+                f"{_plural(own, 'it is', 'they are')} saved."
+            )
+    if later:
+        listed = f": {', '.join(later_names)}" if later_names else ""
+        if later_names and later > len(later_names):
+            listed += f" and {later - len(later_names)} more"
+        sentences.append(
+            f"{later} earlier {_plural(later, 'save', 'saves')} failed, and a later save wrote the same target"
+            f"{listed}. {_later_save_next_step(later)}"
+        )
+    if kept:
+        listed = ", ".join(kept_names)
+        if kept > len(kept_names):
+            listed += f" and {kept - len(kept_names)} more"
+        each = _plural(kept, "it", "each one")
+        sentences.append(f"Not saved earlier: {listed}. The input is kept: fix what the refusal "
+                         f"named, then redeem {each} with the call in its entry.")
+    if own_failed and not cloud:
+        # The agent prepares a dismissal and only the person confirms it; the local command is in the diagnostics.
+        from .write_intake_settle import DISMISSAL_OFFER
+
+        sentences.append(DISMISSAL_OFFER)
+    return " ".join(sentences)
+
+
+def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, Any] | None:
+    """The caller's `unsettled_writes` block, read from current state before the final release check.
+
+    Reading consumes nothing: a save leaves the block only when it is applied, or failed and
+    dismissed. A kept row joins it once the grace after the reply that named it ends, and leaves
+    it when it is redeemed, superseded or dismissed.
+    """
+    from . import write_intake_kept
+    from .write_intake_kept import GRACE_SECONDS, KEPT, fill_sentence, redeem_call
+    from .write_intake_settle import NOT_LANDED_CODE, input_not_kept
+
+    drainer = drainer_for(vault_root)
+    revision = drainer.unsettled_revision() if drainer is not None else 0
+    if revision is None:
+        return None
+    from .governance.principal import effective_principal
+
+    details = _stored_details_admitted(vault_root, effective_principal())
+    cloud = cloud_cell.cloud_mode_enabled()
+    queued_before = time.time() - intake_wait_seconds()
+    told_before = time.time() - GRACE_SECONDS
+    try:
+        deadline = time.monotonic() + _UNSETTLED_READ_SECONDS
+        with _store(vault_root, mode="read", deadline=deadline) as conn:
+            _limit_sqlite_work(conn, deadline)
+            conn.execute("BEGIN")
+            if not write_intake_access.indexed(conn):
+                return dict(_UNKNOWN_UNSETTLED)
+            any_unsettled = conn.execute(
+                "SELECT 1 FROM intake_receipt_counts WHERE state IN (?, ?, ?, ?) AND n > 0 LIMIT 1",
+                (*_OPEN_STATES, FAILED, KEPT),
+            ).fetchone()
+            if any_unsettled is None:
+                if drainer is not None:
+                    drainer.note_settled(revision)
+                return None
+            # Titles come from their own bounded table: a reply never opens a save's stored arguments.
+            titled = details and _has_table(conn, "intake_titles")
+            # A failed row that the owner settled as not landed names how to send it again. A
+            # row keeps its digest with its arguments, so the block reads no stored arguments. A
+            # store from the previous release has no kept columns until a save writes to it.
+            kept_columns = ("intake.argument_digest IS NOT NULL AS holds, "
+                            "intake.target_item IS NOT NULL AS targeted, intake.kept_custody AS custody, "
+                            if write_intake_kept.ready(conn) else "0 AS holds, 0 AS targeted, 0 AS custody, ")
+            # A failed save that a later save of its target answered (`write_intake_kept.settle_resend`).
+            answered = conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+                                    (write_intake_kept.LATER_COUNTS,)).fetchone() is not None
+            kept_columns += "intake.later_save_at IS NOT NULL AS later, " if answered else "0 AS later, "
+            columns = ("intake.id, intake.command, intake.state, intake.seq, "
+                       f"intake.error_code, {kept_columns} intake.commit_reached, "
+                       f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
+                       f"{'title_row.title' if titled else 'NULL'} AS title")
+            titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
+            failed_rows, queued_rows, kept_rows = [], [], []
+            own_failed, own_queued, own_kept, own_later = 0, 0, 0, 0
+            for scope in scopes:
+                failed_rows += conn.execute(
+                    f"SELECT {columns} FROM intake_scoped_receipts AS scope_row INDEXED BY intake_receipt_scope "
+                    f"JOIN intake USING (seq){titles} WHERE scope_row.receipt_scope = ? AND scope_row.state = ? "
+                    "ORDER BY scope_row.seq DESC LIMIT ?", (scope, FAILED, _UNSETTLED_LIMIT),
+                ).fetchall()
+                # Literal states, not parameters: SQLite uses the partial open-age index only for its own predicate.
+                queued_rows += conn.execute(
+                    f"SELECT {columns} FROM intake_scoped_receipts AS scope_row JOIN intake USING (seq){titles} "
+                    "WHERE scope_row.receipt_scope = ? AND scope_row.state IN ('queued', 'applying') "
+                    "AND scope_row.accepted_at <= ? ORDER BY scope_row.accepted_at LIMIT ?",
+                    (scope, queued_before, _UNSETTLED_LIMIT),
+                ).fetchall()
+                own_failed += conn.execute(
+                    "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE scope = ? AND state = ?",
+                    (scope, FAILED),
+                ).fetchone()[0]
+                if answered:
+                    own_later += conn.execute(
+                        f"SELECT COALESCE(SUM(n), 0) FROM {write_intake_kept.LATER_COUNTS} WHERE scope = ?", (scope,),
+                    ).fetchone()[0]
+                # The counts table gives the open total; only saves still inside the wait are counted row by
+                # row, so the read never grows with an old backlog.
+                open_total = conn.execute(
+                    "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE scope = ? AND state IN (?, ?)",
+                    (scope, *_OPEN_STATES),
+                ).fetchone()[0]
+                waiting = conn.execute(
+                    "SELECT COUNT(*) FROM intake_scoped_receipts INDEXED BY intake_receipt_open_age "
+                    "WHERE receipt_scope = ? AND state IN ('queued', 'applying') AND accepted_at > ?",
+                    (scope, queued_before),
+                ).fetchone()[0]
+                own_queued += max(0, open_total - waiting)
+                # Stores without the kept schema have no kept receipts.
+                holds_kept = conn.execute(
+                    "SELECT 1 FROM intake_receipt_counts WHERE scope = ? AND state = ? AND n > 0",
+                    (scope, KEPT),
+                ).fetchone()
+                if holds_kept is not None:
+                    # Custody records the same owner scope as the receipt projection. Use the
+                    # active index so both reads visit only the scope's capped open kept rows.
+                    kept_source = "FROM intake INDEXED BY intake_kept_grace"
+                    kept_where = (f"WHERE intake.scope = ? AND intake.state = '{KEPT}' "
+                                  "AND intake.superseded_at IS NULL AND COALESCE(intake.told_at, 0) <= ?")
+                    kept_rows += conn.execute(
+                        f"SELECT {columns}, intake.redeem_fill {kept_source}{titles} {kept_where} "
+                        "ORDER BY intake.seq DESC LIMIT ?",
+                        (scope, told_before, _UNSETTLED_LIMIT),
+                    ).fetchall()
+                    own_kept += conn.execute(
+                        f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before),
+                    ).fetchone()[0]
+            all_failed = conn.execute(
+                "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
+            ).fetchone()[0]
+            # Failures under this login's older access identifiers are its own once the issuer verified them;
+            # unresolved ones are neither its own nor another login's, and the coverage says so.
+            complete = write_intake_access.complete_coverage(conn, scopes)
+            older_own, older_unresolved = (0, 0) if complete else write_intake_access.older_failed_counts(conn, scopes)
+            own_failed += older_own
+    except FileNotFoundError:
+        return None
+    except Exception:  # noqa: BLE001 - an unreadable intake is a visible unknown and never fails the reply
+        log.debug("write intake could not read unsettled saves for a reply", exc_info=True)
+        return dict(_UNKNOWN_UNSETTLED)
+    others = max(0, all_failed - own_failed - older_unresolved)
+    own = own_failed + own_queued
+    if not own and not own_kept and not others and not older_unresolved:
+        return None
+    # Failed saves, newest first, then kept saves, newest first, then the saves that have waited
+    # longest.
+    rows = (sorted(failed_rows, key=lambda row: -row["seq"])
+            + sorted(kept_rows, key=lambda row: -row["seq"])
+            + sorted(queued_rows, key=lambda row: row["seq"]))
+    saves = []
+    for row in rows[:_UNSETTLED_LIMIT]:
+        save = {"ref": ref_for(row["id"]), "state": row["state"],
+                **({"title": row["title"]} if isinstance(row["title"], str) and row["title"].strip()
+                   else {"command": _listed_tool(row["command"])})}
+        if row["later"]:
+            save["later_save"] = True
+        if row["state"] == KEPT:
+            save["redeem"] = redeem_call(save["ref"], row["redeem_fill"])
+            if row["redeem_fill"]:
+                save["fill"] = fill_sentence(row["redeem_fill"])
+        elif cloud and row["unresolved"]:
+            save["committed"] = None
+            save["next_step"] = write_intake_kept.cloud_unknown_help(listed=True)
+        elif row["error_code"] == NOT_LANDED_CODE or (
+            cloud and row["state"] == FAILED and row["custody"] and not row["commit_reached"]
+            and row["error_code"] != write_intake_access.CONFIRMED_CLEANUP
+        ):
+            if cloud:
+                save["committed"] = False
+            if row["holds"]:
+                save["redeem"] = redeem_call(save["ref"])
+            else:
+                save["resend"] = input_not_kept(bool(row["targeted"]))
+        saves.append(save)
+    names = {save["ref"]: save.get("title") or f"untitled ({save['command']})" for save in saves}
+    # The later-save sentence asks the agent to read the failed save's content, which only a reader of stored
+    # details on a local service can do; any other reader keeps the plain "not confirmed" sentence.
+    later = own_later if details and not cloud else 0
+    summary = _unsettled_sentence(
+        [names[save["ref"]] for save in saves
+         if save["state"] != KEPT and not (later and save.get("later_save"))],
+        own - later, own_failed,
+        [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept, cloud=cloud,
+        later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later,
+    )
+    block: dict[str, Any] = {
+        "state": "ready",
+        **({"summary": summary} if summary else {}),
+        "saves": saves,
+        "queued": own_queued,
+        "failed": own_failed,
+        "truncated": own + own_kept > len(saves),
+        **_coverage(complete),
+    }
+    if own_kept:
+        block["kept"] = own_kept
+    # A chat client cannot act on another login's failed save or on one that no login owns yet: the counts and the
+    # owner's local list are for the operator, so they stay out of the sentence that the agent repeats.
+    diagnostics = {
+        **({"other_logins_failed": others} if others else {}),
+        **({"unmatched_failed": older_unresolved} if older_unresolved else {}),
+        # An older own failure is counted but not named; the owner's local list names it.
+        **({"next_step": "evermatter intake list"} if not cloud and (others or older_unresolved or older_own) else {}),
+        # The person's own way to remove a failed save; each save's `ref` is in `saves`.
+        **({"dismiss_command": "evermatter intake dismiss <ref>"} if own_failed and not cloud else {}),
+    }
+    if diagnostics:
+        block["diagnostics"] = diagnostics
+    return block
+
+
+def _unsettled_scopes(who: RequestPrincipal | None) -> tuple[str, ...] | None:
+    """The caller scopes that own an `unsettled_writes` block; a delegated session has none."""
+    if who is None or who.verified_authorization_session is not None:
+        return None
+    record = principal_record(who)
+    return write_intake_access.scopes(record) or None if record is not None else None
+
+
+def _carries_unsettled(result: Any) -> bool:
+    return (isinstance(result, Mapping) and result.get("success") is not False
+            and not isinstance(result.get("error"), Mapping) and result.get("replayed") is not True)
+
+
+def with_unsettled_writes(vault_root: Path, result: Any, *, scopes: tuple[str, ...] | None = None) -> Any:
+    """`result` with the caller's `unsettled_writes` block, for a recall reply or an owner's save reply.
+
+    A replay and a delegated session carry no block. A signed login gets its block from the
+    transport after the final login check, so this only marks the reply for it.
+    """
+    if _REPLAY.get() is not None or not _carries_unsettled(result):
+        return result
+    from .governance.principal import effective_principal
+
+    who = effective_principal()
+    if who is not None and who.verified_authorization_session is not None:
+        return result
+    scopes = scopes or _unsettled_scopes(who)
+    if not scopes:
+        return result
+    delivery = _RECEIPT_DELIVERY.get()
+    if delivery is not None and who is not None and write_intake_access.needs_authoritative_release(who):
+        delivery.unsettled = (Path(vault_root), scopes)
+        return result
+    block = _pending_unsettled(Path(vault_root), scopes)
+    if block is None:
+        return result
+    if who is not None and block["state"] != "unknown":
+        try:
+            _check_login(who)
+        except _StatusUnavailable:
+            block = dict(_UNKNOWN_UNSETTLED)
+        except _ReceiptUnavailable:
+            return result
+    return render_unsettled_writes(block, result)
+
+
+def render_unsettled_writes(block: dict[str, Any] | None, result: Any) -> Any:
+    """Add the block after the reply's own outcome; `None` after a failed release check marks it unknown."""
+    if not isinstance(result, Mapping):
+        return result
+    block = dict(_UNKNOWN_UNSETTLED) if block is None else block
+    summary = result.get("user_summary")
+    rendered = {**result, "unsettled_writes": block}
+    if isinstance(summary, str) and summary and block.get("summary"):
+        rendered["user_summary"] = (f"{summary} {block['summary']}" if summary.endswith(".")
+                                    else f"{summary}. {block['summary']}")
+    return rendered
+
+
+# --------------------------------------------------------------------------- reads and owner operations
+
+
+def _stored_details_admitted(root: Path, who: RequestPrincipal | None, *, record: bool = True) -> bool:
+    """Stored display text carries no disclosure proof for a restricted login.
+
+    `record` marks the reply's delivery as carrying stored details, so its final login check follows. A caller
+    that only decides what it may clear passes False: it puts no stored text in the reply.
+    """
+    if who is None or who.administrative_ingress or who.origin_session is None:
+        return True
+    from . import state_paths
+    from .governance import policy
+
+    with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
+        admitted = stored_receipt_details_admitted(root, who)
+    delivery = _RECEIPT_DELIVERY.get()
+    if record and admitted and delivery is not None and write_intake_access.needs_authoritative_release(who):
+        delivery.stored_details = True
+    return admitted
+
+
+def _registration_reach(who: RequestPrincipal | None, details: bool) -> tuple[str, str] | None:
+    """The key range of the client registration whose failed saves the notice names to `who`, or None.
+
+    The notice names every failed save of the caller's registration to an unrestricted direct sign-in that passes the
+    stored-details check (`details`), so `review_memory` reads and the review's dismissal reach the same set.
+    """
+    scopes = _unsettled_scopes(who)
+    return write_intake_access.registration_range(scopes[0]) if scopes and details else None
+
+
+def stored_receipt_details_admitted(root: Path, who: RequestPrincipal) -> bool:
+    """Opaque stored details need a current unrestricted disclosure basis."""
+    from . import access
+    from .governance import egress, lifecycle, policy
+
+    exclusions = access.publication_policy_exclusions(root)
+    return (exclusions is not None and not exclusions[1]
+            and lifecycle.receipt_markers_absent(root, request_budget.checkpoint)
+            and egress.policy_empty_without_writer(root, policy.load(root))
+            and egress.unrestricted_content_access(root, who))
+
+
+def _receipt_columns(*, full: bool, details: bool) -> str:
+    columns = ("intake.id, intake.seq, intake.principal, intake.command, intake.state, intake.attempts, "
+               "intake.accepted_at, intake.error_code, intake.finished_at, intake.commit_reached, "
+               f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved_effect, "
+               f"{write_intake_access.queues_again_sql('intake')} AS queues_again, "
+               # The cause of a partly stored batch's failure is a refusal code, which a restricted view keeps.
+               f"(CASE WHEN intake.error_code = '{INCOMPLETE_SAVE}' AND json_valid(intake.error) "
+               "THEN json_extract(intake.error, '$.cause') END) AS incomplete_cause")
+    if full:
+        # A match is receipt metadata. A restricted exact read keeps it without the stored outcome.
+        columns += (f", CASE WHEN intake.state = '{APPLIED}' AND json_valid(intake.outcome) "
+                    "THEN json_type(intake.outcome, '$.inferred') = 'true' END AS inferred")
+    if details:
+        columns += ", intake.error"
+        if full:
+            columns += ", intake.outcome, intake.arguments"
+    return columns
+
+
+def _applied_result(row: sqlite3.Row) -> dict[str, Any] | None:
+    if row["outcome"] is None:
+        return None
+    outcome = json.loads(row["outcome"])
+    if outcome.get("capture_outcome") == "reused":
+        # The capture protocol's reused terminal confirms existing custody without a new write.
+        outcome["mutated"] = False
+    return outcome
+
+
+def _later_save(conn: sqlite3.Connection, seq: int) -> bool:
+    """Whether a later save of its target answered the failed save at `seq` (`write_intake_kept.settle_resend`)."""
+    from .write_intake_kept import LATER_COUNTS
+
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+                    (LATER_COUNTS,)).fetchone() is None:
+        return False
+    return conn.execute("SELECT 1 FROM intake WHERE seq = ? AND later_save_at IS NOT NULL", (seq,)).fetchone() is not None
+
+
+def _later_saves(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> set[int]:
+    """The failed rows among `rows` that a later save of their target answered, in one lookup."""
+    from .write_intake_kept import LATER_COUNTS
+
+    sequences = [row["seq"] for row in rows if row["state"] == FAILED]
+    if not sequences or conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+                                     (LATER_COUNTS,)).fetchone() is None:
+        return set()
+    marks = ", ".join("?" for _ in sequences)
+    return {row[0] for row in conn.execute(
+        f"SELECT seq FROM intake WHERE seq IN ({marks}) AND later_save_at IS NOT NULL", sequences)}
+
+
+def _kept_columns(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> dict[int, sqlite3.Row]:
+    """The kept columns of the rows in a kept state, in one lookup.
+
+    Only a store that holds such a row has them, so a store from the previous release is never
+    asked for them.
+    """
+    from .write_intake_kept import KEPT_STATES
+
+    sequences = [row["seq"] for row in rows if row["state"] in KEPT_STATES]
+    if not sequences:
+        return {}
+    marks = ", ".join("?" for _ in sequences)
+    return {kept["seq"]: kept for kept in conn.execute(
+        "SELECT seq, attempt_count, superseded_at, redeem_fill, kept_custody, "
+        "argument_digest IS NOT NULL AS holds, arguments IS NOT NULL AS input_kept, "
+        "json_extract(outcome, '$.settled_by_resend') AS own_call "
+        f"FROM intake WHERE seq IN ({marks})", sequences,
+    )}
+
+
+def _view(
+    row: sqlite3.Row, *, full: bool, position: int | None, details: bool = True, local_recovery: bool = False,
+    kept: sqlite3.Row | None = None,
+) -> dict[str, Any]:
+    state = row["state"]
+    view: dict[str, Any] = {
+        "ref": ref_for(row["id"]),
+        "command": row["command"],
+        "state": state,
+        "status": ACCEPTED if state in _OPEN_STATES else COMMITTED if state == APPLIED else FAILED,
+        "attempts": row["attempts"],
+        "accepted_at": _iso(row["accepted_at"]),
+        "age_seconds": round(time.time() - row["accepted_at"], 1),
+    }
+    if row["state"] in _OPEN_STATES:
+        view["position"] = position
+        if row["error_code"]:
+            view["last_wait_reason"] = row["error_code"]
+        if full and details and row["outcome"] is not None:
+            # A partly stored Source batch: the files stored so far, and the ones the service still retries.
+            view["outcome"] = json.loads(row["outcome"])
+    if row["state"] == FAILED:
+        if row["unresolved_effect"]:
+            unknown = row["error_code"] == write_intake_access.UNKNOWN_EFFECT
+            recorded = json.loads(row["error"]) if details and row["error"] else None
+            if row["error_code"] == INCOMPLETE_SAVE:
+                # A partly stored batch: earlier passes proved the files they stored, and its own failure names the
+                # files whose outcome the last pass left unconfirmed. Its cause is a code, not content, so a login
+                # without the details still reads why it ended.
+                view["committed"] = True
+                view["error"] = recorded if recorded is not None else _restricted_error(row)
+            else:
+                view["committed"] = None
+                view["error"] = (
+                    {"code": write_intake_access.UNKNOWN_EFFECT}
+                    if unknown and not details else _unproved_replay_effect().as_public_dict()
+                )
+            if local_recovery and recorded is not None:
+                if unknown and "diagnostics" in recorded:
+                    view["diagnostics"] = recorded["diagnostics"]
+                elif recorded != view["error"]:
+                    view["diagnostics"] = {"recorded_refusal": recorded}
+        elif details and row["error"]:
+            view["error"] = json.loads(row["error"])
+        elif row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
+            view["error"] = {"code": write_intake_access.COMMITTED_FAILURE_CODE, "outcome": {"committed": True}}
+        else:
+            view["error"] = _restricted_error(row)
+    if kept is not None:
+        # A refused save whose input is kept: the refusal counts its attempts, and its redeem
+        # names the override that an edit by a key alone leaves to fill.
+        from . import write_intake_kept
+
+        view["attempts"] = kept["attempt_count"]
+        view["superseded"] = kept["superseded_at"] is not None
+        if details and row["error"]:
+            view["error"] = json.loads(row["error"])
+        if kept["holds"]:
+            view["redeem"] = write_intake_kept.redeem_call(view["ref"], kept["redeem_fill"])
+        # A failed row can still store its call without offering a redeem; the superseded
+        # summary reads this, not the redeem's digest.
+        view["input_kept"] = bool(kept["input_kept"])
+        if kept["redeem_fill"]:
+            view["fill"] = write_intake_kept.fill_sentence(kept["redeem_fill"])
+    if row["state"] == APPLIED:
+        view["finished_at"] = _iso(row["finished_at"])
+        if full and row["inferred"]:
+            view.update(status="uncertain", committed=None)
+        if full and details:
+            view["outcome"] = _applied_result(row)
+    if full and details and row["arguments"] is not None:
+        view["arguments"] = json.loads(row["arguments"])
+    return view
+
+
+def _restricted_error(row: sqlite3.Row) -> dict[str, Any]:
+    """A failed save's refusal for a login without its details: its code, and the code of a partly stored
+    batch's cause, which names no content."""
+    cause = row["incomplete_cause"]
+    return {"code": row["error_code"], **({"cause": cause} if isinstance(cause, str) else {})}
+
+
+def _stored_files(outcome: Any) -> tuple[int, int] | None:
+    """How many of a Source reply's files are stored, and of how many, when the reply names each file."""
+    from .write_intake_inputs import STORED_OUTCOMES
+
+    files = outcome.get("files") if isinstance(outcome, Mapping) else None
+    if not isinstance(files, list) or not all(isinstance(file, Mapping) for file in files):
+        return None
+    return sum(1 for file in files if file.get("outcome") in STORED_OUTCOMES), len(files)
+
+
+def _records_row_lead(outcome: Any) -> str | None:
+    """The lead of an applied Records row save, as its own outcome states it, else None.
+
+    The replay ran the save through the same release step as a direct save, so the outcome's
+    `user_summary` already names the row and its collection as that caller may read them.
+    The receipt shows that outcome only to a caller that reads its details.
+    """
+    if not isinstance(outcome, Mapping):
+        return None
+    keys = ("collection_id", "item_key", "user_summary")
+    if not all(isinstance(outcome.get(key), str) for key in keys):
+        return None
+    return outcome["user_summary"] or None
+
+
+def _summary_line(state_counts: Mapping[str, int]) -> str:
+    queued = state_counts.get(QUEUED, 0) + state_counts.get(APPLYING, 0)
+    failed = state_counts.get(FAILED, 0)
+    return f"{queued} queued save(s) waiting, {failed} failed save(s) to review."
+
+
+def declaration_mark(vault_root: Path, *, seconds: float, guard_sensitive: bool = False) -> int | None:
+    """The lowest `seq` that a save open now, or accepted from now on, holds; None where that is unknown.
+
+    A check that reads a declaration takes this mark before that read and, only once the read refuses, asks
+    `declaration_changed_since`. A save that has ended reopens only under a new `seq` above every assigned one
+    (`_requeue_at_tail`), AUTOINCREMENT never reuses a `seq`, and an ended save stays a row until retention or
+    dismissal removes it. So a change that commits between the two
+    reads comes from a save that was open at the mark or was accepted after it, each at or above the mark.
+
+    The mark is the first open save's `seq`, else one more than the last assigned `seq`. SQLite keeps that
+    number even when the save is deleted. The lowest `seq` of each open state is a seek on `intake_state`.
+    A refusal that depends on current row guards gives up when any save is open. Its replay can change a guard.
+    """
+    row = _declaration_query(
+        vault_root, seconds,
+        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'intake'), 0), "
+        "(SELECT MIN(seq) FROM intake WHERE state = ?), (SELECT MIN(seq) FROM intake WHERE state = ?)",
+        _OPEN_STATES, empty=(0, None, None),
+    )
+    if row is None:
+        return None
+    last, *first_open = row
+    marker = min((int(seq) for seq in first_open if seq is not None), default=int(last) + 1)
+    return None if guard_sensitive and marker <= last else marker
+
+
+def declaration_changed_since(
+    vault_root: Path, marker: int, *, seconds: float, guard_sensitive: bool = False,
+) -> bool | None:
+    """Whether a save at or after `marker`, in whatever state it is now, may have changed a declaration; None
+    where that is unknown. Read the last possible change from one row. A deleted save can still count until
+    the first open save moves past it. A store that has not added the marker answers unknown.
+    For a refusal that depends on row guards, any acceptance since the mark can change the guard.
+    """
+    sql = (
+        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'intake'), 0) >= ?"
+        if guard_sensitive else "SELECT last_seq >= ? FROM intake_declaration_state WHERE id = 1"
+    )
+    row = _declaration_query(vault_root, seconds, sql, (marker,), empty=(0,))
+    return None if row is None else bool(row[0])
+
+
+def _declaration_query(
+    vault_root: Path, seconds: float, sql: str, parameters: Sequence[Any], *, empty: tuple[Any, ...],
+    all_rows: bool = False,
+) -> tuple[Any, ...] | None:
+    """The one row that `sql` answers within `seconds`, `empty` where no save was ever queued, None where it is
+    unknown. The wait to open the store counts: the statement gets only the time that the open left, none at all
+    once it is spent, and an answer that arrives later is unknown too."""
+    if seconds <= 0:
+        return None
+    deadline = time.monotonic() + seconds
+    try:
+        with _store(vault_root, mode="read", deadline=deadline) as conn:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            conn.execute(f"PRAGMA busy_timeout={math.ceil(remaining * 1000)}")
+            _limit_sqlite_work(conn, deadline)
+            answer = conn.execute(sql, parameters)
+            row = tuple(tuple(found) for found in answer.fetchall()) if all_rows else tuple(answer.fetchone())
+    except FileNotFoundError:
+        row = empty
+    except Exception:  # noqa: BLE001 - a queue that cannot be read is an unknown, never an empty one
+        log.debug("write intake could not read its queued saves", exc_info=True)
+        return None
+    return row if time.monotonic() < deadline else None
+
+
+class _ReceiptUnavailable(OpError):
+    """The receipt is missing or this request cannot disclose it."""
+
+
+def _receipt_unavailable(*, write: bool = False, lookup: bool = False) -> _ReceiptUnavailable:
+    # Only an exact lookup can race its own save's acceptance, so only it suggests a retry.
+    retry = "If the save was sent moments ago, retry shortly. Otherwise check" if lookup else "Check"
+    return _ReceiptUnavailable(
+        "QUEUED_WRITE_NOT_FOUND", "this queued save is unavailable",
+        f"{retry} the reference. Only the login that sent a save can read it, and signing in again "
+        "does not restore access. The local owner can also check it.",
+        details={"committed": None} if write else None,
+    )
+
+
+def _held_by_earlier_save() -> _ReceiptUnavailable:
+    """A call whose identical save is already on record and whose outcome this call may not read: it runs nothing.
+
+    Neither caller checks which sign-in sent the earlier save, so the text names none. Only a dismissal of
+    that record lets the same save run again, so the remediation names it.
+    """
+    return _ReceiptUnavailable(
+        "SAVE_ALREADY_SENT", "an identical save is already on record and this call cannot read its outcome, "
+        "so this call did not run it again",
+        "Read the page to see whether it landed; a save still queued lands on its own. If it did not land, the "
+        "local owner can find it with `evermatter intake list` and dismiss it with "
+        "`evermatter intake dismiss <ref> --effect-checked`, then send it again.",
+        details={"committed": None},
+    )
+
+
+def authoritative_reference_request(command: str, arguments: Mapping[str, Any], principal: RequestPrincipal) -> bool:
+    """Use strict issuer verification before serving a signed exact receipt lookup."""
+    ref = arguments.get("ref")
+    return (command == "review_memory" and arguments.get("mode") == MODE
+            and bool(context_refs.parse_ref(ref, NAMESPACE))
+            and receipt_eligible(principal) and write_intake_access.needs_authoritative_release(principal))
+
+
+def authoritative_receipt_read_request(command: str, arguments: Mapping[str, Any], principal: RequestPrincipal) -> bool:
+    """Identify signed receipt-list and count requests before tracing can wait."""
+    return ((command == "review_memory" and arguments.get("mode") == MODE or command == "coordination_status")
+            and receipt_eligible(principal) and write_intake_access.needs_authoritative_release(principal))
+
+
+def reference_unavailable(started_at: float | None, *, lookup: bool = True) -> _ReceiptUnavailable:
+    """A padded not-found refusal; `lookup` is False where the reference came from a stored row."""
+    _pad_reference_refusal(started_at)
+    return _receipt_unavailable(lookup=lookup)
+
+
+def _unchecked_reference(delivery: ReceiptDelivery | None) -> _StatusUnavailable:
+    """Refuse an exact lookup retryably when its login or store check ran out of time."""
+    if delivery is not None:
+        delivery.unchecked = True
+    return status_unavailable()
+
+
+def _pad_reference_refusal(started_at: float | None) -> None:
+    if started_at is None:
+        return
+    from .governance import projection_timing
+
+    if not projection_timing.defer_refusal_floor(started_at):
+        projection_timing.pad_to_refusal_floor(started_at)
+
+
+class _ScopedRetryUnavailable(OpError):
+    """Retained retry evidence could not be proved within the scoped read allowance."""
+
+
+class _StatusUnavailable(_ReceiptUnavailable):
+    """The service could not check the login or the store in time, so the outcome is unknown."""
+
+
+def refuses_login(error: BaseException) -> bool:
+    """Whether `error` refused the caller's login, as not valid or not verifiable now.
+
+    That is an authority refusal, so the seam keeps no input for it. A refusal over the bound of saves stored before
+    their login is verified is one too: keeping its input would spend the kept capacity that every login shares.
+    """
+    return isinstance(error, _ReceiptUnavailable | _UnverifiedCapacityRefusal)
+
+
+class _ReceiptCountsUnavailable(Exception):
+    """The transport must replace unproved signed status with unknown counts."""
+
+
+def withhold_receipt_counts(result: Any) -> dict[str, Any]:
+    """Keep a status reply but report its receipt counts as unknown after a failed release check.
+
+    The reply loses its `save_notice` too: the login that its names would go to is the one the issuer could not
+    confirm, and every transport withholds the counts here, so none can leave the names in.
+    """
+    from .write_intake_notice import NOTICE_KEY
+
+    kept = {key: value for key, value in result.items() if key != NOTICE_KEY} if isinstance(result, Mapping) else {}
+    return {**kept, "write_intake": {"state": "unknown"}}
+
+
+def status_unavailable(*, write: bool = False, accepted: bool = True) -> _StatusUnavailable:
+    """The retryable refusal for a login or store that could not be checked in time."""
+    details: dict[str, Any] = {"status": "retryable"}
+    if write:
+        details["committed"] = None if accepted else False
+    return _StatusUnavailable(
+        "QUEUED_WRITE_STATUS_UNAVAILABLE", "the service could not verify this login yet",
+        "Retry shortly using the same request.", details=details,
+    )
+
+
+def _name_receipt(error: _StatusUnavailable, intake_id: str, title: str | None, ran: bool) -> _StatusUnavailable:
+    """Put the receipt that a save already has on the refusal of the login check that followed it.
+
+    The sender wrote that receipt in this request, so it may read its reference again once the login can
+    be checked. Only a refusal that the save's own request raises names it, never a lookup or a resend.
+    A save that only queued has not run, so it says it is queued. One that may have run says to check its
+    target, named by the title that the sender gave: its path would send the agent to a note that exists anyway.
+    """
+    from . import write_intake_kept
+
+    keeping = write_intake_kept.Keeping(intake_id)
+    if ran:
+        write_intake_kept.mark(error, keeping, unconfirmed=title or "the change")
+    else:
+        write_intake_kept.mark(error, keeping, queued=True)
+    return error
+
+
+def _require_login(state: auth_sessions.OriginLogin, *, write: bool, accepted: bool = True) -> None:
+    """Refuse an invalid login like a missing receipt and an unconfirmed one as retryable."""
+    if state is auth_sessions.OriginLogin.VALID:
+        return
+    if state is auth_sessions.OriginLogin.NOT_VALID:
+        raise _receipt_unavailable(write=write)
+    raise status_unavailable(write=write, accepted=accepted)
+
+
+def _admission_state(principal: RequestPrincipal) -> auth_sessions.OriginLogin:
+    try:
+        return write_intake_access.admission_authority(principal)
+    except (OSError, RuntimeError):
+        log.warning("write intake could not run admission issuer proof", exc_info=True)
+        return auth_sessions.OriginLogin.UNREADABLE
+
+
+def _check_admission_authority(principal: RequestPrincipal, *, accepted: bool) -> None:
+    """The check of a resend or a release: a login whose check could not finish is refused retryably."""
+    _require_login(_admission_state(principal), write=True, accepted=accepted)
+
+
+def _admit_login(principal: RequestPrincipal) -> bool:
+    """Admit a new save from this login: True when the issuer verified it, False when its check could not finish.
+
+    A login found not valid is refused. One whose check could not finish is admitted all the same, because the
+    drainer verifies it before the replay (`login_state`) and a refusal here drops the save.
+    """
+    state = _admission_state(principal)
+    if state is auth_sessions.OriginLogin.UNREADABLE:
+        return False
+    _require_login(state, write=True)
+    return True
+
+
+def _forget_unverified(vault_root: Path, login: str) -> None:
+    """Clear the marks of a login that the transport's release check verified, within the request's budget."""
+    from . import request_budget, write_intake_capacity
+
+    seconds = _FORGET_UNVERIFIED_SECONDS
+    if (budget := request_budget.current()) is not None:
+        seconds = min(seconds, budget.remaining())
+    deadline = time.monotonic() + seconds
+    try:
+        with _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
+            write_intake_capacity.forget_unverified(conn, login, _OPEN_STATES)
+    except Exception:  # noqa: BLE001 - best effort, as below
+        # Best effort for a save already stored: no failure here may fail its reply. The marks stay until this
+        # login's next verified save clears them; until then they count against its bound.
+        log.info("write intake could not clear a verified login's unverified saves", exc_info=True)
+
+
+def _refuse_unverified_resend(verified: bool) -> None:
+    """Answer an existing receipt only to a verified login; any other gets the retryable refusal of a resend."""
+    if not verified:
+        raise status_unavailable(write=True)
+
+
+def _check_login(
+    principal: RequestPrincipal | None, *, write: bool = False, exact: bool = False, record_delivery: bool = False,
+) -> None:
+    """Check whether this login can be verified now, and mark the reply for the transport's final check."""
+    if principal is None:
+        return
+    _require_login(write_intake_access.release_state(principal, exact=exact), write=write)
+    delivery = _RECEIPT_DELIVERY.get()
+    if record_delivery and delivery is not None and write_intake_access.needs_authoritative_release(principal):
+        delivery.receipt = True
+
+
+def _release_admission(principal: RequestPrincipal, *, unverified: tuple[Path, str] | None = None) -> None:
+    """Mark the reply of a new save for the transport's bounded release check, or run that check now.
+
+    `unverified` names the vault and login key of a save whose admission check could not finish.
+    """
+    delivery = _RECEIPT_DELIVERY.get()
+    if delivery is not None and write_intake_access.needs_authoritative_release(principal):
+        delivery.receipt = delivery.admission = True
+        delivery.unverified = delivery.unverified or unverified
+    elif unverified is None:
+        _check_admission_authority(principal, accepted=True)
+    # Otherwise the reply names only the save that this call sent, so a check that cannot finish withholds nothing.
+
+
+class _IntakeCapacityRefusal(OpError):
+    """An intake producer could not retain another save."""
+
+
+class _UnverifiedCapacityRefusal(_IntakeCapacityRefusal):
+    """A login whose check could not finish already holds its bound of open saves (`write_intake_capacity`)."""
+
+
+def _intake_capacity_refusal(*, ready: bool) -> _IntakeCapacityRefusal:
+    return _IntakeCapacityRefusal(
+        "WRITE_INTAKE_BUSY",
+        "the save queue is full" if ready else "the save queue is checking its retained capacity",
+        "Retry the same request after the service finishes earlier saves or finishes checking the queue.",
+        details={"status": "retryable", "committed": False,
+                 "cause": "write_intake_full" if ready else "write_intake_capacity_unavailable"},
+    )
+
+
+def _scoped_retry_unavailable() -> _ScopedRetryUnavailable:
+    return _ScopedRetryUnavailable(
+        "QUEUED_WRITE_STATUS_UNAVAILABLE", "the service could not check the earlier save",
+        "Check the save by its receipt reference or retry shortly using the same request.",
+        details={"status": "retryable", "committed": None},
+    )
+
+
+def _read_scope(principal: RequestPrincipal | None) -> write_intake_access.Scopes:
+    # Local intake administration passes no request principal and can recover any receipt.
+    if principal is None or principal.administrative_ingress:
+        return None
+    record = principal_record(principal)
+    if record is None or not (scopes := write_intake_access.scopes(record)):
+        raise _receipt_unavailable()
+    return scopes
+
+
+@contextmanager
+def _receipt_list_reader(
+    vault_root: Path, principal: RequestPrincipal | None, *, counts: bool = False,
+) -> Iterator[sqlite3.Connection]:
+    """Hold one signed receipt reservation through data read and wire delivery."""
+    if principal is None or not write_intake_access.needs_authoritative_release(principal):
+        with _store(vault_root, mode="read") as conn:
+            conn.execute("BEGIN")
+            yield conn
+        _check_login(principal, record_delivery=True)
+        return
+    reserved = write_intake_access.reserve_receipt_reader(principal)
+    if reserved is None:
+        raise _scoped_retry_unavailable()
+    keep = False
+    try:
+        missing = None
+        with write_intake_access.receipt_issuer_binding(reserved):
+            _check_login(principal)
+            try:
+                with _bounded_receipt_snapshot(vault_root) as conn:
+                    yield conn
+            except FileNotFoundError as error:
+                # An empty result still needs the same proof before release.
+                missing = error
+            # A list names no single receipt, so an unconfirmed login stays retryable after the read too.
+            _check_login(principal)
+        delivery = _RECEIPT_DELIVERY.get()
+        if delivery is not None:
+            delivery.receipt = True
+            delivery.read_reservation, delivery.counts = reserved, counts
+            keep = True
+        if missing is not None:
+            raise missing
+    finally:
+        if not keep:
+            reserved.close()
+
+
+def pending_refs(
+    vault_root: Path, refs: list[str], *, principal: RequestPrincipal,
+) -> list[dict[str, str]] | None:
+    """Explicit status hints at read release, without awaiting or opening proposed content."""
+    invalid = OpError("INVALID_PENDING_WRITE_REFS", "pass up to five queued save references from write replies")
+    if not isinstance(refs, list) or len(refs) > _PENDING_REFS_CAP:
+        raise invalid
+    ids = []
+    for ref in refs:
+        identifier = context_refs.parse_ref(ref, NAMESPACE)
+        if identifier is None or len(identifier) != 32 or any(char not in "0123456789abcdef" for char in identifier):
+            raise invalid
+        ids.append(identifier)
+    if not ids:
+        return []
+    try:
+        scopes = _read_scope(principal)
+        _check_login(principal, record_delivery=True)
+    except _StatusUnavailable:
+        # No row was read: an unconfirmed login leaves the status unknown, not empty.
+        return None
+    except _ReceiptUnavailable:
+        return []
+    caller = principal_record(principal)
+    keys = tuple(dict.fromkeys(ids))
+    parameters = ",".join("?" for _ in keys)
+    budget = request_budget.current()
+    seconds = _PENDING_READ_SECONDS if budget is None else min(_PENDING_READ_SECONDS, budget.remaining())
+    deadline = time.monotonic() + seconds
+    try:
+        with _store(vault_root, mode="read", deadline=deadline) as conn:
+            _limit_sqlite_work(conn, deadline)
+            conn.execute("BEGIN")
+            rows = conn.execute(
+                f"SELECT id, principal FROM intake WHERE id IN ({parameters}) AND state IN (?, ?)",  # noqa: S608
+                (*keys, *_OPEN_STATES),
+            ).fetchall()
+            matching = {row["id"] for row in rows if write_intake_access.exact_lookup_matches(conn, row, caller, scopes)}
+    except Exception:  # noqa: BLE001 - unreadable intake remains unknown; canonical reads still work
+        log.debug("write intake could not release pending references", exc_info=True)
+        return None
+    if time.monotonic() >= deadline:
+        return None
+    return [{"ref": ref_for(key), "status": ACCEPTED} for key in keys if key in matching]
+
+
+def _counts(conn: sqlite3.Connection, scopes: write_intake_access.Scopes) -> dict[str, int]:
+    if scopes is None:
+        rows = conn.execute("SELECT state, COUNT(*) AS n FROM intake GROUP BY state")
+    else:
+        if not write_intake_access.indexed(conn):
+            raise OpError(
+                "QUEUED_WRITE_STATUS_UNAVAILABLE", "the queued save list is unavailable",
+                "Check one save by its receipt reference, or use local intake review for older saves.",
+            )
+        rows = (row for scope in scopes for row in conn.execute(
+            "SELECT state, n FROM intake_receipt_counts WHERE scope = ?", (scope,)
+        ))
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[row["state"]] = counts.get(row["state"], 0) + row["n"]
+    return counts
+
+
+#: A list continuation names the segment of the last listed save: open in arrival order, or failed newest first.
+_OPEN_SEGMENT, _FAILED_SEGMENT = "o", "f"
+
+
+def _seek_receipts(
+    conn: sqlite3.Connection, scopes: write_intake_access.Scopes, states: tuple[str, ...], after: int | None,
+    cap: int, *, newest_first: bool, details: bool,
+) -> list[sqlite3.Row]:
+    selection = f"SELECT {_receipt_columns(full=False, details=details)} FROM intake"
+    order, bound = ("DESC", "<") if newest_first else ("ASC", ">")
+    after = (math.inf if newest_first else 0) if after is None else after
+    if scopes is None:
+        marks = ", ".join("?" for _ in states)
+        return conn.execute(f"{selection} WHERE state IN ({marks}) AND seq {bound} ? ORDER BY seq {order} LIMIT ?",
+                            (*states, after, cap)).fetchall()
+    # Each scope and state uses a separate bounded seek, then the first results merge.
+    rows = [row for scope in scopes for state in states for row in conn.execute(
+        f"{selection} JOIN intake_scoped_receipts AS scope_row USING (seq) WHERE scope_row.receipt_scope = ? "
+        f"AND scope_row.state = ? AND scope_row.seq {bound} ? ORDER BY scope_row.seq {order} LIMIT ?",
+        (scope, state, after, cap),
+    )]
+    return sorted(rows, key=lambda row: row["seq"], reverse=newest_first)[:cap]
+
+
+def _list_receipts(
+    conn: sqlite3.Connection, scopes: write_intake_access.Scopes, cap: int, *, details: bool,
+    after: tuple[str, int] | None = None,
+) -> list[sqlite3.Row]:
+    """Open saves in arrival order, then failed and kept saves newest first, after `after`."""
+    from .write_intake_kept import KEPT_STATES
+
+    segment, after_seq = after if after is not None else (_OPEN_SEGMENT, None)
+    rows = []
+    if segment == _OPEN_SEGMENT:
+        rows = _seek_receipts(conn, scopes, _OPEN_STATES, after_seq, cap, newest_first=False, details=details)
+    if len(rows) < cap:
+        failed_after = after_seq if segment == _FAILED_SEGMENT else None
+        rows += _seek_receipts(conn, scopes, (FAILED, *KEPT_STATES), failed_after, cap - len(rows),
+                               newest_first=True, details=details)
+    return rows
+
+
+#: SQLite's largest rowid: a continuation past it names no save and cannot bind as a query value.
+_MAX_SEQUENCE = 2**63 - 1
+
+
+def _list_after(continuation: str | None) -> tuple[str, int] | None:
+    """Read a list continuation: the segment and sequence of the last save the previous page listed."""
+    if continuation is None:
+        return None
+    segment, digits = (continuation[:1], continuation[1:]) if isinstance(continuation, str) else ("", "")
+    if (segment not in (_OPEN_SEGMENT, _FAILED_SEGMENT) or not digits.isdigit() or not digits.isascii()
+            or len(digits) > len(str(_MAX_SEQUENCE)) or int(digits) > _MAX_SEQUENCE):
+        raise OpError(
+            "INVALID_REVIEW", "this queued-write continuation is not valid",
+            "Pass the continuation from the previous queued-write list unchanged, or omit it to start again.",
+        )
+    return segment, int(digits)
+
+
+def _open_before(conn: sqlite3.Connection, scopes: write_intake_access.Scopes, seq: int) -> int:
+    """How many open saves arrived up to `seq`, so a later page continues their queue positions."""
+    if scopes is None:
+        return conn.execute("SELECT COUNT(*) FROM intake WHERE state IN (?, ?) AND seq <= ?",
+                            (*_OPEN_STATES, seq)).fetchone()[0]
+    return sum(conn.execute(
+        "SELECT COUNT(*) FROM intake_scoped_receipts WHERE receipt_scope = ? AND state = ? AND seq <= ?",
+        (scope, state, seq),
+    ).fetchone()[0] for scope in scopes for state in _OPEN_STATES)
+
+
+def _exact_reference_sequence(vault_root: Path, intake_id: str) -> int | None:
+    """Identify the row before the release check without reading stored arguments or outcomes."""
+    try:
+        with _bounded_receipt_snapshot(vault_root) as conn:
+            return conn.execute("SELECT (SELECT seq FROM intake WHERE id = ?)", (intake_id,)).fetchone()[0]
+    except FileNotFoundError:
+        return None
+
+
+def read(
+    vault_root: Path, ref: str | None = None, limit: int | None = None, *, principal: RequestPrincipal | None = None,
+    continuation: str | None = None,
+) -> dict[str, Any]:
+    """`review_memory(mode="queued-write")`: one save by `ref`, or the open and failed saves."""
+    scopes = _read_scope(principal)
+    after = _list_after(continuation)
+    if ref is not None:
+        intake_id = context_refs.parse_ref(ref, NAMESPACE)
+        if not intake_id:
+            raise OpError(
+                "INVALID_REVIEW",
+                f"queued-write mode takes a ref of the form {REF_PREFIX}<id>",
+                "Pass the queued_write.ref from the receipt, or omit ref to list saves.",
+            )
+        started_at = time.perf_counter()
+        delivery = _RECEIPT_DELIVERY.get()
+        signed = principal is not None and write_intake_access.needs_authoritative_release(principal)
+        verified_at_transport = signed and delivery is not None and delivery.reference_started is not None
+        if not verified_at_transport:
+            _check_login(principal, exact=True)
+        current = principal_record(principal) if principal is not None else None
+        sequence = None
+        if signed:
+            try:
+                sequence = _exact_reference_sequence(vault_root, intake_id)
+            except _ScopedRetryUnavailable:
+                # The store did not open within its allowance, so no row was read.
+                raise _unchecked_reference(delivery if verified_at_transport else None) from None
+            # Present and missing references get the same current-login check. Release
+            # the metadata reader before issuer I/O and load payload only after approval.
+            login = write_intake_access.release_state(principal, exact=True)
+            if login is auth_sessions.OriginLogin.UNREADABLE:
+                raise _unchecked_reference(delivery if verified_at_transport else None)
+            if login is not auth_sessions.OriginLogin.VALID:
+                raise reference_unavailable(started_at)
+        from .write_intake_kept import KEPT, REDEEMING
+
+        details = _stored_details_admitted(vault_root, principal)
+        reach = _registration_reach(principal, details)
+        row, position, kept, later = None, None, None, False
+        try:
+            reader = _bounded_receipt_snapshot(vault_root) if signed else _store(vault_root, mode="read")
+            with reader as conn:
+                # AUTOINCREMENT prevents a replacement row from inheriting this lookup.
+                if signed:
+                    binding = conn.execute("SELECT principal FROM intake WHERE seq = ? AND id = ?",
+                                           (sequence, intake_id)).fetchone()
+                else:
+                    conn.execute("BEGIN")
+                    binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
+                own = write_intake_access.exact_lookup_matches(conn, binding, current, scopes)
+                # Another login's failed or kept save of the caller's registration, which the notice names to the caller
+                # (`_registration_reach`); its other saves stay with their own login.
+                if own or write_intake_access.in_range(binding, reach):
+                    columns = _receipt_columns(full=True, details=details)
+                    row = conn.execute(f"SELECT {columns} FROM intake WHERE id = ?", (intake_id,)).fetchone()
+                    if row is not None and not own and row["state"] not in (FAILED, KEPT):
+                        row = None
+                    if row is not None and row["state"] in _OPEN_STATES and write_intake_access.row_matches(row, scopes):
+                        position = _position(conn, row["seq"], scopes)
+                    if row is not None:
+                        kept = _kept_columns(conn, [row]).get(row["seq"])
+                        later = row["state"] == FAILED and _later_save(conn, row["seq"])
+        except FileNotFoundError:
+            row = None
+        except _ScopedRetryUnavailable:
+            # Foreign and missing references differ here by at most two alias reads, so this
+            # retryable refusal reveals no row.
+            raise _unchecked_reference(delivery if verified_at_transport else None) from None
+        if row is None:
+            raise reference_unavailable(started_at if signed else None)
+        local_recovery = principal is None or principal.administrative_ingress
+        view = _view(row, full=True, position=position, details=details,
+                     local_recovery=local_recovery, kept=kept)
+
+        summaries = {  # nosemgrep: ep-word-dict -- keyed by this store's own closed row states.
+            QUEUED: "Accepted and waiting. Check the receipt for its outcome.",
+            APPLYING: "Being applied now, not confirmed yet.",
+            APPLIED: "Saved: the queued save was applied.",
+            FAILED: "The queued save failed. Check its outcome and the refusal below before sending it again.",
+            KEPT: "Not saved: the save was refused, and its input is kept. Fix what the refusal "
+                  "below names, then redeem it with the call below.",
+            REDEEMING: "Being redeemed now, not confirmed yet.",
+        }
+        summary = summaries[view["state"]]
+        if view.get("superseded"):
+            if kept is not None and (not kept["kept_custody"] or kept["own_call"]):
+                # Its own call landed: a failed row is closed only by its own call, and the settle
+                # marks a kept row whose identical resend applied. Nothing is left to do for it.
+                if kept["holds"]:
+                    summary = ("Replaced: a later save to the same target went through, so nothing is "
+                               "left to do for this one. Its input is still kept; the call below "
+                               "redeems it only to put this version back.")
+                elif view["input_kept"]:
+                    summary = ("Replaced: a later save wrote the same target, so nothing is left to "
+                               "do for this one. Its input is still kept.")
+                else:
+                    summary = ("Replaced: a later save wrote the same target, so nothing is left to "
+                               "do for this one. Its input was not kept.")
+            else:
+                summary = ("Not saved: a later save to the same target replaced this one. Its input "
+                           "is still kept, and the call below redeems it.")
+                if view.get("input_kept") is False:
+                    summary = ("Not saved: a later save wrote the same target. This save's input was "
+                               "not kept.")
+        if later:
+            view.update(later_save=True)
+            summary = ("The queued save failed, and a later save wrote the same target. Check that the target holds "
+                       "what the arguments below carry, and send only what is missing.")
+        if view.get("fill") and view["state"] == KEPT:
+            summary += f" {view['fill']}"
+        if view["state"] == QUEUED and row["commit_reached"]:
+            summary = "Accepted. The commit is unconfirmed."
+        progress = _stored_files(view.get("outcome") if view["state"] != FAILED else view.get("error"))
+        if progress is not None and view["state"] in _OPEN_STATES:
+            summary = f"Partly saved: {progress[0]} of {progress[1]} files are stored. The service retries the rest."
+        elif progress is not None and view["state"] == FAILED and row["queues_again"]:
+            summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. Send the same save again to "
+                       "retry the rest, or dismiss this receipt to free the copies it keeps.")
+        elif progress is not None and view["state"] == FAILED and view.get("error", {}).get("committed") is True:
+            summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. "
+                       "Send the failed files again; dismiss this receipt to free the copies it keeps.")
+        outcome = view.get("outcome")
+        if view["state"] == APPLIED and (lead := _records_row_lead(outcome)) is not None:
+            summary = lead
+        unresolved = outcome.get("links_without_page") if view["state"] == APPLIED and isinstance(outcome, dict) else None
+        if isinstance(unresolved, list) and unresolved and isinstance(unresolved[0], str):
+            # The agent repeats the lead to the user, so a link value that is not yet a link comes first.
+            summary = f"Saved. {unresolved[0]} names no page yet, so it is stored as text and links once a page with that name exists."
+            if len(unresolved) > 1:
+                summary += " Its outcome lists the other link values like it."
+        if view["state"] == APPLIED and isinstance(outcome, dict) and outcome.get("mutated") is False:
+            summary = "The queued save completed without making a new change. Check its result below."
+            if outcome.get("capture_outcome") == "reused":
+                summary = "This source was already saved. The queued save made no new change."
+        if view["state"] == FAILED and view.get("error", {}).get("cause") == write_intake_access.UNKNOWN_EFFECT and (
+            progress is not None and progress[0]
+        ):
+            summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. "
+                       "The service could not confirm the rest. Check them before sending them again.")
+        elif view["state"] == FAILED and view.get("error", {}).get("code") == write_intake_access.UNKNOWN_EFFECT:
+            if cloud_cell.cloud_mode_enabled():
+                from .write_intake_kept import cloud_unknown_help
+
+                summary = f"The commit is unconfirmed. {cloud_unknown_help(listed=True)}"
+            else:
+                summary = "The commit is unconfirmed. The save may have landed."
+                summary += (" Check the page before sending it again; its arguments are below." if details
+                            else " Check the page before sending it again.")
+        elif view["state"] == FAILED and row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
+            summary = "Saved: the queued save was applied. Its follow-up failed."
+        elif view["state"] == FAILED and row["error_code"] == INCOMPLETE_SAVE and progress is None and details:
+            error = view.get("error") or {}
+            summary = (f"Partly saved: {error.get('message')}. Fix the rows that the refusal below names and send "
+                       "only those again." if error.get("committed") is True else
+                       "Nothing was saved. Fix the rejected rows that the refusal below names and send the save again.")
+        elif view["state"] == FAILED and not details:
+            summary = "The queued save failed. Its details are unavailable under the current access policy."
+        if row["inferred"]:
+            summary = "The commit is unconfirmed. The target matched the save when checked."
+        if verified_at_transport:
+            delivery.reference_found = True
+        return {"user_summary": summary, "queued_write": view}
+    cap = max(1, min(int(limit or _LIST_LIMIT), _LIST_LIMIT))
+    details = _stored_details_admitted(vault_root, principal)
+    position = 0
+    try:
+        with _receipt_list_reader(vault_root, principal) as conn:
+            counts = _counts(conn, scopes)
+            # One extra row shows whether another page follows.
+            rows = _list_receipts(conn, scopes, cap + 1, details=details, after=after)
+            kept = _kept_columns(conn, rows[:cap])
+            later = _later_saves(conn, rows[:cap])
+            coverage = _coverage(write_intake_access.complete_coverage(conn, scopes))
+            if after is not None and after[0] == _OPEN_SEGMENT and not coverage:
+                position = _open_before(conn, scopes, after[1])
+    except FileNotFoundError:
+        counts, rows, kept, later, coverage = {}, [], {}, set(), {}
+    more, rows = len(rows) > cap, rows[:cap]
+    # Open saves come first in arrival order, so a running count of them is each one's place in arrival order.
+    # Logins take turns, so a save can run before some of the saves counted ahead of it.
+    items = []
+    for row in rows:
+        if row["state"] in _OPEN_STATES:
+            position += 1
+            items.append(_view(row, full=False, position=None if coverage else position, details=details))
+        else:
+            items.append(_view(row, full=False, position=None, details=details,
+                               kept=kept.get(row["seq"])))
+            if row["seq"] in later:
+                items[-1]["later_save"] = True
+    from .write_intake_kept import KEPT
+
+    page: dict[str, Any] = {
+        "user_summary": _summary_line(counts),
+        "items": items,
+        "counts": {state: counts.get(state, 0)
+                   for state in (QUEUED, APPLYING, FAILED, APPLIED, KEPT)},
+        "truncated": more,
+        **coverage,
+    }
+    if more:
+        last = rows[-1]
+        page["continuation"] = (_OPEN_SEGMENT if last["state"] in _OPEN_STATES else _FAILED_SEGMENT) + str(last["seq"])
+    return page
+
+
+def _coverage(complete: bool) -> dict[str, Any]:
+    if complete:
+        return {}
+    return {"coverage": "partial", "older_saves": "Check an older save by its receipt reference."}
+
+
+def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> dict[str, Any]:
+    """Counts for `coordination_status`; ``unknown`` when the store cannot be read."""
+    try:
+        scopes = _read_scope(principal)
+        try:
+            with _receipt_list_reader(vault_root, principal, counts=True) as conn:
+                counts = _counts(conn, scopes)
+                if scopes is None:
+                    oldest = conn.execute(
+                        "SELECT MIN(accepted_at) FROM intake WHERE state IN (?, ?)", _OPEN_STATES
+                    ).fetchone()[0]
+                else:
+                    rows = [row for scope in scopes for row in conn.execute(
+                        "SELECT accepted_at FROM intake_scoped_receipts "
+                        "WHERE receipt_scope = ? AND state IN ('queued', 'applying') ORDER BY accepted_at LIMIT 1",
+                        (scope,),
+                    )]
+                    oldest = min((row[0] for row in rows), default=None)
+                coverage = _coverage(write_intake_access.complete_coverage(conn, scopes))
+        except FileNotFoundError:
+            counts, oldest, coverage = {}, None, {}
+    except (_ReceiptUnavailable, _ScopedRetryUnavailable):
+        return {"state": "unknown"}
+    except Exception:  # noqa: BLE001 - an unreadable store is a visible unknown, never zero
+        log.warning("write intake status read failed", exc_info=True)
+        return {"state": "unknown"}
+    return {
+        "state": "ready",
+        "queued": counts.get(QUEUED, 0),
+        "applying": counts.get(APPLYING, 0),
+        "failed": counts.get(FAILED, 0),
+        "oldest_open_age_seconds": None if oldest is None else round(time.time() - oldest, 1),
+        **coverage,
+    }
+
+
+# The lowest open `seq` of each open state is one seek on `intake_state`, whatever the queue's length.
+_OLDEST_OPEN_SQL = (
+    "SELECT MIN(accepted_at) FROM intake WHERE seq IN ("
+    "SELECT MIN(seq) FROM intake WHERE state = ? UNION ALL SELECT MIN(seq) FROM intake WHERE state = ?)"
+)
+# A line on every recall waits no longer than this for the store; a wait that would pass it reads as unknown.
+_OLDEST_OPEN_WAIT_SECONDS = 0.25
+
+
+def oldest_open_age(vault_root: Path) -> float | None:
+    """The age in seconds of the oldest queued or applying save, or None when none is open or the store cannot say.
+
+    `status` counts every state and checks coverage, which a line on each recall must not pay for. This reads the
+    lowest `seq` of each open state, one seek on `intake_state` each, and the `accepted_at` of that save: a `seq`
+    rises with acceptance, so the lowest is the oldest open save. An unreadable store or a late answer is None,
+    never 0, and an alarm needs a number.
+    """
+    row = _declaration_query(vault_root, _OLDEST_OPEN_WAIT_SECONDS, _OLDEST_OPEN_SQL, _OPEN_STATES, empty=(None,))
+    return None if row is None or row[0] is None else round(time.time() - row[0], 1)
+
+
+def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -> dict[str, Any]:
+    """Remove one failed or kept save. Open or applied saves are not dismissed.
+
+    A save that reached or may have reached its commit needs ``effect_checked``: the local owner
+    confirms its effect was checked. The same save can then be sent again as a new save.
+    """
+    from . import write_intake_pins
+    from .write_intake_kept import KEPT
+    from .write_intake_settle import require_confirmation_available
+
+    require_confirmation_available()
+    named = context_refs.parse_ref(intake_id, NAMESPACE)
+    intake_id = intake_id if named is None else named
+    try:
+        with _write(vault_root) as conn:
+            row = conn.execute("SELECT state, error_code, commit_reached FROM intake WHERE id = ?",
+                               (intake_id,)).fetchone()
+            if row is None:
+                raise OpError(
+                    "QUEUED_WRITE_NOT_FOUND", f"no queued save {intake_id}", "List saves with `evermatter intake list`."
+                )
+            if row["state"] not in (FAILED, KEPT):
+                raise OpError(
+                    "QUEUED_WRITE_NOT_FAILED",
+                    f"save {intake_id} is {row['state']}; only a failed or kept save can be "
+                    "dismissed",
+                    "Wait for it to be applied, or list saves with `evermatter intake list`.",
+                )
+            if not effect_checked and (row["commit_reached"] or row["error_code"] == "MUTATION_OUTCOME_UNKNOWN"):
+                raise OpError(
+                    "QUEUED_WRITE_EFFECT_RETAINED", "the queued save reached or may have reached its commit boundary",
+                    "Check for the original effect, then dismiss it with "
+                    "`evermatter intake dismiss <ref> --effect-checked` before sending it again.",
+                )
+            pins = write_intake_pins.held_by(conn, intake_id)
+            kept_inputs = delete_row(conn, intake_id)
+    except FileNotFoundError:
+        raise OpError(
+            "QUEUED_WRITE_NOT_FOUND", f"no queued save {intake_id}", "List saves with `evermatter intake list`."
+        ) from None
+    if kept_inputs:
+        release_inputs(vault_root)
+    write_intake_pins.release(vault_root, pins)
+    return {"dismissed": ref_for(intake_id)}
+
+
+def delete_row(conn: sqlite3.Connection, intake_id: str) -> bool:
+    """Delete one save inside the caller's write transaction.
+
+    Returns True when kept originals may need release.
+    """
+    _add_retry_indexes(conn)
+    kept_inputs = conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE name = 'intake_input_preparations'"
+    ).fetchone() is not None
+    if kept_inputs:
+        # A store whose last preparation predates the release trigger gains it before this
+        # delete.
+        from .write_intake_inputs import install_release
+
+        install_release(conn)
+    conn.execute("DELETE FROM intake WHERE id = ?", (intake_id,))
+    return kept_inputs
+
+
+def release_inputs(vault_root: Path) -> None:
+    """Return the kept originals' bytes now, not at the drainer's next reclaim pass.
+
+    Waits out a preparer, or the drainer's own pass that holds the shared lock file for a moment.
+    """
+    _reclaim_source_inputs(vault_root, lock_timeout=_DISMISS_RECLAIM_LOCK_SECONDS)

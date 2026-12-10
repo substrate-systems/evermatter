@@ -24,7 +24,7 @@ from pathlib import Path
 import dreamer_fixture as fx
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     context_views,
     dreamer,
@@ -33,7 +33,7 @@ from exomem import (
     freshness,
     upkeep,
 )
-from exomem.writer_lease import invoke_command
+from evermatter.writer_lease import invoke_command
 
 HOUR = 3600.0
 MINUTE = 60.0
@@ -226,7 +226,7 @@ def test_the_hook_line_names_a_ref_its_own_advice_accepts(tmp_path: Path) -> Non
     a ref: that ref must resolve there, and the item's id must dispose of the item."""
     import re
 
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     vault = _journey_vault(tmp_path)
     start = time.time()
@@ -455,22 +455,22 @@ def test_a_working_set_prompt_shows_the_item_it_was_sent_beside_the_map_ref(
 
     from hook_requests import answer_requests
 
-    from exomem import working_set_runtime
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter import working_set_runtime
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     monkeypatch.setattr(upkeep, "_monotonic", lambda: 1_000_000.0)
     monkeypatch.setattr(upkeep, "_wall", lambda: time.time() + 3 * HOUR)
     upkeep.reset_delivery_state()
     vault = fx.build(tmp_path / "vault")
     monkeypatch.setenv(dreamer.ENV, "paused")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     working_set_runtime.reset_caches_for_tests()
     for name, value in {
-        "HOME": tmp_path, "EXOMEM_HOOK_HOME": tmp_path / "hook-home", "EXOMEM_HOOK_CLIENT": "claude",
-        "EXOMEM_SERVICE_ENV": tmp_path / "absent-service.env", "EXOMEM_CONFIG_PATH": tmp_path / "absent-config.json",
-        "EXOMEM_RETRIEVE_INJECT": "working_set", "EXOMEM_PROMINENCE": "maximal", "EXOMEM_REST_API_KEY": "sekret",
-        "EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC": "0", "EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC": "0",
-        "EXOMEM_RETRIEVE_INJECT_MAX_CHARS": "650",
+        "HOME": tmp_path, "EVERMATTER_HOOK_HOME": tmp_path / "hook-home", "EVERMATTER_HOOK_CLIENT": "claude",
+        "EVERMATTER_SERVICE_ENV": tmp_path / "absent-service.env", "EVERMATTER_CONFIG_PATH": tmp_path / "absent-config.json",
+        "EVERMATTER_RETRIEVE_INJECT": "working_set", "EVERMATTER_PROMINENCE": "maximal", "EVERMATTER_REST_API_KEY": "sekret",
+        "EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC": "0", "EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC": "0",
+        "EVERMATTER_RETRIEVE_INJECT_MAX_CHARS": "650",
     }.items():
         monkeypatch.setenv(name, str(value))
     # An earlier prompt taught the hook this map's framing overhead and kept no token, as after a map that did
@@ -528,7 +528,7 @@ def test_the_next_ordinary_session_receives_and_disposes_of_an_item_unasked(
     """
     import datetime as dt
 
-    from exomem import capture_sweep, envelope
+    from evermatter import capture_sweep, envelope
 
     class Clock:
         mono, wall = 1_000_000.0, time.time() + 3 * HOUR

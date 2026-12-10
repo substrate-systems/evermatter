@@ -11,9 +11,9 @@ import pytest
 from fastmcp import FastMCP
 from starlette.testclient import TestClient
 
-from exomem import package_skills, self_hosted_plugin
-from exomem.cloud_plugins import _validate_claude_manifest, server_plugin_name
-from exomem.server_assets import register_claude_plugin_route
+from evermatter import package_skills, self_hosted_plugin
+from evermatter.cloud_plugins import _validate_claude_manifest, server_plugin_name
+from evermatter.server_assets import register_claude_plugin_route
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

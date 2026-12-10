@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from exomem import __main__ as cli
-from exomem import dreamer
+from evermatter import __main__ as cli
+from evermatter import dreamer
 
 
 def _config() -> dict:
-    path = Path(os.environ["EXOMEM_CONFIG_PATH"])
+    path = Path(os.environ["EVERMATTER_CONFIG_PATH"])
     return json.loads(path.read_text("utf-8")) if path.exists() else {}
 
 
@@ -25,7 +25,7 @@ def _clean():
 
 
 def test_on_off_pause_resume_write_the_config_key(capsys) -> None:
-    Path(os.environ["EXOMEM_CONFIG_PATH"]).write_text(json.dumps({"mode": "quiet"}), "utf-8")
+    Path(os.environ["EVERMATTER_CONFIG_PATH"]).write_text(json.dumps({"mode": "quiet"}), "utf-8")
     for command, stored in (
         ("on", "on"),
         ("pause", "paused"),
@@ -64,7 +64,7 @@ def test_there_is_no_run_once_subcommand(capsys) -> None:
 
 def test_the_environment_kill_switch_is_reported(capsys, monkeypatch) -> None:
     assert cli.main(["dreamer", "on"]) == 0
-    monkeypatch.setenv("EXOMEM_DREAMER", "off")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "off")
     assert cli.main(["dreamer", "status", "--json"]) == 0
     lines = capsys.readouterr().out.strip().splitlines()
     assert json.loads(lines[-1])["setting"] == "off"

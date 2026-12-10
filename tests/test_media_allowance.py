@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import media_allowance, originals, reserved_paths, runtime_resources, trash_metadata
-from exomem import vault as vault_module
+from evermatter import media_allowance, originals, reserved_paths, runtime_resources, trash_metadata
+from evermatter import vault as vault_module
 
 
 @pytest.fixture
@@ -26,7 +26,7 @@ def custody(tmp_path: Path, monkeypatch):
     page.write_bytes(header)
     config = tmp_path / "media.json"
     config.write_text(json.dumps({"vaults": {str(vault): {"store": "test-store"}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     return vault, page, header
 
 
@@ -264,7 +264,7 @@ def test_oversized_trash_metadata_is_refused_before_its_bytes_are_read(custody, 
 
 
 def test_replaced_trash_metadata_cannot_publish_its_previous_placement(custody, monkeypatch):
-    from exomem import relation_review
+    from evermatter import relation_review
 
     vault, page, header = custody
     trashed = vault / "Knowledge Base/_trash/clip.bin.md"

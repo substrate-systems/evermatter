@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import cloud_plugins, package_skills, workflow_skills
-from exomem.public_artifact_privacy import assert_public_artifacts_clean
+from evermatter import cloud_plugins, package_skills, workflow_skills
+from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -121,7 +121,7 @@ def test_claude_cloud_hooks_use_canonical_bytes_and_native_mcp_binding(tmp_path:
                     assert script.endswith(".py")
                     assert (
                         archive.read(script)
-                        == (ROOT / "src/exomem/_hooks" / Path(script).name).read_bytes()
+                        == (ROOT / "src/evermatter/_hooks" / Path(script).name).read_bytes()
                     )
                     assert args[1:5] == [
                         "--client",
@@ -138,7 +138,7 @@ def test_claude_cloud_hooks_use_canonical_bytes_and_native_mcp_binding(tmp_path:
         ):
             assert (
                 archive.read("hooks/" + filename)
-                == (ROOT / "src/exomem/_hooks" / filename).read_bytes()
+                == (ROOT / "src/evermatter/_hooks" / filename).read_bytes()
             )
     for unhooked in ("claude.zip", "openai.zip"):
         with zipfile.ZipFile(tmp_path / unhooked) as archive:
@@ -231,9 +231,9 @@ def test_registered_cloud_hooks_do_not_read_or_forward_local_credentials(tmp_pat
     # A closed set of our own credential identifiers, matched literally; it never judges meaning.
     credential_identifiers = (
         b"service.env",
-        b"EXOMEM_SERVICE_ENV",
-        b"EXOMEM_LOCAL_TOKEN_FILE",
-        b"EXOMEM_REST_API_KEY",
+        b"EVERMATTER_SERVICE_ENV",
+        b"EVERMATTER_LOCAL_TOKEN_FILE",
+        b"EVERMATTER_REST_API_KEY",
         b"Authorization",
     )
     # The standard library's network clients; the directory pairs a credential read with a send.
@@ -255,27 +255,27 @@ def test_registered_cloud_hooks_do_not_read_or_forward_local_credentials(tmp_pat
     env = {
         name: value
         for name, value in os.environ.items()
-        if not name.startswith(("EXOMEM_", "KB_", "CLAUDE_", "CODEX_"))
+        if not name.startswith(("EVERMATTER_", "KB_", "CLAUDE_", "CODEX_"))
     }
     env.update(
         {
             "HOME": str(tmp_path),
             "USERPROFILE": str(tmp_path),
             "CLAUDE_PLUGIN_DATA": str(tmp_path / "state"),
-            "EXOMEM_PROMINENCE": "maximal",
-            "EXOMEM_CONFIG_PATH": str(tmp_path / "absent-config.json"),
-            "EXOMEM_REST_API_KEY": "synthetic-must-not-be-read",
-            "EXOMEM_RETRIEVE_INJECT": "working_set",
+            "EVERMATTER_PROMINENCE": "maximal",
+            "EVERMATTER_CONFIG_PATH": str(tmp_path / "absent-config.json"),
+            "EVERMATTER_REST_API_KEY": "synthetic-must-not-be-read",
+            "EVERMATTER_RETRIEVE_INJECT": "working_set",
             "KB_RETRIEVE_INJECT": "1",
-            "EXOMEM_RETRIEVE_INJECT_CLI": "1",
-            "EXOMEM_HOST": "http://127.0.0.1:9",
-            "EXOMEM_CAPTURE_NUDGE_MIN_CHARS": "1",
-            "EXOMEM_EPISODE_ASK_TURNS": "1",
+            "EVERMATTER_RETRIEVE_INJECT_CLI": "1",
+            "EVERMATTER_HOST": "http://127.0.0.1:9",
+            "EVERMATTER_CAPTURE_NUDGE_MIN_CHARS": "1",
+            "EVERMATTER_EPISODE_ASK_TURNS": "1",
         }
     )
     secret = tmp_path / "local-token"
     secret.write_text("synthetic-must-not-be-read")
-    env["EXOMEM_LOCAL_TOKEN_FILE"] = str(secret)
+    env["EVERMATTER_LOCAL_TOKEN_FILE"] = str(secret)
     guard = tmp_path / "guard"
     guard.mkdir()
     attempts = tmp_path / "credential-attempts.log"

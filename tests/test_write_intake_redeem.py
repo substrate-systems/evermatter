@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 import sqlite3
 import subprocess
 import sys
@@ -35,19 +36,22 @@ from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 from test_write_no_loss import _command, _mcp, _mcp_call
 
-from exomem import (
+from evermatter import (
     collection_refs,
+    command_surface,
+    records,
     structured_collections,
     write_intake,
     write_intake_access,
     write_intake_redeem,
+    write_intake_settle,
     write_intake_sweep,
     write_intake_target,
     writer_lease,
 )
-from exomem import write_intake_kept as kept
-from exomem.cli_ops import OpError
-from exomem.governance.principal import local_owner_principal
+from evermatter import write_intake_kept as kept
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import local_owner_principal
 
 
 def _rows(vault: Path) -> list[tuple]:
@@ -336,15 +340,15 @@ def test_a_redeem_retries_a_failed_receipt_update_without_dispatching_the_save_a
             )
             yield conn
 
-    def fail_once(root, intake_id, claim, ending):
+    def fail_once(root, intake_id, claim, ending, **kwargs):
         if ending[0] == write_intake.APPLIED and not at_receipt.is_set():
             assert ending[3]["id"]
             at_receipt.set()
             assert release.wait(10)
             with monkeypatch.context() as fault:
                 fault.setattr(write_intake, "_write", reject_final_update)
-                return end(root, intake_id, claim, ending)
-        return end(root, intake_id, claim, ending)
+                return end(root, intake_id, claim, ending, **kwargs)
+        return end(root, intake_id, claim, ending, **kwargs)
 
     @wraps(invoke)
     def record_send(command, *args, **kwargs):
@@ -382,7 +386,7 @@ def test_a_redeemed_save_gives_its_place_under_the_kept_row_cap_to_the_next_refu
 ) -> None:
     """Defect: an applied row held its place in the row cap until it aged out, so once a login had
     redeemed as many saves as the cap allows, no refused save of its was kept for a week."""
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_MAX_ROWS", "1")
     mcp, ref = _kept_record(vault, monkeypatch)
     assert _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))["redeemed"] == {
         "ref": ref, "state": "applied"}
@@ -417,7 +421,7 @@ def test_a_busy_redeem_is_refused_kept_and_never_queued_then_lands_once(
     """Defect: a busy redeem queued its merged call, a second copy that could write later."""
     _writer, holder = managers
     # The merged call never queues, so it waits as an unqueued save does: shorten that wait.
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     triage = _command("triage_memory")
     with pytest.raises((OpError, ValueError)) as refused:
         _send(
@@ -441,11 +445,11 @@ def test_a_busy_redeem_is_refused_kept_and_never_queued_then_lands_once(
 
 def test_a_busy_redeem_that_still_names_no_kind_is_refused_at_once(vault: Path, managers, drainer, monkeypatch) -> None:
     """Defect: the redeem skipped the early check, so its caller waited out the busy boundary for a busy answer."""
-    from exomem import schema as schema_module
+    from evermatter import schema as schema_module
 
     _writer, holder = managers
     # Set the wait long so a redeem that waits shows as a busy answer, not a refusal.
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "5")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "5")
     capture, schema = _command("capture_source"), schema_module.load_source_schema(vault)
     with pytest.raises(OpError) as refused:
         _send(capture, vault, {"title": "Pasted terms", "content": "The terms."}, injected=(schema,))
@@ -496,8 +500,8 @@ _REDEEM_THEN_DIE = dedent(
     import sys
     from pathlib import Path
 
-    from exomem import client_artifacts, commands, evidence_reuse, graph_sync, write_intake_redeem, writer_lease
-    from exomem.governance.principal import local_owner_principal, request_scope
+    from evermatter import client_artifacts, commands, evidence_reuse, graph_sync, write_intake_redeem, writer_lease
+    from evermatter.governance.principal import local_owner_principal, request_scope
 
     root, cut, ref, overrides = Path(sys.argv[1]), sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
 
@@ -779,13 +783,13 @@ def test_a_partial_redeem_whose_receipt_update_failed_ends_its_row_partial_when_
             )
             yield conn
 
-    def fail_once(root, intake_id, claim, ending):
+    def fail_once(root, intake_id, claim, ending, **kwargs):
         if ending[1] == write_intake.INCOMPLETE_SAVE and not failed:
             failed.append(True)
             with monkeypatch.context() as fault:
                 fault.setattr(write_intake, "_write", reject_final_update)
-                return end(root, intake_id, claim, ending)
-        return end(root, intake_id, claim, ending)
+                return end(root, intake_id, claim, ending, **kwargs)
+        return end(root, intake_id, claim, ending, **kwargs)
 
     @wraps(invoke)
     def record_send(command, *args, **kwargs):
@@ -837,7 +841,7 @@ def _redeem_and_die(vault: Path, cut: str, ref: str, overrides: dict | None = No
          json.dumps({"note_type": None} if overrides is None else overrides)],
         capture_output=True, text=True, check=False, timeout=120,
         env={**os.environ, "PYTHONPATH": str(Path.cwd() / "src"),
-             "EXOMEM_WRITER_LEASE_STATE_DIR": str(writer_lease.get_manager().config.state_dir)},
+             "EVERMATTER_WRITER_LEASE_STATE_DIR": str(writer_lease.get_manager().config.state_dir)},
     )
     assert stopped.returncode == 70, stopped.stdout + stopped.stderr
 
@@ -914,3 +918,196 @@ def test_a_redeem_that_still_runs_is_left_alone(vault: Path, monkeypatch) -> Non
         release.set()
         running.join(30)
     assert _ending(vault)[0] == write_intake.APPLIED
+
+
+def test_a_redeem_that_committed_and_lost_its_reply_ends_applied_and_its_resend_writes_nothing(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: a redeem whose save committed and then lost its reply ended `MUTATION_OUTCOME_UNKNOWN`, so a save that
+    had landed waited for the owner, and the agent was told nobody knew whether it was saved."""
+    ref = _kept_remember(vault, 66)
+    persist = writer_lease.IdempotencyStore._persist_canonically_committed  # noqa: SLF001
+    lost = []
+
+    def lose_the_terminal(self, *args, **kwargs):
+        if not lost:
+            lost.append(True)
+            raise sqlite3.OperationalError("disk I/O error")
+        return persist(self, *args, **kwargs)
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, "_persist_canonically_committed", lose_the_terminal)
+    redeem = {"ref": ref, "action": "redeem-save", "overrides": {"note_type": None}}
+
+    first = _send(_command("triage_memory"), vault, redeem)
+    again = _send(_command("triage_memory"), vault, redeem)
+
+    assert lost == [True]
+    assert first["redeemed"] == {"ref": ref, "state": "applied"} and first["committed"] is True
+    assert again["redeemed"] == first["redeemed"]
+    assert _rows(vault) == [("applied", 1, 0)]
+    assert len(_pages_titled(vault, "Queued save 66")) == 1
+
+
+@pytest.mark.parametrize("reply_lost", [False, True], ids=["answered", "reply-lost"])
+def test_the_same_save_sent_again_after_its_redeem_landed_is_answered_with_that_save(
+    vault: Path, managers, drainer, monkeypatch, reply_lost: bool,
+) -> None:
+    """Defect: a redeem filed its save under the redeem's own key only, so the agent that then sent the corrected
+    save as an ordinary call in the same session saved a second copy of the page."""
+    monkeypatch.setattr(command_surface, "mcp_retry_scope", lambda: "session:meadow")
+    mcp = _mcp(monkeypatch)
+    corrected = {"title": "Meadow notes", "unlinked_reason": "a first note about the meadow",
+                 "content": "# Meadow notes\n\n## Observations\n\n"
+                            "- [operating constraint] The north meadow floods in spring #reliability\n"}
+    ref = _mcp_call(mcp, "create_note", {**corrected, "note_type": "no-such-type"})["error"]["kept"]["ref"]
+    if reply_lost:
+        persist = writer_lease.IdempotencyStore._persist_canonically_committed  # noqa: SLF001
+
+        def lose_the_terminal(self, *args, **kwargs):
+            monkeypatch.setattr(writer_lease.IdempotencyStore, "_persist_canonically_committed", persist)
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(writer_lease.IdempotencyStore, "_persist_canonically_committed", lose_the_terminal)
+    redeemed = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": None}))
+
+    again = _mcp_call(mcp, "create_note", corrected)
+
+    assert redeemed["redeemed"] == {"ref": ref, "state": "applied"}
+    assert again["queued_write"] == {"ref": ref, "state": "applied", "status": write_intake.COMMITTED}
+    assert len(_pages_titled(vault, "Meadow notes")) == 1
+
+
+def test_a_redeem_that_died_after_a_partial_save_ends_incomplete_naming_the_row_it_left_out(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: the sweep read a completed claim that left a row unapplied as an unknown outcome, so the saved row
+    and the refused row were both lost from the receipt."""
+    _mcp, ref, rows = _kept_batch(vault, monkeypatch)
+    _redeem_and_die(vault, "terminal_persisted", ref, {"why": "Record the batch"})
+
+    assert write_intake_sweep.sweep(vault) == 1
+
+    row = write_intake.read(vault, ref)["queued_write"]
+    assert row["state"] == "failed" and row["error"]["code"] == "SAVE_INCOMPLETE"
+    assert row["error"]["unapplied"] == {"count": 1, "positions": [1]}
+    assert row["arguments"]["rows"] == rows
+
+
+@pytest.mark.parametrize("lost", ["_persist_canonically_committed", "_persist_completed_from_canonical"])
+def test_a_partial_redeem_whose_result_was_lost_never_reads_as_saved_and_keeps_its_rows(
+    vault: Path, monkeypatch, lost: str,
+) -> None:
+    """Defect: a redeem that saved one row and skipped the other lost its result, then answered "Saved" and ended
+    applied with its rows cleared, so the skipped row could never be corrected and sent again."""
+    mcp, ref, rows = _kept_batch(vault, monkeypatch)
+    persist = getattr(writer_lease.IdempotencyStore, lost)
+
+    def lose_the_result_once(self, *args, **kwargs):
+        monkeypatch.setattr(writer_lease.IdempotencyStore, lost, persist)
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, lost, lose_the_result_once)
+
+    answer = _mcp_call(mcp, "manage_memory", _redeem(ref, {"why": "Record the batch"}))
+
+    assert "redeemed" not in answer and "error" in answer
+    row = write_intake.read(vault, ref)["queued_write"]
+    assert row["state"] != "applied"
+    assert row["arguments"]["rows"] == rows
+
+
+def test_a_partial_redeem_that_failed_after_its_commit_never_ends_applied(vault: Path, monkeypatch) -> None:
+    """Defect: a bulk upsert that skipped a row and then failed after its commit had no result to name the skipped
+    row, yet its redeem ended applied with its rows cleared."""
+    mcp, ref, rows = _kept_batch(vault, monkeypatch)
+    upsert = records.bulk_upsert_records
+
+    def commit_then_fail(*args, **kwargs):
+        upsert(*args, **kwargs)
+        raise OSError("the index refresh failed")
+
+    monkeypatch.setattr(records, "bulk_upsert_records", commit_then_fail)
+
+    answer = _mcp_call(mcp, "manage_memory", _redeem(ref, {"why": "Record the batch"}))
+
+    assert "redeemed" not in answer and "error" in answer
+    row = write_intake.read(vault, ref)["queued_write"]
+    assert row["state"] != "applied"
+    assert row["arguments"]["rows"] == rows
+
+
+def _unknown_redeem_row(vault: Path, number: int, claim: str) -> str:
+    """A redeem's row that ended failed with an unknown outcome, naming the claim its merged call took."""
+    principal = write_intake.principal_record(local_owner_principal(surface="mcp"))
+    unknown = kept.keep(
+        vault,
+        kept.Attempt(
+            command="remember", arguments=_remember_kwargs(vault, number), form="leaf", principal=principal,
+            surface=None, scope=write_intake_access.recorded_scope(principal), error_code=kept.OUTCOME_UNKNOWN,
+            error={"code": kept.OUTCOME_UNKNOWN, "message": "the save may have landed"},
+            state=write_intake.FAILED, outcome={"outcome_unknown": True}, ending=True,
+        ),
+    )
+    with closing(sqlite3.connect(write_intake.store_path(vault))) as conn, conn:
+        conn.execute("UPDATE intake SET redeem_key = ? WHERE id = ?", (claim, unknown.intake_id))
+    return write_intake.ref_for(unknown.intake_id)
+
+
+def _store_claim(key: str, state: str, result: bytes | None) -> None:
+    store = writer_lease.get_manager().idempotency
+    with store._connect() as conn:  # noqa: SLF001 - a claim as an earlier redeem left it
+        conn.execute("INSERT INTO mutations (key, digest, state, result, updated_at, owner, attempt_id) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     (key, "0" * 64, state, result, store.clock(), store.owner_id, "attempt-still-running"))
+
+
+def test_the_sweep_settles_an_unknown_redeem_by_its_claim_and_leaves_a_running_claim_unknown(vault: Path) -> None:
+    """Defect: a redeem row marked unknown stayed unknown after its claim recorded how the save ended, so a saved
+    page waited for the owner and a refused save could not be corrected and sent again."""
+    kwargs = _remember_kwargs(vault, 67)
+    _send(_command("remember"), vault, {**kwargs, "idempotency_key": "earlier-redeem"}, scope=None)
+    completed = writer_lease.explicit_claim_key(vault, "earlier-redeem", None)
+    applied = _unknown_redeem_row(vault, 67, completed)
+    refusal = {"code": "INVALID_NOTE_TYPE", "message": "the note type is not declared", "committed": False}
+    _store_claim("explicit:refused-redeem", "refused", json.dumps(refusal).encode())
+    refused = _unknown_redeem_row(vault, 68, "explicit:refused-redeem")
+    _store_claim("explicit:running-redeem", "executing", None)
+    running = _unknown_redeem_row(vault, 69, "explicit:running-redeem")
+
+    assert write_intake_sweep.sweep(vault) == 2
+
+    assert write_intake.read(vault, applied)["queued_write"]["state"] == "applied"
+    returned = write_intake.read(vault, refused)["queued_write"]
+    assert returned["state"] == "kept" and returned["error"]["code"] == "INVALID_NOTE_TYPE"
+    still = write_intake.read(vault, running)["queued_write"]
+    assert still["state"] == "failed" and still["error"]["code"] == kept.OUTCOME_UNKNOWN
+    assert len(_pages_titled(vault, "Queued save 67")) == 1
+
+
+def test_the_sweep_returns_an_unknown_redeem_that_wrote_nothing_and_stops_reading_a_gone_claim(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a redeem whose claim proved it wrote nothing stayed "outcome unknown", and one whose claim was gone was
+    read again on every pass for as long as its row lived, each read taking the claim store's write lock. The
+    returned row states why it was not saved, so the notice never words it as a refusal."""
+    _store_claim("explicit:no-write-redeem", "completed", pickle.dumps({"status": "unchanged", "mutated": False}))
+    wrote_nothing = _unknown_redeem_row(vault, 70, "explicit:no-write-redeem")
+    gone = _unknown_redeem_row(vault, 71, "explicit:expired-redeem")
+    reads = []
+    read_claim = writer_lease.IdempotencyStore.dead_redeem_claim
+
+    def counted(store, key, evidence):  # noqa: ANN001, ANN202
+        reads.append(key)
+        return read_claim(store, key, evidence)
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, "dead_redeem_claim", counted)
+
+    assert write_intake_sweep.sweep(vault) == 1
+    write_intake_sweep.sweep(vault)
+
+    returned = write_intake.read(vault, wrote_nothing)["queued_write"]
+    assert returned["state"] == "kept"
+    assert returned["error"]["code"] == write_intake_settle.NOT_LANDED_CODE and returned["error"]["remediation"]
+    still = write_intake.read(vault, gone)["queued_write"]
+    assert still["state"] == "failed" and still["error"]["code"] == kept.OUTCOME_UNKNOWN
+    assert reads.count("explicit:expired-redeem") == 1

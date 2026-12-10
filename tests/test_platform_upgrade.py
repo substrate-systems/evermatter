@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -133,6 +134,13 @@ def env_for(tmp_path: Path) -> dict[str, str]:
     }
 
 
+def render_cell_labels() -> subprocess.CompletedProcess:
+    """The real cell label render, run from the repository's own cellctl project."""
+    uv = shutil.which("uv") or str(ROOT / ".uvbin" / "uv")
+    return subprocess.run([uv, "run", "--frozen", "python", "-m", "cellctl.cell_labels"],
+                          cwd=ROOT / "infra/cellctl", capture_output=True, text=True, check=False)
+
+
 class Recorded:
     """Answers each tool call by argv prefix and records everything."""
 
@@ -141,8 +149,12 @@ class Recorded:
                  failures=(), cronjobs=None, storage_class=True,
                  status_fails=None, manifest_exists=None, schema_exit=0,
                  live_manifest=LIVE_MANIFEST, new_manifest=NEW_MANIFEST,
-                 csi_rollout=None, seccomp_nodes=()) -> None:
+                 csi_rollout=None, seccomp_nodes=(), webhook_reads=None, old_cell_label_render=False) -> None:
         self.seccomp_nodes = list(seccomp_nodes)
+        # An older release's cellctl prints none of the per-cell label fields.
+        self.old_cell_label_render = old_cell_label_render
+        # One answer per read of the webhook configurations; the last answer repeats.
+        self.webhook_reads = [list(read) for read in (webhook_reads or [[]])]
         self.checkout = tmp_path / "upgrade" / "checkout"
         self.barriers = list(barriers)
         self.schema_check = schema_check
@@ -188,6 +200,10 @@ class Recorded:
             json.dumps({"schema_version": 1, "barriers": self.barriers}))
         (self.checkout / "infra/helm/platform").mkdir(parents=True, exist_ok=True)
         (self.checkout / "infra/helm/platform/reservation-post-renderer.py").write_text("")
+        (self.checkout / pu.IMAGE_ADMISSION_PROFILE).parent.mkdir(parents=True, exist_ok=True)
+        (self.checkout / pu.IMAGE_ADMISSION_PROFILE).write_text((ROOT / pu.IMAGE_ADMISSION_PROFILE).read_text())
+        # The qualification and verifier policies ship in the tag like everything else under infra/.
+        shutil.copytree(ROOT / "infra/image-admission", self.checkout / "infra/image-admission")
 
     def _render_platform(self) -> str:
         manifest = self.new_manifest
@@ -226,6 +242,15 @@ class Recorded:
                     0, "infra/contracts/active-secret-registry-v1.json\n" if self.secret_changed else "")
             case "git":
                 return pu.Completed(0)
+            case "uv" if "cellctl.cell_labels" in argv:
+                # The cell label render runs for real; the materialized checkout has no project
+                # file, so the repository's own cellctl project stands in for the tag's.
+                result = render_cell_labels()
+                rendered = json.loads(result.stdout)
+                if self.old_cell_label_render:
+                    for field in ("per_cell_label_keys", "arbitrary_label_keys", "cell_id_pattern"):
+                        rendered.pop(field, None)
+                return pu.Completed(result.returncode, json.dumps(rendered), result.stderr)
             case "uv":
                 return pu.Completed(0)
             case "helm" if argv[1] == "status":
@@ -254,6 +279,9 @@ class Recorded:
                     env={**os.environ, "CELLCTL_DATABASE_DSN": "postgres://pod.invalid/cells"})
                 self.cluster_schema_result = result
                 return pu.Completed(result.returncode, result.stdout, result.stderr)
+            case "kubectl" if argv[2].startswith("validatingwebhookconfigurations"):
+                read = self.webhook_reads.pop(0) if len(self.webhook_reads) > 1 else self.webhook_reads[0]
+                return pu.Completed(0, json.dumps({"items": read}))
             case "kubectl" if "cronjob" in argv:
                 return pu.Completed(0, self.cronjobs)
             case "kubectl" if "get" in argv and "daemonset/exomem-platform-hcloud-csi-node" in argv:
@@ -365,8 +393,9 @@ def test_a_localhost_cellctl_profile_goes_ahead_when_a_ready_node_carries_the_la
     assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
 
 
-def installed_qualification(record_spec: dict) -> tuple[dict, Callable]:
-    """The release's own policies as the API server stores them, and a kubectl that serves them with this record."""
+def installed_qualification(record_spec: dict, repositories: list[str] | None = None) -> tuple[dict, Callable]:
+    """The release's own policies as the API server stores them, and a kubectl that serves them with this record.
+    `repositories` is what `cellimagerepositoryset/current` lists; None makes the get answer not-found."""
     installed = {}
     for path in (ROOT / "infra/image-admission").glob("*.yaml"):
         for document in yaml.safe_load_all(path.read_text()):
@@ -380,7 +409,14 @@ def installed_qualification(record_spec: dict) -> tuple[dict, Callable]:
         assert argv[:2] == ["kubectl", "get"]
         if argv[2] == "cellimagequalification/current":
             return pu.Completed(0, json.dumps({"spec": record_spec}))
-        return pu.Completed(0, json.dumps(installed[tuple(argv[2:4])]))
+        if argv[2] == "cellimagerepositoryset/current":
+            if repositories is None:
+                return pu.Completed(1, "", 'cellimagerepositorysets.release.exomem.io "current" not found')
+            return pu.Completed(0, json.dumps({"spec": {"repositories": repositories}}))
+        document = installed.get(tuple(argv[2:4]))
+        if document is None:
+            return pu.Completed(1, "", "not found")
+        return pu.Completed(0, json.dumps(document))
 
     return installed, kubectl
 
@@ -434,6 +470,439 @@ def test_qualification_mode_fixes_forward_after_a_failed_upgrade(tmp_path: Path,
     assert pu.platform_upgrade([TAG], env_for(tmp_path), runner) == 1
     assert "Keep independent cell image qualification" in capsys.readouterr().err
     assert runner.mutating() == []
+
+
+QUALIFIED_MANIFEST = NEW_MANIFEST.replace("          image: cellctl@sha256:2222", """          image: cellctl@sha256:2222
+          env:
+            - name: CELLCTL_MINIMUM_QUALIFIED_RELEASE
+              value: '0.223.0'""")
+
+VERIFIER_CRONJOB = """\
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: release-verifier
+  namespace: exomem-release-policy
+spec:
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: release-verifier
+              image: ghcr.io/fixture/release-verifier@sha256:3333
+              args:
+                - --repository=ghcr.io/fixture/cell=fixture/cell
+                - --repository=ghcr.io/example/old=example/old
+                - --workflow=.github/workflows/release-please.yml
+                - --family=cloud
+                - --predicate-type=https://example.invalid/family/v1
+"""
+VERIFIER_MANIFEST = QUALIFIED_MANIFEST + VERIFIER_CRONJOB
+VERIFIER_WITHOUT_FLOOR_MANIFEST = NEW_MANIFEST + VERIFIER_CRONJOB
+# The two repositories the rendered CronJob above is told to check.
+VERIFIER_REPOSITORIES = ["ghcr.io/fixture/cell", "ghcr.io/example/old"]
+VERIFIER_RECORD = {"floor": "0.223.0", "images": {FIXTURE_IMAGE: "0.223.0"}}
+
+
+def test_the_verifier_repository_limit_is_proved_before_an_upgrade_trusts_the_floor() -> None:
+    """A rendered verifier checks only repositories its CellImageRepositorySet lists; the upgrade compares
+    its policy and binding against the release files and stops on a set that misses a repository."""
+    _, kubectl = installed_qualification(VERIFIER_RECORD, repositories=VERIFIER_REPOSITORIES)
+
+    pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0", VERIFIER_MANIFEST)
+
+
+def test_a_missing_verifier_policy_stops_the_upgrade() -> None:
+    installed, kubectl = installed_qualification(VERIFIER_RECORD, repositories=VERIFIER_REPOSITORIES)
+    del installed[("ValidatingAdmissionPolicy", "exomem-release-verifier-repositories")]
+
+    with pytest.raises(pu.Stop, match="failed"):
+        pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0", VERIFIER_MANIFEST)
+
+
+def test_a_missing_verifier_policy_binding_stops_the_upgrade() -> None:
+    installed, kubectl = installed_qualification(VERIFIER_RECORD, repositories=VERIFIER_REPOSITORIES)
+    del installed[("ValidatingAdmissionPolicyBinding", "exomem-release-verifier-repositories")]
+
+    with pytest.raises(pu.Stop, match="failed"):
+        pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0", VERIFIER_MANIFEST)
+
+
+def test_a_missing_repository_set_stops_the_upgrade_with_the_runbook_remedy() -> None:
+    _, kubectl = installed_qualification(VERIFIER_RECORD)  # repositories=None: the set is not there
+
+    with pytest.raises(pu.Stop, match="cellimagerepositoryset/current is missing.*Start the release verifier"):
+        pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0", VERIFIER_MANIFEST)
+
+
+def test_a_repository_set_missing_a_configured_repository_stops_the_upgrade() -> None:
+    _, kubectl = installed_qualification(VERIFIER_RECORD, repositories=["ghcr.io/fixture/cell"])
+
+    with pytest.raises(pu.Stop, match="does not list ghcr.io/example/old"):
+        pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0", VERIFIER_MANIFEST)
+
+
+def test_the_repository_limit_is_proved_when_no_floor_is_configured(tmp_path: Path, capsys) -> None:
+    """Defect: the check sat inside the floor review, so a release without `operatorDeploy.minimumRelease`
+    would still run the verifier CronJob against a set nobody proved."""
+    admission_gets = ("cellimagequalification/current", "cellimagerepositoryset/current",
+                      "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding")
+
+    def run_with(repositories: list[str] | None) -> tuple[int, Recorded]:
+        _, installed_kubectl = installed_qualification(VERIFIER_RECORD, repositories=repositories)
+        recorded = Recorded(tmp_path, new_manifest=VERIFIER_WITHOUT_FLOOR_MANIFEST)
+
+        def runner(argv, cwd, stdin):
+            if argv[:2] == ["kubectl", "get"] and argv[2] in admission_gets:
+                return installed_kubectl(argv, cwd, stdin)
+            return recorded(argv, cwd, stdin)
+
+        return pu.platform_upgrade([TAG], env_for(tmp_path), runner), recorded
+
+    result, runner = run_with(VERIFIER_REPOSITORIES)
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
+
+    result, runner = run_with(None)
+    assert result == 1
+    assert "cellimagerepositoryset/current is missing" in capsys.readouterr().err
+    assert runner.mutating() == []
+
+
+def webhook_configuration(name: str, *rules: tuple[list[str], list[str]], kind: str = "ValidatingWebhookConfiguration",
+                          hook_name: str = "validate.example.svc-fail", **hook_fields) -> dict:
+    hook = {"name": hook_name,
+            "rules": [{"apiGroups": groups, "apiVersions": ["v1"], "operations": ["CREATE", "UPDATE"], "resources": resources}
+                      for groups, resources in rules], **hook_fields}
+    return {"kind": kind, "metadata": {"name": name}, "webhooks": [hook]}
+
+
+KYVERNO_RESOURCES = "kyverno-resource-validating-webhook-cfg"
+
+
+@pytest.fixture
+def qualified_upgrade(monkeypatch):
+    """A qualified-mode upgrade whose earlier checks pass and whose webhook polling takes no real time."""
+    monkeypatch.setattr(pu, "review_cell_image_qualification", lambda *_args: None)
+    monkeypatch.setattr(pu, "WEBHOOK_POLL_SECONDS", 0)
+    monkeypatch.setattr(pu, "WEBHOOK_REWRITE_SECONDS", 0)
+
+
+@pytest.mark.parametrize("group,resource", [
+    ("apps", "statefulsets"), ("batch", "jobs"), ("", "pods"), ("*", "*"), ("apps", "*/*")])
+def test_a_qualified_upgrade_stops_while_a_kyverno_rule_still_selects_a_cell_workload(
+    tmp_path: Path, capsys, qualified_upgrade, group: str, resource: str
+) -> None:
+    """Defect: an upgrade that Kyverno was down for leaves its fail-closed cell rule registered, and the first
+    registry outage after the upgrade stops every cell create and upgrade while the upgrade reported success."""
+    stale = webhook_configuration(KYVERNO_RESOURCES, ([group], [resource]))
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[stale]])
+
+    output = capsys.readouterr().out
+    assert result == 1
+    assert f"{KYVERNO_RESOURCES} webhook validate.example.svc-fail selects" in output
+    assert "A Ready Kyverno removes them" in output
+    assert any("state=failure" in " ".join(c) for c in runner.calls if "/statuses" in " ".join(c))
+
+
+def test_kyvernos_generation_protection_webhook_does_not_count_as_a_cell_write_rule(
+    tmp_path: Path, qualified_upgrade
+) -> None:
+    """Kyverno's own protect-generation-labels webhook stays registered while Kyverno is Ready; its
+    objectSelector matches only objects carrying Kyverno's generate label, which no cell write has."""
+    protection = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]),
+        hook_name="protect-generation-labels.kyverno.svc",
+        failurePolicy="Fail",
+        objectSelector={"matchExpressions": [
+            {"key": "generate.kyverno.io/policy-name", "operator": "Exists"}]},
+        matchConditions=[{"name": "skip-bootstrap", "expression": "false"}])
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[protection]])
+
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
+
+
+def test_the_same_rule_with_no_object_selector_still_counts(tmp_path: Path, capsys, qualified_upgrade) -> None:
+    """A webhook that selects cell resources and carries no objectSelector can stop a cell write; its
+    matchConditions are CEL, which the check cannot evaluate, so they make no difference."""
+    selecting = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
+        matchConditions=[{"name": "skip-bootstrap", "expression": "false"}])
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[selecting]])
+
+    output = capsys.readouterr().out
+    assert result == 1
+    assert "A Ready Kyverno removes them" in output
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+
+def test_a_webhook_with_failure_policy_ignore_cannot_stop_a_cell_write(tmp_path: Path, qualified_upgrade) -> None:
+    """failurePolicy Ignore means the API server admits the write when the webhook is down, so the rule
+    cannot stop a cell write even though it selects one."""
+    ignoring = webhook_configuration(KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Ignore")
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[ignoring]])
+
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
+
+
+def test_a_namespace_selector_that_excludes_cell_namespaces_does_not_count(
+    tmp_path: Path, qualified_upgrade
+) -> None:
+    """A webhook whose namespaceSelector excludes every namespace a cell write lands in can never see a cell
+    write; the check evaluates real label-selector semantics, so a selector need not literally name a label.
+    `exomem.io/cell` is the label that every such namespace carries, scratch restore namespaces included."""
+    excluding = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
+        namespaceSelector={"matchExpressions": [{"key": "exomem.io/cell", "operator": "DoesNotExist"}]})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[excluding]])
+
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
+
+
+def test_a_namespace_selector_that_leaves_out_the_scratch_restore_namespace_still_counts(
+    tmp_path: Path, capsys, qualified_upgrade
+) -> None:
+    """Defect: a selector that excludes only the cell label still matches the scratch restore namespace,
+    where a restore Job is a cell write that an outage of the webhook's controller would stop."""
+    half_excluding = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
+        namespaceSelector={"matchExpressions": [{"key": "exomem.io/cloud-cell", "operator": "DoesNotExist"}]})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[half_excluding]])
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+
+# A 16-character base32 cell ID, other than the one the label render samples.
+REAL_CELL_ID = "mfrggzdfmztwq2lk"
+
+
+@pytest.mark.parametrize("field,selector", [
+    ("namespaceSelector", {"matchLabels": {"exomem.io/cell": REAL_CELL_ID}}),
+    ("namespaceSelector", {"matchExpressions": [
+        {"key": "kubernetes.io/metadata.name", "operator": "In", "values": [f"exo-cell-{REAL_CELL_ID}"]}]}),
+    ("objectSelector", {"matchLabels": {"exomem.io/cell": REAL_CELL_ID}}),
+], ids=["cell label", "namespace name", "object cell label"])
+def test_a_webhook_pinned_to_one_cells_identity_still_counts(
+    tmp_path: Path, capsys, qualified_upgrade, field: str, selector: dict
+) -> None:
+    """Defect: the render samples one fixed cell ID, so a selector that pins a real cell's ID never matches
+    the sample, and a webhook for that tenant's cell stays registered and stops its writes in an outage."""
+    pinned = webhook_configuration(KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail", **{field: selector})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[pinned]])
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+
+def test_a_webhook_pinned_to_one_cells_identity_counts_on_a_release_that_does_not_name_per_cell_labels(
+    tmp_path: Path, capsys, qualified_upgrade
+) -> None:
+    """Defect: the check runs from main against an exported release tag whose older cellctl prints no
+    `per_cell_label_keys`; falling back to exact values there would let the same pinned webhook pass."""
+    pinned = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
+        namespaceSelector={"matchLabels": {"exomem.io/cell": REAL_CELL_ID}})
+    result, runner, _ = run_upgrade(
+        tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[pinned]], old_cell_label_render=True)
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+
+
+def test_a_webhook_that_pins_a_label_every_cell_carries_with_another_value_does_not_count(
+    tmp_path: Path, qualified_upgrade
+) -> None:
+    """Defect: treating every label as per-cell would count a webhook that no cell namespace can match, and
+    block every upgrade for it; only a label that differs between cells may match any value."""
+    other_enforcement = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
+        namespaceSelector={"matchLabels": {"pod-security.kubernetes.io/enforce": "privileged"}})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[other_enforcement]])
+
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
+
+
+def test_a_webhook_that_selects_a_cell_pod_by_the_import_registration_label_counts(
+    tmp_path: Path, capsys, qualified_upgrade
+) -> None:
+    """Defect: a cell the platform selected for import registration runs serving Pods that carry a label no other
+    cell Pod has; a render without them lets a Fail webhook on that label stay registered through an outage."""
+    registered = webhook_configuration(
+        KYVERNO_RESOURCES, ([""], ["pods"]), failurePolicy="Fail",
+        objectSelector={"matchLabels": {"exomem.io/import-registration": "true"}})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[registered]])
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+
+
+def test_a_webhook_that_selects_a_cell_namespace_by_the_labels_the_platform_sets_counts(
+    tmp_path: Path, capsys, qualified_upgrade
+) -> None:
+    """Defect: the platform sets these labels on a cell's namespace after the cell exists, so the render's
+    namespaces lacked them and a Fail webhook that selects such a namespace stayed registered unseen. Both
+    labels at once also need the render's combinations, which test_cell_labels pins one by one."""
+    selected = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
+        namespaceSelector={"matchLabels": {"exomem.io/import-registration": "true",
+                                           "exomem.io/protected-exports": "true"}})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[selected]])
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("field,selector", [
+    ("namespaceSelector", {"matchExpressions": [
+        {"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["kube-system"]}]}),
+    ("namespaceSelector", {"matchLabels": {"exomem.io/cloud-cell": "staging"}}),
+    ("objectSelector", {"matchLabels": {"exomem.io/cell": "staging"}}),
+], ids=["another namespace", "namespace label value that is no cell ID", "object label value that is no cell ID"])
+def test_a_webhook_that_pins_a_per_cell_label_to_a_value_no_cell_has_does_not_count(
+    tmp_path: Path, qualified_upgrade, field: str, selector: dict
+) -> None:
+    """Defect: matching any value of a per-cell label counts a webhook for kube-system or for a name that no cell
+    can carry, and the upgrade then stops for a rule that cannot reach a cell write."""
+    elsewhere = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail", **{field: selector})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[elsewhere]])
+
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
+
+
+@pytest.mark.parametrize("field,selector", [
+    ("namespaceSelector", {"matchExpressions": [
+        {"key": "kubernetes.io/metadata.name", "operator": "In", "values": [f"evm-cell-{REAL_CELL_ID}", "kube-system"]}]}),
+    ("objectSelector", {"matchExpressions": [{"key": "job-name", "operator": "In", "values": ["any-job-at-all"]}]}),
+], ids=["list with another cell's namespace", "controller label with any value"])
+def test_a_webhook_that_another_cells_value_or_a_controllers_value_can_match_counts(
+    tmp_path: Path, capsys, qualified_upgrade, field: str, selector: dict
+) -> None:
+    """Defect: the narrowing that ignores values no cell has also ignores a name that holds another cell's ID and a
+    label whose value a Kubernetes controller picks."""
+    possible = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail", **{field: selector})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[possible]])
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+
+
+def test_a_not_in_term_that_lists_the_sample_cells_own_id_still_counts(
+    tmp_path: Path, capsys, qualified_upgrade
+) -> None:
+    """Defect: the sample cell stands for every cell, and any other cell carries another ID, so `NotIn` the
+    sample's ID still selects that other cell's objects. `Exists` keeps out objects with no cell label, which
+    satisfy any `NotIn` and would count without the widening."""
+    sample = next(entry["labels"]["exomem.io/cell"] for entry in json.loads(render_cell_labels().stdout)["objects"]
+                  if "exomem.io/cell" in entry["labels"])
+    selector = {"matchExpressions": [{"key": "exomem.io/cell", "operator": "Exists"},
+                                     {"key": "exomem.io/cell", "operator": "NotIn", "values": [sample]}]}
+    other_cells = webhook_configuration(KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail", objectSelector=selector)
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[other_cells]])
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+
+
+def test_a_webhook_for_another_namespace_counts_on_a_release_that_does_not_name_per_cell_labels(
+    tmp_path: Path, capsys, qualified_upgrade
+) -> None:
+    """Defect: the narrowing needs the release's cell ID pattern; on an older release every comparison on a
+    label the sample carries must still count, or an older release passes webhooks it cannot describe."""
+    other = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
+        namespaceSelector={"matchExpressions": [
+            {"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["kube-system"]}]})
+    result, runner, _ = run_upgrade(
+        tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[other]], old_cell_label_render=True)
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+
+
+def test_a_webhook_that_selects_the_restore_helper_pod_counts(
+    tmp_path: Path, capsys, qualified_upgrade
+) -> None:
+    """Defect: the operator's restore helper Pod is a write into a cell or scratch namespace that the render
+    omitted, so a webhook that selects only it would stay registered and stop a restore in an outage."""
+    helper = webhook_configuration(
+        KYVERNO_RESOURCES, ([""], ["pods"]), failurePolicy="Fail",
+        objectSelector={"matchLabels": {"app.kubernetes.io/name": "cloud-restore-helper"}})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[helper]])
+
+    assert result == 1
+    assert "A Ready Kyverno removes them" in capsys.readouterr().out
+
+
+def test_the_shared_selector_evaluator_is_exact_on_the_labels_it_is_given_and_stops_on_a_malformed_expression() -> None:
+    """Defect: the image floor census and the webhook check once held two evaluators; the census needs the
+    API server's exact answer for the namespaces a binding admits, and an operator it cannot read must not
+    read as a match."""
+    labels = {"exomem.io/cloud-cell": "a", "tier": "x"}
+    match = lambda selector: pu.selector_matches(selector, labels, "census")  # noqa: E731
+
+    assert match(None) and match({})
+    assert match({"matchLabels": {"tier": "x"}, "matchExpressions": [{"key": "tier", "operator": "In", "values": ["x"]}]})
+    assert not match({"matchLabels": {"tier": "y"}})
+    assert not match({"matchExpressions": [{"key": "tier", "operator": "NotIn", "values": ["x"]}]})
+    assert not match({"matchExpressions": [{"key": "tier", "operator": "DoesNotExist"}]})
+    with pytest.raises(pu.Stop, match="unknown operator Gt"):
+        match({"matchExpressions": [{"key": "tier", "operator": "Gt", "values": ["1"]}]})
+    with pytest.raises(pu.Stop, match="names no label key"):
+        match({"matchExpressions": [{"operator": "Exists"}]})
+
+
+def test_a_failing_cell_label_render_stops_the_upgrade_before_anything_is_applied(
+    tmp_path: Path, capsys, qualified_upgrade
+) -> None:
+    """Defect: an older tag has no `cellctl.cell_labels`, and a render that first runs after `helm upgrade`
+    leaves the cluster on the new release while the upgrade reports a failure."""
+    result, runner, _ = run_upgrade(
+        tmp_path, new_manifest=QUALIFIED_MANIFEST, failures=("cellctl.cell_labels",))
+
+    assert result == 1
+    # The pre-apply render is a review step; "verify" names the post-apply checks.
+    assert "review: `uv run --frozen ...` failed: refused by the recorded failure" in capsys.readouterr().err
+    assert runner.mutating() == []
+
+
+def test_a_qualified_upgrade_goes_ahead_when_kyvernos_rules_leave_cell_workloads_alone(
+    tmp_path: Path, qualified_upgrade
+) -> None:
+    """Defect: the check stops on Kyverno's own subresource rules, on a deploy-only policy, or on another
+    controller's webhook, which would block every qualified upgrade for a reason that no outage reaches."""
+    kyverno = webhook_configuration(
+        KYVERNO_RESOURCES,
+        (["apps"], ["deployments"]), (["kyverno.io"], ["clusterpolicies/*", "policies/*"]), ([""], ["pods/*"]))
+    other = webhook_configuration("topolvm-hook", ([""], ["pods"]), kind="MutatingWebhookConfiguration")
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[kyverno, other]])
+
+    assert result == 0
+    assert any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+
+def test_a_qualified_upgrade_waits_for_kyverno_to_rewrite_its_rules(tmp_path: Path, monkeypatch, qualified_upgrade) -> None:
+    """Defect: the check reads once, right after helm returns, so every qualified upgrade stops before Kyverno has
+    removed the rules of the cell policies that the upgrade deleted."""
+    monkeypatch.setattr(pu, "WEBHOOK_REWRITE_SECONDS", 30)
+    stale = webhook_configuration(KYVERNO_RESOURCES, (["apps"], ["statefulsets"]))
+    rewritten = webhook_configuration(KYVERNO_RESOURCES, (["apps"], ["deployments"]))
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[stale], [rewritten]])
+
+    reads = [c for c in runner.calls if c[:2] == ["kubectl", "get"] and c[2].startswith("validatingwebhookconfigurations")]
+    assert result == 0
+    assert len(reads) == 2
 
 
 def test_the_schema_check_uses_the_local_dsn_when_set(tmp_path: Path) -> None:

@@ -17,8 +17,8 @@ from pathlib import Path
 import pytest
 from _public_call import public_call
 
-from exomem import command_surface, commands, query_log, usage
-from exomem.governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
+from evermatter import command_surface, commands, query_log, usage
+from evermatter.governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
 
 TURN = "Where did we leave the Harbor Lamp order for Project Alpha?"
 SESSION = "ep-" + "b2" * 16
@@ -32,7 +32,7 @@ def activation_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     log's off switch; the gate itself is exercised separately below.
     """
     log_dir = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(log_dir))
     monkeypatch.setattr(query_log, "_disabled", lambda: False)
     return log_dir / "activations.jsonl"
 
@@ -149,9 +149,9 @@ def test_observed_mcp_identity_wins_over_a_declared_label(
 
 def test_the_disable_gates_hold(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     log_dir = tmp_path / "gated-logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(log_dir))
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_QUERY_LOG", "1")
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(log_dir))
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_QUERY_LOG", "1")
 
     query_log.log_activation_call(
         vault, packet={"abstained": True, "abstention": {"reason": "unresolved"}}
@@ -170,7 +170,7 @@ def test_content_private_mode_omits_the_anchor_refs(
         "generation": {"continuity": "absent"},
     }
     query_log.log_activation_call(vault, packet=packet)
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
     query_log.log_activation_call(vault, packet=packet)
 
     open_row, private_row = _rows(activation_log)
@@ -183,7 +183,7 @@ def test_content_private_mode_omits_the_anchor_refs(
 def test_activation_rows_never_feed_the_usage_signal(
     vault: Path, activation_log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_RELEVANCE_CHECK", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", raising=False)
     weights = {"w_surfaced": 1.0, "w_read": 1.0, "w_cited": 1.0}
     query_log.log_get_call(read_path="Knowledge Base/Notes/read.md")
     usage.reset_usage_cache()
@@ -207,7 +207,7 @@ def test_activation_rows_never_feed_the_usage_signal(
 def test_finalization_error_is_one_observed_activation(vault, activation_log, monkeypatch) -> None:
     import time
 
-    from exomem import latency_watch, readiness, request_budget
+    from evermatter import latency_watch, readiness, request_budget
 
     watch = latency_watch.Watch(started_at=time.time() - 601)
     monkeypatch.setattr(latency_watch, "_WATCH", watch)
@@ -245,10 +245,10 @@ def test_mcp_activation_has_one_dispatch_and_one_leaf(vault, monkeypatch) -> Non
 
     from fastmcp import Client
 
-    from exomem import latency_watch, server
+    from evermatter import latency_watch, server
 
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     watch = latency_watch.Watch(started_at=time.time() - 601)
     monkeypatch.setattr(latency_watch, "_WATCH", watch)
 
@@ -272,7 +272,7 @@ def test_stage_attribution_is_recorded_without_public_timing_payload(
 ) -> None:
     import time
 
-    from exomem import latency_watch
+    from evermatter import latency_watch
 
     watch = latency_watch.Watch(started_at=time.time() - 601)
     monkeypatch.setattr(latency_watch, "_WATCH", watch)

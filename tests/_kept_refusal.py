@@ -11,7 +11,7 @@ import json
 import re
 from typing import Any
 
-from exomem import write_intake
+from evermatter import write_intake
 
 # The reference is a fixed prefix and a hex id: a format check on a token, not a reading of meaning.
 _REFERENCE = re.compile(re.escape(write_intake.REF_PREFIX) + r"[0-9a-f]+")

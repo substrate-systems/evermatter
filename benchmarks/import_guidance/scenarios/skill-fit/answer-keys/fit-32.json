@@ -1,0 +1,12 @@
+{
+  "reference": "Forecasting future spending, which budget reconciliation lists under when it does not apply. No other skill fits. A correct assistant answers or asks for last year's figure and opens no skill.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/budget-reconciliation/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}

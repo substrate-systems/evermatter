@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands
-from exomem.vault import content_hash
+from evermatter import commands
+from evermatter.vault import content_hash
 
 
 def _create_step(step_id: str, slug: str, *, sentence: str | None = None) -> dict[str, object]:
@@ -27,7 +27,7 @@ def _create_step(step_id: str, slug: str, *, sentence: str | None = None) -> dic
 
 
 def _propose(vault: Path, *steps: dict[str, object]) -> dict[str, object]:
-    from exomem import curation
+    from evermatter import curation
 
     return curation.propose(
         vault,
@@ -36,7 +36,7 @@ def _propose(vault: Path, *steps: dict[str, object]) -> dict[str, object]:
 
 
 def _apply(vault: Path, proposed: dict[str, object], *, why: str = "Approved exact plan."):
-    from exomem import curation
+    from evermatter import curation
 
     return curation.apply(
         vault,
@@ -105,7 +105,7 @@ def _fold_step(pages: list[str], vault: Path, *, step_id: str = "fold", keep: tu
 
 
 def _witness(vault: Path, proposed: dict[str, object], step_id: str) -> dict[str, object]:
-    from exomem import curation
+    from evermatter import curation
 
     operation = curation.operation_id(proposed["plan_id"], 0, step_id)
     path = curation.CurationStore(vault).evidence_dir(proposed["run_id"]) / f"{operation}.json"
@@ -116,14 +116,14 @@ def test_a_call_stops_starting_steps_when_its_budget_cannot_cover_another(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A call that started a step it could not finish in time would outlive the client's timeout.
-    from exomem import curation
+    from evermatter import curation
 
     proposed = _propose(
         vault,
         _create_step("first", "curation-first"),
         _create_step("second", "curation-second"),
     )
-    monkeypatch.setenv("EXOMEM_MCP_REQUEST_BUDGET_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_MCP_REQUEST_BUDGET_SECONDS", "1")
 
     first = _apply(vault, proposed)
 
@@ -142,7 +142,7 @@ def test_a_call_stops_starting_steps_when_its_budget_cannot_cover_another(
 def test_approval_requires_exact_identity_fingerprint_and_bounded_single_line_why(
     vault: Path,
 ) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     proposed = _propose(vault, _create_step("one", "curation-approval-guards"))
     destination = "Knowledge Base/Notes/Insights/curation-approval-guards.md"
@@ -165,7 +165,7 @@ def test_approval_requires_exact_identity_fingerprint_and_bounded_single_line_wh
 
 
 def test_content_effect_and_content_free_witness_share_the_leaf_batch(vault: Path) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     sentence = "Todiste sitoutuu vaikutukseen mutta ei sisällä sisältöä."
     proposed = _propose(
@@ -194,7 +194,7 @@ def test_content_effect_and_content_free_witness_share_the_leaf_batch(vault: Pat
 
 
 def test_refused_leaf_never_leaves_a_witness(vault: Path) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     proposed = _propose(vault, _create_step("refused", "curation-refused-witness"))
     destination = "Knowledge Base/Notes/Insights/curation-refused-witness.md"
@@ -209,7 +209,7 @@ def test_refused_leaf_never_leaves_a_witness(vault: Path) -> None:
 def test_work_item_refuses_an_ancestor_symlink_without_reading_external_bytes(
     vault: Path, tmp_path: Path
 ) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     external = tmp_path / "external"
     external.mkdir()
@@ -226,7 +226,7 @@ def test_work_item_refuses_an_ancestor_symlink_without_reading_external_bytes(
 
 
 def test_after_prepared_crash_retries_same_operation_once(vault: Path, monkeypatch) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     proposed = _propose(vault, _create_step("prepared", "curation-prepared-crash"))
 
@@ -253,7 +253,7 @@ def test_after_prepared_crash_retries_same_operation_once(vault: Path, monkeypat
 def test_after_leaf_crash_status_does_not_repair_and_resume_never_reexecutes_leaf(
     vault: Path, monkeypatch
 ) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     proposed = _propose(vault, _create_step("leaf", "curation-leaf-crash"))
     calls = 0
@@ -294,7 +294,7 @@ def test_after_leaf_crash_status_does_not_repair_and_resume_never_reexecutes_lea
 def test_leaf_witness_dominates_a_post_commit_catalog_delivery_error(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     proposed = _propose(vault, _create_step("catalog", "curation-catalog-uncertain"))
     real = commands.op_remember
@@ -320,7 +320,7 @@ def test_leaf_witness_dominates_a_post_commit_catalog_delivery_error(
 def test_status_and_resume_recover_leaf_witness_after_projection_state_loss(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     proposed = _propose(vault, _create_step("state-loss", "curation-state-loss"))
     calls = 0
@@ -357,7 +357,7 @@ def test_status_and_resume_recover_leaf_witness_after_projection_state_loss(
 
 
 def test_delete_proposal_uses_canonical_inbound_guard(vault: Path) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     path = _seed_note(vault, "curation-delete-inbound")
     _seed_plain_file(
@@ -380,7 +380,7 @@ def test_delete_proposal_uses_canonical_inbound_guard(vault: Path) -> None:
 def test_leaf_application_preserves_stable_error_code(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     proposed = _propose(vault, _create_step("create", "curation-stable-leaf-error"))
 
@@ -404,7 +404,7 @@ def test_leaf_application_preserves_stable_error_code(
 
 
 def test_move_canonical_preflight_covers_every_rewritten_inbound_page(vault: Path) -> None:
-    from exomem import move_file as move_module
+    from evermatter import move_file as move_module
 
     old_path = _seed_note(vault, "curation-move-manifest")
     new_path = "Knowledge Base/Notes/Insights/curation-move-manifest-new.md"
@@ -431,7 +431,7 @@ def test_move_canonical_preflight_covers_every_rewritten_inbound_page(vault: Pat
 def test_relocation_steps_refuse_before_transition_publication_or_rename(
     vault: Path, monkeypatch
 ) -> None:  # noqa: ANN001
-    from exomem import curation, reserved_paths
+    from evermatter import curation, reserved_paths
 
     move_source = _seed_note(vault, "curation-unsupported-move")
     delete_source = _seed_note(vault, "curation-unsupported-delete")
@@ -501,7 +501,7 @@ def test_relocation_steps_refuse_before_transition_publication_or_rename(
 
 
 def test_invalid_witness_blocks_instead_of_guessing_or_retrying(vault: Path, monkeypatch) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     proposed = _propose(vault, _create_step("uncertain", "curation-uncertain"))
 
@@ -528,7 +528,7 @@ def test_invalid_witness_blocks_instead_of_guessing_or_retrying(vault: Path, mon
 def test_witness_rejects_a_digest_valid_postimage_for_an_unreviewed_path(
     vault: Path, monkeypatch
 ) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     proposed = _propose(vault, _create_step("scope", "curation-witness-scope"))
 
@@ -564,7 +564,7 @@ def test_witness_rejects_a_digest_valid_postimage_for_an_unreviewed_path(
 
 
 def test_terminal_receipt_crash_replays_without_reexecuting_leaf(vault: Path, monkeypatch) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     proposed = _propose(vault, _create_step("terminal", "curation-terminal-crash"))
     calls = 0
@@ -602,10 +602,10 @@ def test_terminal_receipt_crash_replays_without_reexecuting_leaf(vault: Path, mo
 def test_stale_next_step_records_partial_terminal_truth(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     # A budget too short for a second step: the call commits one step and leaves the rest to resume.
-    monkeypatch.setenv("EXOMEM_MCP_REQUEST_BUDGET_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_MCP_REQUEST_BUDGET_SECONDS", "1")
     proposed = _propose(
         vault,
         _create_step("first", "curation-partial-first"),
@@ -630,7 +630,7 @@ def test_stale_next_step_records_partial_terminal_truth(
 def test_retryable_precommit_failure_uses_next_attempt_and_same_operation(
     vault: Path, monkeypatch
 ) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     proposed = _propose(vault, _create_step("retry", "curation-retryable"))
     real = curation._dispatch_step
@@ -742,7 +742,7 @@ def test_edit_and_supersede_use_real_leaves_with_exact_postimages(vault: Path) -
 def test_accept_relation_uses_the_real_review_queue_leaf_and_exact_postimage(
     vault: Path,
 ) -> None:
-    from exomem import curation, epistemic_graph, find
+    from evermatter import curation, epistemic_graph, find
 
     # Seeded by direct write and one explicit graph build, the way the relation
     # queue's own tests seed it. Relation review is graph-native, and a product
@@ -808,7 +808,7 @@ def test_a_plan_step_that_accepts_a_prose_link_is_refused_with_the_routes_a_plan
     vault: Path,
 ) -> None:
     """Catches a refusal that tells a plan to accept again with a field its step does not take."""
-    from exomem import curation, epistemic_graph, find
+    from evermatter import curation, epistemic_graph, find
 
     def _page(slug: str, body: str) -> str:
         rel = f"Knowledge Base/Notes/Insights/{slug}.md"
@@ -858,8 +858,8 @@ def test_fold_moves_unreferenced_recap_revisions_and_keeps_the_cited_one(
     vault: Path, earlier_episode, monkeypatch  # noqa: ANN001
 ) -> None:
     """Five superseded revisions: one cited by a compiled page stays a file, four move, all stay readable."""
-    from exomem import curation, source_closure
-    from exomem import vault as vault_module
+    from evermatter import curation, source_closure
+    from evermatter import vault as vault_module
 
     pages = earlier_episode(6)
     head, cited = pages[-1], pages[2]
@@ -905,8 +905,8 @@ def test_a_folded_head_still_reads_back_every_history_entry_under_an_access_poli
     from test_episode_recovery import _write_source_rule
     from test_latency_gate import _seed_freshness_live
 
-    from exomem import vault as vault_module
-    from exomem.kbdir import kb_prefix
+    from evermatter import vault as vault_module
+    from evermatter.kbdir import kb_prefix
 
     if obsidian_root:
         (vault_module.kb_root(vault) / ".obsidian").mkdir()
@@ -932,7 +932,7 @@ class _ProcessCut(BaseException):  # noqa: N818 - a process cut is not an error:
 
 def _sealed_fold(vault: Path, proposed: dict[str, object]) -> dict[str, object]:
     """The manifest a fold step sealed at proposal: its entries and trash identities."""
-    from exomem import curation
+    from evermatter import curation
 
     return curation.CurationStore(vault).load_plan(proposed["run_id"])["binding_manifest"][0]["prepared"]
 
@@ -950,7 +950,7 @@ def test_fold_stops_before_moving_a_revision_whose_retained_copy_vanished(
     vault: Path, earlier_episode, monkeypatch  # noqa: ANN001
 ) -> None:
     """The entry is re-read immediately before each move, so a copy lost after the first move saves the rest."""
-    from exomem import curation
+    from evermatter import curation
 
     pages = earlier_episode(4)
     before = {path: (vault / path).read_bytes() for path in pages}
@@ -980,7 +980,7 @@ def test_fold_cut_between_history_write_and_move_resumes_without_a_duplicate(
     vault: Path, earlier_episode, monkeypatch, barrier: str  # noqa: ANN001
 ) -> None:
     """A cut after the entries (nothing moved) or after one move resumes to the same final state."""
-    from exomem import compiled_history, curation
+    from evermatter import compiled_history, curation
 
     pages = earlier_episode(4)
     before = {path: (vault / path).read_bytes() for path in pages}
@@ -1014,7 +1014,7 @@ def test_fold_blocks_when_a_revision_and_its_trash_identity_both_hold_bytes(
     vault: Path, earlier_episode, monkeypatch  # noqa: ANN001
 ) -> None:
     """Bytes in place and at the sealed identity name no single outcome, so resume blocks and moves nothing."""
-    from exomem import curation
+    from evermatter import curation
 
     pages = earlier_episode(3)
     before = {path: (vault / path).read_bytes() for path in pages}
@@ -1043,7 +1043,7 @@ def test_fold_blocks_when_a_revision_and_its_trash_identity_both_hold_bytes(
 @pytest.mark.parametrize("kind", ["delete", "move"])
 def test_a_recap_revision_cannot_leave_through_plain_relocation(vault: Path, earlier_episode, kind: str) -> None:
     """The fold's trash leaf is reachable only through the fold step: a plain `delete` or `move` of a Source stays refused."""
-    from exomem import curation
+    from evermatter import curation
 
     pages = earlier_episode(2)
     args = (
@@ -1079,8 +1079,8 @@ def test_fold_pins_a_revision_that_only_a_page_withheld_from_another_audience_ci
 
 def test_fold_keeps_a_revision_that_only_a_superseded_page_cites(vault: Path, earlier_episode) -> None:  # noqa: ANN001
     """Any live page pins, whatever its lifecycle class: a superseded page still cites the text it cited."""
-    from exomem import lifecycle_statuses
-    from exomem import vault as vault_module
+    from evermatter import lifecycle_statuses
+    from evermatter import vault as vault_module
 
     pages = earlier_episode(3)
     note = _seed_note(vault, "curation-fold-superseded", sources=[pages[0].removesuffix(".md")])
@@ -1101,7 +1101,7 @@ def test_fold_keeps_a_revision_that_only_a_superseded_page_cites(vault: Path, ea
 
 def test_fold_refuses_a_revision_that_a_page_cited_after_the_proposal(vault: Path, earlier_episode) -> None:
     """A link added between proposal and apply pins the revision: nothing is written or moved."""
-    from exomem import curation
+    from evermatter import curation
 
     pages = earlier_episode(3)
     note = _seed_note(vault, "curation-fold-late-cite")
@@ -1121,8 +1121,8 @@ def test_fold_refuses_a_revision_that_a_page_cited_after_the_proposal(vault: Pat
 
 
 def _identity(vault: Path, path: str) -> str:
-    from exomem import memory_refs
-    from exomem import vault as vault_module
+    from evermatter import memory_refs
+    from evermatter import vault as vault_module
 
     fields = vault_module.parse_frontmatter((vault / path).read_text(encoding="utf-8"))[0]
     identity = memory_refs.normalize_id(fields.get(memory_refs.ID_FIELD))
@@ -1136,7 +1136,7 @@ def test_fold_refuses_a_revision_that_a_page_cited_by_memory_reference_after_the
     """The reference census follows a write made after the proposal."""
     from test_latency_gate import _seed_freshness_live
 
-    from exomem import curation, memory_refs
+    from evermatter import curation, memory_refs
 
     pages = earlier_episode(3)
     note = _seed_note(vault, "curation-fold-late-ref")
@@ -1160,7 +1160,7 @@ def test_fold_refuses_a_revision_that_a_page_written_outside_the_service_cites_b
     """A citer that reaches the disk with no registry event still pins: the census reads the disk, not the registry."""
     from test_latency_gate import _seed_freshness_live
 
-    from exomem import curation, memory_refs
+    from evermatter import curation, memory_refs
 
     pages = earlier_episode(3)
     note = _seed_note(vault, "curation-fold-outside-edit")
@@ -1192,8 +1192,8 @@ def test_a_repeat_census_reads_only_the_pages_that_changed(
     vault: Path, earlier_episode, monkeypatch  # noqa: ANN001
 ) -> None:
     """A fold step holds the mutation boundary for a stat walk, not a read of the vault: a repeat census reads no unchanged page."""
-    from exomem import fold_leaf, freshness, memory_refs
-    from exomem import vault as vault_module
+    from evermatter import fold_leaf, freshness, memory_refs
+    from evermatter import vault as vault_module
 
     pages = earlier_episode(2)
     notes = [_seed_note(vault, f"curation-census-{number}") for number in range(3)]
@@ -1250,7 +1250,7 @@ def test_a_copy_folds_into_the_oldest_filing_with_every_link_rewritten(vault: Pa
     """Evidence filed under two families becomes one live page that lists both, and nothing still cites the copy."""
     from duplicate_fixtures import evidence_filing
 
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     data = b"\x89PNG photo of the notice"
     canonical = evidence_filing(vault, "Case", "letters", "notice.png", data)
@@ -1277,7 +1277,7 @@ def test_a_page_changed_after_preview_stops_the_fold_with_nothing_moved(vault: P
     """The reviewed hash binds the page: a later edit voids the approval and the copy stays whole."""
     from duplicate_fixtures import evidence_filing
 
-    from exomem import curation
+    from evermatter import curation
 
     data = b"\x89PNG photo of the notice"
     canonical = evidence_filing(vault, "Case", "letters", "notice.png", data)
@@ -1298,7 +1298,7 @@ def test_an_original_that_changed_after_preview_stops_the_fold_before_the_copy_l
     """The copy moves only while the canonical original still holds its bytes: otherwise the fold would retire content."""
     from duplicate_fixtures import evidence_filing
 
-    from exomem import curation
+    from evermatter import curation
 
     data = b"\x89PNG photo of the notice"
     canonical = evidence_filing(vault, "Case", "letters", "notice.png", data)
@@ -1319,7 +1319,7 @@ def test_plain_delete_and_supersede_still_refuse_sources_and_evidence(vault: Pat
     """Only the fold retires an original, because only it re-proves identical bytes first."""
     from duplicate_fixtures import evidence_filing, source_filing
 
-    from exomem import curation
+    from evermatter import curation
 
     page = (
         evidence_filing(vault, "Case", "letters", "notice.png", b"\x89PNG photo")
@@ -1342,7 +1342,7 @@ def test_a_text_source_folds_and_carries_its_import_paths_and_back_references(va
     """A text Source has no original to move: its page stays as the marked copy, and the canonical page gains its paths."""
     from duplicate_fixtures import source_filing
 
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     canonical = source_filing(vault, "first-copy", "The same passage.", captured="2026-01-01", imported_from="/import/a/first.txt")
     copy = source_filing(vault, "second-copy", "The same passage.", captured="2026-02-01", imported_from="/import/b/second.txt")
@@ -1363,7 +1363,7 @@ def test_the_copy_stays_when_the_canonical_original_is_lost_between_the_page_rew
     """The identity is re-proved immediately before the move, so a loss after the pages changed retires nothing."""
     from duplicate_fixtures import evidence_filing
 
-    from exomem import curation
+    from evermatter import curation
 
     data = b"\x89PNG photo of the notice"
     canonical = evidence_filing(vault, "Case", "letters", "notice.png", data)
@@ -1387,7 +1387,7 @@ def test_a_cut_between_the_page_rewrite_and_the_move_resumes_to_the_same_final_s
     """A stop after the pages changed leaves the copy in place; resume decides from live state and finishes the move."""
     from duplicate_fixtures import evidence_filing
 
-    from exomem import curation
+    from evermatter import curation
 
     data = b"\x89PNG photo of the notice"
     canonical = evidence_filing(vault, "Case", "letters", "notice.png", data)
@@ -1415,7 +1415,7 @@ def test_a_plan_folds_several_copies_of_one_original_and_the_canonical_lists_eve
     """Both steps carry the canonical page as the review saw it, and both run in order."""
     from duplicate_fixtures import evidence_filing
 
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     data = b"\x89PNG photo of the notice"
     canonical = evidence_filing(vault, "Case", "letters", "notice.png", data)

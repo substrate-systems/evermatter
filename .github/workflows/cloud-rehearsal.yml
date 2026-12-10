@@ -17,9 +17,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "full: P3. full-coexistence: P3 with TopoLVM. owner-export: C6 after steps 1-2. operator-restore-abort: interrupted recovery. local-storage-drill: node-loss recovery. large-import: a large agent-led import into a local-storage cell whose volume is below twice the data and below what staged copies left behind would need. raw-import: messy generated notes into a new and an existing vault, compared item by item with the same journey run locally. home-import: a fixture tree sent through the real import Job and filed by the cell alone, with one cell restart during filing, checked against the fixture's manifest. original-fixity: time the fixity pass on a cell after steps 1-2, then restore one damaged original by the restore runbook. catalogue-prewarm: after steps 1-2, three upgrade scenarios for the staged catalogue build (adopted, cancelled unfinished, yielded for capacity). release: the cloud-release rollout on three local-storage cells (the deploy token sets the image, upgrade windows and idle rules order the rolls, a failed canary pauses the rollout and is restored, only the admin token clears the pause); a partial proof that never gates a node."
+        description: "full: P3. full-coexistence: P3 with TopoLVM. owner-export: C6 after steps 1-2. relay-throughput: reporting-only protected relay measurement after steps 1-2. operator-restore-abort: interrupted recovery. local-storage-drill: node-loss recovery. large-import: a large agent-led import into a local-storage cell whose volume is below twice the data and below what staged copies left behind would need. raw-import: messy generated notes into a new and an existing vault, compared item by item with the same journey run locally. home-import: a fixture tree sent through the real import Job and filed by the cell alone, with one cell restart during filing, checked against the fixture's manifest. original-fixity: time the fixity pass on a cell after steps 1-2, then restore one damaged original by the restore runbook. catalogue-prewarm: after steps 1-2, three upgrade scenarios for the staged catalogue build (adopted, cancelled unfinished, yielded for capacity). release: the cloud-release rollout on three local-storage cells (the deploy token sets the image, upgrade windows and idle rules order the rolls, a failed canary pauses the rollout and is restored, only the admin token clears the pause); a partial proof that never gates a node."
         type: choice
-        options: [full, full-coexistence, owner-export, operator-restore-abort, local-storage-drill, large-import, raw-import, home-import, original-fixity, catalogue-prewarm, release]
+        options: [full, full-coexistence, owner-export, relay-throughput, operator-restore-abort, local-storage-drill, large-import, raw-import, home-import, original-fixity, catalogue-prewarm, release]
         default: full
       large_import_files:
         description: "large-import only: files in both folders (default 70000). The byte total shrinks before the count does."
@@ -119,7 +119,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-      # The control database stage reads the Substrate migrations that the pin lacks from this checkout.
+      # The fixture-backed disposable database builders resolve the pinned canonical SQL from this checkout.
       - uses: ./.github/actions/substrate-test-contract
       - name: Load the pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"
@@ -151,6 +151,7 @@ jobs:
           COEXISTENCE: ${{ inputs.mode == 'full-coexistence' && '--local-storage-coexistence' || '' }}
           RESTORE_ABORT: ${{ inputs.mode == 'operator-restore-abort' && '--operator-restore-abort --steps 1,2 --harness-check' || '' }}
           OWNER_EXPORT: ${{ inputs.mode == 'owner-export' && '--owner-export --steps 1,2 --harness-check' || '' }}
+          RELAY_THROUGHPUT: ${{ inputs.mode == 'relay-throughput' && '--relay-throughput --steps 1,2 --harness-check' || '' }}
           ORIGINAL_FIXITY: ${{ inputs.mode == 'original-fixity' && '--original-fixity' || '' }}
           RELEASE: ${{ inputs.mode == 'release' && '--release' || '' }}
           ORIGINAL_FIXITY_ORIGINALS: ${{ inputs.mode == 'original-fixity' && inputs.original_fixity_originals || '' }}
@@ -158,7 +159,7 @@ jobs:
           CATALOGUE_PREWARM: ${{ inputs.mode == 'catalogue-prewarm' && '--catalogue-prewarm' || '' }}
           CATALOGUE_PREWARM_NOTES: ${{ inputs.mode == 'catalogue-prewarm' && inputs.catalogue_prewarm_notes || '' }}
         run: |
-          uv run --frozen exomem-cloud-rehearsal run ${HARNESS_CHECK} ${COEXISTENCE} ${RESTORE_ABORT} ${OWNER_EXPORT} ${ORIGINAL_FIXITY} ${CATALOGUE_PREWARM} ${RELEASE} \
+          uv run --frozen exomem-cloud-rehearsal run ${HARNESS_CHECK} ${COEXISTENCE} ${RESTORE_ABORT} ${OWNER_EXPORT} ${RELAY_THROUGHPUT} ${ORIGINAL_FIXITY} ${CATALOGUE_PREWARM} ${RELEASE} \
             ${ORIGINAL_FIXITY_ORIGINALS:+--original-fixity-originals "$ORIGINAL_FIXITY_ORIGINALS"} \
             ${ORIGINAL_FIXITY_MEAN_KIB:+--original-fixity-mean-kib "$ORIGINAL_FIXITY_MEAN_KIB"} \
             ${CATALOGUE_PREWARM_NOTES:+--catalogue-prewarm-notes "$CATALOGUE_PREWARM_NOTES"} \
@@ -194,7 +195,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-      # The control database stage reads the Substrate migrations that the pin lacks from this checkout.
+      # The fixture-backed disposable database builders resolve the pinned canonical SQL from this checkout.
       - uses: ./.github/actions/substrate-test-contract
       - name: Load the pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"
@@ -256,7 +257,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-      # The control database stage reads the Substrate migrations that the pin lacks from this checkout.
+      # The fixture-backed disposable database builders resolve the pinned canonical SQL from this checkout.
       - uses: ./.github/actions/substrate-test-contract
       - name: Load the pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"
@@ -317,7 +318,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-      # The control database stage reads the Substrate migrations that the pin lacks from this checkout.
+      # The fixture-backed disposable database builders resolve the pinned canonical SQL from this checkout.
       - uses: ./.github/actions/substrate-test-contract
       - name: Load the pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"

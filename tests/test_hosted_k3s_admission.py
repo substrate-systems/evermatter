@@ -727,6 +727,7 @@ def test_current_qualification_controls_native_cell_and_scratch_starts(k3s: str)
 RELEASE_POLICY = "exomem-release-policy"
 RECORD_POLICY = "exomem-cell-image-qualification-record"
 IMAGE_POLICY = "exomem-qualified-cell-image"
+UNQUALIFIED_REFUSAL = "The workload needs an image qualified by the current cell release floor."
 FLOOR_REFUSAL = "Under the backup retention floor, a container that holds the repository credential may run only"
 SHARED_PROCESS_REFUSAL = "Under the backup retention floor, a pod that holds the repository credential cannot share"
 EPHEMERAL_REFUSAL = "Under the backup retention floor, an ephemeral container cannot target a container that holds"
@@ -734,14 +735,18 @@ EXEC_REFUSAL = "Under the backup retention floor, a lifecycle hook or probe on a
 FLOOR_HOLD_STARTED_AT = "2026-01-01T02:00:00+00:00"
 
 
-def _restore_tool() -> Any:
-    """The operator restore tools' renderers, loaded from the script as the operator runs it."""
-    path = ROOT / "infra/scripts/cloud_restore_manifests.py"
-    spec = importlib.util.spec_from_file_location("cloud_restore_manifests", path)
+def _script_module(name: str) -> Any:
+    """An operator script under infra/scripts, loaded as the operator runs it."""
+    spec = importlib.util.spec_from_file_location(name, ROOT / f"infra/scripts/{name}.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module  # its dataclass resolves annotations through sys.modules
     spec.loader.exec_module(module)
     return module
+
+
+def _restore_tool() -> Any:
+    """The operator restore tools' renderers."""
+    return _script_module("cloud_restore_manifests")
 
 
 def _floor_jobs(cellctl: Any, tool: Any, image: str, stored_key_id: str) -> dict[str, dict[str, Any]]:
@@ -770,10 +775,11 @@ def _floor_jobs(cellctl: Any, tool: Any, image: str, stored_key_id: str) -> dict
         spec(), **store, attempt_id="attempt", part=1, total=10, download_kib_per_second=1024,
         deadline_seconds=300, start_before=4102444800, statefulset_uid="uid")
     jobs["tool-restore"] = tool.in_place_job(
-        cell_id=CELLCTL_CELL_ID, statefulset=statefulset, snapshot=snapshot, settings=settings,
-        started_at=FLOOR_HOLD_STARTED_AT, stored_key_id=stored_key_id)
+        cell_id=CELLCTL_CELL_ID, namespace=f"exo-cell-{CELLCTL_CELL_ID}", statefulset=statefulset, snapshot=snapshot,
+        settings=settings, started_at=FLOOR_HOLD_STARTED_AT, stored_key_id=stored_key_id)
     jobs["tool-offer"] = tool.original_offer_documents(
-        cell_id=CELLCTL_CELL_ID, statefulset=statefulset, settings=settings, stored_key_id=stored_key_id,
+        cell_id=CELLCTL_CELL_ID, namespace=f"exo-cell-{CELLCTL_CELL_ID}", statefulset=statefulset, settings=settings,
+        stored_key_id=stored_key_id,
         request={"snapshot": snapshot, "path": "Vault/photo.bin", "kind": "file", "sha256": "f" * 64})[-1]
     if stored_key_id:
         scratch = tool.scratch_documents(
@@ -1102,8 +1108,7 @@ def test_the_floor_raise_refuses_a_needed_image_and_confirms_enforcement_after_t
                                       "securityContext": cellctl_manifests._container_security_context()}]}
         old_pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "cell", "namespace": managed}, "spec": restricted}
         denied = _kubectl(k3s, ["create", "-f", "-", "--dry-run=server"], documents=[old_pod], check=False)
-        assert _denied_by(IMAGE_POLICY, "The workload needs an image qualified by the current cell release floor.",
-                          binding=IMAGE_POLICY)(denied), _errors(denied)
+        assert _denied_by(IMAGE_POLICY, UNQUALIFIED_REFUSAL, binding=IMAGE_POLICY)(denied), _errors(denied)
         pods = _kubectl(k3s, ["get", "pods", "--all-namespaces", "--output=name"])
         assert "cell-image-floor-probe" not in pods.stdout
         # Pod Security enforces here: the probe passed it only because it carries cellctl's restricted fields.
@@ -1122,6 +1127,69 @@ def test_the_floor_raise_refuses_a_needed_image_and_confirms_enforcement_after_t
                        "--ignore-not-found"], check=False)
         _kubectl(k3s, ["delete", "cellimagequalification/current", "-n", RELEASE_POLICY, "--ignore-not-found"], check=False)
         _kubectl(k3s, ["delete", "namespace", managed, scratch, "exomem-cloud", "--wait=false", "--ignore-not-found"], check=False)
+
+
+@pytest.mark.timeout(120)
+def test_a_cell_workload_with_evermatter_names_needs_a_release_that_reads_them(k3s: str) -> None:
+    """The failure: cellctl names a cell's settings EVERMATTER_ for an image whose release reads only EXOMEM_, and the
+    cell starts outside Cloud mode. The release that the verifier recorded for the image decides, not cellctl."""
+    namespace = "settings-release-cell"
+    _kubectl(k3s, ["create", "namespace", namespace])
+    _kubectl(k3s, ["label", "namespace", namespace, "exomem.io/cloud-cell=fixture"])
+    apply = _apply_admission_manifest(k3s)
+    apply("qualification-record.yaml")
+    _kubectl(k3s, ["wait", "--for=condition=Established", "crd/cellimagequalifications.release.exomem.io"])
+    older, reader = (f"ghcr.io/fixture/cell@sha256:{mark * 64}" for mark in "56")
+    record = {
+        "apiVersion": "release.exomem.io/v1alpha1", "kind": "CellImageQualification",
+        "metadata": {"name": "current", "namespace": RELEASE_POLICY},
+        "spec": {"floor": "0.205.0", "images": {older: "0.205.9", reader: "0.206.0"}},
+    }
+    _wait_for_admission_policy(k3s, RECORD_POLICY, ["create", "-f", "-"], documents=[
+        {**record, "spec": {"floor": "0.205.0", "images": {older: "0.204.0"}}}])
+    # Another case may have left the record. A cluster-admin's delete is the break-glass that the runbook names.
+    _kubectl(k3s, ["delete", "cellimagequalification/current", "-n", RELEASE_POLICY, "--ignore-not-found"])
+    _kubectl(k3s, ["create", "-f", "-"], documents=[record])
+    apply("workload-qualification.yaml")
+    apply("workload-qualification-bindings.yaml")
+
+    def workload(kind: str, image: str, cell_id_name: str, init_image: str | None = None) -> dict[str, Any]:
+        spec: dict[str, Any] = {
+            "containers": [{"name": "cell", "image": image, "env": [{"name": cell_id_name, "value": "fixture"}]}]}
+        if init_image:
+            spec["initContainers"] = [{"name": "cell-init", "image": init_image,
+                                       "env": [{"name": cell_id_name, "value": "fixture"}]}]
+        metadata = {"name": "settings-fixture", "namespace": namespace}
+        if kind == "Pod":
+            return {"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": spec}
+        return {"apiVersion": "batch/v1", "kind": "Job", "metadata": metadata,
+                "spec": {"template": {"spec": {**spec, "restartPolicy": "Never"}}}}
+
+    def create(resource: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+        return _kubectl(k3s, ["create", "-f", "-", "--dry-run=server"], documents=[resource], check=False)
+
+    refusal = "A cell workload that names its settings EVERMATTER_ needs an image qualified at release 0.206.0 or later."
+    try:
+        unlisted = f"ghcr.io/fixture/cell@sha256:{'7' * 64}"
+        _wait_for_admission_policy(k3s, IMAGE_POLICY, ["create", "-f", "-"],
+                                   documents=[workload("Pod", unlisted, "EXOMEM_CLOUD_CELL_ID")])
+        for kind in ("Pod", "Job"):
+            result = create(workload(kind, older, "EVERMATTER_CLOUD_CELL_ID"))
+            assert _denied_by(IMAGE_POLICY, refusal, binding=IMAGE_POLICY)(result), _errors(result)
+            # An older cell-init beside a reader serving container would start outside Cloud mode the same way.
+            result = create(workload(kind, reader, "EVERMATTER_CLOUD_CELL_ID", init_image=older))
+            assert _denied_by(IMAGE_POLICY, refusal, binding=IMAGE_POLICY)(result), _errors(result)
+            result = create(workload(kind, reader, "EVERMATTER_CLOUD_CELL_ID", init_image=reader))
+            assert result.returncode == 0, _errors(result)
+            for image, cell_id_name in ((older, "EXOMEM_CLOUD_CELL_ID"), (reader, "EVERMATTER_CLOUD_CELL_ID"),
+                                        (reader, "EXOMEM_CLOUD_CELL_ID")):
+                result = create(workload(kind, image, cell_id_name))
+                assert result.returncode == 0, _errors(result)
+    finally:
+        _kubectl(k3s, ["delete", "validatingadmissionpolicybinding", IMAGE_POLICY, "exomem-qualify-scratch-cell-images",
+                       "--ignore-not-found"], check=False)
+        _kubectl(k3s, ["delete", "cellimagequalification/current", "-n", RELEASE_POLICY, "--ignore-not-found"], check=False)
+        _kubectl(k3s, ["delete", "namespace", namespace, "--wait=false", "--ignore-not-found"], check=False)
 
 
 # Task 4.10: the deploy tier on a cluster of its own, with a verifier that reaches real registries.
@@ -1150,6 +1218,7 @@ requires_admission_runtime = pytest.mark.skipif(
     reason="dedicated disposable admission runtime job",
 )
 KYVERNO_RESOURCE_WEBHOOK = "kyverno-resource-validating-webhook-cfg"
+IMAGE_ADMISSION_PROFILE = ROOT / "infra/helm/platform/files/image-admission-v1.json"
 
 
 @dataclass(frozen=True)
@@ -1158,6 +1227,7 @@ class DeployTier:
 
     k3s: str
     namespace: str
+    repositories: list[dict[str, str]]
     documents: list[dict[str, Any]]
     selected: list[dict[str, Any]]
     cellctl: list[str]
@@ -1168,7 +1238,11 @@ class DeployTier:
 @pytest.fixture(scope="module")
 def release_network() -> None:
     """The evidence reads the public registry and Sigstore's log; only a host with no route to them skips it."""
-    for url in ("https://ghcr.io/v2/", "https://rekor.sigstore.dev/api/v1/log"):
+    # The release verifier also reads GitHub's tag list and the Sigstore trust-root CDN that gh fetches.
+    for url in (
+        "https://ghcr.io/v2/", "https://rekor.sigstore.dev/api/v1/log", "https://github.com/",
+        "https://tuf-repo-cdn.sigstore.dev/",
+    ):
         try:
             urllib.request.urlopen(url, timeout=10).close()
         except urllib.error.HTTPError:
@@ -1288,9 +1362,16 @@ def deploy_tier(unsigned_image: str, tier_k3s: str) -> DeployTier:
     return install_deploy_tier(tier_k3s, str(HELM), repositories)
 
 
-def install_deploy_tier(k3s: str, helm: str, repositories: list[dict[str, str]]) -> DeployTier:
-    """Install real image admission on a disposable K3s from either integration suite."""
-    profile = json.loads((ROOT / "infra/helm/platform/files/image-admission-v1.json").read_text())
+def render_deploy_tier(
+    helm: str,
+    repositories: list[dict[str, str]],
+    namespace: str,
+    *,
+    minimum_release: str | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Render the chart and pick the documents the deploy tier installs: all documents, then the selection.
+    A `minimum_release` renders the qualified mode, which drops the cell policies of the legacy mode."""
+    profile = json.loads(IMAGE_ADMISSION_PROFILE.read_text())
     rendered = _run(
         [
             helm,
@@ -1308,10 +1389,35 @@ def install_deploy_tier(k3s: str, helm: str, repositories: list[dict[str, str]])
             "operatorDeploy.registryReadSecretName=registry-read",
             "--set-json",
             f"cellctl.cellImageRepositories={json.dumps(repositories)}",
+            *(["--set", f"operatorDeploy.minimumRelease={minimum_release}"] if minimum_release else []),
         ]
     )
     all_docs = [doc for doc in yaml.safe_load_all(rendered.stdout) if isinstance(doc, dict)]
+    own_names = {hook["name"] for hook in profile["webhooks"]}
+    selected = [
+        doc
+        for doc in all_docs
+        if (
+            doc.get("metadata", {}).get("namespace") == namespace
+            or doc.get("kind") == "Namespace"
+            and doc["metadata"]["name"] == namespace
+            or doc.get("metadata", {}).get("name") == "exomem-image-admission"
+            or doc.get("metadata", {}).get("name") == "exomem-image-deploy-cellctl"
+            or doc.get("metadata", {}).get("name") in own_names
+            or doc.get("kind") == "ImageValidatingPolicy"
+            or doc.get("kind") in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding")
+            and doc["metadata"]["name"] in ("exomem-cell-job-image", "exomem-image-only-deploy")
+            or doc.get("kind") == "ClusterIssuer"
+            and doc["metadata"]["name"] == "kyverno-selfsigned-issuer"
+        )
+    ]
+    return all_docs, selected
+
+
+def install_deploy_tier(k3s: str, helm: str, repositories: list[dict[str, str]]) -> DeployTier:
+    """Install real image admission on a disposable K3s from either integration suite."""
     namespace = "exomem-admission"
+    all_docs, selected = render_deploy_tier(helm, repositories, namespace)
     # These groups are the selected vendor's versioned CRD API, not tenant vocabulary.
     crds = [
         doc
@@ -1355,24 +1461,6 @@ def install_deploy_tier(k3s: str, helm: str, repositories: list[dict[str, str]])
                 f"--timeout={max(1, int(deadline - time.monotonic()))}s",
             ],
         )
-    own_names = {hook["name"] for hook in profile["webhooks"]}
-    selected = [
-        doc
-        for doc in all_docs
-        if (
-            doc.get("metadata", {}).get("namespace") == namespace
-            or doc.get("kind") == "Namespace"
-            and doc["metadata"]["name"] == namespace
-            or doc.get("metadata", {}).get("name") == "exomem-image-admission"
-            or doc.get("metadata", {}).get("name") == "exomem-image-deploy-cellctl"
-            or doc.get("metadata", {}).get("name") in own_names
-            or doc.get("kind") == "ImageValidatingPolicy"
-            or doc.get("kind") in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding")
-            and doc["metadata"]["name"] in ("exomem-cell-job-image", "exomem-image-only-deploy")
-            or doc.get("kind") == "ClusterIssuer"
-            and doc["metadata"]["name"] == "kyverno-selfsigned-issuer"
-        )
-    ]
     namespaces = [doc for doc in selected if doc["kind"] == "Namespace"]
     # A Role's namespace that the chart's other templates create gets a bare Namespace here. A bare copy of a
     # namespace that the selection already declares would strip its pod-security labels, so skip those.
@@ -1464,6 +1552,7 @@ def install_deploy_tier(k3s: str, helm: str, repositories: list[dict[str, str]])
     return DeployTier(
         k3s=k3s,
         namespace=namespace,
+        repositories=repositories,
         documents=all_docs,
         selected=selected,
         cellctl=[
@@ -1695,15 +1784,19 @@ def _wait_for_job_completion(tier: DeployTier, job: dict[str, Any]) -> None:
     assert complete.returncode == 0, _errors(complete)
 
 
-def stop_image_admission(tier: DeployTier, probe_job: dict[str, Any]) -> None:
-    """Scale Kyverno to zero. Its webhooks stay registered, with no endpoint behind them."""
-    def job_webhook_registered(resource: subprocess.CompletedProcess[str]) -> bool:
-        if resource.returncode != 0:
+def stop_image_admission(
+    tier: DeployTier, probe: Callable[[], subprocess.CompletedProcess[str]], resource: str
+) -> None:
+    """Scale Kyverno to zero. Its webhooks stay registered, with no endpoint behind them. `resource` names
+    the fail-closed webhook rule that must exist first, and `probe` is one write to that resource, which must
+    then fail because its webhook is unavailable."""
+    def resource_webhook_registered(webhooks: subprocess.CompletedProcess[str]) -> bool:
+        if webhooks.returncode != 0:
             return False
         return any(
             hook.get("failurePolicy") == "Fail"
-            and any("jobs" in rule["resources"] and "CREATE" in rule["operations"] for rule in hook.get("rules", []))
-            for hook in json.loads(resource.stdout)["webhooks"]
+            and any(resource in rule["resources"] and "CREATE" in rule["operations"] for rule in hook.get("rules", []))
+            for hook in json.loads(webhooks.stdout)["webhooks"]
         )
 
     registered = _settled(
@@ -1711,9 +1804,9 @@ def stop_image_admission(tier: DeployTier, probe_job: dict[str, Any]) -> None:
             tier.k3s, ["get", f"validatingwebhookconfiguration/{KYVERNO_RESOURCE_WEBHOOK}", "-o", "json"],
             check=False,
         ),
-        job_webhook_registered,
+        resource_webhook_registered,
     )
-    assert job_webhook_registered(registered), "Kyverno did not register the fail-closed Job webhook"
+    assert resource_webhook_registered(registered), f"Kyverno did not register the fail-closed {resource} webhook"
     _kubectl(
         tier.k3s,
         ["scale", "deployment/kyverno-admission-controller", "-n", tier.namespace, "--replicas=0"],
@@ -1742,7 +1835,7 @@ def stop_image_admission(tier: DeployTier, probe_job: dict[str, Any]) -> None:
             and "failed calling webhook" in result.stderr
         )
 
-    denied = _settled(lambda: _cellctl_applies(tier, probe_job, dry_run=True), webhook_unavailable)
+    denied = _settled(probe, webhook_unavailable)
     assert webhook_unavailable(denied), _errors(denied)
 
 
@@ -1832,17 +1925,17 @@ class CellctlCell:
     node: str
     seeded_image: str
 
-    def spec(self, image: str) -> Any:
+    def spec(self, image: str, *, replicas: int = 0) -> Any:
         return self.manifests.CellManifestSpec(
             cell_id=CELLCTL_CELL_ID,
             image=image,
-            replicas=0,
+            replicas=replicas,
             read_only=False,
             catalogue_build_resources=self.manifests.ResourceSettings(),
         )
 
-    def statefulset(self, image: str) -> dict[str, Any]:
-        return self.manifests.render_statefulset(self.spec(image))
+    def statefulset(self, image: str, *, replicas: int = 0) -> dict[str, Any]:
+        return self.manifests.render_statefulset(self.spec(image, replicas=replicas))
 
     def prepare_job(self, image: str) -> dict[str, Any]:
         return self.manifests.render_prepare_job(self.spec(image), node=self.node, image=image)
@@ -1860,6 +1953,13 @@ class CellctlCell:
         return self.manifests.render_backup_job(
             held, bucket_name=BACKUP_BUCKET, endpoint=BACKUP_ENDPOINT
         )
+
+    def clone_restore_job(self, image: str) -> dict[str, Any]:
+        # A rollback restores from the attempt's clone, inside a restore hold.
+        held = replace(
+            self.spec(image), hold_kind="restore", hold_started_at="2026-01-01T00:00:00+00:00"
+        )
+        return self.manifests.render_clone_restore_job(held, snapshot_claim="cell-clone")
 
 
 @pytest.fixture(scope="module")
@@ -2027,16 +2127,326 @@ def test_image_admission_runtime_checks_the_signed_cell_release_floor(
         for workload in (cellctl_cell.statefulset, cellctl_cell.prepare_job):
             admitted = _admission_of_a_live_policy(
                 lambda render=workload: _cellctl_applies(deploy_tier, render(PREVIOUS_CLOUD_IMAGE), dry_run=True),
-                _denied_by(
-                    "exomem-qualified-cell-image", "The workload needs an image qualified by the current cell release floor.",
-                    binding="exomem-qualified-cell-image",
-                ),
+                _denied_by(IMAGE_POLICY, UNQUALIFIED_REFUSAL, binding=IMAGE_POLICY),
                 lambda render=workload: _cellctl_applies(deploy_tier, render(RELEASE_CLOUD_IMAGE), dry_run=True),
             )
             assert admitted.returncode == 0, _errors(admitted)
     finally:
         _kubectl(tier, ["delete", "validatingadmissionpolicybinding", "exomem-qualified-cell-image",
                         "exomem-qualify-scratch-cell-images", "--ignore-not-found"], check=False)
+
+
+RELEASE_VERIFIER_ACCOUNT = f"system:serviceaccount:{RELEASE_POLICY}:release-verifier"
+# A version above every real release, so the seed never matches a candidate that the verifier considers.
+SEED_VERSION = "0.999.0"
+SEED_IMAGE = f"{RELEASE_CLOUD_IMAGE.split('@')[0]}@sha256:{'a' * 64}"
+UNLISTED_REFUSAL = "The release verifier can append an image only from a repository listed in the CellImageRepositorySet current."
+# The old repository redirects on GitHub to the release repository's tags, but no release was signed by it.
+WRONG_BUILDER = "Artexis10/exomem"
+# The script runs inside the verifier image, with the arguments that the chart renders for the CronJob.
+VERSION_BINDING_SCRIPT = """
+import os, sys
+from releaseverifier.cli import build_parser
+from releaseverifier.discovery import discover_releases
+from releaseverifier.fetch import new_client
+from releaseverifier.registry import Registry
+from releaseverifier.verify import Refused, Settings, Verified, verify_digest
+
+args = build_parser().parse_args(sys.argv[1:])
+pair = args.pairs[0]
+settings = Settings(args.workflow, args.family, tuple(args.predicate_types), args.gh)
+version = os.environ["CLAIMED_VERSION"]
+with new_client() as client:
+    commit = discover_releases(client, pair.builder)[version]
+    registry = Registry(client)
+    own = verify_digest(registry, pair, os.environ["OWN_DIGEST"], version, commit, settings)
+    other = verify_digest(registry, pair, os.environ["OTHER_DIGEST"], version, commit, settings)
+print("own:", type(own).__name__, "other:", type(other).__name__)
+sys.exit(0 if isinstance(own, Verified) and isinstance(other, Refused) else 1)
+"""
+
+
+def _docker_image_label(name: str) -> str:
+    """The ownership label of an image this module builds (a container label is not inherited from it)."""
+    helper = shutil_which("agent-docker-clean")
+    if helper:
+        return _run([helper, "--print-image-label"]).stdout.strip()
+    return f"exomem.test-run={os.environ.get('GITHUB_RUN_ID', name)}"
+
+
+@pytest.fixture(scope="module")
+def release_verifier_image(tier_k3s: str, release_network: None) -> Iterator[str]:
+    """The verifier image built from this checkout and imported into K3s: `<repository>@sha256:<digest>`."""
+    suffix = uuid.uuid4().hex[:12]
+    tag = f"localhost/exomem-release-verifier:proof-{suffix}"
+    try:
+        _run(
+            [
+                "docker", "build", "--label", _docker_image_label(suffix), "--build-context", "repository=.",
+                "--target", "release-verifier", "--tag", tag, "infra/release-verifier",
+            ]
+        )
+        # K3s has no registry for this image: import it, then name it by its digest as the chart's schema requires.
+        _run(
+            [
+                "bash", "-c",
+                'set -o pipefail; docker save "$1" | docker exec --interactive "$2" ctr --namespace k8s.io images import -',
+                "_", tag, tier_k3s,
+            ]
+        )
+        listing = _run(["docker", "exec", tier_k3s, "ctr", "--namespace", "k8s.io", "images", "ls"]).stdout
+        source_ref, digest = next(
+            (fields[0], fields[2])
+            for fields in (line.split() for line in listing.splitlines()[1:])
+            if len(fields) >= 3 and fields[0].endswith(tag)
+        )
+        reference = f"{tag.rsplit(':', 1)[0]}@{digest}"
+        _run(["docker", "exec", tier_k3s, "ctr", "--namespace", "k8s.io", "images", "tag", "--force", source_ref, reference])
+        yield reference
+    finally:
+        _run(["docker", "image", "rm", "--force", tag], check=False)
+
+
+@dataclass(frozen=True)
+class ReleaseVerifierProof:
+    tier: DeployTier
+    image: str
+    api_server_cidr: str
+
+    def kubectl(self, arguments: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        return _kubectl(self.tier.k3s, [*arguments, "-n", RELEASE_POLICY], **options)
+
+    def cron_job(self, pairs: list[dict[str, str]]) -> dict[str, Any]:
+        """Apply the chart's verifier for `pairs` and return its CronJob, as the platform install renders it."""
+        rendered = _run(
+            [
+                str(HELM), "template", "exomem-platform", "infra/helm/platform",
+                "-f", "infra/helm/platform/values.validation.yaml",
+                "--set", "releaseVerifier.enabled=true",
+                "--set", f"releaseVerifier.image={self.image}",
+                "--set-json", f"cellctl.cellImageRepositories={json.dumps(pairs)}",
+                # The pod reaches the API server at the node's own address, which this cluster fixes.
+                "--set-json", f"edge.apiServerCidrs={json.dumps([self.api_server_cidr])}",
+            ]
+        )
+        documents = [
+            doc for doc in yaml.safe_load_all(rendered.stdout)
+            if isinstance(doc, dict) and doc.get("metadata", {}).get("namespace") == RELEASE_POLICY
+            and doc["kind"] in ("CronJob", "NetworkPolicy")
+        ]
+        cron_job = next(doc for doc in documents if doc["kind"] == "CronJob")
+        # The proof starts each Job itself, so the schedule must not start another beside it.
+        cron_job["spec"]["suspend"] = True
+        _kubectl(self.tier.k3s, ["apply", "-f", "-"], documents=documents)
+        return cron_job
+
+    def start(self, cron_job: dict[str, Any], name: str, *, command: list[str] | None = None,
+              env: dict[str, str] | None = None) -> None:
+        """Run one Job from the CronJob's own template, optionally with another command in the same image."""
+        spec = copy.deepcopy(cron_job["spec"]["jobTemplate"]["spec"])
+        container = spec["template"]["spec"]["containers"][0]
+        if command:
+            container["command"] = command
+        if env:
+            container["env"] = [{"name": key, "value": value} for key, value in env.items()]
+        self.kubectl(["create", "-f", "-"], documents=[{
+            "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": name, "namespace": RELEASE_POLICY},
+            "spec": spec,
+        }])
+
+    def outcome(self, name: str, *, seconds: int) -> str:
+        """`complete` or `failed` when the Job ends, `running` when `seconds` pass first."""
+        deadline = time.monotonic() + seconds
+        while True:
+            job = json.loads(self.kubectl(["get", f"job/{name}", "--output=json"]).stdout)
+            ended = [c["type"].lower() for c in job["status"].get("conditions", []) if c["status"] == "True"
+                     and c["type"] in ("Complete", "Failed")]
+            if ended or time.monotonic() > deadline:
+                return ended[0] if ended else "running"
+            time.sleep(3)
+
+    def log(self, name: str) -> str:
+        done = self.kubectl(["logs", f"job/{name}", "--tail=-1"], check=False)
+        print(f"release verifier job {name}\n{done.stdout}{done.stderr}")
+        return done.stdout + done.stderr
+
+    def record(self) -> dict[str, Any]:
+        return json.loads(self.kubectl(["get", "cellimagequalification/current", "--output=json"]).stdout)["spec"]
+
+    def reset_record(self) -> None:
+        """The record as an operator seeds it: the floor and one entry, which the verifier must leave alone."""
+        self.kubectl(["delete", "cellimagequalification/current", "--ignore-not-found"])
+        _kubectl(self.tier.k3s, ["create", "-f", "-"], documents=[{
+            "apiVersion": "release.exomem.io/v1alpha1", "kind": "CellImageQualification",
+            "metadata": {"name": "current", "namespace": RELEASE_POLICY},
+            "spec": {"floor": RELEASE_VERSION, "images": {SEED_IMAGE: SEED_VERSION}},
+        }])
+
+
+@pytest.fixture
+def release_verifier(
+    deploy_tier: DeployTier, cellctl_role: None, release_verifier_image: str
+) -> Iterator[ReleaseVerifierProof]:
+    """The admission manifests of the verifier, applied in the runbook's order: parameter object, policy, binding."""
+    k3s = deploy_tier.k3s
+    apply = _apply_admission_manifest(k3s)
+    apply("qualification-record.yaml")
+    _kubectl(k3s, ["wait", "--for=condition=Established", "crd/cellimagequalifications.release.exomem.io"])
+    apply("release-verifier-repositories.yaml")
+    _kubectl(k3s, ["wait", "--for=condition=Established", "crd/cellimagerepositorysets.release.exomem.io"])
+    parameter = {
+        "apiVersion": "release.exomem.io/v1alpha1", "kind": "CellImageRepositorySet",
+        "metadata": {"name": "current", "namespace": RELEASE_POLICY},
+        "spec": {"repositories": [RELEASE_CLOUD_IMAGE.split("@")[0]]},
+    }
+    _kubectl(k3s, ["apply", "-f", "-"], documents=[parameter])
+    apply("release-verifier-policy.yaml")
+    apply("release-verifier-policy-binding.yaml")
+    address = _kubectl(
+        k3s,
+        ["get", "endpointslice", "-l", "kubernetes.io/service-name=kubernetes", "--output=jsonpath={.items[0].endpoints[0].addresses[0]}"],
+    ).stdout.strip()
+    proof = ReleaseVerifierProof(deploy_tier, release_verifier_image, f"{address}/32")
+    proof.reset_record()
+    try:
+        yield proof
+    finally:
+        # Foreground deletion waits for the Job's pod, which would otherwise patch the next case's record.
+        proof.kubectl(["delete", "cronjob,job,networkpolicy", "--all", "--cascade=foreground", "--timeout=120s", "--ignore-not-found"], check=False)
+        proof.kubectl(["delete", "cellimagequalification/current", "cellimagerepositoryset/current", "--ignore-not-found"], check=False)
+        _kubectl(k3s, ["delete", "validatingadmissionpolicybinding/exomem-release-verifier-repositories",
+                       "validatingadmissionpolicy/exomem-release-verifier-repositories", "--ignore-not-found"], check=False)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_release_verifier_refuses_a_proof_signed_for_another_builder(
+    release_verifier: ReleaseVerifierProof,
+) -> None:
+    """Task 4.2a: a configured pair that names another builder qualifies nothing, though the image is real and signed."""
+    cron_job = release_verifier.cron_job([{"repository": RELEASE_CLOUD_IMAGE.split("@")[0], "builder": WRONG_BUILDER}])
+    release_verifier.start(cron_job, "wrong-builder")
+
+    ended = release_verifier.outcome("wrong-builder", seconds=330)
+    log = release_verifier.log("wrong-builder")
+
+    # A refusal fails the Job when the run ends; the record never changes whether or not it ends in time.
+    assert ended != "complete"
+    assert f"refused {RELEASE_CLOUD_IMAGE} as {RELEASE_VERSION}" in log
+    assert release_verifier.record() == {"floor": RELEASE_VERSION, "images": {SEED_IMAGE: SEED_VERSION}}
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_release_verifier_appends_a_verified_release_and_nothing_else(
+    release_verifier: ReleaseVerifierProof,
+) -> None:
+    """Task 4.2a: the CronJob's own Job verifies the published release with real gh and appends its digest, and
+    writes no entry that is not a release of the listed repository at or above the floor."""
+    repository = RELEASE_CLOUD_IMAGE.split("@")[0]
+    cron_job = release_verifier.cron_job([{"repository": repository, "builder": RELEASE_BUILDER}])
+    release_verifier.start(cron_job, "release-217")
+
+    # The Job ends inside its own deadline, so the record is final when it does. Newer releases join the
+    # candidates over time, so the test judges the shape of every new entry, not a fixed list.
+    release_verifier.outcome("release-217", seconds=330)
+    release_verifier.log("release-217")
+    record = release_verifier.record()
+
+    assert record["images"].get(RELEASE_CLOUD_IMAGE) == RELEASE_VERSION
+    assert record["images"][SEED_IMAGE] == SEED_VERSION and record["floor"] == RELEASE_VERSION
+    added = {key: version for key, version in record["images"].items() if key != SEED_IMAGE}
+    floor = tuple(int(part) for part in RELEASE_VERSION.split("."))
+    assert all(key.startswith(f"{repository}@") for key in added), added
+    assert all(tuple(int(part) for part in version.split(".")) >= floor for version in added.values()), added
+    # A release below the floor is signed too, and the verifier must not look at it.
+    assert PREVIOUS_CLOUD_IMAGE not in added
+    assert len(set(added.values())) == len(added), "two entries for one release"
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_release_verifier_refuses_another_releases_digest_claimed_as_this_one(
+    release_verifier: ReleaseVerifierProof,
+) -> None:
+    """Task 4.2a: the proof binds a digest to its release tag, which Kyverno's family check never did.
+
+    One Job in the verifier image, with its rendered arguments, checks two claims of release 0.217.0: the digest
+    that release built must verify, and the previous release's digest, signed by the same workflow, must not."""
+    cron_job = release_verifier.cron_job([{"repository": RELEASE_CLOUD_IMAGE.split("@")[0], "builder": RELEASE_BUILDER}])
+    release_verifier.start(
+        cron_job, "version-binding", command=["python3", "-c", VERSION_BINDING_SCRIPT],
+        env={
+            "CLAIMED_VERSION": RELEASE_VERSION,
+            "OWN_DIGEST": RELEASE_CLOUD_IMAGE.split("@")[1],
+            "OTHER_DIGEST": PREVIOUS_CLOUD_IMAGE.split("@")[1],
+        },
+    )
+
+    ended = release_verifier.outcome("version-binding", seconds=240)
+    log = release_verifier.log("version-binding")
+
+    assert "own: Verified other: Refused" in log and ended == "complete"
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_release_verifier_may_append_only_from_a_listed_repository(
+    release_verifier: ReleaseVerifierProof,
+) -> None:
+    """Task 4.2a: a compromised verifier cannot qualify an image from a repository that no one listed."""
+    verifier = ["--as", RELEASE_VERIFIER_ACCOUNT, "patch", "cellimagequalification/current", "--type=merge", "-p"]
+    unlisted = {"spec": {"images": {f"ghcr.io/example/unlisted@sha256:{'b' * 64}": "0.999.1"}}}
+    listed = {"spec": {"images": {f"{RELEASE_CLOUD_IMAGE.split('@')[0]}@sha256:{'c' * 64}": "0.999.2"}}}
+
+    def append(patch: dict[str, Any], *, dry_run: bool = True) -> subprocess.CompletedProcess[str]:
+        # A dry run takes the whole admission path and persists nothing, so a policy that is not yet enforced cannot leave an entry behind.
+        return release_verifier.kubectl(
+            [*verifier, json.dumps(patch), *(["--dry-run=server"] if dry_run else [])], check=False
+        )
+
+    # The policy takes a few seconds to enforce, so wait for its refusal before the admission counts.
+    refused = _settled(lambda: append(unlisted), lambda result: result.returncode != 0)
+    assert UNLISTED_REFUSAL in refused.stderr, _errors(refused)
+    admitted = append(listed, dry_run=False)
+    assert admitted.returncode == 0, _errors(admitted)
+    assert release_verifier.record()["images"].keys() >= set(listed["spec"]["images"])
+
+    # With no parameter object the policy refuses every append, so deleting it never widens the verifier's rights.
+    release_verifier.kubectl(["delete", "cellimagerepositoryset/current"])
+    again = {"spec": {"images": {f"{RELEASE_CLOUD_IMAGE.split('@')[0]}@sha256:{'d' * 64}": "0.999.3"}}}
+    missing = _settled(lambda: append(again), lambda result: result.returncode != 0)
+    assert missing.returncode != 0 and "exomem-release-verifier-repositories" in missing.stderr, _errors(missing)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_release_verifier_is_out_of_cellctls_reach(
+    release_verifier: ReleaseVerifierProof,
+) -> None:
+    """Task 4.2a: cellctl's own rights give it no Pod, token or CronJob in the verifier's namespace, and no write to
+    the record or to the list of repositories. Its Job and NetworkPolicy writes are confined by admission instead
+    (a chart test covers that scope)."""
+    cellctl = release_verifier.tier.cellctl
+
+    def can_i(*arguments: str) -> str:
+        done = _kubectl(release_verifier.tier.k3s, [*cellctl, "auth", "can-i", *arguments, "-n", RELEASE_POLICY], check=False)
+        return done.stdout.strip()
+
+    # The identity is real: it holds the read right that qualification-record.yaml grants it.
+    assert can_i("get", "cellimagequalifications.release.exomem.io/current") == "yes"
+    for arguments in (
+        ("create", "serviceaccounts", "--subresource=token"),
+        ("create", "pods"),
+        ("create", "cronjobs.batch"),
+        ("update", "cronjobs.batch"),
+        ("patch", "cellimagequalifications.release.exomem.io/current"),
+        ("create", "cellimagequalifications.release.exomem.io"),
+        ("create", "cellimagerepositorysets.release.exomem.io"),
+        ("update", "cellimagerepositorysets.release.exomem.io/current"),
+        ("patch", "cellimagerepositorysets.release.exomem.io/current"),
+    ):
+        assert can_i(*arguments) == "no", f"cellctl can {' '.join(arguments)} in {RELEASE_POLICY}"
 
 
 @requires_admission_runtime
@@ -2427,10 +2837,184 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(
         changed_image.returncode != 0 and "exomem-release-image-cloud-cell" in changed_image.stderr
     ), changed_image.stderr
     # Task 4.9: with Kyverno gone, the writes of cellctl that name no new image still need no verifier, and a
-    # labelled Job, whose image only Kyverno can check, is refused rather than admitted unchecked. This runs last because
-    # it leaves the admission controller at zero replicas for the rest of this cluster's life, and the
-    # image admission evidence tests above read that controller from the same module-scoped cluster.
+    # labelled Job, whose image only Kyverno can check, is refused rather than admitted unchecked. This leaves the
+    # admission controller at zero replicas, and the image admission evidence tests above read that controller from
+    # the same module-scoped cluster, so only the verification-down test below follows it: it starts Kyverno again.
     # Use a new Job name because Kyverno verifies Job creations only.
     next_release = f"{RELEASE_CLOUD_IMAGE.split('@')[0]}@sha256:{'b' * 64}"
-    stop_image_admission(deploy_tier, cellctl_cell.prepare_job(next_release))
+    probe_job = cellctl_cell.prepare_job(next_release)
+    stop_image_admission(deploy_tier, lambda: _cellctl_applies(deploy_tier, probe_job, dry_run=True), "jobs")
     _assert_admission_during_verifier_outage(deploy_tier, cellctl_cell)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_admits_cells_with_image_verification_down(
+    deploy_tier: DeployTier, cellctl_cell: CellctlCell, platform_workload: None
+) -> None:
+    """Task 4.2a: with the independent image floor in force, no cell write waits on Kyverno or on a registry.
+
+    This runs last: it changes the tier to qualified mode and ends with Kyverno at zero replicas. The API server
+    runs validating policies before validating webhooks, so an admitted write proves Kyverno is out of its path,
+    while a refusal by the record proves the policy is live."""
+    k3s = deploy_tier.k3s
+    manifests = cellctl_cell.manifests
+    seeded = cellctl_cell.seeded_image  # A: the digest the record qualifies and the cell already runs
+    repository = seeded.split("@")[0]
+    next_release = f"{repository}@sha256:{'b' * 64}"  # U
+    pending_release = f"{repository}@sha256:{'c' * 64}"  # P: published but not yet qualified
+    platform_image = f"{RELEASE_CELLCTL_IMAGE.split('@')[0]}@sha256:{'b' * 64}"
+    controller = "deployment/kyverno-admission-controller"
+
+    # The tier comes from the previous test with Kyverno at zero. Qualified mode is reached by a platform upgrade
+    # with Kyverno running, so start it and wait until the API server calls its webhook again.
+    _kubectl(k3s, ["scale", controller, "-n", deploy_tier.namespace, "--replicas=1"])
+    _kubectl(k3s, ["rollout", "status", controller, "-n", deploy_tier.namespace, "--timeout=180s"])
+    reachable = _settled(
+        lambda: _deployer_patches(deploy_tier, _set_image(platform_image)),
+        lambda result: "failed calling webhook" not in result.stderr,
+    )
+    assert "failed calling webhook" not in reachable.stderr, _errors(reachable)
+
+    # Render the chart in qualified mode, apply it and delete what it drops: the cell policies of the legacy mode.
+    _, qualified = render_deploy_tier(
+        str(HELM), deploy_tier.repositories, deploy_tier.namespace, minimum_release=RELEASE_VERSION
+    )
+    # Apply only what differs from the installed documents: Kyverno rewrites its webhook configurations after
+    # the install, and every render draws a new immutable provenance Secret that the live one would refuse.
+    provenance = json.loads(IMAGE_ADMISSION_PROFILE.read_text())["provenanceSecret"]
+    changed = [
+        doc for doc in qualified if doc not in deploy_tier.selected and doc["metadata"]["name"] != provenance
+    ]
+    if changed:
+        _kubectl(k3s, ["apply", "--server-side", "-f", "-"], documents=changed)
+
+    def identity(doc: dict[str, Any]) -> tuple[str, str | None, str]:
+        return doc["kind"], doc["metadata"].get("namespace"), doc["metadata"]["name"]
+
+    kept = {identity(doc) for doc in qualified}
+    dropped = [doc for doc in deploy_tier.selected if identity(doc) not in kept]
+    assert dropped and all(doc["kind"] == "ImageValidatingPolicy" for doc in dropped), dropped
+    _kubectl(k3s, ["delete", "--ignore-not-found", "-f", "-"], documents=dropped)
+
+    # The platform upgrade command's own check: Kyverno rewrote its webhooks, so none selects a cell write.
+    upgrade = _script_module("platform_upgrade")
+
+    def run_in_k3s(argv: list[str], cwd: Path | None, stdin: str | None) -> Any:
+        done = _run(["docker", "exec", "--interactive", k3s, *argv], input_text=stdin, check=False)
+        return upgrade.Completed(done.returncode, done.stdout, done.stderr)
+
+    def run_on_host(argv: list[str], cwd: Path | None, stdin: str | None) -> Any:
+        # The container has no uv, so the cell label render runs on the host.
+        done = subprocess.run(argv, cwd=cwd, input=stdin, capture_output=True, text=True, check=False)
+        return upgrade.Completed(done.returncode, done.stdout, done.stderr)
+
+    upgrade.verify_cell_writes_need_no_verifier(run_in_k3s, ROOT, run_on_host)
+
+    # The record qualifies A and U, and leaves P out. The floor cannot be lowered, so an earlier test's record is replaced.
+    apply = _apply_admission_manifest(k3s)
+    apply("qualification-record.yaml")
+    _kubectl(k3s, ["wait", "--for=condition=Established", "crd/cellimagequalifications.release.exomem.io"])
+    _kubectl(k3s, ["delete", "cellimagequalification/current", "-n", RELEASE_POLICY, "--ignore-not-found"])
+    _kubectl(k3s, ["create", "-f", "-"], documents=[{
+        "apiVersion": "release.exomem.io/v1alpha1",
+        "kind": "CellImageQualification",
+        "metadata": {"name": "current", "namespace": RELEASE_POLICY},
+        "spec": {"floor": RELEASE_VERSION, "images": {seeded: RELEASE_VERSION, next_release: "0.218.0"}},
+    }])
+    apply("workload-qualification.yaml")
+    apply("workload-qualification-bindings.yaml")
+
+    stop_image_admission(
+        deploy_tier, lambda: _deployer_patches(deploy_tier, _set_image(platform_image)), "deployments"
+    )
+
+    unqualified = _denied_by(IMAGE_POLICY, UNQUALIFIED_REFUSAL, binding=IMAGE_POLICY)
+
+    # Creation: a new cell's namespace and StatefulSet, as cellctl writes them.
+    new_cell = "ffffffffffffffff"  # unseeded: cccc, dddd and eeee belong to earlier cases on this cluster
+
+    def new_cell_statefulset(image: str) -> dict[str, Any]:
+        return manifests.render_statefulset(replace(cellctl_cell.spec(image), cell_id=new_cell))
+
+    namespace = _cellctl_applies(deploy_tier, manifests.render_cell_namespace(new_cell, media_edge_access=False))
+    assert namespace.returncode == 0, _errors(namespace)
+    created = _admission_of_a_live_policy(
+        lambda: _cellctl_applies(deploy_tier, new_cell_statefulset(pending_release), dry_run=True),
+        unqualified,
+        lambda: _cellctl_applies(deploy_tier, new_cell_statefulset(seeded), dry_run=True),
+    )
+    assert created.returncode == 0, _errors(created)
+
+    # Reuse: the controller replaces a deleted Pod on A. A Pod stays Pending here; its creation is what counts.
+    def pod_uid() -> subprocess.CompletedProcess[str]:
+        return _kubectl(
+            k3s,
+            ["get", "pod", "cell-0", "-n", cellctl_cell.namespace, "--ignore-not-found", "--output=jsonpath={.metadata.uid}"],
+            check=False,
+        )
+
+    def pod_after(previous: str) -> str:
+        found = _settled(pod_uid, lambda result: result.stdout.strip() not in ("", previous))
+        uid = found.stdout.strip()
+        if uid in ("", previous):
+            events = _kubectl(
+                k3s, ["get", "events", "-n", cellctl_cell.namespace, "--sort-by=.metadata.creationTimestamp"], check=False
+            )
+            print(events.stdout + events.stderr)
+        assert uid not in ("", previous), "the StatefulSet controller did not create the Pod"
+        return uid
+
+    started = _cellctl_applies(deploy_tier, cellctl_cell.statefulset(seeded, replicas=1))
+    assert started.returncode == 0, _errors(started)
+    first_pod = pod_after("")
+    _kubectl(k3s, ["delete", "pod", "cell-0", "-n", cellctl_cell.namespace, "--timeout=120s"])
+    pod_after(first_pod)
+
+    # Upgrade: the labelled prepare and catalogue Jobs and the StatefulSet take U and refuse P.
+    upgrade_writes = {
+        "StatefulSet": lambda image: cellctl_cell.statefulset(image, replicas=1),
+        "prepare Job": cellctl_cell.prepare_job,
+        "catalogue Job": cellctl_cell.catalogue_job,
+    }
+    for name, render in upgrade_writes.items():
+        admitted = _cellctl_applies(deploy_tier, render(next_release), dry_run=True)
+        assert admitted.returncode == 0, (name, _errors(admitted))
+        refused = _cellctl_applies(deploy_tier, render(pending_release), dry_run=True)
+        assert unqualified(refused), (name, _errors(refused))
+    upgraded = _cellctl_applies(deploy_tier, upgrade_writes["StatefulSet"](next_release))
+    assert upgraded.returncode == 0, _errors(upgraded)
+
+    # Rollback: the StatefulSet returns to A, which changes its template, so the qualification policy judges it.
+    # The native Job rule admits an unlabelled Job only on the StatefulSet's own image, so A is applied before its Jobs.
+    rollback = cellctl_cell.statefulset(seeded, replicas=1)
+    admitted = _cellctl_applies(deploy_tier, rollback, dry_run=True)
+    assert admitted.returncode == 0, _errors(admitted)
+    rolled_back = _cellctl_applies(deploy_tier, rollback)
+    assert rolled_back.returncode == 0, _errors(rolled_back)
+    for name, job in {
+        "clone restore": cellctl_cell.clone_restore_job(seeded),
+        "backup": cellctl_cell.backup_job(seeded),
+    }.items():
+        admitted = _cellctl_applies(deploy_tier, job, dry_run=True)
+        assert admitted.returncode == 0, (name, _errors(admitted))
+
+    # Scratch restore: the operator starts the restore Job in a scratch namespace, which the other binding covers.
+    tool = _restore_tool()
+    scratch = tool.scratch_documents(
+        cell_id=CELLCTL_CELL_ID,
+        scratch=f"exo-scratch-{CELLCTL_CELL_ID}-0123abcd",
+        snapshot="a" * 64,
+        image=seeded,
+        storage_gib=10,
+        settings=tool.PlatformSettings(
+            object_storage_bucket=BACKUP_BUCKET, object_storage_endpoint=BACKUP_ENDPOINT,
+            cell_data_backup_bucket=BACKUP_BUCKET, cell_data_endpoint=BACKUP_ENDPOINT, job_egress_except=(),
+        ),
+        started_at=FLOOR_HOLD_STARTED_AT,
+        storage_class="exomem-cloud-encrypted",
+        credential={"backup-password": "p", "b2-key-id": "k", "b2-key-secret": "s"},
+    )
+    _kubectl(k3s, ["apply", "-f", "-"], documents=[scratch[0]])
+    restore = _kubectl(k3s, ["create", "--dry-run=server", "-f", "-"], documents=[scratch[-1]], check=False)
+    assert restore.returncode == 0, _errors(restore)

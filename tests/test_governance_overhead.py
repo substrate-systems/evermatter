@@ -24,11 +24,11 @@ from typing import Any
 
 import pytest
 
-from exomem import commands, governance, lexstore
-from exomem import find as find_module
-from exomem.find_types import Hit, SemanticUnitHit
-from exomem.governance import store
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter import commands, governance, lexstore
+from evermatter import find as find_module
+from evermatter.find_types import Hit, SemanticUnitHit
+from evermatter.governance import store
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 
 def test_empty_policy_short_circuit(vault: Path) -> None:
@@ -115,9 +115,9 @@ if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 from synth_vault import gen_dense_vault  # noqa: E402
 
-from exomem.governance import egress as egress_module  # noqa: E402
-from exomem.governance import receipts as receipts_module  # noqa: E402
-from exomem.governance import scrubber as scrubber_module  # noqa: E402
+from evermatter.governance import egress as egress_module  # noqa: E402
+from evermatter.governance import receipts as receipts_module  # noqa: E402
+from evermatter.governance import scrubber as scrubber_module  # noqa: E402
 
 _OVERHEAD_N_NOTES = 2000
 _OVERHEAD_QUERIES = (
@@ -256,8 +256,8 @@ def _seed_freshness_live(vault: Path) -> None:
     """Seed the freshness registry the way the watcher does, so `op_find` runs
     in its production steady state instead of rebuilding the resolver on every
     call — mirrors `tests/test_latency_gate.py::_seed_freshness_live`."""
-    from exomem import freshness
-    from exomem.vault import walk_vault_md
+    from evermatter import freshness
+    from evermatter.vault import walk_vault_md
 
     freshness.seed(
         vault,
@@ -278,7 +278,7 @@ def test_empty_policy_op_find_overhead_under_budget(tmp_path: Path, monkeypatch)
     Measure the real admission and annotation stages over actual search hits.
     Subtracting two whole searches also measures unrelated retrieval drift.
     """
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     vault = tmp_path / "dense"
     gen_dense_vault(vault, _OVERHEAD_N_NOTES)
     _seed_freshness_live(vault)
@@ -372,7 +372,7 @@ _RECEIPT_MEASURED_PAIRS = 200
 _RECEIPT_MEDIAN_CEILING_MS = 3.0
 _RECEIPT_P95_CEILING_MS = 8.0
 _RECEIPT_PRINCIPAL = RequestPrincipal(audience_id="external", surface="test")
-_RECEIPT_MICROGATE_CHILD_ENV = "EXOMEM_RECEIPT_MICROGATE_CHILD"
+_RECEIPT_MICROGATE_CHILD_ENV = "EVERMATTER_RECEIPT_MICROGATE_CHILD"
 
 
 def _write_receipt_perf_policy(vault: Path) -> None:
@@ -664,7 +664,7 @@ def test_governed_receipt_append_overhead_under_budget(
         repo_root = Path(__file__).resolve().parents[1]
         env = dict(os.environ)
         env[_RECEIPT_MICROGATE_CHILD_ENV] = "1"
-        env["EXOMEM_DISABLE_EMBEDDINGS"] = "1"
+        env["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"
         existing_pythonpath = env.get("PYTHONPATH")
         env["PYTHONPATH"] = str(repo_root / "src") + (
             f"{os.pathsep}{existing_pythonpath}" if existing_pythonpath else ""
@@ -694,8 +694,8 @@ def test_governed_receipt_append_overhead_under_budget(
         )
         return
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "runtime-state"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "runtime-state"))
     vault = tmp_path / "receipt-overhead"
     hits = _seed_receipt_perf_vault(vault)
     monkeypatch.setattr(

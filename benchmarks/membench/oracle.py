@@ -40,7 +40,7 @@ class Order(enum.Enum):
     ``INDETERMINATE`` is an answer, not a failure: two records sharing a week
     where either never captured an intra-day instant genuinely do not
     determine an order, and reporting that beats a coin flip. The vocabulary
-    deliberately matches the product's ``src/exomem/temporal.Order``, but this
+    deliberately matches the product's ``src/evermatter/temporal.Order``, but this
     module does **not** import it: the oracle is the ground truth a contender
     is measured against, so it may not be computed by the code under test — a
     bug shared with the implementation would be invisible to the benchmark by

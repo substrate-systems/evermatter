@@ -22,8 +22,8 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from exomem import bm25, commands
-from exomem import find as find_module
+from evermatter import bm25, commands
+from evermatter import find as find_module
 
 ADOPTION_DIR = "Knowledge Base/_Adoption"
 GOVERNANCE_DIR = "Knowledge Base/_Governance"
@@ -140,8 +140,8 @@ def test_both_walkers_exclude_operational_state() -> None:
     """The full-vault walk's exclusion set extends the corpus walk's, and a name excluded
     from either walk but indexed by the other is a caller-selected bypass, so pin both —
     this is the assertion that fails if someone drops a name from the shared set."""
-    from exomem import find_corpus
-    from exomem import vault as vault_module
+    from evermatter import find_corpus
+    from evermatter import vault as vault_module
 
     for name in ("_Adoption", "_Governance"):
         assert name in find_corpus.EXCLUDED_DIR_NAMES, f"{name} missing from corpus walk"
@@ -176,7 +176,7 @@ def test_stateless_save_manifest_embeds_no_paths_or_report_dump(vault: Path) -> 
 
 
 def test_adoption_dir_is_in_the_corpus_exclusion_set() -> None:
-    from exomem import find_corpus
+    from evermatter import find_corpus
 
     assert "_Adoption" in find_corpus.EXCLUDED_DIR_NAMES
 

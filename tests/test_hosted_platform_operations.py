@@ -1757,6 +1757,34 @@ def test_external_probe_never_returns_response_body_or_target() -> None:
     assert insecure.reason == "transport-failed"
 
 
+def test_external_probe_reports_a_stale_backup_under_either_header_spelling() -> None:
+    # A stale backup must never read healthy, whichever spelling the cell sends.
+    module = _load("infra/scripts/external_blackbox.py", "external_blackbox_freshness_test")
+
+    def probe(headers: dict[str, str]):
+        class Response:
+            status = 200
+
+            def geturl(self) -> str:
+                return "https://probe.invalid/health"
+
+        Response.headers = headers
+        return module.observe(
+            name="backup",
+            target="https://probe.invalid/health",
+            fetch=lambda _target, _timeout: Response(),
+            timeout_seconds=5,
+            maximum_age_header="x-exomem-backup-age-seconds",
+            maximum_age_seconds=3600,
+        )
+
+    assert probe({"x-exomem-backup-age-seconds": "999999"}).reason == "freshness-threshold-exceeded"
+    assert probe({"x-evermatter-backup-age-seconds": "999999"}).reason == "freshness-threshold-exceeded"
+    assert probe({"x-evermatter-backup-age-seconds": "60"}).ok is True
+    conflicting = probe({"x-exomem-backup-age-seconds": "60", "x-evermatter-backup-age-seconds": "999999"})
+    assert (conflicting.ok, conflicting.reason) == (False, "freshness-signal-invalid")
+
+
 def test_new_operator_scripts_are_executable() -> None:
     # The executable bit is the property under test, and Windows has none:
     # `os.stat` there reports 0666 or 0444 whatever git recorded.

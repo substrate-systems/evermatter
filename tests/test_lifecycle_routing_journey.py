@@ -20,10 +20,10 @@ from lifecycle_fixtures import (
     settle_item,
 )
 
-from exomem import audit as audit_module
-from exomem import due_state as due_state_module
-from exomem import review_state as review_state_module
-from exomem.commands import op_triage_memory
+from evermatter import audit as audit_module
+from evermatter import due_state as due_state_module
+from evermatter import review_state as review_state_module
+from evermatter.commands import op_triage_memory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
 

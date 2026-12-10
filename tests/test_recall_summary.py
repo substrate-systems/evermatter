@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from exomem import recall_summary
+from evermatter import recall_summary
 
 #: Known top-level keys a full reply carries under `diagnostics`.
 TOP_LEVEL_DIAGNOSTICS = frozenset(
@@ -510,7 +510,7 @@ class TestProjection:
 
 def test_skills_names_shape_built_through_skills_context():
     """`names` is a kind-keyed Mapping, as skills_context._fit_names writes it; pinned by building one."""
-    from exomem import skills_context
+    from evermatter import skills_context
 
     candidates = [
         skills_context._Candidate(

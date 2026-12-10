@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 from recall_parity import cli, private, reach
 
-from exomem import memory_refs, structured_collections
+from evermatter import memory_refs, structured_collections
 
 BENCHMARKS = Path(__file__).resolve().parents[1] / "benchmarks"
 NOTES = "Knowledge Base/Notes"
@@ -412,7 +412,7 @@ def test_each_arm_reports_recall_latency_and_the_packets_that_ran_out_of_budget(
 def test_a_full_reply_is_scored_on_the_packet_its_compact_part_leaves_out(
     tmp_path: Path, snapshot: Path
 ) -> None:
-    from exomem import recall_summary
+    from evermatter import recall_summary
 
     lead, linked = f"{NOTES}/lead.md", f"{NOTES}/linked.md"
     case = {"id": "c1", "turn": "t", "decisive_refs": [lead, linked]}
@@ -569,7 +569,7 @@ def test_readiness_gives_up_at_the_bound_and_names_what_never_answered() -> None
 
 
 def test_an_in_process_call_runs_on_the_mcp_request_budget() -> None:
-    from exomem import request_budget
+    from evermatter import request_budget
 
     class Server:
         async def call_tool(self, tool: str, arguments: dict, *, run_middleware: bool) -> SimpleNamespace:
@@ -617,7 +617,7 @@ def test_the_capture_runs_in_isolation_and_leaves_the_snapshot_alone(
     tmp_path: Path, snapshot: Path
 ) -> None:
     """The command line, in a child process: ready answers, the snapshot unchanged, no state outside the arm."""
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
     init_vault(snapshot, force=True)
     for name in ("shed", "lead"):
@@ -643,10 +643,10 @@ def test_the_capture_runs_in_isolation_and_leaves_the_snapshot_alone(
         **os.environ,
         "PYTHONPATH": str(BENCHMARKS),
         "XDG_STATE_HOME": str(untouched_state),
-        "EXOMEM_STATE_ROOT": str(tmp_path / "other-live-state"),
-        "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
-        "EXOMEM_WRITER_LEASE_URL": "http://127.0.0.1:1",
-        "EXOMEM_DISABLE_WARMUP": "1",  # an inherited switch; the capture must override it
+        "EVERMATTER_STATE_ROOT": str(tmp_path / "other-live-state"),
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:1",
+        "EVERMATTER_DISABLE_WARMUP": "1",  # an inherited switch; the capture must override it
     }
 
     completed = subprocess.run(
@@ -700,7 +700,7 @@ def test_the_capture_runs_in_isolation_and_leaves_the_snapshot_alone(
 def test_the_records_store_is_copied_into_the_arm_and_the_source_is_never_written(
     tmp_path: Path, snapshot: Path
 ) -> None:
-    from exomem.collection_store import connection
+    from evermatter.collection_store import connection
 
     source = tmp_path / "records.sqlite"
     with connection.open_writer(source, lease_check=lambda: True):
@@ -786,7 +786,7 @@ def test_snapshot_digest_records_file_boundaries(tmp_path: Path) -> None:
 def test_embedding_seed_requires_current_vectors(tmp_path: Path, snapshot: Path) -> None:
     import numpy as np
 
-    from exomem import embeddings
+    from evermatter import embeddings
 
     arm = reach.reach_dir(tmp_path / "private", "run", "base")
     with reach.isolated_environment(arm, snapshot, embeddings=True):
@@ -805,8 +805,8 @@ def test_current_embedding_seed_can_serve_the_captured_vault(
 ) -> None:
     import numpy as np
 
-    from exomem import embeddings, semantic_index
-    from exomem import find as find_module
+    from evermatter import embeddings, semantic_index
+    from evermatter import find as find_module
 
     vault, path = tmp_path / "small-vault", f"{NOTES}/shed.md"
     _page(vault, path, "Shed inspection", "The shed roof needs repair before winter.")
@@ -896,7 +896,7 @@ def test_scoring_refuses_an_unframed_snapshot_digest(tmp_path: Path, snapshot: P
 def test_an_arm_serves_the_semantic_index_its_seed_holds(tmp_path: Path, snapshot: Path) -> None:
     """The warm-up never builds an index, so an embeddings arm only has vectors when the seed's
     serving sidecar lands where the product looks for it, its active pointer included."""
-    from exomem import index_paths, state_paths
+    from evermatter import index_paths, state_paths
 
     seed = tmp_path / "seed"
     space = index_paths.space_sidecar_name("a vector space")
@@ -912,7 +912,7 @@ def test_an_arm_serves_the_semantic_index_its_seed_holds(tmp_path: Path, snapsho
     copy = shutil.copytree(snapshot, arm_dir / "vault")
 
     with reach.isolated_environment(arm_dir, copy, embeddings=True):
-        from exomem import state_migration
+        from evermatter import state_migration
 
         assert state_migration.bootstrap_fresh_state(copy)
         seeded = reach.copy_embedding_index(seed, copy)
