@@ -988,6 +988,8 @@ def _probe(vault_root: Path, relative: str) -> _OpenedFile | str:
         return "absent" if error.code in {"MISSING", "UNSAFE_PATH"} else "unknown"
     except OSError:
         return "unknown"
+    finally:
+        request_budget.checkpoint()
 
 
 def directory_spelling(vault_root: Path, relative: str) -> str | None:
