@@ -102,9 +102,9 @@
 
 ## 6. Delivery
 
-- [ ] 6.1 Add a user note under `user-notes/`.
+- [x] 6.1 Add a user note under `user-notes/`.
 - [ ] 6.2 Run the OpenSpec strict gate on this change before and after each edit. Proof: the gate passes.
-- [ ] 6.3 In task 6.6 of `keep-every-write-attempt`, replace the outcome-unknown sentence with a pointer to this change.
+- [x] 6.3 In task 6.6 of `keep-every-write-attempt`, replace the outcome-unknown sentence with a pointer to this change.
 - [ ] 6.4 Use the released wheel and disposable state seeded as an earlier release leaves it, with no claim key on any row. Seed these five rows:
   - queued, outcome unknown: a Records edit;
   - queued, outcome unknown: an observation add;

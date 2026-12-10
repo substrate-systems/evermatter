@@ -248,6 +248,14 @@ A refusal with `committed: false`, a save that gave up with its effect proved, a
 - **THEN** the call runs and applies under the later sign-in
 - **AND** the earlier save leaves the notice
 
+#### Scenario: An older applied receipt still protects its sender from a duplicate
+
+- **GIVEN** a sender's applied save is within its retry window
+- **AND** the newest retained attempt of the same identity was refused under another sign-in
+- **WHEN** the original sender resends the save
+- **THEN** the sender receives its own applied receipt
+- **AND** the call writes nothing
+
 ### Requirement: Evidence settles an unresolved effect before it is named
 
 A queued save whose replay ends with an unresolved effect SHALL first take the target check of its effect kind, as a kept save does. A match SHALL end it applied and marked inferred. A claim that may still commit, the earlier claim that the save settles through or its own last replay, SHALL settle the save once it records a definite outcome, as the replay would. A matching resend SHALL read it first. The sweep SHALL read such claims, at most 64 in one pass, and SHALL never run a save.

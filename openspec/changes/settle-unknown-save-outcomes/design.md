@@ -139,6 +139,7 @@ What can still overwrite: a rebuilt call, or an identical call after the window 
 A resend that may not read the newest retained row shares that row's origin (see Context). The intake answers it from the receipt metadata that `_RETRY_BINDING_COLUMNS` reads (`write_intake.py:142-148`), with `read_first` and `read_first_at` added. It never reads the stored arguments for this answer.
 
 The newest retained row of the origin decides first, whichever login sent it.
+When that row lets the call run, a caller that can read its own earlier receipt checks it before writing. Legacy duplicates can put a different login's refused row above this caller's applied save.
 
 | Earlier save | Answer | What runs |
 |---|---|---|

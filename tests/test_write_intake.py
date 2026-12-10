@@ -594,12 +594,19 @@ def test_acceptance_keeps_a_claim_created_after_the_scout(vault, managers, drain
                 assert list_slot is not None
                 active.callback(list_slot.close)
             with write_intake.receipt_delivery() as delivery:
-                retry = _send(command, vault, arguments, principal=sender)
+                if settled:
+                    # The older receipt has no stored call from which to prove an identical resend is safe.
+                    with pytest.raises(OpError) as refused:
+                        _send(command, vault, arguments, principal=sender)
+                    assert refused.value.code == "SAVE_HELD_READ_FIRST"
+                    assert refused.value.details == {"committed": False}
+                else:
+                    retry = _send(command, vault, arguments, principal=sender)
+                    assert retry["queued_write"]["ref"] == ref and retry["committed"] is None
+                    assert retry["state"] == "queued"
                 if sender is not None:
                     assert delivery.uses_bounded_issuer
                     assert delivery.check_release(sender, has_unsettled=False)
-            assert retry["queued_write"]["ref"] == ref and retry["committed"] is None
-            assert retry["state"] == ("failed" if settled else "queued")
     assert [row["ref"] for row in write_intake.read(vault)["items"]] == [ref]
     assert not _pages_titled(vault, "Queued save 25")
 
@@ -632,9 +639,16 @@ def test_a_cleanup_refusal_keeps_its_original_local_diagnostics(vault, managers,
     else:
         assert local["error"] == failure
     assert local["arguments"]["title"] == "Queued save 31"
-    retried = _send(command, vault, arguments)
-    assert retried["queued_write"]["ref"] == ref and retried["committed"] is (None if legacy_marked else False)
     assert not _pages_titled(vault, "Queued save 31")
+    monkeypatch.setattr(write_intake, "_claim_head", claim_head)
+    retried = _send(command, vault, arguments)
+    if legacy_marked:
+        if replacement := retried.get("queued_write"):
+            assert replacement["ref"] != ref
+            _wait_for_state(vault, replacement["ref"], "applied")
+        assert len(_pages_titled(vault, "Queued save 31")) == 1
+    else:
+        assert retried["queued_write"]["ref"] == ref and retried["committed"] is False
 
 
 @pytest.mark.parametrize("restart_with_legacy_terminal", [False, True])
@@ -695,8 +709,12 @@ def test_activation_bookkeeping_cleanup_does_not_confirm_a_page(
         assert failed["diagnostics"]["recorded_refusal"]["code"] == "BATCH_CLEANUP_INCOMPLETE"
         remote = write_intake.read(vault, ref=ref, principal=local_owner_principal(surface="mcp"))["queued_write"]
         assert "diagnostics" not in remote and "diagnostics" not in remote["error"]
+        monkeypatch.setattr(write_intake, "_claim_head", claim_head)
         retried = _send(command, vault, arguments)
-        assert retried["queued_write"]["ref"] == ref and retried["committed"] is None
+        if replacement := retried.get("queued_write"):
+            assert replacement["ref"] != ref
+            _wait_for_state(vault, replacement["ref"], "applied")
+        assert len(_pages_titled(vault, "Queued save 30")) == 1
 
 
 def test_collection_setup_cleanup_does_not_confirm_an_append(vault, managers, drainer, monkeypatch):
@@ -742,8 +760,14 @@ def test_collection_setup_cleanup_does_not_confirm_an_append(vault, managers, dr
     assert path.exists() and faulted == [True]
     assert not any((path.parent / "Items").iterdir())
     assert _wait_for_state(vault, ref, "failed")["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+    monkeypatch.setattr(write_intake, "_claim_head", claim_head)
     retried = _send(command, vault, arguments)
-    assert retried["queued_write"]["ref"] == ref and retried["committed"] is None
+    if replacement := retried.get("queued_write"):
+        assert replacement["ref"] != ref
+        _wait_for_state(vault, replacement["ref"], "applied")
+    with request_scope(local_owner_principal(surface="mcp")):
+        found = commands.op_record_memory(vault, action="query", collection="Fixture ledger")
+    assert [row["title"] for row in found["rows"]] == ["First record"]
 
 
 @pytest.mark.parametrize("recovery", ["live", "writer-terminal", "signed-receipt"])
@@ -863,7 +887,7 @@ def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
 
     with pytest.raises(OpError) as reserved:
         _send(command, vault, {
-            **arguments, "idempotency_key": write_intake._replay_identity(claim),
+            **arguments, "idempotency_key": write_intake.replay_identity(claim.id, claim.generation),
             "idempotency_principal_scope": local_owner_principal(surface="mcp").audience_id,
         }, scope=None)
     assert reserved.value.code == "INVALID_IDEMPOTENCY_KEY"
@@ -1371,6 +1395,43 @@ def test_an_interrupted_source_receipt_write_can_retry_the_same_save(vault, tmp_
         assert refused.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
         assert refused.value.details == {"status": "retryable", "committed": None}
         receipt = _send(capture, vault, _FIGURES_CAPTURE, principal=caller, scope=retry, injected=(schema,))
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    assert [path.read_bytes() for path in vault.rglob("*.bin")] == [b"quarterly figures"]
+
+
+def test_a_source_can_be_accepted_when_another_sign_ins_refusal_arrives_during_the_fetch(
+    vault, tmp_path, drainer, monkeypatch,
+):
+    """A refused identical save can become visible after the next caller has fetched the attachment."""
+    earlier, _ = _remote_owner(tmp_path, monkeypatch)
+    earlier_record = write_intake.principal_record(earlier)
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    fetched = _fetch_figures(monkeypatch, tmp_path)
+    publish = write_intake.Admission._publish_source
+    inserted = False
+
+    def publish_beside_refusal(admission, *args, **kwargs):
+        nonlocal inserted
+        if not inserted:
+            inserted = True
+            now = time.time()
+            with write_intake._write(vault) as db:
+                assert write_intake_access.ensure_index(db)
+                db.execute(
+                    "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+                    "next_attempt_at, finished_at, error_code) VALUES (?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?)",
+                    ("d" * 32, admission.origin, admission.origin_ttl, admission.command.name,
+                     json.dumps(earlier_record), now, now, now, now, "INTAKE_LOGIN_REVOKED"),
+                )
+        return publish(admission, *args, **kwargs)
+
+    monkeypatch.setattr(write_intake.Admission, "_publish_source", publish_beside_refusal)
+    with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
+        receipt = _send(_command("capture_source"), vault, _FIGURES_CAPTURE, principal=caller, scope=retry,
+                        injected=(schema_module.load_source_schema(vault),))
+
+    assert receipt["queued_write"]["status"] == "accepted", receipt
+    assert fetched == ["file-a"]
     _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
     assert [path.read_bytes() for path in vault.rglob("*.bin")] == [b"quarterly figures"]
 
@@ -7176,7 +7237,6 @@ def test_an_owner_checked_unknown_effect_is_dismissed_and_the_same_save_runs_onc
     ref = receipt["queued_write"]["ref"]
     assert _wait_for_state(vault, ref, "failed")["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
     monkeypatch.setattr(writer_lease, "invoke_command", real_invoke)
-    assert _send(remember, vault, arguments)["queued_write"]["ref"] == ref
     assert write_intake.dismiss(vault, ref, effect_checked=True) == {"dismissed": ref}
     assert write_intake.read(vault)["items"] == []
     saved = _send(remember, vault, arguments)
