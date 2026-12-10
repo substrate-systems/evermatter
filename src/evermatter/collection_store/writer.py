@@ -437,8 +437,7 @@ class CollectionWriter:
         Only a reader of the whole row gets the body, as only such a reader got the item file. Call
         it inside ``read_collection``, after the row itself was released.
         """
-        subject = next(iter(governance.iter_subjects(
-            self.connection, cid, self._operation.logical_vault_id, row_key=key)), None)
+        subject = next(self._operation.iter_subjects(cid, row_key=key), None)
         row = self.connection.execute(
             "SELECT body FROM items WHERE collection_id = ? AND item_key = ?", (cid, key)).fetchone()
         if row is None or not self._operation.reads_whole_row(cid, subject):
@@ -590,8 +589,7 @@ class CollectionWriter:
             if manifest.view_mode == summary.SUMMARY:
                 return frozenset(
                     subject.basis.identity.removeprefix(prefix)
-                    for subject in governance.iter_subjects(self.connection, manifest.collection_id,
-                                                            self._operation.logical_vault_id, item_keys=keys)
+                    for subject in self._operation.iter_subjects(manifest.collection_id, item_keys=keys)
                     if self._operation.decision(subject).level >= 6
                 )
             wanted = {prefix + key for key in keys}
@@ -620,11 +618,8 @@ class CollectionWriter:
             own_ref = collections._profile_item_ref(manifest.semantic_profile, cid, key)  # noqa: SLF001
             if row[0] != path and context_refs.stored(own_ref) != context_refs.stored(path):
                 return None
-            manifest = next(governance.iter_subjects(
-                self.connection, cid, self._operation.logical_vault_id,
-                identity=manifest_path, include_held=False), None)
-            item = next(governance.iter_subjects(
-                self.connection, cid, self._operation.logical_vault_id, row_key=key, include_held=False), None)
+            manifest = next(self._operation.iter_subjects(cid, identity=manifest_path, include_held=False), None)
+            item = next(self._operation.iter_subjects(cid, row_key=key, include_held=False), None)
             if manifest is None or item is None or any(
                     self._operation.decision(subject).level < 6 for subject in (manifest, item)):
                 return None
@@ -1499,7 +1494,7 @@ class CollectionWriter:
 
     def _require_detached_path(self, manifest, path, item=None):
         """Check the proposed path against canonical metadata, never detached frontmatter."""
-        subjects = governance.iter_subjects(self.connection, manifest.collection_id, "unbound",
+        subjects = self._operation.iter_subjects(manifest.collection_id,
             **({"identity": manifest.path} if item is None else {"row_key": item["item_key"]}))
         try:
             subject = next(subjects)

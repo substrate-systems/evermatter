@@ -388,8 +388,7 @@ def agent_history(writer, manifest):
                                         (row_id, manifest.collection_id)).fetchone()
         if item is None:
             return False
-        subject = next(iter(governance.iter_subjects(writer.connection, manifest.collection_id,
-            writer._operation.logical_vault_id, row_key=item[0], retained=True)), None)
+        subject = next(writer._operation.iter_subjects(manifest.collection_id, row_key=item[0], retained=True), None)
         return subject is not None and writer._operation.decision(subject).level >= 6
 
     for txn in transactions(writer.connection, manifest.collection_id):
@@ -490,10 +489,7 @@ def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None
     manifest = writer._collection_manifest(writer._collection_row(manifest))[0]
     if natural_key is not None:
         item_key = _natural_key_item(writer, manifest, natural_key)
-    from . import governance
-
-    subject = next(iter(governance.iter_subjects(
-        conn, cid, writer._operation.logical_vault_id, row_key=item_key, retained=True)), None)
+    subject = next(writer._operation.iter_subjects(cid, row_key=item_key, retained=True), None)
     if not writer._operation.reads_whole_row(cid, subject):
         raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
     # A retracted row keeps its history, so this lookup reads the table of every row.
@@ -714,13 +710,22 @@ class PageContext:
         self.manifest_subject = self.make(self.path, None, self.path, "collection", raw, version, digest, "manifest")
         basis = self.manifest_subject.basis
         # An event shows a row's earlier versions, so it reads the classes they held too (the history companion).
-        self.history_classes = (sensitivity_lineage.row_classes_sql("i.row_id", "i.row_version", history=True)
-                                if sensitivity_lineage.owner_tables_present(conn) else "NULL")
+        self.history_classes = "NULL"
+        self.lineage = None
+        self.lineage_epoch = None
         # A window keeps decisions that a row's inherited classes made, which move without a row write.
-        rows_stamp = sensitivity_lineage.stamp(conn, sensitivity_lineage.ROWS_STAMP + manifest.collection_id)
+        if self.policy.class_scope_ids and sensitivity_lineage.owner_tables_present(conn):
+            self.history_classes = sensitivity_lineage.row_classes_sql("i.row_id", "i.row_version", history=True)
+            rows_stamp = sensitivity_lineage.stamp(conn, sensitivity_lineage.ROWS_STAMP + manifest.collection_id)
+            overlay = sensitivity_lineage.overlay(conn, root)
+            # The page is shared by its admitted readers, including when the owner renders it.
+            self.lineage = sensitivity_lineage.Gate(True, overlay)
+            pending = (overlay.unsettled, tuple(sorted(key for key in overlay.withheld
+                                                       if key.startswith(sensitivity_lineage.ROW_KEY))))
+            self.lineage_epoch = rows_stamp, pending
         self.epoch = (self.path, self.source, self.layout, self.view_mode, version, digest,
                       basis.type_name, basis.type_version, basis.declaration_hash, basis.default_audience, found.key,
-                      rows_stamp)
+                      self.lineage_epoch)
         self.subjects, self.windows, self.reader_sets = OrderedDict(), OrderedDict(), OrderedDict()
         self.unresolved = False
         if cache is not None:
@@ -770,6 +775,12 @@ class PageContext:
 
         if subject.basis.quarantined:
             return False
+        if self.lineage is not None and subject.basis.domain == "row":
+            from ..vault_store.sensitivity_lineage import row_key
+
+            if not self.lineage.serves(row_key(subject.row_id)):
+                self.unresolved = True
+                return False
         metadata = subject.basis.subject
         if historical is not None:
             metadata = replace(metadata, path=historical)

@@ -184,13 +184,15 @@ def test_a_records_aggregate_leaves_out_a_row_that_binds_a_withheld_source(serve
 
 
 @pytest.mark.parametrize("variant", sorted(LABELS))
-def test_the_collection_history_page_names_no_row_that_binds_a_withheld_source(served, writer, variant):  # noqa: F811
+def test_the_collection_history_page_names_no_row_that_binds_a_withheld_source(
+    served, writer, monkeypatch, variant,  # noqa: F811
+):
     """Defect: the history page that every reader of the collection reads lists the version of a row whose
     source is withheld from one of them."""
-    from evermatter.collection_store import history
+    from evermatter.collection_store import governance, history
 
     restrict_external(served, HEALTH)
-    commit(writer, {SCAN: scan(LABELS[variant])})
+    commit(writer, {SCAN: scan("")})
     with request_scope(OWNER):
         writer.append_record(CID, item={"title": "Clinic follow-up"}, item_key=FOLLOW_UP, sources=(SCAN,),
                              why="capture")
@@ -198,14 +200,29 @@ def test_the_collection_history_page_names_no_row_that_binds_a_withheld_source(s
     settle_rows(served, writer)
 
     manifest = writer._projection_manifest(CID)
-    content = history.render_page(writer.connection, served, manifest, history.main_path(manifest))[1]
+    cache = governance.ReleaseCache(writer.connection)
 
-    assert FOLLOW_UP not in content
-    assert OTHER in content
+    def render():
+        return history.render_page(writer.connection, served, manifest, history.main_path(manifest), cache=cache)[1]
+
+    before = render()
+    assert FOLLOW_UP in before and OTHER in before
+    with monkeypatch.context() as waiting:
+        waiting.setattr(derivation, "committed", lambda *_arguments: None)
+        commit(writer, {SCAN: scan(LABELS[variant])})
+        pending = render()
+    assert FOLLOW_UP not in pending and OTHER in pending
+
+    derivation.drain(served, writer)
+    settle_rows(served, writer)
+    after = render()
+    assert FOLLOW_UP not in after and OTHER in after
 
 
 @pytest.mark.parametrize("variant", sorted(LABELS))
-def test_a_kept_admission_withholds_a_note_whose_cited_page_gained_a_class(served, writer, variant):  # noqa: F811
+def test_a_kept_admission_withholds_a_note_whose_cited_page_gained_a_class(
+    served, writer, monkeypatch, variant,  # noqa: F811
+):
     """Defect: the admission memo keeps the note's verdict because the note's bytes did not move, though the page
     it cites now holds a class."""
     restrict_external(served, HEALTH)
@@ -216,7 +233,12 @@ def test_a_kept_admission_withholds_a_note_whose_cited_page_gained_a_class(serve
             return egress.admitted(egress.restricted_release_filter(served), [SUMMARY, OPEN], kept=True)
 
     assert admit() == {SUMMARY, OPEN}  # the memo now holds both verdicts
-    commit(writer, {CLINIC: clinic(LABELS[variant])})
+    with monkeypatch.context() as waiting:
+        waiting.setattr(derivation, "committed", lambda *_arguments: None)
+        commit(writer, {CLINIC: clinic(LABELS[variant])})
+        assert withheld_from_external(served, [SUMMARY, OPEN]) == {SUMMARY}
+        assert admit() == {OPEN}
+    derivation.drain(served, writer)
 
     assert admit() == {OPEN}
 
@@ -398,19 +420,25 @@ def test_a_note_that_cites_a_row_holds_the_class_of_the_source_the_row_binds(ser
 VISITS = "5c3f8e7a-2b1d-4e6f-9a8b-7c6d5e4f3a2b"
 
 
-def test_a_row_whose_link_field_names_a_labelled_page_by_title_holds_its_class(served, writer):  # noqa: F811
-    """Defect: a row's link value written as a title, `[[Clinic Visit]]`, resolves to no page, so the row escapes
-    the class of the page it cites."""
+@pytest.mark.parametrize("shape", ["link", "array"])
+def test_a_row_whose_link_field_names_a_labelled_page_by_title_holds_its_class(
+    served, writer, shape,  # noqa: F811
+):
+    """Records queries withhold the whole row when a declared link names a restricted title."""
+    field = "{type: link, relation: cites}"
+    declaration = f"{{type: array, items: {field}}}" if shape == "array" else field
+    clinic_link = ["[[Clinic Visit]]"] if shape == "array" else "[[Clinic Visit]]"
+    walk_link = ["[[Harbour Walk]]"] if shape == "array" else "[[Harbour Walk]]"
     text = manifest_text().replace(CID, VISITS).replace("title: Work", "title: Visits").replace(
-        "    count: {type: integer}\n", "    count: {type: integer}\n    about: {type: link, relation: cites}\n")
+        "    count: {type: integer}\n", f"    count: {{type: integer}}\n    about: {declaration}\n")
     restrict_external(served, HEALTH)
     commit(writer, {CLINIC: clinic("sensitivity: [Health]\n"), OPEN: WALK})
     with request_scope(OWNER):
         writer.create_collection("Knowledge Base/Records/Visits/_collection.md", text, why="track visits",
                                  scaffold=False)
-        writer.append_record(VISITS, item={"title": "Knee check", "about": "[[Clinic Visit]]"}, item_key=FOLLOW_UP,
+        writer.append_record(VISITS, item={"title": "Knee check", "about": clinic_link}, item_key=FOLLOW_UP,
                              why="capture")
-        writer.append_record(VISITS, item={"title": "Harbour check", "about": "[[Harbour Walk]]"}, item_key=OTHER,
+        writer.append_record(VISITS, item={"title": "Harbour check", "about": walk_link}, item_key=OTHER,
                              why="capture")
     settle_rows(served, writer)
 
@@ -419,6 +447,54 @@ def test_a_row_whose_link_field_names_a_labelled_page_by_title_holds_its_class(s
 
     assert "Knee check" not in released
     assert "Harbour check" in released
+
+
+@pytest.mark.parametrize("label", ("null", '["!"]'))
+def test_an_unreadable_explicit_label_withholds_its_page_and_its_citer(served, writer, label):  # noqa: F811
+    restrict_external(served, HEALTH)
+    commit(writer, {CLINIC: clinic(f"sensitivity: {label}\n"), SUMMARY: CITING, OPEN: WALK})
+
+    assert withheld_from_external(served, [CLINIC, SUMMARY, OPEN]) == {CLINIC, SUMMARY}
+
+
+def test_a_binary_citation_inherits_from_the_page_that_embeds_it(served, writer, monkeypatch):  # noqa: F811
+    import hashlib
+
+    from evermatter.vault_store import sensitivity_lineage, write
+
+    binary = "Knowledge Base/Notes/chart.png"
+    raw = b"fixture image"
+    path = served / binary
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(raw)
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "record chart",
+        binaries=(write.BinaryRecord(binary, hashlib.sha256(raw).hexdigest(), len(raw)),),
+    ))
+    restrict_external(served, HEALTH)
+    commit(writer, {
+        CLINIC: clinic("sensitivity: [Health]\n"),
+        SUMMARY: note(f'title: Visit Summary\ntype: note\nsources: ["[[{binary}]]"]\n'),
+        OPEN: WALK,
+    })
+    settle_rows(served, writer)
+    assert withheld_from_external(served, [SUMMARY, OPEN]) == set()
+
+    with monkeypatch.context() as waiting:
+        waiting.setattr(derivation, "committed", lambda *_arguments: None)
+        commit(writer, {CLINIC: note("title: Clinic Visit\ntype: note\nsensitivity: [Health]\n", f"![[{binary}]]\n")})
+        assert withheld_from_external(served, [SUMMARY, OPEN]) == {SUMMARY}
+    derivation.drain(served, writer)
+    settle_rows(served, writer)
+
+    assert sensitivity_lineage.file_classes(served, binary) == ("health",)
+    assert withheld_from_external(served, [SUMMARY, OPEN]) == {SUMMARY}
+    assert sensitivity_lineage.compare_with_fresh(served)["missing_count"] == 0
+
+    commit(writer, {CLINIC: clinic("sensitivity: [Health]\n")})
+    settle_rows(served, writer)
+    assert sensitivity_lineage.file_classes(served, binary) == ()
+    assert withheld_from_external(served, [SUMMARY, OPEN]) == set()
 
 
 def test_a_trash_and_a_recovery_in_one_derivation_batch_keep_the_citer_classified(served, writer, monkeypatch):  # noqa: F811

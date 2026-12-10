@@ -463,7 +463,8 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
         # Earlier batches wrote no rows for a new table, so the cursor cannot skip those pages.
         tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
     if "sensitivity_items" in created:
-        # The pass derives every page's lineage; each Records row owes its own, which the store thread follows.
+        # The page pass derives page lineage. The following store-thread ticks derive binaries and Records rows.
+        sensitivity_lineage.owe_every_binary(tx)
         sensitivity_lineage.owe_every_row(tx)
     if "inbound_links" in created:
         held = frozenset(row[0] for row in tx.execute("SELECT path FROM store_pages"))

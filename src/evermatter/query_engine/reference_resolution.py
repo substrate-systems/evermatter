@@ -65,7 +65,8 @@ def _row_decided(operation, connection, collection_id: str, item_key: str, check
     check()
     try:
         with closing(governance.iter_subjects(connection, collection_id, operation.logical_vault_id,
-                                              row_key=item_key, include_held=False)) as subjects:
+                                              row_key=item_key, include_held=False,
+                                              include_sensitivity=operation.include_sensitivity)) as subjects:
             subject = next(subjects, None)
         return subject is not None and operation.decision(subject).level >= 6
     except (ValueError, TypeError, collections.CollectionError):
@@ -138,7 +139,8 @@ def decide_release(operation, connection, collection_id: str, wanted: list[int],
             return released
     try:
         with closing(governance.iter_subjects(connection, collection_id, operation.logical_vault_id,
-                                              row_ids=wanted, include_held=False)) as subjects:
+                                              row_ids=wanted, include_held=False,
+                                              include_sensitivity=operation.include_sensitivity)) as subjects:
             for subject in subjects:
                 check()
                 decided.add(subject.row_id)

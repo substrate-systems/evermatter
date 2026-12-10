@@ -205,6 +205,30 @@ def test_a_moved_or_deleted_source_keeps_classifying_its_citer(stored, writer): 
     assert withheld_from_external(stored, [SUMMARY, CLINIC]) == {SUMMARY}
 
 
+def test_a_remigrated_store_keeps_the_class_of_a_deleted_source(stored, tmp_path):  # noqa: F811
+    from test_vault_store_migration import rollback_apply
+
+    from evermatter.collection_store.writer import CollectionWriter
+
+    restrict_external(stored, HEALTH)
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        bound = CollectionWriter(stored, handle)
+        commit(bound, {
+            CLINIC: LABELLED,
+            SUMMARY: note('title: Visit Summary\ntype: note\nsources: ["[[Clinic Visit]]"]\n'),
+            OPEN: note("title: Harbour Walk\ntype: note\n"),
+        })
+        write.commit(bound, write.StoreChange(
+            write.Origin.GOVERNED, "delete source", deletes=(write.PageDelete(CLINIC),),
+        ))
+        assert withheld_from_external(stored, [SUMMARY, OPEN]) == {SUMMARY}
+
+    assert rollback_apply(stored, tmp_path / "export") == 0
+    assert migrate_apply(stored) == 0
+
+    assert withheld_from_external(stored, [SUMMARY, OPEN]) == {SUMMARY}
+
+
 def test_moving_a_labelled_page_writes_the_same_lineage_rows_with_more_citers(stored, writer, monkeypatch):  # noqa: F811
     """A move can keep existing citation edges, so its work needs no per-citer writes."""
     restrict_external(stored, HEALTH)
@@ -634,6 +658,42 @@ def test_a_rebuild_keeps_the_former_collection_floor_on_row_history(served, writ
         assert "Harbour follow-up" in str(query)
         with pytest.raises(OpError, match="RECORD_NOT_FOUND"):
             record_memory(served, "history", collection=CID, item_key=FOLLOW_UP)
+
+
+def test_a_rebuild_keeps_row_history_subject_to_its_old_link_declaration(served, writer):  # noqa: F811
+    from test_collection_store_writer import CID, manifest_text
+
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
+
+    restrict_external(served, HEALTH)
+    commit(writer, {CLINIC: LABELLED, OPEN: note("title: Harbour Walk\ntype: note\n")})
+    retained = manifest_text().replace(
+        "    count: {type: integer}\n", "    count: {type: integer}\n    about: {type: link}\n",
+    )
+    with request_scope(OWNER):
+        guards = writer.inspect_collection(CID)["lifecycle_guards"]
+        writer.revise_collection(CID, manifest_text=retained.replace("type: link}", "type: link, relation: cites}"),
+                                 why="declare a source link", **guards)
+        first = writer.append_record(CID, item={"title": "Clinic follow-up", "about": "[[Clinic Visit]]"},
+                                     item_key=FOLLOW_UP, why="capture")
+        settle_lineage(served, writer)
+        writer.update_record(CID, item_key=FOLLOW_UP, changes={"title": "Harbour follow-up", "about": "[[Harbour Walk]]"},
+                             expected_container_hash=first["after_container_hash"],
+                             expected_item_version=first["after_item_hash"], why="correct")
+        guards = writer.inspect_collection(CID)["lifecycle_guards"]
+        writer.revise_collection(CID, manifest_text=retained, why="retire the source link", **guards)
+        settle_lineage(served, writer)
+        with writer.handle.transaction() as txn:
+            sensitivity_lineage.rebuild(txn, served)
+        settle_lineage(served, writer)
+
+    with request_scope(EXTERNAL):
+        assert "Harbour follow-up" in str(record_memory(served, "query", collection=CID))
+        with pytest.raises(OpError, match="RECORD_NOT_FOUND"):
+            record_memory(served, "history", collection=CID, item_key=FOLLOW_UP)
+    with request_scope(OWNER):
+        assert "Clinic follow-up" in str(record_memory(served, "history", collection=CID, item_key=FOLLOW_UP))
 
 
 def test_an_inserted_row_withholds_its_existing_citers_until_lineage_settles(served, writer):  # noqa: F811

@@ -14,7 +14,7 @@ from contextlib import closing
 from typing import Any
 
 from .. import page_ids
-from . import governance, tokens
+from . import tokens
 
 #: The largest collection whose head map is kept. Above it the generic scan answers, as it did before.
 ROW_HEAD_MAX_ROWS = 100_000
@@ -128,9 +128,7 @@ def read_keyed_row(writer, collection, key, *, profile, columns):
     )
     if plan.item_key_withheld:
         return True, None
-    with closing(governance.iter_subjects(
-        writer.connection, cid, operation.logical_vault_id, row_key=key, include_held=False,
-    )) as subjects:
+    with closing(operation.iter_subjects(cid, row_key=key, include_held=False)) as subjects:
         subject = next(subjects, None)
     if subject is None or operation.decision(subject).level < 6:
         return True, None
@@ -167,8 +165,7 @@ def whole_row_at(writer, cid: str, key: str, version: str) -> dict[str, Any] | N
     row = writer._item(cid, key)
     if row is None or writer._version(row) != version:
         return None
-    subject = next(iter(governance.iter_subjects(
-        writer.connection, cid, writer._operation.logical_vault_id, row_key=key)), None)
+    subject = next(writer._operation.iter_subjects(cid, row_key=key), None)
     return row if writer._operation.reads_whole_row(cid, subject) else None
 
 

@@ -4451,15 +4451,20 @@ def _release_admission_identity(
 def _lineage_identity(root: Path, policy: Policy) -> tuple | None:
     """What a published page verdict under `policy` read of inherited classes, for its identity.
 
-    A verdict under a class policy read classes that spread without a byte of the page moving, so it names the pages
-    stamp. `()` under no class scope; None when the stamp cannot be read, so the verdict is not kept.
+    A verdict under a class policy names the pages stamp because classes can spread without a page edit.
+    Until affected pending changes settle, decide paths at the current snapshot before keeping another verdict.
     """
     if not policy.class_scope_ids:
         return ()
     from ..vault_store import sensitivity_lineage
 
     stamp = sensitivity_lineage.pages_stamp(root)
-    return None if stamp is None else (stamp,)
+    if stamp is None:
+        return None
+    overlay = sensitivity_lineage.request_gate(root).overlay
+    if overlay.unsettled is not None or overlay.withheld or overlay.linked:
+        return None
+    return (stamp,)
 
 
 def _freeze_identity_value(value: Any) -> Any:
