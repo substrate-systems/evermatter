@@ -1030,10 +1030,10 @@ class DiskMatches:
     retired: frozenset[str]
 
 
-def _stored_paths(vault_root: Path, paths: set[str]) -> frozenset[str]:
-    from ..vault_store import mode, read
+def stored_paths(vault_root: Path, paths: set[str]) -> frozenset[str]:
+    from ..vault_store import read
 
-    if not paths or not mode.store_mode_for_reads(vault_root):
+    if not paths:
         return frozenset()
     # A store commit can add a name to the overlay before any file holds it. Check the same store revision as release.
     with read.snapshot(vault_root, holder="artifact-census") as view:
@@ -1049,7 +1049,7 @@ def direct_paths(vault_root: Path, token: str, census: CensusView, spellings: Di
     the check finds joins the overlay, so the next request resolves it. An
     alternative spelling that opens an indexed file uses the verified directory
     entries. Return None if those entries cannot prove a spelling. A new exact
-    name can retire a disappeared equivalent from the request's index only.
+    name can retire a disappeared equivalent once the gate rules out store ownership.
     """
     candidates = tuple(dict.fromkeys((token, managed_join(token))))
     present, created = [], []
@@ -1079,7 +1079,7 @@ def direct_paths(vault_root: Path, token: str, census: CensusView, spellings: Di
                     retired.add(old)
         present.append(relative)
     note_created(vault_root, created)
-    return DiskMatches(tuple(dict.fromkeys(present)), frozenset(retired - _stored_paths(vault_root, retired)))
+    return DiskMatches(tuple(dict.fromkeys(present)), frozenset(retired))
 
 
 def with_path_spans(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:

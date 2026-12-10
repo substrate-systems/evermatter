@@ -1062,32 +1062,46 @@ def test_a_restricted_listing_names_the_page_a_managed_relative_item_names_exact
     assert "Imported" not in external + external_log
 
 
-def test_a_restricted_listing_keeps_a_released_page_after_a_case_only_rename(stored_root):  # noqa: F811
+def test_a_restricted_listing_checks_case_only_renames_in_one_store_batch(stored_root):  # noqa: F811
     restrict_external(stored_root, 'tags: ["secret"]')
     bound = preview._BOUND.get()[1]
-    new = "Insights/BRIEF.md"
-    old = "Insights/Brief.md"
-    index = "# Index\n\n## Recent activity\n\n- 2026-01-01 — [[Insights/BRIEF]]\n".encode()
+    renamed = {f"Insights/Brief {n}.md": f"Insights/BRIEF {n}.md" for n in range(4)}
+    entries = [f"- 2026-01-01 — [[{path.removesuffix('.md')}]]\n" for path in renamed.values()]
+    index = ("# Index\n\n## Recent activity\n\n" + "".join(entries)).encode()
     write.commit(bound, write.StoreChange(
-        write.Origin.GOVERNED, "test", puts=(write.PagePut(new, b"# Brief\n"), write.PagePut("index.md", index)),
+        write.Origin.GOVERNED, "test", puts=(
+            *(write.PagePut(new, b"# Brief\n") for new in renamed.values()), write.PagePut("index.md", index),
+        ),
     ))
     assert not projector.drain(stored_root, bound)
     settle(stored_root, bound)
     temporary = stored_root / "Insights/temporary-name.md"
-    (stored_root / new).rename(temporary).rename(stored_root / old)
+    for old, new in renamed.items():
+        (stored_root / new).rename(temporary).rename(stored_root / old)
     artifact_census.withdraw(stored_root)
     artifact_census.request_census(stored_root)
     watcher = FileWatcher(stored_root)
     watcher.arm_optional_recovery()
     watcher._publish_census_if_needed()
     published = artifact_census.published_view(stored_root)
-    assert published is not None and published.paths(new.casefold()) == (old,)
-    (stored_root / old).rename(temporary).rename(stored_root / new)
+    assert published is not None
+    for old, new in renamed.items():
+        assert published.paths(new.casefold()) == (old,)
+        (stored_root / old).rename(temporary).rename(stored_root / new)
 
     read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
-    with request_scope(EXTERNAL):
-        result = invoke_command(read_memory, stored_root, path="index.md")["body"]
-    assert "- 2026-01-01 — [[Insights/BRIEF]]\n" in result
+    statements = []
+    with request_scope(EXTERNAL), read.request_snapshot(stored_root), read.snapshot(stored_root) as snapshot:
+        snapshot.connection.set_trace_callback(statements.append)
+        try:
+            result = invoke_command(read_memory, stored_root, path="index.md")["body"]
+        finally:
+            snapshot.connection.set_trace_callback(None)
+    assert all(entry in result for entry in entries)
+    ownership_reads = [query for query in statements if query.lstrip().upper().startswith("SELECT")
+                       and any(f"'{old}'" in query for old in renamed)]
+    assert len(ownership_reads) == 2
+    assert all(all(f"'{old}'" in query for old in renamed) for query in ownership_reads)
 
 
 def test_redaction_keeps_a_withheld_overlay_page_before_it_projects(stored_root):  # noqa: F811

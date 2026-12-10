@@ -8927,6 +8927,8 @@ class _ArtifactReferenceGate:
         # Path-shaped tokens that the census lacked, checked on disk once each.
         self._directly: dict[str, artifact_census.DiskMatches | None] = {}
         self._spellings = artifact_census.DiskSpellings()
+        self._stored: bool | None = None
+        self._confirmed_retired: frozenset[str] = frozenset()
         # Originals that the census lists no file for, each judged once on what its page binds; see `_filing`.
         self._filed: dict[str, tuple[str, ...] | None] = {}
         # One gate pass shares one lifecycle view, as the release walk does.
@@ -8985,6 +8987,36 @@ class _ArtifactReferenceGate:
             self._directly[token] = artifact_census.direct_paths(self.vault_root, token, self.census, self._spellings)
         return self._directly[token]
 
+    def _store_mode(self) -> bool:
+        from ..vault_store import mode
+
+        if self._stored is None:
+            self._stored = mode.store_mode_for_reads(self.vault_root)
+        return self._stored
+
+    def prepare_text(self, texts: Iterable[str]) -> None:
+        """Collect disk retirements and check canonical ownership once for this response."""
+        for text in texts:
+            if "[[" not in text:
+                continue  # The wikilink grammar fixes this opening delimiter.
+            self._ensure_index()
+            if not self.census.published or not self._store_mode():
+                return
+            for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text):
+                token = match.group()
+                if token.startswith("[[") and token.endswith("]]"):
+                    request_budget.checkpoint()
+                    self.resolve(token)
+        retired = {path for disk in self._directly.values() if disk is not None for path in disk.retired}
+        if retired:
+            self._confirmed_retired = frozenset(retired - artifact_census.stored_paths(self.vault_root, retired))
+
+    def _retired(self, disk: artifact_census.DiskMatches) -> frozenset[str]:
+        if not disk.retired or not self._store_mode():
+            return disk.retired
+        # A spelling that the batch did not check may still name an unprojected canonical page.
+        return disk.retired & self._confirmed_retired
+
     def _exact_link_path(self, token: str) -> tuple[str, ...] | None:
         key = held_fs.vault_name_key(token)
         found = {path for path in self.census.paths(key) if held_fs.vault_name_key(path) == key}
@@ -8993,7 +9025,7 @@ class _ArtifactReferenceGate:
             directly_named = self._directly_named(token)
             if directly_named is None:
                 return None
-            found.difference_update(directly_named.retired)
+            found.difference_update(self._retired(directly_named))
             found.update(path for path in directly_named.paths if held_fs.vault_name_key(path) == key)
         found.update(path for path in self.tombstone_paths.get(key, ()) if held_fs.vault_name_key(path) == key)
         if found:
@@ -9024,7 +9056,8 @@ class _ArtifactReferenceGate:
             return None
         disk = self._directly.get(extra)
         if disk is not None:
-            paths = tuple(path for path in paths if path not in disk.retired)
+            retired = self._retired(disk)
+            paths = tuple(path for path in paths if path not in retired)
         return tuple(dict.fromkeys((*paths, *exact)))
 
     def _editor_candidates(
@@ -9282,6 +9315,10 @@ class _ArtifactReferenceGate:
         return "".join(output)
 
     def gate_payload(self, value: Any, *, scan_strings: bool = False) -> Any:
+        self.prepare_text(_artifact_texts(value, scan_strings))
+        return self._gate_payload(value, scan_strings=scan_strings)
+
+    def _gate_payload(self, value: Any, *, scan_strings: bool) -> Any:
         request_budget.checkpoint()
         if isinstance(value, str):
             return self.gate_text(value) if scan_strings else value
@@ -9296,12 +9333,12 @@ class _ArtifactReferenceGate:
                         # the structural map-key filter.
                         continue
                 key_marks_free_text = _artifact_text_key(key)
-                gated[key] = self.gate_payload(
+                gated[key] = self._gate_payload(
                     item, scan_strings=scan_strings or key_marks_free_text
                 )
             return gated
         if isinstance(value, (list, tuple, set, frozenset)):
-            items = [self.gate_payload(item, scan_strings=scan_strings) for item in value]
+            items = [self._gate_payload(item, scan_strings=scan_strings) for item in value]
             if isinstance(value, tuple):
                 rebuild = getattr(type(value), "_make", None)
                 return rebuild(items) if rebuild is not None else type(value)(items)
@@ -9309,6 +9346,21 @@ class _ArtifactReferenceGate:
                 return type(value)(items)
             return items
         return value
+
+
+def _artifact_texts(value: Any, scan_strings: bool) -> Iterator[str]:
+    """Read the strings that the payload gate can redact."""
+    request_budget.checkpoint()
+    if isinstance(value, str) and scan_strings:
+        yield value
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            if isinstance(key, str) and scan_strings:
+                yield key
+            yield from _artifact_texts(item, scan_strings or _artifact_text_key(key))
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for item in value:
+            yield from _artifact_texts(item, scan_strings)
 
 
 def redact_withheld_references(
@@ -9319,9 +9371,9 @@ def redact_withheld_references(
     purpose: str | None = None,
 ) -> str:
     """Replace any actual vault-artifact reference withheld from the caller."""
-    return _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose).gate_text(
-        text
-    )
+    gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose)
+    gate.prepare_text((text,))
+    return gate.gate_text(text)
 
 
 def release_generated_listing(
@@ -9353,6 +9405,7 @@ def release_generated_listing(
         return None
     keep = cut_release_filter(vault_root, keep)
     gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, release=keep)
+    gate.prepare_text((text,))
 
     def released_path(forms: tuple[str, ...]) -> str | None:
         # The page that a listing's name answers to, when the caller may read every page it could mean. A listing keeps
