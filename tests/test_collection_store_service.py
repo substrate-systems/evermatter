@@ -2730,23 +2730,26 @@ def test_only_a_move_of_the_lease_holds_or_ends_a_records_release(
             assert connection.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
         monkeypatch.setattr(sidecar_store, "apply_sidecar_pragmas", lambda _connection: None)
     occupied, free_store, prepared, deliver = (threading.Event() for _ in range(4))
+    # One generous bound: ordering, not elapsed time, proves what the release waits for. A loaded runner
+    # takes seconds to publish a replica, which a short wall-clock bound read as a held release.
+    bound = 30
     append_target = receipts._receipt_append_target
     token = manager._fencing_token
 
     def occupy():
         occupied.set()
-        assert free_store.wait(5)
+        assert free_store.wait(bound)
 
     def prepare_append(*args, **kwargs):
         path = append_target(*args, **kwargs)
         prepared.set()
-        assert deliver.wait(5)
+        assert deliver.wait(bound)
         return path
 
     def commit_append(point):
         if point == "after_jsonl_write":
             prepared.set()
-            assert deliver.wait(5)
+            assert deliver.wait(bound)
 
     if phase == "prepare":
         monkeypatch.setattr(receipts, "_receipt_append_target", prepare_append)
@@ -2754,17 +2757,18 @@ def test_only_a_move_of_the_lease_holds_or_ends_a_records_release(
         monkeypatch.setattr(receipts, "_crash_point", commit_append)
     with ThreadPoolExecutor(max_workers=3) as worker:
         active = worker.submit(server.call, occupy, wake_maintenance=False)
-        assert occupied.wait(2)
+        assert occupied.wait(bound)
         reading = worker.submit(call, root, "record_memory", action="query", collection=CID,
                                 columns=["title", "target_path"])
         try:
-            assert prepared.wait(5)
+            assert prepared.wait(bound)
             free_store.set()
-            active.result(timeout=2)
-            handoff = worker.submit(manager._release_collection_store, token, deadline=time.monotonic() + 5,
+            active.result(timeout=bound)
+            handoff = worker.submit(manager._release_collection_store, token, deadline=time.monotonic() + bound,
                                     release=moves_lease is True)
             if phase == "prepare" or (not moves_lease and not rollback_journal):
-                assert handoff.result(timeout=3)
+                # Returned while the read still waits for `deliver`: the release did not wait for it.
+                assert handoff.result(timeout=bound)
             else:
                 # A receipt commit in flight holds the move, and a rollback-journal sidecar holds the flush.
                 _until(lambda: manager._store_handoff)
@@ -2773,8 +2777,8 @@ def test_only_a_move_of_the_lease_holds_or_ends_a_records_release(
             free_store.set()
             deliver.set()
         # The read that the move overtook reads one fresh snapshot, which takes the lease again.
-        assert any(row["target_path"] == page for row in reading.result(timeout=5)["rows"])
-        assert handoff.result(timeout=5)
+        assert any(row["target_path"] == page for row in reading.result(timeout=bound)["rows"])
+        assert handoff.result(timeout=bound)
 
 
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
@@ -5062,8 +5066,9 @@ def test_a_read_arriving_during_a_store_handoff_waits_for_it(service):
 
 def test_a_read_during_a_store_handoff_that_keeps_the_lease_is_not_held_by_it(service, monkeypatch):
     """An export flush keeps the lease and waits for the store thread, so a read neither waits for it nor is refused."""
-    monkeypatch.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
-    with held_handoff(service):
+    # Short for the read only: the fixture's stop budgets its whole release with this timeout.
+    with held_handoff(service), monkeypatch.context() as short:
+        short.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
         entry = time.monotonic()
         assert titles(service.root, CID) == ["Canonical"]
         assert time.monotonic() - entry < 1.5

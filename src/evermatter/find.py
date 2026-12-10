@@ -9650,9 +9650,10 @@ def borrow_preview_resolver(vault_root: Path):
     if live is not None and (live[1] is None or live[3] is not None):
         return None
     if live is None:
-        # A busy registry says nothing. A cold cache still needs its build, which takes the checkpoint
-        # with a blocking read and builds nothing while changes are pending; a resident one is retried.
-        if _RESOLVER_CACHE.get(root) is None:
+        # A busy registry says nothing. A cold or uncertified cache still needs its build, which takes the
+        # checkpoint with a blocking read and builds nothing while changes are pending; a certified one
+        # is retried. Presence reads only: a build holds the resolver lock for the whole vault.
+        if _RESOLVER_CACHE.get(root) is None or _RESOLVER_CHECKPOINTS.get(root) is None:
             _schedule_query_resolver_rebuild(root, require_checkpoint=True)
         return None
     if not _RESOLVER_LOCK.acquire(blocking=False):
