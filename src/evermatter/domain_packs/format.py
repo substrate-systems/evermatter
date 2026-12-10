@@ -194,10 +194,10 @@ def _too_large(path: str) -> PackError:
 
 def check_identity(pack_id: str, version: str) -> None:
     # Invalid request text can look like a vault path to terminal redaction.
-    if not symbols.SLUG.match(pack_id):
+    if not symbols.SLUG.fullmatch(pack_id):
         raise PackError("PACK_MANIFEST_INVALID", "The pack id must be a lowercase slug.",
                         "Use lowercase words joined by hyphens, such as reading-list.", key="id")
-    if not SEMVER.match(version):
+    if not SEMVER.fullmatch(version):
         raise PackError("PACK_MANIFEST_INVALID", "The pack version must be a semantic version.",
                         "Use three numbers joined by dots, such as 1.0.0.", key="version")
 
@@ -516,7 +516,13 @@ def parse_capabilities(raw: object) -> tuple[Capability, ...]:
 
 
 def check_capability_skills(capabilities: tuple[Capability, ...], skills: set[str]) -> None:
-    for position, capability in enumerate(capabilities, start=1):
-        if any(target not in skills for target in capability.used_by):
-            raise PackError("PACK_CAPABILITY_INVALID", f"Capability {position} names a skill outside the pack.",
-                            "Name only skill parts in used_by.")
+    for capability_position, capability in enumerate(capabilities, start=1):
+        for used_by_position, target in enumerate(capability.used_by, start=1):
+            if target not in skills:
+                # Positions identify the input without making the terminal resolve its rejected value.
+                raise PackError(
+                    "PACK_CAPABILITY_INVALID",
+                    f"Capability {capability_position} needs a skill part for used_by entry {used_by_position}.",
+                    "Name only skill parts in used_by.",
+                    capability_position=capability_position, used_by_position=used_by_position,
+                )

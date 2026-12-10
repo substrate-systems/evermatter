@@ -607,8 +607,11 @@ def test_export_command_keeps_an_unreadable_manifest_bounded_and_its_refusal_uni
     pytest.param("note-pack", {SKILL_PAGE: []}, "PACK_EXPORT_SELECTION_INVALID", id="field"),
     pytest.param("note-pack", {"collections": [SKILL_PAGE, {}]}, "PACK_EXPORT_SELECTION_INVALID", id="malformed-part"),
     pytest.param("SKILL.md", {"skills": [SKILL_PAGE]}, "PACK_MANIFEST_INVALID", id="pack-id"),
+    pytest.param("note-pack\n", {"skills": [SKILL_PAGE]}, "PACK_MANIFEST_INVALID", id="pack-id-newline"),
     pytest.param("note-pack", {"skills": [SKILL_PAGE], "version": "SKILL.md"}, "PACK_MANIFEST_INVALID", id="version"),
+    pytest.param("note-pack", {"skills": [SKILL_PAGE], "version": "1.0.0\n"}, "PACK_MANIFEST_INVALID", id="version-newline"),
     pytest.param("note-pack", {"skills": [{"ref": SKILL_PAGE, "id": "SKILL.md"}]}, "PACK_PART_INVALID", id="part-id"),
+    pytest.param("note-pack", {"skills": [{"ref": SKILL_PAGE, "id": "keeper\n"}]}, "PACK_PART_INVALID", id="part-id-newline"),
     pytest.param("note-pack", {"skills": [SKILL_PAGE], "capabilities": [{"id": "SKILL.md"}]},
                  "PACK_CAPABILITY_INVALID", id="incomplete-capability"),
     pytest.param("note-pack", {"skills": [SKILL_PAGE], "capabilities": [{
@@ -635,6 +638,7 @@ def test_invalid_export_metadata_returns_a_structured_refusal_without_reopening_
 
     assert error.value.code == code
     assert not full_reads
+    assert not any((vault / EXPORT_ZIP).parent.glob("*.zip"))
 
 
 def test_export_reads_a_collection_manifest_from_one_bounded_snapshot(vault, tmp_path, monkeypatch):

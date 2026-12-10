@@ -151,7 +151,7 @@ def _selections(items: Sequence[object], field: str) -> list[tuple[str, str]]:
         if not isinstance(reference, str) or not reference.strip() or not isinstance(part_id, str):
             raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Entry {position} in {field} needs a reference and optional id as text.",
                             "Pass a reference or a mapping with ref and optional id.")
-        if part_id and not symbols.SLUG.match(part_id):
+        if part_id and not symbols.SLUG.fullmatch(part_id):
             raise PackError("PACK_PART_INVALID", f"Entry {position} in {field} has an invalid part id.",
                             "Use lowercase words joined by hyphens.")
         selections.append((reference, part_id))
