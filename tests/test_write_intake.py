@@ -2032,10 +2032,13 @@ def test_another_sign_ins_identical_call_meets_a_read_first_save_and_runs_nothin
     assert row["status"] == "blocked"
 
 
-def test_a_queued_record_edit_whose_answer_was_lost_ends_applied_when_the_record_holds_its_values(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("earlier_claim_open", [False, True])
+def test_a_matching_record_settles_an_uncertain_queued_edit_only_after_its_claim_stops(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, earlier_claim_open,
 ) -> None:
-    """Defect: an edit that had landed was named "not confirmed" because only its answer was lost (task 4.1)."""
+    """A matching value can prove a finished save, but an open claim could still write."""
+    from evermatter import write_intake_unknown
+
     _writer, holder = managers
     collection = _ledger_declaring_a_status(vault)
     guards, _row_id = _record_a_draft_entry(vault, collection)
@@ -2050,9 +2053,19 @@ def test_a_queued_record_edit_whose_answer_was_lost_ends_applied_when_the_record
         return answer
 
     monkeypatch.setattr(write_intake, "invoke_in_background", landed_but_unanswered)
+    if earlier_claim_open:
+        monkeypatch.setattr(write_intake_unknown, "stands", lambda *_args: ("open", None))
     with _Hold(holder, vault):
         ref = _send(record, vault, published)["queued_write"]["ref"]
 
+    if earlier_claim_open:
+        unresolved = _wait_for_state(vault, ref, "failed")
+        assert unresolved["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN", unresolved
+        matching = _send(record, vault, {"action": "query", "collection": collection})["rows"]
+        assert matching[0]["status"] == "published"
+        resent = _send(record, vault, published)
+        assert resent["state"] == "applying" and resent["committed"] is None, resent
+        return
     _wait_for_state(vault, ref, "applied")
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         (outcome,) = conn.execute("SELECT outcome FROM intake WHERE id = ?",

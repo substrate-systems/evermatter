@@ -237,7 +237,7 @@ A Cloud cell gets the same next step, the same resend, the same read-first line 
 ## Load
 
 - A save that meets no retained row reads nothing more. The uncontended path adds no read.
-- An identical call of an unresolved row reads that row, as today, with three more columns. A row with a claim that may still commit adds one point read of the idempotency store. An identical call or a `superseded` settlement that meets an unclassified row parses that row's arguments once, up to 4 MiB, on that path only.
+- An identical call of an unresolved row reads that row, as today, with three more columns. Claim checks at resend or replay take up to two point reads of the idempotency store. An identical call or a `superseded` settlement that meets an unclassified row parses that row's arguments once, up to 4 MiB, on that path only.
 - An unknown terminal of a call that the intake can keep adds up to three indexed intake reads. Two seek by the claim's key, and one reads the call over the claim's client registration. A verified family can also need an indexed alias lookup for each of the at most 65 kept candidates. The path writes nothing beyond the new attempt.
 - A reply reads `read_first` and `read_first_at` with each row that it names: at most five in `unsettled_writes` and five in the notice. It parses no stored arguments, so read-first adds two integer columns to the 100 ms read.
 - The classification at write time works on arguments that are already in memory.
