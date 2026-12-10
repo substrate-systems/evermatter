@@ -8910,7 +8910,12 @@ def frontmatter_line_break(text: str, match: re.Match[str]) -> str:
 
 
 def parse_frontmatter(
-    text: str, *, strict: bool = False, custody: bool = False, allow_merge_overrides: bool = False
+    text: str,
+    *,
+    strict: bool = False,
+    custody: bool = False,
+    allow_merge_overrides: bool = False,
+    reject_invalid_values: bool = False,
 ) -> tuple[dict[str, Any], str, str | None]:
     """Split a markdown file into (frontmatter_dict, body, frontmatter_text).
 
@@ -8923,6 +8928,7 @@ def parse_frontmatter(
     plain note, so one stray note never blocks a vault-wide write.
 
     `allow_merge_overrides` checks authored keys before a merge expands them in ordinary strict reads.
+    `reject_invalid_values` keeps a constructor failure distinct from an empty mapping for admission readers.
     """
     strict = strict or custody
     m = _FM_PATTERN.match(text)
@@ -8953,11 +8959,15 @@ def parse_frontmatter(
                 "DUPLICATE_FRONTMATTER_KEY", "frontmatter contains a duplicate key"
             ) from error
         fm = {}
-    except FRONTMATTER_PARSE_ERRORS as error:
+    except yaml.YAMLError as error:
         if strict:
             raise FrontmatterError(
                 "INVALID_FRONTMATTER", "frontmatter is not valid safe YAML"
             ) from error
+        fm = {}
+    except FRONTMATTER_PARSE_ERRORS as error:
+        if strict or reject_invalid_values:
+            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter is not valid safe YAML") from error
         fm = {}
     fm = fm or {}
     if not isinstance(fm, dict):

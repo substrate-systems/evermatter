@@ -107,7 +107,7 @@ def test_strict_frontmatter_rejects_duplicate_keys_without_weakening_legacy_pars
 @pytest.mark.parametrize(
     "value",
     ["2026-02-30", "!!int ''", "!!timestamp later"],
-    ids=["ValueError", "LookupError", "AttributeError"],
+    ids=["ValueError", "IndexError", "AttributeError"],
 )
 def test_a_frontmatter_value_yaml_cannot_construct_is_invalid_frontmatter_to_both_page_parsers(
     tmp_path: Path, value: str

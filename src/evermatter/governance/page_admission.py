@@ -65,7 +65,8 @@ def scope_reading(path: str, raw: bytes, page: ParsedPage | None) -> tuple[tuple
     if page is None:
         return None, "not_markdown"
     try:
-        frontmatter, _, _ = vault.parse_frontmatter(raw.decode("utf-8"))
+        # Indexing can recover from invalid values. Admission still needs proof that the raw metadata can be read.
+        frontmatter, _, _ = vault.parse_frontmatter(raw.decode("utf-8"), reject_invalid_values=True)
     except (UnicodeDecodeError, vault.FrontmatterError):
         return None, "unreadable_frontmatter"
     # Custody reads raw bytes; normalized Markdown must agree before it can prove any claim absent.

@@ -176,21 +176,25 @@ def is_text(root: Path, file: FolderFile) -> bool:
     the file's size or modification time moves.
     """
     try:
-        return sniff_text(root, file)
+        return sniff_text(root, file, verify_open=False)
     except reserved_paths.ReservedPathLeafError:
         return True
 
 
-def sniff_text(root: Path, file: FolderFile) -> bool:
+def sniff_text(root: Path, file: FolderFile, *, verify_open: bool = True) -> bool:
     """Check a bounded prefix. Report a vault file-layer error to the caller."""
     key = (str(root), file.ref)
     with _LOCK:
         known = _TEXT.get(key)
         if known is not None:
             _TEXT.move_to_end(key)
-    if known is not None and known[:2] == (file.size, file.modified):
-        return known[2]
+    cached_text = known[2] if known is not None and known[:2] == (file.size, file.modified) else None
+    if cached_text is not None and not verify_open:
+        return cached_text
     with reserved_paths.open_generic_binary(root, file.ref) as source:
+        # Unchanged bytes can still be unreadable. Inspection must open the file even on a text-cache hit.
+        if cached_text is not None:
+            return cached_text
         head = source.stream.read(SNIFF_BYTES)
     try:
         # Not final: the cut at `SNIFF_BYTES` may fall inside one character.

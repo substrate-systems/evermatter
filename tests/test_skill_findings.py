@@ -395,6 +395,7 @@ def test_a_skill_with_a_file_the_server_cannot_read_is_withheld_and_its_finding_
     steps = f"{KB}/Skills/zeta/references/steps.md"
     _put_file(skills_vault, steps, b"# Steps\n")
     _refresh(skills_vault)
+    assert _of(skills_vault, skill_findings.WITHHELD) == []
     open_binary = reserved_paths.open_generic_binary
     read = skill_serving.read
 
@@ -414,6 +415,29 @@ def test_a_skill_with_a_file_the_server_cannot_read_is_withheld_and_its_finding_
         f"{KB}/Skills/zeta/SKILL.md", skill_serving.UNREADABLE, ["references/steps.md"],
     )
     assert "zeta" not in _listed(skills_vault) and "alpha" in _listed(skills_vault)
+
+
+def test_a_file_removed_while_inspection_opens_it_leaves_partial_coverage(skills_vault, monkeypatch):
+    skill = f"{KB}/Skills/zeta/SKILL.md"
+    steps = f"{KB}/Skills/zeta/references/steps.md"
+    _put_file(skills_vault, steps, b"# Steps\n")
+    _refresh(skills_vault)
+    open_binary = reserved_paths.open_generic_binary
+
+    @contextmanager
+    def remove_on_open(root, ref, **kwargs):
+        if ref == steps:
+            (root / ref).unlink(missing_ok=True)
+        with open_binary(root, ref, **kwargs) as source:
+            yield source
+
+    monkeypatch.setattr(reserved_paths, "open_generic_binary", remove_on_open)
+    findings, coverage, _ = skill_findings.check(skills_vault)
+
+    skipped = [finding for finding in findings if finding.meta["class"] == skill_findings.NOT_CHECKED]
+    assert coverage == "partial"
+    assert [finding.path for finding in skipped] == [skill]
+    assert "zeta" in _listed(skills_vault)
 
 
 def test_an_impossible_date_gets_a_frontmatter_finding_instead_of_missing_fields(skills_vault):

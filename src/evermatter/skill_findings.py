@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -76,20 +77,29 @@ def check(vault_root: Path) -> tuple[list[AuditFinding], str, dict[str, Any] | N
             return [], "unknown", None
         pending = catalogue.pending()
         rows = [row for row in catalogue.skill_file_rows() if row[0] not in pending and vault_skills.is_skill_file(row[0])]
-        behind = sorted(path for path in pending if vault_skills.is_skill_file(path))
+        behind = {path for path in pending if vault_skills.is_skill_file(path)}
     finally:
         catalogue.close()
     skills = [(path, name, lifecycle_class) for path, name, lifecycle_class in rows if name]
     live = [(path, name) for path, name, lifecycle_class in skills if not vault_skills.switched_off(lifecycle_class)]
     hidden = [path for path, _name, lifecycle_class in skills if vault_skills.switched_off(lifecycle_class)]
-    kinds = {
-        **_page_findings(root, (path for path, name, _class in rows if not name)),
-        DUPLICATE_NAME: _duplicate_names(live),
-        INVALID_NAME: _invalid_names(live),
-        LONG_DESCRIPTION: _long_descriptions(root, live),
-        **_folder_limits(root, live),
-        BROKEN_LINK: _broken_links(root, live, {path: lifecycle_class for path, _name, lifecycle_class in skills}),
-    }
+    from .vault_store import mode, read
+
+    with ExitStack() as scope:
+        scope.enter_context(read.request_snapshot(root, holder=CATEGORY))
+        if mode.store_mode_for_reads(root):
+            view = scope.enter_context(read.snapshot(root))
+            # Skill-only inspection skips the corpus scan. Batch its guarded page reads in this same view.
+            checked_paths = (path for path, name, state in rows if not name or not vault_skills.switched_off(state))
+            scope.enter_context(view.prefetch(checked_paths, max_bytes=skill_files.SERVED_MAX_BYTES))
+        kinds = {
+            **_page_findings(root, (path for path, name, _class in rows if not name), behind),
+            DUPLICATE_NAME: _duplicate_names(live),
+            INVALID_NAME: _invalid_names(live),
+            LONG_DESCRIPTION: _long_descriptions(root, live),
+            **_folder_limits(root, live, behind),
+            BROKEN_LINK: _broken_links(root, live, {path: lifecycle_class for path, _name, lifecycle_class in skills}),
+        }
     findings: list[AuditFinding] = []
     complete = not behind
     for kind, found in kinds.items():
@@ -102,20 +112,22 @@ def check(vault_root: Path) -> tuple[list[AuditFinding], str, dict[str, Any] | N
                 meta={"class": OMITTED, "kind": kind, "omitted": len(found) - PER_KIND},
             ))
     if behind:
+        paths = sorted(behind)
         findings.append(AuditFinding(
-            category=CATEGORY, severity="info", path=behind[0],
-            detail=f"{len(behind)} skill pages changed since the catalogue last read them, so they are not checked yet.",
-            paths=behind[:_SHOWN], meta={"class": NOT_CHECKED, "not_checked": len(behind)},
+            category=CATEGORY, severity="info", path=paths[0],
+            detail=f"{len(paths)} skills changed before inspection could complete. Run the check again.",
+            paths=paths[:_SHOWN], meta={"class": NOT_CHECKED, "not_checked": len(paths)},
         ))
     return findings, "complete" if complete else "partial", _switched_off(hidden) if hidden else None
 
 
-def _page_findings(root: Path, paths: Iterable[str]) -> dict[str, list[AuditFinding]]:
+def _page_findings(root: Path, paths: Iterable[str], behind: set[str]) -> dict[str, list[AuditFinding]]:
     found = {INVALID_FRONTMATTER: [], MISSING_FIELDS: []}
     for path in paths:
         request_budget.checkpoint()
         page = find_corpus.CACHE.get(root / path, root)
         if page is None:
+            behind.add(path)
             continue
         if not page.frontmatter_valid:
             found[INVALID_FRONTMATTER].append(AuditFinding(
@@ -131,6 +143,8 @@ def _page_findings(root: Path, paths: Iterable[str]) -> dict[str, list[AuditFind
                 proposed_fix="Give the page a text name and a text description in its frontmatter.",
                 meta={"class": MISSING_FIELDS},
             ))
+        else:
+            behind.add(path)
     return found
 
 
@@ -200,7 +214,7 @@ def _long_descriptions(root: Path, live: list[tuple[str, str]]) -> list[AuditFin
     return found
 
 
-def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[AuditFinding]]:
+def _folder_limits(root: Path, live: list[tuple[str, str]], behind: set[str]) -> dict[str, list[AuditFinding]]:
     """Folder findings and the estimated per-server count of skills this server lists.
 
     The per-server count leaves out the live skills the extension never lists for a name outside the format, a name
@@ -249,12 +263,14 @@ def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[Au
                 elif page.frontmatter.get("name") != name or not isinstance(page.frontmatter.get("description"), str):
                     # The current page no longer matches the catalogue row.
                     unlisted.add(path)
+                    behind.add(path)
                     continue
                 else:
                     withheld = _client_findings(root, path, listed.files, limits, found[CLIENT_LIMIT])
             except reserved_paths.ReservedPathLeafError:
                 # The read found a changed path. The next audit checks the new version.
                 unlisted.add(path)
+                behind.add(path)
                 continue
             if withheld is not None:
                 unlisted.add(path)
