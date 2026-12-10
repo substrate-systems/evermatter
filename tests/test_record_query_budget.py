@@ -151,9 +151,9 @@ def test_a_plain_browse_omits_declared_long_text_and_every_other_selection_keeps
     assert "exact_text" in sorted_["rows"][0]
 
 
-# Sized just under one page. Every result also carries the serverInfo stamp with the packaged icon,
-# so a larger icon.svg shrinks the room left for rows and these sizes move with it.
-@pytest.mark.parametrize("repetitions", [(7050,), (3300, 3300)])
+# Each case fits the page whole only when no cursor is reserved, so it must sit in that narrow window.
+# Every result carries the serverInfo stamp with the packaged icon, so a change to icon.svg moves the window.
+@pytest.mark.parametrize("repetitions", [(7095,), (3380, 3380)])
 def test_rows_that_fit_share_a_whole_page_even_if_the_estimate_reserves_a_cursor(build, repetitions) -> None:
     entries = [_entry(f"entry-{index}", "a " * count) for index, count in enumerate(repetitions)]
 
