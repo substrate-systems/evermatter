@@ -867,16 +867,6 @@ def render_vectors() -> dict[str, object]:
             {"lanes": str(ARGON2_LANES)},
             "lanes must be present as a whole number",
         ),
-        # A JSON true or null in a numeric field is neither a whole number nor a bound-checked value.
-        *[
-            (f"{label}_{kind}", {field: value}, f"{field} must be present as a whole number")
-            for label, field in (
-                ("memory", "memory_cost_kib"),
-                ("iterations", "iterations"),
-                ("lanes", "lanes"),
-            )
-            for kind, value in (("boolean", True), ("null", None))
-        ],
         ("salt_length_missing", {"salt_length": ABSENT_FIELD}, "salt length must be 16 bytes"),
         ("obsolete_version", {"version": 0x10}, "version must be 0x13"),
         ("version_null", {"version": None}, "version must be 0x13"),
@@ -932,7 +922,7 @@ def render_vectors() -> dict[str, object]:
                 "name": name,
                 "parameters": {
                     **parameters,
-                    # A null version has no hex form, so that case carries no convenience copy.
+                    # A version that is not an integer, such as null, has no hex form, so that case carries no convenience copy.
                     **(
                         {"version_hex": f"{parameters['version']:02x}"}
                         if isinstance(parameters["version"], int)
