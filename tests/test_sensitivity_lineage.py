@@ -485,3 +485,25 @@ def test_the_owner_reads_items_whose_classes_the_store_cannot_prove_in_a_served_
     assert {path for path, level in levels.items() if level < egress.RELEASE_FLOOR} == set()
     assert withheld_from_external(served, [unregistered, SUMMARY, OPEN]) == {unregistered, SUMMARY}
 
+
+def test_a_fenced_records_writer_writes_a_row_that_holds_no_class(served, writer, tmp_path, monkeypatch):  # noqa: F811
+    """Defect: a client that the host fences from the health scope and lets write the collection is refused its own
+    new row, because the row's classes stay unproven until the store thread's row tick derives them."""
+    from granted_writer import grant_writer
+    from test_collection_store_writer import CID
+
+    from evermatter.governance import connector_boundary
+    from evermatter.governance.principal import OWNER_AUDIENCE
+
+    secret = "01ARZ3NDEKTSV4RRFFQ69G5FAV"  # the scope that `restrict_external` writes
+    restrict_external(served, HEALTH)
+    recorder = grant_writer(served, tmp_path, monkeypatch, writable_paths=["Records/**"],
+                            capture_paths=["Knowledge Base/Records"], protected=[secret])(OWNER_AUDIENCE)
+    settle_lineage(served, writer)  # every stored row is proven, so only the new row can be unproven
+    assert connector_boundary.write_ceiling(served, recorder) is not None, "the fence must confine the recorder"
+    assert egress.caller_restricted(served, principal=recorder)
+
+    with request_scope(recorder):
+        appended = writer.append_record(CID, item={"title": "Harbour follow-up"}, item_key=FOLLOW_UP, why="capture")
+
+    assert appended["outcome"] == "committed"
