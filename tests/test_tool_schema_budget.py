@@ -144,8 +144,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # project anchors and map refs there. The total rounds the merged wire up to 10.
 # `create_note.content` and `add_observation.text` carry the one sentence that tells a client with no skill to wikilink
 # each identity a text names and to create the Entity of the one it is about, 194 B each (teach-linking-on-public-writes);
-# the total and the `create_note` ceiling round the measured wire up to 10.
-TOTAL_BUDGET = 37_240
+# the total and the `create_note` and `add_observation` ceilings round the measured wire up to 10.
+TOTAL_BUDGET = 37_630
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
