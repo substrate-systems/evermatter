@@ -248,7 +248,7 @@ The record proves that a received event exists and when the shipper went silent.
 
 ### Requirement: Tenants see the operator access the record received
 
-The platform SHALL derive each cell's access log from the access record into the control database.
+The platform SHALL derive each cell's received entries from the access record into the control database. A database trigger, not the record, SHALL write the control-database entries below.
 The control plane SHALL serve it while the cell is locked, stopped or deleted, until the log's retention ends.
 Received entries SHALL appear within ten minutes of receipt. The log SHALL list:
 - every received connect-subresource or Secret event in the cell's namespace;
@@ -256,13 +256,13 @@ Received entries SHALL appear within ten minutes of receipt. The log SHALL list:
 - every break-glass credential issued while the cell ran;
 - every image or configuration change to the component that derives the log;
 - every gap in the record;
-- every owner export, and every operation grant or deletion grant, that the control plane issued for the cell, recorded in the control database when it is issued, an entry that catches mistakes, not a compromised control plane.
+- every owner export, every operation grant signed for an import and every deletion of the cell, each recorded in the control database when it happens, with whether its grant was signed and whether it came through the application, an entry that catches mistakes, not a compromised control plane.
 
-Each entry SHALL give time, identity tier (routine, deploy, admin, or service for a credential that a running service holds), action and target.
+Each received entry SHALL give time, identity tier (routine, deploy, admin, or service for a credential that a running service holds), action and target. Each control-database entry SHALL give its kind, its time and whether its grant was signed, and SHALL say whether it came through the application or was written directly in the database.
 It SHALL show a stated reason only where a content-free structured source supplies one; otherwise the reason SHALL be unavailable.
 It SHALL NOT collect free-text reasons or copy arbitrary annotations into a reason.
 It SHALL NOT contain vault content, and it SHALL render every field as text.
-The log SHALL state that its received entries list what the record received. It SHALL show the control-database entries apart from them, and state their source and that limit. An entry whose issue time the database never recorded SHALL show that the time is unavailable.
+The log SHALL state that its received entries list what the record received. It SHALL show the control-database entries apart from them, and state their source and that limit. Entries that predate the trigger SHALL be filled in from the issuing rows' own times, and a time that the database never recorded SHALL show as unavailable.
 
 #### Scenario: Break-glass exec into a tenant's cell
 
@@ -272,8 +272,8 @@ The log SHALL state that its received entries list what the record received. It 
 
 #### Scenario: Control-plane issuance
 
-- **WHEN** the control plane issues an owner export, an operation grant or a deletion grant for a cell, by any database role
-- **THEN** that cell's access log lists it as issued by the control plane, from the control database, with the limit that it catches mistakes, not a compromised control plane
+- **WHEN** an owner export, an operation grant for an import or a deletion is recorded for a cell
+- **THEN** that cell's access log lists it from the control database, as issued through the application or as written directly in the database, with the limit that it catches mistakes, not a compromised control plane
 - **AND** another tenant's log does not show it
 - **AND** the entry holds no grant token
 

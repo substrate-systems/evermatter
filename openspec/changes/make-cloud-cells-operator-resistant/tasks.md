@@ -31,7 +31,7 @@ These tasks stay open until their named live evidence exists.
 
 - [ ] 3.1 Derive each cell's access log from the record into the control database. Use cellctl's placement history to attribute node sessions, and include image or configuration changes to cellctl. Evidence: a rehearsal break-glass exec appears in that cell's log within ten minutes, and another cell's log does not show it.
 - [ ] 3.2 Serve the log from the control plane (separate repository), including for locked and stopped cells, with every field rendered as text and the received-events limit stated. Evidence: the rendered view on a stopped rehearsal cell, checked in a browser.
-- [ ] 3.3 Add each owner export and grant that the control plane issues for a cell to that cell's access log, from the control database, and state that this entry catches mistakes, not a compromised control plane. Evidence: a rehearsal export and grant appear in that cell's log, and another cell's log does not show them.
+- [ ] 3.3 Add each owner export, each operation grant signed for an import and each deletion of a cell to that cell's access log, from the control database through a trigger, and state that this entry catches mistakes, not a compromised control plane. Evidence: a rehearsal export, import and deletion appear in that cell's log, each marked as issued through the application or written directly, and another cell's log does not show them.
 
 ## 4. Access tiers and presence check
 

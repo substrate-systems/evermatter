@@ -495,7 +495,7 @@ These operations SHALL need a fresh owner session and an unwrap ceremony: leavin
 
 ### Requirement: An unwrap ceremony proves the cell root key
 
-In an unwrap ceremony, the client SHALL unwrap the cell root key with a passkey's PRF output, the unlock password or a code, then sign a platform challenge with the ceremony key pair that HKDF derives from that root. The challenge SHALL be for one use, SHALL expire within minutes, and SHALL bind the cell ID, the session, the operation and a hash of its arguments. The platform SHALL store only the public key and SHALL refuse the operation unless the signature verifies.
+In an unwrap ceremony, the client SHALL unwrap the cell root key with a passkey's PRF output, the unlock password or a code, then sign a challenge of its own choosing with the ceremony key pair that HKDF derives from that root. The platform SHALL hold the challenge by digest, accept it once within minutes, and bind it to the cell ID, the session, the operation and a hash of its arguments. The platform SHALL store only the public key and SHALL refuse the operation unless the signature verifies.
 
 #### Scenario: A replayed ceremony
 
@@ -595,7 +595,7 @@ Enabling the lock on an existing standard cell SHALL need, in the same flow, a f
 
 ### Requirement: An owner with no secret left waits for notice
 
-A re-key, owner export or deletion requested without any secret SHALL run only after a configured wait: 7 days by default, never under 3 days. The platform SHALL notify the owner at the start and end of the wait, by email, in Home and in the cell's replies to assistants. Any unwrap ceremony during the wait SHALL cancel the request. For a re-key, the running cell SHALL provide the export, and the owner's client SHALL mint the new root and save the new codes.
+A re-key, owner export or deletion requested without any secret SHALL run only after a configured wait: 7 days by default, never under 3 days. The wait SHALL start only with a fresh emailed code, and a TOTP check when TOTP is enrolled. The platform SHALL notify the owner at the start, the end and the use, by email, in Home and in the cell's replies to assistants. An unwrap ceremony SHALL cancel the request until it is used. Using a matured wait SHALL need the start factors again.
 
 #### Scenario: Re-key without a secret after the wait
 
@@ -612,6 +612,16 @@ A re-key, owner export or deletion requested without any secret SHALL run only a
 - **WHEN** a passkey, password or code unwrap ceremony completes during the wait
 - **THEN** the pending request is cancelled, and the cell keeps its root, wraps and data
 
+#### Scenario: A session cookie cannot use a matured wait
+
+- **WHEN** a thief who holds only an owner session cookie tries to use a matured wait to export the vault
+- **THEN** the platform refuses, because it asks again for a fresh emailed code and the TOTP check
+
+#### Scenario: The real owner cancels after maturity
+
+- **WHEN** a passkey, password or code unwrap ceremony completes after the wait has matured and before it is used
+- **THEN** the request is cancelled
+
 #### Scenario: The cell locks during the wait
 
 - **WHEN** the cell locks before the export of a re-key without a secret completes
@@ -619,7 +629,7 @@ A re-key, owner export or deletion requested without any secret SHALL run only a
 
 ### Requirement: A locked cell refuses saves and tells the owner
 
-While a tenant-locked cell is `locking` or `locked`, the gateway SHALL refuse a save and SHALL NOT queue it in plaintext. The reply SHALL lead with a sentence that the assistant can repeat to the owner: memory is locked, the save was not kept, and the unlock link. The control plane SHALL email the owner, without content, when the cell locks and again after 24 hours locked.
+While a tenant-locked cell is `locking` or `locked`, the gateway SHALL refuse a save and SHALL NOT queue it in plaintext. The reply SHALL lead with a sentence that the assistant can repeat to the owner: memory is locked, the save was not kept, and the unlock link. The control plane SHALL email the owner, without content, when the cell locks and again after 24 hours locked. The gateway SHALL also refuse saves while the cell's lock state is unknown, and SHALL NOT queue them in plaintext.
 
 #### Scenario: A save while locked
 
