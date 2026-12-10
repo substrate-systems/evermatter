@@ -171,7 +171,7 @@ Warning: a cell that `mediaEngineCellIds` does not name restarts at the deploy a
 1. Record the live cells: `psql "$EXOMEM_CELLCTL_DSN" -At -c "SELECT cell_id FROM exomem_cloud_cells WHERE desired_state <> 'deleted'" | LC_ALL=C sort > /tmp/cells-before.txt`.
 2. Name the cells that the per-cell list misses, once for each engine you will add: `for ENGINE in documents ocr; do LC_ALL=C comm -23 /tmp/cells-before.txt <(helm -n exomem-platform get values exomem-platform -o json | jq -r --arg e "$ENGINE" '.cellctl.mediaEngineCellIds[$e][]?' | LC_ALL=C sort) | sed "s/^/$ENGINE: /"; done`. Expect no output.
 3. If a line appears, add that cell to the engine's per-cell list first, one cell at a time, as in "Switch an engine on for a cell". Then repeat steps 1 and 2.
-4. Record each cell pod's start time: `kubectl get pods --all-namespaces --no-headers -o custom-columns=NS:.metadata.namespace,POD:.metadata.name,START:.status.startTime | grep '^exo-cell-' > /tmp/pods-before.txt`.
+4. Record each cell pod's start time: `kubectl get pods --all-namespaces --no-headers -o custom-columns=NS:.metadata.namespace,POD:.metadata.name,START:.status.startTime | grep -E '^(exo|evm)-cell-' > /tmp/pods-before.txt`.
 5. Choose a time outside the nightly backup window, 02:00-05:00 UTC.
 6. Add the engines to the platform values, for example `mediaEngineFleetDefault: ["documents", "ocr"]`. Keep the per-cell lists. The chart refuses a name that is not an engine.
 7. Deploy the platform chart through its normal release path.

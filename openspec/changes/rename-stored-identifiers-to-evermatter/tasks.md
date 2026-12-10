@@ -31,16 +31,17 @@
 
 ## 6. Cloud infrastructure (D7)
 
-- [ ] 6.1 Keep the exomem.io/ label and annotation domain, and the release.exomem.io API group, and record why in D7. New keys join exomem.io/.
-- [ ] 6.2 Move the image provenance assets to evermatter-image-*, with release recovery reading both prefixes. Keep the exomem-platform release and the installed host unit names, and record why in D7.
+- [x] 6.1 Keep the exomem.io/ label and annotation domain, and the release.exomem.io API group, and record why in D7. New keys join exomem.io/.
+- [x] 6.2 Move the image provenance assets to evermatter-image-*, with release recovery reading both prefixes. Keep the exomem-platform release and the installed host unit names, and record why in D7.
   - [ ] 6.2.1 Move the product and executor metrics to `evermatter_*`: the metrics snapshot restores old names to new ones, and the executor's alert rules read both names for one release. Keep the four `exomem_hosted_scheduler_*` names until a schedules v2.
-  - [ ] 6.2.2 Accept both image-family predicate types in the release verifier, the admission policies and the chart profile, and keep the signer on the old type.
+  - [x] 6.2.2 Accept both image-family predicate types in the release verifier, the admission policies and the chart profile, and keep the signer on the old type.
   - [ ] 6.2.3 Flip the signer to `https://evermatter.ai/attestations/image-family/v1` only when three things hold: the release verifier image that the platform values pin accepts a repeated `--predicate-type`; a real-cluster admission run admits an image whose only attestation carries the new type; and the same commit makes the new type `familyPredicateType` and moves it last in `acceptedFamilyPredicateTypes`.
   - [ ] 6.2.4 After the release that serves `evermatter_executor_*` is live, drop `exomem` from the protected executor alerts' name pattern.
 - [ ] 6.3 Give new namespaces, secrets and cellctl tables the new name, and leave existing ones unchanged.
   - [x] 6.3.1 Make every reader of a cell namespace accept `exo-cell-` and `evm-cell-`: cellctl, the key custodian, the protected executor, the chart's admission, break-glass, operator-access and network policies, and the restore and node tooling.
   - [ ] 6.3.2 Store each cell's namespace name in an observed column written before its first namespace apply (Substrate migration and grant), use it at every cellctl create and lookup site, then fill `exo-cell-` into every empty row once that cellctl is live and while the setting is still off.
   - [ ] 6.3.3 Move the memory-health template, the operator runbooks and the rehearsal harness to the stored name, and document `IDENTITY_CONFLICT`.
+    The key custody namespace count and the media pod listing read both prefixes. The per-cell commands that name `exo-cell-$CELL_ID` in the dedicated-host, node-loss, operator-access, operator-import, operator-restore and media-edge runbooks move to the stored name.
   - [ ] 6.3.4 Rehearse a full `evm-cell-` lifecycle, then turn the setting on.
 
 ## 7. Compatibility window (optional for archive)
