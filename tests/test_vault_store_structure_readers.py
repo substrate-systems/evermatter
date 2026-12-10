@@ -16,7 +16,7 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 
-from evermatter import access, commands, find, overview, semantic_census
+from evermatter import access, commands, context_refs, find, overview, semantic_census
 from evermatter.collection_store import preview
 from evermatter.file_watcher import FileWatcher
 from evermatter.governance import artifact_census, egress, trusted_views
@@ -1075,8 +1075,10 @@ def test_a_restricted_listing_checks_case_only_renames_in_one_store_batch(stored
     restrict_external(stored_root, 'tags: ["secret"]')
     bound = preview._BOUND.get()[1]
     renamed = {f"Insights/Brief {n}.md": f"Insights/BRIEF {n}.md" for n in range(4)}
-    entries = [f"- 2026-01-01 — [[{path.removesuffix('.md')}]]\n" for path in renamed.values()]
-    index = ("# Index\n\n## Recent activity\n\n" + "".join(entries)).encode()
+    names = [path.removesuffix(".md") for path in renamed.values()]
+    entries = [f"- 2026-01-01 — [[{name}]]\n" for name in names]
+    authored = (names[0], context_refs.vault_ref(names[1]), context_refs.source_ref(names[2]), names[3])
+    index = ("# Index\n\n## Recent activity\n\n" + "".join(f"- 2026-01-01 — [[{name}]]\n" for name in authored)).encode()
     write.commit(bound, write.StoreChange(
         write.Origin.GOVERNED, "test", puts=(
             *(write.PagePut(new, b"# Brief\n") for new in renamed.values()), write.PagePut("index.md", index),

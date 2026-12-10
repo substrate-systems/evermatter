@@ -8895,6 +8895,11 @@ def _literal_path(token: str) -> str:
     return token.replace("\\", "/").strip().strip("/")
 
 
+def _context_path(token: str) -> str:
+    encoded = context_refs.encoded_path(token)
+    return token if encoded is None else unquote(encoded)
+
+
 def _markdown_path(path: str) -> str:
     suffix = obsidian_links.MARKDOWN_SUFFIX
     return path if path.lower().endswith(suffix) else path + suffix
@@ -9018,7 +9023,7 @@ class _ArtifactReferenceGate:
 
         if read.request_memo(self.vault_root) is None:
             return  # Only the release request's own snapshot can establish store absence.
-        seen: set[str] = set()
+        tokens: set[str] = set()
         for text in texts:
             if "[[" not in text:
                 continue  # The wikilink grammar fixes this opening delimiter.
@@ -9027,18 +9032,20 @@ class _ArtifactReferenceGate:
                 return
             for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text):
                 page, wikilink = self._unwrap(match.group())
-                token = _literal_path(page)
-                if not wikilink or not token or token in seen:
+                if not wikilink:
                     continue
+                authored = _context_path(page)
+                tokens.update((_literal_path(authored), _literal_path(unquote(authored))))
                 request_budget.checkpoint()
-                seen.add(token)
-                for path in (f"{self.link_root}{token}", self._legacy_spelling(token)):
-                    if path is None:
-                        continue
-                    names = (_markdown_path(path), path) if obsidian_links.names_attachment(token) else (_markdown_path(path),)
-                    for name in names:
-                        if self._exact_paths(self.census.paths(held_fs.vault_name_key(name)), name) - {name}:
-                            self._directly_named(name)
+        tokens.discard("")
+        for token in tokens:
+            for path in (f"{self.link_root}{token}", self._legacy_spelling(token)):
+                if path is None:
+                    continue
+                names = (_markdown_path(path), path) if obsidian_links.names_attachment(token) else (_markdown_path(path),)
+                for name in names:
+                    if self._exact_paths(self.census.paths(held_fs.vault_name_key(name)), name) - {name}:
+                        self._directly_named(name)
         retired = {path for disk in self._directly.values() if disk is not None for path in disk.retired}
         if retired:
             self._confirmed_retired = frozenset(retired - artifact_census.stored_paths(self.vault_root, retired))
@@ -9204,8 +9211,8 @@ class _ArtifactReferenceGate:
             if len(paths) != 1:
                 return ()
             token = paths[0]
-        elif (encoded := context_refs.encoded_path(token)) is not None:
-            token = unquote(encoded)
+        else:
+            token = _context_path(token)
         authored = token
         if not wikilink or legacy_wikilink:
             token = unquote(token)
