@@ -1981,10 +1981,10 @@ async def _serve_session_create(
 
 
 async def _serve_upload_session(
-    vault_root: Path, request: Request, *, session_max_bytes: int, cloud: bool = False
+    vault_root: Path, request: Request, *, session_max_bytes: int, source_lifecycle: lifecycle.ReceiptLifecycle,
+    cloud: bool = False,
 ) -> Response:
     """HEAD/PATCH/GET/DELETE on one session after its caller's credential or proof check."""
-    source_lifecycle = lifecycle.ReceiptLifecycle(vault_root)
     commit = functools.partial(commit_session, vault_root)
     if request.method != "GET" and (refused := _tus_version_refused(request)) is not None:
         return refused
@@ -2105,6 +2105,8 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
     from . import cloud_cell, cloud_origin
 
     session_max_bytes = upload_sessions.max_bytes_from_env()
+    # One per route: its proof is computed in the background and cached, so a per-request instance never answers.
+    source_lifecycle = lifecycle.ReceiptLifecycle(vault_root)
 
     def _read_only() -> JSONResponse:
         return JSONResponse(
@@ -2148,7 +2150,9 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
         if cloud_cell.cloud_read_only_enabled():
             return _read_only()
         with cloud_origin.bound(request_origin):
-            return await _serve_upload_session(vault_root, request, session_max_bytes=session_max_bytes, cloud=True)
+            return await _serve_upload_session(
+                vault_root, request, session_max_bytes=session_max_bytes, source_lifecycle=source_lifecycle, cloud=True,
+            )
 
 
 def register_transfer_routes(
@@ -2159,6 +2163,8 @@ def register_transfer_routes(
 ) -> TransferConfig:
     """Register /upload and /download routes and return their config."""
     config = load_transfer_config()
+    # One per route: its proof is computed in the background and cached, so a per-request instance never answers.
+    source_lifecycle = lifecycle.ReceiptLifecycle(vault_root)
     artifact_recovery.install_log_redaction()
 
     def _upload_lane(request: Request) -> str:
@@ -2506,7 +2512,9 @@ def register_transfer_routes(
     async def _upload_session(request: Request) -> Response:
         if request.method == "OPTIONS":
             return _tus_options(session_max_bytes)
-        return await _serve_upload_session(vault_root, request, session_max_bytes=session_max_bytes)
+        return await _serve_upload_session(
+            vault_root, request, session_max_bytes=session_max_bytes, source_lifecycle=source_lifecycle,
+        )
 
     @mcp_app.custom_route("/upload/send", methods=["GET"])
     async def _upload_send_page(request: Request) -> HTMLResponse:
