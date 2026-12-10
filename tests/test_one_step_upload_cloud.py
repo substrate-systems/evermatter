@@ -183,9 +183,10 @@ def test_a_held_file_answers_202_through_the_gateway_and_the_line_says_so(cell, 
 
     assert rc != 0
     lines = output.splitlines()
-    assert lines[:2] == ["Not saved: the store refused this file. The file is held for now, so it can still be saved.",
+    assert lines[:2] == ["Not saved: the store refused this file. The file is kept, so it can still be saved.",
                          READ_STATUS], output
-    assert "save_source with this `file` in `files`" in lines[2], output
+    # The kept row is the one redeem path; the held file's own save is not offered beside it.
+    assert "review.redeem_save" in lines[2] and "save_source with this" not in output, output
 
 
 def _answering_gateway(status: int, headers: dict):

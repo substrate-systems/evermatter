@@ -2038,12 +2038,13 @@ def test_the_last_refused_send_records_its_code(upload_env):
 
 
 def test_a_failed_arrival_save_leaves_a_held_status_with_the_handle(upload_env, monkeypatch):
+    """A fault with no code keeps no input row, so the held file is the one redeem path."""
 
     _, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)
 
     def fail(*_args, **_kwargs):
-        raise ValueError("PRESERVE_REFUSED: not today")
+        raise OSError("the disk is full")
 
     _replace_leaf(monkeypatch, "preserve_artifacts", fail)
     sent = _post(upload_env, ticket, lane="evidence")
