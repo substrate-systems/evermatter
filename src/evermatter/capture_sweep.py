@@ -415,13 +415,8 @@ def entity_candidate(
         self_path = str(getattr(page_state, "path", "") or "")
         # A name already linked before this write is no new transition, however
         # the graph's own dependency row for this page reads right now.
-        is_path = _path_check(corpus, visible)
         candidates = list(
-            _unpaged_links(
-                links, corpus, visible, registry,
-                previous=_linked_identities(previous_page_state, is_path),
-                is_path=is_path,
-            )
+            _unpaged_links(links, corpus, visible, registry, previous_state=previous_page_state)
         )
         dismissed = _dismissed_referents(Path(vault_root), [name for name, _link in candidates])
         candidates = [(name, link) for name, link in candidates if name not in dismissed]
@@ -487,36 +482,41 @@ def _unpaged_links(
     visible: Callable[[str], bool] | None,
     registry: Any,
     *,
-    previous: frozenset[str] = frozenset(),
-    is_path: Callable[[str], bool] | None = None,
+    previous_state: Any = None,
 ) -> Iterator[tuple[str, Any]]:
     """The `(identity, link)` of each bare wikilink that names nothing the writer can see.
 
     The one definition of an unpaged name that `hints()`, `entity_candidate()` and
-    `undeclared_referents()` share: parsed with `entity_recurrence`, resolved against
-    the preflight's corpus context in the writer's own view (a page the writer may not
-    see leaves the name unpaged), and absent from the active entity registry. `previous`
-    holds the identities the page already linked before this write; each is skipped.
+    `undeclared_referents()` share: resolved against the preflight's corpus context in
+    the writer's own view (a page the writer may not see leaves the name unpaged), parsed
+    with `entity_recurrence`, and absent from the active entity registry. Each identity
+    the page already linked in `previous_state`, its state before this write, is skipped.
     """
     from . import entity_recurrence, semantic_contract
 
-    if is_path is None:
-        is_path = _path_check(corpus, visible)
+    is_path = _path_check(corpus, visible)
+    previous: frozenset[str] | None = None
     seen: set[str] = set()
     for raw_target, _line in links:
-        link = entity_recurrence.parse_link(raw_target, is_path)
-        if link is None or not 0 < len(link.name) <= MAX_MENTION_CHARS:
-            continue
-        identity = entity_recurrence.identity_key(link.name)
-        if not identity or identity in seen:
-            continue
-        seen.add(identity)
-        if identity in previous:
-            continue
+        # Resolved before it is parsed: only an unresolved slashed link asks the folder check,
+        # so a write whose links all name pages never builds the folder index.
         resolution = semantic_contract._resolve_reference_wikilink_from_context(
             corpus, raw_target, visible
         )
         if resolution.status != "unresolved":
+            continue
+        link = entity_recurrence.parse_link(raw_target, is_path)
+        if link is None or not 0 < len(link.name) <= MAX_MENTION_CHARS:
+            continue
+        # A slashed title once keyed on its last segment; a name dismissed under that key is
+        # offered once more, accepted: the old key may be another name's own dismissal.
+        identity = entity_recurrence.identity_key(link.name)
+        if not identity or identity in seen:
+            continue
+        seen.add(identity)
+        if previous is None:
+            previous = _linked_identities(previous_state, is_path)
+        if identity in previous:
             continue
         if registry is not None and registry.resolves(identity):
             continue
@@ -597,7 +597,6 @@ def undeclared_referents(
         root = Path(vault_root)
         visible = writer_link_visibility(root)
         registry = _registry_index(corpus, visible)
-        is_path = _path_check(corpus, visible)
         covered = {
             entity_recurrence.identity_key(str(item.get("name") or ""))
             for item in (candidate or {}).get("identities") or ()
@@ -605,9 +604,7 @@ def undeclared_referents(
         found = [
             (identity, link)
             for identity, link in _unpaged_links(
-                links, corpus, visible, registry,
-                previous=_linked_identities(previous_page_state, is_path),
-                is_path=is_path,
+                links, corpus, visible, registry, previous_state=previous_page_state
             )
             if identity not in covered
         ]
