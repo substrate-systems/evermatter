@@ -76,7 +76,9 @@ The write boundary compares the stored own classes with the proposed bytes and r
 
 ## Risks / Trade-offs
 
-- The store-load drill measures store-thread and item-transaction costs. If page writes exceed the run-to-run spread, move page lineage to the background tick and withhold pages until it runs. If row triggers exceed the Records spread, record one debt entry per transaction and resolve it through `audit_effects`. If filtering refusals exceed 1% in the contended cell, narrow the overlay to affected item and class pairs.
+- The store-load drill measures store-thread and item-transaction costs. If page writes exceed the run-to-run spread, move page lineage to the background tick and withhold pages until it runs.
+- The governed-write hold bar remains 100 ms at p99. If the in-transaction row proof causes a breach, move its graph propagation to the background tick. The item transaction must still prove the affected row from pinned inputs or refuse publication.
+- If row triggers exceed the Records spread, record one debt entry per transaction and resolve it through `audit_effects`. If filtering refusals exceed 1% in the contended cell, narrow the overlay to affected item and class pairs.
 - Name-based resolution over-restricts where names collide. It cannot under-restrict.
 - A vault rebuilt from Markdown alone loses retired names, and file mode keeps no lineage.
 - History over-restricts: a row that ever cited a classified source keeps its earlier versions restricted.
