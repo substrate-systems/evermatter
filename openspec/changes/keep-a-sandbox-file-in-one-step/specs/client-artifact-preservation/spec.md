@@ -182,6 +182,7 @@ A save-bound send SHALL return JSON with `outcome` first. It SHALL use 201 for a
 
 - **WHEN** a one-request arrival save is refused after the bytes are held
 - **THEN** the answer is 202 with the refusal's `outcome`, and the line exits non-zero
+- **AND** the Cloud line keeps that outcome in diagnostics so the assistant can give the reason if the save remains refused
 
 #### Scenario: A one-request 201 has no readable outcome
 

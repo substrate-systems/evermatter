@@ -363,6 +363,33 @@ def test_the_served_line_saves_a_small_file(
 
 
 @needs_shell
+def test_a_preclaim_room_refusal_names_its_reason_and_leaves_the_line_usable(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    from evermatter import media_capacity
+
+    payload = b"exact recording bytes\n"
+    file = tmp_path / "recording.bin"
+    file.write_bytes(payload)
+
+    def no_room(*_args, **_kwargs):
+        raise OpError(media_capacity.UPLOAD_SPACE_BUSY, "Evermatter needs more disk space for this file")
+
+    with _listening(upload_env[-1]) as listener:
+        _serve_at(monkeypatch, "http://{}:{}".format(*listener))
+        reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
+            "title": "Room test", "source_kind": "session", "upload": {"path": str(file)},
+        })
+        line = reply["send"]["shell"]
+        with monkeypatch.context() as refused:
+            refused.setattr(media_capacity, "require_room", no_room)
+            rc, output = _run_line(line, tmp_path)
+        assert rc != 0 and output.startswith("Not sent: Evermatter needs more disk space for this file"), output
+        assert not _stored(upload_env[0], payload)
+        retried, saved = _run_line(line, tmp_path)
+
+    assert retried == 0 and _stored(upload_env[0], payload), saved
+
+
+@needs_shell
 def test_a_second_save_of_a_kept_file_answers_already_saved_as_the_kept_page(upload_env, monkeypatch, tmp_path):  # noqa: F811
     """Defect: a second `save_source` of bytes that an earlier Source keeps reuses that Source's page and writes
     nothing, yet its line printed "Saved" with the second title, which no page carries. The line names the kept page

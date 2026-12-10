@@ -87,10 +87,10 @@ class _AllowanceAnswer:
     headers: dict[str, str]
 
     def response(self) -> JSONResponse:
-        # Raised through `claim_upload` before the ticket is spent, so the ticket is always usable.
-        outcome = upload_handoff.say_ticket(f"Not sent: {self.body.get('reason') or ''}", usable=True)
-        return JSONResponse({"outcome": upload_handoff.outcome_sentence(outcome), **self.body},
-                            status_code=self.status, headers=self.headers)
+        # A caller can use the retry advice in `reason` without repeating it to the person.
+        reason = self.body["reason"].removesuffix(f" {upload_handoff.RETRY_REMEDY}").rstrip(".")
+        return _upload_response({"outcome": upload_handoff.outcome_sentence(f"Not sent: {reason}."), **self.body},
+                                status=self.status, headers=self.headers)
 
 
 class _AllowanceStop(Exception):  # deliberately no ValueError, which claim_upload callers answer as an unusable ticket

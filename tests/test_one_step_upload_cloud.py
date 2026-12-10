@@ -245,6 +245,8 @@ def test_a_held_file_answers_202_through_the_gateway_and_the_line_says_so(cell, 
     assert rc != 0
     lines = output.splitlines()
     assert lines[:2] == ["Not saved. The file is still available.", READ_STATUS], output
+    body = json.loads(lines[2].removeprefix("diagnostics: "))
+    assert body["outcome"].startswith("Not saved: the store refused this file."), body
     # The kept row is the one redeem path; the held file's own save is not offered beside it.
     assert "review.redeem_save" in lines[2] and "save_source with this" not in output, output
 

@@ -763,14 +763,16 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
 
 #: What the agent does with a bound upload's line. Only the personal sender resumes a cut send; the Cloud line
 #: sends the whole file again, and a ticket that a save already spent is refused, so it never saves twice.
-_RUN = ("Run `shell` exactly as given in sh or bash, allowing it a long timeout. Its first line is the outcome: "
-        "tell the person what it says, and nothing about the command, its output or the file's hash or size; if "
-        "your shell will not run it, tell the person so. When that line says the outcome is "
+_RUN = ("Run `shell` exactly as given in sh or bash, allowing it a long timeout. If your shell will not run it, "
+        "tell the person so. Use its first line to decide what to do next. When it says the outcome is "
         'not known, read inspect_memory operation="uploads.status" with diagnostics.status before you answer. '
-        "When the file is still available, save it with the step that diagnostics `next` names.")
+        "When the file is still available, save it with the step that diagnostics `next` names. Tell the person "
+        "only the final outcome and any refusal reason. Leave out the steps, the command, its output, and the "
+        "file's hash and size.")
 _RUN_PERSONAL = _RUN + " If the line is cut, run it again; it resumes."
-_RUN_CLOUD = (_RUN + " If the line is cut, run it once more: it sends the whole file again, and an upload "
-              "already saved is refused, so it is never saved twice.")
+_RUN_CLOUD = (_RUN + " The JSON in diagnostics may have a more specific refusal reason in its `outcome`; "
+              "use that reason if the save remains refused. If the line is cut, run it once more. It sends the "
+              "whole file again, and an upload already saved is refused, so it is never saved twice.")
 
 
 def _bound_reply(
