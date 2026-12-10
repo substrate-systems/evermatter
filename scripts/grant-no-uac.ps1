@@ -6,8 +6,16 @@
 #   pwsh -File scripts/grant-no-uac.ps1
 #   (script self-elevates for the actual sdset)
 
+param([string]$ServiceName = "")
+
 $ErrorActionPreference = "Stop"
-$ServiceName = "exomem"
+. "$PSScriptRoot\_service-common.ps1"
+$resolved = Resolve-ExomemServiceName -ServiceName $ServiceName
+if (-not $resolved) {
+    $lookedFor = if ($ServiceName) { $ServiceName } else { $script:ExomemServiceNames -join ", " }
+    throw "No exomem service is registered (looked for: $lookedFor)."
+}
+$ServiceName = $resolved
 
 $account = "$env:USERDOMAIN\$env:USERNAME"
 $sid = (New-Object System.Security.Principal.NTAccount($account)).Translate([System.Security.Principal.SecurityIdentifier]).Value

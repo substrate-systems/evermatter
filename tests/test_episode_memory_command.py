@@ -25,10 +25,10 @@ import yaml
 from _public_call import public_call
 from starlette.testclient import TestClient
 
-from exomem import (
+from evermatter import (
     add as add_module,
 )
-from exomem import (
+from evermatter import (
     commands,
     compiled_history,
     curation,
@@ -43,12 +43,12 @@ from exomem import (
     temporal,
     working_set,
 )
-from exomem import schema as schema_module
-from exomem import vault as vault_module
-from exomem.__main__ import main as cli_main
-from exomem.episode_model import EpisodeError
-from exomem.governance import egress
-from exomem.governance.principal import (
+from evermatter import schema as schema_module
+from evermatter import vault as vault_module
+from evermatter.__main__ import main as cli_main
+from evermatter.episode_model import EpisodeError
+from evermatter.governance import egress
+from evermatter.governance.principal import (
     RequestPrincipal,
     effective_principal,
     owner_principal,
@@ -96,7 +96,7 @@ def _episodes(vault: Path) -> list[Path]:
 def test_preserved_materials_survive_recaps_and_recover_independently(vault, monkeypatch) -> None:
     from test_upload_endpoint import _client
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="test-upload")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="test-upload")
     image = (Path(__file__).parent / "fixtures/media-samples/ocr-eng.png").read_bytes()
     originals = {
         "display.png": (image, "image/png", "An authored first reading of the image."),
@@ -275,7 +275,7 @@ def _withhold_notes_from(vault: Path, audience: str) -> None:
         encoding="utf-8",
     )
     egress.clear_decision_memo()
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     membership.clear_memo()
     policy._CACHE.clear()
@@ -325,6 +325,34 @@ def test_record_writes_one_recap_and_binds_revision_one(vault: Path) -> None:
     assert frontmatter["client"] == "claude-code"
     identity = memory_refs.read_identity(frontmatter).id
     assert memory_refs.memory_ref(identity) == result["source"]["ref"]
+
+
+def test_a_recap_whose_about_names_no_page_commits_and_names_what_it_skipped(vault: Path) -> None:
+    with request_scope(owner_principal(surface="mcp")):
+        result = _record(vault, about=["project:harbor", "evermatter://map/topic/harbor"])
+
+    assert result["revision"] == 1
+    assert result["about_skipped"] == 2
+    assert result["warnings"] == [
+        episode_memory.about_refused_warning(("project:harbor", "evermatter://map/topic/harbor"))
+    ]
+    assert "'project:harbor'" in result["warnings"][0]
+
+
+def test_a_recap_links_a_page_named_by_its_short_id(vault: Path) -> None:
+    """search_memory hands out short ids beside refs; an agent that passes one keeps the link."""
+    from evermatter import page_names
+
+    reference = _write_note(vault, "lamp-research", "22222222-2222-4222-8222-222222222222")
+    short_id = page_names.read_identity(vault, "Knowledge Base/Notes/Insights/lamp-research.md").id
+    with request_scope(owner_principal(surface="mcp")):
+        result = _record(vault, about=[short_id, "zzzzzzz.zzzz"])
+        stored = episode_recovery.EpisodeInputOwner(vault)._store().read(episode_model.episode_id(KEY))
+
+    assert result["revision"] == 1
+    assert result["about_skipped"] == 1
+    assert result["warnings"] == [episode_memory.about_refused_warning(("zzzzzzz.zzzz",))]
+    assert stored["state"]["input_revisions"][0]["evidence"]["about"] == [reference]
 
 
 def test_record_mints_a_key_when_the_client_holds_none(vault: Path) -> None:
@@ -450,7 +478,7 @@ def test_an_activated_vault_records_and_revises_a_recap_whose_capture_left_the_r
 ) -> None:
     """Catches an activated vault refusing the episode journal, or a revision whose index update
     links the recap again once newer captures have pushed it off the recent list."""
-    from exomem import indexes
+    from evermatter import indexes
 
     vault = activated_vault
     monkeypatch.setattr(indexes, "RECENT_ACTIVITY_CAP", 1)
@@ -475,7 +503,7 @@ def test_a_revision_whose_index_moved_before_its_commit_answers_busy(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An index changed by a writer outside the boundary is a race to retry, not a lost edit."""
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     index = vault / "Knowledge Base/index.md"
     commit = episode_memory.batch_atomic_write
@@ -596,7 +624,7 @@ def _withhold_episodes_from(vault: Path, audience: str) -> None:
         encoding="utf-8",
     )
     egress.clear_decision_memo()
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     membership.clear_memo()
     policy._CACHE.clear()
@@ -694,7 +722,7 @@ def test_a_page_that_changed_after_it_was_read_loses_and_is_re_read(
 def test_offline_episode_references_scan_before_the_commit_boundary(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import freshness, mutation_lock, writer_lease
+    from evermatter import freshness, mutation_lock, writer_lease
 
     reference = _write_note(vault, "reference-target", "11111111-1111-4111-8111-111111111111")
     assert not freshness.is_live(vault, "vault")
@@ -725,7 +753,7 @@ def test_offline_episode_references_scan_before_the_commit_boundary(
 def test_a_duplicate_arriving_during_policy_admission_is_reprepared_before_revision_selection(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import call_ledger, call_spans, freshness, mutation_lock, writer_lease
+    from evermatter import call_ledger, call_spans, freshness, mutation_lock, writer_lease
 
     identity = "11111111-1111-4111-8111-111111111111"
     reference = _write_note(vault, "reference-target", identity)
@@ -797,7 +825,7 @@ def test_a_duplicate_arriving_during_policy_admission_is_reprepared_before_revis
 def test_three_reference_captures_survive_concurrent_preparation_invalidation(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     reference = _write_note(vault, "reference-target", "11111111-1111-4111-8111-111111111111")
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "lease"))
@@ -864,10 +892,10 @@ def test_three_reference_captures_survive_concurrent_preparation_invalidation(
 def test_reference_preparation_survives_two_real_intervening_commits(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import call_spans, writer_lease
-    from exomem import vault as vault_module
+    from evermatter import call_spans, writer_lease
+    from evermatter import vault as vault_module
 
-    monkeypatch.setenv("EXOMEM_SYNC_WORKERS", "2")
+    monkeypatch.setenv("EVERMATTER_SYNC_WORKERS", "2")
     reference = _write_note(vault, "reference-target", "11111111-1111-4111-8111-111111111111")
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "lease"))
     real_owners = memory_refs._reference_owners_read_only
@@ -915,7 +943,7 @@ def test_reference_preparation_survives_two_real_intervening_commits(
 def test_unproved_episode_references_return_a_bounded_retryable_failure_without_a_write(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    from exomem import command_surface, freshness, request_budget, writer_lease
+    from evermatter import command_surface, freshness, request_budget, writer_lease
 
     reference = _write_note(vault, "reference-target", "11111111-1111-4111-8111-111111111111")
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "lease"))
@@ -942,9 +970,9 @@ def test_unproved_episode_references_return_a_bounded_retryable_failure_without_
     if failure == "generation_unavailable":
         monkeypatch.setattr(writer_lease, "read_commit_generation", lambda root: None)
     elif failure == "allowance_exhausted":
-        monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0")
+        monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0")
     elif failure == "absorption_disabled":
-        monkeypatch.setenv("EXOMEM_CAPTURE_CONTENTION_ABSORB", "0")
+        monkeypatch.setenv("EVERMATTER_CAPTURE_CONTENTION_ABSORB", "0")
     arguments = {
         "action": "record", "episode": KEY, "subject": "Reference recap",
         "summary": "Recorded a reference target.", "worked_on": ["Used the target."],
@@ -993,10 +1021,10 @@ def test_unproved_episode_references_return_a_bounded_retryable_failure_without_
 def test_reference_preparation_respects_existing_waiter_capacity_without_a_busy_error(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import freshness, mutation_lock, writer_lease
-    from exomem.cli_ops import OpError
+    from evermatter import freshness, mutation_lock, writer_lease
+    from evermatter.cli_ops import OpError
 
-    monkeypatch.setenv("EXOMEM_SYNC_WORKERS", "2")
+    monkeypatch.setenv("EVERMATTER_SYNC_WORKERS", "2")
     reference = _write_note(vault, "reference-target", "11111111-1111-4111-8111-111111111111")
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "lease"))
     real_owners = memory_refs._reference_owners_read_only
@@ -1027,10 +1055,10 @@ def test_reference_preparation_respects_existing_waiter_capacity_without_a_busy_
 def test_blocked_episode_fanout_does_not_hold_the_next_writer(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import vault as vault_module
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import vault as vault_module
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
-    monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
     fanout_started = threading.Event()
     release_fanout = threading.Event()
     second_committed = threading.Event()
@@ -1100,8 +1128,8 @@ def test_blocked_episode_fanout_does_not_hold_the_next_writer(
 def test_direct_episode_record_runs_fanout_with_durable_exact_paths(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import deferred_index
-    from exomem import vault as vault_module
+    from evermatter import deferred_index
+    from evermatter import vault as vault_module
 
     calls = []
 
@@ -1126,8 +1154,8 @@ def test_direct_episode_record_runs_fanout_with_durable_exact_paths(
 def test_episode_fanout_failure_keeps_a_committed_result_and_durable_demand(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import deferred_index
-    from exomem import vault as vault_module
+    from evermatter import deferred_index
+    from evermatter import vault as vault_module
 
     def fail_fanout(*_args, **_kwargs):
         raise OSError("derived fanout unavailable")
@@ -1143,9 +1171,9 @@ def test_episode_fanout_failure_keeps_a_committed_result_and_durable_demand(
 def test_episode_without_durable_demand_or_fanout_reports_committed_uncertainty(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import deferred_index
-    from exomem import vault as vault_module
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import deferred_index
+    from evermatter import vault as vault_module
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     monkeypatch.setattr(
         deferred_index, "add_full_receipts", lambda *_args: (_ for _ in ()).throw(OSError("queue down"))
@@ -1177,7 +1205,7 @@ def test_episode_without_durable_demand_or_fanout_reports_committed_uncertainty(
 def test_concurrent_initial_episode_records_keep_one_page(
     vault: Path, tmp_path: Path, same_content: bool
 ) -> None:
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "lease"))
     command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "episode_memory")
@@ -1228,14 +1256,14 @@ def test_concurrent_initial_episode_records_keep_one_page(
 def test_episode_derived_work_has_one_owner_in_both_ack_modes(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fast_ack: bool
 ) -> None:
-    from exomem import deferred_index
-    from exomem import vault as vault_module
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import deferred_index
+    from evermatter import vault as vault_module
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     if fast_ack:
-        monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+        monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     else:
-        monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+        monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
     calls = []
 
     def observe(_vault, replaced, _reports, _states, **_kwargs):
@@ -1270,10 +1298,10 @@ def test_episode_cold_graph_repair_respects_the_callers_acknowledgement_contract
     vault: Path, monkeypatch: pytest.MonkeyPatch, managed: bool
 ) -> None:
     """A committed recap must not rebuild the vault on its return path."""
-    from exomem import deferred_index, epistemic_graph, graph_sync
-    from exomem.writer_lease import get_manager
+    from evermatter import deferred_index, epistemic_graph, graph_sync
+    from evermatter.writer_lease import get_manager
 
-    monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
     rebuilds = []
     blocked_return = []
     release = threading.Event()
@@ -1331,10 +1359,10 @@ def test_episode_terminal_fanout_starts_repair_on_the_invoking_manager(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A non-default manager must start the repair its terminal calls pending."""
-    from exomem import epistemic_graph, graph_sync
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import epistemic_graph, graph_sync
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
-    monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
     monkeypatch.setattr(epistemic_graph.EpistemicGraphIndex, "available", lambda self: False)
     monkeypatch.setattr(
         epistemic_graph.EpistemicGraphIndex, "_graph_sync_predecessor_state",
@@ -1375,7 +1403,7 @@ def test_episode_terminal_fanout_starts_repair_on_the_invoking_manager(
 def test_direct_heat_failure_does_not_turn_committed_episode_into_retryable_error(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import working_set_heat
+    from evermatter import working_set_heat
 
     def fail_attribution(*_args, **_kwargs):
         raise OSError("heat state unavailable")
@@ -1390,7 +1418,7 @@ def test_direct_heat_failure_does_not_turn_committed_episode_into_retryable_erro
 def test_a_ledger_failure_after_the_write_is_idempotent_on_retry(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import call_spans
+    from evermatter import call_spans
 
     real = episode_recovery.EpisodeInputOwner.bind_committed_input
     calls = {"n": 0}
@@ -1426,7 +1454,7 @@ def test_a_ledger_failure_after_the_write_is_idempotent_on_retry(
     # A Source retry must not count another plan or another heat event.
     for name in (
         "source.counts", "source.index_planning",
-        "indexes.source_census",
+        "indexes.listing_counts",
         "episode.heat_attribution", "episode.heat_record",
     ):
         assert phases[name]["count"] == 1
@@ -1445,7 +1473,7 @@ def test_a_full_episode_ledger_says_so_and_a_retry_does_not_rebind_or_duplicate(
 ) -> None:
     """Realistic failure: a long-lived episode stopped binding at its revision cap and the
     receipt said only `unbound`, with no cause or next step, while later recaps kept committing."""
-    from exomem import episode_model
+    from evermatter import episode_model
 
     monkeypatch.setattr(episode_model, "MAX_INPUT_REVISIONS", 1)
     with request_scope(owner_principal(surface="mcp")):
@@ -1521,12 +1549,14 @@ def test_a_refused_recap_writes_nothing(vault: Path) -> None:
     assert _episodes(vault) == []
 
 
-def test_record_commits_without_about_when_pending_identity_is_unprovable(vault: Path) -> None:
+@pytest.mark.parametrize("named_by", ["ref", "short_id"])
+def test_record_commits_without_about_when_pending_identity_is_unprovable(vault: Path, named_by: str) -> None:
     import test_pending_recall_delta as delta
 
-    from exomem import pending_recall
+    from evermatter import page_names, pending_recall
 
     reference = _write_note(vault, "reference-target", "11111111-1111-4111-8111-111111111111")
+    short_id = page_names.read_identity(vault, "Knowledge Base/Notes/Insights/reference-target.md").id
     blocked = "Knowledge Base/Notes/Insights/blocked.md"
     delta._publish_change(
         vault,
@@ -1540,7 +1570,7 @@ def test_record_commits_without_about_when_pending_identity_is_unprovable(vault:
     pending_recall.reset()
 
     with request_scope(owner_principal(surface="mcp")):
-        result = _record(vault, about=[reference])
+        result = _record(vault, about=[reference if named_by == "ref" else short_id])
 
     assert result["revision"] == 1 and result["about_skipped"] == 1
     assert result["warnings"] == [episode_memory.ABOUT_UNSETTLED_WARNING]
@@ -1635,9 +1665,9 @@ def test_inspect_takes_nothing_but_the_episode(vault: Path) -> None:
 
 def _door_server(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    for leaky in ("EXOMEM_UPLOAD_TOKEN", "EXOMEM_CF_ACCESS_TEAM_DOMAIN", "EXOMEM_CF_ACCESS_AUD"):
+    for leaky in ("EVERMATTER_UPLOAD_TOKEN", "EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "EVERMATTER_CF_ACCESS_AUD"):
         monkeypatch.delenv(leaky, raising=False)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     return server.build_server(require_auth=False)
 
 
@@ -1707,7 +1737,7 @@ def test_material_binding_and_keyed_read_cross_the_three_public_doors(vault, mon
 def test_three_doors_record_through_one_leaf(
     vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     mcp = _door_server(monkeypatch)
     client = TestClient(mcp.http_app())
     rest = client.post(
@@ -1760,7 +1790,7 @@ def test_three_doors_record_through_one_leaf(
 def test_unknown_fields_and_leaves_are_refused_at_every_door(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     client = _rest_client(monkeypatch)
     for field in ("leaves", "effects", "payload"):
         response = client.post(

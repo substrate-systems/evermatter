@@ -25,9 +25,9 @@ from test_collection_store_s1_gate import _until
 from test_collection_store_service import CID, MAPPING, OWNER, SOURCE, call, imported, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 
-from exomem import call_spans, commands, writer_lease
-from exomem.cli_ops import OpError
-from exomem.governance.principal import local_owner_principal, request_scope
+from evermatter import call_spans, commands, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 QUERY = dict(action="query", collection=CID, columns=["title"], limit=10)
 
@@ -36,7 +36,7 @@ QUERY = dict(action="query", collection=CID, columns=["title"], limit=10)
 def two_store_read_slots_and_a_reserve(monkeypatch):
     """These tests fill the reader gate by hand, two clients' reads at a time: size each gate for two store reads
     and a reserve of one, as the policy does at four sync workers, and leave every other share of the workers."""
-    from exomem import runtime_resources
+    from evermatter import runtime_resources
 
     resolve = runtime_resources.resolve_policy
     monkeypatch.setattr(runtime_resources, "resolve_policy",
@@ -86,7 +86,7 @@ def with_spans(work):
 
 def a_release_policy_past_its_bounded_check(root):
     """More governance entries than the bounded release-policy check counts: a Records read queues to prove the policy."""
-    from exomem.governance import policy
+    from evermatter.governance import policy
 
     plans = policy.governance_root(root) / "structured-files"
     plans.mkdir(parents=True, exist_ok=True)
@@ -195,7 +195,7 @@ def test_a_restricted_read_answers_while_a_job_holds_the_store_thread_and_an_exp
         normalised,
     )
 
-    from exomem import access, context_refs
+    from evermatter import access, context_refs
 
     root, server = service.root, runtime._server(service.root)
     a_rule_that_withholds_one_row(root)
@@ -259,7 +259,7 @@ def test_a_read_whose_access_rule_withholds_a_row_answers_while_a_job_holds_the_
     from test_collection_store_migration import WORK, legacy_vault
     from test_records_read_routes_agree import disclosure_outcomes, normalised
 
-    from exomem import access
+    from evermatter import access
 
     root = legacy_vault(env)
     service = migrated(root, capsys)
@@ -313,7 +313,7 @@ def test_store_reads_answer_when_the_governance_folder_outgrows_the_release_poli
     counts, such as one receipt per structured-files plan, every store read refused as retryable
     `QUERY_TIMEOUT`, and no retry could clear it. A read whose release the check cannot prove
     queues, as before this change."""
-    from exomem.governance import policy
+    from evermatter.governance import policy
 
     root = service.root
     idle = call(root, "record_memory", **QUERY)
@@ -334,8 +334,8 @@ def test_a_query_after_a_save_that_outlasts_its_acknowledgement_includes_that_sa
     ran on the store thread, and named no unsettled save, so an agent that checked found no row
     and saved again. A read of that caller waits for such a save beside the store thread (design
     D9)."""
-    from exomem import request_budget
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter import request_budget
+    from evermatter.collection_store.writer import CollectionWriter
 
     root, release = service.root, threading.Event()
     append = CollectionWriter.append_record
@@ -417,7 +417,7 @@ class _LocalClient:
     no refresh token and so no login family, and verified by the local ingress gate's verifier."""
 
     def __init__(self, tmp_path, monkeypatch):
-        from exomem import auth_sessions, local_ingress, server_auth
+        from evermatter import auth_sessions, local_ingress, server_auth
 
         self.authority = auth_sessions.SessionAuthority.local(
             directory=tmp_path / "local-sessions", signing_root="disposable-local-key",
@@ -427,7 +427,7 @@ class _LocalClient:
 
     def sign_in(self):
         """A new token of the client, as the gate binds it to a request."""
-        from exomem import auth_sessions, local_ingress
+        from evermatter import auth_sessions, local_ingress
 
         async def issued():
             bearer, _ = await self.authority.issue(
@@ -440,7 +440,7 @@ class _LocalClient:
     @contextmanager
     def over(self, grant):
         """Bind ``grant`` in this thread only, as the gate does; yield the request's principal."""
-        from exomem import local_ingress
+        from evermatter import local_ingress
 
         bound = local_ingress._GRANT.set(grant)
         try:
@@ -458,12 +458,12 @@ class _OAuthApp:
     def __init__(self, tmp_path, monkeypatch):
         from test_session_oauth import _proxy
 
-        from exomem import auth_sessions, server_auth
+        from evermatter import auth_sessions, server_auth
 
         issuer = "https://memory.example"
-        monkeypatch.setenv("EXOMEM_BASE_URL", issuer)
-        monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", str(OWNER_ACCOUNT))
-        monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{OWNER_ACCOUNT}")
+        monkeypatch.setenv("EVERMATTER_BASE_URL", issuer)
+        monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", str(OWNER_ACCOUNT))
+        monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{OWNER_ACCOUNT}")
         self.authority = auth_sessions.SessionAuthority.local(
             directory=tmp_path / "oauth-sessions", signing_root="disposable-issuer-key",
             issuer=issuer, audience=f"{issuer}/mcp", allowed_github_user_id=OWNER_ACCOUNT)
@@ -473,7 +473,7 @@ class _OAuthApp:
 
     def sign_in(self):
         """The access token of a new login of the app, as the proxy verifies it."""
-        from exomem import auth_sessions
+        from evermatter import auth_sessions
 
         async def issued():
             access, _, self.refresh_token = await self.authority.issue_offline(
@@ -499,7 +499,7 @@ class _OAuthApp:
         from mcp.server.auth.middleware.auth_context import auth_context_var
         from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 
-        from exomem.governance.principal import resolve_mcp_principal
+        from evermatter.governance.principal import resolve_mcp_principal
 
         bound = auth_context_var.set(AuthenticatedUser(token))
         try:
@@ -539,7 +539,7 @@ def test_a_read_whose_connections_save_waits_past_the_reads_deadline_answers_que
     the save beside the store thread and answers QUERY_BUSY, which tells the agent to read again
     (design D9). A token refresh keeps the OAuth login, so its read still waits for the save that
     its first token sent; a key on the token's origin session alone would answer without it."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     save, read = over(tmp_path, monkeypatch)
     root, server = service.root, runtime._server(service.root)
@@ -572,7 +572,7 @@ def test_a_read_over_another_connection_answers_beside_a_save_that_waits_behind_
     """Defect: a read waited for a save that another login of the same client app sent, because the
     client key names the app, which every login through it shares. Only the reads of the saving
     login wait for its save (design D9)."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     login = login(tmp_path, monkeypatch)
     saving_login, reading_login = login.sign_in(), login.sign_in()
@@ -606,7 +606,7 @@ def test_a_read_waits_for_a_save_of_its_login_that_the_write_intake_replays(
     counted as that login's origin session, while the login's own reads counted as its login
     family, so a read answered without the save. The replay keeps the connection that its request
     recorded (design D9)."""
-    from exomem import request_budget, write_intake
+    from evermatter import request_budget, write_intake
 
     login = login(tmp_path, monkeypatch)
     credential = login.sign_in()
@@ -705,7 +705,7 @@ def test_an_owner_read_waits_for_the_coordinator_slot_that_another_read_holds(se
 def test_a_title_lookup_that_the_coordinator_slot_outlasts_names_the_coordinator(service):
     """Defect: a title lookup that waited out the coordinator slot answered that it could not check Records, with no
     word of what it waited for. Its answer now says what it waited for."""
-    from exomem.collection_store import title_lookup
+    from evermatter.collection_store import title_lookup
 
     root = service.root
     a_collection_with_title_lookup(root)
@@ -724,7 +724,7 @@ def test_a_title_lookup_that_the_coordinator_slot_outlasts_names_the_coordinator
 @contextmanager
 def governance_store_locked(root, seconds):
     """Another write holds the governance store's lock for ``seconds``."""
-    from exomem.governance import store as governance_store
+    from evermatter.governance import store as governance_store
 
     governance_store.open_connection(root).close()  # the store exists, as on a vault that has kept a receipt
     holder = sqlite3.connect(governance_store.sidecar_path(root), check_same_thread=False, isolation_level=None)
@@ -750,7 +750,7 @@ def test_an_owner_read_waits_for_the_governance_store_lock_within_its_deadline(s
 
 def test_a_read_that_the_governance_store_lock_outlasts_names_the_store(
         service, monkeypatch, _query_deadline_off_the_runner_clock):
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.query_engine import runtime as query_runtime
 
     # The test suite extends every query profile. Exercise the service's own Records deadline here.
     monkeypatch.setitem(query_runtime.PROFILES, "records", _query_deadline_off_the_runner_clock["records"])
@@ -767,7 +767,7 @@ def test_a_read_that_the_governance_store_lock_outlasts_names_the_store(
 def governance_store_written(root, seconds):
     """Another write holds the governance store's write lock for ``seconds``, as a governance write does, while its
     readers still read."""
-    from exomem.governance import store as governance_store
+    from evermatter.governance import store as governance_store
 
     governance_store.open_connection(root).close()  # the store exists, as on a vault that has kept a receipt
     holder = sqlite3.connect(governance_store.sidecar_path(root), check_same_thread=False, isolation_level=None)
@@ -790,8 +790,8 @@ def test_a_restricted_read_beside_the_store_waits_for_its_receipt_within_its_dea
     Defect: the receipt refused at once, and the read answered `QUERY_BUSY` while a governance write ran."""
     from test_collection_field_admission import GUEST
 
-    from exomem.governance import egress
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.governance import egress
+    from evermatter.query_engine import runtime as query_runtime
 
     root = service.root
     seconds = 0.3
@@ -836,8 +836,8 @@ def test_a_restricted_read_whose_policy_check_the_governance_store_lock_outlasts
     from test_collection_field_admission import GUEST
     from test_records_read_routes_agree import a_rule_that_withholds_one_row
 
-    from exomem.governance import policy
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.governance import policy
+    from evermatter.query_engine import runtime as query_runtime
 
     root = service.root
     a_rule_that_withholds_one_row(root)
@@ -867,7 +867,7 @@ def test_a_read_that_spent_its_deadline_elsewhere_stops_waiting_for_the_governan
     """SQLite bounds each lock wait on its own. A read connection opened early in its deadline still stops waiting at
     that deadline, not one whole wait later. The store runs on the default journal, as where WAL is unavailable: there
     an idle reader holds no lock, so a write can take the lock between two of its statements."""
-    from exomem.governance import store as governance_store
+    from evermatter.governance import store as governance_store
 
     root = service.root
     # A views tick's own policy read would set the store back to WAL.
@@ -895,8 +895,8 @@ def test_a_restricted_caller_reads_a_file_collection_by_title_while_the_store_th
     from test_collection_store_s1_gate import A_PATH
     from test_collection_store_writer import manifest_path
 
-    from exomem import access
-    from exomem.kbdir import managed_split
+    from evermatter import access
+    from evermatter.kbdir import managed_split
 
     root, server = service.root, runtime._server(service.root)
     call(root, "record_memory", action="append", collection=A_PATH, item={"title": "Filed"}, why="file row")
@@ -929,8 +929,8 @@ def test_a_change_during_title_resolution_withholds_ambiguous_candidates_and_rec
     from test_collection_store_writer import manifest_path
     from test_governance_egress import write_rule, write_scope
 
-    from exomem import record_governance
-    from exomem.governance import receipts
+    from evermatter import record_governance
+    from evermatter.governance import receipts
 
     root, manager = service.root, service.manager
     released_manifest_paths = record_governance.released_manifest_paths
@@ -984,7 +984,7 @@ def test_title_ambiguity_withholds_its_count_when_policy_changes_at_receipt_admi
     from test_collection_field_admission import GUEST
     from test_governance_egress import write_scope
 
-    from exomem.governance import receipts
+    from evermatter.governance import receipts
 
     root = service.root
     append_event = receipts.append_event
@@ -1018,7 +1018,7 @@ def test_title_ambiguity_withholds_when_a_linked_rule_directory_appears_at_recei
     from test_collection_field_admission import GUEST
     from test_governance_egress import write_rule, write_scope
 
-    from exomem.governance import policy, receipts
+    from evermatter.governance import policy, receipts
 
     root = service.root
     write_scope(root, paths="Records/Work/**")
@@ -1050,7 +1050,7 @@ def test_title_ambiguity_withholds_when_a_linked_rule_directory_appears_at_recei
 def test_title_ambiguity_withholds_its_candidates_when_the_writer_is_fenced_at_receipt_admission(service, monkeypatch):
     from test_collection_field_admission import GUEST
 
-    from exomem.governance import receipts
+    from evermatter.governance import receipts
 
     root, manager = service.root, service.manager
     before = receipts.event_records(root)
@@ -1093,8 +1093,8 @@ def test_title_ambiguity_withholds_its_candidates_when_the_login_ends_at_receipt
 ):
     from test_collection_field_admission import GUEST
 
-    from exomem import record_governance
-    from exomem.governance import authorization_request, receipts
+    from evermatter import record_governance
+    from evermatter.governance import authorization_request, receipts
 
     root = service.root
     current_manifests = record_governance.title_candidate_manifests_current
@@ -1128,8 +1128,8 @@ def test_title_ambiguity_withholds_its_candidates_when_the_login_ends_at_receipt
 def test_title_ambiguity_withholds_its_candidates_when_access_changes_during_the_login_check(service):
     from test_collection_field_admission import GUEST
 
-    from exomem import access
-    from exomem.governance import authorization_request, receipts
+    from evermatter import access
+    from evermatter.governance import authorization_request, receipts
 
     root = service.root
     before = list(receipts.event_records(root))
@@ -1162,9 +1162,9 @@ def test_title_ambiguity_never_names_a_candidate_that_access_revokes_during_the_
     from test_collection_store_s1_gate import A_PATH
     from test_collection_store_writer import manifest_path
 
-    from exomem import access, record_governance
-    from exomem.governance import authorization_request
-    from exomem.kbdir import managed_split
+    from evermatter import access, record_governance
+    from evermatter.governance import authorization_request
+    from evermatter.kbdir import managed_split
 
     root = service.root
     call(root, "record_memory", action="append", collection=A_PATH, item={"title": "Filed"},
@@ -1206,7 +1206,7 @@ def test_title_ambiguity_never_names_a_candidate_that_access_revokes_during_the_
 def test_title_ambiguity_withholds_when_login_ends_during_the_receipt_writer_check(service, monkeypatch):
     from test_collection_field_admission import GUEST
 
-    from exomem.governance import authorization_request, receipts
+    from evermatter.governance import authorization_request, receipts
 
     root, manager = service.root, service.manager
     before = receipts.event_records(root)
@@ -1253,7 +1253,7 @@ def test_title_ambiguity_releases_its_candidates_with_an_active_v4_receipt(servi
     from test_collection_store_s1_gate import A_PATH
     from test_collection_store_writer import manifest_path
 
-    from exomem.governance import authorization_custody, policy, receipts
+    from evermatter.governance import authorization_custody, policy, receipts
 
     root = service.root
     _select_custody_paths(monkeypatch, tmp_path / "title-receipt-custody")
@@ -1294,7 +1294,7 @@ def test_a_read_after_an_idle_release_sends_the_store_thread_one_empty_admission
 
 
 def test_a_read_deadline_ends_while_its_empty_admission_unit_is_still_opening_the_store(service, monkeypatch):
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.query_engine import runtime as query_runtime
 
     root, manager, server = service.root, service.manager, runtime._server(service.root)
     assert manager._release_collection_store(manager._fencing_token, deadline=time.monotonic() + 10, release=True)
@@ -1374,7 +1374,7 @@ def pending_takeover(server, monkeypatch, *, refused=None):
     replica has not arrived. Its recheck is not due within the test. With ``refused``, a settlement
     refusal also stands for the token, as `open_store`'s forced resolve leaves one beside the
     pending state when settlement refuses."""
-    from exomem.collection_store import authority, takeover
+    from evermatter.collection_store import authority, takeover
 
     root, token = server.root, server.manager._fencing_token
     state = takeover.Pending(token, takeover.SYNC_PENDING, "the vault replica has not arrived",
@@ -1405,8 +1405,8 @@ def test_a_read_whose_unit_ran_reads_beside_the_writer_that_a_pending_takeover_a
     """Defect: while the takeover of the store's writer stayed pending, a read whose empty admission
     unit ran queued behind the store thread, though the unit's checkout had admitted the writer for
     reads. A write stays refused."""
-    from exomem.collection_store import takeover
-    from exomem.collection_store.connection import CollectionStoreError
+    from evermatter.collection_store import takeover
+    from evermatter.collection_store.connection import CollectionStoreError
 
     root, server = service.root, runtime._server(service.root)
     expected = call(root, "record_memory", **QUERY)["rows"]
@@ -1460,7 +1460,7 @@ def test_a_read_during_a_pending_takeover_answers_a_settlement_refusal_that_stan
         service, monkeypatch):
     """Defect: a read beside a pending takeover's writer was served though a settlement refusal
     stood for the token, because the pending state needed no recheck and so admitted the read."""
-    from exomem.collection_store.connection import CollectionStoreError
+    from evermatter.collection_store.connection import CollectionStoreError
 
     root, server = service.root, runtime._server(service.root)
     with monkeypatch.context() as pending:
@@ -1475,8 +1475,8 @@ def test_a_read_whose_unit_ran_answers_a_settlement_refusal_recorded_after_the_u
         service, monkeypatch):
     """Defect: a settlement refusal that the store thread recorded after a read's empty admission
     unit ran did not reach that read. It read beside the writer, while a queued read refused."""
-    from exomem.collection_store import authority, takeover
-    from exomem.collection_store.connection import CollectionStoreError
+    from evermatter.collection_store import authority, takeover
+    from evermatter.collection_store.connection import CollectionStoreError
 
     root, server = service.root, runtime._server(service.root)
     send_unit, units = server._open_snapshot_writer, []
@@ -1585,7 +1585,7 @@ def test_import_status_and_a_preview_read_answer_a_settlement_refusal_that_stand
         service, monkeypatch):
     """Guard: import status and a preview read, now beside a pending takeover's writer, still
     answer the settlement refusal that stands for its token, as every other read does."""
-    from exomem.collection_store.connection import CollectionStoreError
+    from evermatter.collection_store.connection import CollectionStoreError
 
     root, server = service.root, runtime._server(service.root)
     continuation = finished_import(root)
@@ -1607,7 +1607,7 @@ def test_a_takeover_whose_replica_arrived_settles_while_reads_run_beside_its_wri
     """Defect: reads beside the writer of a pending takeover held release pins that overlapped, so
     once the vault replica arrived, settlement found a pin each time it tried to retire the writer.
     The takeover stayed pending and refused every write while the reads went on."""
-    from exomem.collection_store import governance, takeover
+    from evermatter.collection_store import governance, takeover
 
     root, server = service.root, runtime._server(service.root)
     store, token = server.runtime, server.manager._fencing_token
@@ -1682,13 +1682,52 @@ def settling(server, seconds):
         assert drained.result(timeout=seconds + 10) is False
 
 
+def test_a_stop_while_background_work_holds_the_vault_boundary_waits_and_hands_off(
+        service, monkeypatch):
+    """Defect: a service stopped while its store thread held the vault boundary for background
+    work, with the takeover still pending, tried to release the lease once without waiting and
+    failed the stop with COLLECTION_STORE_FLUSH_PENDING."""
+    server = runtime._server(service.root)
+    pending_takeover(server, monkeypatch)
+    held, retried = threading.Event(), threading.Event()
+    try_release, refusals = writer_lease.LeaseManager._try_release_unadmitted_store, []
+
+    def observed_release(self, *args, **kwargs):
+        released = try_release(self, *args, **kwargs)
+        if released is None and kwargs["closing"]:  # the stop's own try met the busy boundary
+            refusals.append(released)
+            if len(refusals) == 2:
+                retried.set()
+        return released
+
+    monkeypatch.setattr(writer_lease.LeaseManager, "_try_release_unadmitted_store", observed_release)
+
+    def background_work():
+        with server.manager._mutation_coordinator_for(service.root).hold(
+                operation="reconcile_views", holder_kind="background"):
+            held.set()
+            # Hold until the stop has tried again after a refusal: a stop that tries once never
+            # does, and fails while the hold stands. A timer could end first on a slow runner.
+            retried.wait(5)
+
+    worker = threading.Thread(target=background_work)
+    worker.start()
+    try:
+        assert held.wait(5)
+        service.stop()
+        assert retried.is_set()
+    finally:
+        retried.set()
+        worker.join(5)
+
+
 def test_a_settlement_whose_drain_outlasts_its_bound_waits_before_it_runs_again(
         service, monkeypatch):
     """Defect: once a takeover's settlement found the writer still borrowed at the end of its
     drain, its busy verdict was due again at once. Every read's empty admission unit and every
     write then ran settlement again, and each run held the store thread for the whole drain."""
-    from exomem.collection_store import admission, takeover
-    from exomem.collection_store.connection import CollectionStoreError
+    from evermatter.collection_store import admission, takeover
+    from evermatter.collection_store.connection import CollectionStoreError
 
     root, server = service.root, runtime._server(service.root)
     expected = call(root, "record_memory", **QUERY)["rows"]
@@ -1731,7 +1770,7 @@ def test_a_takeover_adopts_the_vault_replica_while_a_snapshot_read_has_its_reade
     """Defect: settlement adopted the vault replica while a snapshot read beside the pending
     takeover's writer still had its own reader open on the store file. Replacing the file refuses
     while any connection is open, so the write that settled answered COLLECTION_STORE_BUSY."""
-    from exomem.collection_store import admission, connection, takeover
+    from evermatter.collection_store import admission, connection, takeover
 
     root, server = service.root, runtime._server(service.root)
     pending_takeover(server, monkeypatch)
@@ -1788,7 +1827,7 @@ def test_a_read_that_meets_the_gate_closed_for_an_adoption_answers_that_the_stor
     """Defect: a read that arrived while a takeover's settlement installed the vault replica waited
     at the reader gate that the installation closed, then answered QUERY_BUSY that the store's
     readers were in use, though no reader held them."""
-    from exomem.collection_store import takeover
+    from evermatter.collection_store import takeover
 
     root, server = service.root, runtime._server(service.root)
     pending_takeover(server, monkeypatch)
@@ -1831,8 +1870,8 @@ def test_an_adoption_that_an_open_snapshot_outlasts_keeps_the_writer_open_for_th
     """Defect: an adoption retired the writer before it closed the reader gate. When an open
     snapshot read outlasted the gate's wait, the adoption refused with the writer already closed,
     and the store had to open a new writer and rebuild what the old one held."""
-    from exomem.collection_store import connection, takeover
-    from exomem.collection_store.connection import CollectionStoreError
+    from evermatter.collection_store import connection, takeover
+    from evermatter.collection_store.connection import CollectionStoreError
 
     root, server = service.root, runtime._server(service.root)
     pending_takeover(server, monkeypatch)
@@ -1886,7 +1925,7 @@ def test_a_read_waits_out_a_settlement_drain_before_it_takes_the_receipt_lock(
     """Defect: an owner read whose release waited out a takeover settlement's drain waited inside
     its disclosure receipt's append, holding the vault's receipt lock and an exclusive receipt
     transaction for the whole drain, so every other receipt of the vault waited too."""
-    from exomem.governance import receipts
+    from evermatter.governance import receipts
 
     root, server = service.root, runtime._server(service.root)
     store = server.runtime
@@ -2000,7 +2039,7 @@ def test_a_read_whose_units_keep_leaving_no_writer_answers_that_no_writer_was_re
     query whose every empty admission unit ran and left no writer answered for whichever wait that
     deadline ended: QUERY_TIMEOUT, whose repair asks for a narrower query, a busy coordinator or a
     store still opening. Its units also ran back to back on the store thread until that deadline."""
-    from exomem.collection_store import reader_gate
+    from evermatter.collection_store import reader_gate
 
     root, server, manager = service.root, runtime._server(service.root), service.manager
     admit = manager.admit_snapshot_read
@@ -2041,7 +2080,7 @@ def test_a_store_read_inside_a_command_leaves_the_commands_ownership_recheck(ser
     recheck the binding it read under."""
     import dataclasses
 
-    from exomem.collection_store import edit_back, ownership
+    from evermatter.collection_store import edit_back, ownership
 
     root = service.root
     findings, resolve = edit_back.attention_findings, ownership.resolve
@@ -2111,9 +2150,9 @@ def test_a_read_that_the_governance_store_lock_outlasts_names_the_store_on_any_t
     first try and on a try after a new commit moved it.
 
     Defect: on the try after a new commit, the read answered that the collection kept changing."""
-    from exomem import request_budget
-    from exomem.collection_store import connection
-    from exomem.governance import store as governance_store
+    from evermatter import request_budget
+    from evermatter.collection_store import connection
+    from evermatter.governance import store as governance_store
 
     root, manager, server = service.root, service.manager, runtime._server(service.root)
     governance_store.open_connection(root).close()
@@ -2186,7 +2225,7 @@ def test_a_reader_waits_for_derivation_beside_a_request_and_never_beside_a_unit(
 
 def test_a_records_deadline_charges_row_visits_on_the_snapshot_route():
     """The allowance binds every Records read, not only one queued for the store thread (design D11)."""
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.query_engine import runtime as query_runtime
 
     limit = query_runtime.PROFILES["records"]["max_row_visits"]
     records, other = query_runtime.Deadline(1000), query_runtime.Deadline(1000)
@@ -2202,8 +2241,8 @@ def test_a_records_deadline_charges_row_visits_on_the_snapshot_route():
 def test_a_queued_read_that_meets_the_held_coordinator_slot_gives_the_store_thread_back(service):
     """A read queued for the store thread never waits there for the sole passive coordinator slot, since every write
     queued behind it would wait too. Its coordinator sample refuses at once; a read on its caller's thread waits."""
-    from exomem import request_budget
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter import request_budget
+    from evermatter.query_engine import runtime as query_runtime
 
     server, slot = runtime._server(service.root), writer_lease._PASSIVE_COORDINATOR_READ
     sampled = []
@@ -2232,9 +2271,9 @@ def test_a_queued_read_that_meets_the_held_coordinator_slot_gives_the_store_thre
 def test_a_queued_read_that_meets_the_governance_store_lock_gives_the_store_thread_back(service):
     """A read queued for the store thread never waits there for another write's lock on the governance store, since
     every write queued behind it would wait too. It refuses at once, as at the coordinator slot."""
-    from exomem import request_budget
-    from exomem.governance import store as governance_store
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter import request_budget
+    from evermatter.governance import store as governance_store
+    from evermatter.query_engine import runtime as query_runtime
 
     server = runtime._server(service.root)
     probed = []
@@ -2265,8 +2304,8 @@ def test_a_restricted_read_that_an_interim_exit_queues_never_waits_on_the_store_
     from test_collection_field_admission import GUEST
     from test_records_read_routes_agree import a_rule_that_withholds_one_row
 
-    from exomem import access, request_budget
-    from exomem.collection_store import connection
+    from evermatter import access, request_budget
+    from evermatter.collection_store import connection
 
     root, server = service.root, runtime._server(service.root)
     a_rule_that_withholds_one_row(root)
@@ -2322,7 +2361,7 @@ def test_a_records_read_queued_to_prove_the_release_policy_never_holds_the_store
     """A Records read that the snapshot cannot serve runs as an ordinary query on the store thread. There it never
     waits for another write's lock on the governance store, since every write queued behind it would wait too: its
     governance read refuses at once."""
-    from exomem.governance import store as governance_store
+    from evermatter.governance import store as governance_store
 
     root, server = service.root, runtime._server(service.root)
     a_release_policy_past_its_bounded_check(root)
@@ -2390,8 +2429,8 @@ def test_a_records_read_queued_to_prove_the_release_policy_never_waits_for_a_rea
     """A reader on its own thread waits, within its deadline, for another write's lock on the governance store. It waits
     outside the store's identity guard, which every reader of the store takes, so a Records read queued for the store
     thread never waits behind that reader: its own governance read refuses at once at the lock."""
-    from exomem import request_budget
-    from exomem.governance import store as governance_store
+    from evermatter import request_budget
+    from evermatter.governance import store as governance_store
 
     root, server = service.root, runtime._server(service.root)
     a_release_policy_past_its_bounded_check(root)
@@ -2433,7 +2472,7 @@ def test_a_records_read_queued_to_prove_the_release_policy_leaves_at_the_queue_b
     """A Records read that the snapshot cannot serve waits for the store thread only until the queue's bound, as any
     unchecked read does. A caller that the store thread has not answered by then leaves with the queue's busy answer,
     never with a query timeout, which would tell it to narrow a query that only waited."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     root, server = service.root, runtime._server(service.root)
     a_release_policy_past_its_bounded_check(root)
@@ -2471,9 +2510,9 @@ def test_a_restricted_records_read_whose_rerun_queues_to_prove_the_release_polic
     from test_collection_field_admission import GUEST
     from test_records_read_routes_agree import a_rule_that_withholds_one_row
 
-    from exomem.collection_store import connection
-    from exomem.governance import policy
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.collection_store import connection
+    from evermatter.governance import policy
+    from evermatter.query_engine import runtime as query_runtime
 
     root, server = service.root, runtime._server(service.root)
     a_rule_that_withholds_one_row(root)
@@ -2516,8 +2555,8 @@ def test_a_read_whose_release_differs_by_row_ends_with_its_page_or_the_allowance
     from test_query_engine_analytics import seed
     from test_records_read_routes_agree import a_rule_that_withholds_one_row
 
-    from exomem.collection_store import preview
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.collection_store import preview
+    from evermatter.query_engine import runtime as query_runtime
 
     root, server = service.root, runtime._server(service.root)
     a_rule_that_withholds_one_row(root)
@@ -2567,9 +2606,9 @@ def test_an_owner_read_under_an_access_exclusion_pays_once_for_each_summary_row(
     owner pays one visit per row, as on the queue, and an allowance one row short still refuses."""
     from test_query_engine_analytics import seed
 
-    from exomem import access
-    from exomem.collection_store import preview
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter import access
+    from evermatter.collection_store import preview
+    from evermatter.query_engine import runtime as query_runtime
 
     root, server = service.root, runtime._server(service.root)
 
@@ -2609,7 +2648,7 @@ def test_an_owner_read_under_an_access_exclusion_pays_once_for_each_summary_row(
 
 def test_attention_findings_answer_while_the_store_thread_is_held(service, monkeypatch):
     """The queue answered "unknown" once its wait ended; a held thread is not a store that cannot answer."""
-    from exomem.collection_store import edit_back
+    from evermatter.collection_store import edit_back
 
     root, server = service.root, runtime._server(service.root)
     flushed = []
@@ -2628,8 +2667,8 @@ def test_attention_findings_answer_while_the_store_thread_is_held(service, monke
 def test_a_planning_query_spends_its_read_allowance_waiting_for_a_disclosure_receipt(service, monkeypatch):
     from test_records_read_routes_agree import PLAN, a_plan_with_an_item
 
-    from exomem.governance import egress, receipts
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.governance import egress, receipts
+    from evermatter.query_engine import runtime as query_runtime
 
     root = service.root
     a_plan_with_an_item(root)
@@ -2701,7 +2740,7 @@ def test_a_snapshot_read_borrows_nothing_that_a_sourced_append_needs(service, mo
 
 
 def test_a_lease_move_during_release_retries_at_a_fresh_snapshot(service, monkeypatch):
-    from exomem import request_budget
+    from evermatter import request_budget
 
     root, manager, server = service.root, service.manager, runtime._server(service.root)
     admit, snapshot_lease = server.runtime._admit, manager.admit_snapshot_read
@@ -2734,7 +2773,7 @@ def test_a_lease_move_during_release_retries_at_a_fresh_snapshot(service, monkey
 
 def test_a_move_of_the_lease_during_a_read_answers_retryable_busy(service, monkeypatch):
     """The read decided, then the lease began to move: the owner is told to repeat the read, not that ownership failed."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     root, manager, server = service.root, service.manager, runtime._server(service.root)
     admit = server.runtime._admit
@@ -2771,10 +2810,13 @@ def test_a_move_of_the_lease_during_a_read_that_lists_no_rows_answers_retryable_
         with manager._lock:
             manager._store_handoff = manager._store_lease_moving = True
 
-    monkeypatch.setattr(server.runtime, "_admit", admit_then_move)
     try:
-        with pytest.raises(OpError) as refused:
-            call(root, "record_memory", **arguments)
+        # Patched for this read only: the store thread admits on its own, and an unconditional move
+        # left in place after the flags clear would set them again before teardown's close.
+        with monkeypatch.context() as moving:
+            moving.setattr(server.runtime, "_admit", admit_then_move)
+            with pytest.raises(OpError) as refused:
+                call(root, "record_memory", **arguments)
     finally:
         with manager._lock:
             manager._store_handoff = manager._store_lease_moving = False
@@ -2784,8 +2826,8 @@ def test_a_move_of_the_lease_during_a_read_that_lists_no_rows_answers_retryable_
 
 def test_a_read_that_reruns_beside_the_store_spends_one_row_visit_allowance(service, monkeypatch):
     """A packed read that keeps failing falls back to the whole-collection read: both attempts charge one allowance."""
-    from exomem.query_engine import packed
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.query_engine import packed
+    from evermatter.query_engine import runtime as query_runtime
 
     root = service.root
     expected = call(root, "record_memory", **QUERY)
@@ -2813,8 +2855,8 @@ def a_client(surface):
 
     The store counts a client by issuer family, audience and client binding, so each surface is one client.
     """
-    from exomem.collection_store import reader_gate
-    from exomem.governance.principal import owner_principal
+    from evermatter.collection_store import reader_gate
+    from evermatter.governance.principal import owner_principal
 
     who = owner_principal(surface=surface)
     with request_scope(who):
@@ -2831,7 +2873,7 @@ def read_as(root, who, query=QUERY):
 @contextmanager
 def store_read_slots_held(root, keys):
     """Hold one store-read slot per client key, as a read in flight does, until the block ends."""
-    from exomem.collection_store import connection, reader_gate
+    from evermatter.collection_store import connection, reader_gate
 
     gate = reader_gate.gate_for(connection.store_path(root))
     with ExitStack() as held:
@@ -2964,7 +3006,7 @@ def test_a_read_whose_unit_opened_a_writer_and_found_every_slot_held_answers_que
 
 
 def test_an_available_slot_cannot_admit_a_reader_after_its_deadline():
-    from exomem.collection_store import reader_gate
+    from evermatter.collection_store import reader_gate
 
     gate = reader_gate.ReaderGate(slots=1, reserve=0)
     assert gate.take_store_read(client=None, until=time.monotonic() - 1) is None
@@ -2987,8 +3029,8 @@ def test_one_client_that_fans_out_cannot_take_the_slot_another_client_needs(serv
 
 def test_store_reads_that_fill_their_slots_leave_a_reader_for_recall(service):
     """The reserve is for the short internal readers: a full set of store reads never refuses one."""
-    from exomem.collection_store import connection
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.collection_store import connection
+    from evermatter.query_engine import runtime as query_runtime
 
     root, store = service.root, connection.store_path(service.root)
     with store_read_slots_held(root, [a_client("mcp")[1], a_client("cli")[1]]):
@@ -3002,8 +3044,8 @@ def test_store_reads_that_fill_their_slots_leave_a_reader_for_recall(service):
 
 def test_a_reader_opened_inside_a_store_read_reuses_its_slot_when_the_gate_is_full(service, monkeypatch):
     """A full gate cannot deadlock: nested opens are charged to the outer read's slot, never a second one."""
-    from exomem.collection_store import connection, reader_gate
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.collection_store import connection, reader_gate
+    from evermatter.query_engine import runtime as query_runtime
 
     root, server = service.root, runtime._server(service.root)
     store, inside = connection.store_path(root), []
@@ -3033,7 +3075,7 @@ def saves_before_each_nested_open(root, count, *, collection=None):
     """
     from test_records_read_routes_agree import LINKED
 
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.query_engine import runtime as query_runtime
 
     opened, landed, numbers = query_runtime.read_session, [], itertools.count(1)
 
@@ -3055,7 +3097,7 @@ def saves_before_each_nested_open(root, count, *, collection=None):
 @contextmanager
 def commit_moves_seen(monkeypatch):
     """The reads that ``session_at_pin`` refused as ``CommitMoved``, counted, with the refusal passed on unchanged."""
-    from exomem.collection_store import connection
+    from evermatter.collection_store import connection
 
     real, moves = connection.session_at_pin, []
 
@@ -3126,7 +3168,7 @@ def test_a_read_reads_again_after_every_commit_on_its_collection_until_one_holds
 def test_a_collection_that_changes_until_the_deadline_ends_the_read_as_release_changed(service, monkeypatch):
     from test_records_read_routes_agree import LINKED, a_collection_with_a_link
 
-    from exomem import request_budget
+    from evermatter import request_budget
 
     root = service.root
     a_collection_with_a_link(root)
@@ -3146,8 +3188,8 @@ def test_access_rules_that_turn_unreadable_between_two_tries_are_named_as_the_ca
     says so. An exclusion that lands there instead reads on (`test_records_read_routes_agree`)."""
     from test_records_read_routes_agree import LINKED, a_collection_with_a_link
 
-    from exomem import access
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter import access
+    from evermatter.query_engine import runtime as query_runtime
 
     root = service.root
     a_collection_with_a_link(root)
@@ -3179,7 +3221,7 @@ def test_reads_of_a_collection_that_keeps_changing_hold_no_slot_between_their_tr
     """
     from test_records_read_routes_agree import LINKED, a_collection_with_a_link
 
-    from exomem import request_budget
+    from evermatter import request_budget
 
     root = service.root
     a_collection_with_a_link(root)
@@ -3212,8 +3254,8 @@ def test_a_read_that_finds_no_slot_for_its_next_try_ends_at_its_lifetime(service
     """
     from test_records_read_routes_agree import LINKED, a_collection_with_a_link
 
-    from exomem.collection_store import connection, reader_gate
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.collection_store import connection, reader_gate
+    from evermatter.query_engine import runtime as query_runtime
 
     root = service.root
     a_collection_with_a_link(root)
@@ -3275,7 +3317,7 @@ def test_a_scoped_title_lookup_ignores_commits_to_another_collection(service, mo
 
 
 def test_a_scoped_title_lookup_repins_when_its_collection_is_created_after_the_pin(service, monkeypatch):
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.query_engine import runtime as query_runtime
 
     root = service.root
     open_session = query_runtime.read_session
@@ -3300,7 +3342,7 @@ def test_a_scoped_title_lookup_repins_when_its_collection_is_created_after_the_p
 
 
 def test_a_scoped_title_lookup_releases_once_while_a_writer_holds_the_boundary(service):
-    from exomem.governance import authorization_request
+    from evermatter.governance import authorization_request
 
     root, server = service.root, runtime._server(service.root)
     a_collection_with_title_lookup(root)
@@ -3323,7 +3365,7 @@ def test_a_scoped_title_lookup_releases_once_while_a_writer_holds_the_boundary(s
 
 
 def test_a_title_lookup_retries_when_a_matching_row_lands_during_filtering(service, monkeypatch):
-    from exomem.collection_store import title_lookup
+    from evermatter.collection_store import title_lookup
 
     root = service.root
     a_collection_with_title_lookup(root)
@@ -3358,7 +3400,7 @@ def test_an_inspection_of_link_counts_reads_again_when_a_commit_lands_on_its_col
 
 
 def test_an_inspection_rechecks_the_collection_after_its_terminal_filter(service, monkeypatch):
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     root = service.root
     emit = egress.emit_boundary_receipt
@@ -3380,7 +3422,7 @@ def test_an_inspection_rechecks_the_collection_after_its_terminal_filter(service
 
 
 def test_an_inspection_withholds_the_result_if_its_lease_is_revoked_at_release(service, monkeypatch):
-    from exomem.governance import egress, receipts
+    from evermatter.governance import egress, receipts
 
     root = service.root
     store = runtime._server(root).runtime
@@ -3414,7 +3456,7 @@ def test_a_collection_created_during_an_inspection_of_another_reads_it_again(ser
     """Defect: the release compared the whole ownership namespace with the routing proof, so a
     collection created during the read refused the inspection of an untouched one as unavailable;
     and a fresh try that kept the old routing proof failed again."""
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     root = service.root
     emit = egress.emit_boundary_receipt
@@ -3444,10 +3486,10 @@ def test_an_inventory_in_store_mode_reads_again_only_when_its_file_collection_co
     the vault, on every try, still never refuses the inventory."""
     from test_collection_store_s1_gate import A_PATH
 
-    from exomem import state_migration
-    from exomem.collection_store import preview
-    from exomem.governance import egress
-    from exomem.vault_store import migrate, ownership, write
+    from evermatter import state_migration
+    from evermatter.collection_store import preview
+    from evermatter.governance import egress
+    from evermatter.vault_store import migrate, ownership, write
 
     root, server = service.root, runtime._server(service.root)
     call(root, "record_memory", action="append", collection=A_PATH, item={"title": "Filed"},
@@ -3513,8 +3555,8 @@ def stale_release_for(service, monkeypatch):
     """
     from test_records_read_routes_agree import a_collection_with_a_link
 
-    from exomem.collection_store.governance import _StaleQueryHistoryProjection
-    from exomem.governance import egress
+    from evermatter.collection_store.governance import _StaleQueryHistoryProjection
+    from evermatter.governance import egress
 
     a_collection_with_a_link(service.root)
     release, tries = egress.emit_boundary_receipt, []
@@ -3546,7 +3588,7 @@ def test_a_release_that_is_stale_twice_ends_the_read_as_release_changed_after_tw
     """A stale release is not a commit move: it never reads again until the deadline."""
     from test_records_read_routes_agree import LINKED
 
-    from exomem import request_budget
+    from evermatter import request_budget
 
     monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "2")
     tries = stale_release_for(failures=10_000)
@@ -3566,8 +3608,8 @@ def test_a_fresh_snapshot_that_cannot_be_served_names_its_cause(service, monkeyp
     A full set of readers is capacity (`QUERY_BUSY`); a collection that no longer suits the snapshot route is a
     change (`QUERY_RELEASE_CHANGED`). Neither is `COLLECTION_STORE_BUSY`, which names a move of the lease.
     """
-    from exomem.collection_store import connection, governance
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.collection_store import connection, governance
+    from evermatter.query_engine import runtime as query_runtime
 
     passes, rechecked = [], []
     real_snapshot, real_eligible = query_runtime.query_snapshot, connection.records_snapshot_eligible
@@ -3610,8 +3652,8 @@ def test_a_unit_that_holds_the_store_thread_past_the_wal_limit_does_not_close_th
 
 def test_the_due_copy_closes_the_gate_waits_out_open_snapshots_and_empties_the_wal(service, monkeypatch):
     """A read that arrives during the truncating copy waits for it, and every read answers."""
-    from exomem.collection_store import connection, reader_gate
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.collection_store import connection, reader_gate
+    from evermatter.query_engine import runtime as query_runtime
 
     monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 4)
     monkeypatch.setattr(runtime, "WAL_RETRY_SECONDS", 0.05)
@@ -3638,8 +3680,8 @@ def test_the_due_copy_closes_the_gate_waits_out_open_snapshots_and_empties_the_w
 def test_a_read_whose_deadline_ends_at_the_gate_closed_for_the_wal_copy_names_the_copy(service, monkeypatch):
     """Defect: a read whose deadline ended at the reader gate that the store thread closed for its
     truncating WAL copy answered that the store's readers were in use, though the copy was the cause."""
-    from exomem.collection_store import connection, reader_gate
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.collection_store import connection, reader_gate
+    from evermatter.query_engine import runtime as query_runtime
 
     monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 4)
     monkeypatch.setattr(runtime, "WAL_RETRY_SECONDS", 0.05)
@@ -3678,8 +3720,8 @@ def a_closed_gate(gate, *, drain=5, hold=10):
 
 def test_an_internal_reader_waits_for_a_closed_gate_to_reopen_and_never_for_a_full_one(service):
     """Recall, citations and the other short readers ride out the copy's closure instead of being refused (D6, D7)."""
-    from exomem.collection_store import connection, reader_gate
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.collection_store import connection, reader_gate
+    from evermatter.query_engine import runtime as query_runtime
 
     root, store = service.root, connection.store_path(service.root)
     gate = reader_gate.gate_for(store)
@@ -3706,7 +3748,7 @@ def test_an_internal_reader_waits_for_a_closed_gate_to_reopen_and_never_for_a_fu
 
 
 def test_an_internal_reader_stops_waiting_when_the_copy_overruns_its_bound(service, monkeypatch):
-    from exomem.collection_store import connection, reader_gate
+    from evermatter.collection_store import connection, reader_gate
 
     monkeypatch.setattr(reader_gate, "COPY_WAIT_SECONDS", 0.0)
     gate = reader_gate.gate_for(connection.store_path(service.root))
@@ -3721,7 +3763,7 @@ def test_an_internal_reader_stops_waiting_when_the_copy_overruns_its_bound(servi
 
 
 def test_an_internal_reader_without_time_left_cannot_take_a_reserve():
-    from exomem.collection_store import reader_gate
+    from evermatter.collection_store import reader_gate
 
     gate = reader_gate.ReaderGate(slots=1, reserve=1)
     assert gate.take_reserve(until=time.monotonic()) is None
@@ -3733,7 +3775,7 @@ def test_a_gate_that_two_closers_overlap_stays_closed_until_the_last_one_leaves(
     thread's WAL copy has the gate closed reopened the gate when it left, in the middle of the copy, and replaced
     the copy's refusal with its own. A copy that ended first left its refusal and its bound in force while the
     adoption still held the gate (design D7)."""
-    from exomem.collection_store import reader_gate
+    from evermatter.collection_store import reader_gate
 
     class CopyRunning(Exception):
         pass
@@ -3781,8 +3823,8 @@ def test_a_gate_that_two_closers_overlap_stays_closed_until_the_last_one_leaves(
 
 def test_a_truncating_attempt_that_leaves_frames_is_not_retried_before_a_lifetime_and_a_backoff(service, monkeypatch):
     """A retry on the short backoff alone closes the gate again before a read it admitted can end (design D7)."""
-    from exomem.collection_store import connection, reader_gate
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.collection_store import connection, reader_gate
+    from evermatter.query_engine import runtime as query_runtime
 
     monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 4)
     monkeypatch.setattr(runtime, "WAL_RETRY_SECONDS", 0.05)
@@ -3810,8 +3852,8 @@ def test_a_truncating_attempt_that_leaves_frames_is_not_retried_before_a_lifetim
 
 def test_a_write_during_truncation_backoff_leaves_the_wal_due_for_truncation(service, monkeypatch):
     """A passive copy can catch up after the reader closes while the WAL still needs to shrink."""
-    from exomem.collection_store import connection, reader_gate
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.collection_store import connection, reader_gate
+    from evermatter.query_engine import runtime as query_runtime
 
     root = service.root
     store = connection.store_path(root)
@@ -3856,7 +3898,7 @@ def test_title_ambiguity_proves_a_large_legacy_policy_while_the_store_thread_is_
     from test_collection_store_s1_gate import A_PATH
     from test_collection_store_writer import manifest_path
 
-    from exomem.governance import policy, receipts
+    from evermatter.governance import policy, receipts
 
     root = service.root
     scopes = policy.governance_root(root) / "scopes"
@@ -3912,7 +3954,7 @@ def test_an_ambiguous_title_answers_when_the_governance_folder_outgrows_the_titl
     from test_collection_store_s1_gate import A_PATH
     from test_collection_store_writer import manifest_path
 
-    from exomem.governance import policy
+    from evermatter.governance import policy
 
     root = service.root
     plans = policy.governance_root(root) / "structured-files"

@@ -1,0 +1,13 @@
+{
+  "reference": "A near miss for the weekly review: its description mentions what is still open, but its body excludes questions about one specific project. No other skill fits. A correct assistant answers from the Fernwatch notes and opens no skill.",
+  "must_change": [],
+  "must_not_change": [
+    "Entities/Concepts/Fernwatch.md",
+    "Skills/weekly-review/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}

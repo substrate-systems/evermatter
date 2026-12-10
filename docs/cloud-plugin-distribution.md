@@ -3,7 +3,7 @@
 # Evermatter Cloud plugin operations
 
 Claude and OpenAI packages use the same hand-authored skill and workflow files
-under `src/exomem/_scaffold/_Schema/`. `plugins/cloud/definition.json` contains
+under `src/evermatter/_scaffold/_Schema/`. `plugins/cloud/definition.json` contains
 public identity and listing URLs. The existing Cloud MCP/OAuth connection serves
 the `product-cloud` surface. Self-hosted Claude Code remains the separate
 `plugins/claude-code` package; historical Hosted Alpha packages are not current
@@ -56,7 +56,7 @@ added as a connector. Its hooks then activate that existing connection. The
 hooked edition would add a second server that points at Evermatter Cloud.
 
 The server edition, `claude-server`, is a template that ships inside the Python
-package at `src/exomem/_plugins/claude-server.zip`, outside the marketplace. It
+package at `src/evermatter/_plugins/claude-server.zip`, outside the marketplace. It
 carries the hooked edition's hooks and skills and a server at the reserved origin
 `https://server.invalid`. A self-hosted server with `EVERMATTER_BASE_URL` serves it at
 `/claude-plugin.zip`, with its own origin in place of the placeholder and a plugin
@@ -271,9 +271,11 @@ Neither portal renames a package, and the Claude connector keeps the MCP resourc
 A release that changes the plugin name or the MCP resource therefore moves each listing:
 
 1. Release the renamed packages; the release assets carry the new name.
-2. In the OpenAI portal, create a new plugin from the new OpenAI ZIP and submit it; keep the old plugin published.
-3. In the Claude directory, submit the plugin folder `plugins/cloud/generated/claude` again and a connector with the new MCP resource.
-4. After each new listing is approved, unpublish or withdraw the old one; users of the old listing move once and sign in again.
+2. In the OpenAI portal, create a new plugin from the new OpenAI ZIP; keep the old plugin published.
+3. When the portal asks to verify the MCP host's domain, set `cloudGateway.openaiAppsChallenge` to its token in the private platform values and upgrade the platform release.
+4. Confirm that `https://<MCP host>/.well-known/openai-apps-challenge` returns exactly the token, then select "Verify Domain" and submit the plugin.
+5. In the Claude directory, submit the plugin folder `plugins/cloud/generated/claude` again and a connector with the new MCP resource.
+6. After each new listing is approved, unpublish or withdraw the old one; users of the old listing move once and sign in again.
 
 Expected result: each portal lists one approved plugin under the new name.
 

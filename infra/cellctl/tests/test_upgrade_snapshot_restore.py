@@ -13,6 +13,7 @@ import asyncpg
 import pytest
 
 from cellctl import reconcile
+from cellctl.cell_readiness import REBUILD_PROGRESS
 from cellctl.decide import UPGRADE_FORWARD_ONLY, decide
 from cellctl.manifests import (
     BACKUP_JOB_NAME,
@@ -253,14 +254,50 @@ def test_the_stopped_upgrade_backup_skips_prune_only_on_a_hetzner_volume() -> No
                                storage_gib=10, storage_class="exomem-cloud-volume")
     upgrade = Decision(hold_kind="upgrade")
 
-    assert _backup_source(upgrade, hetzner)["retention"] == "none"
-    assert _backup_source(Decision(hold_kind=None), hetzner)["retention"] == "daily"
+    assert _backup_source(upgrade, hetzner, "daily")["retention"] == "none"
+    assert _backup_source(Decision(hold_kind=None), hetzner, "daily")["retention"] == "daily"
 
     local = CellManifestSpec(cell_id="aaaaaaaaaaaaaaaa", image=IMAGE_A, replicas=1, read_only=False,
                              storage_gib=10, storage_class=LOCAL.class_name, local_volume=True,
                              pre_upgrade_volume_snapshot=VOL_NAME)
-    source = _backup_source(upgrade, local)
+    source = _backup_source(upgrade, local, "daily")
     assert (source["retention"], source["claim_name"]) == ("none", CLONE_NAME)
+
+
+# --- hourly retention floor: the default backup follows the record -----------
+
+
+class _FloorCluster:
+    def __init__(self, floor: str | None = None, error: Exception | None = None) -> None:
+        self.floor, self.error, self.reads = floor, error, 0
+
+    def backup_retention_floor(self) -> str | None:
+        self.reads += 1
+        if self.error is not None:
+            raise self.error
+        return self.floor
+
+
+async def _default_backup(cluster: _FloorCluster, *, qualified: bool = True) -> str:
+    return await reconcile.DefaultBackupRetention(cluster, qualified=qualified)()
+
+
+async def test_a_record_without_a_floor_keeps_the_default_backup_daily() -> None:
+    assert await _default_backup(_FloorCluster(floor=None)) == "daily"
+
+
+async def test_an_unqualified_fleet_keeps_daily_and_never_reads_the_record() -> None:
+    cluster = _FloorCluster(floor="hourly")
+    assert await _default_backup(cluster, qualified=False) == "daily"
+    assert cluster.reads == 0
+
+
+async def test_a_failed_read_renders_hourly_and_logs_an_error(caplog) -> None:
+    cluster = _FloorCluster(error=TimeoutError("the API server did not answer"))
+    with caplog.at_level("ERROR", logger="cellctl"):
+        assert await _default_backup(cluster) == "hourly"
+    assert [r.levelname for r in caplog.records] == ["ERROR"]
+    assert "retention floor" in caplog.text
 
 
 # --- reconcile-level: the clone-backed Jobs reach the cluster ---------------
@@ -586,7 +623,48 @@ def test_a_restic_upgrade_on_local_storage_backs_up_the_live_claim() -> None:
     spec = CellManifestSpec(cell_id=CELL_ID, image=IMAGE_A, replicas=0, read_only=False,
                             local_volume=True, hold_kind="upgrade", hold_started_at=STARTED.isoformat())
     job = render_backup_job(spec, bucket_name="backups", endpoint="https://s3.example",
-                            **_backup_source(Decision(hold_kind="upgrade"), spec))
+                            **_backup_source(Decision(hold_kind="upgrade"), spec, "daily"))
     pod = job["spec"]["template"]["spec"]
     data = next(v for v in pod["volumes"] if v["name"] == "data")
     assert data["persistentVolumeClaim"]["claimName"] == spec.pvc_name
+
+
+def test_a_local_target_rebuilding_its_catalogue_keeps_waiting_until_the_cap() -> None:
+    # automate-cloud-releases D10 on a local cell: progress read within the tolerance keeps the attempt past the
+    # readiness deadline; the rebuild deadline still restores it.
+    applied = STARTED + timedelta(minutes=1)
+    waiting = _upgrade(statefulset_replicas=1, statefulset_image=IMAGE_B, pod_ready=False,
+                       statefulset_target_applied_at=applied, statefulset_pre_upgrade_snapshot=RESTIC,
+                       statefulset_pre_upgrade_volume_snapshot=VOL_NAME, ready_pod_image=None,
+                       target_pod_restarts=0, target_rebuild_evidence=REBUILD_PROGRESS)
+    row = _row(hold_kind="upgrade", hold_started_at=STARTED)
+    late = applied + timedelta(minutes=45)
+
+    kept = _step(waiting, row, now=late)
+    assert (kept.hold_kind, kept.replicas, kept.rebuild_seen_at) == ("upgrade", 1, late)
+    assert not kept.rollout_updates
+
+    capped = _step(replace(waiting, statefulset_rebuild_seen_at=applied + timedelta(minutes=240)), row,
+                   now=applied + timedelta(minutes=241))
+    assert (capped.hold_kind, capped.rollout_updates["error_code"]) == ("restore", "UPGRADE_READINESS_TIMEOUT")
+
+
+def test_a_target_past_a_one_way_barrier_keeps_waiting_while_it_rebuilds() -> None:
+    # automate-cloud-releases D10 at a one-way barrier: progress keeps the attempt; without it the miss holds the
+    # cell forward-only rather than restoring.
+    applied = STARTED + timedelta(minutes=1)
+    waiting = _upgrade(statefulset_replicas=1, statefulset_image=IMAGE_B, pod_ready=False,
+                       statefulset_target_applied_at=applied, statefulset_pre_upgrade_snapshot=RESTIC,
+                       statefulset_pre_upgrade_volume_snapshot=VOL_NAME, ready_pod_image=None,
+                       target_pod_restarts=0, target_rebuild_evidence=REBUILD_PROGRESS)
+    row = _row(hold_kind="upgrade", hold_started_at=STARTED)
+    late = applied + timedelta(minutes=45)
+
+    def step(observation):
+        return decide(row, RolloutRow(), observation, now=late, cell_image=IMAGE_B, start_upgrade=False,
+                      storage=MIGRATING, crossing=True)
+
+    kept = step(waiting)
+    assert (kept.hold_kind, kept.replicas, kept.upgrade_phase) == ("upgrade", 1, None)
+    held = step(replace(waiting, target_rebuild_evidence=None, statefulset_rebuild_seen_at=None))
+    assert held.rollout_updates["error_code"] == UPGRADE_FORWARD_ONLY

@@ -2,7 +2,7 @@ from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
-from exomem import vocabulary_workflow as workflow
+from evermatter import vocabulary_workflow as workflow
 
 
 def item(**overrides):

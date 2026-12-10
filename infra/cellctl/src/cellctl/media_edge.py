@@ -28,7 +28,7 @@ from .secrets import CONTENT_KEY_VERSION, unwrap_secret, wrap_secret
 # The credential's audience and format version: the edge's contract with cellctl.
 EDGE_AUDIENCE = "exomem-media-edge"
 # collect-released-media D3: the backup Job's credential, which may only condemn. The cell's copy is
-# COLLECTOR_AUDIENCE in src/exomem/media_edge_protocol.py; tests/test_media_collection.py fails when they differ.
+# COLLECTOR_AUDIENCE in src/evermatter/media_edge_protocol.py; tests/test_media_collection.py fails when they differ.
 COLLECTOR_AUDIENCE = "exomem-media-edge-collector"
 CREDENTIAL_FORMAT = 1
 # The purpose the cell root binds into the wrapped bundle (see secrets._aad).

@@ -17,14 +17,14 @@ import pytest
 from test_collection_store_s1_gate import ab as ab
 from test_collection_store_s1_gate import abc as abc
 
-from exomem.install_info import distribution_probe
+from evermatter.install_info import distribution_probe
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Managed lifecycle is Linux-only")
 
 
 def _manager():
     try:
-        return importlib.import_module("exomem.service_manager")
+        return importlib.import_module("evermatter.service_manager")
     except ModuleNotFoundError:
         pytest.fail("Managed service lifecycle is not implemented")
 
@@ -32,7 +32,8 @@ def _manager():
 def test_private_directory_rejects_shared_or_symlinked_paths(tmp_path: Path) -> None:
     module = _manager()
     shared = tmp_path / "shared"
-    shared.mkdir(mode=0o755)
+    shared.mkdir()
+    shared.chmod(0o755)
     with pytest.raises(ValueError, match="private|owner|permission"):
         module.private_directory(shared)
     target = tmp_path / "target"
@@ -167,6 +168,12 @@ class _Runtime:
         if self.failure == "migrate":
             raise RuntimeError("migration failed")
 
+    def vault_store_default_declared(self, target):
+        return False
+
+    def vault_store_first_start_declared(self, target):
+        return False
+
     async def start(self, target, timeout):
         self.events.append("start")
         assert self.pid == 0, "replacement overlapped the worker"
@@ -213,6 +220,337 @@ def test_replacement_is_sequential_and_publishes_only_after_readiness(tmp_path):
         assert ingress.events == ["pause", "drain", "detach", ("resume", "new-upstream")]
         assert manager.records.active() == target
         assert manager.records.pending() is None
+
+    asyncio.run(scenario())
+
+
+class _StoreDefaultRuntime(_Runtime):
+    """A verified target that declares the default store migration."""
+
+    def __init__(self, *, migration_error=None, plan_error=None, plan=None):
+        super().__init__()
+        self.migration_error = migration_error
+        self.plan_error = plan_error
+        self.plan = plan or {"pages": 10, "downtime": {"expected_seconds": 2.5}, "store_mode": False}
+
+    def vault_store_default_declared(self, target):
+        self.events.append("store-declared")
+        return True
+
+    async def store_default_plan(self, target):
+        self.events.append("store-plan")
+        if self.plan_error is not None:
+            raise self.plan_error
+        return self.plan
+
+    async def migrate_store_default(self, target, timeout):
+        self.events.append("store-migrate")
+        assert self.pid == 0, "the store migration overlapped the verified worker"
+        if self.migration_error is not None:
+            raise self.migration_error
+        return {"status": "migrated", "downtime": {"expected_seconds": 2.5}}
+
+
+def _store_default_supervisor(tmp_path, *, migration_error=None, plan_error=None, plan=None):
+    manager, ingress, _runtime, target = _supervisor(tmp_path)
+    runtime = _StoreDefaultRuntime(migration_error=migration_error, plan_error=plan_error, plan=plan)
+    manager.runtime = runtime
+    return manager, ingress, runtime, target
+
+
+def test_a_declared_store_migration_is_a_separate_stop_after_verified_readiness(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(tmp_path)
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        assert runtime.events == [
+            "inspect", "store-declared", "stop", "migrate", "start",
+            "store-plan", "stop", "store-migrate", "start",
+        ]
+        assert ingress.events == ["pause", "drain", "detach", ("resume", "new-upstream")]
+        assert result["handoff"]["vault_store"]["state"] == "migrated"
+        assert result["handoff"]["vault_store"]["expected_downtime_seconds"] == 2.5
+        assert module.MIGRATION_SECONDS == 15.0
+
+    module = _manager()
+    asyncio.run(scenario())
+
+
+class _FirstStartStoreRuntime(_StoreDefaultRuntime):
+    """A target that declares both store-migration ownership capabilities."""
+
+    def __init__(self):
+        super().__init__()
+        self.start_environments = []
+
+    def vault_store_first_start_declared(self, target):
+        self.events.append("first-start-declared")
+        return True
+
+    async def start(self, target, timeout):
+        self.start_environments.append(getattr(self, "store_migration_owner", False))
+        return await super().start(target, timeout)
+
+
+def test_the_supervisor_owns_first_start_migration_until_the_store_step_finishes(tmp_path):
+    async def scenario():
+        manager, ingress, _runtime, target = _supervisor(tmp_path)
+        runtime = _FirstStartStoreRuntime()
+        manager.runtime = runtime
+
+        result = await manager.upgrade(target)
+
+        assert result["ok"] is True
+        assert runtime.start_environments == [True, False]
+        assert result["handoff"]["vault_store"]["state"] == "migrated"
+
+    asyncio.run(scenario())
+
+
+def test_the_owner_marker_reaches_the_real_child_environment(tmp_path):
+    module = _manager()
+    runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+
+    runtime.store_migration_owner = True
+    owned = runtime._owned_child_environment(None)
+    assert owned["EVERMATTER_STORE_MIGRATION_OWNER"] == "supervisor"
+
+    runtime.store_migration_owner = False
+    assert "EVERMATTER_STORE_MIGRATION_OWNER" not in runtime._owned_child_environment(None)
+
+
+def test_declining_the_migration_is_refused_before_a_drain_when_file_mode_is_retired(tmp_path):
+    async def scenario():
+        manager, ingress, _runtime, target = _supervisor(tmp_path)
+        runtime = _FirstStartStoreRuntime()
+        manager.runtime = runtime
+
+        result = await manager.upgrade(target, decline_store_migration=True)
+
+        assert result["ok"] is False
+        assert "no longer serves file mode" in result["error"]
+        assert "cannot be declined" in result["error"]
+        assert runtime.events == ["inspect", "first-start-declared"]
+        assert ingress.events == []
+        assert manager.records.pending() is None
+
+    asyncio.run(scenario())
+
+
+def test_the_pending_record_states_the_store_migration_figures(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(tmp_path)
+        seen = []
+        migrate = runtime.migrate_store_default
+
+        async def observed(target_arg, timeout):
+            seen.append(manager.records.pending())
+            return await migrate(target_arg, timeout)
+
+        runtime.migrate_store_default = observed
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        assert len(seen) == 1
+        figures = seen[0]["store_migration"]
+        assert figures["expected_seconds"] == 2.5
+        assert figures["bound_seconds"] == _manager().STORE_DEFAULT_MIGRATION_SECONDS
+        assert isinstance(figures["started_at"], float)
+
+    asyncio.run(scenario())
+
+
+def test_the_store_migration_probe_gets_a_vault_scale_budget(tmp_path):
+    module = _manager()
+
+    async def scenario():
+        runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        seen = {}
+
+        async def probe(interpreter, code, *, env=None, timeout=None):
+            seen["timeout"] = timeout
+            return b'{"pages": 10, "store_mode": false, "downtime": {"expected_seconds": 2.5}}'
+
+        runtime._interpreter_probe = probe
+        plan = await runtime.store_default_plan({"python": sys.executable, "version": "1.2.3"})
+        assert plan["downtime"]["expected_seconds"] == 2.5
+        assert seen["timeout"] == 60
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_store_migrator_still_proves_its_process_tree_stopped(tmp_path):
+    module = _manager()
+
+    async def scenario():
+        runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        runtime._operator_credential = lambda: ("token", None)
+        runtime._migration_command = lambda target, *options: ["child"]
+        stopped = []
+
+        class Child:
+            returncode = 1
+
+            async def wait(self):
+                return 1
+
+        async def spawn(command, *, environment=None, stdout=None):
+            stdout.write(b'{"success": false, "error": {"message": "not_configured"}}')
+            stdout.flush()
+            runtime.child = Child()
+
+        async def stop(timeout):
+            stopped.append(timeout)
+            runtime.child = None
+
+        runtime._spawn = spawn
+        runtime.stop = stop
+        with pytest.raises(RuntimeError, match="not_configured"):
+            await runtime.migrate_store_default({"python": sys.executable, "version": "1.2.3"}, timeout=10)
+        assert stopped
+
+    asyncio.run(scenario())
+
+
+def test_a_store_migrator_without_its_result_cannot_be_reported_as_migrated(tmp_path):
+    module = _manager()
+
+    async def scenario():
+        runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        runtime._operator_credential = lambda: ("token", None)
+        runtime._migration_command = lambda target, *options: ["child"]
+        stopped = []
+
+        class Child:
+            returncode = 0
+
+            async def wait(self):
+                return 0
+
+        async def spawn(command, *, environment=None, stdout=None):
+            stdout.write(b"not json")
+            stdout.flush()
+            runtime.child = Child()
+
+        async def stop(timeout):
+            stopped.append(timeout)
+            runtime.child = None
+
+        runtime._spawn = spawn
+        runtime.stop = stop
+        with pytest.raises(RuntimeError, match="reported no result"):
+            await runtime.migrate_store_default({"python": sys.executable, "version": "1.2.3"}, timeout=10)
+        assert stopped
+
+    asyncio.run(scenario())
+
+
+def test_a_timed_out_store_migrator_is_stopped_and_named(tmp_path):
+    module = _manager()
+
+    async def scenario():
+        runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        runtime._operator_credential = lambda: ("token", None)
+        runtime._migration_command = lambda target, *options: ["child"]
+        stopped = []
+
+        class Child:
+            returncode = None
+
+            async def wait(self):
+                await asyncio.sleep(60)
+
+        async def spawn(command, *, environment=None, stdout=None):
+            runtime.child = Child()
+
+        async def stop(timeout):
+            stopped.append(timeout)
+            runtime.child = None
+
+        runtime._spawn = spawn
+        runtime.stop = stop
+        with pytest.raises(RuntimeError, match="timed out"):
+            await runtime.migrate_store_default({"python": sys.executable, "version": "1.2.3"}, timeout=0.01)
+        assert stopped
+
+    asyncio.run(scenario())
+
+
+def test_a_vault_already_in_store_mode_does_not_pay_a_second_stop(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(
+            tmp_path, plan={"pages": 10, "downtime": {"expected_seconds": 2.5}, "store_mode": True}
+        )
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        assert runtime.events == [
+            "inspect", "store-declared", "stop", "migrate", "start", "store-plan",
+        ]
+        assert result["handoff"]["vault_store"] == {"state": "already-store"}
+
+    asyncio.run(scenario())
+
+
+def test_the_owner_can_decline_the_managed_store_migration(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(tmp_path)
+        result = await manager.upgrade(target, decline_store_migration=True)
+        assert result["ok"] is True
+        assert runtime.events == ["inspect", "store-declared", "stop", "migrate", "start"]
+        assert "store-plan" not in runtime.events
+        assert result["handoff"]["vault_store"] == {"state": "declined"}
+
+    asyncio.run(scenario())
+
+
+def test_a_downtime_estimate_refusal_does_not_stop_or_replace_the_verified_worker(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(
+            tmp_path, plan_error=RuntimeError("estimate unavailable")
+        )
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        assert runtime.events == [
+            "inspect", "store-declared", "stop", "migrate", "start", "store-plan",
+        ]
+        assert result["handoff"]["vault_store"]["state"] == "refused"
+        assert "estimate unavailable" in result["handoff"]["vault_store"]["reason"]
+        assert manager.records.active() == target
+        assert ingress.events[-1] == ("resume", "new-upstream")
+
+    asyncio.run(scenario())
+
+
+def test_the_owner_decline_survives_a_failed_transition_resume(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(tmp_path)
+        runtime.failure = "migrate"
+        result = await manager.upgrade(target, decline_store_migration=True)
+        assert result["ok"] is False
+        assert manager.records.pending()["decline_store_migration"] is True
+        runtime.failure = None
+        runtime.events.clear()
+
+        result = await manager.upgrade(None, resume=True)
+
+        assert result["ok"] is True
+        assert "store-plan" not in runtime.events
+        assert result["handoff"]["vault_store"] == {"state": "declined"}
+
+    asyncio.run(scenario())
+
+
+def test_a_store_migration_refusal_leaves_the_verified_release_serving_file_mode(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _store_default_supervisor(
+            tmp_path, migration_error=RuntimeError("not_configured")
+        )
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        assert runtime.events[-1] == "start"
+        assert result["handoff"]["vault_store"]["state"] == "refused"
+        assert "not_configured" in result["handoff"]["vault_store"]["reason"]
+        assert manager.records.active() == target
+        assert ingress.events[-1] == ("resume", "new-upstream")
 
     asyncio.run(scenario())
 
@@ -459,8 +797,8 @@ def test_exact_cleanup_holds_ingress_until_released(tmp_path, entry):
 
 
 def test_managed_worker_cannot_initialize_under_an_armed_exact_cleanup(tmp_path):
-    from exomem import managed_stop as stop
-    from exomem import server_runtime
+    from evermatter import managed_stop as stop
+    from evermatter import server_runtime
 
     directory = _manager().private_directory(tmp_path / "managed")
     socket = directory / stop.WORKER_SOCKET_NAME
@@ -569,10 +907,10 @@ def test_systemd_identity_rejects_surviving_cgroup_process(tmp_path, monkeypatch
 def test_target_inspection_is_read_only_and_checks_worker_protocol(tmp_path, monkeypatch):
     module = _manager()
     state = tmp_path / "untouched-state"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state))
 
     async def scenario():
-        from exomem.install_info import installed_version
+        from evermatter.install_info import installed_version
 
         runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=8765)
         target = {"python": sys.executable, "version": installed_version()}
@@ -610,7 +948,7 @@ def test_target_inspection_is_read_only_and_checks_worker_protocol(tmp_path, mon
 @pytest.mark.parametrize("entrypoint", ["upgrade", "cold-configured", "cold-recorded", "cold-compatible"])
 def test_real_older_reader_refused_for_copied_raw_orphan_before_worker_stop(tmp_path, monkeypatch, entrypoint):
     """A fresh external state cannot make a copied protected vault safe for an older reader."""
-    interpreter = os.environ.get("EXOMEM_TEST_OLDER_READER_PYTHON")
+    interpreter = os.environ.get("EVERMATTER_TEST_OLDER_READER_PYTHON")
     if not interpreter:
         pytest.skip("requires an installed pre-RAW reader")
     module = _manager()
@@ -623,8 +961,8 @@ def test_real_older_reader_refused_for_copied_raw_orphan_before_worker_stop(tmp_
 
     shutil.copytree(source, root)
     state = tmp_path / "fresh-state"
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state))
 
     async def scenario():
         runtime = module.WorkerRuntime(tmp_path / "candidate.sock", host="127.0.0.1", port=8765)
@@ -675,7 +1013,7 @@ def _store_reader(tmp_path, ceiling):
 
     The supervisor runs its probe with ``-I``, so the override rides in a wrapper, not on PYTHONPATH.
     """
-    prelude = f"import sys, exomem.collection_store.schema as s; s.SCHEMA_VERSION = {ceiling}; exec(sys.argv[1])"
+    prelude = f"import sys, evermatter.collection_store.schema as s; s.SCHEMA_VERSION = {ceiling}; exec(sys.argv[1])"
     wrapper = tmp_path / f"python-store-schema-{ceiling}"
     wrapper.write_text(f'#!/bin/sh\nshift 2\nexec {shlex.quote(sys.executable)} -I -c {shlex.quote(prelude)} "$1"\n')
     wrapper.chmod(0o755)
@@ -696,17 +1034,17 @@ def test_a_candidate_older_than_the_live_store_schema_is_refused_before_worker_s
     import sqlite3
     from contextlib import closing
 
-    interpreter = os.environ.get("EXOMEM_TEST_OLDER_READER_PYTHON")
+    interpreter = os.environ.get("EVERMATTER_TEST_OLDER_READER_PYTHON")
     if candidate == "earlier-release" and not interpreter:
         pytest.skip("requires an installed earlier reader")
-    from exomem import state_migration
-    from exomem.collection_store import authority, connection, schema
+    from evermatter import state_migration
+    from evermatter.collection_store import authority, connection, schema
 
     module = _manager()
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     state_migration.require_vault_state_ready(vault)
     state_migration.record_collection_store_schema(vault, authority_check=lambda: True)
     state_migration.record_collection_store_compatibility(vault, authority_check=lambda: True)
@@ -747,14 +1085,14 @@ def test_the_live_store_schema_leaves_a_candidate_a_target_when_the_store_does_n
     import sqlite3
     from contextlib import closing
 
-    from exomem import state_migration
-    from exomem.collection_store import connection, schema
+    from evermatter import state_migration
+    from evermatter.collection_store import connection, schema
 
     module = _manager()
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     state_migration.require_vault_state_ready(vault)
     if routed:
         state_migration.record_collection_store_schema(vault, authority_check=lambda: True)
@@ -772,7 +1110,7 @@ def test_the_live_store_schema_leaves_a_candidate_a_target_when_the_store_does_n
 
 
 def _mixed_marker(vault):
-    from exomem.collection_store import authority
+    from evermatter.collection_store import authority
 
     sid = "123e4567-e89b-42d3-a456-426614174000"
     marker = authority.marker_path(vault)
@@ -790,11 +1128,11 @@ def _mixed_marker(vault):
 def test_unsupported_candidate_on_copied_vault_keeps_serving_worker_admitted(
     tmp_path, monkeypatch, candidate_runtime,
 ):
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     vault = tmp_path / "copied-vault"
     _mixed_marker(vault)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
 
     async def scenario():
         manager, ingress, runtime, _ = _supervisor(tmp_path)
@@ -817,11 +1155,11 @@ def test_unsupported_candidate_on_copied_vault_keeps_serving_worker_admitted(
 def test_unsupported_optional_state_never_stops_the_serving_worker(
     tmp_path, monkeypatch, enroll_at_cutover,
 ):
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     state_migration.require_vault_state_ready(vault)
 
     def enroll():
@@ -856,11 +1194,11 @@ def test_unsupported_optional_state_never_stops_the_serving_worker(
 def test_a_supervisor_older_than_the_vault_state_names_the_launcher_fix_before_touching_the_worker(
     tmp_path, monkeypatch,
 ):
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     state_migration.require_vault_state_ready(vault)
     # A newer worker recorded an optional format that this supervisor's release predates.
     manifest = state_migration._manifest_path(state_paths.vault_state_dir(vault))
@@ -889,13 +1227,13 @@ def test_a_supervisor_that_predates_the_recorded_format_still_starts_the_worker(
     still starts the worker that wrote it: the verdict is the target's own,
     computed under its interpreter. The launcher's own read only gates
     orchestrating upgrades, which still names the launcher fix."""
-    from exomem import state_migration
+    from evermatter import state_migration
 
     module = _manager()
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     state_migration.require_vault_state_ready(vault)
     state_migration.record_collection_store_compatibility(vault, authority_check=lambda: True)
     monkeypatch.setattr(
@@ -932,13 +1270,13 @@ def test_a_candidate_refuses_state_its_own_release_cannot_read(
     recorded optional format refuses itself before the serving worker is
     touched, even when the launcher's catalogs do know the format. The
     refusal carries the target's own reason to the journal."""
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     module = _manager()
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     state_migration.require_vault_state_ready(vault)
     # The vault records a format id this launcher's catalogs know as optional,
     manifest = state_migration._manifest_path(state_paths.vault_state_dir(vault))
@@ -959,7 +1297,7 @@ def test_a_candidate_refuses_state_its_own_release_cannot_read(
         serving.inspect = real.inspect
         serving.migration_required = real.migration_required
         target = {"python": sys.executable, "version": _release_of(sys.executable)}
-        with caplog.at_level(logging.WARNING, logger="exomem.service_manager"):
+        with caplog.at_level(logging.WARNING, logger="evermatter.service_manager"):
             result = await manager.upgrade(target)
         assert not result["ok"], result
         assert "current admission unchanged" in result["error"], result
@@ -979,13 +1317,13 @@ def test_a_recorded_worker_that_reports_it_cannot_serve_stops_the_first_start(
     """The active target's own verdict refuses too: a recorded worker whose
     release cannot serve the vault's state is not spawned, and the first
     start stops with a failed status."""
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     module = _manager()
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     state_migration.require_vault_state_ready(vault)
     # The vault records a format id no release here knows: the recorded
     # worker's own verdict is refuse, and the supervisor does not spawn it.
@@ -1020,12 +1358,12 @@ def test_a_target_without_a_verdict_leaves_the_supervisors_own_read(
     field, or a report that is not a verdict -- leaves the supervisor's own read
     as the fallback, and state that read cannot parse declares the migrator
     instead of failing the declaration."""
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     state_migration.require_vault_state_ready(vault)
     manifest = state_migration._manifest_path(state_paths.vault_state_dir(vault))
     payload = json.loads(manifest.read_text(encoding="utf-8"))
@@ -1053,13 +1391,13 @@ def test_a_target_that_reports_no_verdict_proceeds_past_an_unreadable_manifest(
     """When the target reports no verdict and the launcher's own read fails, a
     first start declares the migration and lets the worker's own gate decide;
     the launcher never interprets the format itself."""
-    from exomem import state_migration
+    from evermatter import state_migration
 
     module = _manager()
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     state_migration.require_vault_state_ready(vault)
     state_migration.record_collection_store_compatibility(vault, authority_check=lambda: True)
     monkeypatch.setattr(
@@ -1087,12 +1425,12 @@ def test_a_handoff_declares_the_migration_when_neither_side_reads_the_state(
     """A target that cannot report a verdict over a manifest the launcher cannot
     read still runs the handoff's migrator step: the migrator decides under the
     target's interpreter."""
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     state_migration.require_vault_state_ready(vault)
     manifest = state_migration._manifest_path(state_paths.vault_state_dir(vault))
     payload = json.loads(manifest.read_text(encoding="utf-8"))
@@ -1114,7 +1452,7 @@ def test_a_handoff_declares_the_migration_when_neither_side_reads_the_state(
 
 @pytest.fixture
 def candidate_runtime(tmp_path, monkeypatch):
-    from exomem import state_migration
+    from evermatter import state_migration
 
     module = _manager()
     actual = {
@@ -1137,11 +1475,11 @@ def candidate_runtime(tmp_path, monkeypatch):
 def test_conditionally_supporting_candidate_skips_unchanged_physical_families(
     tmp_path, monkeypatch, candidate_runtime,
 ):
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     state_migration.require_vault_state_ready(vault)
     state_migration.record_collection_store_compatibility(vault, authority_check=lambda: True)
 
@@ -1167,11 +1505,11 @@ def test_served_context_keeps_earlier_application_state_compatible(
     The brief watermark sidecar is the same kind of state: it is rebuilt from nothing (a missing
     watermark reads as a first read), so an earlier application that lacks it needs no migration.
     """
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     state_migration.require_vault_state_ready(vault)
 
     async def scenario():
@@ -1190,12 +1528,12 @@ def test_served_context_keeps_earlier_application_state_compatible(
 def test_optional_support_cannot_outlive_its_verified_candidate(
     tmp_path, monkeypatch, candidate_runtime, invalidate, abc,
 ):
-    from exomem import state_migration
+    from evermatter import state_migration
 
     abc.release()
     vault = tmp_path / "copied-vault"
     shutil.copytree(abc.root, vault)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     assert state_migration.recorded_descriptor_ids(vault) is None
 
     async def scenario():
@@ -1222,11 +1560,11 @@ def test_optional_support_cannot_outlive_its_verified_candidate(
 def test_legacy_operator_target_survives_new_supervisor_resume(
     tmp_path, monkeypatch, candidate_runtime, compatibility,
 ):
-    from exomem import service_upgrade, state_migration
+    from evermatter import service_upgrade, state_migration
 
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     state_migration.require_vault_state_ready(vault)
 
     async def scenario():
@@ -1572,12 +1910,12 @@ def test_rejected_candidate_cleanup_keeps_old_worker_admitted_past_cutover(
 ):
     import httpx
 
-    from exomem import state_migration
-    from exomem.service_ingress import IngressLimits, ServiceIngress
+    from evermatter import state_migration
+    from evermatter.service_ingress import IngressLimits, ServiceIngress
 
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     state_migration.require_vault_state_ready(vault)
 
     async def scenario():
@@ -1653,7 +1991,7 @@ def test_standby_warms_before_ingress_pauses_and_is_promoted_after_the_stop(tmp_
 
 @pytest.mark.parametrize("proved", [True, False])
 def test_store_mode_rollback_requires_a_guarded_legacy_standby(tmp_path, monkeypatch, proved):
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     module = _manager()
     stop = module.managed_stop
@@ -1672,7 +2010,7 @@ def test_store_mode_rollback_requires_a_guarded_legacy_standby(tmp_path, monkeyp
 
         async def prove_environment(_target, expected):
             assert expected == placement
-            return {"EXOMEM_VAULT_PATH": str(vault), "EXOMEM_STATE_ROOT": str(state),
+            return {"EVERMATTER_VAULT_PATH": str(vault), "EVERMATTER_STATE_ROOT": str(state),
                     stop.EXPECTED_PLACEMENT_ENV: expected}
 
         start = runtime.start_standby
@@ -1706,7 +2044,7 @@ def test_store_mode_rollback_requires_a_guarded_legacy_standby(tmp_path, monkeyp
 @pytest.mark.parametrize("restart", [False, True], ids=["cold-start", "worker-restart"])
 @pytest.mark.parametrize("drift", [False, True], ids=["placement-matches", "dotenv-rebound"])
 def test_accepted_legacy_placement_is_required_before_starting_again(tmp_path, monkeypatch, restart, drift):
-    from exomem.vault import shipped_schema_target
+    from evermatter.vault import shipped_schema_target
 
     module = _manager()
     stop = module.managed_stop
@@ -1716,8 +2054,8 @@ def test_accepted_legacy_placement_is_required_before_starting_again(tmp_path, m
         schema.mkdir(parents=True)
         (schema / "SKILL.md").touch()
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state))
 
     async def scenario():
         manager, ingress, runtime, target = _supervisor(tmp_path)
@@ -1779,7 +2117,7 @@ def test_accepted_placement_holds_until_a_cold_start_outside_a_refresh(tmp_path,
     """A worker restart and a start under a launcher refresh keep the accepted vault and state directory. A cold
     start with no refresh open records the operator's new placement. Fails when a moved state directory makes every
     start refuse, or when a start during a refresh moves the worker away from the placement its stop protected."""
-    from exomem.vault import shipped_schema_target
+    from evermatter.vault import shipped_schema_target
 
     module = _manager()
     stop = module.managed_stop
@@ -1787,10 +2125,10 @@ def test_accepted_placement_holds_until_a_cold_start_outside_a_refresh(tmp_path,
     schema = shipped_schema_target(vault)
     schema.mkdir(parents=True)
     (schema / "SKILL.md").touch()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state))
     service_env = tmp_path / "service.env"
-    service_env.write_text(f"EXOMEM_STATE_ROOT={state}\n")
+    service_env.write_text(f"EVERMATTER_STATE_ROOT={state}\n")
 
     async def scenario():
         manager, ingress, runtime, target = _supervisor(tmp_path)
@@ -1811,7 +2149,7 @@ def test_accepted_placement_holds_until_a_cold_start_outside_a_refresh(tmp_path,
         assert manager.records.active() == {**target, "worker_placement": placement}
         assert manager.records.pending() is None
 
-        service_env.write_text(f"EXOMEM_STATE_ROOT={foreign}\n")
+        service_env.write_text(f"EVERMATTER_STATE_ROOT={foreign}\n")
         runtime.pid = 0
         runtime.events.clear()
         ingress.events.clear()
@@ -1879,13 +2217,13 @@ def test_retained_legacy_standby_proof_belongs_to_the_ready_process(tmp_path, mo
 
 
 @pytest.mark.skipif(
-    not os.environ.get("EXOMEM_TEST_LEGACY_WORKER_PYTHON"),
+    not os.environ.get("EVERMATTER_TEST_LEGACY_WORKER_PYTHON"),
     reason="Explicit isolated released-worker integration run",
 )
 def test_released_legacy_worker_checks_its_own_working_directory_dotenv(tmp_path):
-    from exomem.vault import shipped_schema_target
+    from evermatter.vault import shipped_schema_target
 
-    python = os.environ["EXOMEM_TEST_LEGACY_WORKER_PYTHON"]
+    python = os.environ["EVERMATTER_TEST_LEGACY_WORKER_PYTHON"]
     vault, other, state = (tmp_path / name for name in ("vault", "other", "state"))
     for root in (vault, other):
         schema = shipped_schema_target(root)
@@ -1893,14 +2231,15 @@ def test_released_legacy_worker_checks_its_own_working_directory_dotenv(tmp_path
         (schema / "SKILL.md").touch()
     env = {
         "HOME": str(tmp_path), "PATH": os.environ["PATH"],
-        "EXOMEM_VAULT_PATH": str(vault), "EXOMEM_STATE_ROOT": str(state),
-        "EXOMEM_LOG_DIR": str(tmp_path / "logs"), "EXOMEM_REST_API_KEY": "synthetic-test-key",
+        "EVERMATTER_VAULT_PATH": str(vault), "EVERMATTER_STATE_ROOT": str(state),
+        "EVERMATTER_LOG_DIR": str(tmp_path / "logs"), "EVERMATTER_REST_API_KEY": "synthetic-test-key",
     }
     command = [python, "-I", str(_manager()._LEGACY_WORKER_BOOTSTRAP)]
     result = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, timeout=15, check=True)
     assert json.loads(result.stdout) == [str(vault), str(state)]
 
-    (tmp_path / ".env").write_text(f"EVERMATTER_VAULT_PATH={other}\n")
+    # Release boundary: the released worker reads its own working directory's .env, in its own EXOMEM_ names; the D5 removal review flips it.
+    (tmp_path / ".env").write_text(f"EXOMEM_VAULT_PATH={other}\n")
     result = subprocess.run(
         [*command, "worker", "--socket", str(tmp_path / "legacy.sock"), "--host", "127.0.0.1", "--port", "1"],
         cwd=tmp_path, env=env, capture_output=True, timeout=15,
@@ -1913,7 +2252,7 @@ def test_released_legacy_worker_checks_its_own_working_directory_dotenv(tmp_path
 
 @pytest.mark.parametrize("placement", ["matching", "foreign", "missing", "legacy-outgoing"])
 def test_a_managed_standby_proves_its_placement_before_the_stop(tmp_path, monkeypatch, placement):
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     module = _manager()
     stop = module.managed_stop
@@ -1984,7 +2323,7 @@ def test_a_declared_migration_runs_with_no_worker_owning_state(tmp_path):
 
 @pytest.mark.parametrize("mode", ["migration", "upload-cleanup"])
 def test_protected_offline_preparation_refuses_state_root_rebound_before_spawn(tmp_path, monkeypatch, capfd, mode):
-    from exomem.vault import shipped_schema_target
+    from evermatter.vault import shipped_schema_target
 
     module = _manager()
     stop = module.managed_stop
@@ -1995,9 +2334,9 @@ def test_protected_offline_preparation_refuses_state_root_rebound_before_spawn(t
     state.mkdir()
     foreign.mkdir()
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state))
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(logs))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(logs))
 
     class OwnChildrenOnly(module.WorkerRuntime):
         """Prove exit only for children this runtime starts.
@@ -2208,7 +2547,7 @@ def test_a_standby_that_exits_during_the_drain_leaves_the_old_worker_serving(tmp
 def test_calls_queued_behind_a_failed_drain_reach_the_serving_worker_once(tmp_path):
     import httpx
 
-    from exomem.service_ingress import ServiceIngress
+    from evermatter.service_ingress import ServiceIngress
 
     async def scenario():
         manager, _, runtime, target = _standby_supervisor(
@@ -2370,7 +2709,7 @@ def test_a_failed_promotion_records_whether_all_owned_processes_stopped(tmp_path
 
 @pytest.mark.parametrize("resume", [False, True])
 def test_worker_upgrade_waits_for_bound_launcher_recovery(tmp_path, resume):
-    from exomem import managed_runtime, managed_stop
+    from evermatter import managed_runtime, managed_stop
 
     async def scenario():
         manager, ingress, runtime, target = _supervisor(tmp_path)
@@ -2559,27 +2898,27 @@ def test_a_child_reads_the_current_service_environment_file(tmp_path, monkeypatc
     env_file = tmp_path / "service.env"
     env_file.write_text(
         '# managed service environment\n'
-        'EXOMEM_PRELOAD_MODELS=1\n'
-        'EXOMEM_VAULT_PATH="/srv/vault"\n'
+        'EVERMATTER_PRELOAD_MODELS=1\n'
+        'EVERMATTER_VAULT_PATH="/srv/vault"\n'
         'malformed line without equals\n'
         '9INVALID=x\n'
     )
     runtime = module.WorkerRuntime(
         tmp_path / "worker.sock", host="127.0.0.1", port=1, environment_file=env_file
     )
-    monkeypatch.setenv("EXOMEM_PRELOAD_MODELS", "0")
-    monkeypatch.setenv("EXOMEM_UNTOUCHED", "keep")
+    monkeypatch.setenv("EVERMATTER_PRELOAD_MODELS", "0")
+    monkeypatch.setenv("EVERMATTER_UNTOUCHED", "keep")
     environment = runtime._child_environment()
-    assert environment["EXOMEM_PRELOAD_MODELS"] == "1"
-    assert environment["EXOMEM_VAULT_PATH"] == "/srv/vault"
-    assert environment["EXOMEM_UNTOUCHED"] == "keep"
+    assert environment["EVERMATTER_PRELOAD_MODELS"] == "1"
+    assert environment["EVERMATTER_VAULT_PATH"] == "/srv/vault"
+    assert environment["EVERMATTER_UNTOUCHED"] == "keep"
     assert "9INVALID" not in environment
     # The supervisor's own environment is never mutated by reading the file.
-    assert os.environ["EXOMEM_PRELOAD_MODELS"] == "0"
+    assert os.environ["EVERMATTER_PRELOAD_MODELS"] == "0"
 
 
 def test_an_owned_worker_sees_no_cuda_device_and_the_media_child_gets_the_deployments_list(tmp_path, monkeypatch):
-    from exomem import asr_runtime
+    from evermatter import asr_runtime
 
     module = _manager()
     env_file = tmp_path / "service.env"
@@ -2589,10 +2928,10 @@ def test_an_owned_worker_sees_no_cuda_device_and_the_media_child_gets_the_deploy
         tmp_path / "worker.sock", host="127.0.0.1", port=1, environment_file=env_file
     )
 
-    worker_environment = runtime._owned_child_environment({"EXOMEM_TEST_OVERLAY": "1"})
+    worker_environment = runtime._owned_child_environment({"EVERMATTER_TEST_OVERLAY": "1"})
 
     assert worker_environment["CUDA_VISIBLE_DEVICES"] == ""
-    assert worker_environment["EXOMEM_TEST_OVERLAY"] == "1"
+    assert worker_environment["EVERMATTER_TEST_OVERLAY"] == "1"
     assert asr_runtime.cuda_runtime_child_env(worker_environment)["CUDA_VISIBLE_DEVICES"] == "1"
 
 
@@ -2646,7 +2985,7 @@ def test_an_upgrade_is_acknowledged_immediately_and_polled_to_its_outcome(tmp_pa
     """
     import threading
 
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     module = _manager()
 
@@ -2701,7 +3040,7 @@ def test_an_upgrade_is_acknowledged_immediately_and_polled_to_its_outcome(tmp_pa
 def test_a_failed_transition_is_reported_to_the_polling_client(tmp_path):
     import threading
 
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     module = _manager()
 
@@ -2740,8 +3079,8 @@ def test_a_failed_transition_is_reported_to_the_polling_client(tmp_path):
 def test_a_unit_with_two_environment_files_overlays_both_in_order(tmp_path, monkeypatch):
     module = _manager()
     first, second = tmp_path / "a.env", tmp_path / "b.env"
-    first.write_text("EXOMEM_FIRST=1\nEXOMEM_SHARED=from-first\n")
-    second.write_text("EXOMEM_SHARED=from-second\n")
+    first.write_text("EVERMATTER_FIRST=1\nEVERMATTER_SHARED=from-first\n")
+    second.write_text("EVERMATTER_SHARED=from-second\n")
     runtime = module.WorkerRuntime(
         tmp_path / "worker.sock",
         host="127.0.0.1",
@@ -2749,9 +3088,9 @@ def test_a_unit_with_two_environment_files_overlays_both_in_order(tmp_path, monk
         environment_files=[first, second],
     )
     environment = runtime._child_environment()
-    assert environment["EXOMEM_FIRST"] == "1"
+    assert environment["EVERMATTER_FIRST"] == "1"
     # Later files win, as systemd applies them.
-    assert environment["EXOMEM_SHARED"] == "from-second"
+    assert environment["EVERMATTER_SHARED"] == "from-second"
     assert runtime.environment_warnings == []
 
 
@@ -2774,8 +3113,8 @@ def test_a_service_environment_files_evermatter_name_beats_an_inherited_exomem_v
 
     environment = runtime._child_environment()
 
-    assert environment["EXOMEM_INHERITED"] == "from-file"
-    assert environment["EXOMEM_SHARED"] == "from-second"
+    assert environment["EVERMATTER_INHERITED"] == "from-file"
+    assert environment["EVERMATTER_SHARED"] == "from-second"
 
 
 def test_a_service_environment_file_that_places_the_vault_elsewhere_than_its_supervisor_is_refused(
@@ -2783,12 +3122,12 @@ def test_a_service_environment_file_that_places_the_vault_elsewhere_than_its_sup
 ):
     """The failure: the supervisor serves one vault while its worker, reading the file's alias name,
     serves another, and nothing refuses."""
-    from exomem import env_compat
+    from evermatter import env_compat
 
     module = _manager()
     service_env = tmp_path / "service.env"
-    service_env.write_text("EVERMATTER_VAULT_PATH=/vault-in-the-file\n")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", "/vault-of-the-supervisor")
+    service_env.write_text("EXOMEM_VAULT_PATH=/vault-in-the-file\n")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", "/vault-of-the-supervisor")
     runtime = module.WorkerRuntime(
         tmp_path / "worker.sock", host="127.0.0.1", port=1, environment_files=[service_env]
     )
@@ -2806,17 +3145,17 @@ def test_a_service_environment_file_that_places_the_vault_elsewhere_than_its_sup
 def test_an_edit_of_the_state_root_in_a_service_file_takes_effect_under_either_spelling(
     tmp_path, monkeypatch, spelling
 ):
-    """The failure: the supervisor's own environment, renamed at start, holds only the `EXOMEM_` name, so a
+    """The failure: the supervisor's own environment, renamed at start, holds only the `EVERMATTER_` name, so a
     file edit under the product-prefix spelling is refused as a conflict while the same edit under the
     other spelling takes effect."""
-    from exomem import env_compat
+    from evermatter import env_compat
 
     module = _manager()
     service_env = tmp_path / "service.env"
     service_env.write_text(f"{spelling}=/root-edited\n")
     # What the process inherited, and what it holds after the rename at import.
     monkeypatch.setattr(env_compat, "_inherited", {spelling: "/root-at-start"})
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", "/root-at-start")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", "/root-at-start")
     runtime = module.WorkerRuntime(
         tmp_path / "worker.sock", host="127.0.0.1", port=1, environment_files=[service_env]
     )
@@ -2824,20 +3163,20 @@ def test_an_edit_of_the_state_root_in_a_service_file_takes_effect_under_either_s
     environment = runtime._child_environment()
 
     assert environment is not None
-    assert environment["EXOMEM_STATE_ROOT"] == "/root-edited"
-    assert "EVERMATTER_STATE_ROOT" not in environment
+    assert environment["EVERMATTER_STATE_ROOT"] == "/root-edited"
+    assert "EXOMEM_STATE_ROOT" not in environment
 
 
 def test_two_service_environment_files_that_place_the_state_root_under_two_names_are_refused(
     tmp_path, monkeypatch
 ):
-    from exomem import env_compat
+    from evermatter import env_compat
 
     module = _manager()
     first, second = tmp_path / "a.env", tmp_path / "b.env"
     first.write_text("EXOMEM_STATE_ROOT=/root-a\n")
     second.write_text("EVERMATTER_STATE_ROOT=/root-b\n")
-    monkeypatch.delenv("EXOMEM_STATE_ROOT", raising=False)
+    monkeypatch.delenv("EVERMATTER_STATE_ROOT", raising=False)
     runtime = module.WorkerRuntime(
         tmp_path / "worker.sock", host="127.0.0.1", port=1, environment_files=[first, second]
     )
@@ -2848,7 +3187,7 @@ def test_two_service_environment_files_that_place_the_state_root_under_two_names
 
 def _operator_runtime(module, tmp_path: Path, operator_env: str):
     service_env = tmp_path / "service.env"
-    service_env.write_text("EXOMEM_PRELOAD_MODELS=0\n")
+    service_env.write_text("EVERMATTER_PRELOAD_MODELS=0\n")
     operator = tmp_path / module.OPERATOR_ENV_FILE
     operator.write_text(operator_env)
     operator.chmod(0o600)
@@ -2859,7 +3198,7 @@ def _operator_runtime(module, tmp_path: Path, operator_env: str):
 
 def test_the_operator_credential_file_may_name_the_credential_with_the_evermatter_prefix(tmp_path):
     module = _manager()
-    name = module.OPERATOR_TOKEN_ENV.replace("EXOMEM_", "EVERMATTER_", 1)
+    name = module.OPERATOR_TOKEN_ENV.replace("EVERMATTER_", "EXOMEM_", 1)
     runtime = _operator_runtime(module, tmp_path, f"{name}=synthetic-operator\n")
 
     assert runtime._operator_credential() == ("synthetic-operator", None)
@@ -2867,7 +3206,7 @@ def test_the_operator_credential_file_may_name_the_credential_with_the_evermatte
 
 def test_the_operator_credential_file_naming_two_different_credentials_gives_none(tmp_path):
     module = _manager()
-    name = module.OPERATOR_TOKEN_ENV.replace("EXOMEM_", "EVERMATTER_", 1)
+    name = module.OPERATOR_TOKEN_ENV.replace("EVERMATTER_", "EXOMEM_", 1)
     runtime = _operator_runtime(
         module, tmp_path, f"{module.OPERATOR_TOKEN_ENV}=first-secret\n{name}=second-secret\n"
     )
@@ -2881,7 +3220,7 @@ def test_the_operator_credential_file_naming_two_different_credentials_gives_non
 def test_an_unreadable_environment_file_is_surfaced_not_only_logged(tmp_path):
     module = _manager()
     present = tmp_path / "a.env"
-    present.write_text("EXOMEM_FIRST=1\n")
+    present.write_text("EVERMATTER_FIRST=1\n")
     runtime = module.WorkerRuntime(
         tmp_path / "worker.sock",
         host="127.0.0.1",
@@ -2889,7 +3228,7 @@ def test_an_unreadable_environment_file_is_surfaced_not_only_logged(tmp_path):
         environment_files=[present, tmp_path / "absent.env"],
     )
     environment = runtime._child_environment()
-    assert environment["EXOMEM_FIRST"] == "1"
+    assert environment["EVERMATTER_FIRST"] == "1"
     assert runtime.environment_warnings == ["unreadable: absent.env"]
 
 
@@ -2899,7 +3238,7 @@ def test_child_environment_reports_a_fifo_without_waiting_for_a_writer(tmp_path)
     code = (
         "import json, sys\n"
         "from pathlib import Path\n"
-        "from exomem.service_manager import WorkerRuntime\n"
+        "from evermatter.service_manager import WorkerRuntime\n"
         "path = Path(sys.argv[1])\n"
         "runtime = WorkerRuntime(path.with_name('worker.sock'), host='127.0.0.1', port=1, environment_file=path)\n"
         "print(json.dumps([runtime._child_environment(), runtime.environment_warnings]))\n"
@@ -2950,7 +3289,7 @@ def test_a_client_that_disconnects_after_the_acknowledgement_does_not_stop_the_t
     client going away, and the recorded outcome has to be there for whoever
     polls next.
     """
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     module = _manager()
 
@@ -3670,7 +4009,7 @@ def test_admission_during_the_longer_wait_stays_bounded_and_explicit(tmp_path):
     then replies that it was not dispatched, so the longer replacement wait
     needs no change of admission answer.
     """
-    from exomem.service_ingress import IngressLimits, ServiceIngress
+    from evermatter.service_ingress import IngressLimits, ServiceIngress
 
     module = _manager()
 
@@ -3749,7 +4088,7 @@ def test_admission_during_the_longer_wait_stays_bounded_and_explicit(tmp_path):
 
 def test_the_operator_polling_deadline_covers_the_warm_patience_and_cold_start_budgets(monkeypatch):
     """The client must not report failure while the supervisor legitimately waits."""
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     module = _manager()
     monkeypatch.delenv(module.STANDBY_WARM_ENV, raising=False)
@@ -3778,7 +4117,7 @@ def test_a_successful_handoff_reports_how_long_the_replacement_took(tmp_path):
 def test_old_operator_cannot_stop_worker_with_enrolled_upload_cleanup(tmp_path, monkeypatch):
     """A separately installed old operator must not bypass downgrade preparation."""
     module = _manager()
-    from exomem import state_migration
+    from evermatter import state_migration
 
     monkeypatch.setattr(module, "required_lifecycle_state_compatibility_ids", lambda: (
         state_migration.HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID,
@@ -3799,8 +4138,8 @@ def test_old_operator_cannot_stop_worker_with_enrolled_upload_cleanup(tmp_path, 
 )
 def test_upload_cleanup_preserves_the_serving_workers_placement(tmp_path, monkeypatch, drift):
     module = _manager()
-    from exomem import state_migration
-    from exomem.vault import shipped_schema_target
+    from evermatter import state_migration
+    from evermatter.vault import shipped_schema_target
 
     cancellation = state_migration.HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID
     monkeypatch.setattr(module, "required_lifecycle_state_compatibility_ids", lambda: (cancellation,))
@@ -3815,11 +4154,11 @@ def test_upload_cleanup_preserves_the_serving_workers_placement(tmp_path, monkey
             schema = shipped_schema_target(root)
             schema.mkdir(parents=True)
             (schema / "SKILL.md").touch()
-        monkeypatch.setenv("EXOMEM_VAULT_PATH", str(other if drift == "supervisor-mismatch" else vault))
-        monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state))
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(other if drift == "supervisor-mismatch" else vault))
+        monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state))
         environment = tmp_path / "service.env"
         def place(root):
-            environment.write_text(f"EXOMEM_VAULT_PATH={root}\nEXOMEM_STATE_ROOT={state}\n")
+            environment.write_text(f"EVERMATTER_VAULT_PATH={root}\nEVERMATTER_STATE_ROOT={state}\n")
         place(other if drift == "before-drain" else vault)
         launch = module.WorkerRuntime(
             directory / stop.WORKER_SOCKET_NAME, host="127.0.0.1", port=1, environment_file=environment,
@@ -3867,8 +4206,8 @@ def test_upload_cleanup_preserves_the_serving_workers_placement(tmp_path, monkey
         async def start_at_placement(candidate, timeout):
             if drift != "legacy-outgoing":
                 owned = launch._owned_child_environment(None)
-                assert owned["EXOMEM_VAULT_PATH"] == str(vault)
-                assert owned["EXOMEM_STATE_ROOT"] == str(state)
+                assert owned["EVERMATTER_VAULT_PATH"] == str(vault)
+                assert owned["EVERMATTER_STATE_ROOT"] == str(state)
                 assert owned[stop.EXPECTED_PLACEMENT_ENV] == placement
                 assert manager.records.pending()["worker_placement"] == placement
             return await start(candidate, timeout)
@@ -3919,7 +4258,7 @@ def test_upload_cleanup_preserves_the_serving_workers_placement(tmp_path, monkey
 def test_failed_downgrade_cleanup_retains_active_recovery_interpreter(tmp_path, monkeypatch):
     """A partial cleanup keeps compatible recovery and never starts the old target."""
     module = _manager()
-    from exomem import state_migration
+    from evermatter import state_migration
 
     cancellation = state_migration.HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID
     monkeypatch.setattr(module, "required_lifecycle_state_compatibility_ids", lambda: (cancellation,))
@@ -3948,11 +4287,11 @@ def test_failed_downgrade_cleanup_retains_active_recovery_interpreter(tmp_path, 
 
 def test_cancellation_cleanup_does_not_relax_another_format_admission(tmp_path, monkeypatch, candidate_runtime):
     """Temporary-upload cleanup cannot make a reader that lacks another recorded format compatible."""
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     state_migration.require_vault_state_ready(vault)
     state_migration.record_collections_sqlite_only(vault, authority_check=lambda: True)
     state_migration.record_held_upload_cancellation_compatibility(vault, authority_check=lambda: True, active=True)
@@ -3968,7 +4307,7 @@ def test_cancellation_cleanup_does_not_relax_another_format_admission(tmp_path, 
 
 def test_restarting_an_older_active_worker_omits_a_newer_targets_lifecycle_arguments(tmp_path, candidate_runtime):
     """A refused upgrade must not leave a crashed older worker unable to parse its restart command."""
-    from exomem import state_migration
+    from evermatter import state_migration
 
     runtime, actual = candidate_runtime
     cancellation = state_migration.HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID

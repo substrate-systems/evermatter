@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import doctor, graph_sync
+from evermatter import doctor, graph_sync
 
 
 def _durable_checkpoint(vault: Path) -> graph_sync.GraphSyncCheckpoint:
@@ -92,19 +92,19 @@ def test_graph_disabled_with_a_recovery_checkpoint_fails_immediately(
 ) -> None:
     """Scenario: the provably unrecoverable combination FAILs at once."""
     _durable_checkpoint(vault)
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
 
     check = doctor.check_graph_recovery_age(vault)
 
     assert check.status == "fail"
-    assert "EXOMEM_DISABLE_GRAPH_INDEX" in str(check.details) + check.message
+    assert "EVERMATTER_DISABLE_GRAPH_INDEX" in str(check.details) + check.message
 
 
 def test_graph_disabled_without_a_checkpoint_is_not_a_failure(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Counter-scenario: the kill switch alone is a deliberate choice, not a fault."""
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     assert graph_sync.read_checkpoint(vault) is None
 
     check = doctor.check_graph_recovery_age(vault)
@@ -123,7 +123,7 @@ def test_pth_injected_kill_switch_is_identified(
     site_packages = tmp_path / "site-packages"
     site_packages.mkdir()
     (site_packages / "zz-stale-exomem.pth").write_text(
-        "import os; os.environ.setdefault('EXOMEM_DISABLE_GRAPH_SCHEDULING', '1')\n",
+        "import os; os.environ.setdefault('EVERMATTER_DISABLE_GRAPH_SCHEDULING', '1')\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(doctor, "_site_package_dirs", lambda: [site_packages])
@@ -227,8 +227,8 @@ def test_observation_preserves_the_age_across_a_restart(vault: Path) -> None:
 
 def test_the_recovery_marker_is_reserved_owner_bound_state(vault: Path) -> None:
     """The durable clock is graph_sync state, like its checkpoint siblings."""
-    from exomem import reserved_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import reserved_paths
+    from evermatter.kbdir import kb_dirname
 
     marker = graph_sync.recovery_marker_path(vault)
     result = reserved_paths.classify_logical(f"{kb_dirname()}/{marker.name}")

@@ -7,8 +7,8 @@ import os
 
 import pytest
 
-from exomem import cli_ops, product_invoke, writer_lease
-from exomem.__main__ import _core_op_main
+from evermatter import cli_ops, product_invoke, writer_lease
+from evermatter.__main__ import _core_op_main
 
 BEARER = (
     "as1.AQEBAQEBAQEBAQEBAQEBAQ."
@@ -21,7 +21,7 @@ def _isolated_writer_state(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease-state")
     )
     writer_lease.reset_managers_for_tests()
     yield
@@ -172,7 +172,7 @@ def test_cli_environment_bearer_is_forbidden_without_echo(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv("EXOMEM_AUTHORIZATION_SESSION_CREDENTIAL", BEARER)
+    monkeypatch.setenv("EVERMATTER_AUTHORIZATION_SESSION_CREDENTIAL", BEARER)
 
     code = _core_op_main(["browse_memory", "--json", "--mode", "list"])
 

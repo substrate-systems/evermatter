@@ -11,7 +11,7 @@ from test_governance_egress import _external, _reset_governance_caches
 from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
-from exomem import find, lexstore
+from evermatter import find, lexstore
 
 KB = "Knowledge Base"
 # The recorder names a recap file this way; the catalogue lists only files of that shape as episodes.
@@ -63,7 +63,7 @@ def test_a_withheld_namesake_does_not_change_a_restricted_callers_order(
 ) -> None:
     """A bare link that a withheld page makes ambiguous must not reveal that page through the order."""
     # A restricted caller gets task leads only from its released corpus.
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
     _seed_episode_and_profile(vault, profile_link="kestrel-vehicle-profile")
     _withhold(vault, TWIN, ceiling=0)
     without_twin = _leads(vault, caller=_external())

@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import semantic_segments, transcript_match
-from exomem.transcript_match import Match, Sample, match_transcript
+from evermatter import semantic_segments, transcript_match
+from evermatter.transcript_match import Match, Sample, match_transcript
 
 # A harbour programme, one cue every ten seconds.
 HARBOUR = [
@@ -285,7 +285,7 @@ def test_a_failing_engine_ends_the_comparison_but_a_busy_one_returns_the_job(
     tmp_path: Path,
 ) -> None:
     pytest.importorskip("av")
-    from exomem import asr_runtime
+    from evermatter import asr_runtime
 
     recording = tmp_path / "steps.wav"
     _write_steps(recording, 120)

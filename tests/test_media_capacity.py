@@ -5,8 +5,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from exomem import media_capacity
-from exomem.media_capacity import OFFLOADABLE, RESIDENT, Bounds, age_ciphertext_size
+from evermatter import media_capacity
+from evermatter.media_capacity import OFFLOADABLE, RESIDENT, Bounds, age_ciphertext_size
 
 CELLCTL_MANIFESTS = Path(__file__).resolve().parents[1] / "infra" / "cellctl" / "src" / "cellctl" / "manifests.py"
 

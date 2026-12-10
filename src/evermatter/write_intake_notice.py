@@ -1,0 +1,685 @@
+"""The save notice for owner replies from the serving process.
+
+The notice counts the unresolved saves of the caller's client registration in two groups: failed
+saves (failed rows whose outcome is known, and kept rows past their grace) and saves not confirmed
+(outcome-unknown rows). It adds a line while the caller's scope or the cell is at a kept cap.
+
+Where the caller's current access shows stored save details, the notice also names up to five of
+those saves, newest first, with the reason each one ended and how it clears. A caller that cannot
+see stored details gets the counts alone, so the counts need no disclosure check. The notice records
+no delivery: a save stays named on every reply until it is dismissed, settled or redeemed, or until
+its own call lands. A later applied save to the same target supersedes a kept row, but only marks a
+queued failure, which stays named until its own call lands. Error codes and references stay in a
+marked diagnostics line.
+
+The counts come from count rows that the intake's own triggers keep in the same transaction as
+each change, whichever process makes it: the receipt counts, the kept totals and the
+outcome-unknown counts. So the serving process records no transition itself and never recounts
+rows. Each count is one range aggregate over the caller's client registration, however many scopes
+it holds. The process caches each caller's counts with the grace deadlines of its kept rows, and reads
+them again only after `PRAGMA data_version` shows a commit. A kept row joins the failed group when its
+grace ends with no store read. A read is a few aggregates, one read of the kept rows still in their
+grace (which the kept caps bound) and the names, under a time bound. A read whose names do not
+finish inside the bound keeps its counts and goes without names.
+
+One background thread for each vault refreshes the counts on its own connection: it checks
+`PRAGMA data_version` and reads when a commit shows. A reply asks for a refresh that starts after it
+asked, and waits a short time for it. A reply whose refresh has not finished answers from the last
+counts: a recent notice of something to review stands, and anything else is unknown, because only a
+fresh read can show that nothing failed. The refresh has a longer bound of its own, so a read that a busy
+service slows still reaches the cache and the next reply.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import logging
+import os
+import sqlite3
+import threading
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+NOTICE_KEY = "save_notice"
+FULL_LINE = "Kept saves are full; review them to keep new ones."
+UNKNOWN_LINE = "Evermatter could not check for failed saves; see review."
+#: A reply waits at most this long to ask for a refresh, then uses the last counts.
+_LOCK_SECONDS = 0.01
+#: A reply waits at most this long for its refresh, then uses the last counts.
+_READ_SECONDS = 0.05
+#: The bound of one refresh (connect, version check and read): past it the refresh fails and the last counts stand.
+#: It is longer than a reply's wait because CPU-bound threads of a busy service slow a connect and read past that
+#: wait, and a refresh cut at the reply's wait would fail on every reply.
+_REFRESH_SECONDS = 2.0
+#: A failed read is tried again after 1 s, doubling to 30 s. The last counts stand for 60 s after
+#: the first failure; then the counts are unknown until a read succeeds.
+_RETRY_FIRST_SECONDS, _RETRY_MOST_SECONDS, _UNKNOWN_AFTER_SECONDS = 1.0, 30.0, 60.0
+#: Callers whose counts one process keeps; past it the cache starts again.
+_CACHED_CALLERS = 1024
+#: A notice names at most this many saves; its counts still cover every one.
+NAMED_LIMIT = 5
+#: A read looks for names in this many scopes of the registration: the ones that hold its newest saves.
+_NAMED_SCOPES = 8
+#: A read ranks this many scopes of the registration, besides the caller's own, by their newest save; each costs up
+#: to two seeks, one for each state it holds. A save in a scope past them is counted, never named.
+_CANDIDATE_SCOPES = 64
+#: A read whose names did not finish tries them again after this long, so one slow read does not hide them
+#: until the next commit.
+_NAMES_RETRY_SECONDS = 5.0
+#: The longest refusal message or held candidate that the notice quotes. A remediation is quoted whole.
+_REASON_CHARS = 240
+#: The longest remediation that the notice quotes. A longer one is not quoted at all: the notice rides on every reply,
+#: and a cut one would hand the agent half an instruction. Shared remediations stay well under it; one that embeds
+#: registry values can grow with the vault.
+_REMEDIATION_CHARS = 600
+
+
+#: How a named save ended. They are this module's own labels for the three ways a failed row reads.
+NOT_SAVED, NOT_CONFIRMED, SAVED_FOLLOW_UP_FAILED = "not_saved", "not_confirmed", "saved_follow_up_failed"
+
+
+@dataclass(frozen=True, slots=True)
+class Named:
+    """One failed save as the notice names it: what it was, and why it ended."""
+
+    ref: str
+    seq: int
+    outcome: str
+    #: The internal command. A reply names the tool that its own surface lists for it, because the read is cached for
+    #: every surface and runs off the reply.
+    command: str
+    #: The save's title, or the note or collection it targets; None for a save that named neither.
+    label: str | None
+    code: str | None
+    message: str | None
+    remediation: str | None
+    #: The held candidate that a refused Records save left in its collection; None when it left none.
+    held: str | None
+    #: When a kept save was told to its sender; the notice names it once its grace has ended.
+    told_at: float | None
+    #: True for a queued save, which holds no input: the review dismisses it but cannot settle or redeem it.
+    queued: bool = False
+    #: A later save of its target answered this failure: the resend step no longer applies to it.
+    later: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Counts:
+    failed: int = 0
+    unconfirmed: int = 0
+    full: bool = False
+    unknown: bool = False
+    named: tuple[Named, ...] = ()
+
+
+def _clip(text: str | None) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= _REASON_CHARS else text[:_REASON_CHARS].rstrip() + "..."
+
+
+def _named_line(save: Named) -> str:
+    """One named save's line: the first sentence is for the person; the rest is for the agent.
+
+    The agent-facing part may name a tool. No error code or raw refusal text appears. When a later
+    save wrote the target, the line carries the read-and-check step instead of "correct it and send it again".
+    """
+    from .write_intake_settle import DISMISSAL_OFFER, UNCONFIRMED_NEXT_STEP
+
+    what = f'"{save.label}"' if save.label else "a save with no title"
+    if save.outcome == NOT_CONFIRMED and save.queued:
+        return f"Not confirmed: {what}. It may have landed. {UNCONFIRMED_NEXT_STEP}"
+    if save.outcome == NOT_CONFIRMED:
+        return (f"Not confirmed: {what}. It may have landed. Read its target to check whether it did before you "
+                "send anything again, then tell the person; they settle it in review.")
+    if save.outcome == SAVED_FOLLOW_UP_FAILED:
+        return f"Saved, but its follow-up failed: {what}. {DISMISSAL_OFFER}"
+    # A refusal's own message names its tool and fields, so it goes to the diagnostics line. The remediation is
+    # written to be read as it stands; a refusal that has none is told as refused, with its words in the diagnostics.
+    # Quoted as written, so the agent never acts on half an instruction; only its line breaks fold into the line.
+    reason = " ".join((save.remediation or "").split())
+    if not reason or len(reason) > _REMEDIATION_CHARS:
+        reason = "Evermatter refused it; the diagnostics line below has its words."
+    if save.later:
+        # A later save of the same target already answered this failure, so correcting and sending it
+        # again writes twice: the line carries the unsettled block's own next step instead.
+        from . import write_intake
+
+        return (f"Not saved: {what}. {reason} A later save wrote the same target. "
+                f"{write_intake._later_save_next_step(1)} {DISMISSAL_OFFER}")  # noqa: SLF001
+    if save.held:
+        # Sending the same value again is refused again: the held candidate is the way to correct and keep it.
+        fix = _HELD.format(held=_clip(save.held))
+    else:
+        fix = "Correct it and send it again."
+    return f"Not saved: {what}. {reason} {fix} {DISMISSAL_OFFER}"
+
+
+#: What a line says of a refused Records save whose candidate the collection kept: the value to correct is named by
+#: the refusal, and the held argument releases the candidate with the correction.
+_HELD = "The refused row is kept as a held candidate: send it again with held={held} and the corrected value."
+
+
+def lines(counts: Counts) -> list[str]:
+    """The notice's lines for `counts`; none when nothing is unresolved and no cap is full."""
+    if counts.unknown:
+        return [UNKNOWN_LINE]
+    groups = []
+    if counts.failed:
+        groups.append("1 save failed" if counts.failed == 1 else f"{counts.failed} saves failed")
+    if counts.unconfirmed:
+        groups.append("1 save not confirmed" if counts.unconfirmed == 1
+                      else f"{counts.unconfirmed} saves not confirmed")
+    found = [", ".join(groups) + "; see review."] if groups else []
+    if counts.named:
+        found += [_named_line(save) for save in counts.named]
+        more = counts.failed + counts.unconfirmed - len(counts.named)
+        if more > 0:
+            found.append(f"And {more} more; see review.")
+        found.append("Tell the person what failed and why.")
+        # Codes and references are for the agent's tools and the person's review; they are not the answer.
+        found.append("Diagnostics: " + "; ".join(_diagnostics(save) for save in counts.named))
+    return [*found, FULL_LINE] if counts.full else found
+
+
+def _diagnostics(save: Named) -> str:
+    """The reference, code, tool and the refusal's own words of one named save, for the agent's tools."""
+    from . import write_intake
+
+    words = f": {_clip(save.message)}" if save.message else ""
+    tool = write_intake._listed_tool(save.command)  # noqa: SLF001
+    return f"{save.ref} {save.code or save.outcome} {tool}{words}"
+
+
+@dataclass(frozen=True, slots=True)
+class _Read:
+    """One caller's count rows at one store version, with the grace deadlines of its kept rows."""
+
+    failed: int
+    unconfirmed: int
+    open_kept: int
+    #: When each open kept row still in its grace was named, as the read found them.
+    told: tuple[float, ...]
+    full: bool
+    #: The newest failed and kept saves of the registration, newest first.
+    named: tuple[Named, ...] = ()
+    #: When the read gave up on its names at the time bound; None when they finished.
+    names_dropped_at: float | None = None
+
+    def retry_names(self, now: float) -> bool:
+        """Whether this read went without its names and enough time has passed to try them again."""
+        return self.names_dropped_at is not None and now - self.names_dropped_at >= _NAMES_RETRY_SECONDS
+
+    def counts(self, now: float) -> Counts:
+        from .write_intake_kept import GRACE_SECONDS
+
+        in_grace = sum(1 for told_at in self.told if told_at > now - GRACE_SECONDS)
+        named = tuple(save for save in self.named
+                      if save.told_at is None or save.told_at <= now - GRACE_SECONDS)[:NAMED_LIMIT]
+        return Counts(failed=self.failed + self.open_kept - in_grace, unconfirmed=self.unconfirmed,
+                      full=self.full, named=named)
+
+
+class _Ask:
+    """One caller's refresh. Every reply for that caller joins it until the refresh starts, then waits on it."""
+
+    __slots__ = ("done", "fresh", "read")
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        #: True once the refresh succeeded; `read` is then the caller's read, or None while the vault has no store.
+        self.fresh = False
+        self.read: _Read | None = None
+
+
+class _DeadlineConnection:
+    """A connection facade whose every statement gets only the refresh's remaining lock-wait time."""
+
+    def __init__(self, conn: sqlite3.Connection, deadline: float) -> None:
+        self._conn = conn
+        self._deadline = deadline
+
+    def execute(self, sql: str, parameters=(), /):
+        remaining = max(0, int((self._deadline - time.monotonic()) * 1000))
+        self._conn.execute(f"PRAGMA busy_timeout={remaining}")
+        return self._conn.execute(sql, parameters)
+
+    def __getattr__(self, name: str):
+        return getattr(self._conn, name)
+
+
+class _Counter:
+    """One vault's cached counts in this process, refreshed by one background thread on a connection of its own.
+
+    Only the refresh thread writes the connection, the cache and the failure state. A reply reads the cache and the
+    failure state without the lock: each read is one lookup, and a reply that misses an update uses the last counts.
+    """
+
+    def __init__(self, vault_root: Path) -> None:
+        self.vault_root = vault_root
+        #: Guards the asked refreshes and the thread's start. It is never held while a refresh runs.
+        self.lock = threading.Lock()
+        self.wake = threading.Condition(self.lock)
+        self.asked: dict[tuple[str, ...], _Ask] = {}
+        self.thread: threading.Thread | None = None
+        #: When the last thread start failed; None before the first failure and after a start succeeds.
+        self.thread_failed_at: float | None = None
+        self.conn: sqlite3.Connection | None = None
+        self.opened: tuple[int, int] | None = None
+        self.observed_store = False
+        #: Each caller's last read, with the `data_version` it was read at on the open connection.
+        self.cached: dict[tuple[str, ...], tuple[int | None, _Read]] = {}
+        self.failed_since: float | None = None
+        self.retry_at = 0.0
+        self.delay = _RETRY_FIRST_SECONDS
+
+    def counts(self, scopes: tuple[str, ...]) -> Counts | None:
+        """The caller's counts from a refresh that starts after this call, or the last counts after `_READ_SECONDS`."""
+        asked_at = time.monotonic()
+        if not self.lock.acquire(timeout=_LOCK_SECONDS):
+            return self._last(self.cached.get(scopes), time.monotonic())
+        try:
+            if asked_at < self.retry_at:
+                return self._last(self.cached.get(scopes), asked_at)
+            # Not the refresh that runs now: it may have read the store before a failure that this reply must name.
+            ask = self.asked.get(scopes)
+            if ask is None:
+                ask = self.asked[scopes] = _Ask()
+                self.wake.notify()
+            self._start()
+        finally:
+            self.lock.release()
+        if ask.done.wait(max(0.0, asked_at + _READ_SECONDS - time.monotonic())) and ask.fresh:
+            return ask.read.counts(time.time()) if ask.read is not None else None
+        return self._last(self.cached.get(scopes), time.monotonic())
+
+    def _start(self) -> None:
+        """Start the refresh thread on first use, or again if it ended."""
+        if self.thread is not None and self.thread.is_alive():
+            return
+        # A process that cannot start a thread would otherwise log a traceback on every reply.
+        if (self.thread_failed_at is not None
+                and time.monotonic() - self.thread_failed_at < _RETRY_MOST_SECONDS):
+            return
+        # One thread for the life of the process, not one per refresh: on a busy service a thread start alone
+        # takes most of a reply's wait.
+        # An empty context: the thread serves every caller, so no request's context may reach its reads.
+        thread = threading.Thread(target=contextvars.Context().run, args=(self._refresh_loop,),
+                                  name="exomem-save-notice", daemon=True)
+        try:
+            thread.start()
+        except RuntimeError:
+            if self.thread_failed_at is None:
+                log.warning("the save notice could not start its refresh thread", exc_info=True)
+            else:
+                log.debug("the save notice could not start its refresh thread")
+            self.thread_failed_at = time.monotonic()
+            return
+        self.thread_failed_at = None
+        self.thread = thread
+
+    def _refresh_loop(self) -> None:
+        while True:
+            with self.wake:
+                while not self.asked:
+                    self.wake.wait()
+                scopes = next(iter(self.asked))
+                ask = self.asked.pop(scopes)
+            try:
+                self._refresh(scopes, ask)
+            finally:
+                ask.done.set()
+
+    def _refresh(self, scopes: tuple[str, ...], ask: _Ask) -> None:
+        """Read one caller's counts into the cache, and into `ask` when the read succeeds."""
+        started = time.monotonic()
+        if started < self.retry_at:
+            # Asked before a failure that the backoff now covers: its replies use the last counts.
+            return
+        deadline = started + _REFRESH_SECONDS
+        phase = "connect"
+        try:
+            conn = self._current(deadline)
+            if conn is None:
+                ask.fresh = True
+                return
+            phase = "read"
+            # After `_current`: a new connection voids the cached versions, which another connection's do not match.
+            hit = self.cached.get(scopes)
+            current = self._read_current(conn, scopes, hit, deadline, started)
+        except Exception as error:  # noqa: BLE001 - an unreadable intake shows as unknown
+            self._failed(phase, error, started)
+            return
+        if current is not hit:
+            if len(self.cached) >= _CACHED_CALLERS:
+                self.cached.clear()
+            self.cached[scopes] = current
+        self.failed_since, self.retry_at, self.delay = None, 0.0, _RETRY_FIRST_SECONDS
+        ask.read, ask.fresh = current[1], True
+
+    def _read_current(
+        self, conn: sqlite3.Connection, scopes: tuple[str, ...], hit: tuple[int | None, _Read] | None,
+        deadline: float, started: float,
+    ) -> tuple[int | None, _Read]:
+        """The caller's read at the store's current version: `hit` while no commit shows, else a new read."""
+        from . import write_intake
+
+        # SQLite's busy timeout is per statement, so each statement gets only the time left.
+        write_intake._limit_sqlite_work(conn, deadline)  # noqa: SLF001
+        bounded = _DeadlineConnection(conn, deadline)
+        try:
+            version = bounded.execute("PRAGMA data_version").fetchone()[0]
+            names_only = hit is not None and hit[0] == version
+            if names_only and not hit[1].retry_names(time.monotonic()):
+                return hit
+            try:
+                bounded.execute("BEGIN")
+                return version, _read(bounded, scopes, deadline)
+            except Exception as error:
+                if not names_only or not write_intake._store_contention(error):  # noqa: SLF001
+                    raise
+                # No commit since `hit`, so its counts still stand; its names wait for the next try.
+                log.warning("the save notice kept its counts: reading its names again failed after %d ms (%s: %s)",
+                            (time.monotonic() - started) * 1000, type(error).__name__, error)
+                return version, replace(hit[1], names_dropped_at=time.monotonic())
+        finally:
+            conn.set_progress_handler(None, 0)
+            if conn.in_transaction:
+                conn.rollback()
+
+    def _failed(self, phase: str, error: Exception, started: float) -> None:
+        """Record a failed refresh: the last counts stand for a while, and the next refresh waits out a backoff."""
+        from . import write_intake
+
+        now = time.monotonic()
+        contention = write_intake._store_contention(error)  # noqa: SLF001
+        # The backoff limits this to one line a second at most, and fewer as the failures go on.
+        log.warning("the save notice could not refresh its counts: the %s failed after %d ms (%s: %s)",
+                    phase, (now - started) * 1000, type(error).__name__, error)
+        if self.failed_since is None:
+            self.failed_since = now
+        self.retry_at = now + self.delay
+        self.delay = min(self.delay * 2, _RETRY_MOST_SECONDS)
+        if not contention:
+            # A fault may lie in the connection. A bound or a held lock leaves it, and its cached versions, usable.
+            self._close()
+
+    def _current(self, deadline: float) -> sqlite3.Connection | None:
+        """Return the read connection, or no store if this counter has never found one."""
+        from . import write_intake
+
+        try:
+            stat = os.stat(write_intake.store_path(self.vault_root))
+        except FileNotFoundError:
+            if self.observed_store:
+                raise
+            return None
+        self.observed_store = True
+        if self.conn is None or self.opened != (stat.st_dev, stat.st_ino):
+            self._close()
+            self.conn = write_intake.connect(self.vault_root, mode="read", deadline=deadline)
+            self.conn.isolation_level = None
+            self.opened = (stat.st_dev, stat.st_ino)
+        return self.conn
+
+    def _close(self) -> None:
+        if self.conn is not None:
+            self.conn.close()
+        self.conn, self.opened = None, None
+        # Another connection's `data_version` is not comparable: every caller reads again.
+        self.cached = {scopes: (None, read) for scopes, (_version, read) in self.cached.items()}
+
+    def _last(self, hit: tuple[int | None, _Read] | None, now: float) -> Counts:
+        """Reuse a recent positive notice. Only a fresh read can establish silence."""
+        failing = now - self.failed_since if self.failed_since is not None else None
+        if hit is not None and (failing is None or failing < _UNKNOWN_AFTER_SECONDS):
+            counts = hit[1].counts(time.time())
+            if counts.failed or counts.unconfirmed or counts.full:
+                return counts
+        return Counts(unknown=True)
+
+
+def _ranges(scopes: tuple[str, ...]) -> list[tuple[str, str]]:
+    """The key ranges that hold the caller's counts: each own scope, then its client registration.
+
+    A later sign-in of the same client has a scope of its own under the registration's range, so a
+    failure under the earlier one stays the registration's. An own scope outside the range, such as the
+    local owner's, is a range of one scope. The ranges are disjoint, so no scope counts twice.
+    """
+    span = _span(scopes)
+    own = [_point(scope) for scope in scopes if span is None or not span[0] <= scope < span[1]]
+    return [*own, span] if span is not None else own
+
+
+def _span(scopes: tuple[str, ...]) -> tuple[str, str] | None:
+    from . import write_intake_access
+
+    return write_intake_access.registration_range(scopes[0])
+
+
+def _point(scope: str) -> tuple[str, str]:
+    """The key range that holds `scope` and nothing else: no string sorts between a string and itself plus NUL."""
+    return scope, scope + "\0"
+
+
+def _sum(conn: sqlite3.Connection, table: str, column: str, ranges: list[tuple[str, str]], *, state: str | None = None) -> int:
+    """`column` summed over the count rows of `table` in `ranges`: one aggregate for each range."""
+    extra = "" if state is None else " AND state = ?"
+    return sum(conn.execute(
+        f"SELECT COALESCE(SUM({column}), 0) FROM {table} WHERE scope >= ? AND scope < ?{extra}",
+        (low, high, *(() if state is None else (state,))),
+    ).fetchone()[0] for low, high in ranges)
+
+
+def _read(conn: sqlite3.Connection, scopes: tuple[str, ...], deadline: float | None = None) -> _Read:
+    """The registration's counts and its newest failed saves in one read transaction, under the read bound.
+
+    Each count is one range aggregate over the registration's scopes, so a read costs the same number of
+    statements however many scopes and saves it holds. A read whose names run past `deadline` keeps its
+    counts and goes without them; one whose counts run past it fails, as an unreadable intake does.
+    """
+    from . import write_intake, write_intake_access, write_intake_kept
+
+    told_before = time.time() - write_intake_kept.GRACE_SECONDS
+    if not write_intake_access.indexed(conn):
+        raise sqlite3.OperationalError("intake receipt count projection is incomplete")
+    if not write_intake_kept.ready(conn):
+        raise sqlite3.OperationalError("intake kept count formula is out of date")
+    limits = write_intake_kept.Limits.configured()
+    ranges = _ranges(scopes)
+    failed_rows = _sum(conn, "intake_receipt_counts", "n", ranges, state=write_intake.FAILED)
+    # The receipt counts hold every failed row of the registration, outcome-unknown ones included.
+    unconfirmed = _sum(conn, "intake_unknown_counts", "n", ranges)
+    open_kept = _sum(conn, "intake_kept_totals", "open_kept", ranges)
+    full = False
+    for scope in scopes:
+        # A cap is the caller's own: another login's kept rows do not fill its room.
+        totals = write_intake_kept._totals(conn, scope)  # noqa: SLF001
+        full = full or write_intake_kept._full(limits, *totals, 1) is not None  # noqa: SLF001
+    told: list[float] = []
+    if open_kept > 0:
+        for low, high in ranges:
+            # A literal state, not a parameter: SQLite uses a partial index only for its own predicate.
+            told += [told_at for (told_at,) in conn.execute(
+                "SELECT told_at FROM intake INDEXED BY intake_kept_grace WHERE scope >= ? AND scope < ? "
+                "AND state = 'kept' AND superseded_at IS NULL AND told_at > ? LIMIT ?",
+                (low, high, told_before, open_kept),
+            )]
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("save notice refresh timed out")
+    try:
+        named = _names(conn, scopes, len(told)) if failed_rows + open_kept > 0 else ()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise sqlite3.OperationalError("interrupted: the names ran past the read bound")
+        dropped_at = None
+    except sqlite3.OperationalError:
+        # The names ran past the read bound. The counts above are complete, so the notice keeps them.
+        log.warning("the save notice went without its names: the read ran past its bound", exc_info=True)
+        named, dropped_at = (), time.monotonic()
+    return _Read(failed=max(0, failed_rows - unconfirmed), unconfirmed=unconfirmed, open_kept=open_kept,
+                 told=tuple(told), full=full, named=named, names_dropped_at=dropped_at)
+
+
+def _names(conn: sqlite3.Connection, scopes: tuple[str, ...], in_grace: int) -> tuple[Named, ...]:
+    """The newest failed and kept saves of the registration, from the `_NAMED_SCOPES` scopes that hold the newest.
+
+    The scopes come from bounded reads of the count rows that hold a failed or kept save, the caller's own
+    first, then at most `_CANDIDATE_SCOPES` further ones in sort order. Each candidate is ranked by its newest save
+    with up to two indexed seeks, so a recent failure is named whatever its scope sorts like. A save in a scope beyond the candidates is counted,
+    never named.
+    """
+    from . import write_intake, write_intake_kept
+
+    span = _span(scopes)
+    holding: dict[str, set[str]] = {}
+    for low, high in [*(_point(scope) for scope in scopes), *([span] if span is not None else [])]:
+        for scope, state in conn.execute(
+            "SELECT scope, state FROM intake_receipt_counts WHERE scope >= ? AND scope < ? AND state IN (?, ?) "
+            "AND n > 0 ORDER BY scope LIMIT ?",
+            (low, high, write_intake.FAILED, write_intake_kept.KEPT, 2 * (_CANDIDATE_SCOPES + len(scopes))),
+        ):
+            holding.setdefault(scope, set()).add(state)
+    own = [scope for scope in scopes if scope in holding]
+    candidates = own + [scope for scope in holding if scope not in own][:_CANDIDATE_SCOPES]
+    if len(candidates) > _NAMED_SCOPES:
+        # Not needed while every holding scope is read anyway, which keeps the usual notice to its two seeks a scope.
+        candidates.sort(key=lambda scope: -_newest_seq(conn, scope, holding[scope]))
+    named: list[Named] = []
+    for scope in candidates[:_NAMED_SCOPES]:
+        named += _named(conn, scope, failed=write_intake.FAILED in holding[scope],
+                        kept=write_intake_kept.KEPT in holding[scope], in_grace=in_grace)
+    named.sort(key=lambda save: -save.seq)
+    return tuple(named[:NAMED_LIMIT + in_grace])
+
+
+def _newest_seq(conn: sqlite3.Connection, scope: str, states: set[str]) -> int:
+    """The sequence of the newest failed or kept save of `scope`, from the same indexes that `_named` seeks."""
+    from . import write_intake, write_intake_kept
+
+    newest = 0
+    if write_intake.FAILED in states:
+        newest = conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) FROM intake_scoped_receipts INDEXED BY intake_receipt_scope "
+            "WHERE receipt_scope = ? AND state = ?", (scope, write_intake.FAILED)).fetchone()[0]
+    if write_intake_kept.KEPT in states:
+        newest = max(newest, conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) FROM intake INDEXED BY intake_kept_grace WHERE scope = ? "
+            "AND state = 'kept' AND superseded_at IS NULL", (scope,)).fetchone()[0])
+    return newest
+
+
+def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in_grace: int) -> list[Named]:
+    """The scope's newest failed and kept saves, in at most two indexed seeks of a few rows each.
+
+    A kept save still in its grace is read too, so that it is named once its grace ends with no
+    store change; the notice drops it until then.
+    """
+    from . import write_intake, write_intake_access, write_intake_kept
+
+    titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
+    titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
+    # A refusal's public fields come from the stored error; a row with no valid error names none.
+    reason = "".join(f", CASE WHEN json_valid(intake.error) THEN json_extract(intake.error, '$.{path}') END "
+                     f"AS {field}" for field, path in (("code", "code"), ("message", "message"),
+                                                        ("remediation", "remediation"), ("held", "held.held_id")))
+    # A store that no target-keyed failure has touched yet has no `later_save_at` column.
+    marked = conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+                          (write_intake_kept.LATER_COUNTS,)).fetchone() is not None
+    columns = ("intake.id, intake.seq, intake.command, intake.state, intake.error_code, intake.told_at, "
+               "intake.kept_custody AS holds_input, "
+               + ("intake.later_save_at IS NOT NULL AS later, " if marked else "0 AS later, ")
+               + f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
+               f"{'title_row.title' if titled else 'NULL'} AS title{reason}")
+    rows = []
+    if failed:
+        rows += conn.execute(
+            f"SELECT {columns} FROM intake_scoped_receipts AS scope_row INDEXED BY intake_receipt_scope "
+            f"JOIN intake USING (seq){titles} WHERE scope_row.receipt_scope = ? AND scope_row.state = ? "
+            "ORDER BY scope_row.seq DESC LIMIT ?", (scope, write_intake.FAILED, NAMED_LIMIT),
+        ).fetchall()
+    if kept:
+        rows += conn.execute(
+            f"SELECT {columns} FROM intake INDEXED BY intake_kept_grace{titles} WHERE intake.scope = ? "
+            "AND intake.state = 'kept' AND intake.superseded_at IS NULL ORDER BY intake.seq DESC LIMIT ?",
+            (scope, NAMED_LIMIT + in_grace),
+        ).fetchall()
+    return [Named(
+        ref=write_intake.ref_for(row["id"]), seq=row["seq"], outcome=_outcome(row),
+        command=row["command"],
+        label=row["title"] if isinstance(row["title"], str) and row["title"].strip() else None,
+        code=row["code"], message=row["message"], remediation=row["remediation"],
+        held=row["held"] if isinstance(row["held"], str) and row["held"] else None,
+        # A kept row with no recorded telling is past its grace, as the counts read it.
+        told_at=row["told_at"] if row["state"] == write_intake_kept.KEPT and row["told_at"] else None,
+        queued=not row["holds_input"], later=bool(row["later"]),
+    ) for row in rows]
+
+
+def _outcome(row: sqlite3.Row) -> str:
+    from . import write_intake_access
+
+    if row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
+        return SAVED_FOLLOW_UP_FAILED
+    return NOT_CONFIRMED if row["unresolved"] else NOT_SAVED
+
+
+_COUNTERS: dict[Path, _Counter] = {}
+_COUNTERS_LOCK = threading.Lock()
+
+
+def _counter(vault_root: Path) -> _Counter:
+    root = Path(vault_root).resolve()
+    with _COUNTERS_LOCK:
+        counter = _COUNTERS.get(root)
+        if counter is None:
+            counter = _COUNTERS[root] = _Counter(root)
+        return counter
+
+
+def save_notice(vault_root: Path, who: Any) -> str | None:
+    """The notice for caller `who` of the serving process, or None when it hears nothing.
+
+    The notice requires a drainer, a direct owner and a way for the person to review a save. A signed
+    login's names leave only after the transport's final login check: the delivery keeps the notice
+    without them, and `without_names` puts it in their place when that check cannot release them.
+    """
+    from . import write_intake, write_intake_access, write_intake_kept
+
+    if write_intake.drainer_for(vault_root) is None or not write_intake_kept.person_parts_on():
+        return None
+    if write_intake.unverified_acceptance():
+        # The notice counts the caller's other saves, which a login the service could not verify may not learn.
+        return None
+    scopes = write_intake._unsettled_scopes(who)  # noqa: SLF001
+    if not scopes:
+        return None
+    counts = _counter(vault_root).counts(scopes)
+    if counts is not None and counts.named and not write_intake._stored_details_admitted(  # noqa: SLF001
+        vault_root, who,
+    ):
+        # Names are stored display text: the caller needs a current unrestricted disclosure basis.
+        counts = replace(counts, named=())
+    found = lines(counts) if counts is not None else []
+    if counts is not None and counts.named and who is not None and write_intake_access.needs_authoritative_release(who):
+        delivery = write_intake._RECEIPT_DELIVERY.get()  # noqa: SLF001
+        if delivery is not None:
+            delivery.notice_without_names = "\n".join(lines(replace(counts, named=())))
+    return "\n".join(found) if found else None
+
+
+def with_save_notice(result: Any, notice: str | None) -> Any:
+    """`result` with `notice` as its `save_notice`; a reply that is no object stays as it is."""
+    if notice is None or not isinstance(result, Mapping) or NOTICE_KEY in result:
+        return result
+    return {**result, NOTICE_KEY: notice}
+
+
+def without_names(result: Any, notice: str) -> Any:
+    """`result` with `notice` in place of its `save_notice`, after its final login check withheld the names."""
+    if not isinstance(result, Mapping) or NOTICE_KEY not in result:
+        return result
+    return {**result, NOTICE_KEY: notice}

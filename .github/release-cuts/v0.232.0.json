@@ -1,0 +1,42 @@
+{
+  "branch": "release-cuts/d4cc66609e5ba4f5dddd04b1c5d112f807b52cee",
+  "evidence": {
+    "artifact_id": 16265301922,
+    "event": "workflow_dispatch",
+    "package_checks": "release-packages-v1",
+    "repository": "substrate-systems/evermatter",
+    "run_attempt": "2",
+    "run_id": "48256026371",
+    "scope": "full",
+    "source_commit": "d4cc66609e5ba4f5dddd04b1c5d112f807b52cee",
+    "successful_attempt": "2",
+    "tested_commit": "d4cc66609e5ba4f5dddd04b1c5d112f807b52cee",
+    "tested_tree": "897fcc1094d85c1d877b8b61e685e18dc046ff5e",
+    "workflow": ".github/workflows/ci.yml"
+  },
+  "head": "ce54b848f46334f02782c34c031ee5cbc39abb8e",
+  "head_tree": "0594ef72ddecc69123409e62ec0c468d84a159da",
+  "predecessor": {
+    "reconciliation_commit": "9449317d636a486cf759d2d4b827c28f5351561e",
+    "source": "fdc1ca4c982c5bf308b8478dda8cee01397f87d9",
+    "tag": "v0.231.0",
+    "version": "0.231.0"
+  },
+  "release": "e3965cf8f7b2931b17f14afb0f6163851f0ef02e",
+  "release_tree": "0594ef72ddecc69123409e62ec0c468d84a159da",
+  "required_checks": [
+    {
+      "app_id": 15368,
+      "context": "Conventional Commit title"
+    },
+    {
+      "app_id": 15368,
+      "context": "required CI gate"
+    }
+  ],
+  "schema": 1,
+  "source": "d4cc66609e5ba4f5dddd04b1c5d112f807b52cee",
+  "source_tree": "897fcc1094d85c1d877b8b61e685e18dc046ff5e",
+  "tag": "v0.232.0",
+  "version": "0.232.0"
+}

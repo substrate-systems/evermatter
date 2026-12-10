@@ -71,25 +71,25 @@ spec:
           # cloud-config.ts), plus DATABASE_URL for its own Postgres role and
           # the port the probes and Service use. Nothing it does not read.
           env:
-            - name: EXOMEM_GATEWAY_PORT
+            - name: {{ include "exomem.settingPrefix" $ }}GATEWAY_PORT
               value: "8080"
             # This deployment serves Cloud only. Reviewer access is a separate
             # default-off authority, not implied by enabling ordinary Cloud.
-            - name: EXOMEM_CLOUD_ENABLED
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_ENABLED
               value: "true"
             {{- if .Values.cloudGateway.artifactTransportEnabled }}
-            - name: EXOMEM_CLOUD_ARTIFACT_TRANSPORT_ENABLED
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_ARTIFACT_TRANSPORT_ENABLED
               value: "true"
-            - name: EXOMEM_CLOUD_ARTIFACT_CELL_IDS
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_ARTIFACT_CELL_IDS
               value: {{ .Values.artifactBroker.cellIds | toJson | quote }}
             {{- if .Values.artifactBroker.allCells }}
-            - name: EXOMEM_CLOUD_ARTIFACT_ALL_CELLS
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_ARTIFACT_ALL_CELLS
               value: "true"
             {{- end }}
             {{- end }}
             {{- if include "exomem.gatewaySigns" . }}
             {{- /* Artifact grants and upload handoffs share this private key. Only the gateway receives it; the broker and the cells get the public half. */}}
-            - name: EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_ARTIFACT_SIGNING_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.cloudGateway.artifactSigningKeySecretName }}
@@ -98,18 +98,18 @@ spec:
             {{- if .Values.cloudGateway.uploadCellIds }}
             # The same list cellctl reads (CELLCTL_UPLOAD_CELL_IDS), as the JSON array
             # of cell IDs that the gateway parses.
-            - name: EXOMEM_CLOUD_UPLOAD_ENABLED
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_UPLOAD_ENABLED
               value: "true"
-            - name: EXOMEM_CLOUD_UPLOAD_CELL_IDS
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_UPLOAD_CELL_IDS
               value: {{ .Values.cloudGateway.uploadCellIds | toJson | quote }}
             {{- end }}
-            - name: EXOMEM_MARKETPLACE_REVIEWER_ACCESS_ENABLED
+            - name: {{ include "exomem.settingPrefix" $ }}MARKETPLACE_REVIEWER_ACCESS_ENABLED
               value: {{ .Values.cloudGateway.marketplaceReviewerAccessEnabled | toString | quote }}
             {{- if .Values.cloudGateway.transferTools.enabled }}
             # add-cloud-transfer-tools: the gateway answers observe_transfer and
-            # transfer_memory itself, by calling EXOMEM_PUBLIC_BASE_URL over HTTPS
+            # transfer_memory itself, by calling the PUBLIC_BASE_URL setting over HTTPS
             # with the caller's own bearer. Unset, calls pass through to the cell.
-            - name: EXOMEM_CLOUD_TRANSFER_TOOLS_ENABLED
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_TRANSFER_TOOLS_ENABLED
               value: "true"
             {{- end }}
             - name: DATABASE_URL
@@ -117,70 +117,74 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.cloudGateway.databaseSecretName }}
                   key: {{ .Values.cloudGateway.databaseSecretKey }}
-            - name: EXOMEM_CONTROL_PLANE_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}CONTROL_PLANE_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.cloudGateway.controlPlaneKeySecretName }}
                   key: {{ .Values.cloudGateway.controlPlaneKeySecretKey }}
-            - name: EXOMEM_PUBLIC_BASE_URL
+            - name: {{ include "exomem.settingPrefix" $ }}PUBLIC_BASE_URL
               value: {{ .Values.cloudGateway.publicBaseUrl | quote }}
             {{- with .Values.cloudGateway.siteOrigin }}
             - name: EVERMATTER_SITE_ORIGIN
               value: {{ . | quote }}
             {{- end }}
-            - name: EXOMEM_CELL_PROTOCOL_VERSION
+            {{- with .Values.cloudGateway.openaiAppsChallenge }}
+            - name: OPENAI_APPS_CHALLENGE
+              value: {{ . | quote }}
+            {{- end }}
+            - name: {{ include "exomem.settingPrefix" $ }}CELL_PROTOCOL_VERSION
               value: {{ .Values.cloudGateway.cellProtocolVersion | quote }}
-            - name: EXOMEM_GATEWAY_CONTROL_HOSTNAME
+            - name: {{ include "exomem.settingPrefix" $ }}GATEWAY_CONTROL_HOSTNAME
               value: {{ .Values.cloudGateway.hostname | quote }}
-            - name: EXOMEM_GATEWAY_INTERNAL_ORIGIN
+            - name: {{ include "exomem.settingPrefix" $ }}GATEWAY_INTERNAL_ORIGIN
               value: {{ printf "http://exomem-cloud-gateway.%s.svc.cluster.local:8080" .Values.cellctl.namespace | quote }}
             # D11: the Cloud ingress sets this header on every request it
             # forwards (cloud-ingress.yaml), which is what makes the gateway
             # apply its per-IP bucket to X-Real-Ip.
-            - name: EXOMEM_GATEWAY_TRUSTED_INGRESS_SOURCE_HEADER
+            - name: {{ include "exomem.settingPrefix" $ }}GATEWAY_TRUSTED_INGRESS_SOURCE_HEADER
               value: {{ .Values.cloudGateway.trustedIngressSourceHeader | quote }}
-            - name: EXOMEM_GATEWAY_TRUSTED_INGRESS_SOURCE_VALUE
+            - name: {{ include "exomem.settingPrefix" $ }}GATEWAY_TRUSTED_INGRESS_SOURCE_VALUE
               value: {{ .Values.cloudGateway.trustedIngressSourceValue | quote }}
-            - name: EXOMEM_CLOUD_MCP_URL
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_MCP_URL
               value: {{ printf "https://%s%s" .Values.cloudGateway.hostname .Values.cloudGateway.mcpPath | quote }}
             {{- if .Values.cloudGateway.additionalHostnames }}
-            {{- /* Every resource URL the gateway accepts, in order: the first is the one discovery offers new clients. Unset, only EXOMEM_CLOUD_MCP_URL above is accepted. */}}
+            {{- /* Every resource URL the gateway accepts, in order: the first is the one discovery offers new clients. Unset, only the CLOUD_MCP_URL setting above is accepted. */}}
             {{- $mcpUrls := list (printf "https://%s%s" .Values.cloudGateway.hostname .Values.cloudGateway.mcpPath) }}
             {{- range .Values.cloudGateway.additionalHostnames }}
             {{- $mcpUrls = append $mcpUrls (printf "https://%s%s" . $.Values.cloudGateway.mcpPath) }}
             {{- end }}
-            - name: EXOMEM_CLOUD_MCP_URLS
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_MCP_URLS
               value: {{ join "," $mcpUrls | quote }}
             {{- end }}
-            - name: EXOMEM_CLOUD_MCP_PATH
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_MCP_PATH
               value: {{ .Values.cloudGateway.mcpPath | quote }}
             # D7: the same Secret entry cellctl reads as its current cell
             # token key, 64 hex characters. The gateway holds one key; its
             # side of the rotation ring is a Substrate follow-up.
-            - name: EXOMEM_CLOUD_CELL_TOKEN_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_CELL_TOKEN_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.cloudGateway.cellTokenKeySecretName }}
                   key: current
             # automate-cloud-releases D5: the hold while a cell refuses
             # connections, and the timeouts on every call to a cell.
-            - name: EXOMEM_CLOUD_HOLD_BUDGET_SECONDS
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_HOLD_BUDGET_SECONDS
               value: {{ .Values.cloudGateway.hold.budgetSeconds | quote }}
-            - name: EXOMEM_CLOUD_HOLD_INTERVAL_MS
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_HOLD_INTERVAL_MS
               value: {{ .Values.cloudGateway.hold.intervalMs | quote }}
-            - name: EXOMEM_CLOUD_HOLD_JITTER_MS
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_HOLD_JITTER_MS
               value: {{ .Values.cloudGateway.hold.jitterMs | quote }}
-            - name: EXOMEM_CLOUD_HOLD_RETRY_AFTER_SECONDS
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_HOLD_RETRY_AFTER_SECONDS
               value: {{ .Values.cloudGateway.hold.retryAfterSeconds | quote }}
-            - name: EXOMEM_CLOUD_HOLD_MAX
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_HOLD_MAX
               value: {{ .Values.cloudGateway.hold.max | quote }}
-            - name: EXOMEM_CLOUD_HOLD_MAX_PER_TENANT
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_HOLD_MAX_PER_TENANT
               value: {{ .Values.cloudGateway.hold.maxPerTenant | quote }}
-            - name: EXOMEM_CLOUD_CONNECT_TIMEOUT_MS
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_CONNECT_TIMEOUT_MS
               value: {{ .Values.cloudGateway.upstream.connectTimeoutMs | quote }}
-            - name: EXOMEM_CLOUD_UPSTREAM_TIMEOUT_SECONDS
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_UPSTREAM_TIMEOUT_SECONDS
               value: {{ .Values.cloudGateway.upstream.timeoutSeconds | quote }}
-            - name: EXOMEM_CLOUD_UPSTREAM_IDLE_SECONDS
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_UPSTREAM_IDLE_SECONDS
               value: {{ .Values.cloudGateway.upstream.idleSeconds | quote }}
           readinessProbe:
             httpGet:

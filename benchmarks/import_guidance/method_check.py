@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from exomem import recall_summary
+from evermatter import recall_summary
 from import_guidance import session_close
 
 SEED_WORKER = Path(__file__).with_name("session_seed.py")
@@ -51,15 +51,15 @@ def parse_arm(value: str) -> Arm:
 def arm_env(arm: Arm, work: Path) -> dict[str, str]:
     """The arm's interpreter path and a private state tree; no real vault, service state or credential is reachable."""
     state = work / "state"
-    env = {key: value for key, value in os.environ.items() if not key.startswith("EXOMEM_") and key != "VIRTUAL_ENV"}
+    env = {key: value for key, value in os.environ.items() if not key.startswith("EVERMATTER_") and key != "VIRTUAL_ENV"}
     env.update({
-        "PYTHONPATH": str(arm.root / "src"), "EXOMEM_VAULT_PATH": str(work / "vault"), "EXOMEM_STATE_ROOT": str(state),
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(state / "lease"), "EXOMEM_CONFIG_PATH": str(work / "exomem-config.json"),
-        "EXOMEM_LOG_DIR": str(work / "logs"), "XDG_STATE_HOME": str(work / "xdg"), "EXOMEM_ACTIVATION_PACKET": "maps",
-        "EXOMEM_DISABLE_EMBEDDINGS": "1", "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1", "EXOMEM_DISABLE_QUERY_LOG": "1",
+        "PYTHONPATH": str(arm.root / "src"), "EVERMATTER_VAULT_PATH": str(work / "vault"), "EVERMATTER_STATE_ROOT": str(state),
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state / "lease"), "EVERMATTER_CONFIG_PATH": str(work / "exomem-config.json"),
+        "EVERMATTER_LOG_DIR": str(work / "logs"), "XDG_STATE_HOME": str(work / "xdg"), "EVERMATTER_ACTIVATION_PACKET": "maps",
+        "EVERMATTER_DISABLE_EMBEDDINGS": "1", "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1", "EVERMATTER_DISABLE_QUERY_LOG": "1",
     })
     if arm.placement is not None:
-        env["EXOMEM_METHOD_FIT_CONFIG"] = str(arm.placement)
+        env["EVERMATTER_METHOD_FIT_CONFIG"] = str(arm.placement)
     return env
 
 
@@ -72,7 +72,7 @@ async def _ask(arm: Arm, env: dict[str, str], work: Path, turns: list[dict]) -> 
     from fastmcp import Client
     from fastmcp.client.transports import StdioTransport
 
-    transport = StdioTransport(command=interpreter(arm), args=["-m", "exomem", "--transport", "stdio"], env=env, cwd=str(work))
+    transport = StdioTransport(command=interpreter(arm), args=["-m", "evermatter", "--transport", "stdio"], env=env, cwd=str(work))
     answers = []
     async with Client(transport, timeout=300) as client:
         # A fresh server warms its index first and abstains meanwhile; a case asked then would score the warm-up.

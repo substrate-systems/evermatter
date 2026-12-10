@@ -20,7 +20,7 @@ from fastmcp import Client
 from test_curation_execution import _propose
 from test_relation_endpoints import _entity, _extension, _page_path, _save_extension, _served
 
-from exomem import (
+from evermatter import (
     command_surface,
     commands,
     curation,
@@ -42,7 +42,7 @@ def _rebuild(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     freshness.clear()
     freshness.rebaseline(vault)
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.build_corpus_context(vault)
 
 
@@ -359,7 +359,7 @@ def test_suggest_relations_carries_no_review_for_a_candidate_the_queue_has_dismi
 def test_suggest_relations_says_so_when_the_queue_cannot_confirm_a_candidate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import relation_queue
+    from evermatter import relation_queue
 
     _vault, call, person, organization = _person_and_organization(tmp_path, monkeypatch)
     # The reference authority moved while the queue was read, so no candidate can be confirmed.
@@ -377,7 +377,7 @@ def test_suggest_relations_says_so_when_the_queue_cannot_confirm_a_candidate(
 def test_suggest_relations_does_not_echo_the_cause_when_the_queue_cannot_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import relation_queue
+    from evermatter import relation_queue
 
     _vault, call, person, organization = _person_and_organization(tmp_path, monkeypatch)
 

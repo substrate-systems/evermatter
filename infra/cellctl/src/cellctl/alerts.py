@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 
 from prometheus_client.parser import text_string_to_metric_families
 
-from .state import GROWTH_AT_CAP, GROWTH_NO_ROOM, CellRow, ClusterObservation
+from .state import GROWTH_AT_CAP, GROWTH_NO_ROOM, CellRow, ClusterObservation, NewestEtcdSnapshots
 from .storage_config import StorageConfig
 
 JOB = "exomem-cloud-cells"
@@ -70,6 +70,11 @@ ORIGINALS_DAMAGED_ALERT = "cell-originals-damaged"
 # cellctl. The alert name carries the cell id because the receiver's transition has no other field for
 # it; the alert never resolves itself, since cellctl cannot see the provider's key listing.
 CLEANUP_PENDING_ALERT = "cell-storage-cleanup-pending"
+# acquire-sources-from-links D11: the artifact broker's link-fetch pools or its used-grant table filled and
+# refused a fetch. Protocol tokens: the broker's metric name (`exomem.acquisition_broker`) and the alert the
+# receiver keys on; they are not vocabulary.
+ACQUIRE_SATURATED_ALERT = "artifact-broker-acquire-saturated"
+ACQUIRE_SATURATED_METRIC = "exomem_artifact_broker_acquire_saturated"
 # add-cloud-media-store D10: a media prefix holds more bytes than the cell's allowance times the configured
 # headroom, or a physical figure that several tries in a row could not read. The names carry the cell id as
 # above. collect-released-media D4 withdrew the hide alert: every owner deletion now ends in a hide, and the
@@ -85,6 +90,10 @@ ROLLOUT_CANARY_WAITING_ALERT = "cloud-rollout-canary-waiting"
 # make-cloud-cells-operator-resistant D6 amendment: a break-glass binding stays more than the grace past its
 # TTL, so the reaper that ends openings has stopped. The transition names no cell, namespace or opening.
 BREAK_GLASS_OVERDUE_ALERT = "break-glass-overdue"
+# K3s snapshots the cluster's etcd datastore on a schedule and copies each to the snapshot bucket; this alert
+# fires when either kind has gone quiet or never appeared. The platform's only copy of the cluster objects
+# (volumes, placements) is among them, and nothing else shows that the schedule or the upload has stopped.
+ETCD_SNAPSHOT_ALERT = "etcd-snapshots-stale"
 # An hourly backup missed twice, or a nightly one missed once with two hours'
 # grace for the window.
 HOURLY_ALERT_AFTER = timedelta(hours=2)
@@ -115,6 +124,11 @@ class AlertThresholds:
     rollout_held_after: timedelta | None = None  # rollout_held_warn_seconds
     rollout_stalled_after: timedelta | None = None  # rollout_stalled_warn_seconds
     canary_wait_after: timedelta | None = None  # canary_wait_warn_seconds
+    # The etcd-snapshots-stale alert. The contract sets four of K3s's 30-minute snapshot intervals
+    # (etcd-snapshot-schedule-cron in infra/ansible/roles/k3s/templates/config.yaml.j2): a server restart or one
+    # slow upload (etcd-s3-timeout) misses at most two, so a third missed snapshot is not yet an alert. main.py
+    # always sets it; None leaves the alert off.
+    etcd_snapshot_stale_after: timedelta | None = None  # etcd_snapshot_warn_age_seconds
 
 
 def stale_backups(
@@ -141,6 +155,18 @@ def stale_backups(
         if since is not None and now - since > (HOURLY_ALERT_AFTER if hourly else NIGHTLY_ALERT_AFTER):
             stale.append(row.cell_id)
     return sorted(stale)
+
+
+def etcd_snapshots_stale(
+    newest: NewestEtcdSnapshots | None, now: datetime, *, after: timedelta
+) -> bool | None:
+    """Whether the cluster's datastore snapshots have stopped: the newest node-local snapshot or the newest copy
+    in the snapshot bucket is older than `after`, or no usable record of one kind (or of either) exists. The
+    answer is unknown (None), never fresh, when the records could not be listed: `newest` is None then."""
+
+    if newest is None:
+        return None
+    return any(taken is None or now - taken > after for taken in (newest.node_local, newest.bucket))
 
 
 def unavailable_cells(unready_since: Mapping[str, datetime], now: datetime, *, after: timedelta) -> list[str]:
@@ -340,6 +366,22 @@ def host_alert_firing(states: Mapping[str, bool | None]) -> bool | None:
     never fired. False only when every expected node reads clean."""
 
     return _any(states.values())
+
+
+def acquire_saturation(scrapes: Mapping[str, str]) -> bool | None:
+    """True while a broker pod reports any acquisition pool saturated or its used-grant table full.
+
+    `scrapes` holds the broker's `/metrics` text for each pod that could be read. None, which sends nothing and never
+    resolves, while no pod can be read or a page is not metrics text: a first "resolved" would email an operator about
+    an alert that never fired. False only when every pod reads clean.
+    """
+
+    verdicts = []
+    for text in scrapes.values():
+        samples = _samples(text)
+        value = None if samples is None else _gauge(samples, ACQUIRE_SATURATED_METRIC)
+        verdicts.append(None if value is None else value > 0)
+    return _any(verdicts)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

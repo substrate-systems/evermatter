@@ -12,7 +12,7 @@ SRC_PATH = REPO_ROOT / "src"
 if str(SRC_PATH) not in sys.path:
     sys.path.insert(0, str(SRC_PATH))
 
-from exomem.public_artifact_privacy import (  # noqa: E402
+from evermatter.public_artifact_privacy import (  # noqa: E402
     PublicArtifactPrivacyError,
     assert_public_artifacts_clean,
     scan_repository_inputs,

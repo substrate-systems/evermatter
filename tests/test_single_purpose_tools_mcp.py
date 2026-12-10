@@ -21,9 +21,9 @@ from _public_call import public_call
 from fastmcp import Client
 from record_fixtures import LEDGER_COLLECTION_PATH, LEDGER_MANIFEST_TEXT
 
-from exomem import call_ledger, command_surface, commands, guards, writer_lease
-from exomem import server as server_module
-from exomem.governance import authorization_transport, egress
+from evermatter import call_ledger, command_surface, commands, guards, writer_lease
+from evermatter import server as server_module
+from evermatter.governance import authorization_transport, egress
 
 # The tools these tests call, and the grouped names and retired spellings no client can call.
 PUBLIC = {
@@ -51,10 +51,10 @@ _LEASE_CONTROL_KEYS = {
 def build(vault, monkeypatch, tmp_path):
     """Return a function that builds a server over the vault with a private ledger."""
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     call_ledger.reset_chain_cache()
 
     def make():
@@ -378,7 +378,7 @@ def test_a_command_the_surface_withholds_loses_its_tools_and_door_operations_too
     )
     assert records.tier == 1
     monkeypatch.setattr(commands, "PRODUCT_COMMANDS", withheld)
-    monkeypatch.setenv("EXOMEM_DISABLE_TIER2", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_TIER2", "1")
     mcp = build()
 
     async def scenario(client):
@@ -421,7 +421,7 @@ async def _create_planning_collection(client) -> None:
 def test_a_refused_planning_call_names_the_values_the_parent_kind_and_the_readable_columns(
     build, vault
 ) -> None:
-    from exomem.planning_values import PlanningValues
+    from evermatter.planning_values import PlanningValues
 
     statuses = ", ".join(PlanningValues(vault).values("status"))
 

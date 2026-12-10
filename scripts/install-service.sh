@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename (--package-version can install one); the D5 removal review flips it.
 # Install or update exomem as a per-user service on macOS (launchd) or Linux
 # (systemd --user). Release mode is the product path; repo-dev keeps the checkout
 # .venv path available for contributors.
@@ -13,8 +14,6 @@
 
 set -euo pipefail
 
-LABEL="com.exomem"
-SERVICE_NAME="exomem"
 MODE="repo-dev"
 PROFILE="standard"
 BIND_HOST=""
@@ -28,6 +27,8 @@ SEAMLESS=0
 ENV_FILE_EXPLICIT=0
 BIND_HOST_EXPLICIT=0
 PORT_EXPLICIT=0
+MOVE_TO_NEW_NAMES=0
+UNDO_MOVE_TO_NEW_NAMES=0
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -35,9 +36,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$SCRIPT_DIR/_service-common.sh"
 
 # The bind host and port may be named under any of their names in the process environment.
-BIND_HOST="$(exomem_process_setting EXOMEM_BIND_HOST)"
+BIND_HOST="$(exomem_process_setting EVERMATTER_BIND_HOST)"
 BIND_HOST="${BIND_HOST:-127.0.0.1}"
-PORT="$(exomem_process_setting EXOMEM_PORT)"
+PORT="$(exomem_process_setting EVERMATTER_PORT)"
 PORT="${PORT:-8765}"
 
 usage() {
@@ -55,6 +56,8 @@ Options:
   --service-root PATH       Override release state/venv location
   --package-version VERSION Pin the PyPI release version
   --seamless                Enable the managed Linux/WSL release service
+  --move-to-new-names       Move this install to the evermatter names, then exit
+  --undo-move-to-new-names  Move this install back to the exomem names, then exit
   --env-file PATH           Dotenv file (default: <repo>/.env)
   --bind-host HOST          Service bind host (default: 127.0.0.1)
   --port PORT               Service port (default: 8765)
@@ -81,8 +84,30 @@ require_command() {
     command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
+MOVE_FLAG_COUNT=0
+OTHER_INSTALL_OPTION=0
+for argument in "$@"; do
+    case "$argument" in
+        --move-to-new-names|--undo-move-to-new-names) MOVE_FLAG_COUNT=$((MOVE_FLAG_COUNT + 1)) ;;
+        -h|--help) ;;
+        --*) OTHER_INSTALL_OPTION=1 ;;
+    esac
+done
+if (( MOVE_FLAG_COUNT > 0 )); then
+    (( MOVE_FLAG_COUNT == 1 )) || die "--move-to-new-names and --undo-move-to-new-names are mutually exclusive"
+    (( OTHER_INSTALL_OPTION == 0 )) || die "--move-to-new-names and --undo-move-to-new-names cannot be combined with install options"
+fi
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --move-to-new-names)
+            MOVE_TO_NEW_NAMES=1
+            shift
+            ;;
+        --undo-move-to-new-names)
+            UNDO_MOVE_TO_NEW_NAMES=1
+            shift
+            ;;
         --release)
             MODE="release"
             shift
@@ -153,7 +178,7 @@ esac
 
 # `onnx` is an install lane, not a doctor profile. It expects exactly the vector
 # lane `hybrid` expects — same model, same sidecar — and only the serving runtime
-# differs, which doctor already resolves from EXOMEM_EMBED_BACKEND.
+# differs, which doctor already resolves from EVERMATTER_EMBED_BACKEND.
 DOCTOR_PROFILE="$PROFILE"
 EMBED_BACKEND=""
 if [[ "$PROFILE" == "onnx" ]]; then
@@ -169,16 +194,22 @@ ARCH="$(uname -m)"
 CURRENT_USER="${USER:-$(id -un)}"
 case "$OS" in
     Darwin)
-        CONFIG_ROOT="$HOME/Library/Application Support/Exomem"
-        DEFAULT_SERVICE_ROOT="$CONFIG_ROOT/service"
+        INSTALLER_NAME="$(exomem_installer_name)" || die "could not decide the installer's service name"
+        SERVICE_NAME="$INSTALLER_NAME"
+        LABEL="com.$INSTALLER_NAME"
+        CONFIG_ROOT="$(_exomem_config_root_for_name "$INSTALLER_NAME")"
+        DEFAULT_SERVICE_ROOT="$(_exomem_default_service_root_for_name "$INSTALLER_NAME")"
         PLIST_SRC="$SCRIPT_DIR/com.exomem.plist"
         PLIST_DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
         EXPECTED_SERVICE_ID="$LABEL"
         require_command launchctl
         ;;
     Linux)
-        CONFIG_ROOT="${XDG_CONFIG_HOME:-$HOME/.config}/exomem"
-        DEFAULT_SERVICE_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/exomem/service"
+        INSTALLER_NAME="$(exomem_installer_name)" || die "could not decide the installer's service name"
+        SERVICE_NAME="$INSTALLER_NAME"
+        LABEL="com.$INSTALLER_NAME"
+        CONFIG_ROOT="$(_exomem_config_root_for_name "$INSTALLER_NAME")"
+        DEFAULT_SERVICE_ROOT="$(_exomem_default_service_root_for_name "$INSTALLER_NAME")"
         UNIT_SRC="$SCRIPT_DIR/exomem.service"
         UNIT_DEST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$SERVICE_NAME.service"
         EXPECTED_SERVICE_ID="$SERVICE_NAME"
@@ -188,6 +219,26 @@ case "$OS" in
         die "unsupported platform $OS; on Windows use scripts/install-service.ps1"
         ;;
 esac
+if [[ "$MOVE_TO_NEW_NAMES" == 1 || "$UNDO_MOVE_TO_NEW_NAMES" == 1 ]]; then
+    if [[ "$MOVE_TO_NEW_NAMES" == 1 ]]; then
+        MOVE_DIRECTION="move"
+        MOVE_SOURCE_NAME="exomem"
+    else
+        MOVE_DIRECTION="undo"
+        MOVE_SOURCE_NAME="evermatter"
+    fi
+    MOVE_UNIT="$(_exomem_unit_file_for_name "$MOVE_SOURCE_NAME")"
+    MOVE_SERVICE_ID="$MOVE_SOURCE_NAME"
+    [[ "$OS" == "Darwin" ]] && MOVE_SERVICE_ID="com.$MOVE_SOURCE_NAME"
+    MOVE_PYTHON="$(exomem_service_python "$MOVE_UNIT" 2>/dev/null || true)"
+    [[ -n "$MOVE_PYTHON" && -x "$MOVE_PYTHON" ]] || MOVE_PYTHON="python3"
+    MOVE_RECEIPT="$(exomem_transition_receipt_path "$MOVE_SERVICE_ID" 2>/dev/null || true)"
+    MOVE_ARGS=(move "--platform" "$OS")
+    [[ "$MOVE_DIRECTION" == "undo" ]] && MOVE_ARGS=(undo "--platform" "$OS")
+    [[ -n "$MOVE_RECEIPT" ]] && MOVE_ARGS+=(--transition-receipt "$MOVE_RECEIPT")
+    "$MOVE_PYTHON" "$REPO_ROOT/src/evermatter/install_names.py" "${MOVE_ARGS[@]}"
+    exit $?
+fi
 if [[ "$SEAMLESS" == 1 ]]; then
     [[ "$OS" == "Linux" && "$MODE" == "release" ]] \
         || die "--seamless is supported only for Linux/WSL --release installs"
@@ -199,7 +250,7 @@ if [[ "$OS" == Linux ]]; then
     mkdir -p -- "${UNIT_DEST%/*}"
     # Distinct service roots still share this unit and its configuration.
     exomem_lock_file "$UNIT_DEST.install.lock" UNIT_INSTALL_FD \
-        || die "another installer holds $UNIT_DEST"
+        || die "another installer, upgrade or name move holds $UNIT_DEST; let it finish, then run the install again"
 fi
 EXISTING_SERVICE=0
 [[ -f "$SERVICE_DEFINITION" ]] && EXISTING_SERVICE=1
@@ -360,7 +411,7 @@ if [[ "$SEAMLESS" == 1 && "$EXISTING_SERVICE" == 1 ]]; then
     fi
     BIND_HOST="$EXISTING_HOST"
 fi
-VAULT="$(exomem_dotenv_file_value "$ENV_FILE" EXOMEM_VAULT_PATH)"
+VAULT="$(exomem_dotenv_file_value "$ENV_FILE" EVERMATTER_VAULT_PATH)"
 [[ -n "$VAULT" ]] || die "EVERMATTER_VAULT_PATH is required in $ENV_FILE"
 
 # The vault path is the cell's identity: its state root, index and graph are
@@ -368,7 +419,7 @@ VAULT="$(exomem_dotenv_file_value "$ENV_FILE" EXOMEM_VAULT_PATH)"
 # different knowledge base, which is never what an upgrade means. A drifted
 # live config against a stale `--env-file` is exactly how that happens, so
 # require the move to be asked for rather than inferred.
-PERSISTED_VAULT="$(exomem_dotenv_file_value "$SERVICE_ENV_FILE" EXOMEM_VAULT_PATH)"
+PERSISTED_VAULT="$(exomem_dotenv_file_value "$SERVICE_ENV_FILE" EVERMATTER_VAULT_PATH)"
 if [[ "$EXISTING_SERVICE" == 1 && -n "$PERSISTED_VAULT" && "$PERSISTED_VAULT" != "$VAULT" ]]; then
     if [[ "$REBIND_VAULT" != 1 ]]; then
         die "refusing to rebind the existing service's vault:
@@ -378,12 +429,12 @@ pass --rebind-vault to move it deliberately, or correct $ENV_FILE"
     fi
     echo "Rebinding the service vault from $PERSISTED_VAULT to $VAULT as requested."
 fi
-DOTENV_STATE_ROOT="$(exomem_dotenv_file_value "$ENV_FILE" EXOMEM_STATE_ROOT)"
-PROCESS_STATE_ROOT="$(exomem_process_setting EXOMEM_STATE_ROOT)"
+DOTENV_STATE_ROOT="$(exomem_dotenv_file_value "$ENV_FILE" EVERMATTER_STATE_ROOT)"
+PROCESS_STATE_ROOT="$(exomem_process_setting EVERMATTER_STATE_ROOT)"
 PREFERRED_STATE_ROOT="${PROCESS_STATE_ROOT:-${DOTENV_STATE_ROOT:-$(exomem_platform_state_root)}}"
 [[ "$PREFERRED_STATE_ROOT" == /* ]] \
     || die "managed EVERMATTER_STATE_ROOT must be absolute"
-PERSISTED_STATE_ROOT="$(exomem_dotenv_file_value "$SERVICE_ENV_FILE" EXOMEM_STATE_ROOT)"
+PERSISTED_STATE_ROOT="$(exomem_dotenv_file_value "$SERVICE_ENV_FILE" EVERMATTER_STATE_ROOT)"
 exomem_refuse_hosted_state_root_conflicts "$ENV_FILE" "$SERVICE_ENV_FILE"
 if [[ "$SEAMLESS" == 1 && "$EXISTING_SERVICE" == 1 && -z "$PERSISTED_STATE_ROOT" ]]; then
     die "--seamless bootstrap requires the installed service.env state-root binding"
@@ -649,7 +700,7 @@ elif [[ -z "$PERSISTED_STATE_ROOT" ]]; then
     # root while adding the rest of the parsed dotenv environment.
     persist_fresh_state_root_binding
 fi
-exomem_export_setting EXOMEM_STATE_ROOT "$MANAGED_STATE_ROOT"
+exomem_export_setting EVERMATTER_STATE_ROOT "$MANAGED_STATE_ROOT"
 
 if [[ "$MODE" == "release" ]]; then
     echo "Installing $PACKAGE_REQUIREMENT into the release service venv..."
@@ -670,7 +721,7 @@ SERVICE_ENV_STAGING_FILE="$(mktemp "$CONFIG_ROOT/service.env-rendered.XXXXXX")"
 
 # Parse dotenv with the package's own dependency, render systemd/launchd-safe
 # forms, and create a shell-quoted temporary export file for doctor.
-EXOMEM_MANAGED_STATE_ROOT_DEFAULT="${EXOMEM_STATE_ROOT:-$(exomem_platform_state_root)}" \
+EXOMEM_MANAGED_STATE_ROOT_DEFAULT="${EVERMATTER_STATE_ROOT:-$(exomem_platform_state_root)}" \
 EXOMEM_PROFILE_EMBED_BACKEND="$EMBED_BACKEND" \
     "$VENV_PYTHON" - \
     "$ENV_FILE" \
@@ -707,10 +758,10 @@ for key, value in values.items():
         raise SystemExit(f"multiline service environment values are not supported: {key}")
 
 # A setting may carry any of its three names in the dotenv. The shell has already refused an
-# EXOMEM_/EVERMATTER_ vault, state-root or hosted-state-root conflict. The published files below
-# name every setting EVERMATTER_X, with the value that the package would read (EXOMEM_X, else
-# EVERMATTER_X, else KB_MCP_X), so the unit never holds two names for one setting.
-NAME_PREFIXES = ("EXOMEM_", "EVERMATTER_", "KB_MCP_")
+# EVERMATTER_/EXOMEM_ vault, state-root or hosted-state-root conflict. The published files below
+# name every setting EVERMATTER_X, with the value that the package would read (EVERMATTER_X, else
+# EXOMEM_X, else KB_MCP_X), so the unit never holds two names for one setting.
+NAME_PREFIXES = ("EVERMATTER_", "EXOMEM_", "KB_MCP_")
 PUBLISHED_PREFIX = "EVERMATTER_"
 
 def names(suffix: str) -> list[str]:
@@ -760,7 +811,7 @@ Path(systemd_path).write_bytes(
 )
 # The process file is sourced by the installer's own shell, which then runs `exomem` commands.
 # It is deleted after that and is never published, so it follows the rule for a script that
-# forces a value on the commands it starts: each setting lands as EXOMEM_X with its other
+# forces a value on the commands it starts: each setting lands as EVERMATTER_X with its other
 # spellings removed (exomem_export_setting). A value the dotenv names then replaces what the
 # shell inherited, and a command started from that shell never sees two names for it.
 process_lines = []
@@ -795,7 +846,7 @@ source "$PROCESS_ENV_FILE"
 rm -f "$PROCESS_ENV_FILE"
 PROCESS_ENV_FILE=""
 # The dotenv may name the vault under any of its names; the commands below take it as a flag.
-RENDERED_VAULT="$(exomem_process_setting EXOMEM_VAULT_PATH)"
+RENDERED_VAULT="$(exomem_process_setting EVERMATTER_VAULT_PATH)"
 
 echo "Offline state migration..."
 "$VENV_PYTHON" -m exomem maintain --vault "$RENDERED_VAULT" \
@@ -835,12 +886,13 @@ render_launchd_plist() {
         "$WORKING_DIRECTORY" \
         "$BIND_HOST" \
         "$PORT" \
-        "$LOG_DIR" <<'PY'
+        "$LOG_DIR" \
+        "$LABEL" <<'PY'
 from pathlib import Path
 from sys import argv
 from xml.sax.saxutils import escape
 
-src, dest, env_xml, python, working_dir, host, port, log_dir = argv[1:]
+src, dest, env_xml, python, working_dir, host, port, log_dir, label = argv[1:]
 text = Path(src).read_text(encoding="utf-8")
 replacements = {
     "__VENV_PYTHON__": python,
@@ -848,6 +900,7 @@ replacements = {
     "__BIND_HOST__": host,
     "__PORT__": port,
     "__LOG_DIR__": log_dir,
+    "__LABEL__": label,
 }
 for marker, value in replacements.items():
     text = text.replace(marker, escape(value))
@@ -867,12 +920,13 @@ render_systemd_unit() {
         "$WORKING_DIRECTORY" \
         "$SERVICE_ENV_FILE" \
         "$BIND_HOST" \
-        "$PORT" <<'PY'
+        "$PORT" \
+        "$SERVICE_NAME.service" <<'PY'
 import os
 from pathlib import Path
 from sys import argv
 
-src, dest, python, working_dir, env_file, host, port = argv[1:]
+src, dest, python, working_dir, env_file, host, port, unit_name = argv[1:]
 
 def scalar_path(value: str) -> str:
     escaped = {" ": "\\x20", "\t": "\\x09", "\n": "\\x0a", "\r": "\\x0d", "\\": "\\x5c"}
@@ -896,6 +950,7 @@ replacements = {
     "__BIND_HOST__": host,
     "__PORT__": port,
     "__CPU_QUOTA__": quota,
+    "__UNIT_NAME__": unit_name,
 }
 for marker, value in replacements.items():
     text = text.replace(marker, value)

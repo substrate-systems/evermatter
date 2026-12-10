@@ -15,7 +15,7 @@ BEARER = (
 
 
 def test_mcp_single_call_consumes_only_placeholder_and_sanitizes_wire_body() -> None:
-    from exomem.governance.authorization_transport import sanitize_mcp_http_body
+    from evermatter.governance.authorization_transport import sanitize_mcp_http_body
 
     raw = json.dumps(
         {
@@ -45,7 +45,7 @@ def test_mcp_single_call_consumes_only_placeholder_and_sanitizes_wire_body() -> 
 
 
 def test_stdio_session_message_is_sanitized_before_low_level_logging() -> None:
-    from exomem.governance.authorization_transport import (
+    from evermatter.governance.authorization_transport import (
         CredentialCarrier,
         sanitize_mcp_stdio_line,
     )
@@ -91,8 +91,8 @@ def test_stdio_session_message_is_sanitized_before_low_level_logging() -> None:
 def test_mcp_invalid_or_duplicate_carrier_is_sanitized_and_marked_invalid(
     carrier_fragment: str,
 ) -> None:
-    from exomem.governance import authorization_request
-    from exomem.governance.authorization_transport import sanitize_mcp_http_body
+    from evermatter.governance import authorization_request
+    from evermatter.governance.authorization_transport import sanitize_mcp_http_body
 
     raw = (
         '{"jsonrpc":"2.0","id":1,"method":"tools/call",'
@@ -109,8 +109,8 @@ def test_mcp_invalid_or_duplicate_carrier_is_sanitized_and_marked_invalid(
 
 
 def test_mcp_duplicate_arguments_objects_cannot_hide_a_carrier() -> None:
-    from exomem.governance import authorization_request
-    from exomem.governance.authorization_transport import sanitize_mcp_http_body
+    from evermatter.governance import authorization_request
+    from evermatter.governance.authorization_transport import sanitize_mcp_http_body
 
     raw = (
         '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{'
@@ -126,7 +126,7 @@ def test_mcp_duplicate_arguments_objects_cannot_hide_a_carrier() -> None:
 
 
 def test_mcp_batch_with_tool_call_is_atomically_refused_without_secret_copy() -> None:
-    from exomem.governance.authorization_transport import (
+    from evermatter.governance.authorization_transport import (
         AtomicMcpBatchRefusal,
         sanitize_mcp_http_body,
     )
@@ -154,7 +154,7 @@ def test_mcp_batch_with_tool_call_is_atomically_refused_without_secret_copy() ->
 
 
 def test_sensitive_header_is_removed_before_downstream_scope() -> None:
-    from exomem.governance.authorization_transport import (
+    from evermatter.governance.authorization_transport import (
         AUTHORIZATION_SESSION_HEADER,
         strip_sensitive_authorization_header,
     )
@@ -176,8 +176,8 @@ def test_sensitive_header_is_removed_before_downstream_scope() -> None:
 
 
 def test_duplicate_sensitive_header_is_removed_and_marked_invalid() -> None:
-    from exomem.governance import authorization_request
-    from exomem.governance.authorization_transport import (
+    from evermatter.governance import authorization_request
+    from evermatter.governance.authorization_transport import (
         AUTHORIZATION_SESSION_HEADER,
         strip_sensitive_authorization_header,
     )
@@ -195,7 +195,7 @@ def test_duplicate_sensitive_header_is_removed_and_marked_invalid() -> None:
 
 
 def test_cli_fd_reader_is_bounded_one_shot_and_does_not_close_caller_fd() -> None:
-    from exomem.governance.credential_carrier import read_cli_authorization_fd
+    from evermatter.governance.credential_carrier import read_cli_authorization_fd
 
     read_fd, write_fd = os.pipe()
     try:
@@ -217,8 +217,8 @@ def test_cli_fd_reader_is_bounded_one_shot_and_does_not_close_caller_fd() -> Non
 
 @pytest.mark.parametrize("payload", [BEARER.encode() + b"x", b"not-a-bearer"])
 def test_cli_fd_reader_marks_oversized_or_malformed_input_invalid(payload: bytes) -> None:
-    from exomem.governance import authorization_request
-    from exomem.governance.credential_carrier import read_cli_authorization_fd
+    from evermatter.governance import authorization_request
+    from evermatter.governance.credential_carrier import read_cli_authorization_fd
 
     read_fd, write_fd = os.pipe()
     try:
@@ -255,7 +255,22 @@ def test_cli_fd_reader_marks_oversized_or_malformed_input_invalid(payload: bytes
             ).encode(),
         ),
         (
+            "/private/evermatter/v1/command/ask_memory",
+            b"",
+            json.dumps(
+                {
+                    "query": "governance",
+                    "authorization_session_credential": BEARER,
+                }
+            ).encode(),
+        ),
+        (
             "/private/exomem/v1/agent/hosted-alpha-agent-v2/command/ask_memory",
+            b"",
+            json.dumps({"query": f"show inert text {BEARER}"}).encode(),
+        ),
+        (
+            "/private/evermatter/v1/agent/hosted-alpha-agent-v2/command/ask_memory",
             b"",
             json.dumps({"query": f"show inert text {BEARER}"}).encode(),
         ),
@@ -266,7 +281,7 @@ def test_forbidden_http_carrier_is_redacted_before_downstream_request_copies(
     query_string: bytes,
     body: bytes,
 ) -> None:
-    from exomem.governance.authorization_transport import AuthorizationCarrierMiddleware
+    from evermatter.governance.authorization_transport import AuthorizationCarrierMiddleware
 
     downstream: list[object] = []
     sent: list[dict[str, object]] = []
@@ -309,8 +324,8 @@ def test_forbidden_http_carrier_is_redacted_before_downstream_request_copies(
 
 
 def test_mcp_bearer_outside_protected_placeholder_is_redacted_and_invalid() -> None:
-    from exomem.governance import authorization_request
-    from exomem.governance.authorization_transport import sanitize_mcp_http_body
+    from evermatter.governance import authorization_request
+    from evermatter.governance.authorization_transport import sanitize_mcp_http_body
 
     raw = json.dumps(
         {
@@ -342,7 +357,7 @@ def test_stdio_refuses_invalid_utf8_without_normalizing_it(monkeypatch) -> None:
     import anyio
     from mcp.shared.message import SessionMessage
 
-    from exomem.governance import authorization_transport
+    from evermatter.governance import authorization_transport
 
     invalid = (
         b'{"jsonrpc":"2.0","id":1,"method":"tools/call",'

@@ -10,7 +10,7 @@ import logging
 
 import pytest
 
-from exomem import edge_ingress
+from evermatter import edge_ingress
 
 # --------------------------------------------------------------------------- #
 # Pure HMAC + predicate helpers
@@ -184,12 +184,12 @@ class TestIsIngressViolation:
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("raw", ["0", "false", "False", "0 "])
 def test_enforcement_disabled_recognizes_kill_switch_values(raw: str) -> None:
-    assert edge_ingress.enforcement_disabled({"EXOMEM_EDGE_STAMP_ENFORCE": raw}) is True
+    assert edge_ingress.enforcement_disabled({"EVERMATTER_EDGE_STAMP_ENFORCE": raw}) is True
 
 
 @pytest.mark.parametrize("raw", ["1", "true", "", "no", "off"])
 def test_enforcement_disabled_defaults_to_enforcing(raw: str) -> None:
-    assert edge_ingress.enforcement_disabled({"EXOMEM_EDGE_STAMP_ENFORCE": raw}) is False
+    assert edge_ingress.enforcement_disabled({"EVERMATTER_EDGE_STAMP_ENFORCE": raw}) is False
 
 
 def test_enforcement_disabled_defaults_to_enforcing_when_unset() -> None:
@@ -206,11 +206,11 @@ _REQUEST_ID = "11111111-1111-4111-8111-111111111111"
 
 
 def _set_lease_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", "https://coordinator.example.com")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", _VAULT_ID)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", _REPLICA_ID)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TOKEN", _TOKEN)
-    monkeypatch.delenv("EXOMEM_EDGE_STAMP_ENFORCE", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "https://coordinator.example.com")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", _VAULT_ID)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", _REPLICA_ID)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOKEN", _TOKEN)
+    monkeypatch.delenv("EVERMATTER_EDGE_STAMP_ENFORCE", raising=False)
 
 
 async def _receive() -> dict:
@@ -260,7 +260,7 @@ def test_enforced_refusal_returns_403_envelope_and_does_not_call_app(
     assert body["success"] is False
     assert body["error"]["code"] == "INGRESS_BYPASSED"
     assert body["error"]["message"] == edge_ingress.INGRESS_BYPASSED_MESSAGE
-    assert "EXOMEM_EDGE_STAMP_ENFORCE=0" in body["error"]["remediation"]
+    assert "EVERMATTER_EDGE_STAMP_ENFORCE=0" in body["error"]["remediation"]
 
 
 def test_valid_stamp_passes_through(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -280,12 +280,82 @@ def test_valid_stamp_passes_through(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sent == []
 
 
+def test_renamed_spellings_pass_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `x-evermatter-` spelling of the stamp and request id is accepted."""
+    _set_lease_env(monkeypatch)
+    auth = edge_ingress.compute_edge_auth(_TOKEN, _REQUEST_ID)
+    scope = _scope(
+        headers={
+            "cf-ray": "abc123",
+            "x-evermatter-request-id": _REQUEST_ID,
+            "x-evermatter-edge-auth": auth,
+        }
+    )
+
+    sent, app_called = _run_middleware(scope)
+
+    assert app_called is True
+    assert sent == []
+
+
+def test_equal_values_under_both_spellings_pass_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_lease_env(monkeypatch)
+    auth = edge_ingress.compute_edge_auth(_TOKEN, _REQUEST_ID)
+    scope = _scope(
+        headers={
+            "cf-ray": "abc123",
+            "x-exomem-request-id": _REQUEST_ID,
+            "x-evermatter-request-id": _REQUEST_ID,
+            "x-exomem-edge-auth": auth,
+            "x-evermatter-edge-auth": auth,
+        }
+    )
+
+    sent, app_called = _run_middleware(scope)
+
+    assert app_called is True
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        {"x-exomem-edge-auth": "0" * 64},
+        {"x-evermatter-edge-auth": "0" * 64},
+        {"x-evermatter-request-id": "22222222-2222-4222-8222-222222222222"},
+    ],
+)
+def test_conflicting_spellings_are_refused(
+    monkeypatch: pytest.MonkeyPatch, conflict: dict[str, str]
+) -> None:
+    """A spelling that disagrees with its twin is malformed, never a winner."""
+    _set_lease_env(monkeypatch)
+    auth = edge_ingress.compute_edge_auth(_TOKEN, _REQUEST_ID)
+    scope = _scope(
+        headers={
+            "cf-ray": "abc123",
+            "x-exomem-request-id": _REQUEST_ID,
+            "x-evermatter-request-id": _REQUEST_ID,
+            "x-exomem-edge-auth": auth,
+            "x-evermatter-edge-auth": auth,
+            **conflict,
+        }
+    )
+
+    sent, app_called = _run_middleware(scope)
+
+    assert app_called is False
+    assert sent[0]["status"] == 403
+
+
 def test_single_host_coordination_does_not_require_an_ha_edge_stamp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _set_lease_env(monkeypatch)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TOPOLOGY", "single-host")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", "http://127.0.0.1:8770")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "single-host")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:8770")
     scope = _scope(headers={"cf-ray": "abc123"})
 
     sent, app_called = _run_middleware(scope)
@@ -348,10 +418,10 @@ def test_get_is_exempt(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_lease_disabled_serves_unconditionally(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in (
-        "EXOMEM_WRITER_LEASE_URL",
-        "EXOMEM_WRITER_LEASE_VAULT_ID",
-        "EXOMEM_WRITER_LEASE_REPLICA_ID",
-        "EXOMEM_WRITER_LEASE_TOKEN",
+        "EVERMATTER_WRITER_LEASE_URL",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID",
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID",
+        "EVERMATTER_WRITER_LEASE_TOKEN",
     ):
         monkeypatch.delenv(key, raising=False)
     scope = _scope(headers={"cf-ray": "abc123"})
@@ -366,10 +436,10 @@ def test_kill_switch_serves_the_request_but_logs_the_bypass_content_free(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     _set_lease_env(monkeypatch)
-    monkeypatch.setenv("EXOMEM_EDGE_STAMP_ENFORCE", "0")
+    monkeypatch.setenv("EVERMATTER_EDGE_STAMP_ENFORCE", "0")
     scope = _scope(path="/api/edit_memory", headers={"cf-ray": "abc123"})
 
-    with caplog.at_level(logging.WARNING, logger="exomem.edge_ingress"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.edge_ingress"):
         sent, app_called = _run_middleware(scope)
 
     assert app_called is True

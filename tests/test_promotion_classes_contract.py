@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, vocabulary_authority
-from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+from evermatter import commands, vocabulary_authority
+from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
 
 @pytest.mark.parametrize(

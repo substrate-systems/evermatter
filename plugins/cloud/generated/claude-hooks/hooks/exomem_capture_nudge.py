@@ -31,14 +31,14 @@ consumes tokens. Self-disarms via `stop_hook_active` (no loops); the
 cooldown caps frequency; every trigger is logged under the active client home for
 tuning.
 
-Tunables (env): EXOMEM_CAPTURE_NUDGE_DISABLE=1 (off), EXOMEM_CAPTURE_NUDGE_MIN_CHARS
+Tunables (env): EVERMATTER_CAPTURE_NUDGE_DISABLE=1 (off), EVERMATTER_CAPTURE_NUDGE_MIN_CHARS
 (default 300 — the "maximal" length gate and the episode ask's "substantive turn"; lower
 it for a dense script like Japanese, which packs more meaning per char),
-EXOMEM_CAPTURE_NUDGE_COOLDOWN_SEC (default 300). The legacy KB_CAPTURE_NUDGE_*
-names are still accepted for back-compat (aliased to the EXOMEM_* names at startup).
+EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC (default 300). The legacy KB_CAPTURE_NUDGE_*
+names are still accepted for back-compat (aliased to the EVERMATTER_* names at startup).
 
 Delivery. By default the per-turn capture reminder blocks the Stop, which forces one
-extra model turn. With `EXOMEM_CAPTURE_NUDGE_DELIVERY=next-turn` (or the config key
+extra model turn. With `EVERMATTER_CAPTURE_NUDGE_DELIVERY=next-turn` (or the config key
 `capture_nudge_delivery`; anything else means `stop`) the same reminder, after the same
 gates and cooldown, is left as a pending marker for the session instead, the Stop is not
 blocked, and the UserPromptSubmit hook (`exomem_retrieve_nudge.py`) adds the reminder to
@@ -46,7 +46,7 @@ that session's next prompt, once, if it is under 6 hours old. The episode ask be
 blocks in both modes.
 
 Episode ask. Every K substantive turns (K and a cooldown by prominence,
-`_EPISODE_ASK_PRESETS`; EXOMEM_EPISODE_ASK_TURNS / EXOMEM_EPISODE_ASK_COOLDOWN_SEC
+`_EPISODE_ASK_PRESETS`; EVERMATTER_EPISODE_ASK_TURNS / EVERMATTER_EPISODE_ASK_COOLDOWN_SEC
 override), and only once work has LANDED since the last ask or record
 (`landed_since_ask`, set by the same `_successful_landing` the capture reminder
 uses), the hook asks for one `episode_memory` record under a key derived from
@@ -91,7 +91,7 @@ turn. A covered ledger is not read again until the session moves its workflow.
 A session that never prepared a candidate never reads it, and an unreachable
 door leaves the turn as it was.
 
-Native-MCP activation mode (`EXOMEM_RETRIEVE_INJECT=mcp`, or the explicit
+Native-MCP activation mode (`EVERMATTER_RETRIEVE_INJECT=mcp`, or the explicit
 `--activation-mode mcp`) disables both external inspection paths, including
 credential resolution. Transcript-based record detection and local episode
 bookkeeping stay active. `--client` and `--hook-home` bind them to the installed
@@ -112,6 +112,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 import threading
 import time
@@ -124,7 +125,7 @@ from pathlib import Path, PureWindowsPath
 # name: Evermatter now, Exomem or Knowledge Base from before the renames.
 _KB_SERVER = r"(?:evermatter|exomem|knowledge[_-]?base)"
 # Every Evermatter call that lands durable work: a typed write tool by its name, a door write as
-# `manage_memory:<area>.<action>`. Stamped from `exomem.public_surface.write_selectors()`; the hook
+# `manage_memory:<area>.<action>`. Stamped from `evermatter.public_surface.write_selectors()`; the hook
 # cannot import the package, and `tests/test_single_purpose_guidance.py` fails when the two drift.
 # A read tool and a read door operation are absent, so discovery leaves the check armed.
 _KB_WRITES = (
@@ -205,62 +206,62 @@ _EPISODE_CLIENT_LABELS = {"claude": "claude-code", "codex": "codex"}
 _EPISODE_KEY_LABEL = "exomem-episode-key-v1"
 
 
-# Back-compat: the tunables were renamed KB_CAPTURE_NUDGE_* -> EXOMEM_CAPTURE_NUDGE_*
+# Back-compat: the tunables were renamed KB_CAPTURE_NUDGE_* -> EVERMATTER_CAPTURE_NUDGE_*
 # with the knowledge-base -> exomem rename. The OLD names still work — normalized to
-# the new names at startup so the rest of the hook reads only EXOMEM_* everywhere.
+# the new names at startup so the rest of the hook reads only EVERMATTER_* everywhere.
 _ENV_ALIASES = (
-    ("EXOMEM_CAPTURE_NUDGE_DISABLE", "KB_CAPTURE_NUDGE_DISABLE"),
-    ("EXOMEM_CAPTURE_NUDGE_MIN_CHARS", "KB_CAPTURE_NUDGE_MIN_CHARS"),
-    ("EXOMEM_CAPTURE_NUDGE_COOLDOWN_SEC", "KB_CAPTURE_NUDGE_COOLDOWN_SEC"),
+    ("EVERMATTER_CAPTURE_NUDGE_DISABLE", "KB_CAPTURE_NUDGE_DISABLE"),
+    ("EVERMATTER_CAPTURE_NUDGE_MIN_CHARS", "KB_CAPTURE_NUDGE_MIN_CHARS"),
+    ("EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC", "KB_CAPTURE_NUDGE_COOLDOWN_SEC"),
 )
 
 
 # The settings that choose where data lives, which a hook never guesses between: the package's
-# placement settings (`exomem.env_compat.PLACEMENT_SETTINGS`) and the hook's own home.
+# placement settings (`evermatter.env_compat.PLACEMENT_SETTINGS`) and the hook's own home.
 # nosemgrep: ep-word-set -- closed set that this code defines, not a customer's vocabulary
 _PLACEMENT_SETTINGS = frozenset({"VAULT_PATH", "STATE_ROOT", "HOSTED_STATE_ROOT", "HOOK_HOME"})
 
 
 def _is_placement(alias: str) -> bool:
-    """Whether the conflicting EVERMATTER_ name sets a placement setting, which skips the turn."""
-    return alias[len("EVERMATTER_") :] in _PLACEMENT_SETTINGS
+    """Whether the conflicting EXOMEM_ name sets a placement setting, which skips the turn."""
+    return alias[len("EXOMEM_") :] in _PLACEMENT_SETTINGS
 
 
 def _skips_turn(conflicts: list[str], *, home_decided: bool) -> bool:
     """Whether a conflict skips the turn: a placement one does, unless a flag already decided the hook home."""
     return any(
-        _is_placement(name) and not (home_decided and name == "EVERMATTER_HOOK_HOME")
+        _is_placement(name) and not (home_decided and name == "EXOMEM_HOOK_HOME")
         for name in conflicts
     )
 
 
 def _conflict_pairs(names: list[str]) -> str:
-    """The variables in conflict, each EVERMATTER_ name with its EXOMEM_ name; never their values."""
-    return "; ".join(f"{name} and EXOMEM_{name[len('EVERMATTER_'):]}" for name in names)
+    """The variables in conflict, each EXOMEM_ name with its EVERMATTER_ name; never their values."""
+    return "; ".join(f"{name} and EVERMATTER_{name[len('EXOMEM_'):]}" for name in names)
 
 
 def _rename_aliases(environ: MutableMapping[str, str]) -> list[str]:
-    """Rename each alias name in `environ` into its EXOMEM_ name and remove the alias names.
+    """Rename each alias name in `environ` into its EVERMATTER_ name and remove the alias names.
 
-    Copy of `exomem.env_compat.rename_settings` for a hook, which cannot import the
-    package; `tests/test_setting_names_in_step.py` keeps the copy in step. EVERMATTER_X then
-    KB_MCP_X fills EXOMEM_X only when it is unset. Returns the EVERMATTER_ names whose
-    value differs from a set EXOMEM_ name: a placement setting skips the turn, any other lets EXOMEM_X win.
+    Copy of `evermatter.env_compat.rename_settings` for a hook, which cannot import the
+    package; `tests/test_setting_names_in_step.py` keeps the copy in step. EXOMEM_X then
+    KB_MCP_X fills EVERMATTER_X only when it is unset. Returns the EXOMEM_ names whose
+    value differs from a set EVERMATTER_ name: a placement setting skips the turn, any other lets EVERMATTER_X win.
     """
     conflicts: list[str] = []
-    for prefix in ("EVERMATTER_", "KB_MCP_"):  # the product's closed naming history
+    for prefix in ("EXOMEM_", "KB_MCP_"):  # the product's closed naming history
         for name in [name for name in environ if name.startswith(prefix)]:
             value = environ.pop(name)
-            canonical = "EXOMEM_" + name[len(prefix) :]
+            canonical = "EVERMATTER_" + name[len(prefix) :]
             if canonical not in environ:
                 environ[canonical] = value
-            elif prefix == "EVERMATTER_" and environ[canonical] != value:
+            elif prefix == "EXOMEM_" and environ[canonical] != value:
                 conflicts.append(name)
     return conflicts
 
 
 def _normalize_env_aliases() -> list[str]:
-    """Rename EVERMATTER_* and KB_MCP_* names, and map any legacy KB_* tunable, onto EXOMEM_* (EXOMEM_* wins if set).
+    """Rename EXOMEM_* and KB_MCP_* names, and map any legacy KB_* tunable, onto EVERMATTER_* (EVERMATTER_* wins if set).
 
     Returns the names in conflict (see `_rename_aliases`).
     """
@@ -279,7 +280,7 @@ def _env_int(name: str, default: int) -> int:
 
 
 # Prominence presets. This hook is deployed as a STANDALONE copy into the client's
-# hook directory, so it cannot import `exomem.prominence` — the table is duplicated
+# hook directory, so it cannot import `evermatter.prominence` — the table is duplicated
 # here deliberately, and `tests/test_prominence.py` asserts the two stay identical.
 # Keys are the level; values are (min_chars, cooldown_sec) or None to disable.
 _PROMINENCE_PRESETS = {
@@ -289,7 +290,7 @@ _PROMINENCE_PRESETS = {
     "maximal": (120, 60),
 }
 # Episode-ask cadence per level: (substantive turns since the last record,
-# seconds between asks) or None. Duplicated from `exomem.prominence` for the
+# seconds between asks) or None. Duplicated from `evermatter.prominence` for the
 # same standalone reason; `tests/test_capture_nudge_episode.py` pins the two.
 _EPISODE_ASK_PRESETS = {
     "off": None,
@@ -314,9 +315,35 @@ _PROMINENCE_ALIASES = {
 }
 
 
+def _is_link(path: Path) -> bool:
+    """Mirror of `evermatter.install_names.is_link`: a symlink or a Windows directory junction."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    return junction is not None and getattr(info, "st_reparse_tag", None) == junction
+
+
+def _links_to(link: Path, target: Path) -> bool:
+    return _is_link(link) and os.path.realpath(link) == os.path.realpath(target)
+
+
+def _windows_machine_dir(base: Path) -> Path:
+    """Mirror of `evermatter.install_names.windows_machine_dir` for any machine-wide base."""
+    new, old = base / "evermatter", base / "exomem"
+    if (new.is_dir() and not _is_link(new)) or (_links_to(old, new) and not _links_through(new, old)):
+        return new
+    if os.path.lexists(old):
+        return old
+    return new
+
+
 def _config_path() -> Path:
-    """Mirror of `exomem.mode.config_path` — same file the CLI writes."""
-    override = os.environ.get("EXOMEM_CONFIG_PATH")
+    """Mirror of `evermatter.mode.config_path` — same file the CLI writes."""
+    override = os.environ.get("EVERMATTER_CONFIG_PATH")
     if override:
         return Path(override)
     if os.name == "nt":
@@ -325,12 +352,47 @@ def _config_path() -> Path:
             or os.environ.get("ALLUSERSPROFILE")
             or "C:" + r"\ProgramData"
         )
-        return Path(base) / "exomem" / "config.json"
-    return Path.home() / ".exomem" / "config.json"
+        # Release boundary: the machine-wide folder can belong to a service installed by an older release.
+        return _windows_machine_dir(Path(base)) / "config.json"
+    return Path.home() / f".{_product_name()}" / "config.json"
+
+
+def _links_through(path: Path, waypoint: Path) -> bool:
+    """Mirror of `evermatter.machine_paths.links_through`: following `path`'s own links reaches `waypoint` itself."""
+    waypoint, seen = Path(os.path.normpath(waypoint)), set()
+    while _is_link(path):
+        if path in seen:
+            return False
+        seen.add(path)
+        target = os.readlink(path)
+        if target.startswith("\\\\?\\UNC\\"):
+            target = "\\\\" + target[len("\\\\?\\UNC\\"):]
+        elif target.startswith("\\\\?\\"):
+            target = target[len("\\\\?\\"):]
+        path = Path(os.path.normpath(path.parent / target))
+        if path == waypoint:
+            return True
+    return False
+
+
+def _product_name() -> str:
+    """Mirror of `evermatter.machine_paths.name`: the machine's one product name, decided on the state home."""
+    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = Path(xdg) if xdg else Path.home() / ".local" / "state"
+    new, old = base / "evermatter", base / "exomem"
+    if new.is_dir() and (
+        not _is_link(new)
+        or (_is_link(old) and os.path.realpath(old) == os.path.realpath(new) and not _links_through(new, old))
+    ):
+        return "evermatter"
+    old_locations = [old, Path.home() / ".exomem" / "config.json"]
+    if sys.platform == "darwin" and not xdg:
+        old_locations += [Path.home() / "Library" / "Application Support" / "exomem" / f for f in ("local-imports", "cloud-imports")]
+    return "exomem" if any(os.path.lexists(path) for path in old_locations) else "evermatter"
 
 
 def _prominence() -> str:
-    """Active level: `EXOMEM_PROMINENCE` env -> config file -> balanced.
+    """Active level: `EVERMATTER_PROMINENCE` env -> config file -> balanced.
 
     Defaults to `balanced` rather than auto-detecting a surface: if this hook is
     running at all, the client supports hooks, which is exactly the case that wants
@@ -345,7 +407,7 @@ def _prominence() -> str:
             return v
         return _PROMINENCE_ALIASES.get(v)
 
-    from_env = _canon(os.environ.get("EXOMEM_PROMINENCE"))
+    from_env = _canon(os.environ.get("EVERMATTER_PROMINENCE"))
     if from_env:
         return from_env
     try:
@@ -363,11 +425,11 @@ _DELIVERY_NEXT_TURN = "next-turn"
 def _delivery() -> str:
     """How the per-turn capture reminder is delivered: `stop` (block the Stop) or `next-turn`.
 
-    `EXOMEM_CAPTURE_NUDGE_DELIVERY` env -> `capture_nudge_delivery` in the config file -> `stop`.
+    `EVERMATTER_CAPTURE_NUDGE_DELIVERY` env -> `capture_nudge_delivery` in the config file -> `stop`.
     The first layer that sets a value decides, and any value but `next-turn` means `stop`, so a
     typo keeps today's behaviour instead of silently changing it.
     """
-    value = os.environ.get("EXOMEM_CAPTURE_NUDGE_DELIVERY")
+    value = os.environ.get("EVERMATTER_CAPTURE_NUDGE_DELIVERY")
     if not value or not value.strip():
         try:
             data = json.loads(_config_path().read_text("utf-8"))
@@ -380,7 +442,7 @@ def _delivery() -> str:
 
 
 def _hook_client() -> str:
-    explicit = os.environ.get("EXOMEM_HOOK_CLIENT", "").strip().lower()
+    explicit = os.environ.get("EVERMATTER_HOOK_CLIENT", "").strip().lower()
     if explicit in {"claude", "codex"}:
         return explicit
     try:
@@ -400,7 +462,7 @@ def _hook_home() -> Path:
     `tests/test_nudge_diet.py::test_every_hook_resolves_its_home_the_way_the_checkpoint_does`.
     """
     env = os.environ
-    shared = env.get("EXOMEM_HOOK_HOME")
+    shared = env.get("EVERMATTER_HOOK_HOME")
     if shared:
         return Path(shared).expanduser()
     if _hook_client() == "codex":
@@ -873,7 +935,7 @@ _PENDING_RESTART_MAX_AGE_SEC = 24 * 3600
 def episode_key(client: str, session_id: str) -> str:
     """The session's episode key: a pure function of client and session id.
 
-    Mirror of `exomem.episode_capture.hook_key`, which this standalone script
+    Mirror of `evermatter.episode_capture.hook_key`, which this standalone script
     cannot import.
     """
     material = f"{_EPISODE_KEY_LABEL}\0{client}\0{session_id}".encode("utf-8", "surrogatepass")
@@ -991,12 +1053,12 @@ _EPISODE_DOOR_TIMEOUT_SECONDS = 2.0
 def _rest_host() -> str:
     """Mirror of the retrieve hook's `_rest_host` — this standalone script
     cannot import it."""
-    return (os.environ.get("EXOMEM_HOST") or "").strip() or "127.0.0.1"
+    return (os.environ.get("EVERMATTER_HOST") or "").strip() or "127.0.0.1"
 
 
 def _rest_port() -> int | None:
     """Mirror of the retrieve hook's `_rest_port`."""
-    value = os.environ.get("EXOMEM_REST_PORT", "").strip()
+    value = os.environ.get("EVERMATTER_REST_PORT", "").strip()
     if not value:
         return 8765
     try:
@@ -1076,7 +1138,7 @@ def _episode_door(action: str, key: str) -> dict | None:
     binding it as a default parameter, so a test (or a future tuning knob)
     that reassigns the module constant actually changes the bound used here.
     """
-    if os.environ.get("EXOMEM_RETRIEVE_INJECT", "").strip().lower() == "mcp":
+    if os.environ.get("EVERMATTER_RETRIEVE_INJECT", "").strip().lower() == "mcp":
         return None
     timeout = _EPISODE_DOOR_TIMEOUT_SECONDS
 
@@ -1123,8 +1185,8 @@ def _episode_ask(
     preset = _EPISODE_ASK_PRESETS.get(level)
     if preset is None or not session_id:
         return None
-    turns = _env_int("EXOMEM_EPISODE_ASK_TURNS", preset[0])
-    cooldown = _env_int("EXOMEM_EPISODE_ASK_COOLDOWN_SEC", preset[1])
+    turns = _env_int("EVERMATTER_EPISODE_ASK_TURNS", preset[0])
+    cooldown = _env_int("EVERMATTER_EPISODE_ASK_COOLDOWN_SEC", preset[1])
     path = _episode_state_path(session_id)
     state = _read_episode_state(path)
     recorded = any(_successful_episode_record(tool) for tool in tools)
@@ -1251,7 +1313,7 @@ def _exomem_tool_seen(tools: list[dict]) -> bool:
 
 def _restart_pending(tools: list[dict]) -> bool:
     """True while the MCP write tools the reminder asks for cannot exist yet."""
-    if os.environ.get("EXOMEM_RETRIEVE_INJECT", "").strip().lower() == "mcp":
+    if os.environ.get("EVERMATTER_RETRIEVE_INJECT", "").strip().lower() == "mcp":
         return False
     marker = _pending_restart_marker()
     try:
@@ -1336,7 +1398,7 @@ def _log_conflict(names: list[str], *, skipped: bool) -> None:
     """One row naming both variables of each conflict (never their values), and whether the turn was skipped."""
     try:
         logp = _hook_home() / "exomem-capture-nudge.log"
-        outcome = "nudge skipped" if skipped else "nudge ran with the EXOMEM_ names"
+        outcome = "nudge skipped" if skipped else "nudge ran with the EVERMATTER_ names"
         row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {outcome} | settings conflict: {_conflict_pairs(names)}\n"
         _state_core().write_nudge_file(logp, row.encode("utf-8"), append=True)
     except Exception:  # noqa: BLE001 — logging must never break a stop hook
@@ -1344,7 +1406,7 @@ def _log_conflict(names: list[str], *, skipped: bool) -> None:
 
 
 def _capture_reason(reason: str) -> str:
-    if os.environ.get("EXOMEM_RETRIEVE_INJECT", "").strip().lower() == "mcp":
+    if os.environ.get("EVERMATTER_RETRIEVE_INJECT", "").strip().lower() == "mcp":
         return "If Evermatter is not connected or cannot capture, tell the user nothing is saved and to reconnect it in the app's MCP/connector settings. Run read_instructions first if no contract.\n" + reason
     return reason
 
@@ -1377,9 +1439,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.hook_home or not args.hook_home.strip():
             return 0  # An unavailable platform home must not fall back to a local profile.
     for name, value in (
-        ("EXOMEM_HOOK_CLIENT", args.client),
-        ("EXOMEM_HOOK_HOME", args.hook_home),
-        ("EXOMEM_RETRIEVE_INJECT", args.activation_mode),
+        ("EVERMATTER_HOOK_CLIENT", args.client),
+        ("EVERMATTER_HOOK_HOME", args.hook_home),
+        ("EVERMATTER_RETRIEVE_INJECT", args.activation_mode),
     ):
         if value is not None:
             os.environ[name] = value
@@ -1388,7 +1450,7 @@ def main(argv: list[str] | None = None) -> int:
         _log_conflict(conflicts, skipped=placement)
         if placement:  # never guess where data lives: skip this turn's nudge
             return 0
-    if os.environ.get("EXOMEM_CAPTURE_NUDGE_DISABLE"):
+    if os.environ.get("EVERMATTER_CAPTURE_NUDGE_DISABLE"):
         return 0
     level = _prominence()
     preset = _PROMINENCE_PRESETS[level]
@@ -1418,8 +1480,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # Explicit env still wins; the prominence level only moves the default.
-    min_chars = _env_int("EXOMEM_CAPTURE_NUDGE_MIN_CHARS", preset[0])
-    cooldown = _env_int("EXOMEM_CAPTURE_NUDGE_COOLDOWN_SEC", preset[1])
+    min_chars = _env_int("EVERMATTER_CAPTURE_NUDGE_MIN_CHARS", preset[0])
+    cooldown = _env_int("EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC", preset[1])
 
     # Codex exposes the final text directly because its transcript format is not
     # a stable hook API. Keep transcript parsing as the Claude/older-client

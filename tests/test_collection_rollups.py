@@ -20,10 +20,10 @@ from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from exomem import structured_collections as collections
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import runtime
-from exomem.query_engine.validation import normalize_query
+from evermatter import structured_collections as collections
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime
+from evermatter.query_engine.validation import normalize_query
 
 AS_OF = "2026-10-06T00:00:00+00:00"
 THIRD = "33333333-3333-4333-8333-333333333333"
@@ -233,8 +233,8 @@ def test_backfill_keeps_a_new_rollup_unavailable_until_every_row_is_built(store)
     assert store.backfill_rollups(CID, limit=10) is False
     load(store, [exercise(record) for record in records[30:]])
     assert reduce(store, request())["plan"]["strategy"] == "base"
-    from exomem.collection_store import connection
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
 
     path, root = store.handle.path, store.root
     store.handle.close()

@@ -3,7 +3,23 @@
   "type": "object",
   "required": ["platformJobs", "scheduler", "observability"],
   "$defs": {
-    "mediaEngineName": {"enum": ["documents", "ocr", "speech", "frames", "previews"]},
+    "mediaEngineName": {"enum": ["documents", "ocr", "speech", "frames", "previews", "images"]},
+    "linkAcquisitionSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "column": {"type": "string", "minLength": 1, "maxLength": 32},
+        "routes": {
+          "type": "object", "maxProperties": 16,
+          "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 32}
+        },
+        "hosts": {
+          "type": "object", "maxProperties": 256,
+          "propertyNames": {"minLength": 1, "maxLength": 253},
+          "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 32}
+        }
+      }
+    },
     "ed25519PublicKeyPem": {
       "type": "string",
       "$comment": "RFC 8410 Ed25519 SubjectPublicKeyInfo in PEM. RFC 4648 requires zero unused Base64 bits.",
@@ -16,7 +32,9 @@
     {"if": {"required": ["cellctl"], "properties": {"cellctl": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}, "stagingBucketName": {"minLength": 1}, "endpoint": {"minLength": 1}}}}}},
     {"if": {"required": ["keyCustodian"], "properties": {"keyCustodian": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}}}, "keyCustodian": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}}}},
     {"if": {"required": ["lockExtender"], "properties": {"lockExtender": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketId": {"minLength": 1}}}, "keyCustodian": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}}}},
-    {"if": {"required": ["protectedExecutor"], "properties": {"protectedExecutor": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellctl", "cellOperations"], "properties": {"protectedExecutor": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}, "substrateOrigin": {"minLength": 1}}}, "cellctl": {"properties": {"databaseEgressCidrs": {"minItems": 1}}}, "cellOperations": {"properties": {"grantPublicKeys": {"minItems": 1}}}}}}
+    {"if": {"required": ["releaseVerifier"], "properties": {"releaseVerifier": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellctl"], "properties": {"releaseVerifier": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}, "cellctl": {"properties": {"cellImageRepositories": {"minItems": 1}}}}}},
+    {"if": {"required": ["protectedExecutor"], "properties": {"protectedExecutor": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellctl", "cellOperations"], "properties": {"protectedExecutor": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}, "substrateOrigin": {"minLength": 1}}}, "cellctl": {"properties": {"databaseEgressCidrs": {"minItems": 1}}}, "cellOperations": {"properties": {"grantPublicKeys": {"minItems": 1}}}}}},
+    {"if": {"required": ["cellOperations"], "properties": {"cellOperations": {"required": ["allowProtectedExports"], "properties": {"allowProtectedExports": {"const": true}}}}}, "then": {"required": ["protectedExecutor", "cellData", "cellctl"], "properties": {"protectedExecutor": {"properties": {"enabled": {"const": true}}}, "cellOperations": {"properties": {"enforcePodTemplates": {"const": true}}}, "cellData": {"properties": {"stagingBucketName": {"minLength": 1}, "endpoint": {"pattern": "^https://[^\\s/?#@]+$"}}}}}}
   ],
   "properties": {
     "runtime": false,
@@ -116,7 +134,7 @@
     "cellctl": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "image", "keyRetentionMaxAge", "cellImageRepositories", "namespace", "replicas", "b2BucketName", "b2BucketId", "b2Endpoint", "initDeadlineMinutes", "upgradeReadyDeadlineMinutes", "upgradeConcurrencyPerNode", "upgradePrepareEnabled", "upgradeWindow", "exportDeadlineMinutes", "exportPauseCopyFloorMiB", "exportConcurrencyPerNode", "exportTtlHours", "databaseDsnSecretName", "databaseDsnSecretKey", "cellTokenKeySecretName", "backupMasterKeySecretName", "cellDataStagingSecretName", "cellDataBackupListSecretName", "hetznerReadTokenSecretName", "databaseEgressCidrs", "cellResources", "resources", "seccompProfile"],
+      "required": ["enabled", "image", "keyRetentionMaxAge", "cellImageRepositories", "namespace", "replicas", "b2BucketName", "b2BucketId", "b2Endpoint", "initDeadlineMinutes", "upgradeReadyDeadlineMinutes", "upgradeRebuildDeadlineMinutes", "upgradeConcurrencyPerNode", "upgradePrepareEnabled", "upgradeWindow", "exportDeadlineMinutes", "exportPauseCopyFloorMiB", "exportConcurrencyPerNode", "exportTtlHours", "databaseDsnSecretName", "databaseDsnSecretKey", "cellTokenKeySecretName", "backupMasterKeySecretName", "cellDataStagingSecretName", "cellDataBackupListSecretName", "hetznerReadTokenSecretName", "databaseEgressCidrs", "cellResources", "resources", "seccompProfile"],
       "properties": {
         "accessRecord": {
           "type": "object", "additionalProperties": false,
@@ -270,7 +288,22 @@
           "type": "array", "uniqueItems": true,
           "items": {"$ref": "#/$defs/mediaEngineName"}
         },
+        "linkAcquisitionFleetDefault": {"$ref": "#/$defs/linkAcquisitionSetting"},
+        "linkAcquisitionCellSettings": {
+          "type": "object", "maxProperties": 1024,
+          "propertyNames": {"pattern": "^[a-z2-7]{16}$"},
+          "additionalProperties": {"$ref": "#/$defs/linkAcquisitionSetting"}
+        },
         "facesHostedCellIds": {
+          "type": "array", "maxItems": 1024, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
+        },
+        "storeMigrationCellIds": {
+          "type": "array", "maxItems": 1024, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
+        },
+        "storeMigrationFleetDefault": {"type": "boolean"},
+        "storeMigrationRollbackCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
         },
@@ -330,6 +363,12 @@
           "maximum": 120,
           "description": "Minutes cellctl waits for an upgraded cell to become ready before it restores the pre-upgrade snapshot and pauses the rollout. Below 5, a normal first start (image pull, migration, catalogue rebuild) misses it and rolls back a healthy image. Above 120, a broken image keeps the canary cell down for hours before the automatic restore."
         },
+        "upgradeRebuildDeadlineMinutes": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 720,
+          "description": "Minutes from the target's start that cellctl waits, past upgradeReadyDeadlineMinutes, for a target whose readiness answer shows a catalogue rebuild in progress. cellctl refuses a value below upgradeReadyDeadlineMinutes."
+        },
         "upgradeConcurrencyPerNode": {
           "type": "integer",
           "minimum": 1,
@@ -344,6 +383,7 @@
         "exportPauseCopyFloorMiB": {"type": "integer", "minimum": 1},
         "exportConcurrencyPerNode": {"type": "integer", "minimum": 1},
         "exportTtlHours": {"type": "integer", "minimum": 1},
+        "exportReadbackFloorMiB": {"type": "integer", "minimum": 1},
         "databaseDsnSecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "databaseDsnSecretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
         "cellTokenKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
@@ -397,7 +437,8 @@
         "backupBucketName": {"type": "string"},
         "backupBucketId": {"type": "string"},
         "stagingBucketName": {"type": "string"},
-        "endpoint": {"type": "string", "pattern": "^(|https?://[^\\s]+)$"}
+        "endpoint": {"type": "string", "pattern": "^(|https?://[^\\s]+)$"},
+        "stagingObjectExpiryDays": {"type": "integer", "minimum": 1}
       }
     },
     "keyCustodian": {
@@ -410,6 +451,20 @@
         "namespace": {"const": "exomem-key-custody"},
         "secretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+        "resources": {
+          "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
+          "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
+        }
+      }
+    },
+    "releaseVerifier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "image", "namespace", "resources"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
+        "namespace": {"const": "exomem-release-policy"},
         "resources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
           "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
@@ -453,10 +508,15 @@
         "databaseDsnSecretKey": {"type": "string", "pattern": "^[-._a-zA-Z0-9]+$"},
         "restoreSecretName": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "restoreSecretKey": {"type": "string", "pattern": "^[-._a-zA-Z0-9]+$"},
+        "stagingSecretName": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "substrateOrigin": {"type": "string", "pattern": "^(|https://[^\\s/?#@]+)$"},
         "substrateEgressCidrs": {
           "type": "array", "maxItems": 16, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(?:[0-9]|[1-2][0-9]|3[0-2])$"}
+        },
+        "stagingEgressCidrs": {
+          "type": "array", "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/32$"}
         },
         "metricsScrapeNamespace": {"type": "string", "maxLength": 63, "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"},
         "resources": {
@@ -482,7 +542,8 @@
         "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
         "proofPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
         "enforcePodTemplates": {"type": "boolean"},
-        "allowProtectedImportRegistration": {"type": "boolean", "const": false, "description": "Refused until the protected executor serves the import registration route; true would point serving Pods at a route that answers nothing."}
+        "allowProtectedExports": {"type": "boolean", "description": "Admit the protected export Jobs and the executor's staging access. It needs protectedExecutor.enabled, closed pod templates and an https cell-data endpoint. Only enrolment labels a cell namespace with exomem.io/protected-exports, after it creates the export worker account and the executor CA ConfigMap."},
+        "allowProtectedImportRegistration": {"type": "boolean", "description": "Admit the serving registration projection. It needs protectedExecutor.enabled and closed pod templates. Only enrolment labels a cell namespace with exomem.io/import-registration, after it creates the serving service account and the executor CA ConfigMap; a namespace labelled by hand without them cannot start its serving Pod."}
       }
     },
     "artifactBroker": {
@@ -497,6 +558,16 @@
         "allCells": {"type": "boolean"},
         "publicKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "publicKeySecretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+        "acquire": {
+          "type": "object", "additionalProperties": false, "required": ["smallSlots", "largeSlots", "usedGrants", "slotsPerCell", "scratchMiB"],
+          "properties": {
+            "smallSlots": {"type": "integer", "minimum": 1, "maximum": 64},
+            "largeSlots": {"type": "integer", "minimum": 1, "maximum": 64},
+            "usedGrants": {"type": "integer", "minimum": 1024, "maximum": 1048576},
+            "slotsPerCell": {"type": "integer", "minimum": 1, "maximum": 64},
+            "scratchMiB": {"type": "integer", "minimum": 256, "maximum": 65536}
+          }
+        },
         "resources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
           "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
@@ -637,6 +708,7 @@
         "additionalHostnames": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"}},
         "publicBaseUrl": {"type": "string"},
         "siteOrigin": {"type": "string", "pattern": "^(?:https://[a-z0-9](?:[a-z0-9-]{0,62}\\.)+[a-z]{2,63})?$"},
+        "openaiAppsChallenge": {"type": "string", "pattern": "^[!-~]{0,512}$"},
         "mcpPath": {"type": "string", "pattern": "^/[A-Za-z0-9/_-]*$"},
         "cellProtocolVersion": {"type": "string", "pattern": "^[0-9]+$"},
         "controlPlaneKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
@@ -683,7 +755,7 @@
         "local": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "backupConcurrencyPerNode", "maxCellGib"],
+          "required": ["enabled", "backupConcurrencyPerNode"],
           "properties": {
             "enabled": {"type": "boolean"},
             "reservations": {"type": "boolean"},

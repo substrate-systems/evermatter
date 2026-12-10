@@ -1,6 +1,6 @@
 """Doctor reports the remote owner binding without ever printing the id.
 
-Four states (unset, active, mismatch, malformed) on `env.EXOMEM_OWNER_OAUTH_SUBJECT`,
+Four states (unset, active, mismatch, malformed) on `env.EVERMATTER_OWNER_OAUTH_SUBJECT`,
 and a warning when policy rules or grants name the audience the bound remote
 sign-in used to have, because those stop applying to it. Synthetic ids only.
 """
@@ -12,35 +12,35 @@ from pathlib import Path
 import pytest
 from test_governance_egress import SCOPE_ID, _gov_dir, _reset_caches, write_rule, write_scope
 
-from exomem import doctor as doctor_module
-from exomem.governance.principal import normalize_audience
+from evermatter import doctor as doctor_module
+from evermatter.governance.principal import normalize_audience
 
 BASE_URL = "https://kb.example.com"
 ALLOWED_ID = "4242"
 OTHER_ID = "7171"
 LOGIN = "example-owner"
 FORMER_AUDIENCE = normalize_audience(subject=ALLOWED_ID, issuer=BASE_URL)
-CHECK_ID = "env.EXOMEM_OWNER_OAUTH_SUBJECT"
+CHECK_ID = "env.EVERMATTER_OWNER_OAUTH_SUBJECT"
 FORMER_ID = "governance.remote_owner_former_audience"
 
 
 @pytest.fixture
 def remote_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
-    monkeypatch.setenv("EXOMEM_BASE_URL", BASE_URL)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", BASE_URL)
     monkeypatch.setenv("GITHUB_CLIENT_ID", "test-client-id")
     monkeypatch.setenv("GITHUB_CLIENT_SECRET", "test-client-secret")
-    monkeypatch.setenv("EXOMEM_GITHUB_USERNAME", LOGIN)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", ALLOWED_ID)
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "test-signing-key")
-    monkeypatch.delenv("EXOMEM_OWNER_OAUTH_SUBJECT", raising=False)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USERNAME", LOGIN)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", ALLOWED_ID)
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "test-signing-key")
+    monkeypatch.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT", raising=False)
     return monkeypatch
 
 
 def _binding_check(monkeypatch: pytest.MonkeyPatch, value: str | None):
     if value is None:
-        monkeypatch.delenv("EXOMEM_OWNER_OAUTH_SUBJECT", raising=False)
+        monkeypatch.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT", raising=False)
     else:
-        monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", value)
+        monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", value)
     checks = {check.id: check for check in doctor_module._check_remote_env()}
     return checks[CHECK_ID]
 
@@ -113,7 +113,7 @@ def test_active_binding_warns_about_rules_naming_the_former_audience(
     vault: Path, remote_env: pytest.MonkeyPatch
 ) -> None:
     _name_the_former_audience(vault)
-    remote_env.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{ALLOWED_ID}")
+    remote_env.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{ALLOWED_ID}")
     checks = doctor_module._check_remote_owner_former_audience(vault)
     assert [check.id for check in checks] == [FORMER_ID]
     assert checks[0].status == "warn"
@@ -139,7 +139,7 @@ def test_no_former_audience_check_for_a_binding_that_cannot_apply(
     vault: Path, remote_env: pytest.MonkeyPatch, value: str
 ) -> None:
     _name_the_former_audience(vault)
-    remote_env.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", value)
+    remote_env.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", value)
     assert doctor_module._check_remote_owner_former_audience(vault) == []
 
 
@@ -149,7 +149,7 @@ def test_no_former_audience_check_when_no_rule_names_it(
     write_scope(vault)
     write_rule(vault, ceiling=0, audience="external")
     _reset_caches()
-    remote_env.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{ALLOWED_ID}")
+    remote_env.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{ALLOWED_ID}")
     assert doctor_module._check_remote_owner_former_audience(vault) == []
     assert doctor_module._check_remote_owner_former_audience(None) == []
 
@@ -158,7 +158,7 @@ def test_the_remote_profile_runs_both_checks(
     vault: Path, remote_env: pytest.MonkeyPatch
 ) -> None:
     _name_the_former_audience(vault)
-    remote_env.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{ALLOWED_ID}")
+    remote_env.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{ALLOWED_ID}")
     checks = {
         check.id: check
         for check in doctor_module.doctor(vault=str(vault), profile="remote").checks
