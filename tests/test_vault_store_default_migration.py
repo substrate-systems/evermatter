@@ -197,6 +197,45 @@ def test_a_stopped_default_migration_discards_its_empty_staging_and_never_publis
     assert {WORK, PLANNING, X3} <= paths
 
 
+
+def test_a_stopped_default_migration_keeps_its_own_error_when_its_staging_cannot_be_read(
+    vault_root, monkeypatch, caplog
+):
+    """The empty-staging discard runs after the cutover. A busy store there must not replace the run's own
+    outcome with a database error, and the owner's log says the staging stayed."""
+    import sqlite3
+
+    from evermatter.collection_store import migration
+
+    root = legacy_vault(vault_root)
+    log = root / X3.replace("_collection.md", "Training Log.md")
+    log.write_bytes(log.read_bytes().replace(b"- Tricep Press | blue short | 17\n",
+                                             b"- Tricep Press | blue short | 17\nFelt strong today.\n", 1))
+    _recording_backup(monkeypatch, [])
+    real_check = migration._require_current_coordinator
+    real_stageable = migration._require_stageable
+    stopped = []
+
+    def coordinator_outage(*args, **kwargs):
+        monkeypatch.setattr(migration, "_require_current_coordinator", real_check)
+        stopped.append(True)
+        raise CollectionStoreError("COLLECTION_STORE_BUSY", "the coordinator did not answer")
+
+    def busy_after_the_stop(root_arg):
+        if stopped:
+            raise sqlite3.OperationalError("database is locked")
+        return real_stageable(root_arg)
+
+    monkeypatch.setattr(migration, "_require_current_coordinator", coordinator_outage)
+    monkeypatch.setattr(migration, "_require_stageable", busy_after_the_stop)
+    with caplog.at_level("WARNING", logger=migration.__name__), \
+            pytest.raises((CollectionStoreError, OpError)) as raised:
+        default_migration.migrate_by_default(root, why="stopped before publication")
+
+    assert "COLLECTION_STORE_BUSY" in str(raised.value)
+    assert stopped
+    assert any("staging" in record.getMessage() for record in caplog.records)
+
 def test_a_rerun_after_a_stopped_default_migration_still_names_the_blocked_collection(vault_root, monkeypatch):
     """The empty staging a stopped run left is staged again, so the rerun's report names the
     collection that still blocks instead of reporting nothing to migrate."""

@@ -1083,12 +1083,17 @@ def _discard_empty_staging(root):
     have the supervisor request that step at every handoff. A published store's intent keeps it, as
     `discard_staging` does, and a failure here leaves it in place rather than hide the run's own outcome.
     """
-    if not _staging_directories(root):
-        return
-    with suppress(OpError, CollectionStoreError, OSError), _migration_scope(root):
-        if _require_stageable(root) is None:
-            for directory in _staging_directories(root):
-                _discard(directory, empty_only=True)
+    # This runs in the cutover's `finally`, so whatever it raises would replace the run's own result.
+    try:
+        if not _staging_directories(root):
+            return
+        with _migration_scope(root):
+            if _require_stageable(root) is None:
+                for directory in _staging_directories(root):
+                    _discard(directory, empty_only=True)
+    except (OpError, CollectionStoreError, OSError, sqlite3.Error):
+        logger.warning("the default migration left its empty staging in place; the next run stages again",
+                       exc_info=True)
 
 
 def _cutover(session, manager, fence_client, *, deadline, create_empty) -> dict:
