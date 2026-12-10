@@ -598,17 +598,32 @@ A re-key SHALL wrap the new root only with the passkey or method that performed 
 
 ### Requirement: Enabling the lock on a standard cell proves the mailbox
 
-Enabling the lock on an existing standard cell SHALL need, in the same flow, a fresh proof of mailbox control through an emailed code, and a current TOTP check when TOTP is enrolled. The platform SHALL email the owner a notice when the lock turns on.
+Turning the lock on for any cell SHALL need, in the request for the first tenant-locked statement, an emailed code that the owner passed in that owner session within 10 minutes and has not used before, and a current authenticator-app code when the account has a confirmed app. The emailed code that signed the session in SHALL NOT count. The lock SHALL NOT need a passkey check. The platform SHALL notify the owner by email and in Home when the lock turns on.
 
 #### Scenario: Enabling the lock without the emailed code
 
-- **WHEN** an owner session asks to enable the lock on a standard cell without entering the emailed code
+- **WHEN** an owner session asks to enable the lock on a standard cell without entering a fresh emailed code
 - **THEN** the lock stays off, and the cell stays in standard mode
+
+#### Scenario: The sign-in code does not count
+
+- **WHEN** an owner signed in with an emailed code and asks at once to enable the lock
+- **THEN** the platform refuses until the owner passes a new emailed code in that session
+
+#### Scenario: An emailed code enables the lock once
+
+- **WHEN** an owner's fresh emailed code has turned the lock on, or is older than 10 minutes
+- **THEN** a further request to turn the lock on needs a new emailed code
+
+#### Scenario: An account with an authenticator app
+
+- **WHEN** the account has a confirmed authenticator app and the request carries no app code, a wrong one, or arrives while the app is locked after failed codes
+- **THEN** the lock stays off
 
 #### Scenario: Notice of a new lock
 
 - **WHEN** the lock turns on for an existing standard cell
-- **THEN** the owner receives a notice email
+- **THEN** the owner receives a notice by email and in Home
 
 ### Requirement: An owner with no secret left waits for notice
 

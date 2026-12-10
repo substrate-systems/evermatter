@@ -310,7 +310,12 @@ The unlock path uses one indexed cell lookup per request, one active attempt per
   - *Client-chosen.* Every other ceremony operation takes one, including an owner export, a deletion and the cancel of a wait. The client chooses 32 random bytes and signs an issue time and an expiry at most 300 seconds later. The platform refuses an issue time more than 60 seconds ahead of its own clock. The browser takes the issue time from the server's time in the lock status plus the time elapsed on the device, so a device clock that runs fast does not fail the proof.
 
   An owner who holds no secret starts the wait of "No secret left" instead.
-- **Enabling the lock on an existing standard cell** needs, in the same flow, a fresh proof of mailbox control through an emailed code, and a TOTP check when TOTP is enrolled. The platform emails the owner a notice. An attacker who holds both the owner session and the mailbox can still lock the owner out.
+- **Turning the lock on** follows one gate for every cell, new or an existing standard one. The request that asks Substrate for the first tenant-locked statement needs:
+  - an emailed code that the owner passed in this owner session within the last 10 minutes and has not used before; the request uses it up, and the emailed code that signed the session in does not count;
+  - a current authenticator-app code when the account has a confirmed app; while the app is locked after failed codes, the request is refused;
+  - the platform-issued ceremony proof ("Ceremony operations").
+
+  It asks for no passkey check. The transaction that turns the lock on also queues the owner's notice, by email and in Home. An attacker who holds the owner session, the mailbox and any confirmed app can still lock the owner out.
 - **An existing cell converts with new keys.** It gets a new cell root key, new content keys and a new infrastructure key. Its data moves into the new inner layer through the restore path, a new backup repository starts, and stored media is re-encrypted under the new media key. The old repository and old media objects are deleted after the new ones verify.
 
   Earlier keys can still open old data in backups, retained rollback volumes or other retired stores. The final tenant root was never wrapped for the platform. Calculate `lock_complete_at` for the old data from D2's observed store and provider windows. Keep it unknown while required retirement evidence is missing. Report old copies expired only after the date and D2's absence checks. The existing disclosure for readable owner exports also applies.
