@@ -84,7 +84,12 @@ the collection's schema declares a `sensitivity` field.
 An unknown key refuses with `SENSITIVITY_CLASS_UNKNOWN`, names the registered keys and writes
 nothing. A Source kind may declare a default class for a Source or Evidence capture that gives
 none; a default key that the registry does not hold is skipped, never a refusal, and the result names
-it in `skipped_defaults`. A page without the field is unclassified.
+it in `skipped_defaults`. A page without the field holds no class of its own.
+
+A page or record row that cites a classified page or row also holds its classes: through
+`sources`, `evidence`, `supersedes` or a relation whose type carries a class, such as `cites`,
+`refines` or `derived_from`. A plain link carries none. So a governance scope that selects a
+class also withholds every note that cites a page of that class.
 
 The class is metadata: it never changes the captured bytes. Each capture result reports
 `sensitivity: {classes, basis, disclosure}`. `basis` is `declared`, `kind-default` or `none`.
@@ -96,7 +101,9 @@ policy.
 To change a kept page's classes later, preview with
 `inspect_memory(operation="files.classify", arguments={"path": ..., "sensitivity": [...], "reason": ...})`,
 then send the same arguments to `manage_memory(operation="files.classify", ...)`; `[]` clears
-them. Only `sensitivity` changes: the page keeps its path and every other byte. The result returns
+them. Only the owner removes a class. Notes that cite the page keep the class until the store
+rechecks them, which the result's `released_citers` describes. Only `sensitivity` changes: the
+page keeps its path and every other byte. The result returns
 `pointer_write`; pass it back as `revert_record` to undo. An edit or a correction never changes
 `sensitivity` on a Source or Evidence page.
 

@@ -9,7 +9,10 @@ Policy is strict YAML, one document per file, under three subfolders:
 
 - `scopes/*.yaml` — which pages a policy applies to. A scope is a named
   selector: a path glob, a project, a tag, a type, an explicit reference, or
-  some combination, plus an optional `exclude` for carving out exceptions. One
+  some combination, plus an optional `exclude` for carving out exceptions. A
+  `sensitivity` selector names classes and stands alone in its scope: it
+  selects every page and record row that holds one of them, by its own label
+  or by citing an item that holds it. One
   scope may instead carry `residual: true` with no selector: it selects every
   page that no other scope selects.
 - `rules/*.yaml` — for a scope, an audience, and a disclosure ceiling. A rule
