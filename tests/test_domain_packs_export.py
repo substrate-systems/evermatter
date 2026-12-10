@@ -460,7 +460,7 @@ def test_an_unverified_short_link_never_scans_reference_owners(vault, monkeypatc
     exported = export(vault, collections=[])
 
     assert not exported["written"] and any(item["kind"] == "link_outside" for item in exported["refused"])
-    with pytest.raises(PackError, match="no skill page"):
+    with pytest.raises(PackError, match="unavailable for export"):
         export(vault, collections=[], skills=[short_id])
 
 
@@ -541,7 +541,7 @@ def test_export_preserves_the_release_ceiling_of_the_selected_vocabulary_overlay
 def test_export_refuses_an_oversized_skill_before_parsing_its_text(vault):
     write_skill(vault, "note-keeper", "Keep a note.", "*" * pack_format.MAX_PART_BYTES)
 
-    with pytest.raises(PackError, match="exceeds the pack's file limit"):
+    with pytest.raises(PackError, match="unavailable for export") as oversized:
         export(vault, collections=[], skills=[SKILL_PAGE])
 
     assert not (vault / EXPORT_ZIP).exists()
@@ -551,19 +551,20 @@ def test_export_refuses_an_oversized_skill_before_parsing_its_text(vault):
         export(vault, collections=[], skills=[SKILL_PAGE])
 
     assert withheld.value.code == "PACK_EXPORT_SELECTION_UNAVAILABLE"
+    assert str(oversized.value) == str(withheld.value)
     assert not (vault / EXPORT_ZIP).exists()
 
 
-def test_export_distinguishes_an_oversized_collection_manifest_from_a_missing_path(vault, tmp_path):
+def test_unreadable_file_manifest_has_one_receipt_for_oversized_missing_or_withheld(vault, tmp_path):
     installed_notes(vault, tmp_path)
     page = vault / NOTES_PAGE
     oversized = page.read_text() + "Note.\n" * (pack_format.MAX_PART_BYTES // 6)
     page.write_text(oversized)
 
-    with pytest.raises(PackError, match="exceeds the pack's file limit") as refusal:
+    with pytest.raises(PackError) as refusal:
         export(vault, skills=[])
 
-    assert "Shorten the manifest" in refusal.value.fix
+    assert "file limit" in refusal.value.fix
     assert not (vault / EXPORT_ZIP).exists()
 
     page.unlink()
@@ -571,6 +572,7 @@ def test_export_distinguishes_an_oversized_collection_manifest_from_a_missing_pa
         export(vault, skills=[])
 
     assert "exact vault path" in missing.value.fix
+    assert str(refusal.value) == str(missing.value)
     assert not (vault / EXPORT_ZIP).exists()
 
     page.write_text(oversized)

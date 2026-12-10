@@ -143,8 +143,8 @@ def _collections(root: Path, selected: Sequence[str | Mapping[str, str]]) -> lis
                     "PACK_EXPORT_SELECTION_INVALID", "a selected collection manifest exceeds the pack's file limit.",
                     f"Shorten the manifest to {pack_format.MAX_PART_BYTES} bytes or less, or omit it.", selected=reference,
                 ) from error
-            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{reference} is no collection of this vault.",
-                            "Use the exact vault path of the collection manifest.", selected=reference) from error
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", "a selected collection manifest could not be read for export.",
+                            "Use the exact vault path of a readable manifest within the pack's file limit.", selected=reference) from error
         front, body, _block = vault.parse_frontmatter(text, strict=False)
         found.append(_Part(part_id, pack_format.KIND_COLLECTION, manifest.title, dict(front), body, manifest.path, manifest.collection_id, schema=manifest.schema))
     return found
@@ -156,17 +156,11 @@ def _skills(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Pa
         reference, part_id = _selection(item)
         page = _exact_page(root, reference)
         if page is None or not vault_skills.is_skill_file(page):
-            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{reference} is no skill page of this vault.",
-                            "Select a skill by the path of its SKILL.md page.", selected=reference)
+            raise _unavailable_part()
         try:
             data, _guard = vault.read_bounded_guarded_bytes(root, page, limit=pack_format.MAX_PART_BYTES)
         except vault.PathGuardError as error:
-            if error.exceeds_size_limit:
-                _require_part_release(root, page)
-                raise PackError("PACK_EXPORT_SELECTION_INVALID", "a selected skill exceeds the pack's file limit.",
-                                f"Select a readable SKILL.md of at most {pack_format.MAX_PART_BYTES} bytes.", selected=reference) from error
-            raise PackError("PACK_EXPORT_SELECTION_INVALID", "a selected skill could not be read.",
-                            "Check the path of a readable SKILL.md page and export again.", selected=reference) from error
+            raise _unavailable_part() from error
         _require_part_release(root, page, data)
         try:
             text = data.decode("utf-8")
@@ -183,12 +177,15 @@ def _skills(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Pa
     return found
 
 
-def _require_part_release(root: Path, page: str, data: bytes | None = None) -> None:
-    level = (egress.release_level_for_path_only(root, page, resolve_bytes=False) if data is None else
-             egress.release_level_for(root, page, page_snapshot=data, require_unstripped=True, record=False))
+def _unavailable_part() -> PackError:
+    return PackError("PACK_EXPORT_SELECTION_UNAVAILABLE", "a selected part is unavailable for export.",
+                     "Select a readable part within the pack's limits, or omit it.")
+
+
+def _require_part_release(root: Path, page: str, data: bytes) -> None:
+    level = egress.release_level_for(root, page, page_snapshot=data, require_unstripped=True, record=False)
     if level != egress.LEVEL_FULL:
-        raise PackError("PACK_EXPORT_SELECTION_UNAVAILABLE", "a selected part cannot be released in full, so nothing was exported.",
-                        "Remove the unavailable part from the export selection.")
+        raise _unavailable_part()
 
 
 def _vocabulary(root: Path, selected: Mapping[str, Sequence[str]]) -> list[_Part]:

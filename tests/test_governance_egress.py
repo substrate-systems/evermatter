@@ -1260,7 +1260,6 @@ def test_session_grant_releases_its_yaml_bytes_and_withholds_a_different_retaine
     monkeypatch.setattr(authorization_session_authority, "active_session_grants", active_session_grants)
     assert egress.release_level_for(vault, path, principal=principal, record=False, page_snapshot=current) == egress.LEVEL_FULL
     assert egress.release_level_for(vault, path, principal=principal, record=False, page_snapshot=retained) == egress.LEVEL_NONE
-    assert egress.release_level_for_path_only(vault, path, principal=principal, resolve_bytes=False) == egress.LEVEL_NONE
 
 
 def test_verified_session_grant_cannot_cross_into_an_overlapping_scope(

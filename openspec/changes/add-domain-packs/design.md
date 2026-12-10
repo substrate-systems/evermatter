@@ -250,7 +250,7 @@ An agent that tries procedure revocation on a skill page now gets a refusal that
 
 `pack.export` takes the selected collections, skills and vocabulary keys plus the pack metadata. It reads those parts, the identified owner page and bounded matches from published name spellings. It reads no rows.
 
-Export requires full release of each selected part. For a file, it checks the exact bytes it will use. For a collection in the store, it checks the canonical manifest's release in the snapshot that supplies its text. A withheld row does not block export of a fully released manifest. Export checks the part count before opening the selection and bounds each manifest and skill read. It reports an exceeded file limit only when it can determine full release from the path without reading the file.
+Export requires full release of each selected part. For a file, it checks the exact bytes it will use. For a collection in the store, it checks the canonical manifest's release in the snapshot that supplies its text. A withheld row does not block export of a fully released manifest. Export checks the part count before opening the selection and bounds each manifest and skill read. A file that cannot be read within the bound gets the same unavailable result as a missing or withheld file. The store can report an exceeded limit after it confirms release of the canonical manifest.
 
 It builds the pack as follows:
 

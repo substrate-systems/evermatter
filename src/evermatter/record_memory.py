@@ -721,11 +721,7 @@ def _manifest_for_export(vault_root: Path, collection: str, limit: int) -> tuple
     try:
         raw, _guard = vault.read_bounded_guarded_bytes(vault_root, path, limit=limit)
     except vault.PathGuardError as error:
-        # A size receipt discloses that the selected file exists. Withhold it when path-only release cannot admit it.
-        if error.exceeds_size_limit and egress.release_level_for_path_only(vault_root, path, resolve_bytes=False) == egress.LEVEL_FULL:
-            raise structured_collections.CollectionError(
-                structured_collections.MANIFEST_READ_REFUSED, "the manifest exceeds the requested byte limit",
-            ) from error
+        # Without the retained bytes, the exporter cannot prove the file's release or report its size.
         raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection could not be read") from error
     # Release, identity and schema all describe these same retained bytes.
     level = egress.release_level_for(vault_root, path, page_snapshot=raw, require_unstripped=True, record=False)
