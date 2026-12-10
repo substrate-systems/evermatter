@@ -31,6 +31,7 @@ from evermatter import (
     upload_tokens,
     working_set_index,
     working_set_runtime,
+    writer_lease,
 )
 from evermatter import (
     vault as vault_module,
@@ -555,33 +556,66 @@ def test_export_refuses_an_oversized_skill_before_parsing_its_text(vault):
     assert not (vault / EXPORT_ZIP).exists()
 
 
-def test_unreadable_file_manifest_has_one_receipt_for_oversized_missing_or_withheld(vault, tmp_path):
+def test_export_command_keeps_an_unreadable_manifest_bounded_and_its_refusal_uniform(vault, tmp_path, monkeypatch):
     installed_notes(vault, tmp_path)
     page = vault / NOTES_PAGE
-    oversized = page.read_text() + "Note.\n" * (pack_format.MAX_PART_BYTES // 6)
-    page.write_text(oversized)
+    manifest = page.read_bytes()
+    page.write_bytes(manifest + b"Note.\n" * (pack_format.MAX_PART_BYTES // 6))
+    set_owner_export_ceiling(vault, "Skills/note-keeper/**")
+    command = next(item for item in commands.product_commands_for("mcp") if item.name == "manage_packs")
+    selection = {"version": "1.0.0", "title": "Note pack", "description": "Keep small notes.",
+                 "collections": [{"ref": NOTES_PAGE, "id": "notes"}]}
+    full_reads = []
+    read_bytes = Path.read_bytes
 
-    with pytest.raises(PackError) as refusal:
-        export(vault, skills=[])
+    def observe_read(path):
+        if path == page:
+            full_reads.append(path)
+        return read_bytes(path)
 
-    assert "file limit" in refusal.value.fix
-    assert not (vault / EXPORT_ZIP).exists()
+    monkeypatch.setattr(Path, "read_bytes", observe_read)
 
+    def refusal():
+        with request_scope(owner_principal(surface="mcp")), pytest.raises(OpError) as error:
+            writer_lease.invoke_command(command, vault, action="export", pack="note-pack", selection=selection)
+        result = error.value.as_public_dict()
+        result.pop("request_id", None)
+        return result
+
+    oversized = refusal()
+    assert not full_reads
     page.unlink()
-    with pytest.raises(PackError) as missing:
-        export(vault, skills=[])
-
-    assert "exact vault path" in missing.value.fix
-    assert str(refusal.value) == str(missing.value)
-    assert not (vault / EXPORT_ZIP).exists()
-
-    page.write_text(oversized)
+    missing = refusal()
+    page.write_bytes(manifest)
     set_owner_export_ceiling(vault, "Records/Notes/**")
-    with request_scope(owner_principal(surface="mcp")), pytest.raises(PackError) as withheld:
-        export(vault, skills=[])
+    withheld = refusal()
 
-    assert str(withheld.value) == str(missing.value)
+    assert "collection 1" in missing["message"]
+    assert "exact vault path" in missing["remediation"] and "file limit" in missing["remediation"]
+    assert oversized == missing == withheld
     assert not (vault / EXPORT_ZIP).exists()
+
+
+@pytest.mark.parametrize("vocabulary", [{SKILL_PAGE: []}, {"relations": [SKILL_PAGE]}], ids=["registry", "key"])
+def test_invalid_vocabulary_selection_never_reads_the_file_it_spells(vault, monkeypatch, vocabulary):
+    write_skill(vault, "note-keeper", "Keep a small note.", "A private instruction.")
+    set_owner_export_ceiling(vault, "Records/Private/**")
+    command = next(item for item in commands.product_commands_for("mcp") if item.name == "manage_packs")
+    selection = {"version": "1.0.0", "title": "Note pack", "description": "Keep small notes.", "vocabulary": vocabulary}
+    read_bytes = Path.read_bytes
+    full_reads = []
+
+    def observe_read(path):
+        if path == vault / SKILL_PAGE:
+            full_reads.append(path)
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", observe_read)
+    with request_scope(owner_principal(surface="mcp")), pytest.raises(OpError) as error:
+        writer_lease.invoke_command(command, vault, action="export", pack="note-pack", selection=selection)
+
+    assert error.value.code == "PACK_EXPORT_SELECTION_INVALID"
+    assert not full_reads
 
 
 def test_export_reads_a_collection_manifest_from_one_bounded_snapshot(vault, tmp_path, monkeypatch):

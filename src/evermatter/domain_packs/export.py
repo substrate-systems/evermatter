@@ -133,18 +133,19 @@ def _selection(item: str | Mapping[str, str]) -> tuple[str, str]:
 def _collections(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Part]:
     found = []
     inventory = collisions.Inventory(root)
-    for item in selected:
+    for position, item in enumerate(selected, start=1):
         reference, part_id = _selection(item)
         try:
             manifest, text = inventory.resolve(reference, export_limit=pack_format.MAX_PART_BYTES)
         except (structured_collections.CollectionError, OpError) as error:
+            # Echoing the selector lets terminal redaction reopen the refused manifest.
             if error.code == structured_collections.MANIFEST_READ_REFUSED:
                 raise PackError(
-                    "PACK_EXPORT_SELECTION_INVALID", "a selected collection manifest exceeds the pack's file limit.",
-                    f"Shorten the manifest to {pack_format.MAX_PART_BYTES} bytes or less, or omit it.", selected=reference,
+                    "PACK_EXPORT_SELECTION_INVALID", f"The manifest for collection {position} exceeds the pack's file limit.",
+                    f"Shorten the manifest to {pack_format.MAX_PART_BYTES} bytes or less, or omit it.",
                 ) from error
-            raise PackError("PACK_EXPORT_SELECTION_INVALID", "a selected collection manifest could not be read for export.",
-                            "Use the exact vault path of a readable manifest within the pack's file limit.", selected=reference) from error
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"The manifest for collection {position} could not be read for export.",
+                            "Use the exact vault path of a readable manifest within the pack's file limit.") from error
         front, body, _block = vault.parse_frontmatter(text, strict=False)
         found.append(_Part(part_id, pack_format.KIND_COLLECTION, manifest.title, dict(front), body, manifest.path, manifest.collection_id, schema=manifest.schema))
     return found
@@ -193,20 +194,21 @@ def _vocabulary(root: Path, selected: Mapping[str, Sequence[str]]) -> list[_Part
         _require_part_release(root, path, text.encode("utf-8"))
 
     found = []
-    for name, keys in selected.items():
+    # A rejected registry name or key can still look like a vault path to terminal redaction.
+    for registry_position, (name, keys) in enumerate(selected.items(), start=1):
         try:
             spec = vocabularies.registry_spec(name)
         except registry.RegistryError as error:
-            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{name!r} is no vocabulary registry of this vault.",
-                            "Name a registry such as relations.", selected=name) from error
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Vocabulary selection {registry_position} names an unknown registry.",
+                            "Name a registry such as relations.") from error
         entries = registry.load(spec, root, authorize_overlay=authorize_overlay).entries
         upserts = {}
-        for key in keys:
+        for key_position, key in enumerate(keys, start=1):
             entry = entries.get(key)
             # A shipped key exists in every vault already, so a pack that carried it would only collide.
             if entry is None or entry.origin != "vault" or entry.status != "active":
-                raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{key!r} is no active key that this vault added to {name}.",
-                                "Select only the active keys this vault defined itself; shipped keys need no pack.", selected=key)
+                raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Key {key_position} for the {name} registry is unavailable for export.",
+                                "Choose an active key added by this vault. Skip shipped keys.")
             upserts[key] = {item: value for item, value in entry.as_dict().items() if item not in {"key", "status", "origin", "replaced_by"}}
         found.append(_Part("", pack_format.KIND_VOCABULARY, name, registry=name, entries=upserts))
     return found
