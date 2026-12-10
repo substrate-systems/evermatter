@@ -857,6 +857,7 @@ def store_mode_route(vault_root, operation, step, *, operator=True):
     renews while the step runs, because a proof over a whole vault outlasts one lease.
     ``operator=False`` is for a step that may not move a store fence, such as an export: its client
     carries the writer credential and only reads the fence.
+    A step that returns no details gets an empty report so an uncertain lease hand-back can still be recorded.
     """
     require_owner(vault_root, operation)
     root = Path(vault_root).resolve()
@@ -874,7 +875,8 @@ def store_mode_route(vault_root, operation, step, *, operator=True):
                 if not runtime.retire_idle_handle():
                     raise connection.busy("the live store is still borrowed")
                 with session.writer(token) as writer:
-                    return step(session, token, writer)
+                    result = step(session, token, writer)
+                    return {} if result is None else result
 
     return _offline_owner(root, operation, apply, operator=operator, committed=True)
 

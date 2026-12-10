@@ -3935,6 +3935,7 @@ def _init_main(argv: list[str]) -> int:
 
     from . import init as init_module
     from .cli_ops import OpError
+    from .collection_store.connection import CollectionStoreError
     from .vault_store import cli_fence
 
     vault = args.vault or os.environ.get("EVERMATTER_VAULT_PATH") or "."
@@ -3947,10 +3948,15 @@ def _init_main(argv: list[str]) -> int:
     except OpError as error:
         print(f"evermatter init: {error.message}\n{error.remediation}", file=sys.stderr)
         return 1
+    except CollectionStoreError as error:
+        print(f"evermatter init: {error}", file=sys.stderr)
+        return 1
     # In `root` the managed root is the vault root, which has no folder name to print.
     label = "vault" if report["layout"] == Layout.ROOT else managed_root_rel()
     print(f"Initialized {label} at {report['kb']}")
     print(f"  {len(report['created'])} files created + the typed folder tree.")
+    if report.get("lease") == "expires":
+        print(f"evermatter init: writer lease hand-back is unconfirmed ({report['lease_reason']}).", file=sys.stderr)
     if (storage := report.get("original_storage")) is not None:
         if storage["layout"] == "shared":
             print("  Originals are stored once, however many filings share their bytes.")

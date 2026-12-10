@@ -230,7 +230,7 @@ def _store_mode(vault_root: Path) -> bool:
     return mode.store_mode_active(vault_root)
 
 
-def _commit_offline(vault_root: Path, operation: str, change_of, then=None) -> None:
+def _commit_offline(vault_root: Path, operation: str, change_of, then=None) -> dict:
     """Commit ``change_of(view)`` to a store-mode vault as the offline owner, in one transaction.
 
     The CLIs that overlay or reclaim schema pages run with the service stopped, so they take the
@@ -250,7 +250,7 @@ def _commit_offline(vault_root: Path, operation: str, change_of, then=None) -> N
         if then is not None:
             then()
 
-    admission.store_mode_route(Path(vault_root).resolve(), operation, step)
+    return admission.store_mode_route(Path(vault_root).resolve(), operation, step)
 
 
 def scaffold_folders() -> tuple[str, ...]:
@@ -400,8 +400,8 @@ def _overlay_in_store(vault_root: Path) -> dict:
                         parents=True, exist_ok=True
                     )
 
-    _commit_offline(vault_root, "exomem init --force", overlay, then=write_files)
-    return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": vault_layout.value}
+    report = _commit_offline(vault_root, "exomem init --force", overlay, then=write_files)
+    return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": vault_layout.value, **report}
 
 
 def _existing_layout(vault_root: Path) -> Layout | None:
