@@ -447,6 +447,29 @@ def test_a_non_owners_over_cap_session_is_refused_before_the_spend_and_the_ticke
     assert sent.json()["outcome"] == "Saved Held recording."
 
 
+@pytest.mark.parametrize(("lane", "leaf"), [("evidence", "preserve_artifacts"),
+                                             ("source", "capture_source_artifacts")])
+def test_a_refused_arrival_save_whose_input_was_kept_names_one_redeem_path(
+        upload_env, source_schema, monkeypatch, lane, leaf):  # noqa: F811
+    """A save refused with a coded `ValueError` keeps its input as an `OpError` does. The kept row replaced the hold,
+    so the answer names that row's redeem and no held file, and the status reads kept: no second save path."""
+    from evermatter import client_artifacts
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError("SAVE_REFUSED: the save refused the file")
+
+    reply = (_save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"}) if lane == "source"
+             else _save_evidence(upload_env, upload={"path": "/data/recording.bin"}))
+    monkeypatch.setattr(client_artifacts, leaf, refuse)
+    sent = _send(upload_env, _ticket(reply), b"the kept bytes")
+
+    assert sent.status_code == 202, sent.text
+    diagnostics = sent.json()["diagnostics"]
+    assert diagnostics["save"]["state"] == "kept" and diagnostics["save"]["redeem"], diagnostics
+    assert "file" not in diagnostics, diagnostics
+    assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "kept"
+
+
 def test_a_session_whose_digest_differs_from_the_bound_one_is_refused_before_the_spend(
         upload_env, source_schema):  # noqa: F811
     """A save bound to a digest refuses a parts send of other bytes at open, as `/upload` does, not after every part."""

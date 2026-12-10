@@ -1555,13 +1555,17 @@ def _save_failure(exc: Exception) -> dict:
     if refusal is not None and _committed(refusal) is True:
         return {"state": "committed", "code": refusal.get("code"),
                 "reason": "the save committed, but its reply could not be read; its receipt is pending"}
+    kept = getattr(exc, "kept", None)
+    if isinstance(kept, dict) and kept.get("ref") and kept.get("redeem") is not None:
+        # `keep_exit` marks any coded refusal it kept, an `OpError` or a "CODE: reason" `ValueError` alike. The
+        # save's kept row holds the file now, as a pinned file: its hold is gone, so the row is the one redeem
+        # path. An uncertain outcome also writes a row, but names no redeem because the save may have landed.
+        code, reason = ((exc.code, exc.message) if isinstance(exc, OpError) else
+                        ((refusal or {}).get("code") or type(exc).__name__,
+                         str((refusal or {}).get("message") or "the save refused the file")))
+        return {"state": "kept", "code": code, "reason": reason[:300],
+                "kept_as": kept["ref"], "redeem": kept.get("redeem")}
     if isinstance(exc, OpError):
-        kept = getattr(exc, "kept", None)
-        if isinstance(kept, dict) and kept.get("ref") and kept.get("redeem") is not None:
-            # The save's kept row holds the file now, as a pinned file: its hold is gone. An uncertain
-            # outcome also writes a row, but names no redeem because the save may already have landed.
-            return {"state": "kept", "code": exc.code, "reason": exc.message[:300],
-                    "kept_as": kept["ref"], "redeem": kept.get("redeem")}
         state = "unknown" if (exc.details or {}).get("status") == "uncertain" else "failed"
         return {"state": state, "code": exc.code, "reason": exc.message[:300]}
     if refusal is not None:
@@ -1641,9 +1645,7 @@ def _save_on_arrival(
                 **{key: destination[key] for key in ("sensitivity", "raw_protection")
                    if destination.get(key) is not None},
             )
-        except OpError as exc:
-            return _save_failure(exc)
-        except (ValueError, OSError) as exc:
+        except (OpError, ValueError, OSError) as exc:
             return _save_failure(exc)
         rows = result.get("files") if isinstance(result, Mapping) else None
         if isinstance(rows, list) and rows and isinstance(rows[0], Mapping):
@@ -1770,12 +1772,10 @@ def _save_source_on_arrival(
                        "code": row.get("code") or row.get("outcome") or "SAVE_FAILED",
                        "reason": row.get("reason") or "the save refused the file"}
         return {**held, "save": failure}
-    except OpError as exc:
+    except (OpError, ValueError, OSError) as exc:
         # A kept row has no held handle to report: the save's kept file replaced the hold.
         failure = _save_failure(exc)
         return ({"save": failure} if failure["state"] == "kept" else {**held, "save": failure})
-    except (ValueError, OSError) as exc:
-        return {**held, "save": _save_failure(exc)}
 
 
 def _remembering(vault_root: Path, name: str | None) -> Callable[[str, str, float], None] | None:
