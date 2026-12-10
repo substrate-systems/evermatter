@@ -23,7 +23,12 @@ def registry_path(root: Path) -> Path:
 
 
 def _check(entry: registry.Entry, entries: object) -> None:
-    """A form carries labels only, so the generic entry rules are all there is to check."""
+    """A form carries labels and, in the shipped pack only, the boolean `holds_work_text`."""
+    unknown = set(entry.attributes) - {"holds_work_text"}
+    if unknown or not isinstance(entry.attributes.get("holds_work_text", False), bool):
+        raise registry.RegistryError(
+            f"INVALID_DOCUMENT_FORM: {entry.key}: the only attribute is holds_work_text, true or false"
+        )
 
 
 SPEC = registry.RegistrySpec(
@@ -35,6 +40,25 @@ SPEC = registry.RegistrySpec(
     # Labels only: a form carries no behaviour, so a vault's new key never needs review.
     promotion="auto-register",
 )
+
+#: The form of the record a link-only fetch files; the duplicate check tells it from a Source that holds the content.
+CITATION_RECORD = "citation-record"
+
+
+def holds_work_text(form: object) -> bool:
+    """Whether a Source of this form holds the work's text itself, as the shipped pack declares it.
+
+    Only the shipped pack sets the attribute (the registry's `attributes` set is empty, so an overlay
+    entry cannot), so a form that a vault adds, an unknown key and a Source with no form hold none.
+    """
+    if not isinstance(form, str):
+        return False
+    wanted = form.strip().casefold()
+    return any(
+        bool(entry.attributes.get("holds_work_text", False))
+        for entry in registry.pack_entries(PACK)
+        if wanted == entry.key or wanted in entry.aliases
+    )
 
 
 @dataclass(frozen=True, slots=True)

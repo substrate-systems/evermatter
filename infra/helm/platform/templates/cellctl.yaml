@@ -508,6 +508,10 @@ spec:
               value: {{ .Values.cellctl.mediaEngineCellIds | toJson | quote }}
             - name: CELLCTL_MEDIA_ENGINE_FLEET_DEFAULT
               value: {{ .Values.cellctl.mediaEngineFleetDefault | toJson | quote }}
+            - name: CELLCTL_LINK_ACQUISITION_FLEET_DEFAULT
+              value: {{ .Values.cellctl.linkAcquisitionFleetDefault | toJson | quote }}
+            - name: CELLCTL_LINK_ACQUISITION_CELL_SETTINGS
+              value: {{ .Values.cellctl.linkAcquisitionCellSettings | toJson | quote }}
             - name: CELLCTL_SOURCE_ERASURE_CELL_IDS
               value: {{ .Values.cellctl.sourceErasureCellIds | toJson | quote }}
             - name: CELLCTL_FACES_HOSTED_CELL_IDS
@@ -627,6 +631,8 @@ spec:
               value: {{ .Values.artifactBroker.endpoint | quote }}
             - name: CELLCTL_ARTIFACT_BROKER_CELL_IDS
               value: {{ .Values.artifactBroker.cellIds | toJson | quote }}
+            - name: CELLCTL_ARTIFACT_BROKER_METRICS_NAMESPACE
+              value: {{ .Values.cellctl.namespace | quote }}
             {{- if .Values.artifactBroker.allCells }}
             - name: CELLCTL_ARTIFACT_BROKER_ALL_CELLS
               value: "true"
@@ -958,6 +964,16 @@ spec:
       ports:
         - port: 8766
           protocol: TCP
+    {{- if .Values.artifactBroker.enabled }}
+    # acquire-sources-from-links D11: the link-fetch saturation alert reads /metrics from the broker's pod alone.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exomem-artifact-broker
+      ports:
+        - port: 8767
+          protocol: TCP
+    {{- end }}
     {{- if $local }}
     {{- $metrics := include "exomem.cellMetrics" . | fromJson }}
     # Tasks 5.5 and 5.6: the host alerts read /metrics from TopoLVM's node plugin
@@ -1252,7 +1268,7 @@ spec:
          variables.settingPrefix + 'CLOUD_ARTIFACT_BROKER_URL', variables.settingPrefix + 'CLOUD_MEDIA_SLOT_URL', variables.settingPrefix + 'MEDIA_STORE_CONFIG',
          variables.settingPrefix + 'MEDIA_EDGE_URL', variables.settingPrefix + 'MEDIA_EDGE_CREDENTIAL_FILE', variables.settingPrefix + 'MEDIA_ENGINES',
          variables.settingPrefix + 'VAULT_PATH', 'TMPDIR', variables.settingPrefix + 'LOG_DIR', variables.settingPrefix + 'PASSAGE_MATRIX_BYTES',
-         variables.settingPrefix + 'SOURCE_ERASURE_POLICY'{{ if $allowImportRegistration }}, variables.settingPrefix + 'CLOUD_IMPORT_REGISTRATION_URL'{{ end }}] + variables.anchorNames
+         variables.settingPrefix + 'SOURCE_ERASURE_POLICY', 'EVERMATTER_LINK_ACQUISITION'{{ if $allowImportRegistration }}, variables.settingPrefix + 'CLOUD_IMPORT_REGISTRATION_URL'{{ end }}] + variables.anchorNames
     - name: servingPaths
       expression: >-
         {variables.settingPrefix + 'VAULT_PATH': '/data/vault', 'TMPDIR': '/data/scratch/tmp', variables.settingPrefix + 'LOG_DIR': '/tmp/exomem-logs',
