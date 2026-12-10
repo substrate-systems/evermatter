@@ -359,7 +359,7 @@
             "superseded"
           ],
           "type": "string",
-          "description": "For settle: landed, not_landed, or superseded once the person no longer wants it."
+          "description": "For settle, the earlier save's outcome. Use superseded for a read-first save after you tell the person what the target holds now."
         },
         "until": {
           "type": "string",
