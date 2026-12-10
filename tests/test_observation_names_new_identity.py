@@ -18,8 +18,8 @@ from test_vault_store_served import service as service  # noqa: F811
 from test_vault_store_served import stored as stored
 from test_vocabulary_registries import _served
 
-from exomem import capture_sweep
-from exomem import server as server_module
+from evermatter import capture_sweep
+from evermatter import server as server_module
 
 NOTE = "Harbour review"
 PASSING = "Met Dana Roe in passing, a contractor at Tidal Ledger Works."
@@ -83,7 +83,7 @@ def test_an_observation_that_links_a_new_person_gets_the_create_entity_route_in_
     from _public_call import public_call
 
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     mcp = server_module.build_server(require_auth=False)
 
     def call(tool: str, arguments: dict) -> dict:

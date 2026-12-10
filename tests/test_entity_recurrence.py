@@ -1120,7 +1120,7 @@ def test_pending_evidence_does_not_supply_spread_but_abandoned_evidence_does(
 def test_a_sweep_decides_each_first_folder_once_from_the_pages_it_holds(tmp_path: Path) -> None:
     """Telling a path from a slashed title reads the page list once and decides each first
     folder once, not once per link: a sweep reads thousands of links over a handful of folders."""
-    from exomem import entity_recurrence, vault
+    from evermatter import entity_recurrence, vault
 
     pages = ["Knowledge Base/Projects/plan.md", "Knowledge Base/Archive/old.md"]
     reads: list[None] = []
