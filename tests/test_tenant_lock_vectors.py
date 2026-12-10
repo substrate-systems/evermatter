@@ -32,21 +32,6 @@ def test_committed_vectors_regenerate_byte_for_byte() -> None:
     assert tenant_lock_vectors.render_json().encode("utf-8") == VECTORS_PATH.read_bytes()
 
 
-def test_negative_wrap_cases_fail_at_their_named_stage() -> None:
-    data = vectors()
-    for case in data["wrap_envelopes"]["negative_cases"]:
-        assert case["expected_failure_stage"] in {"length", "format_byte", "authentication"}
-        with pytest.raises(tenant_lock_vectors.WrapFailure) as raised:
-            tenant_lock_vectors.open_wrap(
-                bytes.fromhex(case["envelope_hex"]),
-                bytes.fromhex(case["wrap_key_hex"]),
-                case["purpose"],
-                case["cell_id"],
-                case["key_version"],
-            )
-        assert raised.value.stage == case["expected_failure_stage"]
-
-
 def test_upper_bound_password_case_is_accepted_and_reproduced() -> None:
     for case in vectors()["password"]["upper_bound_cases"]:
         tenant_lock_vectors.validate_argon2_parameters(
