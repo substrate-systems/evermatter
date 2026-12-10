@@ -183,7 +183,9 @@ def _read_message(stream, model, check):
 
 
 def _launch_child(vault: Path):
-    env = os.environ.copy()
+    from . import cell_lease
+
+    env = cell_lease.child_environment(os.environ)
     # Serialized native work must not reserve one BLAS arena per host CPU.
     env["OPENBLAS_NUM_THREADS"] = "1"
     return subprocess.Popen(

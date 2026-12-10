@@ -519,6 +519,8 @@ ADMIN_KUBECONFIG="${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 # The scan reads as the routine reader, whose token never sits on the node.
 op() { k3s kubectl --kubeconfig "$ADMIN_KUBECONFIG" --as=system:serviceaccount:exomem-platform:exomem-routine-reader "$@"; }
 CANARY_PODS=0 CANARY_STREAMS=0 CANARY_UNREADABLE=0 CANARY_HITS=0 CANARY_FILES=0 CANARY_FILE_HITS=0
+# Each pod canary_hits scans, as "<namespace>_<pod>_<uid> <node>".
+CANARY_SCANNED=()
 # The canary and its base64 alignments: for 0, 1 or 2 bytes before it, the
 # encoded characters that depend on the canary alone.
 canary_patterns() {
@@ -534,16 +536,19 @@ canary_patterns() {
   done
 }
 canary_hits() {
-  local namespace=$1 selector=${2:-} pods pod statuses container restarts stream text count
+  local namespace=$1 selector=${2:-} pods entry pod uid node statuses container restarts stream text count
   local -a scope=(--namespace "$namespace") previous
   if [ -n "$selector" ]; then scope+=(--selector "$selector"); fi
-  if ! pods=$(op get pods "${scope[@]}" -o jsonpath='{.items[*].metadata.name}'); then
+  # name/uid/node per pod; neither a pod name nor a node name holds a slash.
+  if ! pods=$(op get pods "${scope[@]}" -o jsonpath='{range .items[*]}{.metadata.name}{"/"}{.metadata.uid}{"/"}{.spec.nodeName}{" "}{end}'); then
     CANARY_UNREADABLE=$((CANARY_UNREADABLE + 1))
     printf '%s pods unreadable\n' "$namespace"
     return 0
   fi
-  for pod in $pods; do
+  for entry in $pods; do
+    IFS=/ read -r pod uid node <<<"$entry"
     CANARY_PODS=$((CANARY_PODS + 1))
+    CANARY_SCANNED+=("${namespace}_${pod}_${uid} ${node}")
     if ! statuses=$(op get pod "$pod" --namespace "$namespace" -o jsonpath='{range .status.initContainerStatuses[*]}{.name}{" "}{.restartCount}{"\n"}{end}{range .status.containerStatuses[*]}{.name}{" "}{.restartCount}{"\n"}{end}') \
         || [ -z "$statuses" ]; then
       CANARY_UNREADABLE=$((CANARY_UNREADABLE + 1))
@@ -570,9 +575,8 @@ canary_hits() {
     done <<<"$statuses"
   done
 }
-# canary_file_hits REGEX: the kubelet's files under the pod directories
-# (<namespace>_<pod>_<uid>) whose namespace matches this extended regex, the
-# same pattern the namespace listing uses. As root.
+# canary_file_hits REGEX: this node's kubelet files under the pod directories
+# (<namespace>_<pod>_<uid>) whose namespace matches this extended regex. As root.
 canary_file_hits() {
   local root=${CANARY_POD_LOGS:-/var/log/pods} pattern=$1 dir namespace file count
   for dir in "$root"/*/; do
@@ -597,9 +601,11 @@ canary_file_hits() {
 ```
 
 Scan every pod in every cell and scratch namespace, cellctl and the gateway,
-then the kubelet's files for those namespaces. The scan passes only with at
-least one cell, at least one cellctl pod and one gateway pod, every stream
-readable, some kubelet files read, and no hit anywhere. It runs in a subshell,
+then the kubelet's files for those namespaces. The kubelet files are this
+node's alone, so the scan also checks that every pod it scanned has its kubelet
+directory on this node. The scan passes only with at least one cell, at least
+one cellctl pod and one gateway pod, every stream readable, some kubelet files
+read, every scanned pod's directory here, and no hit anywhere. It runs in a subshell,
 so a failed check does not end your shell:
 
 <!-- rehearsed: canary-scan -->
@@ -625,6 +631,7 @@ GUARDED_NAMESPACES='^((exo|evm)-cell-[a-z2-7]{16}|exo-scratch-[a-z2-7]{16}-[0-9a
 CELL_NAMESPACES='^(exo-cell-|evm-cell-)[a-z2-7]{16}$'
 canary_patterns
 CANARY_PODS=0 CANARY_STREAMS=0 CANARY_UNREADABLE=0 CANARY_HITS=0 CANARY_FILES=0 CANARY_FILE_HITS=0
+CANARY_SCANNED=()
 cells=0
 while read -r namespace; do
   if [[ "$namespace" =~ $CELL_NAMESPACES ]]; then cells=$((cells + 1)); fi
@@ -639,6 +646,20 @@ canary_hits exomem-cloud app.kubernetes.io/name=exomem-cloud-gateway
 gateway=$((CANARY_PODS - before))
 canary_file_hits "$GUARDED_NAMESPACES"
 canary_file_hits '^exomem-cloud$'
+# A pod the scan read whose kubelet directory is not on this node runs on
+# another node, whose rotated logs the file pass above did not read. The file
+# pass skips symlinked directories, so this check does too.
+elsewhere=0
+for entry in "${CANARY_SCANNED[@]}"; do
+  read -r dir node <<<"$entry"
+  # A pod not yet scheduled has written no logs.
+  [ -n "$node" ] || continue
+  dir=${CANARY_POD_LOGS:-/var/log/pods}/$dir
+  if [ ! -d "$dir" ] || [ -L "$dir" ]; then
+    elsewhere=$((elsewhere + 1))
+    printf '%s: no kubelet directory on this node; the API places the pod on node %s\n' "${entry%% *}" "$node"
+  fi
+done
 # Jobs are deleted with their pods 300 s after they finish, so the cluster
 # cannot list the ones whose logs are gone. The audit log records every Job
 # create at Metadata level; list those in cell and scratch namespaces since
@@ -673,12 +694,13 @@ while read -r namespace job created; do
   jobs_after=$((jobs_after + 1))
   echo "job created after the write, logs searched only while its pod exists: $namespace/$job at $created"
 done <<< "$jobs_listing"
-echo "cells=$cells cellctl=$cellctl gateway=$gateway pods=$CANARY_PODS streams=$CANARY_STREAMS unreadable=$CANARY_UNREADABLE hits=$CANARY_HITS files=$CANARY_FILES file_hits=$CANARY_FILE_HITS jobs_after_write=$jobs_after"
+echo "cells=$cells cellctl=$cellctl gateway=$gateway pods=$CANARY_PODS streams=$CANARY_STREAMS unreadable=$CANARY_UNREADABLE hits=$CANARY_HITS files=$CANARY_FILES file_hits=$CANARY_FILE_HITS elsewhere=$elsewhere jobs_after_write=$jobs_after"
 test "$cells" -gt 0
 test "$cellctl" -ge 1
 test "$gateway" -ge 1
 test "$CANARY_UNREADABLE" -eq 0
 test "$CANARY_FILES" -gt 0
+test "$elsewhere" -eq 0
 test "$CANARY_HITS" -eq 0
 test "$CANARY_FILE_HITS" -eq 0
 )

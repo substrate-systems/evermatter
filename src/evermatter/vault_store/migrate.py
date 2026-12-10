@@ -471,7 +471,7 @@ def verify_staged(
     return comparison, verify.projection_differences(conn, work / "projection")
 
 
-def preflight(vault_root: Path) -> dict:
+def preflight(vault_root: Path, *, cell_admitted: bool = False) -> dict:
     """Refuse a vault that cannot enter store mode; otherwise count what a migration would take. It takes no lease.
 
     Check platform support, the release capability, the lease, the store, the current
@@ -490,7 +490,8 @@ def preflight(vault_root: Path) -> dict:
             f"this release has not enabled {capability.VAULT_STORE_V1}, so no vault enters store mode",
             "Use a release that enables store mode.",
         )
-    if cloud_cell.cloud_mode_enabled():
+    # A cell migrates only in cell-init, on its upgrade hold's key, and only where this build ships the Cloud step.
+    if cloud_cell.cloud_mode_enabled() and not (cell_admitted and capability.vault_store_cloud_enabled()):
         raise OpError(
             "VAULT_STORE_CLOUD_CELL", "a Cloud cell does not enter store mode with this command"
         )
@@ -754,12 +755,17 @@ def _reference_sidecar_report(drift: SidecarDrift) -> dict:
     return _sidecar_report(drift.differences)
 
 
-def apply_route(vault_root: Path, *, why: str, aliases_from: Path | None = None) -> dict:
-    """Move the vault into store mode as the offline owner, or refuse and leave file mode as it was."""
+def apply_route(
+    vault_root: Path, *, why: str, aliases_from: Path | None = None, cell_admitted: bool = False,
+) -> dict:
+    """Move the vault into store mode as the offline owner, or refuse and leave file mode as it was.
+
+    ``cell_admitted`` is cell-init's admission: the cell's upgrade hold carries a migrate key.
+    """
     if not isinstance(why, str) or not why.strip():
         raise ValueError("a store-mode migration needs a reason")
     root = Path(vault_root).resolve()
-    notice = preflight(root).get("file_collections")
+    notice = preflight(root, cell_admitted=cell_admitted).get("file_collections")
     result = admission.store_mode_route(
         root,
         "store-mode migrate",

@@ -334,6 +334,7 @@ def test_a_descriptor_field_that_the_prefilter_has_no_condition_for_lets_every_p
 def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> None:
     from evermatter import (
         brief_watermarks,
+        cell_lease,
         claims,
         compiled_history,
         deferred_index,
@@ -422,6 +423,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "store-relationships",
         "upload-stage",
         "voice-profile-store",
+        "writer-lease-coordinator",
     }
 
     registry = reserved_paths.internal_state_registry()
@@ -461,6 +463,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         (face_store.people_path(root), "face-people"),
         (face_store.deletion_receipt_path(root), "face-deletion"),
         (procedure_approval.key_path(root), "procedure-approval-key"),
+        (cell_lease.database_path(root), "writer-lease-coordinator"),
         (
             procedure_approval.entry_path(
                 root, "exomem://memory/6b1f2c3e-0d4a-4e5f-8a9b-1c2d3e4f5a6b", "a" * 32

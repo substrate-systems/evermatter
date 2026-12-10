@@ -1184,6 +1184,25 @@ class Projector:
         return removed
 
 
+def drain(
+    vault_root: Path, writer: CollectionWriter, *, relation_files: RelationFileProjection | None = None,
+) -> dict[str, str]:
+    """Project every queued intent under the caller's writer, as the service's projector does.
+
+    It first removes the temporaries that a killed publication left, so a second run continues where a
+    kill stopped the first. It ends when a pass settles nothing, and returns each intent left unsettled
+    with the projector's reason. A rollback and every export drain through here before they read the files.
+    """
+    loop = Projector(vault_root, run=lambda work: work(writer), relation_files=relation_files)
+    loop.sweep_at_start()
+    try:
+        while (report := loop.run_pass()).settled:
+            pass
+    except Deferred as refusal:
+        return {"*": str(refusal)}
+    return report.deferred
+
+
 class Judgement(enum.Enum):
     """What a write intent does with the file at its path: the closed set it acts on."""
 
