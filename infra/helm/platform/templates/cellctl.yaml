@@ -695,7 +695,8 @@ spec:
             - name: CELLCTL_UPLOAD_SESSION_CELL_IDS
               value: {{ .Values.cloudGateway.uploadSessions.cellIds | toJson | quote }}
             - name: CELLCTL_UPLOAD_SESSION_MAX_BYTES
-              value: {{ mul .Values.cloudGateway.uploadSessions.maxGiB 1073741824 | quote }}
+              # The admission policy pins the same value: one definition, at $sessionSettings.
+              value: {{ get $sessionSettings "UPLOAD_SESSION_MAX_BYTES" | quote }}
             {{- end }}
             {{- end }}
             {{- if include "exomem.gatewaySigns" . }}
@@ -1125,8 +1126,9 @@ spec:
             (variables.protectedExport && variables.podSpec.containers[0].name == 'export-pack')
           ? {{ include "exomem.celSettings" $operationAnchors }}
           : {}
-    # A listed session cell may carry the session switch and the chart's cap, at exactly those values; no other cell
-    # may carry either, so a controller cannot open sessions on another cell or raise a cell's cap.
+    # A listed session cell may carry the session switch and the chart's cap, at exactly those values and both or
+    # neither (the switch alone serves the cell's built-in default cap); no other cell may carry either, so a
+    # controller cannot open sessions on another cell or raise a cell's cap.
     - name: sessionSettings
       expression: >-
         request.resource.resource == 'statefulsets' && variables.namespaceName.substring(9) in {{ $sessionCellIds | toJson }}
@@ -1751,6 +1753,8 @@ spec:
           e.name in variables.sessionSettings) &&
         variables.servingContainer.env.all(e, !(e.name in variables.sessionSettings) ||
           (!has(e.valueFrom) && e.?value.orValue('') == variables.sessionSettings[e.name])) &&
+        (variables.sessionSettings.all(name, variables.servingContainer.env.exists(e, e.name == name)) ||
+          !variables.sessionSettings.exists(name, variables.servingContainer.env.exists(e, e.name == name))) &&
         variables.modelEnvironmentNames.all(name, variables.servingContainer.env.exists(e,
           e.name == name && !has(e.valueFrom) && e.?value.orValue('') == variables.modelEnvironment[name])) &&
         variables.servingContainer.env.all(e, !(e.name in variables.modelEnvironmentNames) ||

@@ -152,11 +152,12 @@ gateway change, because the gateway must build `upload_url` on another origin.
 ## Undo
 
 1. Empty `cloudGateway.uploadSessions.cellIds` and upgrade the chart; the cells stop serving session routes first, so no cell keeps a route its gateway stopped proving.
-2. Roll the gateway back to the release before sessions, if the gateway change itself must be undone.
-3. Remove the cell from `cloudGateway.uploadCellIds` and upgrade the chart; the gateway stops selecting it, so new uploads to it fail.
-4. Wait for cellctl to restart the cell; `upload_files` is withdrawn.
-5. Empty `cloudGateway.uploadCellIds` to withdraw the handoff everywhere. The cells keep the proof key while `cloudGateway.artifactTransportEnabled` is true; with it false, the chart renders as it did before.
-6. Emptying the list does not revert the 900 s read timeout. Remove `traefik.ports.websecure.transport.respondingTimeouts.readTimeout` from the private values, or set the earlier value, and upgrade the chart. The Traefik pod restarts, which causes a short edge outage.
+2. Read the `cell` StatefulSet of each formerly listed cell; expect no `EVERMATTER_CLOUD_UPLOAD_SESSIONS`. Admission checks only new writes, so a StatefulSet that cellctl has not rewritten keeps the settings.
+3. Roll the gateway back to the release before sessions, if the gateway change itself must be undone.
+4. Remove the cell from `cloudGateway.uploadCellIds` and upgrade the chart; the gateway stops selecting it, so new uploads to it fail.
+5. Wait for cellctl to restart the cell; `upload_files` is withdrawn.
+6. Empty `cloudGateway.uploadCellIds` to withdraw the handoff everywhere. The cells keep the proof key while `cloudGateway.artifactTransportEnabled` is true; with it false, the chart renders as it did before.
+7. Emptying the list does not revert the 900 s read timeout. Remove `traefik.ports.websecure.transport.respondingTimeouts.readTimeout` from the private values, or set the earlier value, and upgrade the chart. The Traefik pod restarts, which causes a short edge outage.
 
 Existing capture receipts stay valid. Unused holds and tickets expire through
 their normal lifetimes.

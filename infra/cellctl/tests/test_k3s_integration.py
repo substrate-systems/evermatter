@@ -4874,6 +4874,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         "--set-json", _cell_repositories(STANDIN_REPOSITORY),
         "--set-json", f"cloudGateway.uploadCellIds={json.dumps([session_cell_id])}",
         "--set-json", f'cloudGateway.uploadSessions={{"cellIds":["{session_cell_id}"],"maxGiB":4}}',
+        "--set", "traefik.ports.websecure.transport.respondingTimeouts.readTimeout=900s",
     )
     documents = _render_platform("templates/cellctl.yaml", settings=settings)
     _apply_server_side(k3s.name, [doc for doc in documents if doc["kind"] != "Deployment"])
@@ -4962,10 +4963,15 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         result = dry_run(operation)
         assert result.returncode == 0, (operation["metadata"]["name"], result.stderr)
 
-    # Only a listed session cell may carry the session settings, and only at the chart's cap.
+    # Only a listed session cell may carry the session settings, only at the chart's cap, and never the switch alone:
+    # without the cap the cell serves its built-in default, which can exceed the chart's.
+    switch_only = copy.deepcopy(session_workload)
+    serving_env = switch_only["spec"]["template"]["spec"]["containers"][0]["env"]
+    serving_env[:] = [entry for entry in serving_env if not entry["name"].endswith("UPLOAD_SESSION_MAX_BYTES")]
     for described, workload in (
         ("a raised cap", render_statefulset(replace(session_spec, upload_session_max_bytes=8 * 2**30))),
         ("sessions on an unlisted cell", render_statefulset(replace(ordinary_spec, upload_session_max_bytes=4 * 2**30))),
+        ("the switch without the cap", switch_only),
     ):
         denied = dry_run(workload)
         assert denied.returncode != 0 and "only the serving and init environment" in denied.stderr, (described, denied.stderr)
