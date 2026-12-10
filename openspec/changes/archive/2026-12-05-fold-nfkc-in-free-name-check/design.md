@@ -5,7 +5,7 @@
 The free-name check keys a name by `vault_name_key(name, form="NFKC")`, in one helper (`vault.free_name_key`) that the disk listing, the store listing, the claimed prior names and the rename's own-name test all use.
 A candidate and every taken name fold to the same key, so a name that NFKC folds onto a taken one counts as taken and takes the collision number.
 
-Why NFKC and not the vault's NFC key: every door opens a path through its NFKC spelling and requires exactly one on-disk name with that spelling.
+The note reader folds the filename to NFKC within the requested folder and requires exactly one on-disk match.
 Two names with one NFKC form in a folder make the path answer `AMBIGUOUS_PATH` for both notes.
 The check exists to stop that state, so it keys on the form the doors use.
 
@@ -31,7 +31,7 @@ The NFKC file-name rule also reaches pages that already exist.
 Name drift plans each title-named page's name with the same rule, so it now offers renames for names that hold full-width brackets, `…`, half-width katakana or Korean compatibility jamo.
 It only offers: nothing renames without the owner's yes.
 The fold turns Korean compatibility jamo into conjoining jamo (`ㅋㅋㅋ` becomes `ᄏᄏᄏ`), which look alike but are different characters; the title keeps what was typed.
-The fold is not changed here, because NFKC is the form every door opens a path by.
+The new filename uses the same NFKC form as a note lookup.
 
 A note with such a name reads, edits, takes observations and lists.
 Append, delete and replace still refuse it, as before; this change does not reach them.

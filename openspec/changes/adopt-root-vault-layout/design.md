@@ -134,6 +134,8 @@ Two sets of names answer two questions:
 
 The writer's vault-wide check and the link check use the NFC-casefold key (`held_fs.vault_name_key`). The writer also checks the destination folder by NFKC and case folding (`vault.free_name_key`). That check prevents two spellings in one folder from making both files ambiguous to path readers. The relayout uses the free-name key for allocation and for its final path collision check.
 
+Browsing keeps the requested folder's spelling. Reading or editing a Markdown file folds its filename to NFKC within that folder.
+
 On a collision of a derived name in a `root` vault, the writer appends ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. The suffix counts toward the 200-byte cap, so the writer shortens the title part first. In store mode the check reads the store, never the projection. A slug name, and a `title` name in a `nested` vault, keep the `-2` contract of the `vault-file-naming` spec. A derived name yields to fixed names whatever the path order. The relayout resolves collisions among derived names in ascending order of the pages' current paths, so a second plan run gives the same names. Uniqueness is vault-wide, by the owner's answer (O3).
 
 ### L7. Links, the Obsidian rule and the resolver order
