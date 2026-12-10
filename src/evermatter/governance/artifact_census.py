@@ -960,8 +960,8 @@ def _probe_failed(error: held_fs.HeldFsError | None) -> str:
     return "absent" if error is not None and error.code in {"MISSING", "UNSAFE_PATH"} else "unknown"
 
 
-def _probe(vault_root: Path, relative: str) -> str:
-    """`file`, `absent` or `unknown` for one vault-relative path, through retained handles."""
+def _probe(vault_root: Path, relative: str) -> held_fs.StableIdentity | str:
+    """The held file's identity, `absent` or `unknown` for one vault-relative spelling."""
     parent_path, _, leaf = relative.rpartition("/")
     try:
         acquired = held_fs.acquire(Path(vault_root))
@@ -975,27 +975,44 @@ def _probe(vault_root: Path, relative: str) -> str:
                 found = filesystem.file(directory, leaf)
                 if not found.ok:
                     return _probe_failed(found.error)
-                with found.require():
-                    return "file"
+                with found.require() as file:
+                    return file.identity
     except (OSError, held_fs.HeldFsError):
         return "unknown"
 
 
-def direct_paths(vault_root: Path, token: str) -> tuple[str, ...]:
+def direct_paths(vault_root: Path, token: str, census: CensusView) -> tuple[str, ...]:
     """The vault paths that a path-shaped token names on disk, by one no-follow check each.
 
     The token is vault-relative, or relative to the knowledge base folder. A
     path that cannot be ruled out, such as an unreadable one, counts as
     present, because a gate that misses a withheld name leaks it. A file that
-    the check finds joins the overlay, so the next request resolves it.
+    the check finds joins the overlay, so the next request resolves it. An
+    alternative spelling that opens an indexed file keeps the indexed path.
     """
     candidates = tuple(dict.fromkeys((token, managed_join(token))))
-    outcomes = {relative: _probe(vault_root, relative) for relative in candidates}
-    present = tuple(relative for relative, outcome in outcomes.items() if outcome != "absent")
-    note_created(
-        vault_root, [relative for relative, outcome in outcomes.items() if outcome == "file"]
-    )
-    return present
+    present, created = [], []
+    for relative in candidates:
+        outcome = _probe(vault_root, relative)
+        if outcome == "absent":
+            continue
+        if isinstance(outcome, held_fs.StableIdentity):
+            key = held_fs.vault_name_key(relative)
+            indexed = census.paths(key)
+            if relative not in indexed:
+                # An insensitive open proves identity, so it cannot invent a second artifact spelling.
+                equivalent = next(
+                    (path for path in indexed if held_fs.vault_name_key(path) == key
+                     and _probe(vault_root, path) == outcome),
+                    None,
+                )
+                if equivalent is None:
+                    created.append(relative)
+                else:
+                    relative = equivalent
+        present.append(relative)
+    note_created(vault_root, created)
+    return tuple(dict.fromkeys(present))
 
 
 def with_path_spans(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:

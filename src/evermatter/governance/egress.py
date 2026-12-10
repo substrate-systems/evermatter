@@ -8977,7 +8977,7 @@ class _ArtifactReferenceGate:
     def _directly_named(self, token: str) -> tuple[str, ...]:
         found = self._directly.get(token)
         if found is None:
-            found = self._directly[token] = artifact_census.direct_paths(self.vault_root, token)
+            found = self._directly[token] = artifact_census.direct_paths(self.vault_root, token, self.census)
         return found
 
     def _exact_link_path(self, token: str) -> tuple[str, ...] | None:

@@ -225,6 +225,25 @@ def test_a_published_unicode_namesake_cannot_hide_a_new_literal_wikilink_target(
     assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
 
 
+def test_a_case_insensitive_open_keeps_one_wikilink_destination(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    actual = f"{RELEASED_DIR}/Brief.md"
+    requested = f"{RELEASED_DIR}/BRIEF.md"
+    _write(vault, actual)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+    if not (vault / requested).exists():
+        probe = artifact_census._probe
+
+        def case_insensitive_open(root: Path, relative: str):
+            return probe(root, actual if relative == requested else relative)
+
+        monkeypatch.setattr(artifact_census, "_probe", case_insensitive_open)
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert gate.resolve(f"[[{requested}]]") == (actual,)
+
+
 def test_a_withheld_path_can_contain_an_admitted_wikilink(vault: Path) -> None:
     _withhold_from_external(vault, "Notes/Patterns/**")
     _write(vault, f"{RELEASED_DIR}/Public.md")
