@@ -13,6 +13,7 @@ import hashlib
 import os
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import indexes, layout, note_types
 from .entity_types import (
@@ -32,6 +33,9 @@ from .vault import (
     render_wikilinks_for_vault,
     shipped_schema_target,
 )
+
+if TYPE_CHECKING:
+    from .collection_store.runtime import CollectionWriter
 
 _SCAFFOLD = Path(__file__).parent / "_scaffold"
 
@@ -166,7 +170,7 @@ def _adapt_copy_to_layout(src: Path, dest: Path, vault_layout: Layout) -> None:
         dest.write_text(adapted, encoding="utf-8", newline="\n")
 
 
-def refresh_shipped_schema(vault_root: Path) -> list[str]:
+def refresh_shipped_schema(vault_root: Path, *, writer: CollectionWriter | None = None) -> list[str]:
     """Re-deploy the product-owned governance docs into an existing vault.
 
     Returns the vault-relative paths actually rewritten — empty when already
@@ -184,7 +188,7 @@ def refresh_shipped_schema(vault_root: Path) -> list[str]:
         return []
     from . import workflow_contracts
 
-    workflow_contracts.ensure_migration_marker(vault_root)
+    workflow_contracts.ensure_migration_marker(vault_root, writer=writer)
     refreshed: list[str] = []
     writes: list[PlannedWrite] = []
     for src in shipped_schema_sources():
@@ -216,7 +220,12 @@ def refresh_shipped_schema(vault_root: Path) -> list[str]:
         refreshed.append(dest.relative_to(vault_root).as_posix())
     if writes:
         try:
-            batch_atomic_write(writes, vault_root=vault_root)
+            if writer is None:
+                batch_atomic_write(writes, vault_root=vault_root)
+            else:
+                from .vault_store.batch import commit_batch
+
+                commit_batch(writer, writes, vault_root=vault_root)
         except PathGuardError as error:
             raise workflow_contracts.WorkflowContractError(
                 "WORKFLOW_CONTRACT_MIGRATION_INDETERMINATE"

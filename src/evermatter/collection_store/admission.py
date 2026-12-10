@@ -868,15 +868,16 @@ def store_mode_route(vault_root, operation, step, *, operator=True):
         runtime = session.runtime(retire=False)
         if opened["status"] != "admitted":
             raise runtime._refusal()
-        with manager.writer_authority_guard(vault_root=root):
+        # A governed commit can derive its rows after the consistency hold releases.
+        with manager.writer_authority_guard(vault_root=root), ExitStack() as writer_scope:
             token = manager._fencing_token
             with manager.consistency_guard(root, operation=f"vault_store_{operation}"):
                 state_migration._require_collection_store_recovery(session, token)
                 if not runtime.retire_idle_handle():
                     raise connection.busy("the live store is still borrowed")
-                with session.writer(token) as writer:
-                    result = step(session, token, writer)
-                    return {} if result is None else result
+                writer = writer_scope.enter_context(session.writer(token))
+                result = step(session, token, writer)
+                return {} if result is None else result
 
     return _offline_owner(root, operation, apply, operator=operator, committed=True)
 

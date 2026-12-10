@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import adopt as adopt_module
-from . import client_config, install_info, prominence, workflow_skills
+from . import client_config, install_info, prominence, workflow_contracts, workflow_skills
 from . import doctor as doctor_module
 from . import init as init_module
 from . import install_hook as hook_module
@@ -792,6 +792,8 @@ def run_setup(
     report("scan", "[done]")
 
     # 3. init — never forced from the wizard
+    from .collection_store import admission
+
     try:
         created = init_module.init_vault(vault_path)
         report("init", f"[done] {managed_root_label()} scaffold created")
@@ -805,15 +807,33 @@ def run_setup(
         # stay live. Only the shipped docs refresh; the per-vault YAML
         # registries the user edits are untouched.
         try:
-            refreshed = init_module.refresh_shipped_schema(vault_path)
+            if store_mode.store_mode_active(vault_path):
+                refresh = admission.store_mode_route(
+                    vault_path, "setup schema refresh",
+                    lambda _session, _token, writer: {
+                        "paths": init_module.refresh_shipped_schema(vault_path, writer=writer),
+                    },
+                    operator=False,
+                )
+            else:
+                refresh = {"paths": init_module.refresh_shipped_schema(vault_path)}
         except OSError as exc:
             report("init", f"[skipped: {managed_root_label()} already exists] (refresh failed: {exc})")
+        except OpError as error:
+            report("init", f"[failed: {error.message} {error.remediation}]")
+            return finish()
+        except (CollectionStoreError, workflow_contracts.WorkflowContractError) as error:
+            report("init", f"[failed: {error}]")
+            return finish()
         else:
+            refreshed = refresh["paths"]
             suffix = (
                 f"; refreshed {len(refreshed)} shipped schema file(s)"
                 if refreshed
                 else "; shipped schema already current"
             )
+            if refresh.get("lease") == "expires":
+                suffix += f". Writer lease hand-back is unconfirmed ({refresh['lease_reason']})."
             report("init", f"[skipped: {managed_root_label()} already exists]{suffix}")
     except OpError as error:
         # A vault that init cannot create or read (a name it would create, a layout it cannot read)
@@ -830,14 +850,13 @@ def run_setup(
             yes=yes,
         )
         if store_mode.store_mode_active(vault_path):
-            from .collection_store import admission
-
             # A fresh init may already have activated store mode before setup saves these preferences.
             selection = admission.store_mode_route(
                 vault_path, "setup pack selection",
                 lambda _session, _token, writer: knowledge_packs_module.write_selected_packs(
                     vault_path, selected_ids, source="setup", writer=writer,
                 ),
+                operator=False,
             )
         else:
             selection = knowledge_packs_module.write_selected_packs(vault_path, selected_ids, source="setup")

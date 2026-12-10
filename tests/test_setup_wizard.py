@@ -19,10 +19,11 @@ import pytest
 import test_vault_store_default_migration as default_migration_tests
 from test_vault_store_default_migration import RELEASED, coordinator_url  # noqa: F401
 
-from evermatter import client_config, init, knowledge_packs, layout, prominence, setup_wizard
+from evermatter import client_config, init, knowledge_packs, layout, prominence, setup_wizard, workflow_contracts
 from evermatter.__main__ import main
 from evermatter.collection_store import capability
-from evermatter.vault_store import mode as store_mode
+from evermatter.vault import read_guarded_text
+from evermatter.vault_store import default_migration, mode as store_mode
 
 vault_root = default_migration_tests.vault_root
 
@@ -89,8 +90,25 @@ def _setup(vault: Path, home: Path, recorder: Recorder, **overrides):
     return code, "\n".join(lines)
 
 
-def test_fresh_setup_saves_packs_after_default_store_creation(vault_root, tmp_path, monkeypatch):
-    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+@pytest.mark.parametrize("opening_state", ["fresh", "existing", "legacy"])
+def test_setup_saves_packs_in_store_mode(vault_root, tmp_path, monkeypatch, opening_state):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    if opening_state == "fresh":
+        monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+    else:
+        init.init_vault(vault_root)
+        marker = workflow_contracts.migration_marker_path(vault_root)
+        if opening_state == "legacy":
+            marker.unlink()
+        default_migration.migrate_new_vault(vault_root, why="setup fixture")
+        monkeypatch.delenv(default_migration_tests.OPERATOR)
+        if opening_state == "legacy":
+            # A stale projection must not stand in for the missing canonical marker.
+            marker.write_text("Old projection.\n", encoding="utf-8")
+        schema_doc = init.shipped_schema_target(vault_root) / "SKILL.md"
+        shipped = schema_doc.read_bytes()
+        schema_doc.write_text("Older shipped guidance.\n", encoding="utf-8")
+
     run_setup = setup_wizard.run_setup
     lines: list[str] = []
 
@@ -116,6 +134,12 @@ def test_fresh_setup_saves_packs_after_default_store_creation(vault_root, tmp_pa
     assert store_mode.store_mode_active(vault_root)
     layout.bind(vault_root)
     assert knowledge_packs.selected_pack_state(vault_root)["source"] == "setup"
+    if opening_state != "fresh":
+        assert schema_doc.read_bytes() == shipped
+        assert any("refreshed 1 shipped schema file" in line for line in lines)
+        assert workflow_contracts.migration_required(vault_root) is (opening_state == "legacy")
+    if opening_state == "legacy":
+        assert read_guarded_text(vault_root, marker)[0] == "schema_version: 1\nreview_required: true\n"
 
 
 def test_fresh_vault_happy_path(tmp_path: Path) -> None:

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import yaml
@@ -29,6 +29,9 @@ from .vault import (
     sanitize_title_filename,
     shipped_schema_target,
 )
+
+if TYPE_CHECKING:
+    from .collection_store.runtime import CollectionWriter
 
 FAMILY = "workflow"
 SCHEMA_VERSION = 1
@@ -350,7 +353,9 @@ def migration_marker_path(vault_root: Path) -> Path:
     return managed_root(Path(vault_root)) / "_Schema" / "workflow-contract-migration.yaml"
 
 
-def ensure_migration_marker(vault_root: Path, *, review_required: bool = False) -> dict[str, Any]:
+def ensure_migration_marker(
+    vault_root: Path, *, review_required: bool = False, writer: CollectionWriter | None = None
+) -> dict[str, Any]:
     """Create the semantic migration marker before changing a shipped scaffold."""
     marker = _held_marker(vault_root)
     if marker is not None:
@@ -358,17 +363,19 @@ def ensure_migration_marker(vault_root: Path, *, review_required: bool = False) 
     review_required = review_required or _managed_scaffold_sentinel_exists(vault_root)
     path = migration_marker_path(vault_root)
     try:
-        batch_atomic_write(
-            [
-                PlannedWrite(
-                    path=path,
-                    content=_marker_text(review_required),
-                    create_only=True,
-                    guard=_absent_guard(vault_root, path),
-                )
-            ],
-            vault_root=Path(vault_root),
+        # The store's create-only expectation binds canonical absence even if an old projection remains.
+        write = PlannedWrite(
+            path=path,
+            content=_marker_text(review_required),
+            create_only=True,
+            guard=_absent_guard(vault_root, path) if writer is None else None,
         )
+        if writer is None:
+            batch_atomic_write([write], vault_root=Path(vault_root))
+        else:
+            from .vault_store.batch import commit_batch
+
+            commit_batch(writer, [write], vault_root=Path(vault_root))
     except PathGuardError as error:
         raise WorkflowContractError("WORKFLOW_CONTRACT_MIGRATION_INDETERMINATE") from error
     return {"schema_version": 1, "review_required": review_required}
@@ -710,10 +717,14 @@ def _guarded_source(vault_root: Path, path: Path) -> tuple[str, PathGuard]:
     try:
         return read_guarded_text(root, path)
     except FileNotFoundError:
+        from .vault_store import read
+
+        relative = path.relative_to(root).as_posix()
         # `read_guarded_text` cannot retain an ancestor that does not lead to a
         # leaf. Capture the absent leaf before classifying it as missing so a
         # symlinked/reparse parent never becomes a benign no-file result.
-        PathGuard.capture(root, path.relative_to(root).as_posix(), leaf_policy="absent")
+        if not read.serves(root, relative):
+            PathGuard.capture(root, relative, leaf_policy="absent")
         raise
 
 
