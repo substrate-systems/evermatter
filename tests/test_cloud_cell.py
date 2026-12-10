@@ -9,7 +9,6 @@ the local writer lease) is the standalone path, unmodified.
 from __future__ import annotations
 
 import asyncio
-import shlex
 from pathlib import Path
 
 import httpx
@@ -735,18 +734,22 @@ def test_cloud_surface_exclusions_keep_live_transfer_and_video_sampling_unavaila
     assert not commands_module.CLOUD_SURFACE_EXCLUSIONS["read_media"].lifted_by_upload_bridge
 
 
-def test_the_image_refusal_names_the_download_command_for_the_path_asked(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("asked", "command", "named"), [
+    ("Trips/beach.jpg", "`evermatter cloud download -- Trips/beach.jpg`", False),
+    ("Trip photos/it's here.jpg", "`evermatter cloud download -- <path>`", True),
+])
+def test_the_image_refusal_gives_the_download_command_only_for_a_shell_safe_path(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, asked: str, command: str, named: bool
 ) -> None:
-    """Failure caught: an unquoted path in the command the agent runs as written, breaking on a space or quote."""
+    """Failure caught: a quoted path that a POSIX shell parses and PowerShell does not, in a command run as written."""
     monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
     monkeypatch.delenv("EVERMATTER_MEDIA_ENGINES", raising=False)
-    asked = "Trip photos/it's here.jpg"
 
     with pytest.raises(ValueError, match="IMAGE_VIEW_UNAVAILABLE") as refused:
         commands_module.op_read_media(vault, media="image", path=asked)
 
-    assert f"evermatter cloud download -- {shlex.quote(asked)}`" in str(refused.value)
+    assert command in str(refused.value)
+    assert (f"`{asked}`" in str(refused.value)) is named
 
 
 def test_cloud_tool_list_allows_staged_adoption(
