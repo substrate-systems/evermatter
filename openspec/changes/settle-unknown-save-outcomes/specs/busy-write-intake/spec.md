@@ -268,7 +268,7 @@ A refusal with `committed: false`, a save that gave up with its effect proved, a
 
 ### Requirement: Evidence settles an unresolved effect before it is named
 
-A queued save whose replay ends with an unresolved effect SHALL check its earlier receipt claim and its last replay claim before it checks the target. An open claim, a partial result or a refusal SHALL take precedence over a target match. Otherwise the replay SHALL use the bounded target check of its effect kind. A match SHALL end the save applied and marked inferred. An open claim SHALL settle the save once it records a definite outcome, as the replay would. A matching resend SHALL read it first. The sweep SHALL check claims on at most 64 rows in one pass and SHALL never run a save.
+The intake SHALL check both claims before the bounded target check. An open claim, partial result or refusal takes precedence. Otherwise a matching target SHALL settle the save as applied and inferred. A definite claim outcome SHALL settle the save as replay would. A matching resend SHALL check the claims first. The sweep SHALL check at most 64 rows per pass and SHALL never run a save.
 
 #### Scenario: A queued update whose fields match ends applied
 
