@@ -194,6 +194,32 @@ def test_family_target_proofs_preserve_precedence_and_admitted_physical_ambiguit
                     for table in full_reads(conn, sql)} & {"pages", "wikilink_keys"}
 
 
+def test_family_target_prefers_a_visible_prior_path_to_a_slashed_title(tmp_path):
+    from evermatter import memory_refs, vault
+
+    target = "Notes/Former/garden-plan"
+    moved = _write_page(tmp_path, "Knowledge Base/Notes/moved.md", "Current plan.", title="Current plan")
+    moved.write_text(
+        "---\ntitle: Current plan\nmoved_from:\n"
+        "  - path: Knowledge Base/Notes/Former/garden-plan.md\n---\n\nCurrent plan.\n",
+        encoding="utf-8",
+    )
+    titled = _write_page(tmp_path, "Knowledge Base/Notes/titled.md", "A spare note.", title=target)
+    memory_refs.ReferenceIndex(tmp_path).rebuild_all()
+    lexstore.ensure_fresh(tmp_path)
+    store = lexstore.get_store(tmp_path)
+    moved_path = moved.relative_to(tmp_path).as_posix()
+    titled_path = titled.relative_to(tmp_path).as_posix()
+
+    with closing(sqlite3.connect(store.path)) as conn:
+        for expected, allowed in ((moved_path, lambda _: True), (titled_path, lambda path: path != moved_path)):
+            result = store.family_target_resolutions(conn, {target}, admit=lambda _: None, allowed=allowed, proofs={})
+            canonical = expected.removesuffix(".md")
+            assert result[target].status == "resolved"
+            assert result[target].canonical == canonical
+            assert vault.normalize_wikilink(target, tmp_path, visible=allowed, retired=lambda _: None) == (canonical, None)
+
+
 @pytest.mark.parametrize("damage", ["missing", "swapped"])
 @pytest.mark.parametrize("projection", ["title_fts", "wikilink_keys"])
 def test_title_projection_custody_and_offline_verification_reject_missing_or_swapped_text(tmp_path, damage, projection):

@@ -47,6 +47,7 @@ from .vault import (
     escape_wikilinks_for_log,
     kb_root,
     parse_frontmatter,
+    plan_log_content,
     plan_log_entries,
     prepend_log_entry,
     read_guarded_text,
@@ -339,19 +340,16 @@ def _add_manifest_index_writes(
     log_rel = relative_posix(log_file, root)
     # A store-mode log is a stored page that may have no file yet, so the store answers before the disk.
     if store_read.holds_file(root, log_rel):
-        stored_log = store_read.owned_bytes(root, log_rel)
-        writes.append(
-            PlannedWrite(
-                path=log_file,
-                content=prepend_log_entry(
-                    log_file.read_text(encoding="utf-8") if stored_log is None else stored_log.decode("utf-8"),
-                    date_iso=today.isoformat(),
-                    op="adopt",
-                    rel_path_no_ext=rel_no_ext,
-                    body="Saved existing-vault adoption manifest. Originals remain untouched.",
-                ),
-            )
+        current_log, live_guard = read_guarded_text(root, log_file)
+        new_log = prepend_log_entry(
+            current_log,
+            date_iso=today.isoformat(),
+            op="adopt",
+            rel_path_no_ext=rel_no_ext,
+            body="Saved existing-vault adoption manifest. Originals remain untouched.",
         )
+        # The log write carries its rotation, as every other log writer's does.
+        writes.extend(plan_log_content(root, log_text=new_log, live_guard=live_guard).writes)
     else:
         warnings.append(f"{managed_join('log.md')} missing; skipped log entry")
     return warnings
@@ -877,7 +875,12 @@ def plan_import_items(
     # This path has no note rule, so the index is never read.
     notes = adoption_plan.NoteIndex(root)
     destinations = adoption_plan.Destinations(root)
-    ceiling = client_artifacts.fetch_budget().max_file_bytes
+    from .cloud_cell import cloud_mode_enabled
+
+    # A Cloud cell keeps the broker cap that held before its session switch raised the fetch budget: a selected
+    # file above 4 MiB is hashed whole inside this request before it is skipped as not text.
+    ceiling = (client_artifacts.MAX_FILE_BYTES if cloud_mode_enabled()
+               else client_artifacts.fetch_budget().max_file_bytes)
     planned: list[dict] = []
     texts: dict[str, str] = {}
     seen: dict[tuple[str, bool], dict] = {}

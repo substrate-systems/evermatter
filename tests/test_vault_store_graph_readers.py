@@ -1987,12 +1987,16 @@ def test_a_retired_collection_alias_cannot_supply_an_ordinary_family_endpoint(se
     assert conversion.convert(served, WORK, why="Retire item files for a boundary check")["phase"] == "complete"
     assert not (served / retired).exists()
     assert aliases.retired(writer.connection, retired) is not None
+    title = retired.removesuffix(".md")
+    write.commit(writer, put("Knowledge Base/Notes/Retired title.md", (
+        f"---\ntitle: {title}\n---\n\n# Former item\n"
+    ).encode()))
     with read.request_snapshot(served):
         canonical, warning = vaults.normalize_wikilink(
-            retired.removesuffix(".md"), served,
-            resolver=vaults.WikilinkResolver.from_entries(served, ()),
+            title, served,
+            resolver=vaults.WikilinkResolver.from_entries(served, (("Knowledge Base/Notes/Retired title.md", title),)),
         )
-    assert (canonical, warning) == (retired.removesuffix(".md"), None)
+    assert (canonical, warning) == (title, None)
     source = "Knowledge Base/Notes/Retired origin.md"
     write.commit(writer, put(source, (
         "# Retired origin\n\n## Claim\n- relations: derived_from: [[" + retired + "]]\n\n"

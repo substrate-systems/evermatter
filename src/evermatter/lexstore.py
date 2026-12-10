@@ -3134,18 +3134,23 @@ def _mark_runtime_retrieval_unavailable_if_current(vault_root: Path) -> None:
     readiness.mark_unready("retrieval_catalog")
 
 
+def _store_serves(vault_root: Path) -> bool | None:
+    """Whether the store serves this vault's pages, or `None` when its mode cannot be read."""
+    from . import find_corpus
+
+    try:
+        return find_corpus.store_serves(vault_root)
+    except (RuntimeError, OSError, sqlite3.Error):
+        return None
+
+
 def _file_repair_is_moot(vault_root: Path) -> bool:
     """Whether a repair of the lexical catalogue cannot help this vault.
 
     The repair rebuilds from files, so it never converges in a store-mode vault, whose pages are in
     the store. A mode that cannot be read counts as moot: no repair is scheduled on a guess.
     """
-    from . import find_corpus
-
-    try:
-        return find_corpus.store_serves(vault_root)
-    except (RuntimeError, OSError, sqlite3.Error):
-        return True
+    return _store_serves(vault_root) is not False
 
 
 def _schedule_runtime_catalog_repair(
@@ -6441,9 +6446,27 @@ def ensure_fresh(vault_root: Path) -> bool:
     it. No-op only when the sidecar is disabled outright (the ``python`` kill
     switch): the normal-table catalog builds even on an FTS5-less SQLite.
     Returns whether the pass ran to its end."""
+    return refresh(vault_root) == REFRESH_CURRENT
+
+
+#: `refresh` outcomes. Only `current` means the catalogue now matches the files.
+REFRESH_CURRENT = "current"
+#: This process may not rebuild now (a managed stop holds the work); the serving worker's repair was asked to.
+REFRESH_SCHEDULED = "scheduled"
+#: Another writer held the catalogue; the next reconcile retries.
+REFRESH_DEFERRED = "deferred"
+REFRESH_FAILED = "failed"
+#: The lexical catalogue is switched off, or this vault's pages are in the store, so there is nothing to refresh.
+REFRESH_NOT_APPLICABLE = "not_applicable"
+#: This process may not rebuild now and could not read whether the store serves the vault, so it did nothing.
+REFRESH_UNKNOWN = "unknown"
+
+
+def refresh(vault_root: Path, *, repair_legacy_structure: bool = False) -> str:
+    """`ensure_fresh`, returning which of the `REFRESH_*` outcomes the pass reached."""
     if not _catalog_usable():
-        return False
-    return get_store(vault_root).ensure_fresh()
+        return REFRESH_NOT_APPLICABLE
+    return get_store(vault_root).refresh(repair_legacy_structure=repair_legacy_structure)
 
 
 def cache_token(vault_root: Path) -> str:
@@ -7250,6 +7273,19 @@ class PageRows:
     mention_regions: ProseRegions | None = None
 
 
+def _structure_with_body_offset(raw: str | None) -> dict[str, Any] | None:
+    try:
+        structure = json.loads(raw or "")
+    except ValueError:
+        return None
+    if isinstance(structure, dict) and type(structure.get("source_body_start")) is int:
+        return structure
+    return None
+
+
+_BODY_OFFSET_REPAIR = "source_body_offset_repair_v1"
+
+
 def page_rows(
     vault_root: Path,
     rel: str,
@@ -7874,6 +7910,8 @@ class LexicalStore:
             if not missing:
                 if any(value.status == "incomplete" for value in selected.values()):
                     raise TimeoutError("stored family target proofs are incomplete")
+                self._resolve_family_path_history(conn, selected, admit=admit, allowed=allowed,
+                                                  checkpoint=checkpoint, released=released)
                 return selected
             # Lookup axes are the normalizer's closed protocol, never authored SQL identifiers.
             for axis in ("path", "stem", "title"):
@@ -7909,6 +7947,54 @@ class LexicalStore:
                                 del active[key]
                             else:
                                 active[key] = paths[-1]
+
+    def _resolve_family_path_history(
+        self, conn: sqlite3.Connection, selected: dict, *, admit: Callable[[Iterable[str]], None],
+        allowed: Callable[[str], bool], checkpoint: Callable[[], None], released: Released | None,
+    ) -> None:
+        from . import access, prior_claims, vault
+        from .collection_store import aliases
+
+        path_keys = {
+            target: [key for axis, key in vault.wikilink_lookup_stages(target) if axis == "path"]
+            for target, result in selected.items()
+            if (result.status == "missing" or result.axis == "title")
+            and "/" in vault.wikilink_page_key(vault.split_wikilink_target(target)[0])
+        }
+        if not path_keys:
+            return
+        claims = prior_claims.current(self.vault_root)
+        paths = sorted({path for keys in path_keys.values() for key in keys for path in claims.claimants(key)})
+        pages = lexical_source(conn, "pages")
+        cut = "" if released is None else f" AND {released.page('p.path')}"
+        _, indexable = access.indexable_filter(self.vault_root)
+        visible: dict[str, vault.WikilinkCandidate] = {}
+        for start in range(0, len(paths), _OCCURRENCE_TRANSPORT_BATCH):
+            checkpoint()
+            rows = conn.execute(
+                f"SELECT p.path, p.title FROM json_each(?) r CROSS JOIN {pages} p ON p.path = r.value "
+                f"WHERE p.in_vault = 1{cut}",
+                (json.dumps(paths[start:start + _OCCURRENCE_TRANSPORT_BATCH]),),
+            ).fetchall()
+            rows = [(path, title) for path, title in rows if indexable is None or indexable(path)]
+            admit(path for path, _ in rows)
+            visible.update((path, vault.WikilinkCandidate(path, vault.title_key(title) if title else None, title))
+                           for path, title in rows if allowed(path))
+
+        retired = aliases.LinkTargets(self.vault_root)
+        for target in path_keys:
+            checkpoint()
+
+            def prior_proof(axis: str, key: str) -> vault.WikilinkMatches:
+                witnesses = tuple(visible[path] for path in claims.claimants(key) if path in visible) if axis == "path" else ()
+                return vault.WikilinkMatches(witnesses[:2], len(witnesses) < 2)
+
+            historical = vault.select_wikilink(target, prior_proof)
+            if historical.status != "missing":
+                selected[target] = historical
+            elif selected[target].axis == "title" and retired(vault.wikilink_page_key(vault.split_wikilink_target(target)[0])):
+                # Retired rows reserve their names, but cannot supply ordinary graph endpoints.
+                selected[target] = vault.WikilinkResolution("missing")
 
     @contextlib.contextmanager
     def _query_connection(self):
@@ -9675,7 +9761,7 @@ class LexicalStore:
             signatures[Path(sp)] = signature
         return members, signatures
 
-    def _heal_delta(self, conn: sqlite3.Connection) -> None:
+    def _heal_delta(self, conn: sqlite3.Connection, *, reparse: frozenset[str] = frozenset()) -> None:
         """Reconcile the sidecar to the markdown walks by touching ONLY the rows
         that drifted — the incremental alternative to `_rebuild`'s wipe-and-repopulate.
 
@@ -9710,12 +9796,12 @@ class LexicalStore:
             self._delete_orphan_rows(conn)
             for rel, (rowid, mtime_ns, in_kb, in_vault) in stored.items():
                 w = walk.get(rel)
-                if w is None or (w[1][0], w[2], w[3]) != (mtime_ns, in_kb, in_vault):
+                if rel in reparse or w is None or (w[1][0], w[2], w[3]) != (mtime_ns, in_kb, in_vault):
                     self._delete_rowid(conn, rowid)  # removed, or replaced below
             type_basis = catalogue_type_basis(self.vault_root)
             for rel, (path, signature, in_kb, in_vault) in walk.items():
                 s = stored.get(rel)
-                if s is None or (s[1], s[2], s[3]) != (signature[0], in_kb, in_vault):
+                if rel in reparse or s is None or (s[1], s[2], s[3]) != (signature[0], in_kb, in_vault):
                     self._insert_page(conn, path, signature[0], in_kb, in_vault, type_basis)
         self._witnessed.clear()
         if any(
@@ -10875,34 +10961,45 @@ class LexicalStore:
         Returns whether the pass ran to its end, which a caller that needs the result
         (the duplicate lookup) must know and a declined or failed pass does not give.
         """
-        if self._failed or not _catalog_usable():
-            return False
+        return self.refresh() == REFRESH_CURRENT
+
+    def refresh(self, *, repair_legacy_structure: bool = False) -> str:
+        """`ensure_fresh`, returning which of the `REFRESH_*` outcomes the pass reached."""
+        if not _catalog_usable():
+            return REFRESH_NOT_APPLICABLE
+        if self._failed:
+            return REFRESH_FAILED
         from . import managed_stop
         from .vault import VaultLockError
 
         permit = managed_stop.claim_work()
         if permit is None:
-            if not _file_repair_is_moot(self.vault_root):
-                # The dispatcher records the fallback before dispatch. A withdrawn
-                # stop leaves this claim for the serving worker's recovery loop.
-                _schedule_repair(self.vault_root)
-            return False
+            serves = _store_serves(self.vault_root)
+            if serves is None:
+                # As `_file_repair_is_moot`: no repair on a guess, and the state stays visible as unknown.
+                return REFRESH_UNKNOWN
+            if serves:
+                return REFRESH_NOT_APPLICABLE
+            # The dispatcher records the fallback before dispatch. A withdrawn
+            # stop leaves this claim for the serving worker's recovery loop.
+            _schedule_repair(self.vault_root)
+            return REFRESH_SCHEDULED
 
         try:
             with contextlib.closing(permit), self._publication_lock():
-                self._ensure_fresh_locked()
+                self._ensure_fresh_locked(repair_legacy_structure=repair_legacy_structure)
         except VaultLockError as e:
             log.info("lexical ensure_fresh deferred (%s); live sidecar preserved", e)
-            return False
+            return REFRESH_DEFERRED
         except sqlite3.Error as e:
             self._note_query_failure(
                 e,
                 "lexical sidecar failed (%s); this process serves the in-process lexical paths",
             )
-            return False
-        return not self._failed
+            return REFRESH_FAILED
+        return REFRESH_FAILED if self._failed else REFRESH_CURRENT
 
-    def _ensure_fresh_locked(self) -> None:
+    def _ensure_fresh_locked(self, *, repair_legacy_structure: bool) -> None:
         """`ensure_fresh` body with the publication barrier already held."""
         conn = self._connect_setup()
         try:
@@ -10925,6 +11022,19 @@ class LexicalStore:
             # Barrier already held by `ensure_fresh`; reconcile without re-taking it.
             self._ensure_synced(conn, "vault", None, barrier_held=True)
             self._ensure_synced(conn, "kb", None, barrier_held=True)
+            if repair_legacy_structure and conn.execute(
+                "SELECT 1 FROM meta WHERE key = ?", (_BODY_OFFSET_REPAIR,),
+            ).fetchone() is None:
+                # The recall checkpoint attests source changes. The upgrade stamps the parser repair once per catalogue.
+                reparse = frozenset(
+                    rel for rel, structure_json in conn.execute(
+                        "SELECT path, structure_json FROM pages WHERE structure_json IS NOT NULL"
+                    ) if _structure_with_body_offset(structure_json) is None
+                )
+                if reparse:
+                    self._heal_delta(conn, reparse=reparse)
+                with conn:
+                    conn.execute("INSERT INTO meta(key, value) VALUES (?, 'done')", (_BODY_OFFSET_REPAIR,))
         finally:
             conn.close()
 
@@ -11710,12 +11820,11 @@ class LexicalStore:
         def generation_current(rel: str, content_hash: str, structure_json: str | None) -> bool:
             # The core registries enter the generation but not the catalogue
             # identity, so a registry change must re-parse the pages it moved.
-            try:
-                structure = json.loads(structure_json or "")
-            except ValueError:
-                return False
+            structure = _structure_with_body_offset(structure_json)
+            # Earlier incremental writes left `source_body_start` null on a reused parse; parsing such a
+            # row again is what lets a reconcile clear the store migration's verification refusal.
             return (
-                isinstance(structure, dict)
+                structure is not None
                 and structure.get("parser_version") == parser_version
                 and structure.get("parent_source_hash") == content_hash
                 and structure.get("parent_generation")
