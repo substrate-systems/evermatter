@@ -241,7 +241,10 @@ def test_a_kept_collection_edit_with_sent_guards_refuses_a_redeem_that_states_an
     (row,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]
     assert row["status"] == "published" and newer
 
-    reply = _mcp_call(mcp, "manage_memory", _redeem(ref, {"item_id": row["id"], "changes": {"status": "draft"}}))
+    # A row id replaces the key and both explicit version guards in a valid Records update.
+    reply = _mcp_call(mcp, "manage_memory", _redeem(ref, {
+        "item_id": row["id"], "item_key": None, "expected_container_hash": None, "expected_item_version": None,
+    }))
 
     assert reply.get("error", {}).get("code") == "KEPT_SAVE_TARGET_CHANGED", reply
     (after,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]

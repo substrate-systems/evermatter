@@ -1723,14 +1723,14 @@ def _login_revoked(*, unverified: bool) -> dict[str, Any]:
     }
 
 
-def _replay_identity(claim: _Claim) -> str:
-    return f"intake:{claim.id}" if claim.generation == 0 else f"intake:{claim.id}:{claim.generation}"
+def replay_identity(intake_id: str, generation: int | None) -> str:
+    return f"intake:{intake_id}" if not generation else f"intake:{intake_id}:{generation}"
 
 
 def internal_replay(vault_root: Path | None, command: str, key: str | None) -> _Replay | None:
     replay = _REPLAY.get()
     if (replay is not None and replay.vault_root == vault_root and replay.claim.command == command
-            and key == _replay_identity(replay.claim)):
+            and key == replay_identity(replay.claim.id, replay.claim.generation)):
         return replay
     return None
 
@@ -2245,7 +2245,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             descriptor,
             command,
             *injected,
-            idempotency_key=_replay_identity(claim),
+            idempotency_key=replay_identity(claim.id, claim.generation),
             public_idempotency_key=None,
             idempotency_principal_scope=principal.audience_id,
             # Receipts require a UUID request id; one per attempt, derived from the save.

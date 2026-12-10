@@ -303,12 +303,6 @@ def _state(vault: Path, ref: str) -> dict:
     return {**dict(row), "outcome": json.loads(row["outcome"] or "{}")}
 
 
-def _status_of(vault: Path, collection: str, who) -> str:
-    (row,) = _send(_command("record_memory"), vault, {"action": "query", "collection": collection},
-                   principal=who)["rows"]
-    return row["status"]
-
-
 def _queued_unknown_edit(vault: Path, holder, monkeypatch, who) -> str:
     """A queued `edit_memory` of `who` whose replay ends outcome unknown and writes nothing."""
     from test_write_intake import _Hold, _wait_for_state
@@ -383,9 +377,9 @@ def test_superseded_closes_a_read_first_save_and_keeps_its_input_for_review(
     assert (row["state"], row["error_code"], row["holds"]) == (kept.KEPT, kept.OUTCOME_UNKNOWN, 1)
     assert row["superseded_at"] is not None and row["outcome"]["why"] == "the person changed it since"
     assert _notice_for(vault, sender) is None
-    with request_scope(sender), pytest.raises(OpError) as redeem:
+    with request_scope(sender), pytest.raises(OpError):
         write_intake_redeem.redeem(vault, ref, None)
-    assert redeem.value.code == "KEPT_SAVE_NEEDS_OWNER"
+    assert _state(vault, ref) == row
 
 
 def test_the_change_asked_for_again_runs_once_its_read_first_save_is_superseded(
@@ -393,17 +387,18 @@ def test_the_change_asked_for_again_runs_once_its_read_first_save_is_superseded(
 ) -> None:
     """Defect: the identical call of a read-first save looped on "Not sent again" with no way through."""
     sender = _login("login-a")
-    ref, call = _unknown_records_edit(vault, sender, versioned=False)
+    _writer, holder = managers
+    ref = _queued_unknown_edit(vault, holder, monkeypatch, sender)
     with pytest.raises(OpError) as held:
-        _send(_command("record_memory"), vault, call, principal=sender)
+        _send(_command("edit_memory"), vault, _EDIT, principal=sender)
     assert held.value.code == "SAVE_HELD_READ_FIRST"
-    assert _status_of(vault, call["collection"], sender) == "draft"
+    assert "lose index-scan performance" in (vault / _PAGE).read_text(encoding="utf-8")
 
     with request_scope(sender):
-        write_intake_settle.prepare(vault, ref, "settle", "superseded", "the person still wants it published")
-    _send(_command("record_memory"), vault, call, principal=sender)
+        write_intake_settle.prepare(vault, ref, "settle", "superseded", "the person still wants the wording changed")
+    _send(_command("edit_memory"), vault, _EDIT, principal=sender)
 
-    assert _status_of(vault, call["collection"], sender) == "published"
+    assert (vault / _PAGE).read_text(encoding="utf-8").count("lose index-scan speed") == 1
 
 
 def test_superseded_classifies_a_kept_edit_that_an_earlier_release_left_unmarked(

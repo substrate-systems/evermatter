@@ -5919,19 +5919,25 @@ def replay_origin(
 
 
 def explicit_claim_key(
-    vault_root: Path, idempotency_key: str, principal_scope: str | None
+    vault_root: Path, idempotency_key: str, principal_scope: str | None, *, intake_replay: bool = False,
 ) -> str | None:
     """The claim key that `invoke_command` derives on `vault_root` for this caller's explicit key.
 
     An explicit key's identity does not depend on the call's payload, so a caller can name the
-    claim before it builds the call (a redeem records it on its row for the sweep).
+    claim before it builds the call (a redeem records it on its row for the sweep). An intake replay read uses
+    the replay's namespace and the same fallback to an earlier release's claim as the writer.
     """
     manager = get_manager()
     key, _expires_after, _on_replay = _effective_idempotency_key(
         manager, command=None, mutation_subject=manager._mutation_subject((vault_root,)), digest="",
-        idempotency_key=idempotency_key, principal_scope=principal_scope,
+        idempotency_key=idempotency_key, principal_scope=principal_scope, intake_replay=intake_replay,
     )
-    return key
+    return _existing_intake_claim(manager.idempotency, key) if intake_replay and key is not None else key
+
+
+def _existing_intake_claim(store: IdempotencyStore, key: str) -> str:
+    # Earlier drainers hashed the same inputs in the public explicit namespace.
+    return key if store.has_identity(key) else f"explicit:{key.partition(':')[2]}"
 
 
 def _is_receipt_vault_root(root: Path) -> bool:
@@ -7501,9 +7507,7 @@ class LeaseManager:
                 key = intake_replay.claim.replay_key
                 digest = intake_replay.claim.replay_digest or digest
             elif key is not None and intake_replay is not None and intake_replay.commit_reached:
-                if not self.idempotency.has_identity(key):
-                    # Old drainer attempts hashed the same inputs in the public explicit namespace.
-                    key = f"explicit:{key.partition(':')[2]}"
+                key = _existing_intake_claim(self.idempotency, key)
         # The receipt hooks below are reached only through the idempotent
         # state-machine path; unkeyed writes bypass `IdempotencyStore.run`'s
         # durable receipt protocol.

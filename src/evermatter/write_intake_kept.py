@@ -1596,8 +1596,8 @@ class Hold:
 
 #: The hold read's wait for the store, in the caller's request; a miss answers busy and runs nothing.
 _HOLD_READ_SECONDS = 1.0
-#: The row columns that the hold reads: state only, never the stored call.
-_HOLD_COLUMNS = "id, seq, state, error_code, kept_custody, superseded_at, finished_at, generation"
+#: State and replay identity columns, excluding the stored call.
+_HOLD_COLUMNS = "id, seq, state, error_code, kept_custody, superseded_at, finished_at, generation, principal"
 
 
 def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any, *, window: float) -> Hold:
@@ -1658,7 +1658,7 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
         if read_first and marked_at is not None and marked_at + window > now:
             raise held_read_first_refusal(title)
         if not row["kept_custody"]:
-            keys = tuple(key for key in write_intake_unknown.claims_of(row) if key != claim_key)
+            keys = tuple(key for key in write_intake_unknown.claims_of(root, row) if key != claim_key)
             if keys and write_intake_unknown.stands(root, keys)[0] == "open":
                 return Hold(not_confirmed_yet(title))
     known = bool(rows) and all(

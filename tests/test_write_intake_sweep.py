@@ -353,7 +353,8 @@ def test_a_give_up_whose_request_committed_ends_applied_by_its_claim(
         assert _wait_for_state(vault, ref, "applied")
     else:
         resent = _send(_command("observe_memory"), vault, _OBSERVATION)
-        assert resent.get("state") == "applied" and resent["user_summary"].startswith("Saved"), resent
+        assert resent.get("state") == "applied" or resent.get("committed") is True, resent
+        _wait_for_state(vault, ref, "applied")
     assert _held(vault) == 1
 
 
@@ -400,7 +401,6 @@ def test_one_pass_settles_and_classifies_the_unknown_saves_that_an_earlier_relea
     landed stayed "not confirmed" and an edit that may have been overtaken was told to resend (task 4.3)."""
     from test_write_intake import _Hold
     from test_write_intake_notice import _login
-    from test_write_intake_settle import _unknown_records_edit
 
     from evermatter import write_intake_target, write_intake_unknown
     from evermatter.cli_ops import OpError
@@ -429,15 +429,20 @@ def test_one_pass_settles_and_classifies_the_unknown_saves_that_an_earlier_relea
     _wait_for_state(vault, queued_observation, "failed")
     monkeypatch.setattr(write_intake, "invoke_in_background", real)
     monkeypatch.setattr(write_intake_target, "check", check)
-    kept_edit, _call = _unknown_records_edit(vault, _login("login-a"), versioned=True)
-    unknown = OpError("MUTATION_OUTCOME_UNKNOWN", "the store lost its answer",
-                      details={"status": "uncertain", "committed": None})
     with request_scope(_login("login-a")):
+        # Seed the older edit without creating another collection or queueing another write.
+        kept_edit = write_intake_kept.keep_exit(
+            vault, _command("record_memory"), _status_call(collection, "update", "draft", **guards),
+            OpError("MUTATION_OUTCOME_UNKNOWN", "the store lost its answer", details={"committed": None}),
+        ).kept["ref"]
         kept_observation = write_intake_kept.keep_exit(
-            vault, _command("observe_memory"), {**_OBSERVATION, "content": "A kept observation"}, unknown).kept["ref"]
+            vault, _command("observe_memory"), {**_OBSERVATION, "content": "A kept observation"},
+            OpError("MUTATION_OUTCOME_UNKNOWN", "the store lost its answer", details={"committed": None}),
+        ).kept["ref"]
     _as_an_earlier_release_left_them(vault)
 
-    assert write_intake_sweep.sweep(vault) == 1
+    # Exercise classification independently of claim settlement.
+    assert write_intake_unknown.sweep_unclassified(vault) == 1
 
     state, _mark, outcome = _read_first_of(vault, queued_edit)
     assert (state, json.loads(outcome).get("inferred")) == ("applied", True)

@@ -30,19 +30,20 @@ STEP_ARGUMENT_BYTES = 16 * 1024 * 1024
 CLAIM_INDEX = "intake_unknown_claims"
 
 
-def replay_identity(intake_id: str, generation: int | None) -> str:
-    """The row's own last replay identity, as the drainer names it (`write_intake._replay_identity`)."""
-    return f"intake:{intake_id}" if not generation else f"intake:{intake_id}:{generation}"
-
-
-def claims_of(row: Mapping[str, Any]) -> tuple[str, ...]:
+def claims_of(vault_root: Path, row: Mapping[str, Any]) -> tuple[str, ...]:
     """The claims through which an unknown queued row may still settle: its open receipt's, then its own replay's."""
-    keys = []
+    from . import write_intake, writer_lease
+    from .governance.principal import request_scope
+
     replay_key = row["replay_key"] if "replay_key" in row.keys() else None  # noqa: SIM118 - sqlite3.Row
-    if isinstance(replay_key, str) and replay_key:
-        keys.append(replay_key)
-    keys.append(replay_identity(row["id"], row["generation"]))
-    return tuple(keys)
+    principal = write_intake.restore_principal(json.loads(row["principal"]))
+    # The writer namespaces a replay key under the saved login, which may differ from the caller checking it.
+    with request_scope(principal):
+        own = writer_lease.explicit_claim_key(
+            vault_root, write_intake.replay_identity(row["id"], row["generation"]),
+            principal.audience_id, intake_replay=True,
+        )
+    return tuple(dict.fromkeys(key for key in (replay_key, own) if key))
 
 
 def stands(vault_root: Path, keys: tuple[str, ...]) -> tuple[Stands, Any]:
@@ -222,7 +223,7 @@ def target_matches(vault_root: Path, command: str, leaf: Mapping[str, Any] | Non
 
 def settle_by_claims(vault_root: Path, row: Mapping[str, Any]) -> Stands:
     """Read the claims of one unknown queued row and settle it by them, as a resend that meets it does."""
-    state, found = stands(vault_root, claims_of(row))
+    state, found = stands(vault_root, claims_of(vault_root, row))
     if state != "open":
         settle(vault_root, row["id"], row["generation"], state, found)
     return state
@@ -243,7 +244,7 @@ def sweep_claims(vault_root: Path) -> int:
             present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
             replay = "replay_key" if "replay_key" in present else "NULL AS replay_key"
             rows = conn.execute(
-                f"SELECT id, generation, {replay} FROM intake INDEXED BY {CLAIM_INDEX} "
+                f"SELECT id, generation, principal, {replay} FROM intake INDEXED BY {CLAIM_INDEX} "
                 f"WHERE {_claim_set_sql()} ORDER BY seq DESC LIMIT ?", (STEP_ROWS,),
             ).fetchall()
     except FileNotFoundError:
@@ -383,7 +384,7 @@ def hold_of(vault_root: Path, intake_id: str, *, window: float, now: float, read
         present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
         kept = "kept_custody" if "kept_custody" in present else "0 AS kept_custody"
         replay = "replay_key" if "replay_key" in present else "NULL AS replay_key"
-        row = conn.execute(f"SELECT id, generation, {columns}{kept}, {replay} FROM intake "
+        row = conn.execute(f"SELECT id, generation, principal, {columns}{kept}, {replay} FROM intake "
                            f"WHERE id = ? AND {unresolved}", (intake_id,)).fetchone()
     if row is None:
         return None
