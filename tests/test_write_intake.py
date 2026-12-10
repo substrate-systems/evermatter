@@ -5971,7 +5971,9 @@ def test_another_login_sees_only_a_count_of_failed_saves(
     assert first["queued_write"]["ref"] not in str(other_result)
     with restored._condition:
         assert restored._condition.wait_for(lambda: not restored._scope_index_needed, timeout=5)
-    assert len(rebuilt) == 3 and all(worker != save_thread for worker in rebuilt)
+    # The failed build, one batch and the ready mark make three; a save that lands mid-build, or a batch
+    # that outlasts its work deadline, adds a further pass, so the count is a floor.
+    assert len(rebuilt) >= 3 and all(worker != save_thread for worker in rebuilt)
     with write_intake._store(vault, mode="read") as database:
         assert write_intake.write_intake_access.indexed(database)
     for marker in range(968, 971):

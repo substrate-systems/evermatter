@@ -1,5 +1,5 @@
 {
-  "client": "Claude Code and claude.ai connectors",
+  "client": "Claude Code and claude.ai; the size and file-type limits hold only for a connector the client scans",
   "source": {
     "url": "https://code.claude.com/docs/en/mcp",
     "section": "MCP skill limitations",

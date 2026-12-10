@@ -700,13 +700,16 @@ def test_the_same_arguments_recorded_under_another_command_clear_nothing(
 
 
 def _wait_for_recorded_call(vault: Path) -> None:
-    """The drainer records a failed save's call just after it publishes the failure; a resend that beats it would
-    queue behind the drainer's own count, not apply."""
+    """The drainer records a failed save's call just after it publishes the failure, and recounts its open saves
+    only after the whole apply returns; a resend before that recount would queue behind the stale count, not apply."""
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         with sqlite3.connect(write_intake.store_path(vault)) as conn:
-            if conn.execute("SELECT 1 FROM intake WHERE state = 'failed' AND resend_digest IS NOT NULL").fetchone():
-                return
+            recorded = conn.execute(
+                "SELECT 1 FROM intake WHERE state = 'failed' AND resend_digest IS NOT NULL").fetchone()
+        drainer = write_intake.drainer_for(vault)
+        if recorded and (drainer is None or not drainer.has_backlog()):
+            return
         time.sleep(0.05)
     raise AssertionError("the failed save never recorded its call")
 
