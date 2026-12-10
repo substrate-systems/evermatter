@@ -565,9 +565,11 @@ def test_a_second_save_of_a_kept_file_answers_already_saved_as_the_kept_page(upl
     with principal.request_scope(upload_env[1]):
         recovered = server_transfer._record_send_outcome(upload_env[0], status_name, 201, {
             "diagnostics": {"save": {"state": "kept", "code": "MUTATION_BUSY"}},
-        }, title_requested=True)
-    assert recovered["outcome"] == sentence
-    assert server_transfer._saved_answer(recovered)["diagnostics"] == named
+        })
+    released = server_transfer._project_saved_receipt(upload_env[0], upload_env[1], recovered,
+                                                       title_requested=True, recheck=True)
+    assert released["outcome"] == sentence
+    assert server_transfer._saved_answer(released)["diagnostics"] == named
     from evermatter.governance import egress
     from evermatter.governance.policy import DISCLOSURE_MAX, DISCLOSURE_MIN
 
@@ -577,9 +579,12 @@ def test_a_second_save_of_a_kept_file_answers_already_saved_as_the_kept_page(upl
     with principal.request_scope(upload_env[1]):
         withheld = server_transfer._record_send_outcome(upload_env[0], status_name, 201, {
             "diagnostics": {"save": {"state": "kept", "code": "MUTATION_BUSY"}},
-        }, title_requested=True)
-    assert withheld["outcome"] == "Already saved; this save's title and details were not added."
-    assert server_transfer._saved_answer(withheld)["diagnostics"] == {
+        })
+    assert withheld["diagnostics"]["receipt"]["page"] == kept_page
+    released = server_transfer._project_saved_receipt(upload_env[0], upload_env[1], withheld,
+                                                       title_requested=True, recheck=True)
+    assert released["outcome"] == "Already saved; this save's title and details were not added."
+    assert server_transfer._saved_answer(released)["diagnostics"] == {
         "status": status_name, "state": "already_stored",
     }
     status = _status(upload_env, status_name)
@@ -813,8 +818,9 @@ def test_head_and_get_report_the_same_uncertain_save_after_parts_commit(
     assert head.headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_UNKNOWN
 
 
+@pytest.mark.parametrize("expires", [False, True])
 def test_a_busy_parts_save_with_pinned_bytes_reports_how_to_retry(
-        upload_env, monkeypatch, managers):  # noqa: F811
+        upload_env, monkeypatch, managers, expires):  # noqa: F811
     from evermatter import write_intake_pins
 
     vault, *_ = upload_env
@@ -827,6 +833,7 @@ def test_a_busy_parts_save_with_pinned_bytes_reports_how_to_retry(
     opened = _open_session(upload_env, _ticket(issued), len(payload), payload=payload)
     assert opened.status_code == 201, opened.text
     url = opened.headers["Location"]
+    session_id = url.rsplit("/", 1)[-1]
     secret = opened.headers[upload_sessions.SECRET_HEADER]
     headers = {upload_sessions.SECRET_HEADER: secret, "Tus-Resumable": upload_sessions.TUS_VERSION}
 
@@ -839,7 +846,7 @@ def test_a_busy_parts_save_with_pinned_bytes_reports_how_to_retry(
                 assert part.status_code == 204, part.text
                 # Reading the session over HTTP triggers a retry. Wait for the worker's parked state first.
                 for _ in range(300):
-                    session = upload_sessions.open_session(vault, url.rsplit("/", 1)[-1], secret)
+                    session = upload_sessions.open_session(vault, session_id, secret)
                     if session.record["state"] == upload_sessions.RETRYABLE:
                         break
                     await asyncio.sleep(0.1)
@@ -851,6 +858,18 @@ def test_a_busy_parts_save_with_pinned_bytes_reports_how_to_retry(
                     waiting = _status(upload_env, issued["diagnostics"]["status"])
                 assert waiting["state"] == "waiting", waiting
                 assert "run the same send line" in waiting["retry"]
+                assert "kept_as" not in waiting
+                if expires:
+                    # The intake pin remains after the parts session drops its own copy.
+                    with monkeypatch.context() as elapsed:
+                        elapsed.setattr(upload_sessions, "_now", lambda: float(session.record["expires"]) + 1)
+                        with pytest.raises(upload_sessions.SessionError) as gone:
+                            upload_sessions.open_session(vault, session_id, secret)
+                    assert gone.value.code == "UPLOAD_SESSION_EXPIRED"
+                    kept = _status(upload_env, issued["diagnostics"]["status"])
+                    assert kept["state"] == "kept" and kept["kept_as"], kept
+                    assert "retry" not in kept and pins[0].read_bytes() == payload
+                    return
             for _ in range(300):
                 saved = await client.get(url, headers=headers)
                 if saved.headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_SAVED:
@@ -859,8 +878,9 @@ def test_a_busy_parts_save_with_pinned_bytes_reports_how_to_retry(
             pytest.fail(f"The released save did not finish: {saved.text}")
 
     asyncio.run(send_and_read())
-    assert _status(upload_env, issued["diagnostics"]["status"])["state"] == "saved"
-    assert len(_stored(vault, payload)) == 1
+    if not expires:
+        assert _status(upload_env, issued["diagnostics"]["status"])["state"] == "saved"
+        assert len(_stored(vault, payload)) == 1
 
 
 @pytest.mark.parametrize("lane", ["source", "evidence"])

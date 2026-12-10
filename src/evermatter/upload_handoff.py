@@ -185,7 +185,7 @@ def status_name(ticket_key: str) -> str:
 
 
 _STATUS_LOCK_SECONDS = 5
-#: The states of an upload in parts that has kept nothing yet; only these settle when its session ends.
+#: The states of an upload in parts that can still change when its session ends.
 _UNSETTLED = ("arriving", "waiting")
 #: The states that end a destination status; a write of one waits for the status lock until it lands.
 _FINAL_STATES = frozenset({"saved", "kept", "held", "failed", "refused", "unknown"})  # nosemgrep: ep-word-set -- this module's own closed status states, listed in the spec.
@@ -360,14 +360,16 @@ def extend_status(vault_root: Path, name: str, until: float) -> None:
 
 
 def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: str) -> None:
-    """Settle a status that still reads arriving or waiting when its upload in parts ends with nothing kept.
+    """Settle a status that still reads arriving or waiting when its parts session ends.
 
-    A status that already names an outcome keeps it, so a late cancellation never hides a saved file.
+    If the save kept the file in intake, the pin survives the session and its reference stays available.
     """
     def settled(record: dict) -> dict | None:
         if record.get("state") not in (*_UNSETTLED, "not_received"):
             return None
         kept = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
+        if kept.get("kept_as"):
+            return {**kept, "state": "kept"}
         return {**kept, "state": state, "code": code, "reason": reason}
 
     _change_status(vault_root, name, settled, terminal=True)
@@ -388,7 +390,7 @@ def wait_for_save(vault_root: Path, name: str, *, code: str, reason: str) -> Non
                  "including after a restart." if upload_sessions.retries_itself(code) else
                  f"Once the cause is resolved, {action} to retry the save. The server keeps every byte "
                  "until the upload expires.")
-        return {**{key: value for key, value in record.items() if key not in _UNSAVED_FIELDS},
+        return {**{key: value for key, value in record.items() if key not in ("next", "file")},
                 "state": "waiting", "code": code, "reason": reason, "retry": retry}
 
     _change_status(vault_root, name, waiting)
@@ -478,6 +480,14 @@ def refused_ticket_sentence(vault_root: Path, token: str) -> str:
 
 
 def read_status(vault_root: Path, name: object) -> dict:
+    """Release an upload status and its receipt under the caller's current disclosure decision."""
+    status = _status_record(vault_root, name)
+    if status.get("state") == "saved" and "receipt" in status:
+        status["receipt"], _ = visible_saved_receipt(vault_root, status["receipt"], record=False)
+    return status
+
+
+def _status_record(vault_root: Path, name: object) -> dict:
     """The bound session's view of one upload ticket's state, or the one shared not-found answer.
 
     Unknown, expired and other sessions' records answer identically, so a foreign session learns
@@ -508,9 +518,9 @@ def read_status(vault_root: Path, name: object) -> dict:
             if settled.get("state") == "saved":
                 record = {key: value for key, value in record.items() if key not in _UNSAVED_FIELDS}
             record = {**record, **settled}
-            if record.get("state") == "saved" and "receipt" in record:
-                record["receipt"], _ = visible_saved_receipt(vault_root, record["receipt"], record=False)
             hidden = ("binding", "expires", "ticket_expires", "hold_expires", "replay", "save_bound")
+            if record.get("state") == "waiting":
+                hidden += ("kept_as",)
             answer = {"status": name, **{key: value for key, value in record.items() if key not in hidden}}
             if record.get("state") == "held" and "hold_expires" in record:
                 # The store cannot see a later save of the hold, so it shows the hold's window, not a guess.

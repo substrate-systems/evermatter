@@ -832,7 +832,6 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
         raise upload_sessions.CommitFailed(exc.code, exc.reason, retryable=retryable) from exc
     if status is None:
         return handle
-    title_requested = bool(target.get("save", {}).get("arguments", {}).get("title"))
     try:
         if "save" in target:
             saved = _save_bound_on_arrival(vault_root, handle, target["save"], status,
@@ -854,13 +853,23 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
             and upload_sessions.retries_itself(str(save_reply.get("code")))):
         if save_reply.get("state") == "kept":
             # A concurrent redeem may have saved. Leave the arrival state open for the parked session's wait.
-            current = upload_handoff.read_status(vault_root, status)
-            if recovered := _saved_send_outcome(vault_root, status, current, title_requested=title_requested):
-                return recovered
+            current = upload_handoff._status_record(vault_root, status)  # noqa: SLF001 - save the unfiltered receipt
+            if recovered := _saved_send_outcome(status, current):
+                return _held_session_recovery(vault_root, target, recovered)
         raise upload_sessions.CommitFailed(
             str(save_reply["code"]), str(save_reply.get("reason") or "the save could not be preserved yet"),
             retryable=True)
-    return _record_send_outcome(vault_root, status, 201, saved, title_requested=title_requested) or saved
+    recovered = _record_send_outcome(vault_root, status, 201, saved)
+    return _held_session_recovery(vault_root, target, recovered) if recovered else saved
+
+
+def _held_session_recovery(vault_root: Path, target: Mapping, recovered: dict) -> dict:
+    if "save" in target:
+        # A save-bound session releases its cached receipt on each GET.
+        return recovered
+    # Older destination tickets have no per-GET receipt projection.
+    return _project_saved_receipt(vault_root, principal_module.effective_principal(), recovered,
+                                  title_requested=False, recheck=True)
 
 
 def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager: Any, preserve_module: Any) -> dict:
@@ -1250,7 +1259,7 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     if bound and name is not None and not restored:
         with principal_module.request_scope(ticket["principal"]):
             if recovered := await run_in_threadpool(
-                    _record_send_outcome, vault_root, name, status, body, title_requested=title_requested):
+                    _record_send_outcome, vault_root, name, status, body):
                 status, body, headers = 201, recovered, {}
     if status != 201:
         # A save-bound ticket's remedy is the save call again; a `destination` ticket's is upload_files.
@@ -1264,10 +1273,13 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
         # committed save, 202 for a file held, kept or of unknown outcome.
         status = 202
     response_headers = dict(headers)
+    if status == 201 and ("save" in ticket or recovered is not None):
+        body = await run_in_threadpool(
+            _project_saved_receipt, vault_root, ticket["principal"], body, title_requested=title_requested,
+            recheck=recovered is not None,
+        )
     if status == 201 and "save" in ticket:
-        body = (_saved_answer(body) if recovered else await run_in_threadpool(
-            _saved_ticket_answer, vault_root, ticket["principal"], body, title_requested=title_requested,
-        ))
+        body = _saved_answer(body)
         if not cloud_cell.is_cloud_issuer_family(ticket["principal"].issuer_family):
             response_headers[upload_handoff.RECEIPT_HEADER] = _receipt_header(body)
     if "save" in ticket and cloud_cell.is_cloud_issuer_family(ticket["principal"].issuer_family):
@@ -1309,8 +1321,8 @@ def _receipt_header(body: Mapping[str, Any]) -> str:
     return json.dumps(body["diagnostics"], ensure_ascii=True, separators=(",", ":"))
 
 
-def _saved_ticket_answer(vault_root: Path, who: principal_module.RequestPrincipal,
-                         saved: Mapping[str, Any], *, title_requested: bool, recheck: bool = False) -> dict:
+def _project_saved_receipt(vault_root: Path, who: principal_module.RequestPrincipal,
+                           saved: dict, *, title_requested: bool, recheck: bool = False) -> dict:
     """Disclose the receipt separately from the private save record."""
     from .client_artifacts import reused_copy
 
@@ -1318,13 +1330,12 @@ def _saved_ticket_answer(vault_root: Path, who: principal_module.RequestPrincipa
     receipt = diagnostics.get("receipt")
     with principal_module.request_scope(who):
         if isinstance(receipt, Mapping) and reused_copy(receipt):
-            return _saved_answer(_reused_upload_answer(vault_root, receipt, diagnostics["status"],
-                                                       title_requested=title_requested))
+            return _reused_upload_answer(vault_root, receipt, diagnostics["status"], title_requested=title_requested)
         if recheck:
             receipt, _ = upload_handoff.visible_saved_receipt(vault_root, receipt)
             outcome = saved["outcome"] if receipt else "Saved the file."
             saved = {"outcome": outcome, "diagnostics": {**diagnostics, "receipt": receipt}}
-    return _saved_answer(saved)
+    return saved
 
 
 def _upload_response(body: dict, *, status: int = 200, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -1355,8 +1366,7 @@ def _bound_verdict(save: object) -> str:
     return upload_sessions.STATE_HELD
 
 
-def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict, *,
-                         title_requested: bool = False) -> dict | None:
+def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict) -> dict | None:
     """Publish the send outcome and return a saved reply if redemption already kept its file."""
     details = body.get("diagnostics") if isinstance(body.get("diagnostics"), dict) else body
     save = details.get("save")
@@ -1381,18 +1391,14 @@ def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict, *
         if isinstance(save.get("diagnostics"), Mapping):
             fields["diagnostics"] = save["diagnostics"]
     published = upload_handoff.update_status(vault_root, name, **fields)
-    return _saved_send_outcome(vault_root, name, published, title_requested=title_requested)
+    return _saved_send_outcome(name, published)
 
 
-def _saved_send_outcome(vault_root: Path, name: str, status: Mapping | None, *, title_requested: bool) -> dict | None:
-    from .client_artifacts import reused_copy
-
+def _saved_send_outcome(name: str, status: Mapping | None) -> dict | None:
+    """Keep the internal receipt whole until the send or the session read releases it."""
     if status is None or status.get("state") != "saved":
         return None
     receipt = status.get("receipt", "pending")
-    if isinstance(receipt, Mapping) and reused_copy(receipt):
-        return _reused_upload_answer(vault_root, receipt, name, title_requested=title_requested)
-    receipt, _ = upload_handoff.visible_saved_receipt(vault_root, receipt)
     return {"outcome": "Saved the file.", "diagnostics": {"receipt": receipt, "status": name}}
 
 
@@ -2500,9 +2506,10 @@ async def _serve_upload_session(
         if (headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_SAVED and who is not None
                 and bound_save is not None and isinstance(view.get("receipt"), Mapping)):
             answer = await run_in_threadpool(
-                _saved_ticket_answer, vault_root, who, view["receipt"],
+                _project_saved_receipt, vault_root, who, view["receipt"],
                 title_requested=bool(bound_save["arguments"].get("title")), recheck=True,
             )
+            answer = _saved_answer(answer)
             outcome = answer["outcome"]
             view = {**view, "outcome": outcome, "receipt": answer}
             if not cloud:

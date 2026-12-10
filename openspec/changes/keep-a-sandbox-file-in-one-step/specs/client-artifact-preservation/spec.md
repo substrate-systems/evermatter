@@ -165,6 +165,12 @@ A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-Sta
 - **WHEN** a parts send's arrival save is refused or its outcome is uncertain
 - **THEN** the header reads `held` or `unknown`, never `failed`, and the sender prints the save's sentence and then the `status` read
 
+#### Scenario: An expired parts session has a kept save
+
+- **WHEN** the server keeps a parked save's file in intake
+- **THEN** its upload status reads `waiting` with the retry step while the parts session lives
+- **AND** if the parts session expires before the save completes, the upload status reads `kept` and names the kept save
+
 #### Scenario: A saved parts read has no readable outcome
 
 - **WHEN** a session read carries `saved` and its outcome is unreadable
