@@ -9,8 +9,8 @@ text with set lookups, with the matches of the alternation pattern of every
 alias that it replaces.
 
 A background owner can publish the census as a base. Writers and file
-events then add the aliases of each new file to an overlay, so a request
-reads the base and the overlay and lists no directory. The overlay only
+events then add the aliases of each new file to an overlay. A request reads
+both and checks directory entries only to settle equivalent spellings. The overlay only
 adds names: a removed name stays until a rebuilt base proves the removal,
 because a removed longer alias could expose a shorter withheld name inside
 it. Without a published base a request walks the vault, as it always did.
@@ -38,7 +38,15 @@ from re._casefix import _EXTRA_CASES as _SRE_EXTRA_CASES
 from types import MappingProxyType
 from urllib.parse import unquote
 
-from .. import context_refs, foreground_priority, held_fs, originals, request_budget, vault
+from .. import (
+    context_refs,
+    foreground_priority,
+    held_fs,
+    obsidian_links,
+    originals,
+    request_budget,
+    vault,
+)
 from ..kbdir import (
     managed_join,
     managed_root_key,
@@ -325,7 +333,7 @@ def _alias_table(rows: Mapping[str, list[str]]) -> Mapping[str, tuple[str, ...]]
 
 
 def add_alias(table: dict[str, list[str]], alias: str, rel: str) -> None:
-    rows = table.setdefault(alias.casefold(), [])
+    rows = table.setdefault(held_fs.vault_name_key(alias), [])
     if rel not in rows:
         rows.append(rel)
 
@@ -572,6 +580,14 @@ class CensusView:
     def stems(self, key: str) -> tuple[str, ...]:
         rows = self.base.by_stem.get(key, ())
         return rows if self.overlay is None else _joined(rows, self.overlay.by_stem.get(key, ()))
+
+    def link_group(self, key: str, *, markdown: bool) -> tuple[str, ...]:
+        # A link keeps an attachment's full name and uses a Markdown page's basename.
+        visible = obsidian_links.visible if markdown else obsidian_links.visible_attachment
+        return tuple(
+            path for path in _joined(self.names(key), self.stems(key))
+            if visible(path) and obsidian_links.basename_key(path) == key
+        )
 
     @property
     def literals(self) -> tuple[LiteralAliases, ...]:
@@ -903,7 +919,7 @@ def _note(
                 if created:
                     # The old base can know a name that this walk did not see.
                     # Keep an acknowledged recreation across the pending swap.
-                    if not feed.rebuilding and relative in known.get(relative.casefold(), ()):
+                    if not feed.rebuilding and relative in known.get(held_fs.vault_name_key(relative), ()):
                         continue
                     if relative not in feed.added:
                         feed.version += 1
@@ -938,48 +954,103 @@ def note_touched(vault_root: Path, paths: Iterable[os.PathLike[str] | str]) -> N
     _note(vault_root, paths, created=False)
 
 
-def _probe_failed(error: held_fs.HeldFsError | None) -> str:
-    # A missing leaf, a non-file leaf (a link or a directory) and a malformed
-    # path are not a file. Any other refusal leaves the question open.
-    return "absent" if error is not None and error.code in {"MISSING", "UNSAFE_PATH"} else "unknown"
-
-
-def _probe(vault_root: Path, relative: str) -> str:
-    """`file`, `absent` or `unknown` for one vault-relative path, through retained handles."""
+@contextmanager
+def _hold_spelling(
+    vault_root: Path, relative: str,
+) -> Iterator[tuple[held_fs.HeldFilesystem, held_fs.HeldDirectory, held_fs.HeldFile]]:
     parent_path, _, leaf = relative.rpartition("/")
+    with held_fs.acquire(vault_root).require() as fs, fs.parent(parent_path or ".").require() as parent:
+        with fs.file(parent, leaf).require() as file:
+            yield fs, parent, file
+
+
+@dataclass(frozen=True, slots=True)
+class _OpenedFile:
+    spelling: str
+    identity: held_fs.StableIdentity
+
+
+def _probe(vault_root: Path, relative: str) -> _OpenedFile | str:
+    """The held entry and its verified spelling, or an absent or unknown entry."""
+    request_budget.checkpoint()
     try:
-        acquired = held_fs.acquire(Path(vault_root))
-        if not acquired.ok:
-            return _probe_failed(acquired.error)
-        with acquired.require() as filesystem:
-            parent = filesystem.parent(parent_path or ".")
-            if not parent.ok:
-                return _probe_failed(parent.error)
-            with parent.require() as directory:
-                found = filesystem.file(directory, leaf)
-                if not found.ok:
-                    return _probe_failed(found.error)
-                with found.require():
-                    return "file"
-    except (OSError, held_fs.HeldFsError):
+        with _hold_spelling(vault_root, relative) as (fs, parent, file):
+            try:
+                actual = fs.relative_spelling(file).require()
+                fs.validate_directory(parent, require_name="/" in relative).require()
+            except (OSError, held_fs.HeldFsError):
+                return "unknown"
+            if held_fs.vault_name_key(actual) != held_fs.vault_name_key(relative):
+                return "unknown"
+            return _OpenedFile(actual, file.identity)
+    except held_fs.HeldFsError as error:
+        # A non-file leaf or malformed spelling names no file. An I/O refusal leaves it unknown.
+        return "absent" if error.code in {"MISSING", "UNSAFE_PATH"} else "unknown"
+    except OSError:
         return "unknown"
+    finally:
+        request_budget.checkpoint()
 
 
-def direct_paths(vault_root: Path, token: str) -> tuple[str, ...]:
-    """The vault paths that a path-shaped token names on disk, by one no-follow check each.
+def directory_spelling(vault_root: Path, relative: str) -> str | None:
+    """The spelling of the directory the configured path actually opens."""
+    request_budget.checkpoint()
+    try:
+        with held_fs.acquire(vault_root).require() as fs, fs.parent(relative).require() as directory:
+            actual = fs.relative_spelling(directory).require()
+            fs.validate_directory(directory).require()
+            return actual if held_fs.vault_name_key(actual) == held_fs.vault_name_key(relative) else None
+    except (OSError, held_fs.HeldFsError):
+        return None
 
-    The token is vault-relative, or relative to the knowledge base folder. A
-    path that cannot be ruled out, such as an unreadable one, counts as
-    present, because a gate that misses a withheld name leaks it. A file that
-    the check finds joins the overlay, so the next request resolves it.
+
+@dataclass(frozen=True, slots=True)
+class DiskMatches:
+    paths: tuple[str, ...]
+    retired: frozenset[str]
+
+
+def stored_paths(vault_root: Path, paths: set[str]) -> frozenset[str]:
+    from ..vault_store import read
+
+    if not paths:
+        return frozenset()
+    # A store commit can add a name to the overlay before any file holds it. Check the same store revision as release.
+    with read.snapshot(vault_root, holder="artifact-census") as view:
+        return view.held_pages(paths).union(view.binary_records(paths))
+
+
+def direct_paths(
+    vault_root: Path, candidates: tuple[str, ...], indexed_paths: Callable[[str], Iterable[str]],
+) -> DiskMatches | None:
+    """Check the exact vault-relative names chosen by the resolver.
+
+    A candidate that cannot be ruled out leaves the result unknown. The overlay and
+    the release check both use each held file's actual spelling. A new exact
+    name can retire a disappeared equivalent once the gate rules out store ownership.
     """
-    candidates = tuple(dict.fromkeys((token, managed_join(token))))
-    outcomes = {relative: _probe(vault_root, relative) for relative in candidates}
-    present = tuple(relative for relative, outcome in outcomes.items() if outcome != "absent")
-    note_created(
-        vault_root, [relative for relative, outcome in outcomes.items() if outcome == "file"]
-    )
-    return present
+    present, created = [], []
+    retired: set[str] = set()
+    for relative in candidates:
+        outcome = _probe(vault_root, relative)
+        if outcome == "absent":
+            continue
+        if not isinstance(outcome, _OpenedFile):
+            return None
+        key = held_fs.vault_name_key(relative)
+        indexed = tuple(path for path in indexed_paths(key) if held_fs.vault_name_key(path) == key)
+        if outcome.spelling not in indexed:
+            created.append(outcome.spelling)
+        for old in indexed:
+            if old == outcome.spelling:
+                continue
+            previous = outcome if old == relative else _probe(vault_root, old)
+            # A second hard-link entry has a different spelling even when the file identity matches.
+            if previous == "absent" or previous == outcome:
+                retired.add(old)
+        present.append(outcome.spelling)
+    note_created(vault_root, created)
+    return DiskMatches(tuple(dict.fromkeys(present)), frozenset(retired))
 
 
 def with_path_spans(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:

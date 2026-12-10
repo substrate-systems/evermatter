@@ -59,6 +59,7 @@ FILE_OPEN = 1
 FILE_CREATE = 2
 FILE_OPEN_IF = 3
 OPEN_EXISTING = 3  # Win32 disposition for CreateFileW, separate from NtCreateFile.
+VOLUME_NAME_NT = 2  # GetFinalPathNameByHandleW with FILE_NAME_NORMALIZED (zero).
 FILE_DIRECTORY_FILE = 0x00000001
 FILE_NON_DIRECTORY_FILE = 0x00000040
 FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020
@@ -191,6 +192,7 @@ if os.name == "nt":  # pragma: no cover - executed by windows-latest
     GetFileInformationByHandle = ctypes.windll.kernel32.GetFileInformationByHandle
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     CreateFileW = _kernel32.CreateFileW
+    GetFinalPathNameByHandleW = _kernel32.GetFinalPathNameByHandleW
     CloseHandle = ctypes.windll.kernel32.CloseHandle
     FlushFileBuffers = _kernel32.FlushFileBuffers
 
@@ -248,6 +250,8 @@ if os.name == "nt":  # pragma: no cover - executed by windows-latest
         c_void_p,
     ]
     CreateFileW.restype = c_void_p
+    GetFinalPathNameByHandleW.argtypes = [c_void_p, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    GetFinalPathNameByHandleW.restype = wintypes.DWORD
     CloseHandle.argtypes = [c_void_p]
     CloseHandle.restype = wintypes.BOOL
     FlushFileBuffers.argtypes = [c_void_p]
@@ -261,6 +265,7 @@ else:  # pragma: no cover - keeps Linux imports syntactically safe
     GetFileInformationByHandleEx = None
     GetFileInformationByHandle = None
     CreateFileW = None
+    GetFinalPathNameByHandleW = None
     CloseHandle = None
     FlushFileBuffers = None
 
@@ -376,6 +381,16 @@ def _identity(handle: int) -> StableIdentity:
 
 def _same_object(left: StableIdentity, right: StableIdentity) -> bool:
     return (left.device, left.inode, left.kind) == (right.device, right.inode, right.kind)
+
+
+def _handle_version(descriptor: int, identity: StableIdentity, *, size: int | None = None) -> FileVersion:
+    assert GetFileInformationByHandleEx is not None
+    info = FILE_BASIC_INFO()
+    if not GetFileInformationByHandleEx(_native(descriptor), FILE_BASIC_INFO_CLASS, byref(info), sizeof(info)):
+        raise OSError("FileBasicInfo is unavailable")
+    # ChangeTime detects ordinary writes and metadata changes to the opened entry.
+    return FileVersion(identity, os.fstat(descriptor).st_size if size is None else size,
+                       _unix_ns(info.LastWriteTime), _unix_ns(info.ChangeTime))
 
 
 def _unicode(name: str) -> tuple[UNICODE_STRING, object]:
@@ -622,16 +637,7 @@ class WindowsHeldFile(HeldFile):
 
     def version(self) -> FileVersion:
         self.check()
-        return self._version(self.identity)
-
-    def _version(self, identity: StableIdentity, *, size: int | None = None) -> FileVersion:
-        assert GetFileInformationByHandleEx is not None
-        info = FILE_BASIC_INFO()
-        if not GetFileInformationByHandleEx(_native(self.descriptor), FILE_BASIC_INFO_CLASS, byref(info), sizeof(info)):
-            raise OSError("FileBasicInfo is unavailable")
-        # ChangeTime detects ordinary writes; a hostile host can explicitly alter these timestamps.
-        return FileVersion(identity, os.fstat(self.descriptor).st_size if size is None else size,
-                           _unix_ns(info.LastWriteTime), _unix_ns(info.ChangeTime))
+        return _handle_version(self.descriptor, self.identity)
 
     def retirement_state(self) -> HeldResult[FileRetirementState]:
         try:
@@ -648,7 +654,8 @@ class WindowsHeldFile(HeldFile):
             if info.Directory:
                 raise OSError(errno.ESTALE, "held allocation is not a file")
             identity = StableIdentity(current.device, current.inode, current.kind, int(info.NumberOfLinks))
-            return HeldResult(value=FileRetirementState(self._version(identity, size=int(info.EndOfFile)), bool(info.DeletePending)))
+            version = _handle_version(self.descriptor, identity, size=int(info.EndOfFile))
+            return HeldResult(value=FileRetirementState(version, bool(info.DeletePending)))
         except OSError as error:
             return HeldResult(error=_error(error))
 
@@ -657,6 +664,19 @@ class WindowsHeldFile(HeldFile):
             os.close(self.descriptor)
             os.close(self.parent_descriptor)
             self.closed = True
+
+
+def _normalized_name(descriptor: int) -> str:
+    assert GetFinalPathNameByHandleW is not None
+    handle = _native(descriptor)
+    buffer = create_unicode_buffer(260)
+    size = GetFinalPathNameByHandleW(handle, buffer, len(buffer), VOLUME_NAME_NT)
+    if size >= len(buffer):
+        buffer = create_unicode_buffer(size)
+        size = GetFinalPathNameByHandleW(handle, buffer, len(buffer), VOLUME_NAME_NT)
+    if not 0 < size < len(buffer):
+        raise OSError("the held file's normalized name is unavailable")
+    return buffer.value
 
 
 class WindowsHeldFilesystem(HeldFilesystem):
@@ -687,6 +707,18 @@ class WindowsHeldFilesystem(HeldFilesystem):
             raise OSError(errno.ESTALE, "held file is unavailable")
         file.check()
         return file
+
+    def relative_spelling(self, entry: HeldFile | HeldDirectory) -> HeldResult[str]:
+        try:
+            checked = self._check_directory(entry) if isinstance(entry, HeldDirectory) else self._check_file(entry)
+            root = _normalized_name(self.descriptor).rstrip("\\") + "\\"
+            path = _normalized_name(checked.descriptor)
+            checked.check()
+            if not checked.named or not path.startswith(root):
+                return HeldResult(error=HeldFsError("UNSAFE_PATH", "held file is outside the root"))
+            return HeldResult(value=path[len(root):].replace("\\", "/"))
+        except OSError as error:
+            return HeldResult(error=_error(error))
 
     def parent(
         self,
@@ -1193,6 +1225,13 @@ class WindowsHeldFilesystem(HeldFilesystem):
                 finally:
                     os.close(descriptor)
             return HeldResult(value=tuple(records))
+        except OSError as error:
+            return HeldResult(error=_error(error))
+
+    def directory_version(self, parent: HeldDirectory) -> HeldResult[FileVersion]:
+        try:
+            checked = self._check_directory(parent)
+            return HeldResult(value=_handle_version(checked.descriptor, checked.identity, size=0))
         except OSError as error:
             return HeldResult(error=_error(error))
 
