@@ -614,17 +614,17 @@ canary_patterns
 CANARY_PODS=0 CANARY_STREAMS=0 CANARY_UNREADABLE=0 CANARY_HITS=0 CANARY_FILES=0 CANARY_FILE_HITS=0
 cells=0
 while read -r namespace; do
-  case "$namespace" in exo-cell-*) cells=$((cells + 1)) ;; esac
+  case "$namespace" in exo-cell-* | evm-cell-*) cells=$((cells + 1)) ;; esac
   canary_hits "$namespace"
 done < <(op get namespaces -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' \
-  | grep -E '^exo-(cell-[a-z2-7]{16}|scratch-[a-z2-7]{16}-[0-9a-f]{8})$')
+  | grep -E '^((exo|evm)-cell-[a-z2-7]{16}|exo-scratch-[a-z2-7]{16}-[0-9a-f]{8})$')
 before=$CANARY_PODS
 canary_hits exomem-cloud app.kubernetes.io/name=cellctl
 cellctl=$((CANARY_PODS - before))
 before=$CANARY_PODS
 canary_hits exomem-cloud app.kubernetes.io/name=exomem-cloud-gateway
 gateway=$((CANARY_PODS - before))
-canary_file_hits 'exo-cell-*' 'exo-scratch-*' 'exomem-cloud_*'
+canary_file_hits 'exo-cell-*' 'evm-cell-*' 'exo-scratch-*' 'exomem-cloud_*'
 # Jobs are deleted with their pods 300 s after they finish, so the cluster
 # cannot list the ones whose logs are gone. The audit log records every Job
 # create at Metadata level; list those in cell and scratch namespaces since
@@ -635,7 +635,7 @@ test -r "$audit"
 jobs_listing=$(python3 - "$CANARY_WRITTEN_AT" "$audit" <<'PY'
 import glob, json, os, re, sys
 since, path = sys.argv[1][:19], sys.argv[2]
-scope = re.compile(r"^exo-(cell-[a-z2-7]{16}|scratch-[a-z2-7]{16}-[0-9a-f]{8})$")
+scope = re.compile(r"^((exo|evm)-cell-[a-z2-7]{16}|exo-scratch-[a-z2-7]{16}-[0-9a-f]{8})$")
 stem, ext = os.path.splitext(path)
 for name in sorted(glob.glob(f"{stem}-*{ext}")) + [path]:
   with open(name, encoding="utf-8", errors="replace") as log:
