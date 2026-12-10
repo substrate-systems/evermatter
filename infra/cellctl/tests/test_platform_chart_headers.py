@@ -2228,12 +2228,9 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
     listed = main.build_cluster_config()
     assert (listed.store_migration_cell_ids, listed.store_migration_fleet_default,
             listed.store_migration_rollback_cell_ids) == ((canary,), False, (rollback,))
-    for name, value in cellctl_env("--set", "cellctl.storeMigrationFleetDefault=true").items():
-        monkeypatch.setenv(name, value)
-    with pytest.raises(ValueError, match="fleet default"):
-        main.build_cluster_config()
+    # Helm refuses a true fleet default until task 7.5; test_store_migration.py keeps cellctl's own refusal.
     for value, bad in (("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
-                       ("storeMigrationRollbackCellIds", [canary, canary])):
+                       ("storeMigrationFleetDefault", True), ("storeMigrationRollbackCellIds", [canary, canary])):
         result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(bad)}")
         assert result.returncode != 0 and value in result.stderr, (value, result.stderr)
 
