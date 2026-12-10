@@ -75,6 +75,7 @@ class ListDirectoryResult:
     skipped: list[SkippedEntry] = field(default_factory=list)
     #: False when the caller deferred the owner's terminal egress pass (`release_pass=False`) and owes it on `entries`.
     released: bool = True
+    resume_after: tuple[int, str, str] | None = None
 
     def as_dict(self) -> dict:
         payload: dict = {
@@ -108,14 +109,13 @@ def entry_sort_key(entry_type: str, path: str) -> tuple[int, str, str]:
     return (0 if entry_type == "directory" else 1, path.lower(), path)
 
 
-def encode_cursor(listing: str, recursive: bool, last: DirectoryEntry) -> str:
+def encode_cursor(listing: str, recursive: bool, last: tuple[int, str, str]) -> str:
     """An opaque continuation after `last`, bound to one listing.
 
     It carries only a path the caller already received, so it is not signed: a
     forged cursor can only start this listing at another point of the folder.
     """
-    payload = {"v": 1, "path": listing, "recursive": recursive,
-               "after": list(entry_sort_key(last.type, last.path))}
+    payload = {"v": 1, "path": listing, "recursive": recursive, "after": list(last)}
     # ASCII escapes keep a name that is not valid UTF-8 encodable; it round-trips.
     raw = json.dumps(payload, separators=(",", ":")).encode("ascii")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
@@ -246,8 +246,9 @@ def _list_directory(
         )
 
     truncated = False
+    selected: list[tuple[str, str]] = []
 
-    def released(batch: list[str]) -> list[str]:
+    def released(batch: list[tuple[str, str]]) -> list[tuple[str, str]]:
         # The owner's leaf keeps everything (`keep` is None), yet the terminal
         # egress pass still drops tombstoned pages, and every entry while
         # governance fails closed. A cursor names the page's last entry, so the
@@ -255,17 +256,17 @@ def _list_directory(
         if keep is not None or not batch or not release_pass:
             return batch
         payload = egress.filter_withheld_entries(
-            vault_root, {"entries": [{"path": child_path(relative)} for relative in batch]}
+            vault_root, {"entries": [{"path": child_path(relative)} for relative, _ in batch]}
         )
         kept = {entry["path"] for entry in payload.get("entries") or ()}
-        return [relative for relative in batch if child_path(relative) in kept]
+        return [candidate for candidate in batch if child_path(candidate[0]) in kept]
 
     def page(candidates: list[tuple[str, str]]) -> list[str]:
         # One visible entry past the page decides `truncated`, so a page that
         # ends exactly at the last entry reports no further page.
-        nonlocal truncated
-        chosen: list[str] = []
-        batch: list[str] = []
+        nonlocal truncated, selected
+        chosen: list[tuple[str, str]] = []
+        batch: list[tuple[str, str]] = []
         want = limit + 1
         for relative_path, kind in sorted(
             candidates, key=lambda candidate: entry_sort_key(candidate[1], child_path(candidate[0]))
@@ -274,7 +275,7 @@ def _list_directory(
                 continue
             if not listed(relative_path, kind == "directory"):
                 continue
-            batch.append(relative_path)
+            batch.append((relative_path, kind))
             if len(batch) >= want:
                 kept = released(batch)
                 chosen.extend(kept)
@@ -288,7 +289,8 @@ def _list_directory(
                 want = max(limit + 1 - len(chosen), 2 * dropped)
         chosen.extend(released(batch))
         truncated = len(chosen) > limit
-        return chosen[:limit]
+        selected = chosen[:limit]
+        return [relative for relative, _ in selected]
 
     skipped: list[SkippedEntry] = []
 
@@ -330,9 +332,18 @@ def _list_directory(
             allowed = {entry["path"] for entry in payload["entries"]}
             skipped = [entry for entry in skipped if entry.path in allowed]
     skipped.sort(key=lambda entry: entry.path)
+    resume_after = None
+    if truncated:
+        # A page may end at an unreadable entry whose released name is in diagnostics.
+        visible = {entry.path for entry in entries} | {entry.path for entry in skipped}
+        resume_after = next(
+            (entry_sort_key(kind, child_path(relative)) for relative, kind in reversed(selected)
+             if child_path(relative) in visible),
+            None,
+        )
     return ListDirectoryResult(
         path=rel_path, entries=entries, truncated=truncated, skipped=skipped,
-        released=release_pass or keep is not None or limit is None,
+        released=release_pass or keep is not None or limit is None, resume_after=resume_after,
     )
 
 

@@ -67,6 +67,42 @@ def test_a_page_that_ends_at_the_last_entry_reports_no_further_page(vault: Path)
     assert page["next_cursor"] is None
 
 
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="requires POSIX read permissions")
+def test_an_unreadable_selected_entry_does_not_hide_the_next_page(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from evermatter import reserved_paths
+    from evermatter.governance.principal import library_scope
+
+    _write_notes(vault, ["a-open", "b-open"])
+    locked = vault / _BULK / "a-open.md"
+    list_tree = reserved_paths.list_generic_tree
+
+    def list_after_permissions_change(root, path, *, select, **kwargs):
+        def lock_after_selection(candidates):
+            chosen = select(candidates)
+            locked.chmod(0)
+            return chosen
+
+        return list_tree(root, path, select=lock_after_selection, **kwargs)
+
+    try:
+        with monkeypatch.context() as patch, library_scope():
+            patch.setattr(reserved_paths, "list_generic_tree", list_after_permissions_change)
+            first = commands.op_browse_memory(vault, path=_BULK, mode="list", limit=1)
+    finally:
+        locked.chmod(0o644)
+
+    assert first["entries"] == []
+    assert [entry["name"] for entry in first["diagnostics"]["skipped_entries"]] == [locked.name]
+    assert first["truncated"] is True
+    assert first["next_cursor"]
+
+    with library_scope():
+        second = commands.op_browse_memory(vault, path=_BULK, mode="list", limit=1, cursor=first["next_cursor"])
+
+    assert _paths(second) == [f"{_BULK}/b-open.md"]
+    assert second["next_cursor"] is None
+
+
 def test_a_cursor_from_another_listing_is_refused(vault: Path) -> None:
     _write_notes(vault, ["one", "two", "three"])
     cursor = commands.op_browse_memory(vault, path=_BULK, mode="list", limit=1)["next_cursor"]

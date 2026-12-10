@@ -6688,8 +6688,8 @@ def _list_directory_payload(
     if limit is not None:
         payload["truncated"] = result.truncated
         payload["next_cursor"] = (
-            list_directory_module.encode_cursor(listing, recursive, result.entries[-1])
-            if result.truncated and result.entries else None
+            list_directory_module.encode_cursor(listing, recursive, result.resume_after)
+            if result.resume_after is not None else None
         )
     return payload
 

@@ -431,7 +431,7 @@ filename style, which is `title` unless the environment or the vault configures
 ### Requirement: Entity Creation Refuses A Filename Clash
 
 Entity creation SHALL refuse a name when the destination folder already holds a
-leaf that equals the derived name after case folding and NFC normalisation. The
+leaf that equals the derived name after case folding and NFKC normalisation. The
 refusal SHALL be `ENTITY_EXISTS`, SHALL name the page that holds the name, and
 SHALL leave that page unchanged. A refusal because another entity holds the title
 or an alias SHALL name that entity too. An agent on the public tool shape SHALL see
@@ -441,6 +441,13 @@ each such page named by its title and `id`, never by its storage path.
 
 - **GIVEN** an entity named `Orbit Lab` exists
 - **WHEN** an entity named `orbit lab?` is created in the same folder
+- **THEN** the call is refused with `ENTITY_EXISTS`
+- **AND** the existing page's bytes are unchanged
+
+#### Scenario: An existing compatibility spelling holds the entity filename
+
+- **GIVEN** an entity file named `Orbit （Lab）.md` exists
+- **WHEN** an entity named `Orbit (Lab)` is created in the same folder
 - **THEN** the call is refused with `ENTITY_EXISTS`
 - **AND** the existing page's bytes are unchanged
 

@@ -2,7 +2,7 @@
 
 ### Requirement: Case-Insensitive Collision Detection
 
-Evermatter SHALL detect a collision within a folder by case folding and NFKC normalisation before writing. A `nested` vault SHALL number the new file through the mechanism the `slug` style uses. A `title` name in a `root` vault follows the `vault-layout` requirement "Derived names are unique across the vault" and its numbering rule.
+Evermatter SHALL detect a collision within a folder by case folding and NFKC normalisation before writing. A `nested` vault SHALL number the new file through the mechanism the `slug` style uses. A `title` name in a `root` vault follows the `vault-layout` requirement "Derived names are unique across the vault" and its numbering rule. Entity creation follows "Entity Creation Refuses A Filename Clash" for a filename already held in the destination folder.
 
 #### Scenario: Titles differing only by case do not overwrite each other
 
