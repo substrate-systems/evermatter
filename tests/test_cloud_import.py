@@ -368,7 +368,7 @@ def test_length_limits_do_not_depend_on_the_filesystem(name: str) -> None:
     """A filesystem with longer limits than ext4 still gets the cell's limits."""
 
     with pytest.raises(ArchiveRefused) as caught:
-        cloud_import._relative_parts(name, 7)
+        cloud_import.member_parts(name, 7)
 
     assert (caught.value.code, caught.value.reason, caught.value.member_index) == (
         ARCHIVE_MEMBER_REFUSED,
@@ -379,7 +379,7 @@ def test_length_limits_do_not_depend_on_the_filesystem(name: str) -> None:
 
 def test_names_at_the_limits_are_accepted() -> None:
     component = "é" * 127 + "x"  # 255 bytes
-    assert cloud_import._relative_parts(f"./notes/{component}", 1) == ("notes", component)
+    assert cloud_import.member_parts(f"./notes/{component}", 1) == ("notes", component)
 
 
 def test_an_archive_cut_at_a_member_boundary_is_refused(tmp_path: Path) -> None:
