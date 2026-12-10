@@ -535,8 +535,8 @@ def test_the_extension_section_says_what_the_service_cannot_see(vault: Path, log
     limits = {
         "a client's own skills are invisible": ("own skill folder", "client's own"),
         "a cached copy is invisible": ("cached",),
-        "a read is not a use": ("not a use", "reads track uses"),
-        "no key reaches both a recall and a read": ("no key",),
+        "a read can happen without use": ("fetch the page without using", "not a use"),
+        "a read is not linked to the recall": ("no key", "join a read to a recall"),
     }
     missing = [limit for limit, words in limits.items() if not any(word in meaning for word in words)]
     assert missing == []

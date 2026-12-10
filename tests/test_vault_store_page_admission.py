@@ -305,6 +305,30 @@ def test_facts_stored_by_an_earlier_release_never_release_a_page_behind_repeated
         assert published_admission.admission_of(keep).decide_many([CLAIM])[CLAIM][0] is False
 
 
+def test_facts_from_before_the_merge_budget_cannot_admit_an_unreadable_header(stored, writer, monkeypatch):  # noqa: F811
+    from evermatter import vault as vault_module
+    from evermatter.governance import page_admission
+
+    restrict_external(stored, 'tags: ["secret"]')
+    merged = (
+        "\ndefaults: &defaults {mode: normal, label: example}\n"
+        "settings: {<<: *defaults, mark: checked}\n---"
+    )
+    body = PAGES[CLAIM].replace("\n---", merged, 1).encode()
+    with monkeypatch.context() as prior_reader:
+        prior_reader.setattr(page_admission, "FACTS_VERSION", 2)
+        write.commit(writer, put(CLAIM, body))
+        with request_scope(EXTERNAL), read.request_snapshot(stored):
+            keep = egress.edge_view(stored, egress.content_admission(stored, EXTERNAL))
+            assert published_admission.admission_of(keep).decide_many([CLAIM])[CLAIM][0] is True
+
+    monkeypatch.setattr(vault_module, "_YAML_MERGE_PAIRS", 3)
+    find_corpus.CACHE.clear()
+    with request_scope(EXTERNAL), read.request_snapshot(stored):
+        keep = egress.edge_view(stored, egress.content_admission(stored, EXTERNAL))
+        assert published_admission.admission_of(keep).decide_many([CLAIM])[CLAIM][0] is False
+
+
 def test_a_request_never_uses_facts_from_a_newer_commit(stored, writer):  # noqa: F811
     """A concurrent retag must neither widen the next request nor mix newer facts into an older snapshot."""
     restrict_external(stored, 'tags: ["secret"]')
@@ -379,13 +403,27 @@ def test_normalized_subject_has_a_versioned_stable_format(tmp_path):
         frontmatter={"exomem_id": "12345678-1234-4abc-8def-123456789abc", "type": "Note",
                      "project": "Coast", "projects": ["Harbour"], "tags": ["Sea"], "classes": ["Internal"]},
     )
-    assert page_admission.FACTS_VERSION == 2
+    assert page_admission.FACTS_VERSION == 3
     assert asdict(membership.markdown_subject(page)) == {
         "path": "Knowledge Base/Notes/Example.md",
         "refs": ("exomem://memory/12345678-1234-4abc-8def-123456789abc",),
         "projects": ("coast", "harbour"), "tags": ("sea",), "types": ("note",), "classes": ("internal",),
         "frontmatter_valid": True, "identity_valid": True,
     }
+
+
+@pytest.mark.parametrize("header", ["updated: 2026-02-30", "items: ["], ids=["constructor", "syntax"])
+def test_invalid_yaml_does_not_supply_simple_page_facts(tmp_path, header):
+    from evermatter import find_corpus
+    from evermatter.governance import page_admission
+
+    path = "Knowledge Base/Notes/Example.md"
+    body = f"---\ntitle: An example\n{header}\n---\n\nExample.\n".encode()
+    page = find_corpus.parse_page(tmp_path / path, 0, tmp_path, content=body, resolved_relative=path)
+
+    assert page is not None and not page.frontmatter_valid
+    assert page_admission.scope_reading(path, body, page) == (None, "unreadable_frontmatter")
+    assert not page_admission.simple_page(path, body, page)
 
 
 def test_bridges_tombstones_and_unnameable_callers_keep_scalar_answers(stored, writer, monkeypatch):  # noqa: F811

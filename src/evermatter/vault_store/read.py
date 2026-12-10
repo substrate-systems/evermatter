@@ -545,6 +545,17 @@ class StoreSnapshot:
             return {rel: sources[rel].body for rel in rels if rel in sources}
         return dict(self._each(rels, "path, body"))
 
+    def body_prefixes(self, rels: Iterable[str], max_bytes: int) -> Iterator[tuple[str, bytes]]:
+        """Yield at most ``max_bytes`` of each requested body from this pinned revision."""
+        limit = max(0, max_bytes)
+        addresses = self._each(rels, "path, store_rowid", source=self._trusted("store_pages_meta"))
+        for path, rowid in addresses:
+            request_budget.checkpoint()
+            # The native handle uses the trusted view's row address and stays on its pinned snapshot.
+            with self.connection.blobopen("store_pages", "body", rowid, readonly=True) as body:
+                prefix = body.read(limit)
+            yield path, prefix
+
     def _each(
         self, rels: Iterable[str], columns: str, *, source: str | None = None,
     ) -> Iterator[tuple]:

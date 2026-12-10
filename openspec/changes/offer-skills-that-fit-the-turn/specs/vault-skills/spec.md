@@ -2,7 +2,7 @@
 
 ### Requirement: Skills are served through the MCP skills extension
 
-To an unrestricted caller, the server SHALL declare the MCP skills extension and list each visible, live skill, 50 per page, with its `skill://<name>/SKILL.md` URI, frontmatter and folder-file manifest, each digest over the bytes served.
+To an unrestricted caller, the server SHALL declare the MCP skills extension and list each visible, live skill it can serve exactly, 50 per page, with its `skill://<name>/SKILL.md` URI, frontmatter and folder-file manifest, each digest over the bytes served.
 The served `SKILL.md` SHALL be the page, its frontmatter written from the listed values as JSON, then a trailer rendering its `skill` block. A restricted caller SHALL get an empty list; an unlisted skill or file SHALL read as not found.
 
 #### Scenario: A client lists an Evermatter skill
@@ -28,6 +28,31 @@ The served `SKILL.md` SHALL be the page, its frontmatter written from the listed
 #### Scenario: A new skill is listed without an install
 - **WHEN** an agent writes a new skill page and a client then sends `skills/list`
 - **THEN** the list holds the new skill
+
+### Requirement: A skill the extension cannot serve exactly is withheld alone and reported
+
+The skills extension SHALL withhold a skill with front matter it cannot serve or a released file it cannot read. It SHALL still list the caller's other eligible skills.
+Inspection SHALL report a front-matter problem or a file it cannot open once per skill. The finding SHALL name the reason and fix without quoting the front matter.
+
+#### Scenario: A skill whose front matter cannot be served exactly is withheld and reported
+- **WHEN** a live skill's front matter holds a value with no JSON spelling, a key beyond the YAML implicit key limit as written, or a credential the scrubber detects
+- **THEN** `skills/list` holds the owner's other skills but not that one, inspection reports it once with the reason and the fix, and the skill takes no place in the per-server count
+
+#### Scenario: An expanded header exceeds its budget
+- **WHEN** a skill's front matter exceeds the serving reader's input, nesting, or expansion budget, or has a cyclic alias
+- **THEN** the reader stops before constructing the front matter, the extension still lists the other eligible skills, and inspection reports the affected skill's front matter limit
+
+#### Scenario: An ordinary catalogue parse exceeds the merge budget
+- **WHEN** a skill header's YAML merges exceed the common reader's merge budget
+- **THEN** catalogue and lexical refresh continue with the other pages, the extension still lists the other eligible skills, and inspection reports the affected skill's front matter limit
+
+#### Scenario: A skill with a file the server cannot read is withheld and reported
+- **WHEN** the vault's file layer refuses to read one file of a live skill's folder
+- **THEN** `skills/list` holds the owner's other skills but not that one, and inspection reports it once, naming the file
+
+#### Scenario: A file changes during manifest construction
+- **WHEN** a released file moves or disappears while the extension reads it
+- **THEN** the extension tries that skill's folder again once, and inspection does not report a changed path as unreadable
 
 ### Requirement: The skills extension serves only what reaches full disclosure
 
@@ -55,7 +80,7 @@ It SHALL also report, each as an owner finding naming the limit and the fix, a d
 
 ### Requirement: A skill over a Claude client's limits is an owner finding
 
-Inspection SHALL report more live skills than the 100 a Claude client lists per server as an owner warning, leaving out of the count each skill the extension does not list for its name or its folder.
+Inspection SHALL warn when its estimate exceeds the client's limit of 100 skills per server. It SHALL exclude skills it finds unlistable by name, front matter, folder limits, or unreadable files.
 It SHALL report a skill over a scanned connector's limits — 100 KB a text file, 400 KB a skill, a refused file type — as owner information, naming the limit, that a server added with `claude mcp add` loads the skill, that recall and `read_page` still offer it, and the fix.
 
 #### Scenario: A skill over a scanned connector's limit is reported

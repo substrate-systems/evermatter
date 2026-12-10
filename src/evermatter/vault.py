@@ -8746,7 +8746,89 @@ class _DuplicateYamlKey(yaml.YAMLError):
     pass
 
 
-class _UniqueKeySafeLoader(_YAML_SAFE_LOADER):
+class FrontmatterWorkLimit(yaml.YAMLError):
+    """The YAML header exceeds a limit on the work required to read it."""
+
+
+# One extension list sends up to 50 headers. Bound each header's input and expansion before constructing it.
+_SKILL_FRONTMATTER_BYTES = 64 * 1024
+_SKILL_FRONTMATTER_DEPTH = 64
+# PyYAML builds a list of pairs before it resolves overrides. Bound the total pairs copied by merges in one load.
+_YAML_MERGE_PAIRS = 64 * 1024
+_YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+def _merge_pairs(root: yaml.MappingNode, limit: int) -> int:
+    """Count the pairs of a merge without building its flattened list."""
+    active: set[yaml.MappingNode] = set()
+
+    @functools.cache
+    def count(node: yaml.MappingNode) -> int:
+        if node in active:
+            raise FrontmatterWorkLimit("frontmatter contains a cyclic YAML merge")
+        active.add(node)
+        pairs = len(node.value)
+        for key, value in node.value:
+            if key.tag != _YAML_MERGE_TAG:
+                continue
+            targets = value.value if isinstance(value, yaml.SequenceNode) else (value,)
+            for target in targets:
+                if isinstance(target, yaml.MappingNode):
+                    pairs += count(target)
+                if pairs > limit:
+                    raise FrontmatterWorkLimit("frontmatter exceeds its YAML merge limit")
+        active.remove(node)
+        return pairs
+
+    return count(root)
+
+
+class _BoundedMergeSafeLoader(_YAML_SAFE_LOADER):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self._merge_pairs_left = _YAML_MERGE_PAIRS
+
+    def flatten_mapping(self, node):
+        if any(key.tag == _YAML_MERGE_TAG for key, _value in node.value):
+            self._merge_pairs_left -= _merge_pairs(node, self._merge_pairs_left)
+            if self._merge_pairs_left < 0:
+                raise FrontmatterWorkLimit("frontmatter exceeds its YAML merge limit")
+        super().flatten_mapping(node)
+
+
+def _check_skill_yaml_tree(root: yaml.Node) -> None:
+    """Check the composed graph before YAML merge and transport expansion copy its nodes."""
+    active: set[yaml.Node] = set()
+
+    @functools.cache
+    def weight(node: yaml.Node) -> tuple[int, int]:
+        if node in active or len(active) >= _SKILL_FRONTMATTER_DEPTH:
+            raise FrontmatterWorkLimit("skill frontmatter exceeds its nesting limit or contains a cyclic alias")
+        active.add(node)
+        size, depth = 8, 1
+        if isinstance(node, yaml.ScalarNode):
+            # Charge for a possible Unicode escape for each input byte, plus the structure of each occurrence.
+            size += 6 * len(node.value.encode("utf-8"))
+            children = ()
+        elif isinstance(node, yaml.MappingNode):
+            children = (child for pair in node.value for child in pair)
+        else:
+            children = node.value
+        for child in children:
+            child_size, child_depth = weight(child)
+            size += child_size
+            depth = max(depth, 1 + child_depth)
+            if size > _SKILL_FRONTMATTER_BYTES or depth > _SKILL_FRONTMATTER_DEPTH:
+                raise FrontmatterWorkLimit("skill frontmatter exceeds its size or nesting limit")
+        if size > _SKILL_FRONTMATTER_BYTES:
+            raise FrontmatterWorkLimit("skill frontmatter exceeds its size limit")
+        active.remove(node)
+        return size, depth
+
+    weight(root)
+
+
+class _UniqueKeySafeLoader(_BoundedMergeSafeLoader):
     pass
 
 
@@ -8780,6 +8862,51 @@ _UniqueKeySafeLoader.add_constructor(
 )
 
 
+class _UniqueAuthoredKeySafeLoader(_BoundedMergeSafeLoader):
+    """Check a bounded skill header while keeping the YAML merge-key precedence."""
+
+    def __init__(self, stream):
+        if len(stream) > _SKILL_FRONTMATTER_BYTES or len(stream.encode("utf-8")) > _SKILL_FRONTMATTER_BYTES:
+            raise FrontmatterWorkLimit("skill frontmatter exceeds its size limit")
+        super().__init__(stream)
+        self._checked_mappings: set[yaml.MappingNode] = set()
+
+    def get_single_node(self):
+        node = super().get_single_node()
+        if node is not None:
+            _check_skill_yaml_tree(node)
+        return node
+
+    def flatten_mapping(self, node):
+        merged = False
+        if node not in self._checked_mappings:
+            # PyYAML flattens an anchor in place. Check it before that merge creates valid overrides.
+            self._checked_mappings.add(node)
+            seen = set()
+            for key_node, _ in node.value:
+                if key_node.tag == _YAML_MERGE_TAG:
+                    key = (key_node.tag,)
+                    merged = True
+                elif key_node.tag == "tag:yaml.org,2002:value":
+                    key = key_node.value
+                else:
+                    key = self.construct_object(key_node)
+                try:
+                    if key in seen:
+                        raise _DuplicateYamlKey("duplicate mapping key")
+                    seen.add(key)
+                except TypeError as error:
+                    raise yaml.YAMLError("unhashable mapping key") from error
+        super().flatten_mapping(node)
+        if merged:
+            tags = {}
+            for key_node, _ in node.value:
+                key = self.construct_object(key_node)
+                # An override can replace the same key, but Python also equates keys of different YAML types.
+                if tags.setdefault(key, key_node.tag) != key_node.tag:
+                    raise _DuplicateYamlKey("merged keys have different YAML types")
+
+
 @dataclass
 class FrontmatterError(ValueError):
     code: str
@@ -8789,19 +8916,22 @@ class FrontmatterError(ValueError):
         ValueError.__init__(self, f"{self.code}: {self.reason}")
 
 
-# PyYAML's safe constructors reject a malformed scalar (`!!bool invalid`, `2026-99-99`) with these
-# exceptions, not a YAMLError, so `parse_frontmatter` raises them in every mode. FrontmatterError is a ValueError.
-MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError)
+# PyYAML's safe constructors raise these errors for bad values such as `2026-02-30` or `!!bool maybe`.
+MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError, OverflowError)
+# Catch the loader's index error for an empty tagged integer or recursion error for deeply nested construction here.
+FRONTMATTER_PARSE_ERRORS = (yaml.YAMLError, *MALFORMED_FRONTMATTER_ERRORS, IndexError, RecursionError)
 
 
 def yaml_safe_load(text: str):
     """`yaml.safe_load` via libyaml when available (hot-path frontmatter seam).
 
-    SAFETY: `_YAML_SAFE_LOADER` is CSafeLoader or SafeLoader — both the safe
+    SAFETY: `_BoundedMergeSafeLoader` extends CSafeLoader or SafeLoader, both the safe
     schema; `!!python/*` tags raise ConstructorError instead of constructing.
     Pinned by tests/test_yaml_loader_safety.py — do not widen the loader.
     """
-    return yaml.load(text, Loader=_YAML_SAFE_LOADER)  # noqa: S506 — safe schema, see above
+    # YAML spells an implicit merge as << and starts each explicit tag with !.
+    loader = _BoundedMergeSafeLoader if "<<" in text or "!" in text else _YAML_SAFE_LOADER
+    return yaml.load(text, Loader=loader)  # noqa: S506 — safe schema, see above
 
 
 def yaml_safe_dump_for_parse(value: Any) -> str:
@@ -8872,7 +9002,12 @@ def frontmatter_line_break(text: str, match: re.Match[str]) -> str:
 
 
 def parse_frontmatter(
-    text: str, *, strict: bool = False, custody: bool = False
+    text: str,
+    *,
+    strict: bool = False,
+    custody: bool = False,
+    allow_merge_overrides: bool = False,
+    reject_invalid_values: bool = False,
 ) -> tuple[dict[str, Any], str, str | None]:
     """Split a markdown file into (frontmatter_dict, body, frontmatter_text).
 
@@ -8883,6 +9018,9 @@ def parse_frontmatter(
     also refuses an opening fence with no closing fence, which could hide governed fields.
     Ordinary strict readers treat such a document as a
     plain note, so one stray note never blocks a vault-wide write.
+
+    `allow_merge_overrides` selects the bounded skill reader in strict mode. It checks authored keys before merging.
+    `reject_invalid_values` keeps a constructor failure distinct from an empty mapping for admission readers.
     """
     strict = strict or custody
     m = _FM_PATTERN.match(text)
@@ -8901,16 +9039,16 @@ def parse_frontmatter(
         body = body[1:]
     try:
         if strict:
+            loader = _UniqueAuthoredKeySafeLoader if allow_merge_overrides and not custody else _UniqueKeySafeLoader
             fm = yaml.load(  # noqa: S506 - custom loader retains SafeLoader schema
-                fm_text, Loader=_UniqueKeySafeLoader
+                fm_text, Loader=loader
             )
         else:
             fm = yaml_safe_load(fm_text)
-        fm = fm or {}
-        if not isinstance(fm, dict):
-            if strict:
-                raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter root must be a mapping")
-            fm = {}
+    except FrontmatterWorkLimit as error:
+        if strict or reject_invalid_values:
+            raise FrontmatterError("FRONTMATTER_WORK_LIMIT", str(error)) from error
+        fm = {}
     except _DuplicateYamlKey as error:
         if strict:
             raise FrontmatterError(
@@ -8918,10 +9056,19 @@ def parse_frontmatter(
             ) from error
         fm = {}
     except yaml.YAMLError as error:
-        if strict:
+        if strict or reject_invalid_values:
             raise FrontmatterError(
                 "INVALID_FRONTMATTER", "frontmatter is not valid safe YAML"
             ) from error
+        fm = {}
+    except FRONTMATTER_PARSE_ERRORS as error:
+        if strict or reject_invalid_values:
+            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter is not valid safe YAML") from error
+        fm = {}
+    fm = fm or {}
+    if not isinstance(fm, dict):
+        if strict:
+            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter root must be a mapping")
         fm = {}
     return fm, body, fm_text
 

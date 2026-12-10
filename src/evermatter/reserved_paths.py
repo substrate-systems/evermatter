@@ -2093,14 +2093,45 @@ def _read_stored_generic(
     """
     from .vault_store import read
 
-    parent, leaf = _leaf_spelling(value, physical=physical)
     try:
-        page = read.owned_page(Path(vault_root), leaf if parent == "." else f"{parent}/{leaf}")
+        page = read.owned_page(Path(vault_root), _generic_relative(value, physical=physical))
     except FileNotFoundError as error:
         raise ReservedPathLeafError("MISSING") from error
     if page is None:
         return None
     return GenericFileSnapshot(page.body, None, page.meta.mtime)
+
+
+def iter_stored_generic_prefixes(
+    vault_root: Path, refs: Iterable[str], *, max_bytes: int,
+) -> Iterator[tuple[str, bytes | None]]:
+    """Yield bounded prefixes for generic files the store serves, with None for missing pages."""
+    from .vault_store import mode, read
+
+    if not mode.store_mode_for_reads(vault_root):
+        return
+    by_path: dict[str, list[str]] = {}
+    for ref in refs:
+        request_budget.checkpoint()
+        if not classify_logical(ref).blocked:
+            path = _generic_relative(ref, physical=False)
+            by_path.setdefault(path, []).append(ref)
+    owned = read.owned_as_pages(vault_root, by_path)
+    by_path = {path: names for path, names in by_path.items() if owned[path]}
+    if not by_path:
+        return
+    with read.snapshot(vault_root) as view:
+        for path, prefix in view.body_prefixes(tuple(by_path), max_bytes):
+            for ref in by_path.pop(path):
+                yield ref, prefix
+    for names in by_path.values():
+        for ref in names:
+            yield ref, None
+
+
+def _generic_relative(value: object, *, physical: bool) -> str:
+    parent, leaf = _leaf_spelling(value, physical=physical)
+    return leaf if parent == "." else f"{parent}/{leaf}"
 
 
 def _read_generic_bytes_held(
