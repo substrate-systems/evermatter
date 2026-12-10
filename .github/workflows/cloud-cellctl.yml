@@ -10,6 +10,8 @@ on:
       - "infra/scripts/helm_dependencies.py"
       - "infra/tool-versions.env"
       - "infra/ansible/roles/k3s/files/audit-policy.yaml"
+      # A chart test holds the canary scan in this runbook to the chart's guarded namespaces.
+      - "docs/runbooks/cloud-operator-access.md"
       - "src/evermatter/cloud_import*.py"
       - "src/evermatter/cloud_export*.py"
       - "src/evermatter/cell_backup.py"
@@ -43,6 +45,8 @@ on:
       - "infra/scripts/helm_dependencies.py"
       - "infra/tool-versions.env"
       - "infra/ansible/roles/k3s/files/audit-policy.yaml"
+      # A chart test holds the canary scan in this runbook to the chart's guarded namespaces.
+      - "docs/runbooks/cloud-operator-access.md"
       - "src/evermatter/cloud_import*.py"
       - "src/evermatter/cloud_export*.py"
       - "src/evermatter/cell_backup.py"

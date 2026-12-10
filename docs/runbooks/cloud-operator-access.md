@@ -8,8 +8,10 @@ which runs their marked blocks as written. The log-canary blocks carry the same
 markers but need a real cell with search, recall and review, so they run only
 on the Cloud node. On 2026-09-28 the retired operator certificate, its
 checks, a break-glass mint, exec and audit trail, and the log canary with its
-negative control all ran on the Cloud node as written. The routine reader's
-issue, check and revoke blocks have run only on the disposable cluster so far.
+negative control all ran on the Cloud node as they were written then. The
+canary-scan block has changed since that run, so that evidence does not cover
+its current form. The routine reader's issue, check and revoke blocks have run
+only on the disposable cluster so far.
 
 That evidence covers the legacy profile below.
 The access record, tenant log and scoped deploy profile remain disabled until their operational checks pass.

@@ -1324,6 +1324,11 @@ def test_connect_subresources_in_cell_namespaces_are_admitted_only_for_break_gla
         assert pattern.fullmatch(name), name
     for name in ("exo-cell-" + "a" * 15, "exo-scratch-" + "a" * 16, "exo-scratch-" + "a" * 8, "exomem-cloud", "exo-cell-" + "A" * 16, "evm-scratch-" + "a" * 16 + "-0123abcd"):
         assert not pattern.fullmatch(name), name
+    # The runbook's canary scan lists the namespaces it reads with this same pattern, so a new guarded
+    # namespace kind that the scan misses fails here, not on the node.
+    runbook = (REPO_ROOT / "docs" / "runbooks" / "cloud-operator-access.md").read_text()
+    assert f"grep -E '{guarded}'" in runbook
+    assert f'scope = re.compile(r"{guarded}")' in runbook
     binding = _find(documents, "ValidatingAdmissionPolicyBinding", "exomem-cell-connect-guard")["spec"]
     assert binding == {"policyName": "exomem-cell-connect-guard", "validationActions": ["Deny"]}
 
