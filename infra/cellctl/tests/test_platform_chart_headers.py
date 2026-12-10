@@ -1314,16 +1314,23 @@ def test_connect_subresources_in_cell_namespaces_are_admitted_only_for_break_gla
     # namespaces (exo-scratch-<cell id>-<8 hex>), which hold a restored
     # plaintext vault.
     scope = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
-    assert "matches('^(exo-cell-|evm-cell-)[a-z2-7]{16}$')" in " ".join(v["expression"] for v in scope["spec"]["validations"])
+    cells = "^(exo-cell-|evm-cell-)[a-z2-7]{16}$"
+    assert f"matches('{cells}')" in " ".join(v["expression"] for v in scope["spec"]["validations"])
     guarded = "^((exo|evm)-cell-[a-z2-7]{16}|exo-scratch-[a-z2-7]{16}-[0-9a-f]{8})$"
     assert f"request.namespace.matches('{guarded}')" in expression
-    import re
-
     pattern = re.compile(guarded)
     for name in ("exo-cell-" + "a" * 16, "evm-cell-" + "a" * 16, "exo-scratch-" + "a" * 16 + "-0123abcd"):
         assert pattern.fullmatch(name), name
     for name in ("exo-cell-" + "a" * 15, "exo-scratch-" + "a" * 16, "exo-scratch-" + "a" * 8, "exomem-cloud", "exo-cell-" + "A" * 16, "evm-scratch-" + "a" * 16 + "-0123abcd"):
         assert not pattern.fullmatch(name), name
+    # The runbook's canary scan defines these two patterns once and selects every namespace it reads with
+    # them (the listing, the kubelet files and the audit log), so a guarded namespace kind that the scan
+    # misses fails here, not on the node.
+    runbook = (REPO_ROOT / "docs" / "runbooks" / "cloud-operator-access.md").read_text()
+    scan = re.search(r"<!-- rehearsed: canary-scan -->\n```bash\n(.*?)\n```", runbook, flags=re.DOTALL)
+    assert scan, "no rehearsed canary-scan block in the operator access runbook"
+    assert f"\nGUARDED_NAMESPACES='{guarded}'\n" in scan.group(1)
+    assert f"\nCELL_NAMESPACES='{cells}'\n" in scan.group(1)
     binding = _find(documents, "ValidatingAdmissionPolicyBinding", "exomem-cell-connect-guard")["spec"]
     assert binding == {"policyName": "exomem-cell-connect-guard", "validationActions": ["Deny"]}
 
@@ -1414,7 +1421,7 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
     assert deployment["spec"]["strategy"] == {"type": "Recreate"}
     pod = deployment["spec"]["template"]["spec"]
     assert pod["automountServiceAccountToken"] is False
-    assert pod["volumes"] == [{"name": "tmp", "emptyDir": {"sizeLimit": "1Gi"}}]
+    assert pod["volumes"] == [{"name": "tmp", "emptyDir": {"sizeLimit": "1792Mi"}}]
     container, = pod["containers"]
     assert container["command"] == ["python", "-m", "exomem.artifact_broker"]
     assert container["securityContext"]["runAsUser"] == 1000
@@ -1423,7 +1430,10 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
     assert container["securityContext"]["allowPrivilegeEscalation"] is False
     public_key = next(e for e in container["env"] if e["name"] == "EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY")
     assert public_key["valueFrom"]["secretKeyRef"] == {"name": "exomem-artifact-broker-public-key", "key": "public-key"}
-    assert {e["name"] for e in container["env"]} == {"EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY", "TMPDIR"}
+    assert {e["name"] for e in container["env"]} == {
+        "EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY", "TMPDIR", "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_SMALL_SLOTS",
+        "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_LARGE_SLOTS", "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_USED_GRANTS",
+        "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_SLOTS_PER_CELL"}
     service = _find(documents, "Service", "exomem-artifact-broker")["spec"]
     assert service["type"] == "ClusterIP"
     assert service["clusterIP"] == "10.43.0.25"
@@ -1442,6 +1452,14 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
     for peer in (legacy_peer, new_peer):
         assert _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa"})
         assert not _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa", "exomem.io/cell-job": "backup"})
+    # The saturation alert (acquire-sources-from-links D11): cellctl reads the broker's /metrics and nothing else does.
+    metrics_peer, = policies["ingress"][1]["from"]
+    assert len(policies["ingress"]) == 2 and metrics_peer == {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "cellctl"}}}
+    assert policies["ingress"][1]["ports"] == [{"protocol": "TCP", "port": 8767}]
+    assert env["CELLCTL_ARTIFACT_BROKER_METRICS_NAMESPACE"] == "exomem-cloud"
+    cellctl_to_broker = [rule for rule in _find(documents, "NetworkPolicy", "cellctl")["spec"]["egress"]
+                         if rule.get("to", [{}])[0].get("podSelector", {}).get("matchLabels") == {"app.kubernetes.io/name": "exomem-artifact-broker"}]
+    assert [rule["ports"] for rule in cellctl_to_broker] == [[{"port": 8767, "protocol": "TCP"}]]
     https, dns = policies["egress"]
     assert https["ports"] == [{"protocol": "TCP", "port": 443}]
     values = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text())
@@ -1472,7 +1490,7 @@ def test_the_fleet_switch_reaches_cellctl_and_the_gateway_and_opens_the_broker_t
     cellctl_env = {e["name"]: e.get("value") for e in
                    _find(documents, "Deployment", "cellctl")["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert cellctl_env["CELLCTL_ARTIFACT_BROKER_CELL_IDS"] == '["aaaaaaaaaaaaaaaa"]'
-    ingress, = _find(documents, "NetworkPolicy", "exomem-artifact-broker")["spec"]["ingress"]
+    ingress, _metrics = _find(documents, "NetworkPolicy", "exomem-artifact-broker")["spec"]["ingress"]
     assert ingress["ports"] == [{"protocol": "TCP", "port": 8767}]
     peer, = ingress["from"]
     unlisted = "bbbbbbbbbbbbbbbb"

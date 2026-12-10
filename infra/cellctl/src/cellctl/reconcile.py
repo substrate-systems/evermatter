@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass, field
 from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import asyncpg
 import urllib3.exceptions
@@ -89,6 +90,8 @@ from .exports import HOLD as EXPORT_HOLD
 from .imports import StagedObjects
 from .key_expiry import backup_expiry, key_expiry, retained_inventory
 from .manifests import (
+    ARTIFACT_BROKER_POD_LABEL_VALUE,
+    ARTIFACT_BROKER_PORT,
     BACKUP_JOB_NAME,
     CANDIDATE_SINCE_ANNOTATION,
     CLONE_CLAIM_NAME,
@@ -224,6 +227,60 @@ logger = logging.getLogger("cellctl")
 
 # Engine names are a value of the comma-separated cell variable, so a name holds no comma.
 _MEDIA_ENGINE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
+
+
+#: The closed names a link-acquisition setting may take: the runtime's provider pack owns them
+#: (`link_providers.COLUMNS`/`ROUTES`), and `test_link_acquisition_setting` asserts this copy
+#: equals it, so a new column or route fails a cellctl test before a fleet value can name it.
+LINK_ACQUISITION_COLUMNS = frozenset({"personal", "hosted", "business"})
+LINK_ACQUISITION_ROUTES = frozenset({"direct-http", "page-capture", "feed-list", "link-only"})
+#: The states an override maps a route or host to, as `acquisition_policy._OVERRIDE_STATES` closes them.
+_LINK_ACQUISITION_OVERRIDE_STATES = frozenset({"off", "link-only"})
+
+
+def _is_link_acquisition_host_suffix(value: str) -> bool:
+    """A copy of `link_providers.is_host_suffix`: the form a `hosts` override name takes."""
+    return "." in value and value == value.lower() and not value.startswith(".") and all(
+        part and part.replace("-", "").isalnum() for part in value.split(".")
+    )
+
+
+def _check_link_acquisition_setting(setting: object) -> None:
+    """Check a link-acquisition setting's shape and names, as the runtime's `setting_from` will."""
+    entries_ok = isinstance(setting, Mapping) and all(
+        isinstance(setting.get(key, {}), Mapping)
+        and all(
+            isinstance(name, str) and name and state in _LINK_ACQUISITION_OVERRIDE_STATES
+            for name, state in setting.get(key, {}).items())
+        for key in ("routes", "hosts")
+    )
+    if (
+        not entries_ok
+        or set(setting) - {"column", "routes", "hosts"}
+        or not isinstance(setting.get("column", ""), str)
+    ):
+        raise ValueError(
+            "a link acquisition setting takes the keys column, routes and hosts; routes and hosts map a name "
+            "to off or link-only"
+        )
+    column = setting.get("column")
+    if column is not None and column not in LINK_ACQUISITION_COLUMNS:
+        raise ValueError(f"a link acquisition column is one of {', '.join(sorted(LINK_ACQUISITION_COLUMNS))}")
+    if column == "personal":
+        raise ValueError(
+            "a cloud cell cannot take the personal column: keeping a reserved page is a personal install's choice, "
+            "and the hosted service never stores one; use hosted or business"
+        )
+    unknown = set(setting.get("routes", {})) - LINK_ACQUISITION_ROUTES
+    if unknown:
+        raise ValueError(
+            f"a link acquisition route is one of {', '.join(sorted(LINK_ACQUISITION_ROUTES))}; "
+            f"{', '.join(sorted(unknown))} is not one")
+    bad_hosts = [name for name in setting.get("hosts", {}) if not _is_link_acquisition_host_suffix(name)]
+    if bad_hosts:
+        raise ValueError(
+            "a link acquisition host override is a lower-case domain such as example.com; "
+            f"{', '.join(sorted(bad_hosts))} is not one")
 
 # D4 amendment (2026-10-05): a pass follows the last one after the fast
 # interval while anything is in transition, and after the idle interval once
@@ -436,6 +493,8 @@ class LoopMemory:
     # Tasks 5.5 and 5.6: when the dedicated hosts were last read, and the
     # (bad, unreadable) nodes each host alert last logged: the email names none.
     host_alerts_at: datetime | None = None
+    # acquire-sources-from-links D11: when the artifact broker's metrics were last read.
+    broker_alerts_at: datetime | None = None
     host_alert_nodes: dict[str, tuple[list[str], list[str]]] = field(default_factory=dict)
     # D6 amendment (task 4.8): when the break-glass bindings were last listed, and the overdue ones last logged.
     break_glass_checked_at: datetime | None = None
@@ -584,6 +643,8 @@ class ClusterConfig:
     isolation_policy_name: str = DEFAULT_ISOLATION_POLICY_NAME
     isolation_binding_name: str = DEFAULT_ISOLATION_BINDING_NAME
     artifact_broker_url: str = ""
+    # The namespace of the artifact broker's pod, whose metrics feed the acquisition saturation alert. "" reads none.
+    artifact_broker_metrics_namespace: str = ""
     artifact_broker_cell_ids: tuple[str, ...] = ()
     # serve-cloud-artifact-handles: one switch for every cell, so a cell created
     # later needs no edit. The list stays as the canary that precedes it.
@@ -623,6 +684,10 @@ class ClusterConfig:
     # here only after it is on in each existing cell through the selection above, so the
     # default changes no existing cell's render. An empty default renders as before.
     media_engine_fleet_default: tuple[str, ...] = ()
+    # acquire-sources-from-links: the link-acquisition setting every cell runs, and a cell's own setting, which
+    # wins key by key. Both stay empty by default, which renders nothing and leaves a cell on its own column.
+    link_acquisition_fleet_default: Mapping[str, Any] = field(default_factory=dict)
+    link_acquisition_cell_settings: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     # Engines a pass refused per cell — e.g. `images` where the cell's node cannot fit
     # the decode budget's raise. Recomputed each pass; the rendered set is the selection
     # minus the denial, so a lifted refusal re-renders the cell.
@@ -730,6 +795,11 @@ class ClusterConfig:
             or len(set(default)) != len(default)
         ):
             raise ValueError("a media engine fleet default is a list of unique lower-case engine names")
+        _check_link_acquisition_setting(self.link_acquisition_fleet_default)
+        for cell_id, setting in self.link_acquisition_cell_settings.items():
+            if not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id):
+                raise ValueError("a link acquisition cell setting maps base32 cell IDs to settings")
+            _check_link_acquisition_setting(setting)
         for system, cell_ids in self.source_erasure_cell_ids.items():
             if (
                 not isinstance(system, str)
@@ -813,6 +883,23 @@ class ClusterConfig:
         own = {engine for engine, ids in self.media_engine_cell_ids.items() if cell_id in ids}
         denied = set(self.media_engine_denials.get(cell_id, ()))
         return ",".join(sorted((own | set(self.media_engine_fleet_default)) - denied))
+
+    def link_acquisition_for_cell(self, cell_id: str) -> str:
+        """The value of the cell's link-acquisition setting; "" when neither the cell nor the fleet sets one.
+
+        The cell's own keys win over the fleet default one by one, so a canary can change one route and keep the
+        fleet's other overrides. Sorted compact JSON renders the same setting as the same value however it is spelled.
+        """
+        fleet, own = self.link_acquisition_fleet_default, self.link_acquisition_cell_settings.get(cell_id, {})
+        merged: dict[str, Any] = {}
+        column = own.get("column", fleet.get("column"))
+        if column is not None:
+            merged["column"] = column
+        for key in ("routes", "hosts"):
+            entries = {**fleet.get(key, {}), **own.get(key, {})}
+            if entries:
+                merged[key] = entries
+        return json.dumps(merged, sort_keys=True, separators=(",", ":")) if merged else ""
 
     def source_erasure_policy_for_cell(self, cell_id: str) -> str:
         """The cell's Source erasure policy as the runtime reads it; "" keeps erasure off."""
@@ -1191,6 +1278,10 @@ def _compute_render_digest(
         # Only a cell whose engine set changes sees its digest move: a canary restarts
         # one cell, and a default that names what a cell already runs restarts none.
         material["media_engines"] = engines
+    link_acquisition = cluster_config.link_acquisition_for_cell(row.cell_id)
+    if link_acquisition:
+        # A changed setting restarts only the cells whose rendered setting changes.
+        material["link_acquisition"] = link_acquisition
     erasure = cluster_config.source_erasure_policy_for_cell(row.cell_id)
     if erasure:
         # Enabling erasure restarts only that cell; every other cell keeps its digest.
@@ -2337,6 +2428,7 @@ async def reconcile_once(
     await _growth_alert(cluster, cluster_config, rows, observations, now, memory)
     await _cell_health_alerts(cluster, cluster_config, rows, observations, now, memory)
     await _host_alerts(cluster, cluster_config, now, memory)
+    await _broker_alerts(cluster, cluster_config, now, memory)
     local_capacity = None
     if cluster_config.storage.local is not None and cluster_config.storage.local.reservations:
         try:
@@ -2988,6 +3080,34 @@ async def _host_alerts(
         firing = alerts.host_alert_firing(states)
         if firing is not None:
             await _deliver_alert(cluster, cluster_config, memory, alert, firing, now)
+
+
+# The artifact broker's pod, as the cells' network policies name it (manifests.py); its /metrics is on the Service port.
+_BROKER_SELECTOR = f"app.kubernetes.io/name={ARTIFACT_BROKER_POD_LABEL_VALUE}"
+
+
+async def _broker_alerts(
+    cluster: ClusterGateway, cluster_config: ClusterConfig, now: datetime, memory: LoopMemory
+) -> None:
+    """acquire-sources-from-links D11: one platform alert while the artifact broker's link-fetch pools or its
+    used-grant table are saturated. A broker that cannot be read sends nothing (alerts.acquire_saturation).
+    Nothing is read where no broker namespace is configured, or with no receiver to tell."""
+
+    namespace = cluster_config.artifact_broker_metrics_namespace
+    if not namespace or cluster_config.alert_delivery_secret is None:
+        return
+    if memory.broker_alerts_at is not None and now - memory.broker_alerts_at < HOST_ALERT_INTERVAL:
+        return
+    memory.broker_alerts_at = now
+    try:
+        scrapes = await asyncio.to_thread(cluster.scrape_pod_metrics, namespace, _BROKER_SELECTOR, ARTIFACT_BROKER_PORT)
+    except Exception as error:  # noqa: BLE001 - an alert must not take the pass down
+        logger.error("cellctl: the artifact broker pod could not be listed, so no saturation alert is read: %s",
+                     _describe_error(error))
+        return
+    firing = await asyncio.to_thread(alerts.acquire_saturation, scrapes)
+    if firing is not None:
+        await _deliver_alert(cluster, cluster_config, memory, alerts.ACQUIRE_SATURATED_ALERT, firing, now)
 
 
 async def _backup_age_alert(
@@ -4169,6 +4289,7 @@ async def _reconcile_row(
             export_executor_url=cluster_config.export_executor_for(observation),
             protected_executor_namespace=cluster_config.protected_executor_namespace,
             media_engines=cluster_config.media_engines_for_cell(row.cell_id),
+            link_acquisition=cluster_config.link_acquisition_for_cell(row.cell_id),
             source_erasure_policy=cluster_config.source_erasure_policy_for_cell(row.cell_id),
             faces_hosted=cluster_config.faces_hosted_for_cell(row.cell_id),
             b2_key_id=key_id,

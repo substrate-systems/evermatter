@@ -8,8 +8,11 @@ which runs their marked blocks as written. The log-canary blocks carry the same
 markers but need a real cell with search, recall and review, so they run only
 on the Cloud node. On 2026-09-28 the retired operator certificate, its
 checks, a break-glass mint, exec and audit trail, and the log canary with its
-negative control all ran on the Cloud node as written. The routine reader's
-issue, check and revoke blocks have run only on the disposable cluster so far.
+negative control all ran on the Cloud node as they were written then. The
+canary-scan-define, canary-scan and canary-control blocks have changed since
+that run, so that evidence does not cover their current form. The routine
+reader's issue, check and revoke blocks have run only on the disposable cluster
+so far.
 
 That evidence covers the legacy profile below.
 The access record, tenant log and scoped deploy profile remain disabled until their operational checks pass.
@@ -507,8 +510,8 @@ pod restarted or was replaced since step 1, start again with a new canary.
 
 Define the search. `canary_hits` reads every container's current log, and its
 previous log when the container has restarted. `canary_file_hits` reads the
-kubelet's files for the namespaces it is given. Both keep logs in memory and
-print only counts:
+kubelet's files for the namespaces that match the pattern it is given. Both keep
+logs in memory and print only counts:
 
 <!-- rehearsed: canary-scan-define -->
 ```bash
@@ -567,23 +570,29 @@ canary_hits() {
     done <<<"$statuses"
   done
 }
-# canary_file_hits NAME...: the kubelet's files under the pod directories
-# matching these find -name patterns (<namespace>_<pod>_<uid>). As root.
+# canary_file_hits REGEX: the kubelet's files under the pod directories
+# (<namespace>_<pod>_<uid>) whose namespace matches this extended regex, the
+# same pattern the namespace listing uses. As root.
 canary_file_hits() {
-  local root=${CANARY_POD_LOGS:-/var/log/pods} name file count
-  local -a names=()
-  for name in "$@"; do names+=(-o -name "$name"); done
-  while IFS= read -r -d '' file; do
-    CANARY_FILES=$((CANARY_FILES + 1))
-    # containerd splits a long line into partial (P) records at 16 KiB;
-    # rejoin them per stream (stdout and stderr interleave) so a canary
-    # straddling a split is still one line.
-    count=$(zcat -f -- "$file" \
-      | awk '{ s = $2; tag = $3; sub(/^[^ ]+ [^ ]+ [^ ]+ /, ""); buf[s] = buf[s] $0; if (tag != "P") { print buf[s]; buf[s] = "" } } END { for (s in buf) if (buf[s] != "") print buf[s] }' \
-      | grep -cF "${CANARY_PATTERNS[@]}" || true)
-    CANARY_FILE_HITS=$((CANARY_FILE_HITS + count))
-    if [ "$count" -gt 0 ]; then printf '%s hits=%s\n' "$file" "$count"; fi
-  done < <(find "$root" -mindepth 1 -maxdepth 1 -type d \( "${names[@]:1}" \) -exec find {} -type f -print0 \;)
+  local root=${CANARY_POD_LOGS:-/var/log/pods} pattern=$1 dir namespace file count
+  for dir in "$root"/*/; do
+    dir=${dir%/}
+    # A namespace name cannot hold an underscore, so it ends at the first one.
+    namespace=${dir##*/}
+    namespace=${namespace%%_*}
+    [[ -d "$dir" && ! -L "$dir" && "$namespace" =~ $pattern ]] || continue
+    while IFS= read -r -d '' file; do
+      CANARY_FILES=$((CANARY_FILES + 1))
+      # containerd splits a long line into partial (P) records at 16 KiB;
+      # rejoin them per stream (stdout and stderr interleave) so a canary
+      # straddling a split is still one line.
+      count=$(zcat -f -- "$file" \
+        | awk '{ s = $2; tag = $3; sub(/^[^ ]+ [^ ]+ [^ ]+ /, ""); buf[s] = buf[s] $0; if (tag != "P") { print buf[s]; buf[s] = "" } } END { for (s in buf) if (buf[s] != "") print buf[s] }' \
+        | grep -cF "${CANARY_PATTERNS[@]}" || true)
+      CANARY_FILE_HITS=$((CANARY_FILE_HITS + count))
+      if [ "$count" -gt 0 ]; then printf '%s hits=%s\n' "$file" "$count"; fi
+    done < <(find "$dir" -type f -print0)
+  done
 }
 ```
 
@@ -610,21 +619,26 @@ if [ "$elapsed" -ge 3600 ]; then
   echo 'more than an hour since the write; start again with a new canary' >&2
   exit 1
 fi
+# The namespaces the chart's connect guard protects, and the cell namespaces
+# among them. A chart test holds both patterns to the chart.
+GUARDED_NAMESPACES='^((exo|evm)-cell-[a-z2-7]{16}|exo-scratch-[a-z2-7]{16}-[0-9a-f]{8})$'
+CELL_NAMESPACES='^(exo-cell-|evm-cell-)[a-z2-7]{16}$'
 canary_patterns
 CANARY_PODS=0 CANARY_STREAMS=0 CANARY_UNREADABLE=0 CANARY_HITS=0 CANARY_FILES=0 CANARY_FILE_HITS=0
 cells=0
 while read -r namespace; do
-  case "$namespace" in exo-cell-*) cells=$((cells + 1)) ;; esac
+  if [[ "$namespace" =~ $CELL_NAMESPACES ]]; then cells=$((cells + 1)); fi
   canary_hits "$namespace"
 done < <(op get namespaces -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' \
-  | grep -E '^exo-(cell-[a-z2-7]{16}|scratch-[a-z2-7]{16}-[0-9a-f]{8})$')
+  | grep -E "$GUARDED_NAMESPACES")
 before=$CANARY_PODS
 canary_hits exomem-cloud app.kubernetes.io/name=cellctl
 cellctl=$((CANARY_PODS - before))
 before=$CANARY_PODS
 canary_hits exomem-cloud app.kubernetes.io/name=exomem-cloud-gateway
 gateway=$((CANARY_PODS - before))
-canary_file_hits 'exo-cell-*' 'exo-scratch-*' 'exomem-cloud_*'
+canary_file_hits "$GUARDED_NAMESPACES"
+canary_file_hits '^exomem-cloud$'
 # Jobs are deleted with their pods 300 s after they finish, so the cluster
 # cannot list the ones whose logs are gone. The audit log records every Job
 # create at Metadata level; list those in cell and scratch namespaces since
@@ -632,10 +646,9 @@ canary_file_hits 'exo-cell-*' 'exo-scratch-*' 'exomem-cloud_*'
 # the scan rather than reading as no Jobs.
 audit=${AUDIT_LOG:-/var/lib/rancher/k3s/server/logs/audit.log}
 test -r "$audit"
-jobs_listing=$(python3 - "$CANARY_WRITTEN_AT" "$audit" <<'PY'
+jobs_listing=$(python3 - "$CANARY_WRITTEN_AT" "$audit" "$GUARDED_NAMESPACES" <<'PY'
 import glob, json, os, re, sys
-since, path = sys.argv[1][:19], sys.argv[2]
-scope = re.compile(r"^exo-(cell-[a-z2-7]{16}|scratch-[a-z2-7]{16}-[0-9a-f]{8})$")
+since, path, scope = sys.argv[1][:19], sys.argv[2], re.compile(sys.argv[3])
 stem, ext = os.path.splitext(path)
 for name in sorted(glob.glob(f"{stem}-*{ext}")) + [path]:
   with open(name, encoding="utf-8", errors="replace") as log:
@@ -724,7 +737,7 @@ canary_patterns
 for _ in $(seq 10); do
   CANARY_PODS=0 CANARY_STREAMS=0 CANARY_UNREADABLE=0 CANARY_HITS=0 CANARY_FILES=0 CANARY_FILE_HITS=0
   canary_hits "$CONTROL_NAMESPACE"
-  canary_file_hits "${CONTROL_NAMESPACE}_*"
+  canary_file_hits "^${CONTROL_NAMESPACE}\$"
   [ "$CANARY_HITS" -ge 2 ] && [ "$CANARY_FILE_HITS" -ge 2 ] && break
   sleep 2
 done

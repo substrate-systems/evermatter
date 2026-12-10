@@ -109,6 +109,12 @@ def resolve_reference(root: Path, value: str, *, serve_stale: bool = False) -> s
     return resolved
 
 
+def path_spellings(raw: str) -> tuple[str, ...]:
+    """The vault-relative files that `raw` can name as a path, in the order `resolve_page` tries them."""
+    stem = raw.removesuffix(".md")
+    return tuple(candidate for base in ("", managed_join("")) for candidate in (f"{base}{raw}", f"{base}{stem}.md"))
+
+
 def _names_a_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> bool:
     """Whether `raw` already names a file the caller may see, as a vault- or KB-relative path.
 
@@ -118,15 +124,13 @@ def _names_a_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -
     """
     from .vault_store import read
 
-    stem = raw.removesuffix(".md")
     with egress.decide_without_receipt(root):
-        for base in ("", managed_join("")):
-            for candidate in (f"{base}{raw}", f"{base}{stem}.md"):
-                try:
-                    if read.holds_file(root, candidate) and (visible is None or visible(candidate)):
-                        return True
-                except (OSError, ValueError):
-                    return False
+        for candidate in path_spellings(raw):
+            try:
+                if read.holds_file(root, candidate) and (visible is None or visible(candidate)):
+                    return True
+            except (OSError, ValueError):
+                return False
     return False
 
 

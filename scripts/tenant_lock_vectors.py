@@ -8,6 +8,7 @@ import base64
 import binascii
 import json
 import re
+import sys
 import unicodedata
 from pathlib import Path
 
@@ -21,6 +22,11 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# The cell id format comes from the key custodian package in the same tree, never from a copy.
+sys.path.insert(0, str(REPO_ROOT / "infra" / "key-custodian" / "src"))
+
+from keycustodian.cells import CELL_ID_RE  # noqa: E402
+
 OUTPUT_PATH = REPO_ROOT / "docs" / "contracts" / "tenant-lock-v1-vectors.json"
 
 CELL_ID = "abcdefghijklmnop"
@@ -104,8 +110,8 @@ PUBLISHED_SIGNIN_SIGNATURE = (
 
 
 def assert_fixed_inputs() -> None:
-    if not re.fullmatch(r"[a-z2-7]{16}", CELL_ID):
-        raise ValueError("the vector cell ID does not match [a-z2-7]{16}")
+    if not CELL_ID_RE.fullmatch(CELL_ID):
+        raise ValueError(f"the vector cell ID does not match {CELL_ID_RE.pattern}")
     for value in (ROOT_KEY, PRF_OUTPUT, PRF_SALT, PASSWORD_CHALLENGE, SIGNIN_CHALLENGE):
         if len(value) != 32:
             raise ValueError("a fixed 32-byte input has the wrong length")
@@ -310,13 +316,28 @@ def validate_prf_output(output: bytes) -> None:
         raise ValueError("PRF output must be 32 bytes")
 
 
-def validate_argon2_parameters(parameters: dict[str, int]) -> None:
+# A case override that leaves its key out of the case, to model a row with a missing field.
+ABSENT_FIELD = object()
+# The stored cost fields, taken from the bounds table so the two cannot drift. Version 1 fixes version
+# 0x13 and the 32-byte output, so a row may omit them; one that carries them must hold them.
+ARGON2_ROW_FIELDS = tuple(ARGON2_BOUNDS)
+
+
+def validate_argon2_parameters(parameters: dict[str, object]) -> None:
+    # A tampered row controls its shape as well as its values, so a missing or fractional field is
+    # a refusal like an out-of-bound one, never a KeyError or a silent float comparison.
+    for name in ARGON2_ROW_FIELDS:
+        value = parameters.get(name)
+        # JSON does not tell 65536.0 from 65536, so an integral float is a whole number here too.
+        is_whole = isinstance(value, int) or (isinstance(value, float) and value.is_integer())
+        if isinstance(value, bool) or not is_whole:
+            raise ValueError(f"{name} must be present as a whole number")
     memory = parameters["memory_cost_kib"]
     iterations = parameters["iterations"]
     lanes = parameters["lanes"]
-    version = parameters["version"]
-    salt_length = parameters["salt_length"]
-    output_length = parameters["output_length"]
+    version = parameters.get("version", 0x13)
+    salt_length = parameters.get("salt_length")
+    output_length = parameters.get("output_length", 32)
     if not ARGON2_BOUNDS["memory_cost_kib"][0] <= memory <= ARGON2_BOUNDS["memory_cost_kib"][1]:
         raise ValueError(ARGON2_MEMORY_REASON)
     if not ARGON2_BOUNDS["iterations"][0] <= iterations <= ARGON2_BOUNDS["iterations"][1]:
@@ -544,7 +565,7 @@ def render_vectors() -> dict[str, object]:
         compatibility_output, "evermatter/lock/v1/check/password"
     )
     upper_bound_output = argon2id_derive(
-        password_composed.encode("utf-8"),
+        normalised_password.encode("utf-8"),
         ARGON2_UPPER_BOUND["memory_cost_kib"],
         ARGON2_UPPER_BOUND["iterations"],
         ARGON2_UPPER_BOUND["lanes"],
@@ -770,6 +791,11 @@ def render_vectors() -> dict[str, object]:
     refused_parameter_specs = [
         ("memory_below_floor", {"memory_cost_kib": 8192}, memory_reason),
         (
+            "memory_one_below_floor",
+            {"memory_cost_kib": ARGON2_BOUNDS["memory_cost_kib"][0] - 1},
+            memory_reason,
+        ),
+        (
             "memory_above_cap",
             {"memory_cost_kib": ARGON2_UPPER_BOUND["memory_cost_kib"] + 1},
             memory_reason,
@@ -796,15 +822,61 @@ def render_vectors() -> dict[str, object]:
             {"lanes": ARGON2_UPPER_BOUND["lanes"] + 1},
             lanes_reason,
         ),
+        (
+            "memory_fractional",
+            {"memory_cost_kib": ARGON2_MEMORY_KIB + 0.5},
+            "memory_cost_kib must be present as a whole number",
+        ),
+        (
+            "iterations_fractional",
+            {"iterations": ARGON2_ITERATIONS + 0.5},
+            "iterations must be present as a whole number",
+        ),
+        (
+            "lanes_fractional",
+            {"lanes": ARGON2_LANES + 0.5},
+            "lanes must be present as a whole number",
+        ),
+        (
+            "memory_missing",
+            {"memory_cost_kib": ABSENT_FIELD},
+            "memory_cost_kib must be present as a whole number",
+        ),
+        (
+            "iterations_missing",
+            {"iterations": ABSENT_FIELD},
+            "iterations must be present as a whole number",
+        ),
+        (
+            "lanes_missing",
+            {"lanes": ABSENT_FIELD},
+            "lanes must be present as a whole number",
+        ),
+        (
+            "memory_string",
+            {"memory_cost_kib": str(ARGON2_MEMORY_KIB)},
+            "memory_cost_kib must be present as a whole number",
+        ),
+        (
+            "iterations_string",
+            {"iterations": str(ARGON2_ITERATIONS)},
+            "iterations must be present as a whole number",
+        ),
+        (
+            "lanes_string",
+            {"lanes": str(ARGON2_LANES)},
+            "lanes must be present as a whole number",
+        ),
+        ("salt_length_missing", {"salt_length": ABSENT_FIELD}, "salt length must be 16 bytes"),
         ("obsolete_version", {"version": 0x10}, "version must be 0x13"),
         ("salt_length_15", {"salt_length": 15}, "salt length must be 16 bytes"),
         ("salt_length_17", {"salt_length": 17}, "salt length must be 16 bytes"),
         ("output_length_31", {"output_length": 31}, "output length must be 32 bytes"),
         ("output_length_33", {"output_length": 33}, "output length must be 32 bytes"),
     ]
-    refused_parameter_cases = []
-    for name, overrides, reason in refused_parameter_specs:
-        parameters = {
+
+    def argon2_row(overrides: dict[str, object]) -> dict[str, object]:
+        row = {
             "memory_cost_kib": ARGON2_MEMORY_KIB,
             "iterations": ARGON2_ITERATIONS,
             "lanes": ARGON2_LANES,
@@ -813,6 +885,29 @@ def render_vectors() -> dict[str, object]:
             "output_length": 32,
             **overrides,
         }
+        return {key: value for key, value in row.items() if value is not ABSENT_FIELD}
+
+    accepted_row_specs = [
+        ("enrolment_values", {}),
+        (
+            "whole_number_floats",
+            {
+                "memory_cost_kib": float(ARGON2_MEMORY_KIB),
+                "iterations": float(ARGON2_ITERATIONS),
+                "lanes": float(ARGON2_LANES),
+            },
+        ),
+        ("no_version_or_output_length", {"version": ABSENT_FIELD, "output_length": ABSENT_FIELD}),
+    ]
+    accepted_row_cases = []
+    for name, overrides in accepted_row_specs:
+        row = argon2_row(overrides)
+        validate_argon2_parameters(row)
+        accepted_row_cases.append({"name": name, "parameters": row, "must_accept": True})
+
+    refused_parameter_cases = []
+    for name, overrides, reason in refused_parameter_specs:
+        parameters = argon2_row(overrides)
         try:
             validate_argon2_parameters(parameters)
         except ValueError as error:
@@ -857,7 +952,7 @@ def render_vectors() -> dict[str, object]:
         "version": 1,
         "deterministic_inputs": {
             "cell_id": CELL_ID,
-            "cell_id_pattern": "[a-z2-7]{16}",
+            "cell_id_pattern": CELL_ID_RE.pattern,
             "root_key_version": ROOT_KEY_VERSION,
             "root_key_hex": ROOT_KEY.hex(),
             "fixed_hkdf_input_hex": ROOT_KEY.hex(),
@@ -942,6 +1037,7 @@ def render_vectors() -> dict[str, object]:
                 "salt_length_bytes": 16,
                 "output_length_bytes": 32,
             },
+            "accepted_row_cases": accepted_row_cases,
             "refused_parameter_cases": refused_parameter_cases,
         },
         "root_derived_keys": {

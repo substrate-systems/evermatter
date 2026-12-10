@@ -733,7 +733,7 @@ def test_a_restricted_keyed_save_replays_through_the_worker_filter(stored, tmp_p
 
 @pytest.mark.parametrize("taken", [False, True])
 def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
-    stored, monkeypatch, taken
+    stored, monkeypatch, caplog, taken
 ):
     from test_collection_store_s1_gate import _until
 
@@ -796,13 +796,16 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
                 if blocker is not None:
                     blocker.join(5)
 
-        with monkeypatch.context() as queued_terminal:
+        with monkeypatch.context() as queued_terminal, caplog.at_level("WARNING"):
             queued_terminal.setattr(server, "read_write_terminal", after_leaf)
             cut = call(stored, "remember", **arguments)
         assert filter_entered.is_set() is taken
         reason = "terminal_read_not_finished" if taken else "terminal_read_not_taken"
+        # The live reply's diagnostics name why the snapshot open fell back; the mark and the stored outcome
+        # below keep the reason alone.
         assert cut == {"committed": True, "request_id": cut["request_id"],
-                       "withheld": {"state": "unavailable", "reason": reason}}
+                       "withheld": {"state": "unavailable", "reason": reason},
+                       "diagnostics": {"terminal_fallback": "snapshot_busy"}}
         with server.manager.idempotency._connect(read_only=True) as db:
             assert db.execute("SELECT request_id, reason FROM terminal_withheld").fetchall() == [
                 (cut["request_id"], reason),

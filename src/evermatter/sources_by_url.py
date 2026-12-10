@@ -1,5 +1,8 @@
 """The read-only lookup that `evermatter save` makes before it downloads: which Sources already hold a web address.
 
+Each Source reports `holds_content`: whether it stores the content itself (an original file, or a document form
+that holds the work's text) and not only the link. Only such a Source stops a fetch of the same address.
+
 It answers for the caller only. A raw-protected Source counts for the owner and is never disclosed to another
 caller, because `evermatter save` marks every save that used a browser login as raw-protected.
 """
@@ -9,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from . import duplicates, upload_sessions
+from . import document_forms, duplicates, upload_sessions
 from .governance import raw_protection
 from .governance.principal import effective_principal
 
@@ -34,6 +37,9 @@ def lookup(vault_root: Path, url: str) -> dict[str, Any]:
             "title": str(match.payload.frontmatter.get("title") or ""),
             "captured": str(match.payload.frontmatter.get("captured") or ""),
             "raw_protected": bool(match.payload.protected),
+            # What stops a fetch (`link-acquisition`): an original file, or a form that holds the work's text.
+            "holds_content": match.payload.artifact_path is not None
+            or document_forms.holds_work_text(match.payload.frontmatter.get("document_form")),
         }
         for match in (matches.sources if matches else ())
     ]

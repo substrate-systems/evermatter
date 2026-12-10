@@ -4,6 +4,22 @@
   "required": ["platformJobs", "scheduler", "observability"],
   "$defs": {
     "mediaEngineName": {"enum": ["documents", "ocr", "speech", "frames", "previews", "images"]},
+    "linkAcquisitionSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "column": {"type": "string", "minLength": 1, "maxLength": 32},
+        "routes": {
+          "type": "object", "maxProperties": 16,
+          "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 32}
+        },
+        "hosts": {
+          "type": "object", "maxProperties": 256,
+          "propertyNames": {"minLength": 1, "maxLength": 253},
+          "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 32}
+        }
+      }
+    },
     "ed25519PublicKeyPem": {
       "type": "string",
       "$comment": "RFC 8410 Ed25519 SubjectPublicKeyInfo in PEM. RFC 4648 requires zero unused Base64 bits.",
@@ -272,6 +288,12 @@
           "type": "array", "uniqueItems": true,
           "items": {"$ref": "#/$defs/mediaEngineName"}
         },
+        "linkAcquisitionFleetDefault": {"$ref": "#/$defs/linkAcquisitionSetting"},
+        "linkAcquisitionCellSettings": {
+          "type": "object", "maxProperties": 1024,
+          "propertyNames": {"pattern": "^[a-z2-7]{16}$"},
+          "additionalProperties": {"$ref": "#/$defs/linkAcquisitionSetting"}
+        },
         "facesHostedCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
@@ -527,6 +549,16 @@
         "allCells": {"type": "boolean"},
         "publicKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "publicKeySecretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+        "acquire": {
+          "type": "object", "additionalProperties": false, "required": ["smallSlots", "largeSlots", "usedGrants", "slotsPerCell", "scratchMiB"],
+          "properties": {
+            "smallSlots": {"type": "integer", "minimum": 1, "maximum": 64},
+            "largeSlots": {"type": "integer", "minimum": 1, "maximum": 64},
+            "usedGrants": {"type": "integer", "minimum": 1024, "maximum": 1048576},
+            "slotsPerCell": {"type": "integer", "minimum": 1, "maximum": 64},
+            "scratchMiB": {"type": "integer", "minimum": 256, "maximum": 65536}
+          }
+        },
         "resources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
           "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}

@@ -1536,7 +1536,7 @@
     }
   },
   "save_source": {
-    "description": "Keep original material unchanged. Attach files in files; never retype them.",
+    "description": "Keep original material unchanged. Attach files in files; never retype them. To fetch a web page, document or audio file, send only title and its https url.",
     "inputSchema": {
       "properties": {
         "title": {

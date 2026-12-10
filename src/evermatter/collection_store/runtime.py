@@ -1963,9 +1963,11 @@ class _TerminalSnapshotOpen(request_budget.ReadCheckpoint):
 class TerminalReadUnavailable(Exception):
     """The store could not release a write's reply. The write owns its own outcome."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, fallback: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        # Why the reply's snapshot open fell back to the store thread, when the fallback is what failed.
+        self.fallback = fallback
 
 
 class _Call:
@@ -2200,10 +2202,13 @@ class StoreServer:
                 return self.call(
                     work, wake_maintenance=False, read_only=True, _execution="terminal"
                 )
+            except TerminalReadUnavailable as refusal:
+                refusal.fallback = fallback_reason
+                raise
             except connection.CollectionStoreError as error:
                 if error.code != capability.DISABLED:
                     raise
-                raise TerminalReadUnavailable("store_disabled") from None
+                raise TerminalReadUnavailable("store_disabled", fallback=fallback_reason) from None
 
     def _deadlines(self, entry, checkpoint, *, record_request=False):
         """A request's deadlines from ``entry``: whether it is an accepted unit, its completion deadline, and

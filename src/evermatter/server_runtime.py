@@ -415,6 +415,7 @@ class LocalRuntimeActivation:
             ("review pass", self._start_review_pass),
             ("vault backup", self._start_vault_backup),
             ("import filer", self._start_import_filer),
+            ("link acquirer", self._start_link_acquirer),
             # Last: upkeep is the least important background work and must
             # never contend with admission, the watcher or graph convergence.
             ("dreamer", self._start_dreamer),
@@ -565,7 +566,14 @@ class LocalRuntimeActivation:
 
     def _stop_background_workers(self) -> bool:
         """Stop owned workers and report whether timed joins left a repair producer alive."""
-        from . import import_filing, lexstore, maintenance_jobs, working_set_runtime, write_intake
+        from . import (
+            import_filing,
+            lexstore,
+            link_acquisition,
+            maintenance_jobs,
+            working_set_runtime,
+            write_intake,
+        )
 
         # First, so no queued save starts a replay while the workers below stop; a replay in
         # flight is claimed by this process and re-claimed after the restart.
@@ -573,6 +581,8 @@ class LocalRuntimeActivation:
             write_intake.stop(self.vault_root, worker=self.write_intake)
         # Next, so no new filing call starts; a call in flight finishes and is repeated under its identity after a restart.
         import_filing.stop(self.vault_root)
+        # Likewise: a fetch in flight stops at its next read and its open record resumes after the restart.
+        link_acquisition.stop(self.vault_root)
         working_set_runtime.stop_builds(self.vault_root)
         # Jobs commit in chunks, so each stops at its next checkpoint and a restart can plan the rest again.
         producers_stopped = maintenance_jobs.stop_all(self.vault_root) is True
@@ -819,6 +829,14 @@ class LocalRuntimeActivation:
         from . import import_filing
 
         self.import_filer = import_filing.start(vault_root)
+
+    def _start_link_acquirer(self, vault_root: Path) -> None:
+        """Run again the link fetches that a restart left open, in the serving HTTP runtime only (as the import filer)."""
+        if not self.serves_upload_sessions:
+            return
+        from . import link_acquisition
+
+        link_acquisition.start(vault_root)
 
     def _recover_maintenance_jobs(self, vault_root: Path) -> None:
         """Record the jobs that a previous process left running as interrupted."""

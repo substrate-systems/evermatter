@@ -288,8 +288,16 @@ def test_a_write_door_refuses_the_folder_that_holds_the_tie_table(world: Path) -
     assert _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))["valid"]
     folder = vocabulary_topics.registry_path(world).parent.relative_to(world).as_posix()
 
-    with pytest.raises(ValueError, match="use the vocabulary registry"):
+    with pytest.raises(ValueError, match="use the vocabulary registry") as refused:
         connector_boundary.require_target(world, folder)
+
+    # A "read the page again and resend" answer could never pass here; the agent is sent to the schema tool.
+    from evermatter.cli_ops import error_dict, remediation_for
+
+    answer = error_dict(refused.value)
+    assert answer["committed"] is False
+    assert answer["remediation"] != remediation_for("WRITE_REFUSED")
+    assert f'subject "{vocabulary_topics.SPEC.name}"' in answer["remediation"]
 
 
 def test_an_unreadable_tie_table_names_no_tied_key_to_a_caller_without_registry_access(world: Path) -> None:
