@@ -9,6 +9,12 @@ Why NFKC and not the vault's NFC key: every door opens a path through its NFKC s
 Two names with one NFKC form in a folder make the path answer `AMBIGUOUS_PATH` for both notes.
 The check exists to stop that state, so it keys on the form the doors use.
 
+## Layout and listing integration
+
+The folder allocator reads the store's child names and applies the same NFKC key to each. For binaries, the allocator includes disk entries that the store may still be importing. A root vault uses its bracketed suffix when a title name collides.
+
+A listing keeps entries that it can read and reports a partial result for visible entries whose reads failed. An unrestricted owner in an empty-policy vault can see these names after a check for tombstones. A governed listing releases the names before it counts the failures.
+
 ## Left as it is
 
 The check on a live page's title (`title_occupancy.TitleCheck.held`) keeps its NFC key.
