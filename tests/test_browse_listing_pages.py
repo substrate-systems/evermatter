@@ -68,11 +68,26 @@ def test_a_page_that_ends_at_the_last_entry_reports_no_further_page(vault: Path)
 
 
 @pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="requires POSIX read permissions")
-def test_an_unreadable_selected_entry_does_not_hide_the_next_page(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("governed", [False, True])
+def test_an_unreadable_selected_entry_does_not_hide_the_next_page(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, governed: bool,
+) -> None:
     from evermatter import reserved_paths
     from evermatter.governance.principal import library_scope
 
     _write_notes(vault, ["a-open", "b-open"])
+    if governed:
+        governance = vault / "Knowledge Base" / "_Governance"
+        (governance / "scopes").mkdir(parents=True, exist_ok=True)
+        (governance / "rules").mkdir(parents=True, exist_ok=True)
+        (governance / "scopes" / "secret.yaml").write_text(
+            'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Secret\npaths: ["Notes/Bulk/*-secret.md"]\n',
+            encoding="utf-8",
+        )
+        (governance / "rules" / "secret-external.yaml").write_text(
+            'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\n'
+            "audience: external\nceiling: 0\n", encoding="utf-8",
+        )
     locked = vault / _BULK / "a-open.md"
     list_tree = reserved_paths.list_generic_tree
 
@@ -90,6 +105,13 @@ def test_an_unreadable_selected_entry_does_not_hide_the_next_page(vault: Path, m
             first = commands.op_browse_memory(vault, path=_BULK, mode="list", limit=1)
     finally:
         locked.chmod(0o644)
+
+    if governed:
+        assert _paths(first) == [f"{_BULK}/b-open.md"]
+        assert "diagnostics" not in first
+        assert first["truncated"] is False
+        assert first["next_cursor"] is None
+        return
 
     assert first["entries"] == []
     assert [entry["name"] for entry in first["diagnostics"]["skipped_entries"]] == [locked.name]

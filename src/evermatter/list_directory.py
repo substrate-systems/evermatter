@@ -185,6 +185,7 @@ def _list_directory(
     after: tuple[int, str, str] | None,
     exclude: Callable[[str], bool] | None,
     release_pass: bool,
+    refill: bool = True,
 ) -> ListDirectoryResult:
     """`list_directory`'s listing, read in the snapshot that `list_directory` holds."""
     from .governance import egress, lifecycle
@@ -341,6 +342,14 @@ def _list_directory(
              if child_path(relative) in visible),
             None,
         )
+        if resume_after is None and selected and refill:
+            # The entire cut lost release. Seek past it within this request, without publishing its path.
+            relative, kind = selected[-1]
+            return _list_directory(
+                vault_root, path=path, recursive=recursive, include_hidden=include_hidden, limit=limit,
+                after=entry_sort_key(kind, child_path(relative)), exclude=exclude, release_pass=release_pass,
+                refill=False,
+            )
     return ListDirectoryResult(
         path=rel_path, entries=entries, truncated=truncated, skipped=skipped,
         released=release_pass or keep is not None or limit is None, resume_after=resume_after,

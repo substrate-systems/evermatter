@@ -6691,6 +6691,8 @@ def _list_directory_payload(
             list_directory_module.encode_cursor(listing, recursive, result.resume_after)
             if result.resume_after is not None else None
         )
+        if result.truncated and result.resume_after is None:
+            payload["outcome"] = "The folder changed while Evermatter read this page. Ask for the page again."
     return payload
 
 
