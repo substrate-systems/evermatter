@@ -33,7 +33,6 @@ from evermatter import (
     acquisition_policy,
     cloud_artifact_transport,
     link_acquisition,
-    link_providers,
 )
 from evermatter import artifact_broker as broker_module
 from evermatter import client_artifacts as artifacts
@@ -82,11 +81,13 @@ def broker(origin, gateway, monkeypatch):
     app.acquisition.executor.shutdown(wait=False, cancel_futures=True)
 
 
-def _acquire(app, grant: str, url: str, *, max_bytes: int = ACQUIRE_MAX_BYTES):
+def _acquire(app, grant: str, url: str, *, max_bytes: int = ACQUIRE_MAX_BYTES, setting: dict | None = None):
+    body = {"url": url, "cell": CELL, "max_bytes": max_bytes, **({"setting": setting} if setting else {})}
+
     async def call():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://broker") as client:
             return await client.post(
-                ACQUIRE_PATH, json={"url": url, "cell": CELL, "max_bytes": max_bytes},
+                ACQUIRE_PATH, json=body,
                 headers={"Authorization": f"Bearer {grant}"})
 
     return asyncio.run(call())
@@ -233,10 +234,8 @@ def test_a_redirect_to_an_origin_that_asks_not_to_be_fetched_is_refused_before_t
     assert [path for path, _agent in origin.requests].count("/robots.txt") == 2
 
 
-def test_the_broker_keys_a_reservation_on_the_pack_action_not_a_column_name(
-        broker, gateway, origin, monkeypatch):
-    """A renamed or added Cloud column needs no broker change: only the declared reservation action decides."""
-    monkeypatch.setattr(link_providers, "_reservation_actions", lambda: {"cloud-consumer": "link-only"})
+def test_the_broker_refuses_a_site_reservation_whatever_the_cells_column(broker, gateway, origin):
+    """The broker's cost lands on the cloud, which never records a reservation."""
     origin.serve(
         "/.well-known/tdmrep.json", b'[{"location": "/", "tdm-reservation": 1}]', content_type="application/json")
     origin.serve("/article", ARTICLE)
@@ -244,6 +243,16 @@ def test_the_broker_keys_a_reservation_on_the_pack_action_not_a_column_name(
     response = _acquire(broker, gateway.grant(origin.url("/article")), origin.url("/article"))
 
     assert response.status_code == 502 and response.json()["cause"] == "tdm_reserved"
+
+
+def test_the_broker_refuses_a_cell_that_asks_for_a_column_that_records_reservations(broker, gateway, origin):
+    origin.serve("/article", ARTICLE)
+
+    response = _acquire(
+        broker, gateway.grant(origin.url("/article")), origin.url("/article"), setting={"column": "personal"})
+
+    assert response.status_code == 403
+    assert origin.requests == []
 
 
 def test_the_broker_aborts_a_feed_stream_at_the_rows_cap(broker, gateway, origin):

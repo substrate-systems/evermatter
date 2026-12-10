@@ -63,10 +63,11 @@ class Setting:
     hosts: Mapping[str, str]
 
 
-def default_column() -> str:
+def default_column(cloud: bool = False) -> str:
+    """This deployment's own column; `cloud` names a Cloud cell regardless of this process's env (the broker is not one)."""
     from .cloud_cell import cloud_mode_enabled
 
-    return "hosted" if cloud_mode_enabled() else "personal"
+    return "hosted" if cloud or cloud_mode_enabled() else "personal"
 
 
 def load_setting(environ: Mapping[str, str] | None = None) -> Setting:
@@ -97,7 +98,7 @@ def setting_from(document: object, *, cloud: bool = False) -> Setting:
         document = {}
     if not isinstance(document, dict) or set(document) - {"column", "routes", "hosts"}:
         raise SettingError(f"{SETTING_ENV} takes only the keys column, routes and hosts")
-    column = document.get("column", default_column())
+    column = document.get("column", default_column(cloud))
     if column not in link_providers.COLUMNS:
         raise SettingError(f"{SETTING_ENV} column must be one of {', '.join(link_providers.COLUMNS)}")
     if cloud and link_providers.reservation_action(column) == "record":

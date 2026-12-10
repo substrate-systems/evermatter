@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 
 import jwt
 
-from . import acquisition_fetch, link_providers
+from . import acquisition_fetch
 from . import acquisition_policy as policy
 from . import client_artifacts as artifacts
 from .cloud_artifact_transport import (
@@ -57,9 +57,6 @@ DEFAULT_USED_GRANTS = 16_384
 #: A cell's own lanes already bound its in-flight fetches to two; this cap is only the backstop, so
 #: one vault can never hold the fleet's slots.
 DEFAULT_PER_CELL = 2
-#: The reservation action this deployment implements. The broker reads the pack for the columns that
-#: declare it, but never keys on their names: a Cloud column may be added without a broker change.
-BROKER_RESERVATION_ACTION = "link-only"
 #: Requests that may wait for a slot of one pool; the rest end as busy at once.
 DEFAULT_BACKLOG = 64
 #: The broker fetches from the public web's HTTPS port only, as file fetches do; a test points it at a local origin.
@@ -214,7 +211,7 @@ class AcquisitionBroker:
             now_ms = int(time.time() * 1000)
             issued, expiry = claims["issued_ms"], claims["exp"]
             url, cell, cap = body["url"], body["cell"], body["max_bytes"]
-            setting = policy.setting_from(body.get("setting"))
+            setting = policy.setting_from(body.get("setting"), cloud=True)
             if (
                 set(claims) != _ACQUIRE_CLAIMS
                 or set(body) - {"url", "cell", "max_bytes", "setting"}
@@ -456,7 +453,6 @@ class _Fetch:
         self.status: int | None = None
         self.headers: dict[str, str] = {}
         self.final_url = admission.url
-        self.reservation: policy.Reservation | None = None
         self._site_policies: dict[str, policy.Reservation | None] = {}
         self._final_policies: dict[tuple[str, str], policy.Reservation | None] = {}
 
@@ -480,26 +476,12 @@ class _Fetch:
             staged = artifacts.StagedArtifact(
                 "link", Path(path), 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
                 "application/octet-stream", "empty")
-        if self.reservation is not None:
-            # A `record` column's cell reads the reservation from the head's own allow-listed signals.
-            self.headers.setdefault("tdm-reservation", "1")
-            if self.reservation.policy:
-                self.headers.setdefault("tdm-policy", self.reservation.policy)
         return staged
 
     def _check_reservation(self, reservation: policy.Reservation | None) -> None:
-        """Apply the reservation action the broker implements; the cell's setting never steers this.
-
-        A reservation's cost lands on the deployment that runs the broker. The pack, not a column
-        name in this code, proves that action is one a Cloud column declares.
-        """
-        if reservation is None:
-            return
-        if not link_providers.reservation_columns(BROKER_RESERVATION_ACTION):
-            raise RuntimeError("link-providers.yaml declares no link-only deployment column")
-        if BROKER_RESERVATION_ACTION == "link-only":
+        """End the fetch on any reservation: the broker's cost lands on the cloud, which never records one."""
+        if reservation is not None:
             raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", policy.REASON_TDM, cause="tdm_reserved")
-        self.reservation = self.reservation or reservation
 
     def _hop(self, response: artifacts.FetchResponse) -> None:
         """End the fetch on a hop whose host's row or override the cell does not fetch."""
