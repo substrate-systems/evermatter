@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import hashlib
+import json
 import sqlite3
 import threading
 from contextlib import closing
@@ -15,6 +16,7 @@ from typing import Any
 
 import mcp_types
 import pytest
+import yaml
 from fastmcp import Client, FastMCP
 from mcp.shared.exceptions import MCPError
 from pydantic import TypeAdapter
@@ -84,9 +86,9 @@ def test_every_file_a_client_reads_matches_the_digest_and_size_it_was_told(trip_
         assert resource["size"] == len(data)
 
 
-def test_the_listed_frontmatter_is_the_served_pages_frontmatter_as_a_yaml_1_2_client_reads_it(trip_vault):
-    # A client reads the served bytes by YAML 1.2, where an unquoted timestamp and `yes` stay strings; a YAML 1.1 reading
-    # listed them as a datetime and a boolean, and the client refused the skill.
+def test_the_served_frontmatter_reads_as_the_listed_values_whatever_the_clients_yaml_reader(trip_vault):
+    # YAML 1.1 reads an unquoted timestamp as a date and `yes` as true, YAML 1.2's core schema reads both as text; the
+    # client refused a skill when its reading of the served page differed from the list.
     _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\nlicense: MIT\n"
            "updated: 2026-03-14T08:30:00Z\nshared: yes\n---\n\n# Plan a trip\n\n1. Pack.\n")
     _refresh(trip_vault)
@@ -94,10 +96,15 @@ def test_the_listed_frontmatter_is_the_served_pages_frontmatter_as_a_yaml_1_2_cl
     entry = _entry(trip_vault, "plan-a-trip")
 
     page = _bytes(trip_vault, "skill://plan-a-trip/SKILL.md").decode()
-    assert page.startswith("---\nname: plan-a-trip\n")
+    head = page.split("---\n")[1]
     assert entry["frontmatter"] == {
-        "name": "plan-a-trip", "description": DESCRIPTION, "license": "MIT", "updated": "2026-03-14T08:30:00Z", "shared": "yes",
+        "name": "plan-a-trip", "description": DESCRIPTION, "license": "MIT", "updated": "2026-03-14T08:30:00+00:00", "shared": True,
     }
+    assert yaml.safe_load(head) == entry["frontmatter"]  # a YAML 1.1 reader
+    assert yaml.load(head, Loader=yaml.BaseLoader) == {  # a reader that resolves nothing, as strict as the 1.2 core schema
+        key: value if isinstance(value, str) else json.dumps(value) for key, value in entry["frontmatter"].items()
+    }
+    assert page.split("---\n", 2)[2].startswith("\n# Plan a trip\n\n1. Pack.\n")
 
 
 def test_a_served_skill_page_ends_with_the_follow_text_and_names_the_linked_skill_from_this_server(trip_vault):
@@ -107,7 +114,7 @@ def test_a_served_skill_page_ends_with_the_follow_text_and_names_the_linked_skil
 
     assert skill_block.FOLLOW in trailer
     assert "the skill `book-a-hotel` from this server" in trailer
-    assert page.startswith("---\nname: plan-a-trip")
+    assert page.startswith('---\nname: "plan-a-trip"\n')
 
 
 def test_a_linked_skill_the_client_is_not_offered_is_not_named(trip_vault):

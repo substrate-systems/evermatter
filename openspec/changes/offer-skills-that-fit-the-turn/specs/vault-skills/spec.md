@@ -3,15 +3,15 @@
 ### Requirement: Skills are served through the MCP skills extension
 
 To an unrestricted caller, the server SHALL declare the MCP skills extension and list each visible, live skill, 50 per page, with its `skill://<name>/SKILL.md` URI, frontmatter and folder-file manifest, each digest over the bytes served.
-The served `SKILL.md` SHALL be the page followed by a delimited trailer that renders its `skill` block. A restricted caller SHALL get an empty list; an unlisted skill or file SHALL read as not found.
+The served `SKILL.md` SHALL be the page, its frontmatter written from the listed values as JSON, then a trailer rendering its `skill` block. A restricted caller SHALL get an empty list; an unlisted skill or file SHALL read as not found.
 
 #### Scenario: A client lists an Evermatter skill
 - **WHEN** the vault holds the visible, live skill `plan-a-trip` and a client that declared the extension sends `skills/list`
 - **THEN** the list holds `skill://plan-a-trip/SKILL.md` with the skill's frontmatter and its folder files
 
-#### Scenario: The listed frontmatter is what the client reads in the served page
-- **WHEN** a skill's frontmatter holds an unquoted timestamp such as `updated: 2026-03-14T08:30:00Z`
-- **THEN** the list gives that field as the text `2026-03-14T08:30:00Z`, as a YAML 1.2 reader of the served page does, so the client loads the skill
+#### Scenario: Every YAML reader reads the served frontmatter as the listed values
+- **WHEN** a skill's frontmatter holds an unquoted timestamp such as `updated: 2026-03-14T08:30:00Z`, which YAML 1.1 and YAML 1.2 read differently
+- **THEN** the served `SKILL.md` writes that field as the JSON string the list gives, so a YAML 1.1 and a YAML 1.2 reader both read the listed value
 
 #### Scenario: A restricted caller keeps the catalogue route
 - **WHEN** a caller whose view egress restricts sends `skills/list`
@@ -46,7 +46,7 @@ The skills extension SHALL list a skill only when its `SKILL.md` release reaches
 ### Requirement: A skill name outside the Agent Skills format is an owner finding
 
 Inspection SHALL report a visible skill whose `name` is outside the Agent Skills name format as an owner finding that says clients cannot list it.
-It SHALL also report, each as an owner finding naming the limit and the fix, a description past 1,024 characters, saying that recall offers only its first 1,024 characters and `read_page` the whole page, and a folder past the extension's 512 files and 16 MiB, saying that recall and `read_page` still offer the skill.
+It SHALL also report, each as an owner finding naming the limit and the fix, a description past 1,024 characters, saying that recall offers only its first 1,024 characters, and a folder past the extension's 512 files and 16 MiB, saying that recall and `read_page` still offer the skill.
 
 #### Scenario: A badly named skill is reported
 
