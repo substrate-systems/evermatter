@@ -161,6 +161,10 @@ Each kind has `meta.class`, and a kind lists at most 50 findings, then one `omit
 - `long_description` (`warn`): a live skill's `description` is longer than the format's 1,024 characters, so recall
   offers only its first 1,024. `meta.chars` gives the length. Propose: keep what the skill does and when to use it,
   and move the rest into its steps.
+- `long_core` (`warn`): a live skill's page body has more lines than the Agent Skills authoring guidance advises
+  (500), so an agent reads all of them on each use. `meta.lines` and `meta.limit` give the counts; the frontmatter does
+  not count. Propose: keep the steps every use needs in the page and move each section into a linked file in
+  `references/`.
 - `large_folder` (`warn`): a live skill's folder passes the skills extension's limits of 512 files, `SKILL.md`
   included, and 16 MiB, so a client that lists skills over MCP does not show it. Recall and `read_page` still offer
   it. Propose: move the files the skill does not need out of its folder.

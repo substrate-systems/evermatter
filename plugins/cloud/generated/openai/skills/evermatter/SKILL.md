@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s long-term memory (Evermatter). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: c835b06b86e2aaba1c1ef3b1f1e4a808843395cbef73c8c7573aa750f334d05c
+  skill_contract: 9123d164af3b8c16f3aacc230e19fbb56e5e865911e10dc2d13f5ebafa85a6bb
   version: "0.32.0"
 ---
 
@@ -210,7 +210,7 @@ when you offer it after they repeat one:
 3. Save it with `manage_memory(operation="files.create", arguments={"path": "Skills/<name>/SKILL.md", "frontmatter": {"name": "<name>", "description": "<when it applies, in plain words>"}, "content": "<body>"})`. The description decides when the skill is picked, so say when, not only what.
 4. Revise it later with `edit_note(note="Skills/<name>/SKILL.md", action="replace_text", old_text=..., new_text=..., why=...)`.
 
-The next `recall_context` lists the new skill.
+The next `recall_context` lists the new skill. For how to shape a skill that grows past a few steps, read [skill authoring](references/skill-authoring.md).
 
 ## Global stance
 
