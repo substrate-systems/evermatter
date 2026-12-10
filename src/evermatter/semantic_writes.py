@@ -2247,8 +2247,9 @@ def _preflight_existing(
     # phantom casing. Everything below is built from `root / path`, so a
     # re-spell stays self-consistent, and a canonical input is a no-op.
     path = vault.canonical_vault_rel(root, path)
-    entry_generation = _entry_commit_generation(root)
-    entry_identity = semantic_contract.entry_store_identity(root)
+    with mutation_timing_span(timings, "preflight.entry_identity"):
+        entry_generation = _entry_commit_generation(root)
+        entry_identity = semantic_contract.entry_store_identity(root)
     with mutation_timing_span(timings, "preflight.read_guarded"):
         exact_before_source, primary_guard = vault.read_guarded_text(root, root / path)
     raw_before_hash = vault.content_hash(exact_before_source)
@@ -2300,7 +2301,8 @@ def _preflight_existing(
         corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(
             root, registry, language
         )
-    resolver_freshness_before = freshness.triple(root, "vault")
+    with mutation_timing_span(timings, "preflight.resolver_freshness"):
+        resolver_freshness_before = freshness.triple(root, "vault")
     with (
         _write_metric("exomem_write_corpus_context_ms", str(operation)),
         mutation_timing_span(timings, "preflight.corpus_context"),
@@ -2369,9 +2371,10 @@ def _preflight_existing(
                     language_registry=language, status_basis=status_basis,
                 )
             after_corpus = after_corpus.with_pages(pages, prior_claims=after_corpus.prior_claims)
-        before_corpus, after_corpus = unit_edges.with_stored_facts(
-            root, path, before_corpus, after_corpus, relationship_plan,
-        )
+        with mutation_timing_span(timings, "preflight.unit_facts"):
+            before_corpus, after_corpus = unit_edges.with_stored_facts(
+                root, path, before_corpus, after_corpus, relationship_plan,
+            )
         _check_unit_names(after.document, before.document)
         unit_names = [(path, before.document, after.document)]
         moved = relationship_plan.moved_unit_refs if relationship_plan is not None else ()
@@ -2384,24 +2387,27 @@ def _preflight_existing(
                     unit_references.require_kept(
                         root, rel, prior.document, proposed.document, kept=moved, relocated_ids=relocated,
                     )
-        unit_references.require_available_names(root, unit_names)
-        unit_references.require_kept(
-            root, path, before.document, after.document, kept=(*retire_units, *moved), relocated_ids=relocated,
+        with mutation_timing_span(timings, "preflight.unit_references"):
+            unit_references.require_available_names(root, unit_names)
+            unit_references.require_kept(
+                root, path, before.document, after.document, kept=(*retire_units, *moved),
+                relocated_ids=relocated,
+            )
+    with mutation_timing_span(timings, "preflight.contracts"):
+        if not validate_only:
+            require_profile_preview(root, before.page_type, after.page_type, previewed=transition_token is not None)
+        before_contracts = memory_schema.resolve_contracts(
+            loaded_contracts,
+            projects=before.projects,
+            page_type=before.page_type,
+            language_registry=language,
         )
-    if not validate_only:
-        require_profile_preview(root, before.page_type, after.page_type, previewed=transition_token is not None)
-    before_contracts = memory_schema.resolve_contracts(
-        loaded_contracts,
-        projects=before.projects,
-        page_type=before.page_type,
-        language_registry=language,
-    )
-    after_contracts = memory_schema.resolve_contracts(
-        loaded_contracts,
-        projects=after.projects,
-        page_type=after.page_type,
-        language_registry=language,
-    )
+        after_contracts = memory_schema.resolve_contracts(
+            loaded_contracts,
+            projects=after.projects,
+            page_type=after.page_type,
+            language_registry=language,
+        )
     applicability = _existing_applicability(before, after)
     before_review: semantic_contract.RelationReviewState | None = None
     after_review: semantic_contract.RelationReviewState | None = None
@@ -2410,13 +2416,14 @@ def _preflight_existing(
 
         admission = None
         if after.identity_kind == "exomem_id":
-            admission = vocabulary_auxiliaries.lifecycle_admission(
-                root,
-                primary_path=path,
-                current_source=before_source,
-                proposed_source=after_source,
-                primary_guard=primary_guard,
-            )
+            with mutation_timing_span(timings, "preflight.lifecycle_admission"):
+                admission = vocabulary_auxiliaries.lifecycle_admission(
+                    root,
+                    primary_path=path,
+                    current_source=before_source,
+                    proposed_source=after_source,
+                    primary_guard=primary_guard,
+                )
         # Close the relation-review snapshot before entering the commit boundary.
         with read.request_snapshot(root), mutation_timing_span(timings, "preflight.relation_review"):
             before_review = relation_review.load_relation_review(
@@ -2459,7 +2466,8 @@ def _preflight_existing(
     provenance_server_at = _new_provenance_time(root) if applicability == "full" else None
     replayed_decision_reference: str | None = None
     if transition_token is not None and applicability == "full" and after.identity_kind == "exomem_id":
-        prepared = relation_review.load_lifecycle_prepared(root, after.identity, admission=admission)
+        with mutation_timing_span(timings, "preflight.lifecycle_prepared"):
+            prepared = relation_review.load_lifecycle_prepared(root, after.identity, admission=admission)
         if (
             prepared is not None
             and prepared.transition_id == token_value["transition_id"]
@@ -2540,34 +2548,36 @@ def _preflight_existing(
     # the exact before and after bytes, and the check above refused any other. The preview lists the
     # weak relations instead of refusing them.
     reviewable = operation in _REVIEWED_OPERATIONS
-    verdict = relation_barrier.evaluate(
-        after,
-        after_corpus,
-        prior=before,
-        prior_corpus=before_corpus,
-        operation=operation,
-        weak=_weak_review(reviewable, validate_only=validate_only, reviewed=transition_token is not None),
-        reviewable=reviewable,
-        accepted=accepted_relation,
-    )
+    with mutation_timing_span(timings, "preflight.relation_barrier"):
+        verdict = relation_barrier.evaluate(
+            after,
+            after_corpus,
+            prior=before,
+            prior_corpus=before_corpus,
+            operation=operation,
+            weak=_weak_review(reviewable, validate_only=validate_only, reviewed=transition_token is not None),
+            reviewable=reviewable,
+            accepted=accepted_relation,
+        )
     if verdict.refusal is not None:
         raise SemanticWriteError(
             verdict.refusal.code, verdict.refusal.reason, details=verdict.refusal.details()
         )
 
-    manifest = activation_manifest.load_manifest(root)
-    boundary = activation_manifest.plan_activation_boundary(
-        before_corpus.activation_census, manifest=manifest, vault_root=root
-    )
-    grandfathered = _grandfathered(
-        root,
-        before,
-        text=before_source,
-        manifest=boundary.manifest,
-        census=before_corpus.activation_census,
-        identity_census=before_corpus.identity_census,
-        status_basis=status_basis,
-    )
+    with mutation_timing_span(timings, "preflight.activation"):
+        manifest = activation_manifest.load_manifest(root)
+        boundary = activation_manifest.plan_activation_boundary(
+            before_corpus.activation_census, manifest=manifest, vault_root=root
+        )
+        grandfathered = _grandfathered(
+            root,
+            before,
+            text=before_source,
+            manifest=boundary.manifest,
+            census=before_corpus.activation_census,
+            identity_census=before_corpus.identity_census,
+            status_basis=status_basis,
+        )
     def evaluate_with(review: semantic_contract.RelationReviewState | None):
         return semantic_contract.evaluate(
             before=before,
