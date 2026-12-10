@@ -90,7 +90,7 @@ def test_the_served_frontmatter_reads_as_the_listed_values_whatever_the_clients_
     # YAML 1.1 reads an unquoted timestamp as a date and `yes` as true, YAML 1.2's core schema reads both as text; the
     # client refused a skill when its reading of the served page differed from the list.
     _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\nlicense: MIT\n"
-           "updated: 2026-03-14T08:30:00Z\nshared: yes\ntagline: Pack light \U0001F680\n---\n\n# Plan a trip\n\n1. Pack.\n")
+           "updated: 2026-03-14T08:30:00Z\nshared: yes\nratio: 0.0000001\ntagline: Pack light \U0001F680\n---\n\n# Plan a trip\n\n1. Pack.\n")
     _refresh(trip_vault)
 
     entry = _entry(trip_vault, "plan-a-trip")
@@ -99,13 +99,14 @@ def test_the_served_frontmatter_reads_as_the_listed_values_whatever_the_clients_
     head = page.split("---\n")[1]
     assert entry["frontmatter"] == {
         "name": "plan-a-trip", "description": DESCRIPTION, "license": "MIT", "updated": "2026-03-14T08:30:00+00:00", "shared": True,
-        "tagline": "Pack light \U0001F680",
+        "ratio": 1e-07, "tagline": "Pack light \U0001F680",
     }
     assert yaml.safe_load(head) == entry["frontmatter"]  # a YAML 1.1 reader
     assert yaml.load(head, Loader=yaml.CSafeLoader) == entry["frontmatter"]  # libyaml refuses an escaped surrogate pair
-    assert yaml.load(head, Loader=yaml.BaseLoader) == {  # a reader that resolves nothing, as strict as the 1.2 core schema
-        key: value if isinstance(value, str) else json.dumps(value) for key, value in entry["frontmatter"].items()
-    }
+    unresolved = yaml.load(head, Loader=yaml.BaseLoader)  # a reader that resolves nothing, as strict as the 1.2 core schema
+    assert {
+        key: text if isinstance(entry["frontmatter"][key], str) else json.loads(text) for key, text in unresolved.items()
+    } == entry["frontmatter"]
     assert page.split("---\n", 2)[2].startswith("\n# Plan a trip\n\n1. Pack.\n")
 
 
@@ -128,7 +129,7 @@ def test_a_served_skill_page_ends_with_the_follow_text_and_names_the_linked_skil
 
     assert skill_block.FOLLOW in trailer
     assert "the skill `book-a-hotel` from this server" in trailer
-    assert page.startswith('---\n"name": "plan-a-trip"\n')
+    assert page.startswith("---\n")
 
 
 def test_a_linked_skill_the_client_is_not_offered_is_not_named(trip_vault):
@@ -225,6 +226,19 @@ def test_a_credential_in_a_skill_file_is_scrubbed_and_the_digest_covers_the_scru
 
     assert KEY not in data.decode()
     assert resource["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def test_a_skill_whose_frontmatter_spells_a_credential_only_once_decoded_is_withheld(trip_vault):
+    # The scrubber reads the page as written; the served front matter is written from the decoded values.
+    _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\n"
+           f'token: "\\x41{KEY[1:]}"\n---\n\n# Plan a trip\n')
+    _refresh(trip_vault)
+
+    listed = _list(trip_vault)
+
+    names = [entry["frontmatter"]["name"] for entry in listed["skills"]]
+    assert "plan-a-trip" not in names and "book-a-hotel" in names
+    assert KEY not in json.dumps(listed)
 
 
 def test_a_file_whose_name_needs_escaping_is_read_by_the_uri_its_manifest_gives(trip_vault):

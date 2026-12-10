@@ -266,7 +266,22 @@ _YAML_UNSAFE = re.compile("[\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]")
 def _yaml_json(value: Any) -> str:
     """A value as JSON that every YAML reader reads back unchanged. Escaping all non-ASCII would split a character
     past U+FFFF into a surrogate pair, which libyaml refuses, so only the unsafe set is escaped."""
-    return _YAML_UNSAFE.sub(lambda match: f"\\u{ord(match.group()):04x}", json.dumps(value, ensure_ascii=False, allow_nan=False))
+    return _YAML_UNSAFE.sub(lambda match: f"\\u{ord(match.group()):04x}", _json_text(value))
+
+
+def _json_text(value: Any) -> str:
+    """`json.dumps`, except that a float's mantissa always has a dot: YAML 1.1 reads `1e-07` as text, `1.0e-07` as the
+    number, and JSON reads both as the number. `json.dumps` has no hook for floats, so maps and lists are walked here."""
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{_json_text(key)}: {_json_text(item)}" for key, item in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(_json_text(item) for item in value) + "]"
+    text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+    if isinstance(value, float):
+        mantissa, exponent, power = text.partition("e")
+        if exponent and "." not in mantissa:
+            return f"{mantissa}.0e{power}"
+    return text
 
 
 def _served_frontmatter(frontmatter: dict[str, Any]) -> str:
@@ -313,11 +328,15 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
     try:
         frontmatter = _json_safe(parsed)
         head = _served_frontmatter(frontmatter)
-    except (ValueError, RecursionError):
-        # A NaN or infinite float has no JSON spelling, and an anchor that refers to itself never ends: this skill
-        # drops out alone, not the whole page.
+    except (ValueError, TypeError, RecursionError):
+        # A NaN or infinite float has no JSON spelling, a binary key has no text, and an anchor that refers to itself
+        # never ends: this skill drops out alone, not the whole page.
         return None
     if frontmatter.get("name") != skill.name or not isinstance(frontmatter.get("description"), str):
+        return None
+    if scrubber.scrub_text(head)[0] != head:
+        # The page was scrubbed as written, and a YAML escape such as `\x41` spells a credential only once decoded.
+        # A scrubbed head would no longer match the list, so the skill is withheld, which keeps it out of the list too.
         return None
     data = (head + "\n" + body + _trailer(root, offer, skill, body)).encode("utf-8")
     resources = [{"uri": uri(skill.name), "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "size": len(data)}]
@@ -331,7 +350,7 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
     if total > skill_files.SERVED_MAX_BYTES:
         return None
     return _Served(
-        (skill.signature, offer.skillset), data, _json_safe(frontmatter), tuple(resources),
+        (skill.signature, offer.skillset), data, frontmatter, tuple(resources),
         {file.path: file for file in listed.files},
     )
 

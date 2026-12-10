@@ -347,5 +347,5 @@ def test_more_live_skills_than_a_client_lists_is_one_finding(skills_vault, monke
     (found,) = _client(skills_vault, "skills_per_server")
 
     assert found.severity == "warn"
-    assert "3 live skills are more than the 2" in found.detail
+    assert "3 skills this server lists are more than the 2" in found.detail
     assert "Recall and read_page" in found.detail and found.proposed_fix

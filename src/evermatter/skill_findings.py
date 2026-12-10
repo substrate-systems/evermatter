@@ -232,7 +232,7 @@ def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[Au
         found[CLIENT_LIMIT].insert(0, AuditFinding(
             category=CATEGORY, severity="warn", path=listable[limits.skills_per_server],
             detail=(
-                f"{len(listable)} live skills are more than the {limits.skills_per_server} skills a Claude client "
+                f"{len(listable)} skills this server lists are more than the {limits.skills_per_server} skills a Claude client "
                 "lists per server, so it may show only part of them. Recall and read_page still offer them."
             ),
             proposed_fix="Switch skills off by their status, or serve some of them from another server.",
