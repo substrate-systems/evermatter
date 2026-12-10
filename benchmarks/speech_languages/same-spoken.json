@@ -1,9 +1,17 @@
 {
- "description": "Groups of Whisper language codes that are one spoken language written in different scripts. Speech alone cannot tell the members of a group apart, so maps W, EW and E keep a run heard as a member of the main language's group in the main language, and map EW counts a screen label and a Whisper language of one group as agreeing. A code belongs to at most one group; each group names its source.",
+ "description": "Groups of Whisper language codes that are one spoken language under separate written standards or scripts. Speech alone cannot tell the members of a group apart, so maps W, EW and E keep a run heard as a member of the main language's group in the main language, and map EW counts a screen label and a Whisper language of one group as agreeing. A code belongs to at most one group; each group names its source.",
  "groups": {
   "hindustani": {
    "languages": ["hi", "ur"],
    "source": "https://en.wikipedia.org/wiki/Hindustani_language: Hindi and Urdu are two standard registers of one spoken language, written in Devanagari and Perso-Arabic script."
+  },
+  "serbo-croatian": {
+   "languages": ["bs", "hr", "sr"],
+   "source": "https://en.wikipedia.org/wiki/Serbo-Croatian: Bosnian, Croatian and Serbian are standard varieties of one pluricentric spoken language, mutually intelligible in speech."
+  },
+  "malay": {
+   "languages": ["id", "ms"],
+   "source": "https://en.wikipedia.org/wiki/Indonesian_language: Indonesian is a standardized variety of Malay; Malaysian Malay is another standard of the same language."
   }
  }
 }

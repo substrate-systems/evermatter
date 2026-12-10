@@ -53,6 +53,9 @@ RUNS = {
     "heldout-3": HeldoutRun("heldout-3", "Third", "h3", 20261209,
                             ("recipes-dev.json", "recipes-heldout.json", "recipes-mono-long.json",
                              "recipes-heldout-2.json")),
+    "heldout-4": HeldoutRun("heldout-4", "Fourth", "h4", 20261210,
+                            ("recipes-dev.json", "recipes-heldout.json", "recipes-mono-long.json",
+                             "recipes-heldout-2.json", "recipes-heldout-3.json")),
 }
 
 # config -> Whisper language code where the first config component is not the code.

@@ -185,3 +185,23 @@ def test_a_same_spoken_main_language_is_named_from_the_clip_and_the_groups_runs_
     assert result["main_language"] == "ur"
     assert [run["admitted"] for run in result["runs"]] == [False, False, False]
     assert result["languages"] == ["ur"]
+
+
+def test_the_heard_floor_keeps_a_close_relative_heard_with_middling_confidence_in_the_main_language():
+    # Azerbaijani, then 6 s both instruments hear as Turkish (Whisper only 0.7), Azerbaijani, then 6 s of English
+    # heard at 0.95, then Azerbaijani. With a heard floor of 0.8 only the English run joins the map.
+    AZ, TR_LIKE = 0.2, 0.4
+    audio = audio_of((0, 6, AZ), (7, 13, TR_LIKE), (14, 20, AZ), (21, 27, EN), (28, 34, AZ))
+    pieces = [(0, s(6)), (s(7), s(13)), (s(14), s(20)), (s(21), s(27)), (s(28), s(34))]
+    ecapa = Stub({AZ: {"az": 1.0}, TR_LIKE: {"tr": 1.0}, EN: {"en": 1.0}})
+    whisper = Stub({AZ: {"az": 1.0}, TR_LIKE: {"tr": 0.7, "az": 0.15, "en": 0.15},
+                    EN: {"en": 0.95, "az": 0.05}})
+    floored = lm.Setting("floored", unit_min_seconds=3, unit_max_seconds=6, run_min_seconds=3, main_floor=0.2,
+                         heard_floor=0.8)
+
+    results = lm.map_case("EW", [setting(), floored], FIXED, audio, pieces, {"ecapa": ecapa, "whisper": whisper},
+                          same_spoken=SAME_SPOKEN)[0]
+
+    assert results["s"]["languages"] == ["az", "en", "tr"]
+    assert [run["admitted"] for run in results["floored"]["runs"]] == [False, True]
+    assert results["floored"]["languages"] == ["az", "en"]

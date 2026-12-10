@@ -256,6 +256,13 @@ also lean to either member of a same-spoken group. The main language of a group 
 naming clip pooled with every run heard as a member of the group. `main_naming` records the clip's own reading in
 `clip_top` and those runs in `group_runs`. Round 3 is read on `recipes-heldout-3.json`, which no round used.
 
+Development round 4 changed two things. `same-spoken.json` gains the Serbo-Croatian group (bs, hr, sr) and the
+Malay group (id, ms). The `-heard0.8` settings admit a run only when its heard language reaches probability 0.8
+(`heard_floor`), so a close relative heard with middling confidence stays in the main language. Round 4 is read on
+`recipes-heldout-4.json`, which no round used; `heldout-3` now counts as development. The map's recipe sets can be
+split over two dispatches with the `map_sets` input, and the fresh set is scored alone into
+`map-summary-heldout-4.json`.
+
 1. Build every recipe file as built and trimmed. `--trim` keeps each utterance from its first to its last
    speech sample and joins them without a gap. Its join check fails the build when too many joins carry a
    product VAD cut; it then writes `join-check.json` and no manifest.

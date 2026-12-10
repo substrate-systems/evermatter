@@ -60,6 +60,12 @@ on:
         options:
           - skip
           - rerun
+      map_sets:
+        description: >-
+          speech-cpu map: space-separated recipe sets to build and map; empty maps
+          every set (split them over dispatches to stay under the job timeout)
+        required: false
+        default: ""
 
 jobs:
   media-e2e:
@@ -149,6 +155,7 @@ jobs:
           MAPS: ${{ inputs.maps }}
           SETTINGS: ${{ inputs.settings }}
           MAP_BASELINE: ${{ inputs.map_baseline }}
+          MAP_SETS: ${{ inputs.map_sets }}
           XDG_STATE_HOME: /tmp/speech-languages/xdg-state
         run: benchmarks/speech_languages/ci-cpu.sh /tmp/speech-languages/runs
       - name: Upload run files and decision

@@ -10,7 +10,7 @@ The three maps (README, "Language map probe"):
         main-label speech and admits each run from one clip of the run.
     E   ECAPA does both, its labels mapped to Whisper's codes by `ecapa-labels.json`.
 
-Two admission rules apply on top of the main floor. In EW, a run is admitted only when Whisper's language agrees
+Two admission rules apply on top of the main floor and the heard floor. In EW, a run is admitted only when Whisper's language agrees
 with one of the run's ECAPA labels. In every map, a run heard as one spoken language with the main language
 (`same-spoken.json`) keeps the main language, and the main language of such a group is named from the naming clip
 pooled with every run heard as a member of the group.
@@ -53,6 +53,7 @@ class Setting:
     unit_max_seconds: float
     run_min_seconds: float
     main_floor: float
+    heard_floor: float = 0.0  # a default, so the earlier settings keep their committed meaning without the key
 
 
 @dataclasses.dataclass(frozen=True)
@@ -218,10 +219,12 @@ def candidate_runs(labels: list[str], weights: list[float], main: str, run_min: 
     return runs
 
 
-def admit(pooled: Dist, main_language: str, main_floor: float) -> bool:
-    """A run joins the map when its pooled top language is not the main one and the main one is below the floor."""
+def admit(pooled: Dist, main_language: str, main_floor: float, heard_floor: float) -> bool:
+    """A run joins the map when its pooled top language is not the main one, the main one is below the main floor,
+    and the heard language reaches the heard floor (a close relative of the main language is often heard with
+    middling confidence; a run of another language is usually heard with high confidence)."""
     main_probability = dict(pooled).get(main_language, 0.0)
-    return pooled[0][0] != main_language and main_probability < main_floor
+    return pooled[0][0] != main_language and main_probability < main_floor and pooled[0][1] >= heard_floor
 
 
 # --------------------------------------------------------------------------------------- boundary
@@ -383,7 +386,7 @@ def map_one(kind: str, setting: Setting, fixed: Fixed, audio: np.ndarray, pieces
         agrees = (any(one_spoken_language(heard, label, same_spoken) for label in run_labels)
                   if roles["agreement"] else None)
         same_as_main = heard != main_language and one_spoken_language(heard, main_language, same_spoken)
-        admitted = admit(pooled, main_language, setting.main_floor) and agrees is not False and not same_as_main
+        admitted = admit(pooled, main_language, setting.main_floor, setting.heard_floor) and agrees is not False and not same_as_main
         if admitted:
             language[first : last + 1] = [heard] * (last - first + 1)
         runs.append({"units": [first, last], "start": seconds(units[first][0][0]), "end": seconds(units[last][-1][1]),

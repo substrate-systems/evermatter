@@ -18,6 +18,11 @@
 #   SETTINGS   map set only: map-settings.json names        [every setting in the grid]
 #   MAP_BASELINE  map set only: rerun | skip; rerun runs S0-cpu on the heldout-2 CPU
 #              scope as built, the part 4 baseline of the CPU class   [skip]
+#   MAP_SETS   map set only: the recipe sets to build and map; split them over
+#              dispatches to stay under the job timeout
+#              [dev mono-long heldout heldout-2 heldout-3 heldout-4]
+#   MAP_FRESH  map set only: the set no development round used, scored alone into
+#              map-summary-<set>.json when it is built                [heldout-4]
 #   FORM       parakeet set only: heldout-2 | heldout-2-trim | dev (required)
 #   BASELINES  parakeet set only: the stand-in arms that run after PK [A0 OracleIsolated]
 #   BUDGET_MINUTES  parakeet set only: stop the arm that is running this many minutes
@@ -116,8 +121,7 @@ case "$CASE_SET" in
         build "recipes-$CASE_SET.json" "$ROOT/cases/$CASE_SET"
         PROTOCOL=2 ;;  # run 3 changes no gate (protocol-heldout-3.md section 2)
     map)  # the recipe files the probe's scored subset and timing cases come from
-        # heldout-3 is the set no development round used: map-summary-heldout-3 reads it alone
-        for name in dev mono-long heldout heldout-2 heldout-3; do
+        for name in ${MAP_SETS:-dev mono-long heldout heldout-2 heldout-3 heldout-4}; do
             build "recipes-$name.json" "$ROOT/cases/$name"
             build_trim "recipes-$name.json" "$ROOT/cases/$name-trim"
         done ;;
@@ -251,9 +255,10 @@ if [ "$CASE_SET" = map ]; then
             --out "$RUNS/map-summary.json" > "$RUNS/map-summary.txt" 2>&1 || true
     }
     map_score  # scored before the baseline runs, so a timeout in S0-cpu still ships parts 1 to 3
-    FRESH_FILES=$(ls "$RUNS"/map-heldout-3-*.jsonl "$RUNS"/map-heldout-3-trim-*.jsonl 2>/dev/null | sort -u || true)
-    [ -z "$FRESH_FILES" ] || "$PY" -I "$BENCH/run.py" map-score --cases "$ROOT/cases/heldout-3" "$ROOT/cases/heldout-3-trim" \
-        --runs $FRESH_FILES --out "$RUNS/map-summary-heldout-3.json" > "$RUNS/map-summary-heldout-3.txt" 2>&1 || true
+    fresh=${MAP_FRESH:-heldout-4}
+    FRESH_FILES=$(ls "$RUNS/map-$fresh"-*.jsonl 2>/dev/null | sort -u || true)  # the glob also takes $fresh-trim
+    [ -z "$FRESH_FILES" ] || "$PY" -I "$BENCH/run.py" map-score --cases "$ROOT/cases/$fresh" "$ROOT/cases/$fresh-trim" \
+        --runs $FRESH_FILES --out "$RUNS/map-summary-$fresh.json" > "$RUNS/map-summary-$fresh.txt" 2>&1 || true
     case "$MAP_BASELINE" in
         rerun)
             dir="$ROOT/cases/heldout-2"
@@ -264,11 +269,12 @@ if [ "$CASE_SET" = map ]; then
         *) die "MAP_BASELINE is rerun or skip, not $MAP_BASELINE" ;;
     esac
     CASE_SET="$CASE_SET" ONLY="$ONLY" THREADS="$THREADS" MAPS="$MAPS" SETTINGS="$SETTINGS" \
-        MAP_BASELINE="$MAP_BASELINE" HEAD="$HEAD" BASE="$BASE" python3 - "$RUNS/suite.json" <<'EOF'
+        MAP_BASELINE="$MAP_BASELINE" MAP_SETS="${MAP_SETS:-}" HEAD="$HEAD" BASE="$BASE" python3 - "$RUNS/suite.json" <<'EOF'
 import json, os, sys
 env = os.environ
 json.dump({"case_set": env["CASE_SET"], "only": env["ONLY"] or None, "threads": int(env["THREADS"]),
            "maps": env["MAPS"].split(), "settings": env["SETTINGS"].split(), "map_baseline": env["MAP_BASELINE"],
+           "map_sets": env["MAP_SETS"].split() or None,
            "head": env["HEAD"], "base": env["BASE"]}, open(sys.argv[1], "w"), indent=1)
 EOF
     log "map runs and map-summary.json under $RUNS"
