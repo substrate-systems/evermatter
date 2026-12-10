@@ -283,7 +283,13 @@ def committed(writer: CollectionWriter, before: tuple, after: tuple, paths: tupl
         from ..collection_store import runtime
 
         if runtime.on_store_thread(root):
-            return
+            from ..governance import egress, policy
+
+            if not egress.caller_restricted(root) or not policy.load(root).class_scope_ids:
+                return
+            # A filtered reply needs the stored classes for the bytes it just committed. Give its rows one
+            # derivation slice outside the mutation boundary, before egress decides whether it may name them.
+            own = _Own(after[1])
 
     def follow() -> list[object]:
         try:

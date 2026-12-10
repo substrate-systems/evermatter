@@ -1363,18 +1363,22 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
     }
 
 
-@pytest.mark.parametrize("restricted", [False, True], ids=["owner", "restricted"])
+@pytest.mark.parametrize("restricted,neutral_scope", [(False, False), (True, False), (True, True)],
+                         ids=["owner", "restricted", "restricted-with-class-scope"])
 def test_store_thread_advice_and_replay_follow_the_callers_records_scope(
-    stored, tmp_path, monkeypatch, restricted,
+    stored, tmp_path, monkeypatch, restricted, neutral_scope,
 ):
     from granted_writer import grant_writer
+    from test_governance_egress import write_neutral_class_scope
 
     from evermatter.vocabulary import instances
 
     worker_writes(monkeypatch, False)
     govern(stored, "Knowledge Base/Records/Work/**")
+    if neutral_scope:
+        write_neutral_class_scope(stored)
     principal = owner_principal(surface="mcp")
-    arguments = {**QUOKKA, "status": "active", "idempotency_key": "store-thread-advice"}
+    arguments = {**QUOKKA, "status": "active", "idempotency_key": "store-thread-advice", "sensitivity": ["health"]}
     if restricted:
         principal = grant_writer(
             stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
@@ -1387,13 +1391,16 @@ def test_store_thread_advice_and_replay_follow_the_callers_records_scope(
             idempotency_principal_scope="external",
         )
     command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+    read_command = next(c for c in commands.product_commands_for("mcp") if c.name == "read_memory")
     with store_thread(stored):
         work = claimed_work(stored)
         with request_scope(principal):
             saved = writer_lease.invoke_command(command, stored, **arguments)
             replay = writer_lease.invoke_command(command, stored, **arguments)
+            released = writer_lease.invoke_command(read_command, stored, path=saved["path"], frontmatter_only=True)
 
     assert replay["replayed"] is True and replay["path"] == saved["path"]
+    assert released["path"] == saved["path"]
     if restricted:
         assert work not in json.dumps(saved) and work not in json.dumps(replay)
     else:
@@ -2671,25 +2678,29 @@ def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_fil
     ) == [(LATER,)]
 
 
+@pytest.mark.parametrize("neutral_scope", [False, True], ids=["path-scope", "with-class-scope"])
 def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_filters(
-    stored, tmp_path, monkeypatch
+    stored, tmp_path, monkeypatch, neutral_scope,
 ):
     from granted_writer import grant_writer
-    from test_collection_store_s1_gate import LATER
-    from test_collection_store_writer import CID
-    from test_governance_egress import SCOPE_ID, write_rule, write_scope
+    from test_collection_store_s1_gate import LATER, _until
+    from test_collection_store_writer import CID, manifest_text
+    from test_governance_egress import SCOPE_ID, write_neutral_class_scope, write_rule, write_scope
 
     from evermatter import capabilities
     from evermatter.collection_store.preview import bound_writer
     from evermatter.governance import egress
     from evermatter.governance.principal import effective_principal
+    from evermatter.vault_store import sensitivity_lineage
 
     worker_writes(monkeypatch, False)
     write_scope(stored, paths=f"Records/Work/Items/{LATER}.md", name="Dispatch")
     write_rule(stored, ceiling=egress.LEVEL_FULL)
+    if neutral_scope:
+        write_neutral_class_scope(stored)
     writer = grant_writer(
         stored, tmp_path, monkeypatch, writable_paths=["Records/**"], writable_scopes=[SCOPE_ID],
-        capture_paths=["Knowledge Base/Records"], config_dir=tmp_path.parent,
+        capture_paths=["Knowledge Base/Records"], config_dir=tmp_path.parent, assign_public_vocabulary=True,
     )("external")
     descriptor = capabilities.ActiveSurfaceDescriptor(
         surface="mcp", profile="test", tier2_enabled=True, product_commands=("record_memory",),
@@ -2715,16 +2726,27 @@ def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_f
             filters.append(runtime.on_store_thread(root))
         return postfilter(name, result, root, **kwargs)
 
+    def lineage_is_current():
+        with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
+            return sensitivity_lineage.pending(reader, stored) == rederive.IDLE
+
     monkeypatch.setattr(egress, "postfilter", filter_reply)
-    with store_thread(stored), capabilities.active_surface(descriptor), request_scope(writer):
-        saved = writer_lease.invoke_command(command, stored, **arguments)
-        assert saved["outcome"] == "committed"
-        assert saved["user_summary"].startswith(f"Saved {label} in Work (")
-        write_rule(stored, ceiling=egress.LEVEL_NONE)
-        store_replay = writer_lease.invoke_command(command, stored, **arguments)
-        worker_writes(monkeypatch)
-        worker_replay = writer_lease.invoke_command(command, stored, **arguments)
-        visible = writer_lease.invoke_command(command, stored, action="query", collection=CID)
+    with store_thread(stored), capabilities.active_surface(descriptor):
+        _until(lineage_is_current, seconds=20)
+        guards = call(stored, "record_memory", action="inspect", collection=CID)["lifecycle_guards"]
+        call(stored, "record_memory", action="revise", collection=CID, why="declare the dispatch class",
+             manifest_text=manifest_text().replace("title: Work", "title: Work\nsensitivity: [health]"), **guards)
+        _until(lineage_is_current, seconds=20)
+        with request_scope(writer):
+            saved = writer_lease.invoke_command(command, stored, **arguments)
+            assert saved["outcome"] == "committed"
+            assert saved["sensitivity"]["classes"] == ["health"]
+            assert saved["user_summary"].startswith(f"Saved {label} in Work (")
+            write_rule(stored, ceiling=egress.LEVEL_NONE)
+            store_replay = writer_lease.invoke_command(command, stored, **arguments)
+            worker_writes(monkeypatch)
+            worker_replay = writer_lease.invoke_command(command, stored, **arguments)
+            visible = writer_lease.invoke_command(command, stored, action="query", collection=CID)
 
     assert worker_replay == store_replay
     assert label not in json.dumps(worker_replay)

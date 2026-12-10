@@ -3693,7 +3693,7 @@ class OperationAuthorization:
                 return False
             inputs = path_inputs(self, subject, subject.basis.subject.path, mutation=True)
             return (not inputs.write_withheld
-                    and not connector_boundary.capture_refuses(inputs.scopes, inputs.capture)
+                    and not connector_boundary.capture_refuses(inputs.scopes, inputs.capture, compiled=self.policy)
                     and connector_boundary.ceiling_refuses(self.root, self.who, inputs.scopes))
         except (*connector_boundary.UNDECIDED, ValueError, TypeError, sqlite3.Error,
                 authorization_session_lifecycle.AuthorizationSessionUnavailable):

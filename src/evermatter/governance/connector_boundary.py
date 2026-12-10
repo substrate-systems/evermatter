@@ -9,7 +9,7 @@ import stat
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from .. import activation_manifest, find_corpus, reserved_paths, state_migration, state_paths
@@ -372,7 +372,7 @@ def decide_scopes(root: Path, who: RequestPrincipal, scope_ids, *, compiled: pol
         scope_ids = frozenset(scope_ids)
         current = snapshot(root, compiled)
         denied = current.denied_scopes(who) if current is not None else frozenset()
-        if mutation and (ceiling_refuses(root, who, scope_ids) or capture_refuses(scope_ids, capture)):
+        if mutation and (ceiling_refuses(root, who, scope_ids) or capture_refuses(scope_ids, capture, compiled=compiled)):
             return Decision(policy.DISCLOSURE_MIN)
         return Decision(policy.DISCLOSURE_MIN if denied.intersection(scope_ids) else policy.DISCLOSURE_MAX)
     except UNDECIDED:
@@ -388,12 +388,13 @@ def ceiling_refuses(root: Path, who: RequestPrincipal, scope_ids) -> bool:
     return ceiling is not None and not _writable(ceiling, frozenset(scope_ids))
 
 
-def capture_refuses(scope_ids, capture: frozenset[str] | None) -> bool:
+def capture_refuses(scope_ids, capture: frozenset[str] | None, *, compiled: policy.Policy) -> bool:
     """Whether a capture folder refuses a write to a subject in ``scope_ids``; ``capture`` is its ``capture_membership``.
 
-    A capture page keeps exactly the membership its path gives, whoever writes it.
+    A capture page keeps the placement membership its path gives. Class membership follows the item and can
+    still restrict its disclosure.
     """
-    return capture is not None and frozenset(scope_ids) != capture
+    return capture is not None and frozenset(scope_ids) - compiled.class_scope_ids != capture
 
 
 def capture_membership(root: Path, path: str, compiled: policy.Policy) -> frozenset[str] | None:
@@ -804,9 +805,8 @@ def _keeps_path_membership(root: Path, path: str, compiled: policy.Policy, **evi
     """Whether the item at `path` has exactly the membership its path alone gives."""
     try:
         sets = _membership_sets(Path(root), path, compiled, **evidence)
-        return bool(sets) and all(
-            scopes - compiled.class_scope_ids == membership.evaluate_path_selectors(Path(root), path, compiled)
-            for scopes in sets)
+        placement = membership.evaluate_path_selectors(Path(root), path, compiled)
+        return bool(sets) and not any(capture_refuses(scopes, placement, compiled=compiled) for scopes in sets)
     except _ADMISSION_REFUSALS:
         return False
 
@@ -820,6 +820,11 @@ def verify_capture_namespaces(root: Path, current: Snapshot) -> None:
 
         instances.verify_legacy_assignment(root, current.vocabulary)
     compiled = policy.load(root)
+    if compiled.class_scope_ids:
+        # A stopped host can prove placement from files even when their stored class lineage is pending.
+        compiled = replace(compiled, fingerprint=f"{compiled.fingerprint}:placement", scopes={
+            key: scope for key, scope in compiled.scopes.items() if not scope.sensitivity
+        })
     for folder in current.capture_paths:
         parent = Path(root)
         for part in PurePosixPath(folder).parts:
@@ -911,10 +916,10 @@ def require_write(
             sets = _membership_sets(Path(root), target, compiled, who=who, authored=authored, **evidence)
         except _ADMISSION_REFUSALS:
             return False
-        if folder is not None and not all(
-                scopes - compiled.class_scope_ids == membership.evaluate_path_selectors(Path(root), target, compiled)
-                for scopes in sets):
-            return False
+        if folder is not None:
+            placement = membership.evaluate_path_selectors(Path(root), target, compiled)
+            if any(capture_refuses(scopes, placement, compiled=compiled) for scopes in sets):
+                return False
         return bool(sets) and (ceiling is None or scope_exempt or all(_writable(ceiling, scopes) for scopes in sets))
 
     proposed = proposed or {}

@@ -79,6 +79,20 @@ def held_keys(vault_root: Path | None) -> tuple[str, ...]:
     return tuple(registry.load(SPEC, vault_root).entries)
 
 
+def policy_keys(vault_root: Path) -> tuple[str, ...]:
+    """The public instance's class keys as an input to compiling its vault policy."""
+    from .collection_store import preview
+    from .governance.principal import owner_local_producer
+    from .vocabulary import instances
+
+    # Registry delivery uses the compiled policy. Read its owned definition as a compiler input instead.
+    with preview.unbound(), owner_local_producer(vault_root, "compile_sensitivity_scopes"):
+        selected = instances.select(vault_root, SPEC)
+        compiled = registry._load_selected(selected, vault_root)
+        instances.recheck_binding(vault_root, selected)
+        return tuple(compiled.entries)
+
+
 def validated(
     vault_root: Path | None, supplied: object, carried: Iterable[object] = ()
 ) -> tuple[str, ...]:

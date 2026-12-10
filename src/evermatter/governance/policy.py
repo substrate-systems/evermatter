@@ -2182,9 +2182,15 @@ def vault_findings(vault_root: Path, scopes: Mapping[str, Scope]) -> list[dict[s
         return []
     from .. import sensitivity_classes
     from ..vault_store import mode
+    from ..vocabulary.registry import RegistryError, token
 
     findings: list[dict[str, str]] = []
-    held = sensitivity_classes.held_keys(vault_root)
+    try:
+        held = sensitivity_classes.policy_keys(vault_root)
+    except RegistryError:
+        return [_finding("sensitivity_registry_unavailable", SENSITIVITY_SELECTOR,
+                         "the class registry is unavailable for compiling this policy",
+                         severity="error" if class_scopes else "warning")]
     try:
         in_store = mode.store_mode_for_reads(vault_root)
     except Exception:  # noqa: BLE001 - an unreadable mode refuses nothing here: the kernel withholds unproven items
@@ -2201,8 +2207,6 @@ def vault_findings(vault_root: Path, scopes: Mapping[str, Scope]) -> list[dict[s
                 "invalid_field", f"{scope.source}:{SENSITIVITY_SELECTOR}",
                 f"{', '.join(unknown)} is not a registered sensitivity class; the registered classes are "
                 f"{', '.join(held)}"))
-    from ..vocabulary.registry import token
-
     for scope in detector_scopes:
         named = [value for value in scope.classes if token(value) in held]
         if named:

@@ -138,17 +138,23 @@ def test_source_metadata_between_request_checkouts_uses_canonical_store_without_
     assert not source_custody.manifest_path(served, reference).exists()
 
 
+@pytest.mark.parametrize("neutral_scope", [False, True], ids=["plain", "with-class-scope"])
 def test_source_capture_stores_sealed_original_declarations_without_manifest_files(
-        served, writer, source_schema, selected_store, monkeypatch):  # noqa: F811
+        served, writer, source_schema, selected_store, monkeypatch, neutral_scope):  # noqa: F811
+    from test_governance_egress import write_neutral_class_scope
     from test_media_store import _offload
 
     from evermatter import add, media_bindings, media_store, source_custody, writer_lease
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    if neutral_scope:
+        write_neutral_class_scope(served)
     original = b"Sealed transcript retained by the canonical store.\n"
     manager = writer_lease.active_manager()
     with manager.mutation_guard(served):
         saved = add.add(served, source_schema, title="Stored attachment", content="", source_type="session",
+            sensitivity=["health"],
             artifact=add.SourceArtifact(io.BytesIO(original), "transcript.txt", "text/plain"),
             source_identity={"system": "archive", "record_id": "stored-attachment", "revision": "one"})
         manifest, _ = source_custody.read_manifest(served, saved.ref)
@@ -159,6 +165,9 @@ def test_source_capture_stores_sealed_original_declarations_without_manifest_fil
     assert not source_custody.manifest_path(served, saved.ref).exists()
     with read.snapshot(served) as view:
         assert view.page(saved.path).body
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")), read.request_snapshot(served):
+        released = commands.op_read_memory(served, path=saved.path, frontmatter_only=True)
+    assert released["path"] == saved.path
     retained, _ = source_custody.read_manifest(served, saved.ref)
     assert retained.originals == manifest.originals
     path = served / saved.artifact_path
