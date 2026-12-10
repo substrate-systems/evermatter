@@ -144,6 +144,49 @@ def test_a_store_mode_vault_with_an_enrolled_governance_catalog_is_not_served(
     assert "evermatter store-mode rollback" in refused.value.reason
 
 
+def test_a_store_mode_vault_whose_governance_store_is_newer_than_this_build_is_not_served(
+        store_mode_vault, monkeypatch):
+    """Defect: a governance store at a schema this build does not know read as absent, so a start served
+    store mode over a store that a newer build may have enrolled a catalog in."""
+    import sqlite3
+
+    from evermatter.governance import store as governance_store
+
+    governance_store.open_connection(store_mode_vault).close()
+    with sqlite3.connect(governance_store.sidecar_path(store_mode_vault)) as newer:
+        newer.execute("PRAGMA user_version=5")
+    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+
+    with pytest.raises(CollectionStoreError) as refused:
+        server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
+
+    assert refused.value.code == availability.GOVERNANCE_CATALOG
+    assert "newer than this build reads" in refused.value.reason
+
+
+def test_a_store_mode_vault_whose_governance_store_stays_locked_is_not_served(store_mode_vault, monkeypatch):
+    """Defect: a governance store that a lock kept unreadable through the start read as absent, so the start
+    served store mode, and nothing read the store again once the lock ended."""
+    import sqlite3
+
+    from evermatter.governance import store as governance_store
+
+    governance_store.open_connection(store_mode_vault).close()
+    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+    writer = sqlite3.connect(governance_store.sidecar_path(store_mode_vault), isolation_level=None)
+    try:
+        # The store is in WAL mode, where readers pass a plain writer; exclusive locking mode keeps them out.
+        writer.execute("PRAGMA locking_mode=EXCLUSIVE")
+        writer.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(CollectionStoreError) as refused:
+            server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
+    finally:
+        writer.close()
+
+    assert refused.value.code == availability.GOVERNANCE_BUSY
+    assert "run the same command again" in refused.value.reason
+
+
 @pytest.mark.parametrize("entry", ["cli", "terminal_ui"])
 def test_the_cli_and_the_terminal_ui_refuse_the_vault_that_the_service_refuses(
         store_mode_vault, monkeypatch, capsys, entry):
