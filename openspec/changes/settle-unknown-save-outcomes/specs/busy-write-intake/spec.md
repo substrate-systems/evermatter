@@ -34,7 +34,7 @@ Once an intake row records that a save's effect is unknown, an identical call SH
 
 ### Requirement: The idempotency claim of an unknown save ends only where a row records it
 
-An identical call SHALL end the unknown idempotency claim of its own identity only when an intake row records the outcome: a row that names the claim, or else a kept row of the same call within the caller's reach. A row still unknown SHALL let the call run. A row that ended applied SHALL answer it as saved for the call's retry window from that settlement. Without such a row the claim SHALL stay fail-closed. A dismissal SHALL end the claim that its row names.
+An identical call SHALL end the unknown idempotency claim of its own identity only when an intake row records the outcome: a row that names the claim, or else a kept row of the same call within the caller's reach. A row that ended applied SHALL answer it as saved for the call's retry window from that settlement. Any other such row SHALL let the call run, unless it is read-first. Without such a row the claim SHALL stay fail-closed. A dismissal SHALL end the claim that its row names.
 
 #### Scenario: A kept save whose outcome is unknown runs again
 
@@ -89,7 +89,7 @@ An identical call SHALL end the unknown idempotency claim of its own identity on
 
 ### Requirement: A save whose target may have changed is not sent again
 
-A save whose effect is unknown SHALL be read-first when a later save of any scope applied to its target, or when it is an update whose call states no exact version or that an earlier release left. Its line SHALL tell the agent to read the target and tell the person what it holds now, never to send it again. For the call's retry window, counted from the later save, the outcome or the upgrade, an identical call SHALL run nothing.
+A save whose effect is unknown SHALL be read-first when a later save of any scope applied to its target, or when it is an update whose call states no exact version or that an earlier release left. Its line SHALL tell the agent to read the target and tell the person, never to resend on its own. For the call's retry window from the mark, 600 s for an implicit key and 24 h for an explicit one, an identical call SHALL run nothing unless the save was settled as superseded.
 
 #### Scenario: A later value is not overwritten
 
@@ -98,14 +98,21 @@ A save whose effect is unknown SHALL be read-first when a later save of any scop
 - **AND** the same done call arrives within its retry window
 - **THEN** no write runs and the status stays blocked
 - **AND** the reply tells the agent to read the record and to tell the person what it holds now
+- **AND** it says that a change that the person still wants goes after the earlier save is settled as superseded
 - **AND** the save notice names the done save without a step that sends it again
 
-#### Scenario: An edit that states no version is not sent again
+#### Scenario: An edit by reference that states no version is read-first
 
 - **WHEN** an observation edit that names its unit by a reference, with no fingerprint, revision or page id, ends with an unknown effect
 - **THEN** its line tells the agent to read the note and to tell the person what it holds now
 - **AND** it does not say to send the edit again
 - **AND** an identical call within its retry window runs nothing
+
+#### Scenario: An edit by versioned unit id keeps its resend step
+
+- **WHEN** an observation edit that names its unit by a versioned unit id ends with an unknown effect
+- **AND** no later save wrote its target
+- **THEN** its line says to read the note once, to settle the edit as `landed` if it is there, and to send the same call again if it is not
 
 #### Scenario: An earlier release's unknown edit is read-first
 
@@ -118,6 +125,35 @@ A save whose effect is unknown SHALL be read-first when a later save of any scop
 - **WHEN** a save became read-first longer ago than the call's retry window
 - **AND** the same call arrives
 - **THEN** the call runs as a new save
+
+### Requirement: An agent closes a read-first save as superseded
+
+After it reads the target and tells the person what it holds, an agent SHALL be able to settle a read-first save as `superseded` through `decide_review_item`, with its reference and a reason. The settlement SHALL complete at once, on a personal install and on a Cloud cell, and SHALL write and delete nothing. The save SHALL keep its arguments, stay readable in owner review and leave the notice and `unsettled_writes`. No redeem SHALL run it.
+
+#### Scenario: A save that the person no longer wants leaves the notice
+
+- **WHEN** a read-first save's target holds a later value
+- **AND** the agent tells the person and settles the save as `superseded` with a reason
+- **THEN** the save leaves the notice and `unsettled_writes`
+- **AND** it keeps its arguments and stays readable by its reference
+- **AND** no write runs and no confirmation link is issued
+- **AND** `review.redeem_save` on its reference is refused
+
+#### Scenario: A change that the person asks for again runs
+
+- **WHEN** the agent settled a read-first save as `superseded`
+- **AND** the person asks for the same change again, and the agent sends the identical call within the retry window
+- **THEN** the call runs as a new save
+
+#### Scenario: A Cloud agent closes a read-first save
+
+- **WHEN** the Cloud switch is off and the agent settles a Cloud read-first save as `superseded` with a reason
+- **THEN** the save leaves `unsettled_writes`
+
+#### Scenario: A save that is not read-first is not superseded
+
+- **WHEN** the agent settles an unknown save that is not read-first as `superseded`
+- **THEN** the call is refused and the row is unchanged
 
 ### Requirement: An identical call from another sign-in is answered by the earlier save's state
 
@@ -202,9 +238,9 @@ A queued save whose replay ends with an unresolved effect SHALL first take the t
 - **THEN** the sweep leaves the save as it is and runs nothing
 - **AND** the sweep does not read that claim again
 
-### Requirement: Unknown saves that an earlier release left get the same evidence
+### Requirement: Unknown saves that an earlier release left are classified and get the same evidence
 
-The service SHALL bring each queued save that an earlier release left with an unknown effect and its arguments to the footing of a new one. It SHALL record the save's call digest and its target key, and take the target check once. This work SHALL run in the background, at most 64 saves in one pass, and SHALL never run a save.
+The service SHALL classify each unresolved save that an earlier release left, queued or kept, as read-first or not. It SHALL give each such queued save that holds its arguments its call digest, its target key and one target check. A background step SHALL do this, at most 64 saves and 16 MiB of stored arguments in one pass, and SHALL never run a save. Until a save is classified, its line SHALL be the read-first line, and an identical call SHALL classify it first.
 
 #### Scenario: An earlier release's unknown edit whose fields match ends applied
 
@@ -216,7 +252,7 @@ The service SHALL bring each queued save that an earlier release left with an un
 #### Scenario: An earlier release's unknown observation closes when its call lands
 
 - **WHEN** an upgraded store holds a queued observation that an earlier release left with an unknown effect
-- **AND** a background pass has recorded its call
+- **AND** a background pass has classified it and recorded its call
 - **AND** the same call then runs and applies
 - **THEN** the notice names the save no longer
 
@@ -487,6 +523,11 @@ A queued failure SHALL leave the notice when its own call runs again, applies, a
 - **WHEN** the agent settles a not-confirmed save as `landed`
 - **THEN** the notice names it no longer
 
+#### Scenario: A read-first save closes when the agent supersedes it
+
+- **WHEN** the agent settles a read-first save as `superseded`
+- **THEN** the notice names it no longer
+
 ### Requirement: A named line says only what the agent can do with that save
 
 The first sentence of a named line SHALL be what the agent tells the person. What follows SHALL address the agent and may name a tool. The public remediation SHALL be quoted as written. No error code or raw refusal text SHALL appear. When a later save wrote the same target, the line SHALL carry the read-and-check step instead of "correct it and send it again". A not-confirmed line SHALL give one read of the target, then a `landed` settlement or the same call; a read-first one, no resend.
@@ -515,11 +556,12 @@ The first sentence of a named line SHALL be what the agent tells the person. Wha
 - **AND** it names no command
 - **AND** a prepared dismissal still says that the outcome is not known, not that the save did not save
 
-#### Scenario: A read-first save names no resend
+#### Scenario: A read-first save names the person's route
 
 - **WHEN** a not-confirmed save is read-first
-- **THEN** its line says not to send it again and to tell the person what the target holds now
-- **AND** it says that the agent can settle it as `landed` if the target holds it
+- **THEN** its line says not to send it again on the agent's own and to tell the person what the target holds now
+- **AND** it says to settle it as `landed` if the target holds it, and as `superseded` if not
+- **AND** it says that a change that the person still wants goes after that settlement
 
 #### Scenario: An untitled save is named by its file name
 
@@ -528,7 +570,7 @@ The first sentence of a named line SHALL be what the agent tells the person. Wha
 
 ### Requirement: The review reads and dismisses every save that the notice names
 
-A caller SHALL read, and prepare the dismissal of, every save that the notice names to it: its own failed or kept saves, a failed queued save included, and a failed or kept save of another sign-in of its client registration when it may read stored details. A caller that may not, and another registration, SHALL get `QUEUED_WRITE_NOT_FOUND`. A failed queued save SHALL take a dismissal only, or a `landed` settlement when its effect is unknown.
+A caller SHALL read, and prepare the dismissal of, every save that the notice names to it: its own failed or kept saves, a failed queued save included, and a failed or kept save of another sign-in of its client registration when it may read stored details. A caller that may not, and another registration, SHALL get `QUEUED_WRITE_NOT_FOUND`. A failed queued save SHALL take a dismissal only, or a `landed` or `superseded` settlement when its effect is unknown.
 
 #### Scenario: A queued save that failed in its replay is dismissed by its sender
 
@@ -567,7 +609,7 @@ A caller SHALL read, and prepare the dismissal of, every save that the notice na
 
 ### Requirement: An agent prepares the owner's settlement or dismissal
 
-Through `decide_review_item`, an agent SHALL prepare the decision `settle` with the outcome `not_landed` for a row marked outcome unknown, or `dismiss` for a kept or failed row, with its reason. Preparing SHALL change nothing else. The reply SHALL give a sentence for the person and a confirmation link bound to the row, its version and the decision, single-use and valid for 24 hours. A Cloud cell SHALL refuse a prepare until its switch is on. A `landed` settlement SHALL complete at once.
+Through `decide_review_item`, an agent SHALL prepare the decision `settle` with the outcome `not_landed` for a row marked outcome unknown, or `dismiss` for a kept or failed row, with its reason. Preparing SHALL change nothing else. The reply SHALL give a sentence for the person and a confirmation link bound to the row, its version and the decision, single-use and valid for 24 hours. A Cloud cell SHALL refuse a prepare until its switch is on. `landed` and `superseded` SHALL complete at once.
 
 #### Scenario: An agent prepares a settlement
 
@@ -583,7 +625,7 @@ Through `decide_review_item`, an agent SHALL prepare the decision `settle` with 
 
 ### Requirement: Only the person completes a settlement or dismissal
 
-No MCP tool, REST command or bearer credential SHALL complete a decision, except the agent's `landed` settlement. A personal service SHALL complete it on a page that needs a fresh owner browser sign-in and a form post bound to it, and the page SHALL show agent-written and stored values as escaped text. A Cloud cell SHALL complete it only with a gateway confirmation assertion for that row, version and decision. A local install SHALL also offer the `evermatter intake` commands.
+No MCP tool, REST command or bearer credential SHALL complete a decision, except the agent's `landed` and `superseded` settlements. A personal service SHALL complete it on a page that needs a fresh owner browser sign-in and a form post bound to it, and the page SHALL show agent-written and stored values as escaped text. A Cloud cell SHALL complete it only with a gateway confirmation assertion for that row, version and decision. A local install SHALL also offer the `evermatter intake` commands.
 
 #### Scenario: An agent cannot complete a decision
 
@@ -710,10 +752,11 @@ Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `faile
 - **THEN** that login's replies tell the agent to read the target once, then to settle it as `landed` or send the same call again
 - **AND** they name no `review.redeem_save` call for it
 
-#### Scenario: A read-first row names no resend
+#### Scenario: A read-first row names the person's route
 
 - **WHEN** a login's save whose outcome is unknown is read-first
-- **THEN** that login's replies tell the agent not to send it again and to tell the person what the target holds now
+- **THEN** that login's replies tell the agent not to send it again on its own and to tell the person what the target holds now
+- **AND** they name its `landed` and `superseded` settlements, and say that a change that the person still wants goes after the `superseded` one
 
 #### Scenario: A Cloud login is sent to redeem, not to a local command
 
@@ -724,5 +767,5 @@ Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `faile
 #### Scenario: A Cloud row with an unknown outcome names the same check
 
 - **WHEN** the Cloud switch is off and a Cloud login's save is marked outcome unknown
-- **THEN** its replies list the save as not confirmed and give the same check, or the read-first line
+- **THEN** its replies list the save as not confirmed and give the same check, or the read-first route
 - **AND** they name no local command and no review in Cloud Home
