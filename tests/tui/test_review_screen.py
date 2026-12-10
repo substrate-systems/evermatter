@@ -51,6 +51,16 @@ async def test_queue_leads_with_the_measured_reason(make_app):
         assert "2 of 2 shown" in view and "v cycles" in view
 
 
+async def test_partial_review_shows_the_count_as_unknown(make_app, fake_backend):
+    fake_backend.attention_payload = {"items": fake_backend.attention_payload["items"][:1], "shown": 1, "total": None, "truncated": None}
+    app = make_app()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(app, pilot)
+        assert "queue total unknown" in _text(app, "#home-now-body")
+        await _open(app, pilot)
+        assert "1 shown, total unknown" in _text(app, "#review-view")
+
+
 async def test_studio_is_a_pointer_not_an_affordance(make_app):
     app = make_app()
     async with app.run_test(size=(80, 24)) as pilot:

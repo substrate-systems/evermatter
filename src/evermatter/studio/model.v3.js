@@ -13,10 +13,10 @@ export function categoriesFor(report) {
 }
 
 export function reportStatus(report, visibleCount) {
-  const total = Number(report?.total || 0);
-  const truncated = Number(report?.truncated || 0);
+  const total = report?.total;
+  const truncated = report?.truncated;
   const upstream = Number(report?.upstream_truncated || 0);
-  const parts = [`${visibleCount} shown`, `${total} in this server view`];
+  const parts = [`${visibleCount} shown`, typeof total === "number" ? `${total} in this server view` : "total unknown"];
   if (truncated) parts.push(`${truncated} omitted by the requested limit`);
   if (upstream) parts.push(`${upstream} capped upstream`);
   return parts.join(" · ");

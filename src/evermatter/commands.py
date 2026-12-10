@@ -4506,6 +4506,7 @@ def op_attention(
         {items: [{path, score, severity, categories, reasons: [{category, rank,
          detail, related_paths?, meta}], proposed_fix}], summary: {category:
          count}, shown, total, truncated, upstream_truncated, note}.
+        Partial coverage leaves unknown counts null or omitted.
     """
     report = attention_module.attention(
         vault_root,
@@ -13126,6 +13127,7 @@ def op_triage_memory(
         contradiction_stance_module.clear_stance(vault_root, reasons=item.reasons)
     result.update(
         {
+            "ref": item.ref or ref,
             "path": item.path,
             "target_ref": item.target_ref,
             "categories": item.categories,

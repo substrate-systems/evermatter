@@ -239,9 +239,9 @@ def test_a_rerun_adopts_a_collection_that_landed_without_a_record_entry(service,
     pack_record.write(service.root, record)
     assert len(titles(service)) == 1
 
-    install(service, source, None, plan_id)
+    completed = confirmed_install(service, source, plan_id=plan_id)
 
-    assert titles(service) == sorted(THE_TITLES)
+    assert completed["outcome"].startswith("Installed Reading list 1.0.0") and titles(service) == sorted(THE_TITLES)
 
 
 def test_a_rerun_stops_at_a_target_that_holds_something_else_and_names_the_part(service, tmp_path):  # noqa: F811

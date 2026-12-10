@@ -188,7 +188,9 @@ A collection install is a confirmed create, so it does not count toward the boun
 
 ### D8. A held part is a review item
 
-A held part appears in the owner's review queue as an item of the registered `pack_part_held` family. The list reads the record for each summary and names the calls that resolve it. Opening one item reads only that part's page and kept pack versions to show the bounded diff. Restricted readers cannot see the item or its context, because a kept archive can hold text their page access does not cover. The item clears when the record no longer holds the part. Dismissing it does not resolve the part.
+A held part appears in the owner's review queue under `pack_part_held`. The list reads the record and names the calls that resolve each part. A limited open list builds only the requested summaries and an allowance for existing decisions. When that limit leaves more held parts, the list marks coverage partial and leaves exact totals unknown. The item reference names the pack and part, so opening it reads that part directly from the record. The detail reads the part's page and verified kept versions to show the bounded diff.
+
+Only the owner can list or open a held part, because the archive can hold text that the page's release does not cover. The item clears when the record no longer holds the part. Dismissing it does not resolve the part.
 
 The user resolves a held part as `take_pack` or `keep_mine`, or a held mapped part as `accept_differences` (D6), through `pack.preview` and then `pack.install` at the installed version or `pack.upgrade` at a new one. `take_pack` applies the pack's version, through the guarded revise for a collection. For a mapped collection it applies only the proposed optional fields, never the pack's whole manifest. `keep_mine` records the pack's version as the new base and keeps the user's part. A mapped part whose blocking difference remains unaccepted stays held after `take_pack` or `keep_mine`, so `keep_mine` there records the new base and nothing else. Every resolution ends by applying the switch rule (D10).
 
@@ -198,7 +200,7 @@ The review family ships with install, not with the deferrable upgrade, because i
 
 For each part, upgrade resolves the new version with the record's bindings. It compares three canonical hashes: B, the base as installed; C, the user's current part; N, the new version's part.
 
-Preview reads a file collection at its recorded manifest path and verifies its identity. If the collection moved, the published identity index can supply the new path. Only a settled lookup can establish absence. A cold or ambiguous lookup leaves the plan open until the vault can verify the collection. This keeps preview bounded after a move and avoids treating uncertainty as a deletion.
+Preview verifies a file collection or installed skill at its recorded path. If it moved, the published identity index can supply the new path. For a skill, the resolved path enters the confirmed plan and its symbol bindings. Only a settled lookup can establish absence. A cold or ambiguous lookup leaves the plan open until the vault can verify the part.
 
 | Case | Result |
 |---|---|

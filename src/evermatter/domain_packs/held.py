@@ -12,13 +12,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from .. import record_memory, vault
+from .. import context_refs, record_memory, vault
 from ..audit import AuditFinding
 from ..cli_ops import OpError
 from ..governance.principal import effective_principal
 from ..governance.raw_protection import has_unrestricted_access
 from ..structured_collections import CollectionError
 from . import HOLD_REVIEW_CATEGORY as CATEGORY
+from . import HOLD_REVIEW_NAMESPACE as NAMESPACE
 from . import apply, build, canonical, compare, mapped, switch, symbols
 from . import record as record_mod
 from .errors import PackError
@@ -133,21 +134,56 @@ def _rebase(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record
 # --- the review family ----------------------------------------------------------------------------------------------
 
 
-def findings(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
-    """One finding per part that the record holds, read from the record alone. Coverage is ``unknown`` when the record is unreadable."""
+def findings(vault_root: Path, *, limit: int = 0) -> tuple[list[AuditFinding], str | None]:
+    """Build at most the requested number of findings. The list reads no page or archive."""
     root = Path(vault_root)
     if not has_unrestricted_access(root, effective_principal()):
         return [], None
-    try:
-        record = record_mod.read(root)
-    except PackError:
-        return [], "unknown"
     found: list[AuditFinding] = []
-    for entry in record.packs.values():
-        for part_record in entry.parts.values():
-            if part_record.held is not None:
-                found.append(_finding(entry, part_record))
+    try:
+        packs, _guard = record_mod.read_documents(root)
+        for raw in packs.values():
+            for part_id, value in record_mod.part_documents(raw).items():
+                if not isinstance(value, dict):
+                    raise ValueError("a pack part must be a keyed record")
+                if value.get("held") is None:
+                    continue
+                if limit and len(found) == limit:
+                    return found, "partial"
+                entry = record_mod.PackRecord.from_dict(raw, part_id=part_id)
+                found.append(_finding(entry, entry.parts[part_id]))
+    except (PackError, ValueError, TypeError, KeyError):
+        return found, "unknown"
     return found, None
+
+
+def reference(meta: Mapping[str, Any]) -> str:
+    return f"{context_refs.SCHEME}://{NAMESPACE}{meta['pack']}/{meta['part']}"
+
+
+def finding_by_ref(root: Path, ref: str) -> AuditFinding:
+    """Fetch one held part by its pack and part keys, with owner access checked before reading."""
+    keys = (context_refs.parse_ref(ref, NAMESPACE) or "").split("/")
+    if len(keys) != 2 or not all(symbols.SLUG.fullmatch(key) for key in keys):
+        raise ValueError("INVALID_REVIEW_REFERENCE: expected a pack id and part id")
+    entry, part = _read_hold(root, *keys, selected_only=True)
+    return _finding(entry, part)
+
+
+def _read_hold(root: Path, pack_id: str, part_id: str, *, selected_only: bool = False) -> tuple[record_mod.PackRecord, record_mod.PartRecord]:
+    missing = "REVIEW_ITEM_NOT_FOUND: no current held part for this review item"
+    if not has_unrestricted_access(root, effective_principal()):
+        raise ValueError(missing)
+    try:
+        packs, _guard = record_mod.read_documents(root)
+        raw = packs.get(pack_id)
+        entry = record_mod.PackRecord.from_dict(raw, part_id=part_id if selected_only else None) if raw is not None else None
+    except (ValueError, KeyError, TypeError) as error:
+        raise record_mod.unreadable() from error
+    part = entry.parts.get(part_id) if entry is not None else None
+    if entry is None or part is None or part.held is None:
+        raise ValueError(missing)
+    return entry, part
 
 
 def _finding(entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -> AuditFinding:
@@ -168,17 +204,15 @@ def _finding(entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -
 
 def context(root: Path, item: dict[str, Any]) -> dict[str, Any]:
     """Read the three versions only for the owner opening a single held part."""
-    if not has_unrestricted_access(root, effective_principal()):
-        raise OpError("REVIEW_ITEM_NOT_FOUND", "no current held part for this review item")
     reason = next(reason for reason in item["reasons"] if reason["category"] == CATEGORY)
     meta = reason["meta"]
-    entry = record_mod.read(root).pack(meta["pack"])
-    part = entry.parts.get(meta["part"]) if entry is not None else None
-    if entry is None or part is None or part.held is None or _finding(entry, part).meta != meta:
+    entry, part = _read_hold(root, meta["pack"], meta["part"])
+    current = _finding(entry, part)
+    if current.meta != meta or current.path != item["path"] or current.detail != reason["detail"]:
         raise OpError("REVIEW_ITEM_CHANGED", "the held part changed", "Refresh the worklist and open the part again.")
-    base = _pack_lines(root, entry, part, part.base_version) if part.base_version else None
-    user = _user_lines(root, _page_of(entry, part))
     pack = _pack_lines(root, entry, part, entry.version)
+    base = (pack if part.base_version == entry.version else _pack_lines(root, entry, part, part.base_version)) if part.base_version else None
+    user = _user_lines(root, _page_of(entry, part))
     diff = {"base_to_yours": _diff(base, user, "the page of your part"),
             "base_to_pack": _diff(base, pack, "the kept source")}
     return {"item": {**item, "reasons": [{**reason, "meta": {**meta, "diff": diff}}]}}

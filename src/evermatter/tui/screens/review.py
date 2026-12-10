@@ -322,7 +322,7 @@ class ReviewScreen(ExomemScreen):
         budget = self.content_budget()
         shown = self._payload.get("shown", len(self._items))
         total = self._payload.get("total", len(self._items))
-        detail = f"{shown} of {total} shown"
+        detail = f"{shown} shown, total unknown" if total is None else f"{shown} of {total} shown"
         if self._triaged:
             detail += f" {skin.g('bullet')} {len(self._triaged)} triaged this session"
         line = Text(no_wrap=True)

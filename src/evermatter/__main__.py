@@ -5661,20 +5661,21 @@ def _print_human(result, *, op: str | None = None) -> None:
 def _print_review_human(result: dict) -> None:
     items = result.get("items") or []
     states = result.get("state_summary") or {}
-    all_total = result.get("all_total", result.get("total", len(items)))
+    total = result.get("total", len(items))
+    all_total = result.get("all_total", total)
+    shown = result.get("shown", len(items))
     print("Epistemic Inbox")
-    print(
-        "  "
-        f"{result.get('shown', len(items))} shown, {result.get('total', len(items))} in view, "
-        f"{all_total} total"
-    )
+    if total is None:
+        print(f"  {shown} shown, total unknown")
+    else:
+        print(f"  {shown} shown, {total} in view, {all_total} total")
     hidden = []
     for name in ("snoozed", "dismissed", "competing"):
         if states.get(name):
             hidden.append(f"{states[name]} {name}")
     if hidden:
         print(f"  Hidden: {', '.join(hidden)}")
-    if not items:
+    if not items and total is not None:
         print("\nNothing needs attention in this view.")
         return
 

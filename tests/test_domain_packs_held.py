@@ -81,6 +81,40 @@ def test_a_restricted_reader_cannot_open_an_owner_held_item(service, tmp_path): 
             commands.op_review_item_context(service.root, owner_item.ref, expected_fingerprint=owner_item.fingerprint)
 
 
+def test_a_limited_worklist_and_keyed_context_build_only_the_selected_holds(vault, monkeypatch):
+    stored = pack_record.read(vault)
+    entry = pack_record.PackRecord("reading-list", "1.0.0", pack_record.INSTALLED, "", {}, [],
+                                   pack_record.source_rel("reading-list", "1.0.0"))
+    for number in range(64):
+        part = f"skill-{number:02}"
+        entry.parts[part] = pack_record.PartRecord(part, "skill", pack_record.CREATED, f"Knowledge Base/Skills/{part}/SKILL.md",
+                                                   held={"reason": "edited_by_you"})
+    stored.packs[entry.id] = entry
+    pack_record.write(vault, stored)
+    built = []
+    render = held._finding
+
+    def track(pack, part):
+        built.append(part.id)
+        return render(pack, part)
+
+    monkeypatch.setattr(held, "_finding", track)
+    shown = attention.attention(vault, categories=[held.CATEGORY], limit=1)
+    assert shown.shown == 1 and shown.meta["coverage"][held.CATEGORY] == "partial"
+    assert shown.total is None and shown.truncated is None and held.CATEGORY not in shown.summary
+    first = shown.items[0]
+    assert built == ["skill-00"] and first.ref.endswith("/reading-list/skill-00")
+
+    built.clear()
+    opened = commands.op_review_item_context(vault, first.ref, expected_fingerprint=first.fingerprint)
+    assert opened["item"]["ref"] == first.ref and set(built) == {"skill-00"}
+
+    result = commands.op_triage_memory(vault, ref=first.ref, expected_fingerprint=first.fingerprint, action="dismiss", why="test")
+    assert result["ref"] == first.ref
+    next_item = attention.attention(vault, categories=[held.CATEGORY], limit=1).items[0]
+    assert next_item.ref.endswith("/reading-list/skill-01")
+
+
 def test_take_pack_adds_only_the_optional_fields_validate_accepts_and_holds_the_rest(service, tmp_path):  # noqa: F811
     source = held_mapped_books(service, tmp_path)
     mine = pack_record.read(service.root).pack("reading-list").parts["books"].target

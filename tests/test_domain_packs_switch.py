@@ -154,6 +154,18 @@ def test_a_status_the_user_set_by_hand_is_left_alone_and_reported(vault, tmp_pat
     assert SKILL_PAGE in result["outcome"]
 
 
+def test_disable_stays_off_after_the_user_repairs_a_skill_description(vault, tmp_path):
+    install(vault, tmp_path)
+    page = vault / SKILL_PAGE
+    description = "description: Use when the user wants a small note kept."
+    page.write_text(page.read_text().replace(description, "description: ''"))
+
+    pack_disable.disable(vault, "note-pack")
+    page.write_text(page.read_text().replace("description: ''", description))
+
+    assert record_of(vault).state == "disabled" and status_of(vault) == switch.off_status()
+
+
 def test_an_unknown_or_unfinished_pack_is_refused_with_the_fix(vault, tmp_path):
     with pytest.raises(PackError) as unknown:
         pack_disable.disable(vault, "no-such-pack")
@@ -228,6 +240,41 @@ def test_an_interrupted_upgrade_lands_the_whole_new_skill_and_resumes(vault, tmp
 
     done = pack_upgrade.upgrade(vault, next_source, plan_id=shown["plan_id"], surface="local")
     assert done["held"] == [] and record_of(vault).state == "installed"
+
+
+def test_upgrade_binds_its_confirmation_to_a_verified_moved_skill(vault, tmp_path, monkeypatch):
+    install(vault, tmp_path)
+    source = write_folder(tmp_path, {
+        **NOTES_PACK,
+        "pack.yaml": NOTES_PACK["pack.yaml"].replace(b"1.0.0", b"1.1.0"),
+        "skills/keeper/SKILL.md": NOTES_PACK["skills/keeper/SKILL.md"].replace(b"Add the note", b"Record the short note"),
+    }, "new")
+    original_plan = pack_plan.preview(vault, source, surface="local")
+    original = vault / SKILL_PAGE
+    moved = original.parent.with_name("note-keeper-moved") / original.name
+    moved.parent.mkdir()
+    original.rename(moved)
+    path = moved.relative_to(vault).as_posix()
+    identity = memory_refs.identity_from_markdown(moved.read_text())
+    monkeypatch.setattr(memory_refs, "owners_without_walk", lambda *_: None)
+    unavailable = pack_plan.preview(vault, source, surface="local")
+    assert unavailable["plan_id"] is None and unavailable["needs"][0]["part"] == "keeper"
+
+    def published_owner(_root, ref):
+        assert ref == memory_refs.memory_ref(identity)
+        return (path,)
+
+    monkeypatch.setattr(memory_refs, "owners_without_walk", published_owner)
+    moved_plan = pack_plan.preview(vault, source, surface="local")
+    keeper = next(part for part in moved_plan["parts"] if part["part"] == "keeper")
+    assert keeper["action"] == "apply" and keeper["path"] == path
+    with pytest.raises(PackError) as changed:
+        pack_upgrade.upgrade(vault, source, plan_id=original_plan["plan_id"], surface="local")
+    assert changed.value.code == "PACK_PLAN_CHANGED"
+
+    done = pack_upgrade.upgrade(vault, source, plan_id=moved_plan["plan_id"], surface="local")
+    assert done["held"] == [] and not original.exists()
+    assert "Record the short note" in moved.read_text() and record_of(vault).parts["keeper"].target == path
 
 
 def test_upgrade_refuses_a_collection_that_reuses_a_skill_id(vault, tmp_path):

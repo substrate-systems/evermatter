@@ -92,7 +92,7 @@ def _domain_summary(root: Path) -> tuple[list[dict[str, Any]], bool]:
         return [], True
     try:
         raw, _ = vault.read_bounded_guarded_bytes(root, rel, limit=_BOOTSTRAP_RECORD_BYTES)
-        packs = json.loads(raw)["packs"]
+        packs = record_mod.decode_packs(raw)
         entries = []
         size = 0
         for key in sorted(packs):

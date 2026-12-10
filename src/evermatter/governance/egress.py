@@ -10878,6 +10878,11 @@ def _reconcile_attention_counts(payload: Any) -> Any:
         if isinstance(state, str):
             states[state] = states.get(state, 0) + 1
     out = dict(payload)
+    if payload["total"] is None:
+        # A filtered partial queue still has unseen candidates. Keep its missing totals and its coverage note.
+        out["shown"] = len(items)
+        out["summary"] = {key: count for key, count in summary.items() if key in (payload.get("summary") or {})}
+        return out
     out.update(
         {
             "summary": summary,

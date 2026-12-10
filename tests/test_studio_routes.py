@@ -30,7 +30,7 @@ def test_packaged_manifest_contains_every_source_controlled_asset() -> None:
     studio = files("evermatter").joinpath("studio")
     manifest = json.loads(studio.joinpath("manifest.json").read_text(encoding="utf-8"))
 
-    assert manifest["version"] == 6
+    assert manifest["version"] == 7
     assert set(manifest["assets"]) == {
         "index.html",
         "styles.v3.css",
@@ -38,8 +38,8 @@ def test_packaged_manifest_contains_every_source_controlled_asset() -> None:
         "state.v2.js",
         "model.v1.js",
         "app.v4.js",
-        "model.v2.js",
-        "app.v6.js",
+        "model.v3.js",
+        "app.v7.js",
         "adoption.v1.js",
         "adoption-model.v1.js",
         "studio-icon.v1.svg",
@@ -55,7 +55,7 @@ def test_studio_shell_and_versioned_assets_have_cache_and_security_headers(
 
     redirect = client.get("/studio", follow_redirects=False)
     shell = client.get("/studio/")
-    script = client.get("/studio/assets/app.v6.js")
+    script = client.get("/studio/assets/app.v7.js")
 
     assert redirect.status_code == 307
     assert redirect.headers["location"] == "/studio/"
@@ -67,6 +67,7 @@ def test_studio_shell_and_versioned_assets_have_cache_and_security_headers(
     assert "frame-ancestors 'none'" in shell.headers["content-security-policy"]
     assert shell.headers["x-content-type-options"] == "nosniff"
     assert shell.headers["x-frame-options"] == "DENY"
+    assert "/studio/assets/app.v7.js" in shell.text
     assert script.status_code == 200, script.text
     assert script.headers["content-type"].startswith("text/javascript")
     assert script.headers["cache-control"] == "public, max-age=31536000, immutable"
@@ -81,7 +82,7 @@ def test_shell_is_inert_and_client_keeps_key_session_scoped(
     all_assets = (
         shell
         + api_client
-        + client.get("/studio/assets/app.v6.js").text
+        + client.get("/studio/assets/app.v7.js").text
         + client.get("/studio/assets/adoption.v1.js").text
         + client.get("/studio/assets/adoption-model.v1.js").text
     )

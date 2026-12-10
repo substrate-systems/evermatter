@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parents[1]
-MODEL = ROOT / "src/evermatter/studio/model.v2.js"
+MODEL = ROOT / "src/evermatter/studio/model.v3.js"
 STATE = ROOT / "src/evermatter/studio/state.v2.js"
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
@@ -48,6 +48,7 @@ def test_worklist_model_preserves_server_order_filters_and_honest_counts() -> No
         filtered: visibleItems(report, 'relation_debt').map((item) => item.ref),
         categories: categoriesFor(report),
         status: reportStatus(report, visibleItems(report).length),
+        partialStatus: reportStatus({{total: null, truncated: null}}, 1),
       }}));
     """
 
@@ -69,6 +70,7 @@ def test_worklist_model_preserves_server_order_filters_and_honest_counts() -> No
         "3 shown · 8 in this server view · 3 omitted by the requested limit · "
         "2 capped upstream"
     )
+    assert result["partialStatus"] == "1 shown · total unknown"
 
 
 def test_worklist_filters_hidden_only_for_relation_queue_mode() -> None:

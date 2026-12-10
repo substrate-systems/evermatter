@@ -75,7 +75,7 @@ def apply(root: Path, record: record_mod.Record, pack: Pack, *, why: str, enable
         # A skill that a later version dropped is the user's own now, so no pack operation writes its status.
         if part_record.kind != KIND_SKILL or part_record.disposition != record_mod.CREATED or part_record.target is None or not part_record.in_pack:
             continue
-        page = _current_skill(root, part_record)
+        page = find_skill(root, part_record)
         if page is None:
             left_alone.append({"part": part_record.id, "path": part_record.target, "status": None,
                                "note": "the installed skill no longer has a live skill page"})
@@ -83,10 +83,7 @@ def apply(root: Path, record: record_mod.Record, pack: Pack, *, why: str, enable
         path, text, guard = page
         part_record.target = path
         part_record.skill_identity = memory_refs.identity_from_markdown(text)
-        if vault_skills.recognise(path, vault.parse_frontmatter(text, strict=False)[0]) is None:
-            left_alone.append({"part": part_record.id, "path": path, "status": None,
-                               "note": "the installed page no longer declares a live skill"})
-            continue
+        # A temporarily invalid description can be repaired later, so the recorded skill still needs its status switched.
         wanted = part_record.declared_status if on else placeholder
         current = _page_status(text)
         interrupted = part_record.switch_before_hash is not None and part_record.switch_before_hash == guard.expected_content_hash
@@ -124,7 +121,7 @@ def _read_skill(root: Path, path: str, identity: str | None) -> tuple[str, str, 
     return path, text, guard
 
 
-def _current_skill(root: Path, part: record_mod.PartRecord) -> tuple[str, str, vault.PathGuard] | None:
+def find_skill(root: Path, part: record_mod.PartRecord) -> tuple[str, str, vault.PathGuard] | None:
     """Keep the original path fast, and verify any move through the published identity map."""
     path = str(part.target)
     page = _read_skill(root, path, part.skill_identity) if vault_skills.is_skill_file(path) else None

@@ -7,6 +7,7 @@ interrupted run already moved is kept, and a collection change applies only when
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -70,11 +71,17 @@ class Assessment:
 
 
 def assess(root: Path, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Part, bindings: apply.Bindings,
-           kept: dict[str, Pack | None], inventory: collisions.Inventory, page: str | None) -> Assessment:
+           kept: dict[str, Pack | None], inventory: collisions.Inventory, page: str | None, *,
+           skill_hashes: dict[str, str | None] | None = None) -> Assessment:
     """Compare the part's base, its page or collection now, and the new version's text, each resolved with the record's bindings."""
     new = _hashes(root, part, bindings)
     mapped_part = landed.disposition == record_mod.MAPPED
-    current = None if mapped_part else _current(root, landed, inventory, page)
+    if mapped_part:
+        current = None
+    elif skill_hashes is not None and landed.id in skill_hashes:
+        current = skill_hashes[landed.id]
+    else:
+        current = _current(root, landed, inventory, page)
     return Assessment(compare.decide(_bases(root, entry, landed, bindings, kept), current, new, mapped=mapped_part), current)
 
 
@@ -112,16 +119,40 @@ def _current(root: Path, landed: record_mod.PartRecord, inventory: collisions.In
     """The canonical hash of the user's part now; None when the user deleted it."""
     try:
         if landed.kind == KIND_SKILL:
-            if not (root / str(landed.target)).is_file():
-                return None
-            text, _guard = vault.read_guarded_text(root, root / str(landed.target))
-            return canonical.skill(*build.page_parts(text)) if apply.matches_skill_identity(landed, text) else UNREADABLE
+            path, digest = _skill_location(root, landed)
+            return digest if path == page else UNREADABLE
         _manifest, source = inventory.resolve(str(landed.target), recorded_page=page)
         return canonical.collection(*build.page_parts(source))
     except (OpError, CollectionError) as error:
         return None if error.code == "COLLECTION_NOT_FOUND" else UNREADABLE
     except (ValueError, OSError, vault.VaultPathError):
         return UNREADABLE
+
+
+def _skill_location(root: Path, landed: record_mod.PartRecord) -> tuple[str | None, str | None]:
+    try:
+        found = switch.find_skill(root, landed)
+        if found is not None:
+            path, text, _guard = found
+            return path, canonical.skill(*build.page_parts(text))
+    except (PackError, vault.FrontmatterError):
+        return landed.target, UNREADABLE
+    return landed.target, None
+
+
+def _skill_locations(root: Path, entry: record_mod.PackRecord, pack: Pack) -> tuple[record_mod.PackRecord, dict[str, str | None]]:
+    """Use each verified location for the plan's observed target and its method and prose bindings."""
+    parts = dict(entry.parts)
+    hashes: dict[str, str | None] = {}
+    for part in pack.parts:
+        landed = parts.get(part.id)
+        if (part.kind != KIND_SKILL or landed is None or landed.kind != KIND_SKILL or not landed.in_pack
+                or landed.disposition != record_mod.CREATED):
+            continue
+        path, hashes[part.id] = _skill_location(root, landed)
+        if path != landed.target:
+            parts[part.id] = replace(landed, target=path)
+    return replace(entry, parts=parts), hashes
 
 
 # --- the plan --------------------------------------------------------------------------------------------------------
@@ -136,6 +167,7 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
     plan = Plan(pack, plan_mod.UPGRADE_MODE, resolved)
     plan.strategy = automatic_collection.create_storage(root)
     plan.record_extra = {"from_version": entry.version, "from_state": entry.state}
+    entry, skill_hashes = _skill_locations(root, entry, pack)
     bindings = apply.bindings_from_record(root, pack, entry)
     inventory = collisions.Inventory(root)
     skills = collisions.live_skill_names(root, [plan_mod.skill_name(part) for part in pack.parts
@@ -149,7 +181,8 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
         if landed is None or not landed.in_pack:
             plan.parts.append(plan_mod.plan_new_part(root, plan, part, resolved.get(part.id), inventory, skills))
         else:
-            plan.parts.append(_plan_existing(root, plan, entry, landed, part, resolved.get(part.id), bindings, kept, pages, inventory))
+            plan.parts.append(_plan_existing(root, plan, entry, landed, part, resolved.get(part.id), bindings, kept, pages, inventory,
+                                             skill_hashes))
     for landed in entry.parts.values():
         if landed.in_pack and pack.find(landed.id) is None:
             plan.parts.append(PartPlan(landed.id, landed.kind, GONE, landed.target, pages.get(landed.id),
@@ -171,7 +204,7 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
 
 def _plan_existing(root: Path, plan: Plan, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Part,
                    resolution: tuple[str, Any] | None, bindings: apply.Bindings, kept: dict[str, Pack | None],
-                   pages: dict[str, str], inventory: collisions.Inventory) -> PartPlan:
+                   pages: dict[str, str], inventory: collisions.Inventory, skill_hashes: dict[str, str | None]) -> PartPlan:
     """What the upgrade does with a part that the vault holds already."""
     if landed.kind != part.kind:
         raise PackError("PACK_PART_KIND_CHANGED", f"{part.id!r} changed from {landed.kind} to {part.kind}.",
@@ -185,12 +218,11 @@ def _plan_existing(root: Path, plan: Plan, entry: record_mod.PackRecord, landed:
     if landed.disposition == record_mod.SKIPPED:
         _refuse_resolution(landed, resolution, "it was skipped when the pack was installed")
         return PartPlan(part.id, part.kind, SKIP_ACTION, None, page, {"note": "you skipped it when the pack was installed, and it stays skipped"})
-    if resolution is not None:
+    if resolution is not None and skill_hashes.get(part.id) != UNREADABLE:
         return _plan_resolution(root, plan, landed, part, resolution, page, inventory)
-    found = assess(root, entry, landed, part, bindings, kept, inventory, page)
+    found = assess(root, entry, landed, part, bindings, kept, inventory, page, skill_hashes=skill_hashes)
     if found.current == UNREADABLE:
-        fix = (f"Check {page} in the vault, then preview again." if landed.kind == KIND_SKILL
-               else f"Check {page}. If the collection moved, let the serving vault index its new path, then preview again.")
+        fix = f"Check {page}. If the part moved, let the serving vault index its new path, then preview again."
         plan.needs.append({
             "part": part.id,
             "problem": f"the current contents of {part.id!r} could not be verified",

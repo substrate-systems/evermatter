@@ -6,3 +6,4 @@ modules here hold only generic machinery and name no domain.
 
 # The audit and attention review family for parts waiting for a decision.
 HOLD_REVIEW_CATEGORY = "pack_part_held"
+HOLD_REVIEW_NAMESPACE = "review/pack/"

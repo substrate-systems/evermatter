@@ -374,13 +374,17 @@ Preview SHALL refuse an active part id whose kind changes. A dropped part that r
 - **WHEN** a pack part returns and its previous page remains in the vault
 - **THEN** preview requires the owner to resolve the collision
 
-### Requirement: Upgrade preview verifies the current collection
+### Requirement: Upgrade preview verifies the current part
 
-Upgrade preview SHALL verify a file collection's identity at the recorded path or use a bounded lookup for its current path. When it cannot verify the current part or establish its absence, it SHALL leave the plan incomplete and name the next action.
+Upgrade preview SHALL verify a file collection or installed skill at the recorded path or use a bounded lookup for its current path. It SHALL bind a skill's verified path in the confirmed plan. When it cannot verify the current part or establish its absence, it SHALL leave the plan incomplete and name the next action.
 
 #### Scenario: An installed collection may have moved
 - **WHEN** the recorded collection path is missing and the identity lookup cannot verify its current path
 - **THEN** preview names the part and leaves the plan incomplete
+
+#### Scenario: An installed skill moved to a verified path
+- **WHEN** the current identity lookup verifies a moved skill
+- **THEN** preview names the new path and upgrade applies the confirmed plan there
 
 ### Requirement: Revise's dry run decides whether a collection change applies
 
@@ -404,7 +408,7 @@ Upgrade's edits SHALL leave a skill's status as it is. A new skill part SHALL ar
 
 ### Requirement: A held part is a review item
 
-A held part SHALL appear in the owner's review queue as an item of the registered `pack_part_held` family. The list SHALL read the record without opening archives. The item SHALL name the pack, the part, both versions and the calls that resolve it. Opening one item SHALL show the base, the user's and the pack's versions as a bounded diff for that part.
+A held part SHALL appear in the owner's review queue as an item of the registered `pack_part_held` family. The item SHALL name the pack, the part, both versions and the calls that resolve it. Opening one item SHALL show the base, the user's and the pack's versions as a bounded diff for that part.
 
 #### Scenario: The item shows what changed
 - **WHEN** upgrade holds the skill part
@@ -413,6 +417,14 @@ A held part SHALL appear in the owner's review queue as an item of the registere
 #### Scenario: A restricted reader can open the installed page
 - **WHEN** a reader can open the page and lacks access to manage packs
 - **THEN** the reader receives neither the held item nor its diff
+
+### Requirement: Listing and opening held parts bounds work
+
+The system SHALL build held summaries from the record without opening archives. A limited open list SHALL bound how many summaries it builds. When more parts remain, the list SHALL report partial coverage and mark exact totals unknown. A held item reference SHALL resolve a single part by pack and part key, without building other review items.
+
+#### Scenario: The owner opens one of many held parts
+- **WHEN** the owner lists held parts with a limit and opens one result
+- **THEN** the list builds only enough summaries for that limit, and opening the result builds no unrelated summaries
 
 ### Requirement: A held part resolves through a confirmed install or upgrade
 

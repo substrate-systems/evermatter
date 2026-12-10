@@ -7,7 +7,7 @@ import {
   sectionState,
   visibleItems,
   worklistFiltersVisible,
-} from "/studio/assets/model.v2.js";
+} from "/studio/assets/model.v3.js";
 import {readRoute, routePatch, writeRoute} from "/studio/assets/state.v2.js";
 import * as adoption from "/studio/assets/adoption.v1.js";
 

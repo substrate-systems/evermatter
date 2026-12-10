@@ -1166,23 +1166,29 @@ def test_a_due_row_with_its_fingerprint_is_read_and_put_down_without_an_audit(
     outlived every client, so no agent could act on a due item at all."""
     from evermatter import audit as audit_module
     from evermatter import commands
+    from evermatter.domain_packs import held as pack_review
+    from evermatter.domain_packs import record as pack_record
+    from evermatter.governance.principal import library_scope
 
     make(vault)
     due_state_module.reconcile(vault, today=TODAY)
     row = _published(vault, category)
+    _write(vault, pack_record.record_rel(), pack_record.render({}))
     audits: list[object] = []
     real = audit_module.audit
     monkeypatch.setattr(
         audit_module, "audit", lambda *a, **k: (audits.append(a), real(*a, **k))[1]
     )
+    monkeypatch.setattr(pack_review, "findings", lambda *_: pytest.fail("a due row opened the pack worklist"))
 
-    context = commands.op_review_item_context(
-        vault, ref=row["ref"], expected_fingerprint=row["fingerprint"]
-    )
-    commands.op_triage_memory(
-        vault, ref=row["ref"], action="dismiss", why="known",
-        expected_fingerprint=row["fingerprint"],
-    )
+    with library_scope():
+        context = commands.op_review_item_context(
+            vault, ref=row["ref"], expected_fingerprint=row["fingerprint"]
+        )
+        commands.op_triage_memory(
+            vault, ref=row["ref"], action="dismiss", why="known",
+            expected_fingerprint=row["fingerprint"],
+        )
 
     assert audits == []
     assert context["item"]["categories"] == [category]

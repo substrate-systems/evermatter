@@ -6,6 +6,7 @@ switched off until the last step applies the switch rule. A second run of the sa
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -60,7 +61,8 @@ def require_confirmed(plan: Plan, plan_id: str | None) -> None:
                         f"{plan.needs[0]['fix']} Then call pack.preview and pass its plan_id to {call}.", needs=plan.needs)
     if not plan_id:
         raise PackError("PACK_PLAN_NOT_CONFIRMED", f"{call} needs the plan_id that pack.preview returned, and none was given.",
-                        f"Call {plan_mod.PREVIEW_CALL} with the same source and resolutions, show its skill text to the user, then pass its plan_id.")
+                        f"Call {plan_mod.PREVIEW_CALL} with the same source and resolutions. Show the full skill text and additions. "
+                        "Pass the plan_id after the owner approves that plan.")
     if plan_id != plan.plan_id:
         raise PackError("PACK_PLAN_CHANGED", "the pack, the resolutions or the vault changed since the plan was previewed, so nothing was written.",
                         f"Call {plan_mod.PREVIEW_CALL} again and pass the new plan_id.")
@@ -126,7 +128,11 @@ class _Run:
             return
         parts = dict(existing.parts) if existing is not None else {}
         for item in plan.parts:
-            if self.KEEPS_RECORDED_PARTS and item.id in parts and parts[item.id].in_pack:
+            landed = parts.get(item.id)
+            if self.KEEPS_RECORDED_PARTS and landed is not None and landed.in_pack:
+                if landed.kind == KIND_SKILL and landed.disposition == record_mod.CREATED and item.target != landed.target:
+                    # The verified location belongs to the confirmed plan and must survive an interrupted upgrade.
+                    parts[item.id] = replace(landed, target=item.target)
                 continue
             parts.pop(item.id, None)
             if item.action == MAP_ACTION:

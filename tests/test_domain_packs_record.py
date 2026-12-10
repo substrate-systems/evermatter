@@ -56,10 +56,11 @@ def test_a_selection_write_keeps_the_record_because_the_two_files_are_apart(vaul
     assert json.loads(before)["packs"]["reading-list"]["version"] == "1.0.0"
 
 
-def test_an_unreadable_record_names_the_file_to_restore(vault):
+@pytest.mark.parametrize("content", ["{not json", '{"packs": []}', '{"packs": {"reading-list": {"parts": []}}}'])
+def test_an_unreadable_record_names_the_file_to_restore(vault, content):
     path = vault / record.record_rel()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{not json")
+    path.write_text(content)
 
     with pytest.raises(PackError) as error:
         record.read(vault)

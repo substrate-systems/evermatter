@@ -90,10 +90,16 @@ class PackRecord:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> PackRecord:
+    def from_dict(cls, raw: dict[str, Any], *, part_id: str | None = None) -> PackRecord:
+        raw_parts = part_documents(raw)
+        if part_id is not None:
+            raw_parts = {part_id: raw_parts[part_id]} if part_id in raw_parts else {}
         names = {item.name for item in fields(PartRecord)}
-        parts = {key: PartRecord(**{name: value for name, value in part.items() if name in names})
-                 for key, part in raw.get("parts", {}).items()}
+        parts = {}
+        for key, part in raw_parts.items():
+            if not isinstance(part, dict) or (part.get("held") is not None and not isinstance(part["held"], dict)):
+                raise ValueError("pack parts must be keyed records")
+            parts[key] = PartRecord(**{name: value for name, value in part.items() if name in names})
         return cls(**{**{key: value for key, value in raw.items() if key != "parts"}, "parts": parts})
 
 
@@ -123,17 +129,45 @@ def export_rel(pack_id: str, version: str) -> str:
 
 
 def read(root: Path) -> Record:
+    raw, guard = read_documents(root)
+    try:
+        packs = {key: PackRecord.from_dict(value) for key, value in raw.items()}
+    except (ValueError, KeyError, TypeError) as error:
+        raise unreadable() from error
+    return Record(packs, guard, guard.expected_content_hash)
+
+
+def read_documents(root: Path) -> tuple[dict[str, dict[str, Any]], vault.PathGuard]:
+    """Read the guarded record without materialising unrelated parts."""
     path = Path(root) / record_rel()
     if not path.is_file():
-        return Record({}, vault.PathGuard.capture(Path(root), record_rel(), leaf_policy="absent"), None)
-    data, guard = vault.read_guarded_bytes(Path(root), path)
+        return {}, vault.PathGuard.capture(Path(root), record_rel(), leaf_policy="absent")
     try:
-        raw = json.loads(data.decode("utf-8"))
-        packs = {key: PackRecord.from_dict(value) for key, value in raw["packs"].items()}
-    except (ValueError, KeyError, TypeError) as error:
-        raise PackError("PACK_RECORD_UNREADABLE", "the record of installed packs is not valid.",
-                        f"Restore {record_rel()} from a backup; no pack operation can run until it reads.") from error
-    return Record(packs, guard, guard.expected_content_hash)
+        data, guard = vault.read_guarded_bytes(Path(root), path)
+        return decode_packs(data), guard
+    except (ValueError, KeyError, TypeError, OSError, vault.VaultPathError) as error:
+        raise unreadable() from error
+
+
+def unreadable() -> PackError:
+    return PackError("PACK_RECORD_UNREADABLE", "the record of installed packs is not valid.",
+                     f"Restore {record_rel()} from a backup; no pack operation can run until it reads.")
+
+
+def decode_packs(data: bytes) -> dict[str, dict[str, Any]]:
+    """Read the pack map shared by the full record and the bounded startup summary."""
+    raw = json.loads(data.decode("utf-8"))
+    packs = raw.get("packs") if isinstance(raw, dict) else None
+    if not isinstance(packs, dict) or any(not isinstance(pack, dict) for pack in packs.values()):
+        raise ValueError("packs must be keyed records")
+    return packs
+
+
+def part_documents(pack: dict[str, Any]) -> dict[str, Any]:
+    parts = pack.get("parts", {})
+    if not isinstance(parts, dict):
+        raise ValueError("pack parts must be keyed records")
+    return parts
 
 
 def render(packs: dict[str, PackRecord]) -> str:
