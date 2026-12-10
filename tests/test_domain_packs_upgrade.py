@@ -23,6 +23,7 @@ from evermatter.domain_packs import apply as pack_apply
 from evermatter.domain_packs import disable as pack_disable
 from evermatter.domain_packs import held, switch
 from evermatter.domain_packs import record as pack_record
+from evermatter.domain_packs import source as pack_source
 from evermatter.domain_packs import upgrade as pack_upgrade
 from evermatter.domain_packs.errors import PackError
 from evermatter.governance.principal import library_scope
@@ -132,6 +133,24 @@ def test_an_untouched_pack_upgrades_in_place_and_the_skill_keeps_its_identity_cr
     moved = entry_of(service)
     assert moved.state == "installed" and moved.version == "1.1.0" and {part.base_version for part in moved.parts.values() if part.kind != "vocabulary"} == {"1.1.0"}
     assert (service.root / moved.source).is_file() and (service.root / pack_record.source_rel("reading-list", "1.0.0")).is_file()
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    pytest.param("1.0.0-RC", "1.0.0-rc", id="case-sensitive-version"),
+    pytest.param("1.0.0", "1.1.0-" + "7" * 250, id="long-version"),
+])
+def test_upgrade_keeps_both_sources_for_valid_versions(service, tmp_path, before, after):  # noqa: F811
+    first = edited(files_of("v1"), "pack.yaml", "version: 1.0.0", f"version: {before}")
+    confirmed_install(service, write_folder(tmp_path, first, "v1"))
+    original_path = entry_of(service).source
+    second = write_folder(tmp_path, at_version(files_of("v2"), after), "v2")
+
+    confirmed_upgrade(service, second)
+
+    entry = entry_of(service)
+    assert entry.source.casefold() != original_path.casefold()
+    assert pack_source.read_kept_version(service.root, entry, before).version == before
+    assert pack_source.read_kept_version(service.root, entry, after).version == after
 
 
 def test_a_skill_the_user_edited_is_held_with_both_differences_and_stays_as_it_is_while_the_pack_stays_on(service, tmp_path):  # noqa: F811

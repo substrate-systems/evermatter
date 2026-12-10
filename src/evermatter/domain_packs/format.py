@@ -229,7 +229,8 @@ def parse(files: Mapping[str, bytes]) -> Pack:
     if root["pack_format"] != FORMAT_VERSION or isinstance(root["pack_format"], bool):
         raise PackError("PACK_FORMAT_UNSUPPORTED", f"pack_format {root['pack_format']!r} is not readable by this release.",
                         f"Set pack_format: {FORMAT_VERSION}.", received=str(root["pack_format"]))
-    pack_id, version = _text(root, "id"), _text(root, "version")
+    pack_id = _text(root, "id", trim=False)
+    version = _text(root, "version", trim=False)
     check_identity(pack_id, version)
     title, description = _text(root, "title"), _text(root, "description")
     raw_parts = root["parts"]
@@ -271,11 +272,11 @@ def _load_yaml(data: bytes) -> dict[str, Any]:
     return loaded
 
 
-def _text(mapping: Mapping[str, Any], key: str, *, where: str = PACK_FILE) -> str:
+def _text(mapping: Mapping[str, Any], key: str, *, where: str = PACK_FILE, trim: bool = True) -> str:
     value = mapping.get(key)
     if not isinstance(value, str) or not value.strip():
         raise PackError("PACK_MANIFEST_INVALID", f"{key!r} in {where} must be non-empty text.", f"Give {key!r} a text value.", key=key)
-    return value.strip()
+    return value.strip() if trim else value
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,13 +291,14 @@ class _Header:
 def _header(raw: object, files: Mapping[str, bytes]) -> _Header:
     if not isinstance(raw, dict):
         raise PackError("PACK_PART_INVALID", "each part must be a mapping.", "Write each part as {id: ..., kind: ..., file: ...}.")
-    part_id = _text(raw, "id", where="a part")
+    part_id = _text(raw, "id", where="a part", trim=False)
+    if not symbols.SLUG.fullmatch(part_id):
+        raise PackError("PACK_PART_INVALID", "A part id must be a lowercase slug.",
+                        "Use lowercase words joined by hyphens.", key="id")
     unknown = sorted(str(key) for key in raw if key not in _PART_KEYS)
     if unknown:
         raise PackError("PACK_PART_INVALID", f"part {part_id!r} has the key {unknown[0]!r}, which pack format 1 does not define.",
                         f"Remove {unknown[0]!r}; a part has {', '.join(sorted(_PART_KEYS))}.", part=part_id, key=unknown[0])
-    if not symbols.SLUG.match(part_id):
-        raise PackError("PACK_PART_INVALID", f"the part id {part_id!r} is not a lowercase slug.", "Use lowercase words joined by hyphens.", part=part_id)
     kind = raw.get("kind")
     if kind not in KINDS:
         raise PackError("PACK_PART_INVALID", f"part {part_id!r} has the kind {kind!r}, which is not one of {', '.join(KINDS)}.",

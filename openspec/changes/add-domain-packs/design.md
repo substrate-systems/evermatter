@@ -119,7 +119,7 @@ The record holds one entry per domain pack: its id, its installed version, its s
 - for a skill, its identity, the keys its confirmed base owns, the status its pack file declares, and the status the pack last wrote;
 - whether the part is held for review.
 
-Install keeps each confirmed source as a zip at `<managed root>/_Packs/sources/<id>-<version>.zip`. The record keeps its digest while a part names that version as its base. Upgrade and held-item context verify the archive against the digest before using its text. A kept source exposes no skill. A kept source stays while any part's base names its version.
+Install keeps each confirmed source as a zip under `<managed root>/_Packs/sources/`. Its file name is the lowercase SHA-256 digest of the exact id, a zero byte, and the exact version, encoded in UTF-8. This gives long versions a short file name and keeps versions that differ in case in separate files. The record names the source path and keeps the archive digest while a part names that version as its base. Upgrade and held-item context verify the archive against that digest before using its text. A kept source exposes no skill.
 
 Every write to the record is guarded by its content hash, so two concurrent pack operations cannot overwrite each other. The record and the kept sources travel with the vault, so a backup, a move or an import keeps provenance.
 
@@ -166,7 +166,7 @@ The user need not reshape their own collection. The `accept_differences` resolut
 
 ### D7. Install is ordered, resumable and never half-live
 
-1. Keep the confirmed source at `_Packs/sources/<id>-<version>.zip`.
+1. Keep the confirmed source at its source path (D4).
 2. Save the confirmed plan and its `plan_id` in the record with state `installing`. File-mode writes keep the source before publishing the plan that refers to it.
 3. Add vocabulary entries through the registry save.
 4. Write each skill with the shipped status for the `retired` class, taken from `lifecycle_statuses.pack_status_for_class`. It is switched off from its first byte.

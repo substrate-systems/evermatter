@@ -169,6 +169,19 @@ def test_preview_points_to_the_invalid_entry_in_a_capability(service):  # noqa: 
     assert "skill parts" in refusal.value.remediation
 
 
+@pytest.mark.parametrize("version", ['" 1.0.0 "', '"1.0.0\\n"'])
+def test_preview_validates_the_version_as_written(service, version):  # noqa: F811
+    source = stored_pack(service)
+    files = edited(files_of("v1"), "pack.yaml", "version: 1.0.0", f"version: {version}")
+    (service.root / source["zip"]).write_bytes(zipped(files))
+
+    with pytest.raises(OpError) as refusal:
+        call(service, action="preview", source=source)
+
+    assert refusal.value.code == "PACK_MANIFEST_INVALID"
+    assert refusal.value.details["key"] == "version"
+
+
 def test_a_stop_after_a_part_landed_leads_with_its_cause_not_an_unknown_commit(service):  # noqa: F811
     source = stored_pack(service)
     plan_id = leaf(call(service, action="preview", source=source))["plan_id"]

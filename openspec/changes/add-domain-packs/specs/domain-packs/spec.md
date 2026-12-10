@@ -238,7 +238,11 @@ The record SHALL live at `<managed root>/_Packs/installed-packs.json`, apart fro
 
 ### Requirement: Install keeps the source it applied
 
-Install and upgrade SHALL keep each source they apply as a zip at `<managed root>/_Packs/sources/<id>-<version>.zip` and SHALL name that path in the record. The system SHALL keep a source while any part's base names its version. A part's base text SHALL be read from the kept source of its base version.
+Install and upgrade SHALL keep each source they apply as a zip under `<managed root>/_Packs/sources/` and SHALL name that path in the record. The source path SHALL use a fixed-length name derived from the exact pack id and version. The system SHALL keep a source while any part's base names its version. A part's base text SHALL be read from the kept source of its base version.
+
+#### Scenario: An upgrade keeps case-distinct versions
+- **WHEN** an upgrade applies a higher version whose name differs from the installed version only in case
+- **THEN** the vault keeps a separate zip for each version, including on a case-insensitive filesystem
 
 #### Scenario: A held part shows its base
 - **WHEN** upgrade holds a skill part that the user edited

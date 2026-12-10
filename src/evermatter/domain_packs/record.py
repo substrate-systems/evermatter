@@ -135,7 +135,9 @@ def record_rel() -> str:
 
 
 def source_rel(pack_id: str, version: str) -> str:
-    return kbdir.managed_join(f"{knowledge_packs.PACK_SELECTION_DIR}/{SOURCES_DIR}/{pack_id}-{version}.zip")
+    # A bounded lowercase leaf preserves exact version identity on case-insensitive filesystems.
+    key = hashlib.sha256(f"{pack_id}\0{version}".encode()).hexdigest()
+    return kbdir.managed_join(f"{knowledge_packs.PACK_SELECTION_DIR}/{SOURCES_DIR}/{key}.zip")
 
 
 def export_rel(pack_id: str, version: str) -> str:

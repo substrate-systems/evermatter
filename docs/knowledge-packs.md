@@ -300,7 +300,7 @@ On a self-hosted vault, `/download?path=` serves the zip. The CLI also takes `--
 
 The record is `Knowledge Base/_Packs/installed-packs.json`. It holds, for each pack, its id, version, state (`installing`, `installed`, `upgrading` or `disabled`), the confirmed plan and `plan_id`, and its capabilities. For each part it holds the target, whether it was created, mapped or skipped, the base hash and base version, and whether it is held.
 
-Install and upgrade keep each source they apply at `Knowledge Base/_Packs/sources/<id>-<version>.zip`. A kept source holds no `SKILL.md` page, so it exposes no skill. Evermatter keeps a source while any part's base names its version.
+Install and upgrade keep each source they apply under `Knowledge Base/_Packs/sources/`. The installed-pack record gives the path of the source it applied. A kept source holds no `SKILL.md` page, so it exposes no skill. Evermatter keeps a source while any part's base names its version.
 
 Every write to the record is guarded by its content hash, so two pack operations cannot overwrite each other. The record is apart from the selection file. Setup and the TUI rewrite the selection file and never touch the record, and an older release that reads the selection file reads the same guidance packs as before.
 

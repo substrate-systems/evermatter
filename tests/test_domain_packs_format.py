@@ -103,13 +103,20 @@ def test_semantic_version_allows_mixed_prerelease_labels_and_zero_padded_build_l
     assert pack.version == version
 
 
-def test_a_pack_id_must_be_a_slug():
-    error = refused(edited(files_of(), "pack.yaml", "id: reading-list", "id: Reading List"))
+@pytest.mark.parametrize("pack_id", ["Reading List", '" reading-list "'])
+def test_a_pack_id_must_be_a_slug(pack_id):
+    error = refused(edited(files_of(), "pack.yaml", "id: reading-list", f"id: {pack_id}"))
 
     assert error.code == "PACK_MANIFEST_INVALID" and "hyphens" in error.fix
 
 
 # --- parts -----------------------------------------------------------------------------------------------------------
+
+
+def test_a_part_id_must_be_a_slug_as_written():
+    error = refused(edited(files_of(), "pack.yaml", "id: books, kind: collection", 'id: "books\\n", kind: collection'))
+
+    assert error.code == "PACK_PART_INVALID" and error.details["key"] == "id"
 
 
 def test_a_part_kind_outside_the_three_is_refused():
