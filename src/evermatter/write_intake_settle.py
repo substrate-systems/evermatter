@@ -378,6 +378,12 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)
             # A claim or sweep may already have settled the receipt before the first read.
             if row["state"] == write_intake.APPLIED:
+                # Another sign-in can finish checking the unresolved receipt it read in this call.
+                same_unresolved = observed is not None and observed["generation"] == row["generation"]
+                if not same_unresolved and not write_intake_redeem.reaches(
+                    conn, intake_id, caller, include_registration=False,
+                ):
+                    raise write_intake.reference_unavailable(caller.started_at, lookup=False)
                 return {"user_summary": "Already settled: the earlier save landed.",
                         "settled": {"ref": ref, "outcome": LANDED}}
             _check_open(row, SETTLE)
@@ -445,7 +451,7 @@ def _row(conn: Any, intake_id: str, *, preview: bool = False, queued: bool = Tru
     )
     preview_columns = "command, arguments, argument_form, surface, " if preview else ""
     return conn.execute(
-        f"SELECT kept_custody, prepared_decision, arguments IS NOT NULL AS holds, "
+        f"SELECT kept_custody, prepared_decision, generation, arguments IS NOT NULL AS holds, "
         f"target_item IS NOT NULL AS targeted, {title} AS title, "
         f"{preview_columns}{write_intake_access.unresolved_effect_sql()} AS unresolved, "
         f"{_VERSION_COLUMNS} "

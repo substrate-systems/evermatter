@@ -355,6 +355,20 @@ def test_landed_ends_an_unknown_save_applied_and_inferred_in_the_agents_own_call
     assert _notice_for(vault, sender) is None
 
 
+def test_an_already_applied_receipt_stays_with_its_own_login(vault: Path, signed_logins) -> None:
+    sender = _login("login-a")
+    later = _login("login-b")
+    ref = _keep_as(vault, sender, "Field notes", unknown=True)
+    with request_scope(sender):
+        already = write_intake_settle.prepare(vault, ref, "settle", "landed", "The note holds the save.")
+        assert already["settled"] == {"ref": ref, "outcome": "landed"}
+
+    with request_scope(later), pytest.raises(OpError) as hidden:
+        write_intake_settle.prepare(vault, ref, "settle", "landed", "The note holds the save.")
+
+    assert hidden.value.code == "QUEUED_WRITE_NOT_FOUND"
+
+
 @pytest.mark.parametrize("held", ["queued", "kept"])
 def test_superseded_closes_a_read_first_save_and_keeps_its_input_for_review(
     vault: Path, managers, drainer, signed_logins, monkeypatch, held,

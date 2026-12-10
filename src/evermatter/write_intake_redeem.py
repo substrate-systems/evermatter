@@ -389,7 +389,7 @@ def access(vault_root: Path, principal: Any) -> Access:
     )
 
 
-def reaches(conn: Any, intake_id: str, caller: Access) -> bool:
+def reaches(conn: Any, intake_id: str, caller: Access, *, include_registration: bool = True) -> bool:
     """Whether the row `intake_id` is the caller's own or one that the notice names to it, read in its transaction.
 
     A caller redeems or prepares the same set it reads, so the notice never offers an act that the product refuses.
@@ -398,7 +398,7 @@ def reaches(conn: Any, intake_id: str, caller: Access) -> bool:
 
     binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
     return (write_intake_access.exact_lookup_matches(conn, binding, caller.current, caller.scopes)
-            or write_intake_access.in_range(binding, caller.reach))
+            or (include_registration and write_intake_access.in_range(binding, caller.reach)))
 
 
 def _take(
