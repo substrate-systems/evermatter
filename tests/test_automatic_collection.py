@@ -393,6 +393,18 @@ def test_an_inventory_reads_many_small_archives_whole(file_vault):
     assert listed["Notebook"]["created_automatically"] is False
 
 
+def test_an_inventory_stops_reading_a_long_history_of_tiny_archives(file_vault):
+    file_create(file_vault, "Notebook", 1)
+    archives = file_vault / "Knowledge Base/_archive/logs"
+    archives.mkdir(parents=True)
+    for n in range(129):
+        (archives / f"log-{n}.md").write_text("# rotated\n")
+
+    listed = {row["title"]: row for row in commands.op_record_memory(file_vault, "inspect")["collections"]}
+
+    assert listed["Notebook"]["created_automatically"] is None
+
+
 def test_a_create_line_that_cannot_be_read_refuses_instead_of_lifting_the_bound(file_vault):
     log = file_vault / "Knowledge Base/log.md"
     log.write_text(log.read_text() + automatic_collection.CREATE_LINE_PREFIX + "{not json\n")

@@ -189,6 +189,20 @@ def test_an_evidence_capture_rotates_a_log_past_the_threshold(vault: Path, monke
     assert len(list((vault / "Knowledge Base" / "_archive" / "logs").glob("log-*.md"))) == 1
 
 
+def test_an_evidence_capture_keeps_working_when_a_small_log_cannot_rotate(vault: Path) -> None:
+    log_file, _ = _seed_log(vault, 1, "\n")
+    archive = log_file.parent / "_archive" / "logs"
+    archive.parent.mkdir(exist_ok=True)
+    archive.write_text("The archive location is occupied.", encoding="utf-8")
+
+    preserve_module.preserve(
+        vault, scope="Harbour", category="letters", filename="tide-notice.txt",
+        content="The tide table moved an hour.", today=dt.date(2026, 1, 2),
+    )
+
+    assert "tide-notice.txt" in log_file.read_text(encoding="utf-8")
+
+
 def test_an_adoption_manifest_rotates_a_log_past_the_threshold(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Adoption writes the log on its own path; one that skipped rotation left an outgrown log in place."""
     monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")

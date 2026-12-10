@@ -331,8 +331,8 @@ def _file_creates(
 def file_created_ids(vault_root: Path) -> tuple[frozenset[str], bool] | None:
     """The collections whose file create was automatic, and whether the read covered the whole log.
 
-    None is a log that cannot be read. The inventory runs on every discovery, so its read stops after
-    `INVENTORY_ARCHIVE_BYTES` of archives rather than growing with the vault's whole history.
+    None is a log that cannot be read. The inventory runs on every discovery, so its archive budget
+    bounds both bytes and file opens.
     """
     try:
         creates, complete = _file_creates(vault_root, max_archive_bytes=INVENTORY_ARCHIVE_BYTES)
