@@ -8927,7 +8927,7 @@ class _ArtifactReferenceGate:
         self.tombstone_paths: Mapping[str, tuple[str, ...]] = {}
         self.tombstone_literals = artifact_census.LiteralAliases()
         # Path-shaped tokens that the census lacked, checked on disk once each.
-        self._directly: dict[str, tuple[str, ...]] = {}
+        self._directly: dict[str, tuple[str, ...] | None] = {}
         # Originals that the census lists no file for, each judged once on what its page binds; see `_filing`.
         self._filed: dict[str, tuple[str, ...] | None] = {}
         # One gate pass shares one lifecycle view, as the release walk does.
@@ -8979,19 +8979,21 @@ class _ArtifactReferenceGate:
         found = (*self.census.paths(key), *self.tombstone_paths.get(key, ()))
         return self._with_filings(found, self.filings.paths(key))
 
-    def _directly_named(self, token: str) -> tuple[str, ...]:
-        found = self._directly.get(token)
-        if found is None:
-            found = self._directly[token] = artifact_census.direct_paths(self.vault_root, token, self.census)
-        return found
+    def _directly_named(self, token: str) -> tuple[str, ...] | None:
+        if token not in self._directly:
+            self._directly[token] = artifact_census.direct_paths(self.vault_root, token, self.census)
+        return self._directly[token]
 
     def _exact_link_path(self, token: str) -> tuple[str, ...] | None:
         key = held_fs.vault_name_key(token)
         indexed = (*self.census.paths(key), *self.tombstone_paths.get(key, ()))
         found = {path for path in indexed if held_fs.vault_name_key(path) == key}
         # A published census can predate the literal spelling even when it knows a normalised equivalent.
-        if self.census.published and token not in found and token in self._directly_named(token):
-            found.add(token)
+        if self.census.published and token not in found:
+            directly_named = self._directly_named(token)
+            if directly_named is None:
+                return None
+            found.update(path for path in directly_named if held_fs.vault_name_key(path) == key)
         if found:
             return tuple(sorted(found))
         filings = tuple(path for path in self.filings.paths(key) if held_fs.vault_name_key(path) == key)
@@ -9131,6 +9133,8 @@ class _ArtifactReferenceGate:
             for shaped in (token, sibling):
                 if shaped is not None and "/" in shaped:
                     named = self._directly_named(shaped)
+                    if named is None:
+                        return None
                     if named:
                         return tuple(sorted(named))
         if "/" in token and (rooted := managed_form(token)) != token:

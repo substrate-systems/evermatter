@@ -27,7 +27,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -981,14 +981,45 @@ def _probe(vault_root: Path, relative: str) -> held_fs.StableIdentity | str:
         return "unknown"
 
 
-def direct_paths(vault_root: Path, token: str, census: CensusView) -> tuple[str, ...]:
+def _disk_spelling(vault_root: Path, requested: str, indexed: str) -> str | None:
+    """Verify differing path components when both spellings opened the same file."""
+    parts: list[str] = []
+    try:
+        with held_fs.acquire(vault_root).require() as fs:
+            for name, known in zip(requested.split("/"), indexed.split("/"), strict=True):
+                if name != known:
+                    key = held_fs.vault_name_key(name)
+                    with fs.parent("/".join(parts) or ".").require() as directory:
+                        version = fs.directory_version(directory).require()
+                        matches: set[str] = set()
+                        with closing(fs.iter_names(directory)) as names:
+                            for entry in names:
+                                request_budget.checkpoint()
+                                if entry == name:
+                                    break
+                                if held_fs.vault_name_key(entry) == key:
+                                    matches.add(entry)
+                            else:
+                                if len(matches) != 1:
+                                    return None
+                                (name,) = matches
+                        if fs.directory_version(directory).require() != version:
+                            return None
+                parts.append(name)
+    except (OSError, held_fs.HeldFsError):
+        return None
+    return "/".join(parts)
+
+
+def direct_paths(vault_root: Path, token: str, census: CensusView) -> tuple[str, ...] | None:
     """The vault paths that a path-shaped token names on disk, by one no-follow check each.
 
     The token is vault-relative, or relative to the knowledge base folder. A
     path that cannot be ruled out, such as an unreadable one, counts as
     present, because a gate that misses a withheld name leaks it. A file that
     the check finds joins the overlay, so the next request resolves it. An
-    alternative spelling that opens an indexed file keeps the indexed path.
+    alternative spelling that opens an indexed file uses the verified directory
+    entries. Return None if those entries cannot prove a spelling.
     """
     candidates = tuple(dict.fromkeys((token, managed_join(token))))
     present, created = [], []
@@ -1000,16 +1031,18 @@ def direct_paths(vault_root: Path, token: str, census: CensusView) -> tuple[str,
             key = held_fs.vault_name_key(relative)
             indexed = census.paths(key)
             if relative not in indexed:
-                # An insensitive open proves identity, so it cannot invent a second artifact spelling.
                 equivalent = next(
                     (path for path in indexed if held_fs.vault_name_key(path) == key
                      and _probe(vault_root, path) == outcome),
                     None,
                 )
-                if equivalent is None:
+                if equivalent is not None:
+                    # The same inode can have different directory entries or have been renamed since publication.
+                    if (spelling := _disk_spelling(vault_root, relative, equivalent)) is None:
+                        return None
+                    relative = spelling
+                if relative not in indexed:
                     created.append(relative)
-                else:
-                    relative = equivalent
         present.append(relative)
     note_created(vault_root, created)
     return tuple(dict.fromkeys(present))

@@ -244,6 +244,36 @@ def test_a_case_insensitive_open_keeps_one_wikilink_destination(vault: Path, mon
         assert gate.resolve(f"[[{requested}]]") == (actual,)
 
 
+def test_a_case_insensitive_open_uses_the_new_spelling_after_a_rename(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    actual = f"{RELEASED_DIR}/Brief.md"
+    requested = f"{RELEASED_DIR}/BRIEF.md"
+    before = _write(vault, actual)
+    _withhold_from_external(vault, "Notes/Insights/BRIEF.md")
+    _publish(vault)
+    before.rename(before.with_name("temporary-name.md")).rename(vault / requested)
+    if not (vault / actual).exists():
+        probe = artifact_census._probe
+
+        def case_insensitive_open(root: Path, relative: str):
+            return probe(root, requested if relative == actual else relative)
+
+        monkeypatch.setattr(artifact_census, "_probe", case_insensitive_open)
+
+    assert _gate(vault, f"[[{requested}]]") == egress.WITHHELD_REFERENCE
+
+
+def test_hard_linked_spellings_keep_separate_release_decisions(vault: Path) -> None:
+    actual = _write(vault, f"{RELEASED_DIR}/Brief.md")
+    requested = actual.with_name("BRIEF.md")
+    if requested.exists():
+        pytest.skip("This filesystem treats the two spellings as the same name.")
+    _withhold_from_external(vault, "Notes/Insights/BRIEF.md")
+    _publish(vault)
+    requested.hardlink_to(actual)
+
+    assert _gate(vault, f"[[{RELEASED_DIR}/BRIEF.md]]") == egress.WITHHELD_REFERENCE
+
+
 def test_a_withheld_path_can_contain_an_admitted_wikilink(vault: Path) -> None:
     _withhold_from_external(vault, "Notes/Patterns/**")
     _write(vault, f"{RELEASED_DIR}/Public.md")
