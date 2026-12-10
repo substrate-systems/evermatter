@@ -355,10 +355,11 @@
         "outcome": {
           "enum": [
             "landed",
-            "not_landed"
+            "not_landed",
+            "superseded"
           ],
           "type": "string",
-          "description": "For settle, whether the person found the save."
+          "description": "For settle: landed, not_landed, or superseded once the person no longer wants it."
         },
         "until": {
           "type": "string",

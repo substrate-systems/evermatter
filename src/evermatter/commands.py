@@ -12837,7 +12837,7 @@ def op_triage_memory(
     decision: _VocabularyDecisionArgument = None,
     item_id: str | None = None,
     overrides: dict[str, Any] | None = None,
-    outcome: Literal["landed", "not_landed"] | None = None,
+    outcome: Literal["landed", "not_landed", "superseded"] | None = None,
 ) -> dict:
     """Save review decisions or attention settings; use returned refs and fingerprints.
 
@@ -12856,7 +12856,9 @@ def op_triage_memory(
         item_id: The id a review reply gives one item, or a write advisory's review ref; replaces
             `ref`, `expected_fingerprint` and `source_path`. A stale id refuses with the current one.
         overrides: For redeem-save: the fields to change in the kept save; null removes one.
-        outcome: For settle: whether the person found the save there (landed) or not.
+        outcome: For settle: landed (the save is there), not_landed (the person found it missing),
+            or superseded (the person no longer wants a save whose target changed). landed and
+            superseded complete at once.
     """
     from . import write_intake, write_intake_redeem, write_intake_settle
 

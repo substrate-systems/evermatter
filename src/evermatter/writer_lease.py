@@ -318,6 +318,9 @@ def _unapplied_of(result: Any) -> dict[str, Any] | None:
 class _ResendCommit:
     # A store thread gets a copy of the request context. Both threads share this evidence.
     complete: bool = False
+    #: The title of a save whose earlier attempt may have added this call's content already ("" names its target):
+    #: the committed reply tells the agent once (OpenSpec settle-unknown-save-outcomes, decision 6).
+    second_copy: str | None = None
 
 
 _RESEND_COMMIT: ContextVar[_ResendCommit | None] = ContextVar("exomem_resend_commit", default=None)
@@ -3416,8 +3419,8 @@ def _mutation_outcome_unknown_error() -> OpError:
     return OpError(
         "MUTATION_OUTCOME_UNKNOWN",
         "the executing process terminated before recording this mutation's outcome",
-        "Verify whether the mutation landed and reconcile before submitting any new mutation; "
-        "retries with this identity will remain fail-closed.",
+        "Read the target to check whether the change landed before you send anything. Retries with this identity "
+        "stay fail-closed, so send a change that is still wanted under a new identity.",
         details={"status": "uncertain", "committed": None, "abandoned": True},
     )
 
@@ -3975,6 +3978,28 @@ class IdempotencyStore:
             return True
         return not self._expired_row(row, now, origin.expires_after)
 
+    def completed_claim(self, origin: ReplayOrigin) -> Any | None:
+        """The original identity's completed result within its retry window, else None. Takes no claim.
+
+        A give-up that its sender sends again runs under its own login: this read finds a landing that another
+        sign-in's identical call made meanwhile (OpenSpec settle-unknown-save-outcomes, decision 4).
+        """
+        now = self.clock()
+        row = self._foreground_row(
+            "SELECT digest, state, result, updated_at FROM mutations WHERE key = ? AND state = 'completed' "
+            "AND updated_at > ?", (origin.key, now - origin.expires_after),
+            subject="the original mutation claim",
+        )
+        if row is None or row[0] != origin.digest:
+            return None
+        try:
+            completed = pickle.loads(row[2])  # noqa: S301 - trusted runtime state
+        except Exception:  # noqa: BLE001 - an unreadable result proves nothing here
+            return None
+        if completed == _OUTCOME_UNKNOWN_TERMINAL or _write_effect(completed) is not WriteEffect.COMPLETE:
+            return None
+        return project_terminal(completed)
+
     def holds_refusal(self, scope: str, receipt: str, generation: int) -> bool:
         """Whether a queued save's attempt under this replay identity left a retained refusal.
 
@@ -4214,12 +4239,16 @@ class IdempotencyStore:
         on_rollback: Callable[[Exception], None] | None = None,
         claim_input: tuple[str, str | None] | None = None,
         on_unsettled_refusal: Callable[[Exception], None] | None = None,
+        unknown_hold: Callable[[], Any] | None = None,
     ) -> Any:
         """Run `operation` once under the idempotency claim for `key`.
 
         `claim_input` is the covered save's input (its capture text and receipt vault root), stored on the claim for
         a dead owner's sweep; the terminal update clears it. `on_unsettled_refusal` hears an uncommitted refusal at
-        the claim's delete site, where an abandoned request keeps its input.
+        the claim's delete site, where an abandoned request keeps its input. `unknown_hold` is given for a call that
+        the intake can keep: when the call meets its own unknown terminal, it reads the intake rows that may hold the
+        call and returns their answer, a result or a refusal to raise, or None, which ends the terminal and runs the
+        call (OpenSpec settle-unknown-save-outcomes, decision 2).
         """
         from . import source_result_custody
 
@@ -4238,6 +4267,7 @@ class IdempotencyStore:
             except _PostCommitOutcomeUncertain as acknowledgement_error:
                 return _derived_acknowledgement_pending(result, acknowledgement_error)
 
+        replace_unknown = False
         while True:
             with call_spans.span("mutation.idempotency_claim"):
                 disposition, stored = self._claim_or_inspect(
@@ -4249,9 +4279,20 @@ class IdempotencyStore:
                     reconcile_abandoned=reconcile_abandoned,
                     existing_only=existing_only,
                     claim_input=claim_input,
+                    replace_unknown=replace_unknown,
                 )
             if disposition == "owner":
                 break
+            if disposition == "outcome_unknown" and unknown_hold is not None and not replace_unknown:
+                # Read for a hold outside the claim's transaction: the intake is never read under this write lock.
+                held = unknown_hold()
+                if isinstance(held, BaseException):
+                    raise held
+                if held is not None:
+                    return held
+                # One replacement: a terminal that a replacement meets again answers as unknown below.
+                replace_unknown = True
+                continue
             if disposition == "pending":
                 waited = self._wait_for_terminal(
                     key,
@@ -4550,6 +4591,7 @@ class IdempotencyStore:
         reconcile_abandoned: bool = False,
         existing_only: Callable[[], bool] | None = None,
         claim_input: tuple[str, str | None] | None = None,
+        replace_unknown: bool = False,
     ) -> tuple[str, Any]:
         from .write_intake import prepare_refusal_retry, replay_can_reclaim
 
@@ -4594,10 +4636,18 @@ class IdempotencyStore:
                     retry_refused = (existing_only is not None and disposition[0] == "refused"
                                      and replay_can_reclaim(disposition[1].code, protocol_retry=disposition[1].retry_replay))
                     if not retry_refused:
-                        if disposition[0] != "outcome_unknown" or not reconcile_abandoned:
+                        if disposition[0] != "outcome_unknown" or not (reconcile_abandoned or replace_unknown):
                             return disposition
                         if row[4] and _probe_owner_liveness(self.state_dir, row[4]):
                             return disposition
+                        if replace_unknown:
+                            # No intake row holds the call: its unknown terminal ends as an expired row does, and
+                            # the call takes a fresh attempt in this transaction.
+                            from .source_result_custody import close_rows
+
+                            close_rows(conn, kind="mutation", keys=(key,))
+                            conn.execute("DELETE FROM mutations WHERE key = ?", (key,))
+                            row = None
             if not retry_refused and existing_only is not None and existing_only():
                 return "outcome_unknown", None
             self._ensure_private_runtime_state()
@@ -7560,6 +7610,19 @@ class LeaseManager:
                 from . import write_intake_kept
 
                 write_intake_kept.keep_abandoned(receipt_vault_root, kept_capture, error)
+
+        def hold_unknown() -> Any:
+            # A call that the intake can keep ends its own unknown terminal unless an intake row holds it.
+            from . import write_intake_kept
+
+            held = write_intake_kept.claim_hold(
+                receipt_vault_root, kept_capture, key, command,
+                window=expires_after or _IMPLICIT_RETRY_TTL_SECONDS,
+            )
+            proof = _RESEND_COMMIT.get()
+            if held.answer is None and held.second_copy is not None and proof is not None:
+                proof.second_copy = held.second_copy
+            return held.answer
         # The graph handoff joins this gate for the reason the corpus is on it:
         # a write admitted before its delta origin exists does not merely run
         # slower, it registers a whole-vault rebuild for a lineage it could
@@ -8594,6 +8657,7 @@ class LeaseManager:
                         on_rollback=record_definite_validation_refusal if intake_replay is not None else None,
                         claim_input=claim_input,
                         on_unsettled_refusal=keep_unsettled_refusal,
+                        unknown_hold=hold_unknown if key is not None and kept_capture is not None else None,
                 )
 
             try:
@@ -8649,6 +8713,10 @@ class LeaseManager:
                     error.details.setdefault("retry_after_ms", 750)
                 elif error.code == "MUTATION_ACKNOWLEDGEMENT_PENDING":
                     error.details.update(status="uncertain", committed=None)
+                elif error.code == "MUTATION_OUTCOME_UNKNOWN" and key is not None and kept_capture is not None:
+                    # The seam's unknown row names the call's claim, so the call's next identical call finds it
+                    # (`write_intake_kept.claim_hold`).
+                    error.claim_key = key  # type: ignore[attr-defined]
                 error.details.update(request_id=request_id, receipt_id=receipt)
                 error.details.pop("idempotency_key", None)
                 if effective_public_idempotency_key is not None:
@@ -10357,12 +10425,15 @@ def _busy_write_intake(
                     raise answer from error
         if admission is None or admission.claim_only:
             # An admitted save settles in `_admitted`, before its reply's `unsettled_writes` block is read.
-            _settle_committed(command, injected, kwargs, admission, result, proof)
+            result = _settle_committed(command, injected, kwargs, admission, result, proof)
         return result
 
     def _settle_committed(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any], admission: Any,
-                          result: Any, proof: _ResendCommit) -> None:
-        """A committed covered save closes, supersedes or marks the intake rows it answers."""
+                          result: Any, proof: _ResendCommit) -> Any:
+        """A committed covered save closes, supersedes or marks the intake rows it answers; returns its reply.
+
+        The reply tells the agent once when an earlier attempt of the same save may have added its content already.
+        """
         from . import write_intake, write_intake_kept
 
         queued = result.get("queued_write") if isinstance(result, Mapping) else None
@@ -10375,8 +10446,20 @@ def _busy_write_intake(
                 and unapplied_projection(result.get("unapplied")) is None
             )
         if injected and committed:
-            write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
-                                            result if isinstance(result, Mapping) else None)
+            closed = write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
+                                                     result if isinstance(result, Mapping) else None)
+            if proof.second_copy is None:
+                proof.second_copy = closed
+        if committed and proof.second_copy is not None and isinstance(result, Mapping):
+            from .write_intake_settle import second_copy
+
+            sentence = second_copy(proof.second_copy)
+            proof.second_copy = None  # once
+            summary = result.get("user_summary")
+            joined = (f"{summary} {sentence}" if isinstance(summary, str) and summary.endswith(".")
+                      else f"{summary}. {sentence}" if isinstance(summary, str) and summary else sentence)
+            return {**result, "user_summary": joined}
+        return result
 
     def _answer_admission(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         from . import write_intake
@@ -10458,7 +10541,7 @@ def _busy_write_intake(
         proof = _RESEND_COMMIT.get()
         if proof is not None:
             # Before the block is read, so the reply already names a failed save that this save answered.
-            _settle_committed(command, injected, kwargs, admission, result, proof)
+            result = _settle_committed(command, injected, kwargs, admission, result, proof)
         try:
             return write_intake.with_unsettled_writes(
                 admission.drainer.vault_root, result, scopes=admission.receipt_scopes,

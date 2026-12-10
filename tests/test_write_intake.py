@@ -1577,18 +1577,26 @@ def test_a_resend_long_after_a_no_effect_give_up_still_queues_it_again_under_the
     assert page.read_text(encoding="utf-8").count(observation["content"]) == 1
 
 
-def test_a_resend_of_a_save_that_gave_up_with_an_unknown_commit_returns_its_failure_and_writes_nothing(
+def test_the_same_call_after_a_queued_save_ended_unknown_commits_once_and_closes_it(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Defect: every identical call got the failed receipt back, so a save whose outcome nobody knew could never run
+    again and was lost for good (OpenSpec settle-unknown-save-outcomes, task 1.1)."""
     _writer, holder = managers
     observation, ref, failed, attempts = _observation_that_gives_up_at_the_head(
         vault, holder, monkeypatch, "MUTATION_ACKNOWLEDGEMENT_PENDING", None)
     assert failed["error"]["committed"] is None
-    tried = len(attempts)
+    page = vault / observation["path"]
+    assert observation["content"] not in page.read_text(encoding="utf-8")
+    wall = time.time
+    monkeypatch.setattr(time, "time", lambda: wall() + 10)
+
     resent = _send(_command("observe_memory"), vault, observation)
-    assert (resent["state"], resent["committed"], resent["queued_write"]["ref"]) == ("failed", None, ref)
-    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "failed"
-    assert len(attempts) == tried
+
+    assert resent.get("committed") is not None and resent.get("state") != "failed", resent
+    _wait_for_state(vault, ref, "kept")
+    assert page.read_text(encoding="utf-8").count(observation["content"]) == 1
+    assert ref not in _unsettled_refs(_send(_command("remember"), vault, _remember_kwargs(vault, 61)))
 
 
 def test_an_identical_save_from_a_new_sign_in_after_an_unknown_outcome_is_told_it_was_already_sent(

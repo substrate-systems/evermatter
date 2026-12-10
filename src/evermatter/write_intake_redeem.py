@@ -425,8 +425,9 @@ def _take(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
                     "redeem_key, redeem_fill, outcome, kept_custody, owner_attempt, target_collection, "
                     "target_item, resolved_target, "
-                    f"scope, file_states, resolved_guard, {title} AS title, "
-                    f"{unresolved} AS unresolved "
+                    f"scope, file_states, resolved_guard, {title} AS title, {write_intake_kept.unknown_columns(conn)}"
+                    # A superseded unknown save keeps its unknown code in the `kept` state: no redeem runs it either.
+                    f"({unresolved} OR error_code IS '{write_intake_kept.OUTCOME_UNKNOWN}') AS unresolved "
                     "FROM intake WHERE id = ?",
                     (intake_id,),
                 ).fetchone()
@@ -449,11 +450,10 @@ def _take(
             if row["state"] == write_intake.APPLIED:
                 return _applied(ref, row, claim)
             if row["unresolved"]:
-                help_text = (
-                    "Check whether the save is there. The owner settles this entry in review; "
-                    "do not send the save again until then."
-                    if write_intake_kept.person_parts_on() else write_intake_kept.cloud_unknown_help(listed=True)
-                )
+                from .write_intake_settle import unknown_step
+
+                help_text = (unknown_step(row["title"], read_first=bool(row["read_first"])) if row["state"] == write_intake.FAILED
+                             else "It was settled as superseded. If the person still wants the change, send it again.")
                 raise OpError(
                     "KEPT_SAVE_NEEDS_OWNER",
                     "Not sent: nobody knows whether this save landed, so it is not sent again.",

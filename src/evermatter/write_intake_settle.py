@@ -26,9 +26,9 @@ from . import write_intake_pins
 from .cli_ops import OpError
 
 Decision = Literal["settle", "dismiss"]
-Outcome = Literal["landed", "not_landed"]
+Outcome = Literal["landed", "not_landed", "superseded"]
 SETTLE, DISMISS = get_args(Decision)
-LANDED, NOT_LANDED = get_args(Outcome)
+LANDED, NOT_LANDED, SUPERSEDED = get_args(Outcome)
 
 #: The error code of a failed row that the owner settled as not landed; its save can be sent again.
 NOT_LANDED_CODE = "SAVE_NOT_LANDED"
@@ -47,10 +47,63 @@ _VERSION_COLUMNS = (
 #: reply that lists unsettled saves both carry, addressed to the agent. A corrected save does not clear the failed one.
 DISMISSAL_OFFER = ("Once the corrected save has landed, or if the person no longer wants the failed one, prepare "
                    "its dismissal for the person to confirm.")
-#: The same for a queued save whose outcome is not known: it takes no settlement, so the agent reads its target and
-#: either dismisses it once it landed or sends it again.
-UNCONFIRMED_NEXT_STEP = ("Read its target to check whether it landed before you send anything. If it landed, prepare "
-                         "its dismissal for the person to confirm; if it did not, send it again.")
+#: The settlement call that the agent's steps name: the review tool's own name, which every surface shows.
+SETTLE_CALL = "decide_review_item"
+#: The next step of a save whose outcome is not known and whose target cannot have changed after it: one read, then
+#: the `landed` settlement or the same call again (OpenSpec settle-unknown-save-outcomes, decision 7). Each entry is
+#: (sentence, whether it settles the row); a save that no row kept leaves the settling sentences out.
+NEXT_STEP = (
+    ("Read {title} once.", False),
+    ("If it holds this save, settle it as landed with {call}.", True),
+    ("If it does not, send the same call again, unchanged.", False),
+)
+#: The line of a read-first save, whose target may have changed after it (decision 3): the person decides.
+READ_FIRST_STEP = (
+    ("{title} may have changed after this save, so do not send it again on your own.", False),
+    ("Read {title} and tell the person what it holds now.", False),
+    ("If it holds this save, settle it as landed with {call}.", True),
+    ("If not, settle it as superseded with {call}.", True),
+    ("If the person still wants the change, send it after that.", False),
+)
+#: The answer to an identical call that a read-first save holds within its window (decision 3). It runs nothing.
+HELD_READ_FIRST = (
+    "Not sent again: {title} may have changed after an identical save that was never confirmed.",
+    "Read {title} and tell the person what it holds now.",
+    "If they still want this change, settle the earlier save as superseded with {call}, then send it again.",
+)
+#: The agent's sentence when a call that ran may have added content a second time (decision 6).
+SECOND_COPY = (
+    "An identical save sent earlier may have landed already.",
+    "If {title} now holds this twice, tell the person.",
+)
+
+
+def named(title: Any) -> str:
+    """A save's title as a step names it: quoted, or its target where it has none."""
+    return f'"{title.strip()}"' if isinstance(title, str) and title.strip() else "its target"
+
+
+def _worded(sentences: Any, title: Any) -> str:
+    # A sentence that opens with the title capitalises "its target".
+    filled = (text.format(title=named(title), call=SETTLE_CALL) for text in sentences)
+    return " ".join(text[:1].upper() + text[1:] for text in filled)
+
+
+def unknown_step(title: Any, *, read_first: bool, kept: bool = True) -> str:
+    """The step of a save whose outcome is not known: `READ_FIRST_STEP` or `NEXT_STEP`.
+
+    `kept` is false where no row holds the save, so it names no settlement.
+    """
+    steps = READ_FIRST_STEP if read_first else NEXT_STEP
+    return _worded((text for text, settles in steps if kept or not settles), title)
+
+
+def held_read_first(title: Any) -> str:
+    return _worded(HELD_READ_FIRST, title)
+
+
+def second_copy(title: Any) -> str:
+    return _worded(SECOND_COPY, title)
 
 
 def input_not_kept(targeted: bool) -> str:
@@ -88,6 +141,8 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
 
     intake_id = _intake_id(ref)
     _check_arguments(decision, outcome, why)
+    if decision == SETTLE and outcome in (LANDED, SUPERSEDED):
+        return _settle_now(Path(vault_root), intake_id, outcome, why)
     require_confirmation_available(write_intake.ref_for(intake_id))
     principal = current_principal()
     caller = write_intake_redeem.access(Path(vault_root), principal)
@@ -253,6 +308,91 @@ def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
     return reply
 
 
+#: The agent's reason that a settlement keeps on the row, at most this many characters.
+_WHY_CHARS = 1000
+
+
+def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dict[str, Any]:
+    """Complete a `landed` or `superseded` settlement in the agent's call (OpenSpec settle-unknown-save-outcomes,
+    decision 6). Neither runs a save or deletes content, so neither waits for the person, and both run on a Cloud
+    cell while its switch is off. They reach the rows that a dismissal reaches, a failed queued row included.
+
+    `landed` ends an unknown save applied and inferred, with its arguments, from now. `superseded` ends a read-first
+    save as `kept` with `superseded_at`, keeping its arguments, pinned files and unknown code, which ends its
+    read-first window. A save that is not read-first changes nothing, and the reply gives its next step.
+    """
+    from . import (
+        write_intake,
+        write_intake_access,
+        write_intake_kept,
+        write_intake_redeem,
+        write_intake_unknown,
+    )
+    from .governance.principal import current_principal
+
+    caller = write_intake_redeem.access(vault_root, current_principal())
+    ref = write_intake.ref_for(intake_id)
+    reason = why.strip()[:_WHY_CHARS]
+    unresolved = write_intake_access.unresolved_effect_sql()
+    now = time.time()
+    ended, pins = None, ()
+    try:
+        with write_intake._write(vault_root) as conn:  # noqa: SLF001
+            # The read-first mark below names the late columns, which a store of an earlier release lacks.
+            write_intake_kept._add_late_columns(conn)  # noqa: SLF001
+            named = write_intake_redeem.reaches(conn, intake_id, caller)
+            row = _row(conn, intake_id, queued=True) if named else None
+            if row is None:
+                raise write_intake.reference_unavailable(caller.started_at, lookup=False)
+            _check_open(row, SETTLE)
+            if outcome == LANDED:
+                # The state that a target check match writes, arguments kept; `finished_at` starts the applied
+                # answer's window. Its kept files go, as the person's own `landed` settlement releases them.
+                pins = write_intake_pins.drop(conn, intake_id)
+                ended = conn.execute(
+                    "UPDATE intake SET state = ?, error_code = NULL, prepared_decision = NULL, outcome = ?, "
+                    f"updated_at = ?, finished_at = ? WHERE id = ? AND {unresolved} RETURNING origin, origin_ttl",
+                    (write_intake.APPLIED, json.dumps({"inferred": True, "committed": True, "settled": LANDED,
+                                                       "why": reason}), now, now, intake_id),
+                ).fetchone()
+            else:
+                marked = conn.execute("SELECT id, command, arguments, argument_form, surface, read_first "
+                                      "FROM intake WHERE id = ?", (intake_id,)).fetchone()
+                read_first = (bool(marked["read_first"]) if marked["read_first"] is not None
+                              else write_intake_unknown.classify(conn, marked, now))
+                if not read_first:
+                    return _not_read_first(ref, row["title"])
+                conn.execute(
+                    "UPDATE intake SET state = ?, superseded_at = ?, prepared_decision = NULL, "
+                    "outcome = json_set(COALESCE(outcome, '{}'), '$.settled', ?, '$.why', ?), updated_at = ? "
+                    f"WHERE id = ? AND {unresolved}",
+                    (write_intake_kept.KEPT, now, SUPERSEDED, reason, now, intake_id),
+                )
+    except FileNotFoundError:
+        raise write_intake.reference_unavailable(caller.started_at, lookup=False) from None
+    write_intake_pins.release(vault_root, pins)
+    if ended is not None:
+        # The settled row answers its origin for one retry window, as a replay's own finish does.
+        origin, ttl = ended
+        write_intake._note_finished(vault_root, origin, intake_id, now + ttl if ttl is not None else None,  # noqa: SLF001
+                                    state=write_intake.APPLIED)
+    write_intake._note_failed(vault_root)  # noqa: SLF001 - the reply's block reads the row again
+    if outcome == LANDED:
+        summary = "Settled: the save landed, so its entry is closed."
+    else:
+        summary = ("Settled as superseded: the earlier save leaves the open saves and is not sent again. If the "
+                   "person still wants the change, send it now.")
+    return {"user_summary": summary, "settled": {"ref": ref, "outcome": outcome}}
+
+
+def _not_read_first(ref: str, title: Any) -> dict[str, Any]:
+    """`superseded` on a save whose target cannot have changed after it: nothing changes, and no retry."""
+    return {
+        "user_summary": f"Not changed: this save may simply be missing. {unknown_step(title, read_first=False)}",
+        "diagnostics": {"code": "KEPT_SAVE_NOT_READ_FIRST", "ref": ref},
+    }
+
+
 # --------------------------------------------------------------------------- the row
 
 
@@ -383,11 +523,11 @@ def _intake_id(ref: Any) -> str:
 
 
 def _check_arguments(decision: Any, outcome: Any, why: Any) -> None:
-    if decision == SETTLE and outcome not in (LANDED, NOT_LANDED):
+    if decision == SETTLE and outcome not in get_args(Outcome):
         raise OpError(
             "INVALID_ARGUMENT",
             "Not prepared: `settle` needs `outcome`.",
-            "Set `outcome` to landed or not_landed, as the person found it.",
+            "Set `outcome` to landed, not_landed or superseded, as the save's target holds it.",
         )
     if decision == DISMISS and outcome is not None:
         raise OpError(

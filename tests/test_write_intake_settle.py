@@ -5,6 +5,7 @@ OpenSpec keep-every-write-attempt, decision 12 (tasks 6.3 and 6.5).
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -14,10 +15,22 @@ from test_write_intake import _remember_kwargs, _send
 from test_write_intake import (
     _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
 )
+from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
+from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
+from test_write_intake_notice import _keep_as, _login, _notice_for
+from test_write_intake_notice import (
+    signed_logins as signed_logins,  # noqa: F401 - the fixture, by name
+)
 from test_write_intake_redeem import _kept_remember
 from test_write_no_loss import _command, _mcp, _mcp_call
 
-from evermatter import cloud_cell, write_intake, write_intake_access, write_intake_settle
+from evermatter import (
+    cloud_cell,
+    write_intake,
+    write_intake_access,
+    write_intake_redeem,
+    write_intake_settle,
+)
 from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import local_owner_principal, request_scope
@@ -216,9 +229,9 @@ def test_without_a_confirmation_page_the_person_gets_the_local_command(vault: Pa
     """Defect: a reply without a service address gave a link nobody could open."""
     ref = _unknown_remember(vault, 78)
 
-    prepared = _prepare(vault, ref, "settle", "landed")
+    prepared = _prepare(vault, ref, "settle", "not_landed")
 
-    assert prepared["prepared"]["command"] == f"evermatter intake settle {ref} --landed"
+    assert prepared["prepared"]["command"] == f"evermatter intake settle {ref} --not-landed"
     assert prepared["prepared"]["command"] in prepared["for_the_person"]
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         assert conn.execute("SELECT prepared_decision FROM intake").fetchone() == (None,)
@@ -255,3 +268,192 @@ def test_the_owner_settles_a_save_as_landed_on_the_vaults_host(vault: Path) -> N
     assert _intake_main(["--vault", str(vault), "settle", ref, "--landed"]) == 0
 
     assert _row(vault) == ("applied", None, 0, 1)
+
+
+# --------------------------------------------------------------------------- the agent's own settlements
+# OpenSpec settle-unknown-save-outcomes, task 5.2: `landed` and `superseded` complete in the agent's call.
+
+
+def _unknown_records_edit(vault: Path, who, *, versioned: bool) -> tuple[str, dict]:
+    """A Records status edit of `who` whose outcome nobody knows, kept by the seam as an interactive save keeps it.
+
+    A `versioned` edit states the entry's version, so its target cannot have changed after it; one by key alone may
+    have. Returns the kept reference and the call, unchanged, for an identical call.
+    """
+    from test_write_intake import _ledger_declaring_a_status, _record_a_draft_entry, _status_call
+
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    target = guards if versioned else {"item_key": guards["item_key"]}
+    call = _status_call(collection, "update", "published", **target)
+    unknown = OpError("MUTATION_OUTCOME_UNKNOWN", "the store lost its answer",
+                      details={"status": "uncertain", "committed": None})
+    with request_scope(who):
+        error = kept.keep_exit(vault, _command("record_memory"), call, unknown)
+    return error.kept["ref"], call
+
+
+def _state(vault: Path, ref: str) -> dict:
+    intake_id = ref.removeprefix(write_intake.REF_PREFIX)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT state, error_code, arguments IS NOT NULL AS holds, superseded_at, finished_at, "
+                           "read_first, outcome FROM intake WHERE id = ?", (intake_id,)).fetchone()
+    return {**dict(row), "outcome": json.loads(row["outcome"] or "{}")}
+
+
+def _status_of(vault: Path, collection: str, who) -> str:
+    (row,) = _send(_command("record_memory"), vault, {"action": "query", "collection": collection},
+                   principal=who)["rows"]
+    return row["status"]
+
+
+def _queued_unknown_edit(vault: Path, holder, monkeypatch, who) -> str:
+    """A queued `edit_memory` of `who` whose replay ends outcome unknown and writes nothing."""
+    from test_write_intake import _Hold, _wait_for_state
+
+    real = write_intake.invoke_in_background
+
+    def lost(principal, descriptor, command, *args, **kwargs):
+        if command.name == "edit_memory":
+            raise OpError("MUTATION_OUTCOME_UNKNOWN", "the store lost its answer",
+                          details={"status": "unknown", "committed": None})
+        return real(principal, descriptor, command, *args, **kwargs)
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", lost)
+    with _Hold(holder, vault):
+        ref = _send(_command("edit_memory"), vault, _EDIT, principal=who)["queued_write"]["ref"]
+    _wait_for_state(vault, ref, "failed")
+    monkeypatch.setattr(write_intake, "invoke_in_background", real)
+    return ref
+
+
+_PAGE = "Knowledge Base/Notes/Insights/autovacuum-thresholds-prevent-table-bloat.md"
+_EDIT = {"path": _PAGE, "why": "a source corrected the threshold",
+         "operation": {"kind": "replace_string", "old_string": "autovacuum", "new_string": "auto-vacuum"}}
+
+
+@pytest.mark.parametrize("held", ["queued", "kept"])
+def test_landed_ends_an_unknown_save_applied_and_inferred_in_the_agents_own_call(
+    vault: Path, managers, drainer, signed_logins, monkeypatch, held,
+) -> None:
+    """Defect: an agent that read the target and found the save there could only prepare a link for the person, so the
+    save stayed "not confirmed" on every reply until the person acted."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    sender = _login("login-a")
+    _writer, holder = managers
+    ref = (_queued_unknown_edit(vault, holder, monkeypatch, sender) if held == "queued"
+           else _keep_as(vault, sender, "Field notes", unknown=True))
+    page = (vault / _PAGE).read_text(encoding="utf-8")
+    assert _notice_for(vault, sender) is not None
+
+    with request_scope(sender):
+        settled = write_intake_settle.prepare(vault, ref, "settle", "landed", "the note holds the save")
+
+    assert settled["settled"] == {"ref": ref, "outcome": "landed"}
+    assert "prepared" not in settled and "for_the_person" not in settled
+    row = _state(vault, ref)
+    assert (row["state"], row["error_code"], row["outcome"]["inferred"]) == ("applied", None, True)
+    assert row["outcome"]["why"] == "the note holds the save" and row["finished_at"] > 1
+    assert (vault / _PAGE).read_text(encoding="utf-8") == page
+    assert _notice_for(vault, sender) is None
+
+
+@pytest.mark.parametrize("held", ["queued", "kept"])
+def test_superseded_closes_a_read_first_save_and_keeps_its_input_for_review(
+    vault: Path, managers, drainer, signed_logins, monkeypatch, held,
+) -> None:
+    """Defect: a save whose target may have changed after it could only be dismissed by the person or sent again, and
+    sending it again could overwrite the newer value."""
+    sender = _login("login-a")
+    _writer, holder = managers
+    if held == "queued":
+        ref = _queued_unknown_edit(vault, holder, monkeypatch, sender)
+    else:
+        ref, _call = _unknown_records_edit(vault, sender, versioned=False)
+    assert _state(vault, ref)["read_first"] == 1
+
+    with request_scope(sender):
+        settled = write_intake_settle.prepare(vault, ref, "settle", "superseded", "the person changed it since")
+
+    assert settled["settled"] == {"ref": ref, "outcome": "superseded"}
+    row = _state(vault, ref)
+    assert (row["state"], row["error_code"], row["holds"]) == (kept.KEPT, kept.OUTCOME_UNKNOWN, 1)
+    assert row["superseded_at"] is not None and row["outcome"]["why"] == "the person changed it since"
+    assert _notice_for(vault, sender) is None
+    with request_scope(sender), pytest.raises(OpError) as redeem:
+        write_intake_redeem.redeem(vault, ref, None)
+    assert redeem.value.code == "KEPT_SAVE_NEEDS_OWNER"
+
+
+def test_the_change_asked_for_again_runs_once_its_read_first_save_is_superseded(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: the identical call of a read-first save looped on "Not sent again" with no way through."""
+    sender = _login("login-a")
+    ref, call = _unknown_records_edit(vault, sender, versioned=False)
+    with pytest.raises(OpError) as held:
+        _send(_command("record_memory"), vault, call, principal=sender)
+    assert held.value.code == "SAVE_HELD_READ_FIRST"
+    assert _status_of(vault, call["collection"], sender) == "draft"
+
+    with request_scope(sender):
+        write_intake_settle.prepare(vault, ref, "settle", "superseded", "the person still wants it published")
+    _send(_command("record_memory"), vault, call, principal=sender)
+
+    assert _status_of(vault, call["collection"], sender) == "published"
+
+
+def test_superseded_classifies_a_kept_edit_that_an_earlier_release_left_unmarked(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a row that an earlier release kept has no read-first mark, and settling it must not guess."""
+    sender = _login("login-a")
+    ref, _call = _unknown_records_edit(vault, sender, versioned=True)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET read_first = NULL, read_first_at = NULL")  # as the earlier release left it
+
+    with request_scope(sender):
+        settled = write_intake_settle.prepare(vault, ref, "settle", "superseded", "the person changed it since")
+
+    # Every update that an earlier release left is read-first: that release marked no later save of its target.
+    assert settled["settled"] == {"ref": ref, "outcome": "superseded"}
+    row = _state(vault, ref)
+    assert (row["read_first"], row["state"]) == (1, kept.KEPT) and row["superseded_at"] is not None
+
+
+@pytest.mark.parametrize("cloud", [False, True], ids=["personal", "cloud-switch-off"])
+def test_superseded_leaves_a_save_that_cannot_be_overwritten_unchanged_and_gives_its_next_step(
+    vault: Path, managers, drainer, signed_logins, monkeypatch, cloud,
+) -> None:
+    """Defect: a save that may simply be missing could be closed as superseded and lost, though its next step is a
+    read and the same call again."""
+    if cloud:
+        monkeypatch.setattr(kept, "person_parts_on", lambda: False)
+    sender = _login("login-a")
+    ref = _keep_as(vault, sender, "Field notes", unknown=True)
+    before = _state(vault, ref)
+
+    with request_scope(sender):
+        reply = write_intake_settle.prepare(vault, ref, "settle", "superseded", "the person changed it since")
+
+    # The classification is stored; nothing else changes.
+    assert {**_state(vault, ref), "read_first": None} == before
+    assert reply["diagnostics"]["code"] == "KEPT_SAVE_NOT_READ_FIRST"
+    assert write_intake_settle.unknown_step("Field notes", read_first=False) in reply["user_summary"]
+    assert "retry" not in reply and "retry_after_ms" not in json.dumps(reply)
+
+
+def test_landed_completes_on_a_cloud_cell_whose_person_parts_are_off(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a Cloud cell refused every settlement, so its agent had no way to close a save it found landed."""
+    monkeypatch.setattr(kept, "person_parts_on", lambda: False)
+    sender = _login("login-a")
+    ref = _keep_as(vault, sender, "Field notes", unknown=True)
+
+    with request_scope(sender):
+        settled = write_intake_settle.prepare(vault, ref, "settle", "landed", "the note holds the save")
+
+    assert settled["settled"] == {"ref": ref, "outcome": "landed"}
+    assert _state(vault, ref)["state"] == "applied"

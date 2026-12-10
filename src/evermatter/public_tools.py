@@ -1316,8 +1316,8 @@ _TRIAGE_DECISIONS = tuple(decision for decision in get_args(Decision) if decisio
 class DecideReviewItem(Wire):
     review_item: str = Field(description="A list_review_items id, advisory ref or kept-save ref.")
     decision: Decision
-    outcome: Literal["landed", "not_landed"] | None = Field(
-        default=None, description="For settle, whether the person found the save.")
+    outcome: Literal["landed", "not_landed", "superseded"] | None = Field(
+        default=None, description="For settle: landed, not_landed, or superseded once the person no longer wants it.")
     until: str | None = Field(default=None, description="Date the snooze ends.")
     why: str | None = None
     relation: str | None = Field(
