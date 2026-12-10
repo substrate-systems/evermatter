@@ -52,6 +52,17 @@ def bindings_from_record(root: Path, pack: Pack, entry: record_mod.PackRecord) -
     return Bindings(*build.symbols_from_record(root, pack, entry))
 
 
+def base_skill_paths(part: Part, entry: record_mod.PackRecord) -> dict[str, str]:
+    return {key: landed.target for key in part.depends_on if (landed := entry.parts.get(key)) is not None
+            and landed.kind == KIND_SKILL and landed.target}
+
+
+def base_bindings(landed: record_mod.PartRecord, bindings: Bindings) -> Bindings:
+    old_links = {key: build.link_target(path) for key, path in landed.base_skill_paths.items()}
+    old_methods = {key: f"[[{link}]]" for key, link in old_links.items()}
+    return Bindings(bindings.identities, {**bindings.methods, **old_methods}, {**bindings.links, **old_links})
+
+
 @dataclass(frozen=True, slots=True)
 class Refused:
     """A collection change that the guarded revise's dry run does not accept, with the reason it gave."""

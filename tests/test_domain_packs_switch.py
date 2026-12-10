@@ -11,7 +11,15 @@ from pathlib import Path
 import pytest
 from domain_pack_support import files_of, write_folder  # noqa: F401
 
-from evermatter import commands, edit, lifecycle_statuses, memory_refs, record_memory, vault
+from evermatter import (
+    capture_method,
+    commands,
+    edit,
+    lifecycle_statuses,
+    memory_refs,
+    record_memory,
+    vault,
+)
 from evermatter.cli_ops import OpError
 from evermatter.domain_packs import disable as pack_disable
 from evermatter.domain_packs import install as pack_install
@@ -243,9 +251,11 @@ def test_an_interrupted_upgrade_lands_the_whole_new_skill_and_resumes(vault, tmp
 
 
 def test_upgrade_binds_its_confirmation_to_a_verified_moved_skill(vault, tmp_path, monkeypatch):
-    install(vault, tmp_path)
+    files = {**NOTES_PACK, "collections/notes.md": NOTES_PACK["collections/notes.md"].replace(
+        b"    mood: {type: string}\n", b"    mood: {type: string}\ncapture:\n  method: '@keeper'\n")}
+    install(vault, tmp_path, files=files)
     source = write_folder(tmp_path, {
-        **NOTES_PACK,
+        **files,
         "pack.yaml": NOTES_PACK["pack.yaml"].replace(b"1.0.0", b"1.1.0"),
         "skills/keeper/SKILL.md": NOTES_PACK["skills/keeper/SKILL.md"].replace(b"Add the note", b"Record the short note"),
     }, "new")
@@ -275,6 +285,8 @@ def test_upgrade_binds_its_confirmation_to_a_verified_moved_skill(vault, tmp_pat
     done = pack_upgrade.upgrade(vault, source, plan_id=moved_plan["plan_id"], surface="local")
     assert done["held"] == [] and not original.exists()
     assert "Record the short note" in moved.read_text() and record_of(vault).parts["keeper"].target == path
+    manifest, _ = record_memory.collection_manifest(vault, record_of(vault).parts["notes"].target)
+    assert capture_method.resolve(vault, manifest.capture_method).path == path
 
 
 def test_upgrade_refuses_a_collection_that_reuses_a_skill_id(vault, tmp_path):

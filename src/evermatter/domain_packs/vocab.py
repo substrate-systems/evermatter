@@ -7,6 +7,7 @@ resolution is ``skip``, which keeps the vault's entry.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,13 +31,14 @@ class VocabularyState:
     expected_hash: str = ""
 
 
-def classify(root: Path, part: Part, *, skipped: bool = False) -> VocabularyState:
+def classify(root: Path, part: Part, *, skipped: bool = False, confirmed: Collection[str] | None = None) -> VocabularyState:
     """Which of the part's keys install adds, finds present, or finds colliding, and the registry with the additions."""
     spec = _spec(part)
     snapshot = registry.load(spec, Path(root))
     state = VocabularyState(registry=spec.name, expected_hash=snapshot.content_hash)
-    entries = dict(part.entries)
-    for key, raw in entries.items():
+    for key, raw in part.entries.items():
+        if confirmed is not None and key not in confirmed:
+            continue
         before = snapshot.entries.get(key)
         if before is None:
             state.adds[key] = raw

@@ -381,6 +381,25 @@ def test_a_second_export_of_the_same_version_replaces_the_first_zip(vault):
     assert "in a new way" in exported_pack(vault).part("keeper").frontmatter["description"]
 
 
+def test_a_failed_replacement_preserves_the_previous_export(vault, monkeypatch):
+    accepted_export(vault)
+    previous = (vault / EXPORT_ZIP).read_bytes()
+    write_skill(vault, "note-keeper", "Use when a note is kept, in a new way.", "Keep it, then say so.")
+    first = export(vault, collections=[])
+    publish = vault_module.held_fs.publish_bytes
+
+    def full_disk(filesystem, directory, leaf, data, **kwargs):
+        if leaf == Path(EXPORT_ZIP).name:
+            return vault_module.held_fs.HeldResult(error=vault_module.held_fs.HeldFsError("IO_REFUSED", "disk is full"))
+        return publish(filesystem, directory, leaf, data, **kwargs)
+
+    monkeypatch.setattr(vault_module.held_fs, "publish_bytes", full_disk)
+    with pytest.raises(PackError, match="zip could not be published"):
+        export(vault, collections=[], accept=[item["id"] for item in first["listed"]])
+
+    assert (vault / EXPORT_ZIP).read_bytes() == previous
+
+
 def test_the_existing_file_download_serves_the_export_zip(vault, monkeypatch):
     accepted_export(vault)
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)

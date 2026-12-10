@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import pytest
+import yaml
 from domain_pack_support import edited, files_of, in_store, settled, write_folder  # noqa: F401
 from test_collection_store_service import service as service  # noqa: F401
+from test_domain_packs_install import RELATIONS_ONLY
 
+from evermatter import vocabulary
+from evermatter.cli_ops import OpError
 from evermatter.domain_packs import install as pack_install
 from evermatter.domain_packs import plan as pack_plan
 from evermatter.domain_packs import record as pack_record
+from evermatter.domain_packs import upgrade as pack_upgrade
+from evermatter.governance.principal import library_scope
+from evermatter.save_answer import BUSY_CODE
+from evermatter.vocabulary import registry
 
 NEW_KEY = "vault.reading_note"
 
@@ -51,3 +60,46 @@ def test_a_key_the_vault_holds_identically_is_present_and_a_differing_key_is_a_c
     need = next(item for item in differing["needs"] if item["part"] == "relations")
     assert "skip" in need["fix"] and "map" not in need["fix"]
     assert relations_part(preview(service, changed, {"relations": {"skip": True}}))["action"] == "skip"
+
+
+@pytest.mark.parametrize("upgrading", [False, True])
+@library_scope()
+def test_resume_adds_only_the_keys_the_owner_confirmed(vault, tmp_path, monkeypatch, upgrading):
+    def source(name, pack_id, version, *keys):
+        header = RELATIONS_ONLY.replace(b"id: relations-only", f"id: {pack_id}".encode()).replace(b"1.0.0", version.encode())
+        entry = yaml.safe_load(files_of("v1")["vocabulary/relations.yaml"])["upsert"][NEW_KEY]
+        return write_folder(tmp_path, {"pack.yaml": header, "vocabulary/relations.yaml": yaml.safe_dump(
+            {"upsert": dict.fromkeys(keys, entry)}).encode()}, name)
+
+    seed = source("seed", "seed", "1.0.0", NEW_KEY)
+    pack_install.install(vault, seed, plan_id=pack_plan.preview(vault, seed, surface="local")["plan_id"], surface="local")
+    run, run_type = pack_install.install, pack_install._Run
+    if upgrading:
+        initial = source("initial", "notes", "1.0.0", "vault.existing_note")
+        pack_install.install(vault, initial, plan_id=pack_plan.preview(vault, initial, surface="local")["plan_id"], surface="local")
+        run, run_type = pack_upgrade.upgrade, pack_upgrade._UpgradeRun
+    confirmed_key = "vault.additional_note"
+    candidate = source("candidate", "notes", "2.0.0", NEW_KEY, confirmed_key)
+    shown = pack_plan.preview(vault, candidate, surface="local")
+    assert relations_part(shown)["adds"] == [confirmed_key]
+
+    def pause(_run):
+        raise OpError(BUSY_CODE, "interrupted before writing vocabulary")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(run_type, "vocabulary", pause)
+        assert run(vault, candidate, plan_id=shown["plan_id"], surface="local")["paused"]
+
+    spec = vocabulary.registry_spec("relations")
+    overlay = spec.overlay(vault)
+    current = yaml.safe_load(overlay.read_bytes())
+    spec.adapter.remove(current, NEW_KEY)
+    overlay.write_text(spec.adapter.render(current))
+    assert NEW_KEY not in registry.load(spec, vault).entries
+
+    run(vault, candidate, plan_id=shown["plan_id"], surface="local")
+
+    entries = registry.load(spec, vault).entries
+    keys = pack_record.read(vault).packs["notes"].parts["relations"].keys
+    assert confirmed_key in entries and confirmed_key in keys
+    assert NEW_KEY not in entries and NEW_KEY not in keys

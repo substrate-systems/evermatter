@@ -2585,6 +2585,7 @@ def publish_generic_bytes(
     expected_identity: held_fs.StableIdentity | None,
     expected_sha256: str | None = None,
     identities: IdentityCatalogue | None = None,
+    before_install: Callable[[], None] | None = None,
 ) -> held_fs.StableIdentity:
     """Publish one ordinary file through a retained parent and exact leaf CAS.
 
@@ -2646,6 +2647,7 @@ def publish_generic_bytes(
                     data,
                     expected_identity=expected_identity,
                     expected_sha256=expected_sha256,
+                    before_install=before_install,
                 )
                 if not published.ok:
                     code = (

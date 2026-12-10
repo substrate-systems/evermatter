@@ -19,7 +19,7 @@ from . import apply, build, canonical, collisions, switch, symbols, vocab
 from . import plan as plan_mod
 from . import record as record_mod
 from .errors import PackError
-from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY
+from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Part
 from .plan import CREATE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION, Plan
 from .source import REMOTE, OpenedSource, open_source, read_kept
 
@@ -183,18 +183,21 @@ class _Run:
 
     # -- vocabulary (step 3) --
 
+    def apply_vocabulary(self, part: Part, item: plan_mod.PartPlan, why: str) -> tuple[vocab.VocabularyState, dict[str, str]]:
+        # A retry may see old keys disappear. Only the additions in the confirmed plan may land.
+        planned = list(item.detail.get("adds", []))
+        state = vocab.classify(self.root, part, confirmed=planned)
+        if state.collides:
+            raise _unexpected(part.id, f"the vault now holds a different entry for {', '.join(state.collides)}")
+        vocab.apply(self.root, part, state, why=why)
+        return state, vocab.entry_hashes(self.root, part, planned)
+
     def vocabulary(self) -> None:
         for item in self.plan.parts:
             if item.kind != KIND_VOCABULARY or item.action != CREATE or item.id in self.entry.parts:
                 continue
             part = self.pack.part(item.id)
-            planned = list(item.detail.get("adds", []))
-            state = vocab.classify(self.root, part)
-            held_differently = [key for key in planned if key in state.collides]
-            if held_differently:
-                raise _unexpected(part.id, f"the vault now holds a different entry for {', '.join(held_differently)}")
-            vocab.apply(self.root, part, state, why=why_of(self.plan, "install"))
-            keys = vocab.entry_hashes(self.root, part, planned)
+            state, keys = self.apply_vocabulary(part, item, why_of(self.plan, "install"))
             self.land(record_mod.PartRecord(part.id, part.kind, record_mod.CREATED, state.registry, base_hash=canonical.vocabulary(keys),
                                             base_version=self.pack.version, keys=keys))
 
@@ -311,6 +314,7 @@ class _Run:
             if landed is None or landed.kind == KIND_VOCABULARY or landed.disposition == record_mod.SKIPPED:
                 continue
             part = pack.part(item.id)
+            landed.base_skill_paths = apply.base_skill_paths(part, self.entry)
             if landed.disposition != record_mod.MAPPED:
                 continue
             if landed.kind == KIND_COLLECTION:

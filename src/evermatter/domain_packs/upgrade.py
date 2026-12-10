@@ -99,7 +99,9 @@ def _bases(root: Path, entry: record_mod.PackRecord, landed: record_mod.PartReco
     base = _kept_pack(root, entry, landed.base_version, kept)
     part = base.find(landed.id) if base is not None else None
     if part is not None and part.kind == landed.kind:
-        found |= _hashes(root, part, bindings)
+        # A collection has one canonical spelling. Its recorded base still names the previous method path.
+        if part.kind == KIND_SKILL or not found:
+            found |= _hashes(root, part, apply.base_bindings(landed, bindings))
     return frozenset(found)
 
 
@@ -338,9 +340,8 @@ class _UpgradeRun(install._Run):
             if item.kind != KIND_VOCABULARY or landed is None or landed.disposition != record_mod.CREATED or item.action != compare.APPLY:
                 continue
             part = self.pack.part(item.id)
-            state = vocab.classify(self.root, part)
-            vocab.apply(self.root, part, state, why=install.why_of(self.plan, f"upgrade {part.id}"))
-            landed.keys.update(vocab.entry_hashes(self.root, part, sorted(state.adds)))
+            state, keys = self.apply_vocabulary(part, item, install.why_of(self.plan, f"upgrade {part.id}"))
+            landed.keys.update(keys)
             landed.base_hash, landed.base_version = canonical.vocabulary(landed.keys), self.pack.version
             self.land(landed)
             self.did.append({"part": part.id, "did": f"added {len(state.adds)} key(s)"})
@@ -393,6 +394,8 @@ class _UpgradeRun(install._Run):
             return
         elif what == compare.KEEP:
             landed.base_version = self.pack.version
+        if what != compare.LEAVE_DELETED:
+            landed.base_skill_paths = apply.base_skill_paths(part, self.entry)
         if what != compare.LEAVE_DELETED and landed.kind == KIND_SKILL and landed.disposition == record_mod.CREATED:
             # The status that the pack's file declares may change between versions without the text changing.
             landed.declared_status = build.declared_status(part)

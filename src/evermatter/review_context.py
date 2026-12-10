@@ -91,18 +91,18 @@ def assemble(
         max_history=max_history,
         max_evolution_versions=max_evolution_versions,
     )
-    item = attention.item_by_ref(
-        vault_root, ref, expected_fingerprint=expected_fingerprint
-    )
+    from .domain_packs import HOLD_REVIEW_NAMESPACE, held
+
+    pack_part = held.lookup(vault_root, ref) if context_refs.parse_ref(ref, HOLD_REVIEW_NAMESPACE) is not None else None
+    item = (attention.held_pack_item(vault_root, pack_part.finding()) if pack_part is not None
+            else attention.item_by_ref(vault_root, ref, expected_fingerprint=expected_fingerprint))
     if expected_fingerprint and expected_fingerprint != item.fingerprint:
         raise ValueError(
             "REVIEW_ITEM_CHANGED: the review signal changed; refresh the worklist "
             f"and inspect {item.ref} again"
         )
-    from .domain_packs import HOLD_REVIEW_CATEGORY, held
-
-    if HOLD_REVIEW_CATEGORY in item.categories:
-        return held.context(vault_root, item.as_dict())
+    if pack_part is not None:
+        return held.context(vault_root, item.as_dict(), pack_part)
     target_path = str(item.path)
     if not access.is_indexable(vault_root, target_path):
         raise ValueError("PERMISSION_DENIED: review target is in an excluded tree")

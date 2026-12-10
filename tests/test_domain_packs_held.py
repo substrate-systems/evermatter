@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from domain_pack_support import files_of, in_store, settled, write_folder  # noqa: F401
 from test_collection_store_service import service as service  # noqa: F401
@@ -113,6 +115,10 @@ def test_a_limited_worklist_and_keyed_context_build_only_the_selected_holds(vaul
     assert result["ref"] == first.ref
     next_item = attention.attention(vault, categories=[held.CATEGORY], limit=1).items[0]
     assert next_item.ref.endswith("/reading-list/skill-01")
+    built.clear()
+    dismissed = attention.attention(vault, categories=[held.CATEGORY], state="dismissed", limit=1)
+    assert [item.ref for item in dismissed.items] == [first.ref]
+    assert built == ["skill-00"] and dismissed.total is None
 
 
 def test_an_unreadable_pack_record_keeps_review_totals_unknown(vault):
@@ -125,6 +131,29 @@ def test_an_unreadable_pack_record_keeps_review_totals_unknown(vault):
     assert report["shown"] == 0 and report["total"] is None and report["truncated"] is None
     assert report["meta"]["coverage"][held.CATEGORY] == "unknown"
     assert "Restore it from a backup" in report["note"]
+
+
+def test_a_valid_hold_can_be_opened_when_its_sibling_is_unreadable(service, tmp_path, monkeypatch):  # noqa: F811
+    held_mapped_books(service, tmp_path)
+    path = service.root / pack_record.record_rel()
+    document = json.loads(path.read_text())
+    document["packs"]["reading-list"]["parts"]["unrelated"] = []
+    path.write_text(json.dumps(document))
+    report = attention.attention(service.root, categories=[held.CATEGORY])
+    assert report.total is None and report.shown == 1
+    assert report.meta["coverage"][held.CATEGORY] == "unknown"
+    reads = []
+    original = pack_record.read_documents
+
+    def read(root):
+        reads.append(root)
+        return original(root)
+
+    monkeypatch.setattr(pack_record, "read_documents", read)
+    item = report.items[0]
+    opened = commands.op_review_item_context(service.root, item.ref, expected_fingerprint=item.fingerprint)
+    assert reads == [service.root]
+    assert opened["item"]["reasons"][0]["meta"]["diff"]["base_to_yours"]["lines"]
 
 
 def test_take_pack_adds_only_the_optional_fields_validate_accepts_and_holds_the_rest(service, tmp_path):  # noqa: F811

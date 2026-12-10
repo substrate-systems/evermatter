@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -51,6 +52,8 @@ class PartRecord:
     skill_identity: str | None = None
     #: The fields that the confirmed skill base owns. Older records preserve fields with unknown ownership.
     skill_base_fields: list[str] = field(default_factory=list)
+    #: A base keeps the paths its skill symbols resolved to, even after those skills move.
+    base_skill_paths: dict[str, str] = field(default_factory=dict)
     #: A file-mode batch can stop between the record and the skill. This binds the skill's original bytes.
     switch_before_hash: str | None = None
     #: Vocabulary keys that this pack added, each with its canonical entry hash.
@@ -60,6 +63,16 @@ class PartRecord:
     #: Differences the user accepted for a mapped collection, each ``<field>:<kind>``.
     accepted_differences: list[str] = field(default_factory=list)
     in_pack: bool = True
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> PartRecord:
+        if not isinstance(raw, dict) or (raw.get("held") is not None and not isinstance(raw["held"], dict)):
+            raise ValueError("pack parts must be keyed records")
+        paths = raw.get("base_skill_paths", {})
+        if not isinstance(paths, dict) or any(not isinstance(path, str) for path in paths.values()):
+            raise ValueError("base skill paths must be text")
+        names = {item.name for item in fields(cls)}
+        return cls(**{name: value for name, value in raw.items() if name in names})
 
 
 @dataclass(slots=True)
@@ -94,12 +107,7 @@ class PackRecord:
         raw_parts = part_documents(raw)
         if part_id is not None:
             raw_parts = {part_id: raw_parts[part_id]} if part_id in raw_parts else {}
-        names = {item.name for item in fields(PartRecord)}
-        parts = {}
-        for key, part in raw_parts.items():
-            if not isinstance(part, dict) or (part.get("held") is not None and not isinstance(part["held"], dict)):
-                raise ValueError("pack parts must be keyed records")
-            parts[key] = PartRecord(**{name: value for name, value in part.items() if name in names})
+        parts = {key: PartRecord.from_dict(part) for key, part in raw_parts.items()}
         return cls(**{**{key: value for key, value in raw.items() if key != "parts"}, "parts": parts})
 
 
@@ -137,10 +145,10 @@ def read(root: Path) -> Record:
     return Record(packs, guard, guard.expected_content_hash)
 
 
-def read_documents(root: Path) -> tuple[dict[str, dict[str, Any]], vault.PathGuard]:
+def read_documents(root: Path) -> tuple[dict[str, Any], vault.PathGuard]:
     """Read the guarded record without materialising unrelated parts."""
     path = Path(root) / record_rel()
-    if not path.is_file():
+    if not os.path.lexists(path):
         return {}, vault.PathGuard.capture(Path(root), record_rel(), leaf_policy="absent")
     try:
         data, guard = vault.read_guarded_bytes(Path(root), path)
@@ -154,17 +162,17 @@ def unreadable() -> PackError:
                      f"Restore {record_rel()} from a backup; no pack operation can run until it reads.")
 
 
-def decode_packs(data: bytes) -> dict[str, dict[str, Any]]:
+def decode_packs(data: bytes) -> dict[str, Any]:
     """Read the pack map shared by the full record and the bounded startup summary."""
     raw = json.loads(data.decode("utf-8"))
     packs = raw.get("packs") if isinstance(raw, dict) else None
-    if not isinstance(packs, dict) or any(not isinstance(pack, dict) for pack in packs.values()):
+    if not isinstance(packs, dict):
         raise ValueError("packs must be keyed records")
     return packs
 
 
-def part_documents(pack: dict[str, Any]) -> dict[str, Any]:
-    parts = pack.get("parts", {})
+def part_documents(pack: Any) -> dict[str, Any]:
+    parts = pack.get("parts", {}) if isinstance(pack, dict) else None
     if not isinstance(parts, dict):
         raise ValueError("pack parts must be keyed records")
     return parts

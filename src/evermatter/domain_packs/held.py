@@ -9,6 +9,7 @@ from __future__ import annotations
 import difflib
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +100,7 @@ def _apply_created(root: Path, pack: Pack, entry: record_mod.PackRecord, landed:
             return refused
         landed.base_hash = apply.stored_collection_hash(root, str(landed.target))
     landed.base_version = pack.version
+    landed.base_skill_paths = apply.base_skill_paths(part, entry)
     return None
 
 
@@ -129,6 +131,7 @@ def _rebase(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record
     else:
         landed.base_hash = canonical.collection(build.resolved_front(part, identities, methods), symbols.resolve_prose(part.body, links))
     landed.base_version = pack.version
+    landed.base_skill_paths = apply.base_skill_paths(part, entry)
 
 
 # --- the review family ----------------------------------------------------------------------------------------------
@@ -161,29 +164,38 @@ def reference(meta: Mapping[str, Any]) -> str:
     return f"{context_refs.SCHEME}://{NAMESPACE}{meta['pack']}/{meta['part']}"
 
 
-def finding_by_ref(root: Path, ref: str) -> AuditFinding:
+@dataclass(frozen=True, slots=True)
+class HeldPart:
+    entry: record_mod.PackRecord
+    part: record_mod.PartRecord
+    raw_parts: dict[str, Any]
+
+    def finding(self) -> AuditFinding:
+        return _finding(self.entry, self.part)
+
+
+def lookup(root: Path, ref: str) -> HeldPart:
     """Fetch one held part by its pack and part keys, with owner access checked before reading."""
     keys = (context_refs.parse_ref(ref, NAMESPACE) or "").split("/")
     if len(keys) != 2 or not all(symbols.SLUG.fullmatch(key) for key in keys):
         raise ValueError("INVALID_REVIEW_REFERENCE: expected a pack id and part id")
-    entry, part = _read_hold(root, *keys, selected_only=True)
-    return _finding(entry, part)
-
-
-def _read_hold(root: Path, pack_id: str, part_id: str, *, selected_only: bool = False) -> tuple[record_mod.PackRecord, record_mod.PartRecord]:
+    pack_id, part_id = keys
     missing = "REVIEW_ITEM_NOT_FOUND: no current held part for this review item"
     if not has_unrestricted_access(root, effective_principal()):
         raise ValueError(missing)
+    packs, _guard = record_mod.read_documents(root)
+    if pack_id not in packs:
+        raise ValueError(missing)
     try:
-        packs, _guard = record_mod.read_documents(root)
-        raw = packs.get(pack_id)
-        entry = record_mod.PackRecord.from_dict(raw, part_id=part_id if selected_only else None) if raw is not None else None
+        raw = packs[pack_id]
+        raw_parts = record_mod.part_documents(raw)
+        entry = record_mod.PackRecord.from_dict(raw, part_id=part_id)
     except (ValueError, KeyError, TypeError) as error:
         raise record_mod.unreadable() from error
-    part = entry.parts.get(part_id) if entry is not None else None
-    if entry is None or part is None or part.held is None:
+    part = entry.parts.get(part_id)
+    if part is None or part.held is None:
         raise ValueError(missing)
-    return entry, part
+    return HeldPart(entry, part, raw_parts)
 
 
 def _finding(entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -> AuditFinding:
@@ -202,16 +214,14 @@ def _finding(entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -
     )
 
 
-def context(root: Path, item: dict[str, Any]) -> dict[str, Any]:
+def context(root: Path, item: dict[str, Any], opened: HeldPart) -> dict[str, Any]:
     """Read the three versions only for the owner opening a single held part."""
     reason = next(reason for reason in item["reasons"] if reason["category"] == CATEGORY)
     meta = reason["meta"]
-    entry, part = _read_hold(root, meta["pack"], meta["part"])
-    current = _finding(entry, part)
-    if current.meta != meta or current.path != item["path"] or current.detail != reason["detail"]:
-        raise OpError("REVIEW_ITEM_CHANGED", "the held part changed", "Refresh the worklist and open the part again.")
-    pack = _pack_lines(root, entry, part, entry.version)
-    base = (pack if part.base_version == entry.version else _pack_lines(root, entry, part, part.base_version)) if part.base_version else None
+    entry, part = opened.entry, opened.part
+    sources: dict[str, Pack | None] = {}
+    pack = _pack_lines(root, opened, entry.version, sources)
+    base = _pack_lines(root, opened, part.base_version, sources, old=True) if part.base_version else None
     user = _user_lines(root, _page_of(entry, part))
     diff = {"base_to_yours": _diff(base, user, "the page of your part"),
             "base_to_pack": _diff(base, pack, "the kept source")}
@@ -255,15 +265,25 @@ def _lines(front: Mapping[str, Any], body: str) -> list[str]:
     return json.dumps(visible, indent=1, sort_keys=True, ensure_ascii=False, default=str).splitlines() + ["---", *body.strip().splitlines()]
 
 
-def _pack_lines(root: Path, entry: record_mod.PackRecord, part_record: record_mod.PartRecord, version: str) -> list[str] | None:
+def _pack_lines(root: Path, opened: HeldPart, version: str, sources: dict[str, Pack | None], *, old: bool = False) -> list[str] | None:
     """The confirmed text of the part, with symbols resolved as the record's targets resolve them."""
     try:
-        pack = read_kept_version(root, entry, version)
-        part = pack.part(part_record.id)
-        identities, methods, links = build.symbols_from_record(root, pack, entry)
-    except (OSError, PackError, KeyError, ValueError, OpError, CollectionError, vault.VaultPathError):
+        if version not in sources:
+            sources[version] = None
+            sources[version] = read_kept_version(root, opened.entry, version)
+        pack = sources[version]
+        if pack is None:
+            return None
+        part = pack.part(opened.part.id)
+        dependencies = {key: record_mod.PartRecord.from_dict(opened.raw_parts[key])
+                        for key in part.depends_on if key in opened.raw_parts}
+        entry = replace(opened.entry, parts=dependencies)
+        bindings = apply.bindings_from_record(root, pack, entry)
+        if old:
+            bindings = apply.base_bindings(opened.part, bindings)
+        return _lines(build.resolved_front(part, bindings.identities, bindings.methods), symbols.resolve_prose(part.body, bindings.links))
+    except (OSError, PackError, KeyError, ValueError, TypeError, OpError, CollectionError, vault.VaultPathError):
         return None
-    return _lines(build.resolved_front(part, identities, methods), symbols.resolve_prose(part.body, links))
 
 
 def _diff(old: list[str] | None, new: list[str] | None, new_name: str) -> dict[str, Any]:

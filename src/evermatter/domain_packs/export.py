@@ -24,6 +24,7 @@ from .. import (
     structured_collections,
     vault,
     vault_skills,
+    writer_lease,
 )
 from .. import vocabulary as vocabularies
 from ..cli_ops import OpError
@@ -322,10 +323,20 @@ def _write(root: Path, pack_id: str, version: str, data: bytes, to: str | None) 
     rel = record_mod.export_rel(pack_id, version)
     # The local target is checked before the vault write, so a refused path leaves nothing written.
     target = None if to is None else _local_target(root, Path(to).expanduser(), f"{pack_id}-{version}.zip")
-    # A second export of the same pack and version replaces the first: the zip is regenerable, and a stale one is the harm.
-    if (root / rel).exists():
-        reserved_paths.unlink_generic_file(root, rel)
-    vault.batch_atomic_write([record_mod.zip_write(root, rel, data)], vault_root=root)
+    try:
+        try:
+            previous = reserved_paths.inspect_generic_file(root, rel)
+        except reserved_paths.ReservedPathLeafError as error:
+            if error.code != "MISSING":
+                raise
+            previous = None
+        # Keep the last export until the complete replacement is ready to publish.
+        reserved_paths.publish_generic_bytes(root, rel, data, expected_identity=previous,
+                                             before_install=writer_lease.validate_active_write_fence)
+    except (OSError, reserved_paths.ReservedPathLeafError) as error:
+        raise PackError("PACK_EXPORT_WRITE_FAILED", f"The zip could not be published at {rel} ({error}).",
+                        "Check the export folder, then repeat pack.export.") from error
+    writer_lease.mark_active_mutation_committed()
     written: dict[str, Any] = {"path": rel}
     if target is not None:
         try:

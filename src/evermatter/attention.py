@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import os
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -508,14 +509,13 @@ def attention(
         from .domain_packs import record as pack_record
 
         # A background pass has no serving principal and can outlive a resolved hold.
-        if HOLD_REVIEW_CATEGORY not in excluded and (vault_root / pack_record.record_rel()).is_file():
-            pack_limit = 0
-            if limit > 0 and state in ("open", "all"):
-                pack_limit = limit
-                if state == "open":
-                    # Each existing decision can hide at most one candidate ahead of the requested page.
-                    decisions = ((state_payload or {}).get("records") or {}).values()
-                    pack_limit += sum(row.get("family") == HOLD_REVIEW_CATEGORY for row in decisions)
+        if HOLD_REVIEW_CATEGORY not in excluded and os.path.lexists(vault_root / pack_record.record_rel()):
+            pack_limit = limit
+            if limit > 0 and state == "open":
+                # Allow a second page behind dismissed items without tying request work to ledger size.
+                decisions = state_payload.get("records", {}).values()
+                if any(row.get("family") == HOLD_REVIEW_CATEGORY for row in decisions):
+                    pack_limit += limit
             pack_findings, status = pack_review.findings(vault_root, limit=pack_limit)
             stored.extend(pack_findings)
             if status:
@@ -572,7 +572,7 @@ def attention(
         report.state_summary = None
         report.summary.pop(HOLD_REVIEW_CATEGORY, None)
         report.note = ("More held pack items remain. Increase the limit to include them." if pack_status == "partial"
-                       else "The pack record could not be read. Restore it from a backup, then refresh the worklist.")
+                       else "The pack record could not be read in full. Restore it from a backup, then refresh the worklist.")
     return report
 
 
@@ -1096,7 +1096,9 @@ def _resolve_item_by_ref(
     component narrowing below returns, without the whole-vault passes.
     """
     if context_refs.parse_ref(reference, HOLD_REVIEW_NAMESPACE) is not None:
-        return _held_pack_item(vault_root, reference, today=today)
+        from .domain_packs import held
+
+        return held_pack_item(vault_root, held.lookup(vault_root, reference).finding(), today=today)
     wanted = review_state_module.parse_review_ref(reference)
     if expected_fingerprint:
         # Only a due row's own fingerprint selects the due signal alone; a bare
@@ -1184,10 +1186,7 @@ def _resolve_item_by_ref(
     return found
 
 
-def _held_pack_item(vault_root: Path, reference: str, *, today=None) -> AttentionItem:
-    from .domain_packs import held
-
-    finding = held.finding_by_ref(vault_root, reference)
+def held_pack_item(vault_root: Path, finding: AuditFinding, *, today=None) -> AttentionItem:
     now = dt.datetime.now(dt.UTC)
     payload = _review_state_payload(vault_root)
     categories = {HOLD_REVIEW_CATEGORY}
