@@ -34,7 +34,7 @@ Once an intake row records that a save's effect is unknown, an identical call SH
 
 ### Requirement: The idempotency claim of an unknown save ends only where a row records it
 
-An identical call SHALL end the unknown idempotency claim of its own identity only when an intake row records the outcome: a row that names the claim, or else a kept row of the same call within the caller's reach. A row that ended applied SHALL answer it as saved for the call's retry window from that settlement. Any other such row SHALL let the call run, unless it is read-first. Without such a row the claim SHALL stay fail-closed. A dismissal SHALL end the claim that its row names.
+An identical call SHALL end the unknown idempotency claim of its own identity only when the intake records the outcome: a row or a closed-call record that names the claim, or else a kept row or a closed-call record of the same call within the caller's reach. A row that ended applied SHALL answer it as saved for the call's retry window from that settlement. Any other row or record SHALL let the call run, unless the row is read-first. Without one the claim SHALL stay fail-closed.
 
 #### Scenario: A kept save whose outcome is unknown runs again
 
@@ -81,11 +81,43 @@ An identical call SHALL end the unknown idempotency claim of its own identity on
 - **AND** the same call arrives
 - **THEN** the call runs as a new save
 
+#### Scenario: A save that ends unknown again is named again
+
+- **WHEN** the agent settled a save whose outcome was unknown as `superseded`
+- **AND** the same call runs and ends `MUTATION_OUTCOME_UNKNOWN` again
+- **THEN** the notice names the new not-confirmed save
+- **AND** the superseded save stays out of the notice
+
 #### Scenario: Another mutation keeps its unknown claim
 
 - **WHEN** a mutation that no intake row records ends with an unknown outcome
 - **AND** the same call arrives
 - **THEN** the reply is `MUTATION_OUTCOME_UNKNOWN` and no write runs
+
+### Requirement: A closed save leaves a record that ends its claim
+
+A dismissal or a `superseded` settlement of a save whose outcome is unknown SHALL write a closed-call record in the same transaction: the call's scope, command and digest, and the claim that a dismissed row names. The record SHALL hold no arguments, title or reference, and no list, count, notice or lookup by reference SHALL show it. It SHALL be kept as long as the unknown claims are.
+
+#### Scenario: An earlier release's kept save that the person dismissed runs again
+
+- **WHEN** an upgraded store holds a kept observation that an earlier release left with an unknown outcome, and no row names its claim
+- **AND** the person dismisses it
+- **AND** the same login sends the same call
+- **THEN** the call commits once
+- **AND** the store keeps none of the dismissed save's arguments
+
+#### Scenario: An earlier release's kept save that the agent superseded runs again
+
+- **WHEN** an upgraded store holds a kept edit that an earlier release left with an unknown outcome, and no row names its claim
+- **AND** the agent settles it as `superseded`
+- **AND** the same login sends the same call
+- **THEN** the call commits once
+
+#### Scenario: A dismissed save is not shown again
+
+- **WHEN** the person dismissed a save whose outcome was unknown
+- **THEN** no notice, `unsettled_writes` entry, review list or count names it
+- **AND** a lookup of its reference answers as a missing reference
 
 ### Requirement: A save whose target may have changed is not sent again
 
@@ -128,7 +160,7 @@ A save whose effect is unknown SHALL be read-first when a later save of any scop
 
 ### Requirement: An agent closes a read-first save as superseded
 
-After it reads the target and tells the person what it holds, an agent SHALL be able to settle a read-first save as `superseded` through `decide_review_item`, with its reference and a reason. The settlement SHALL complete at once, on a personal install and on a Cloud cell, and SHALL write and delete nothing. The save SHALL keep its arguments, stay readable in owner review and leave the notice and `unsettled_writes`. No redeem SHALL run it.
+After it reads the target and tells the person what it holds, an agent SHALL be able to settle a read-first save as `superseded` through `decide_review_item`, with a reason. It SHALL complete at once, on a personal install and on a Cloud cell, and SHALL write nothing to the vault and delete nothing. The save SHALL keep its arguments, stay in owner review, leave the notice and `unsettled_writes`, and never be redeemed. A save that is not read-first SHALL get the plain next step instead.
 
 #### Scenario: A save that the person no longer wants leaves the notice
 
@@ -150,10 +182,19 @@ After it reads the target and tells the person what it holds, an agent SHALL be 
 - **WHEN** the Cloud switch is off and the agent settles a Cloud read-first save as `superseded` with a reason
 - **THEN** the save leaves `unsettled_writes`
 
-#### Scenario: A save that is not read-first is not superseded
+#### Scenario: An earlier release's edit is classified before it is superseded
 
-- **WHEN** the agent settles an unknown save that is not read-first as `superseded`
-- **THEN** the call is refused and the row is unchanged
+- **WHEN** an upgraded store holds a kept edit that an earlier release left with an unknown effect, and no pass has classified it yet
+- **AND** the agent settles it as `superseded` with a reason
+- **THEN** the save is classified read-first and settled as superseded in the same call
+- **AND** it leaves the notice
+
+#### Scenario: A save that is not read-first gets the plain next step
+
+- **WHEN** the agent settles an unknown observation that is not read-first as `superseded`
+- **THEN** the save is unchanged and stays named
+- **AND** the reply says to read the note once, to settle the save as `landed` if it is there, and to send the same call again if it is not
+- **AND** it carries no retry
 
 ### Requirement: An identical call from another sign-in is answered by the earlier save's state
 
@@ -240,7 +281,7 @@ A queued save whose replay ends with an unresolved effect SHALL first take the t
 
 ### Requirement: Unknown saves that an earlier release left are classified and get the same evidence
 
-The service SHALL classify each unresolved save that an earlier release left, queued or kept, as read-first or not. It SHALL give each such queued save that holds its arguments its call digest, its target key and one target check. A background step SHALL do this, at most 64 saves and 16 MiB of stored arguments in one pass, and SHALL never run a save. Until a save is classified, its line SHALL be the read-first line, and an identical call SHALL classify it first.
+The service SHALL classify each unresolved save that an earlier release left, queued or kept, as read-first or not. It SHALL give each such queued save that holds its arguments its call digest, its target key and one target check. A background step SHALL do this, at most 64 saves and 16 MiB of stored arguments in one pass, and SHALL never run a save. Until a save is classified, its line SHALL be the read-first line, and an identical call or a `superseded` settlement SHALL classify it first.
 
 #### Scenario: An earlier release's unknown edit whose fields match ends applied
 

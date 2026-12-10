@@ -28,7 +28,7 @@ A resend whose newest retained row belongs to another sign-in raises `SAVE_ALREA
 
 **Goals:** the agent can always finish an unknown save without the person. It reads the target, then settles the save as landed, sends the same call again, or, for a read-first save, settles it as superseded after it tells the person. No step asks for a resend where the target may have changed after the save. Another sign-in hears the earlier save's state. More unknown saves settle by evidence, including those that an earlier release left.
 
-**Non-Goals:** a new intake table. A change to the projection triggers. A run of an unknown save by the drainer or the sweep. A change to how a definite outcome is recorded. The unknown claim of a mutation that no intake row records, which stays fail-closed.
+**Non-Goals:** a change to the projection triggers. A run of an unknown save by the drainer or the sweep. A change to how a definite outcome is recorded. The unknown claim of a mutation that the intake does not record, which stays fail-closed.
 
 ## Decisions
 
@@ -55,27 +55,44 @@ What remains is a blind identical retry of an append or a create that carries no
 
 The projection keeps storing an unbounded deadline for an unresolved row, so no trigger changes and no stored row is rewritten. The drainer keeps unresolved origins in its cache (`write_intake.py:1414-1444`), so an identical call still reads the row and finds whether it is read-first or has a claim that may still commit. A rollback restores today's permanent hold for rows that are still unresolved.
 
-### 2. The claim ends only where a row records the outcome
+### 2. The claim ends only where the intake records the outcome
 
-When an identical call meets an unknown terminal, the dispatcher looks for a row that records the outcome, before it takes the claim again. It looks in this order:
+When an identical call meets an unknown terminal, the dispatcher looks for a record of the outcome before it takes the claim again. It stops at the first of three lookups that finds one:
 
-1. A row that names the claim. That is a sweep crash row or, with this change, an unknown row that the seam writes, both found by `claim_key`. It can also be an open receipt, found by `replay_key`. Both columns are indexed (`write_intake_kept.py:400`, `write_intake_kept.py:102`).
-2. Else a kept row of the same call, found through `intake_kept_attempt` (`write_intake_kept.py:394-395`) by the caller's scope, command and argument digest. When the caller may read stored details, the seek covers its client registration's scope range, as the close of a definite failure does (`write_intake_kept.py:1393-1397`). It takes the newest such row that was written at or after the claim's terminal. This finds the kept unknown rows that an earlier release wrote without a claim key, and rows of an earlier login of the same client.
+1. **What names the claim.** The newest row or closed-call record that names the claim decides. A row names it by `claim_key`: a sweep crash row, an unknown row that the seam writes with this change, or a row that lookup 2 matched. An open receipt names it by `replay_key`. Both columns are indexed (`write_intake_kept.py:400`, `write_intake_kept.py:102`), and so is a record's claim key.
+2. **A kept row of the same call.** Else the newest kept row of the call that was written at or after the claim's terminal. The seek goes through `intake_kept_attempt` (`write_intake_kept.py:394-395`) by the caller's scope, command and argument digest. When the caller may read stored details, it covers the client registration's scope range, as the close of a definite failure does (`write_intake_kept.py:1393-1397`). This finds the kept unknown rows that an earlier release wrote without a claim key. It also finds rows of an earlier login of the same client, and a row that holds another identity's claim.
+3. **A closed-call record of the same call.** Else the newest closed-call record of the call in the same reach that was written at or after the claim's terminal.
 
-Backfilling `claim_key` instead is not possible. An implicit key holds the token's subject or a digest of the bearer token, and no row keeps either.
+Backfilling `claim_key` is not possible. An implicit key holds the token's subject or a digest of the bearer token, and no row keeps either.
 
-The row decides:
+**A matched row records the claim.** The first time lookup 2 matches a row that names no claim, a conditional write records the claim key on it. Lookup 1 then finds that row in any state, superseded included. When the call runs on that answer, the key moves off again, as the next paragraph says. So the key stays only where the call ran nothing: "Saved" or "Not sent again".
 
-| Row found | Answer |
+**The key moves with the attempt.** Before a call runs on the answer of a row or a record that names its claim, the intake takes the key off it. `_keep` finds a claim's row by its key and then writes no second row (`write_intake_kept.py:624-629`). Without the move, a new attempt that ends unknown again would fold into the closed row and never be named. A crash after the move and before the new attempt leaves the claim unknown, and lookups 2 and 3 still find its row or record by the call. A `replay_key` stays on its open receipt, because the receipt's replay uses it, and lookup 1 takes the newest row.
+
+**Closed-call records.** `intake_kept_attempt` holds no superseded row, and a dismissal deletes its row (`write_intake_settle.py:318-320`). An agent's `superseded` settlement or a person's dismissal can come before any identical call meets the row. Without a record, that claim would stay fail-closed for good. So each of the two writes one closed-call record in its own transaction when the row carries an unresolved effect. The record holds:
+
+- the row's scope and command;
+- its call digest, as the row holds it in `argument_digest` or `resend_digest`;
+- its last write time;
+- the claim key that a dismissed row names, which the dismissal moves from the row to the record.
+
+It holds no arguments, title, reference or outcome. It lives in a small table, `intake_closed_calls`, with an index on the call and a partial index on the claim key. Only these lookups read it. No list, count, notice, kept total or reference lookup sees it. The record is kept, as the unknown claim is (`writer_lease.py:4969-4970`). Each one comes from a person's confirmation or an agent's settlement of an unknown save.
+
+A dismissal writes nothing to the idempotency store. Its record ends the claim on the next identical call, inside that call's own `BEGIN IMMEDIATE`, as every other release does.
+
+The answer:
+
+| Found | Answer |
 |---|---|
-| Unresolved, not read-first, or read-first past its window | The terminal is deleted and a new attempt is taken in one `BEGIN IMMEDIATE` transaction, as for an expired row (`writer_lease.py:4548-4561`). The call runs. |
-| Unresolved, read-first, within its window | Nothing runs. The answer is decision 3's. |
-| Applied, by evidence or a `landed` settlement, within the call's retry window from that settlement | Nothing runs: "Saved: an identical save already landed." |
-| Applied, past that window | As an expired row: the call runs. |
-| Settled as `superseded`, or failed with `committed: false` after a `not_landed` settlement | The call runs. |
-| None | The claim stays fail-closed. |
+| A row, unresolved, not read-first, or read-first past its window | The terminal is deleted and a new attempt is taken in one `BEGIN IMMEDIATE` transaction, as for an expired row (`writer_lease.py:4548-4561`). The call runs. |
+| A row, unresolved, read-first, within its window | Nothing runs. The answer is decision 3's. |
+| A row applied, by evidence or a `landed` settlement, within the call's retry window from that settlement | Nothing runs: "Saved: an identical save already landed." |
+| A row applied, past that window | As an expired row: the call runs. |
+| A row settled as `superseded`, or failed with `committed: false` after a `not_landed` settlement | The call runs. |
+| A closed-call record | The call runs. |
+| Nothing | The claim stays fail-closed. |
 
-No row exists when keeping failed (`kept: unavailable`), before the sweep writes a crash row for a dead claim, and for every mutation outside custody. That fail-closed answer leads with the read and keeps today's code. A dismissal deletes its row, so it ends the claim that the row names once the dismissal commits. If that write fails, the claim stays fail-closed and the failure is logged. The background prune keeps every unknown terminal (`writer_lease.py:4969-4970`).
+Nothing records the outcome when keeping failed (`kept: unavailable`), before the sweep writes a crash row for a dead claim, and for every mutation outside custody. That fail-closed answer leads with the read and keeps today's code. The background prune keeps every unknown terminal (`writer_lease.py:4969-4970`).
 
 Command coverage (`writer_lease.py:7527-7540`) decides nothing here. A covered call whose row could not be written stays fail-closed.
 
@@ -93,9 +110,18 @@ The windows count from the settlement and from the mark, never from the call. So
 
 **The registry.** A versioned unit id is declared in the registry, as data: `_UNIT_GUARD` gains `unit` with the reading `item_ref`. So an observation edit by unit id states a version and keeps its resend step. An edit by reference with no fingerprint, revision or page id does not. The `id` target path is the wire's `anchor` (`public_tools.py:516`), not a version, so it gets no guard.
 
-`item_ref` also drives `names_row_by_key_alone` (`operation_entries.py:119-133`). `_fill_field` uses that check to offer a collection row-id slot to fill (`write_intake_kept.py:1089-1100`). So `names_row_by_key_alone` gains one condition: the custody has a collection `profile`. The guard binder needs no other change. `_written` already drops `unit` once explicit guards are recorded (`write_intake_guard.py:366-380`), which is what the binder does with it (`write_intake_bound_target.py:141-147`). `_states_another_version` now also compares the sent unit id. An `as_sent` reading would make `_written` put `unit` back beside the `unit_ref` that the binder writes.
+`item_ref` also drives `names_row_by_key_alone` (`operation_entries.py:119-133`). `_fill_field` uses that check to offer a collection row-id slot to fill (`write_intake_kept.py:1089-1100`). So `names_row_by_key_alone` gains one condition: the custody has a collection `profile`. The guard binder needs no other change. `_written` already drops `unit` once explicit guards are recorded (`write_intake_guard.py:360-380`), which is what the binder does with it (`write_intake_bound_target.py:141-147`). `_states_another_version` now also compares the sent unit id. An `as_sent` reading would make `_written` put `unit` back beside the `unit_ref` that the binder writes.
 
-**Stored once.** The intake classifies a row once, when it writes the unknown outcome: at the seam, at finish and in a sweep crash row. The arguments are in memory then. Two nullable columns hold the result: `read_first` (1 or 0) and `read_first_at`, the time from which its window counts. A later save sets both. Rows that an earlier release left have `read_first` null. Decision 5's sweep step classifies them, and each earlier-release update becomes read-first from that time. Until then, a reply gives such a row the read-first line. An identical call that meets one classifies that row first. No reply parses stored arguments to decide this.
+**Rows recorded without a unit id.** A kept observation that an earlier release wrote recorded no `unit` guard. Neither does a row whose call named its unit by reference. `_states_another_version` reads a sent value with no recorded guard as another version (`write_intake_guard.py:355`). So each such row would answer `KEPT_SAVE_TARGET_CHANGED` to its redeem, a definite refusal's included (`write_intake_guard.py:270-274`). On the bound path only, the comparison skips an `item_ref` guard that the recorded guards lack. This loses no refusal:
+
+- `_hold_bound` reaches the comparison only when the page's content hash is recorded (`write_intake_guard.py:263-264`).
+- It refuses when the page's current hash, or the unit's current fingerprint, differs from the recorded one (`write_intake_guard.py:270-274`).
+- A unit keeps its id through an edit elsewhere on its page, but the page hash changes (`tests/test_write_intake_guards.py:65-100`). So the recorded hash refuses every change that a unit id would refuse.
+- A stale unit id fails to resolve, and the resolve's refusal answers as changed (`write_intake_bound_target.py:123-128`, `write_intake_guard.py:253-258`).
+
+The collection path keeps the strict comparison. There, a missing `item_ref` guard means that the call stated its version by `as_sent` guards (`write_intake_guard.py:49-70`). `_written` would replace a newly stated row id with them (`write_intake_guard.py:360-380`), so the stated version would be dropped without a word.
+
+**Stored once.** The intake classifies a row once, when it writes the unknown outcome: at the seam, at finish and in a sweep crash row. The arguments are in memory then. Two nullable columns hold the result: `read_first` (1 or 0) and `read_first_at`, the time from which its window counts. A later save sets both. Rows that an earlier release left have `read_first` null. Decision 5's sweep step classifies them, and each earlier-release update becomes read-first from that time. Until then, a reply gives such a row the read-first line. An identical call or a `superseded` settlement that meets one classifies that row first. No reply parses stored arguments to decide this.
 
 A read-first row counts once, in the not-confirmed group.
 
@@ -170,8 +196,12 @@ The sweep's existing steps do not change, and the sweep never runs a save.
   - A closed row leaves the notice and stays in owner review as replaced.
   - When the closed save's `Custody.effect`, a closed registry value, is `append` or `create`, the reply adds one sentence for the agent: "An identical save sent earlier was never confirmed. If <title> now holds this twice, tell the person." An edit sets state, so a second run leaves no second copy.
 - **Evidence.** A target check match or a definite claim ends the row applied (decision 5).
-- **The agent finds it.** `decide_review_item` with `settle` and `landed` on an unresolved row completes in the same call. It writes the state that a target check match writes: applied, marked inferred, with the arguments kept, and the agent's reason. Its `finished_at` is the settlement time, so the applied answer lasts one retry window.
-- **The person no longer wants it.** `decide_review_item` with `settle` and the new outcome `superseded` on a read-first row completes in the same call. The agent sends it after it tells the person what the target holds. The row takes the state that a later save gives a queued failure today: `KEPT` with `superseded_at` set. It keeps its arguments, its pinned files, its unknown error code and the agent's reason. It leaves the notice and `unsettled_writes` and stays readable in owner review by its reference. Redeem today refuses an unknown row only while it is `failed` (`write_intake_redeem.py:451-462`). It now refuses a row that carries the unknown error code in any state, so no redeem runs a superseded row. The settlement ends the read-first window (decision 3). A row that is not read-first is refused, because its honest next step is the read, then `landed` or the resend.
+- **The agent finds it.** `decide_review_item` with `settle` and `landed` on an unresolved row completes in the same call. It writes the state that a target check match writes: applied, marked inferred, with the arguments kept, and the agent's reason. Its `finished_at` is the settlement time, so the applied answer lasts one retry window. `landed` takes every unresolved row, so it needs no classification.
+- **The person no longer wants it.** `decide_review_item` with `settle` and the new outcome `superseded` completes in the same call on a read-first row. The agent sends it after it tells the person what the target holds.
+  - A row whose `read_first` is null is classified first, as an identical call classifies it. That is one parse of its stored arguments, on this path only, and the result is stored.
+  - A read-first row takes the state that a later save gives a queued failure today: `KEPT` with `superseded_at` set. It keeps its arguments, its pinned files, its unknown error code and the agent's reason. It leaves the notice and `unsettled_writes` and stays readable in owner review by its reference. The same transaction writes its closed-call record (decision 2).
+  - Redeem today refuses an unknown row only while it is `failed` (`write_intake_redeem.py:451-462`). It now refuses a row that carries the unknown error code in any state, so no redeem runs a superseded row. The settlement ends the read-first window (decision 3).
+  - A row that is not read-first changes nothing. The reply gives decision 7's next step, with `KEPT_SAVE_NOT_READ_FIRST` in diagnostics and no retry. Such a save may simply be missing, so the read, then `landed` or the resend, is its honest next step.
 
 Decision 12 gives two reasons to keep the agent away from an unknown row: a wrong call duplicates a write, and a dismissal deletes content. Neither settlement runs anything or makes the row redeemable, so neither can duplicate a write. Neither deletes anything, so no content is lost. A `superseded` row is what decision 15 already leaves of a kept row that a later save supersedes, without the person. Both settlements reach the rows that a dismissal reaches (`write_intake_redeem.reaches`), a failed queued row included. Both need no person, so they run on a Cloud cell while its switch is off. A `not_landed` settlement and a dismissal still go to the person: the first makes a save redeemable, and the second deletes content.
 
@@ -184,9 +214,10 @@ One constant in `write_intake_settle.py` replaces `UNCONFIRMED_NEXT_STEP` (`writ
 - the seam's first reply (`write_intake_kept.py:1552-1571`);
 - the notice's line for queued and kept saves (`write_intake_notice.py:134-138`);
 - the `unsettled_writes` entry, on a personal install and on Cloud (`write_intake.py:4336-4338`);
-- the agent refusal's Cloud branch (`agent_refusal.py:366-373`).
+- the agent refusal's Cloud branch (`agent_refusal.py:366-373`);
+- the `superseded` settlement of a row that is not read-first (decision 6).
 
-The seam's reply drops the generic remediation, which says that every identical retry fails (`cli_ops.py:156-160`). That text stays for a claim that no row records.
+The seam's reply drops the generic remediation, which says that every identical retry fails (`cli_ops.py:156-160`). That text stays for a claim that the intake does not record.
 
 A reply that runs nothing carries no `retry_after_ms` and no retryable status, so `agent_refusal` builds no same-tool retry (`agent_refusal.py:390-401`). Its first sentence says what the agent reads or tells the person, and it names the person's route. Codes, the earlier reference where the caller may read it, and local commands stay in diagnostics.
 
@@ -199,30 +230,34 @@ A Cloud cell gets the same next step, the same resend, the same read-first line 
 - **A crash between the verdict and the target check** leaves the row applying with its commit reached. The drainer replays the same identity, which answers unknown again, and the check runs then.
 - **A crash between a definite claim and its settlement** leaves the row unknown for the next resend or sweep pass.
 - **A crash after the new save commits and before the closing write** leaves the unknown row named. The next identical call replays the stored result within the window under the shared key, so it writes nothing twice. The settlement then closes the row. The bookkeeping bound can also miss, as `name-every-failed-save` states.
+- **A crash after a key move and before the new attempt** leaves the claim unknown. Lookups 2 and 3 of decision 2 still find its row or record by the call.
 - **Two identical calls at once.** The drainer admits one send of an origin at a time in a process (`write_intake.py:1313-1354`). The idempotency claim is exclusive across processes, so the second call waits and replays the first call's result.
 - **The drainer takes a queued row while another sign-in ends it.** The conditional write misses, and the answer is "being applied".
-- **A dismissal and an identical call at once.** The call either meets the row and runs, or meets no row and the fail-closed claim. The dismissal then ends the claim.
+- **A dismissal and an identical call at once.** The dismissal deletes the row and writes its closed-call record in one transaction. So the call meets the row or the record, and it runs either way.
 - **A later save and an identical call at once.** The mark and the call's row read are separate transactions. A call that reads the row before the mark runs, and the version guard of an edit that states one still refuses it.
 - **A settlement and an identical call at once.** Each settlement is a conditional write on the row's state. A call that reads the row before it acts on the row's state then.
-- **A rollback to an earlier release** restores the permanent hold for rows that are still unresolved. Rows that this release closed stay closed. A later save made while the earlier release runs sets no mark. Rows that the earlier release writes have `read_first` null after the next upgrade, so the sweep classifies them.
+- **A rollback to an earlier release** restores the permanent hold for rows that are still unresolved. Rows that this release closed stay closed. A later save made while the earlier release runs sets no mark. Rows that the earlier release writes have `read_first` null after the next upgrade, so the sweep classifies them. The earlier release ignores `intake_closed_calls` and holds every unknown claim, as it does today.
 
 ## Load
 
 - A save that meets no retained row reads nothing more. The uncontended path adds no read.
-- An identical call of an unresolved row reads that row, as today, with three more columns. A row with a claim that may still commit adds one point read of the idempotency store. An identical call that meets an unclassified row parses that row's arguments once, up to 4 MiB, on that path only.
-- An unknown terminal adds at most three indexed seeks of the intake, on that path only. The kept-row seek covers one scope, or one registration's scope range when the caller may read stored details.
+- An identical call of an unresolved row reads that row, as today, with three more columns. A row with a claim that may still commit adds one point read of the idempotency store. An identical call or a `superseded` settlement that meets an unclassified row parses that row's arguments once, up to 4 MiB, on that path only.
+- An unknown terminal adds at most five indexed seeks of the intake store, on that path only: three for lookup 1 and one each for lookups 2 and 3. It adds at most one conditional write, which records or moves a claim key. Lookups 2 and 3 cover one scope, or one registration's scope range when the caller may read stored details.
 - A reply reads `read_first` and `read_first_at` with each row that it names: at most five in `unsettled_writes` and five in the notice. It parses no stored arguments, so read-first adds two integer columns to the 100 ms read.
 - The classification at write time works on arguments that are already in memory.
 - The later-save mark widens the predicates of seeks that the settlement of every committed covered save runs today. It adds no seek.
 - Another sign-in's identical call of a queued save adds one session-store read. A give-up queued again adds one point read of the idempotency store.
 - The sweep adds two bounded steps while such rows exist. The claim step reads at most 64 claims a pass, and reads each claim until it is final. The earlier-release step takes at most 64 rows and 16 MiB of stored arguments a pass, and visits each row once.
-- A `landed` or `superseded` settlement is one conditional write.
+- A `landed` or `superseded` settlement is one conditional write. A `superseded` settlement and the dismissal of an unknown save each add one insert of a closed-call record.
 
 ## Risks / Trade-offs
 
 - **A second copy after a blind retry.** An identical retry of an append or a create without a pin, sent without the read, writes a second copy when the earlier attempt landed. The reply then tells the agent once to tell the person.
 - **A wrong settlement.** A `landed` settlement of a save that did not land, or a `superseded` settlement sent without telling the person, closes a save that the person may still want. The row keeps its arguments and stays readable by its reference, and the agent's reason is on it.
 - **Superseded rows hold space.** A `superseded` row keeps its arguments, so it counts in the kept caps until the person dismisses it, as a superseded kept row does under decision 15.
+- **Closed-call records stay.** They hold no arguments, but nothing prunes them, because their claims are never pruned. They grow by one for each dismissal or `superseded` settlement of an unknown save.
+- **An earlier release's row written past a cap.** It holds no argument digest, so lookup 2 cannot find it while it is open. Its claim stays fail-closed until the agent settles it or the person dismisses it. Its closed-call record carries the resend digest where the row has one.
+- **A caller outside the reach after a crash.** A crash after a key move leaves only lookups 2 and 3, which need the caller's reach. A caller of the same identity outside it stays fail-closed.
 - **A change that Evermatter did not see.** For an edit that states a version, the version guard refuses the identical call. `keep-every-write-attempt` keeps that refusal with a redeem that asks for the row's current id. An agent that supplies it after it reads the row writes the old value over the newer one. The read-and-check step of a definite failure after a later save says "send only what is missing again" (`write_intake.py:4141-4149`), which can do the same. Both are earlier contracts, reported as debt and not changed here.
 - **The cache.** Unresolved origins stay in the drainer's cache of 256 until their rows close (`write_intake.py:141`). Past 256, every save takes the durable lookup, as today. Closing by evidence, by the same call and by the agent shrinks the set.
 - **Answers show state.** Another sign-in learns that an identical save exists and whether it is queued, applying, applied, unknown or read-first.
@@ -236,7 +271,11 @@ A Cloud cell gets the same next step, the same resend, the same read-first line 
 - **Work out read-first when a row is read.** It parses up to 4 MiB of arguments for each named row inside a 100 ms read.
 - **Record the earlier release's last sequence in a one-row table.** A rollback and a second upgrade would leave rows from the rollback above the floor, so they would never be classified. A null `read_first` marks them on any upgrade.
 - **Declare the versioned unit id with the reading `as_sent`.** `_written` would put `unit` back beside the `unit_ref` that the binder writes.
+- **Skip a missing `item_ref` guard on the collection path too.** There it means that the call stated its version by `as_sent` guards, and `_written` would replace a newly stated row id with them.
 - **Backfill `claim_key` on earlier kept rows.** The implicit key holds the token's subject or a digest of the bearer token, and no row keeps either.
+- **End the claim when the dismissal commits.** An earlier release's row that no identical call met names no claim, and the dismissal cannot derive its key. One row can also hold claims of several identities, because `_keep` folds identical attempts into one row with one key (`write_intake_kept.py:638-653`). A write to a second store after the dismissal can fail and leave the claim fail-closed.
+- **Keep a dismissed row in `intake` as a marker.** Every reader of `intake` treats a row as a save: the kept totals, the notice, the review lists, the reference lookups and the sweeps. Each would need an exclusion, and a missed one shows a dismissed save again.
+- **Widen `intake_kept_attempt` to superseded rows.** An earlier release narrowed that index on purpose (`write_intake_kept.py:390-395`). Widening it rebuilds the index, adds every superseded kept row to a seek that every keep runs, and still leaves dismissals.
 - **Mark later saves of the same scope only.** Another login's save to the same target changes it as much.
 - **Let the agent supersede any unknown save.** A save that is not read-first may simply be missing, and its honest next step is the resend.
 - **A route through a call that states the current version.** `replace_memory` and a create have no version to state, so their renewed change would still loop. The `superseded` settlement serves every effect.

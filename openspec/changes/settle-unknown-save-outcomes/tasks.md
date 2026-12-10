@@ -1,21 +1,29 @@
 ## 1. Run an identical call once the outcome is recorded
 
 - [ ] 1.1 In `_stored_answer`, treat an unresolved row as no claim, unless it is read-first within its window or a claim of it may still commit. Keep unresolved origins in the drainer's cache, and leave the projection and its triggers unchanged. Proof: in `tests/test_write_intake.py`, a queued observation ends `MUTATION_OUTCOME_UNKNOWN`. The same call 10 seconds later commits once and closes the row. Red on `origin/main`, which answers the failed receipt.
-- [ ] 1.2 Record the call's claim key on the unknown row that the seam writes. When an identical call meets an unknown terminal, look for a row in this order:
-  1. a row that names the claim by `claim_key` or `replay_key`;
-  2. else the newest kept row of the same call written at or after the claim's terminal. Find it through `intake_kept_attempt` by command and argument digest, in the caller's scope, or in its registration's scope range when the caller may read stored details.
+- [ ] 1.2 Record the call's claim key on the unknown row that the seam writes. Add the table `intake_closed_calls`, with an index on the call and a partial index on the claim key. When an identical call meets an unknown terminal, look for a record of the outcome in this order:
+  1. the newest row or closed-call record that names the claim, by `claim_key` or `replay_key`;
+  2. else the newest kept row of the same call written at or after the claim's terminal. Find it through `intake_kept_attempt` by command and argument digest, in the caller's scope, or in its registration's scope range when the caller may read stored details;
+  3. else the newest closed-call record of the same call in the same reach, written at or after the claim's terminal.
 
-  Answer by that row, as design decision 2 says. Hold the "Saved" answer for the call's retry window from the settlement only. Make a dismissal end the claim that its row names. Proof: in `tests/test_writer_lease.py` and `tests/test_save_answer_receipt.py`:
+  Then do these steps:
+  1. Answer by what was found, as design decision 2 says. Hold the "Saved" answer for the call's retry window from the settlement only.
+  2. Record the claim key on a row that lookup 2 matched, when the row names none.
+  3. Before a call runs on a row or a record that names its claim, take the key off it. Leave a `replay_key` in place.
+  4. When a dismissal deletes a row with an unresolved effect, write its closed-call record in the same transaction, and move the row's claim key to it.
+
+  Proof: in `tests/test_writer_lease.py` and `tests/test_save_answer_receipt.py`:
   - an interactive covered save that ended unknown commits once on the same call;
   - an open receipt whose replay used the call's key does the same;
-  - a kept observation seeded as an earlier release leaves it, with no claim key, commits once on its sender's call;
-  - a save whose row could not be written stays fail-closed;
+  - a kept observation seeded as an earlier release leaves it, with no claim key, commits once on its sender's call. So does the same seeded row after an agent's `superseded` settlement, and after the person's dismissal, which leaves none of its arguments in the store;
+  - a seeded read-first kept edit answers "Not sent again", and the agent then supersedes it. A later sign-in with a connector restriction and the same token subject then runs the call through the recorded key;
+  - a call that runs after a `superseded` settlement and ends unknown again is named by a new row in the notice;
   - a save settled as `landed` answers "Saved" within the window and runs after it;
-  - a dismissed save runs as a new save;
+  - a save whose row could not be written stays fail-closed;
   - a mutation outside custody stays fail-closed.
 
-  All but the fourth and seventh are red on `origin/main`.
-- [ ] 1.3 Make the fail-closed unknown answer lead with the read (`writer_lease.py:3399-3406`). Keep the text at `cli_ops.py:156-160` for a claim that no row records, and drop it from the seam's unknown reply. Proof: the tests of 1.2 check that no reply to a call whose row records the outcome says that every identical retry fails.
+  All but the two fail-closed cases are red on `origin/main`.
+- [ ] 1.3 Make the fail-closed unknown answer lead with the read (`writer_lease.py:3399-3406`). Keep the text at `cli_ops.py:156-160` for a claim that the intake does not record, and drop it from the seam's unknown reply. Proof: the tests of 1.2 check that no reply to a call whose outcome the intake records says that every identical retry fails.
 
 ## 2. Make a save whose target may have changed read-first
 
@@ -36,6 +44,12 @@
   - each identical call after its window runs.
 
   The first, second and third are red on `origin/main`.
+- [ ] 2.2 In `_hold_bound`, let the version comparison skip an `item_ref` guard that the recorded guards lack. Keep the strict comparison on the collection path. Proof: in `tests/test_write_intake_guards.py`, beside `test_a_kept_unit_id_cannot_rebind_the_changed_parent`:
+  - a kept observation edit by versioned unit id, seeded with the guards that an earlier release recorded, without `unit`, redeems with a corrected value and commits once;
+  - the same seeded row answers `KEPT_SAVE_TARGET_CHANGED` once its note has changed;
+  - a kept collection edit whose recorded guards hold `as_sent` values answers `KEPT_SAVE_TARGET_CHANGED` to a redeem that states another row id.
+
+  The first is red once 2.1 adds the `unit` guard without this skip.
 
 ## 3. Answer another sign-in by the earlier save's state
 
@@ -66,17 +80,19 @@
   - an identical Records edit closes its row with no sentence.
 - [ ] 5.2 Complete `decide_review_item` in the same call, on a personal install and on a Cloud cell, for two outcomes of `settle`:
   - `landed`, on an unresolved row: it ends applied and inferred, with `finished_at` set to the settlement time.
-  - the new outcome `superseded`, on a read-first row: it moves to `KEPT` with `superseded_at` set, keeps its arguments, pinned files and unknown error code, records the agent's reason, and ends the read-first window.
+  - the new outcome `superseded`. First classify a row whose `read_first` is null, and store the result. A read-first row moves to `KEPT` with `superseded_at` set. It keeps its arguments, pinned files and unknown error code, records the agent's reason, writes its closed-call record and ends the read-first window. A row that is not read-first changes nothing. Its reply gives the plain next step, with `KEPT_SAVE_NOT_READ_FIRST` in diagnostics and no retry.
 
   Give both the reach of a dismissal, a failed queued row included. Make redeem refuse a row that carries the unknown error code in any state. Keep `not_landed` and `dismiss` as prepared decisions. Add `superseded` to the `outcome` field, update its description, and regenerate the tool surface contract. Proof: in `tests/test_write_intake_settle.py`:
   - a queued and a kept unknown save each end applied and inferred, with no link, no vault write and no notice line;
-  - a queued and a kept read-first save each leave the notice as superseded, keep their arguments, and refuse a redeem;
+  - a queued and a kept read-first save each leave the notice as superseded, keep their arguments, leave a closed-call record, and refuse a redeem;
   - an identical call after the `superseded` settlement runs;
+  - a kept edit seeded as an earlier release leaves it, not yet classified, is classified read-first and settled as superseded in one call;
+  - an unknown observation that is not read-first stays unchanged for `superseded`, and the reply gives the plain next step with no retry;
   - the same holds with the Cloud switch off;
-  - a refused kept save is refused for `landed`, and an unknown save that is not read-first is refused for `superseded`.
+  - a refused kept save is refused for `landed`.
 
   Red on `origin/main`.
-- [ ] 5.3 Keep the next step and the read-first line, which names the person's route, in two constants in `write_intake_settle.py`. Pick between them by the stored `read_first`. Use them in the seam's reply, the notice line for queued and kept saves, the `unsettled_writes` entry (`write_intake.py:4336-4338`) and the agent refusal's Cloud branch. Remove `cloud_unknown_help`. Proof: the tests of 1.1, 2.1 and 3.1 and `tests/test_caller_visible_refusals.py` check three things:
+- [ ] 5.3 Keep the next step and the read-first line, which names the person's route, in two constants in `write_intake_settle.py`. Pick between them by the stored `read_first`. Use them in the seam's reply, the notice line for queued and kept saves, the `unsettled_writes` entry (`write_intake.py:4336-4338`), the agent refusal's Cloud branch and the `superseded` reply for a row that is not read-first. Remove `cloud_unknown_help`. Proof: the tests of 1.1, 2.1, 3.1 and 5.2 and `tests/test_caller_visible_refusals.py` check three things:
   - no reply that runs nothing carries a retry;
   - no first sentence or named line holds a command or an error code;
   - no reply read parses stored arguments.
@@ -93,13 +109,24 @@
 - [ ] 6.1 Add a user note under `user-notes/`.
 - [ ] 6.2 Run the OpenSpec strict gate on this change before and after each edit. Proof: the gate passes.
 - [ ] 6.3 In task 6.6 of `keep-every-write-attempt`, replace the outcome-unknown sentence with a pointer to this change.
-- [ ] 6.4 Use the released wheel and disposable state seeded as an earlier release leaves it. Seed a queued unknown row and a kept unknown row, each an edit and an observation. Do these steps:
+- [ ] 6.4 Use the released wheel and disposable state seeded as an earlier release leaves it, with no claim key on any row. Seed these five rows:
+  - queued, outcome unknown: a Records edit;
+  - queued, outcome unknown: an observation add;
+  - kept, outcome unknown: an observation edit by unit reference, with its unknown claim seeded before the row;
+  - kept, outcome unknown: an observation add, with its unknown claim seeded before the row;
+  - kept, definite refusal: an observation edit by versioned unit id, with the guards that the earlier release recorded.
+
+  Do these steps:
   1. Make one new save end unknown.
   2. Send it again from the same sign-in and from a later one.
   3. Settle another save as landed.
   4. Let the sweep classify the seeded rows and bring them up to date.
-  5. Settle one seeded read-first edit as superseded, and send its identical call again.
-  6. Send each other seeded row's identical call within and after its window.
+  5. Settle the kept unknown edit, which is read-first, as superseded.
+  6. Send that edit's identical call again. It runs.
+  7. Dismiss the kept unknown observation add with `evermatter intake dismiss <ref>`.
+  8. Send that add's identical call again. It runs.
+  9. Redeem the kept refused edit with a corrected value. It commits.
+  10. Send each queued row's identical call within and after its window.
 
   Evidence: the replies, the not-confirmed counts before and after, and the release version.
 - [ ] 6.5 Archive after `scope-queued-write-receipts`, `unify-durable-write-receipts`, `name-every-failed-save` and `keep-every-write-attempt`.
