@@ -5,12 +5,24 @@ from pathlib import Path
 from threading import Event
 
 import pytest
-from test_media_store import _configure, _stored, _volume, selected_store as selected_store
+from test_media_store import _configure, _stored, _volume
+from test_media_store import selected_store as selected_store
 from test_personal_original_eviction import local_store as local_store
 
 from evermatter import (
-    artifact_lifecycle, held_fs, import_windows, media_bindings, media_capacity, media_jobs, media_replicas, media_store,
-    original_pool, originals, personal_eviction, preserve, reserved_paths,
+    artifact_lifecycle,
+    held_fs,
+    import_windows,
+    media_bindings,
+    media_capacity,
+    media_jobs,
+    media_replicas,
+    media_store,
+    original_pool,
+    originals,
+    personal_eviction,
+    preserve,
+    reserved_paths,
 )
 from evermatter.governance.principal import library_scope
 

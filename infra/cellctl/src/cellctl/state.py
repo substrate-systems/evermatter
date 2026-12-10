@@ -399,6 +399,9 @@ class ClusterObservation:
     # when the cell first fell behind its target.
     statefulset_upgrade_target: str | None = None
     statefulset_upgrade_phase: str | None = None
+    # hosted-tenant-cell: the upgrade hold's pinned store migration action and its recorded restore point.
+    statefulset_store_migration: str | None = None
+    statefulset_store_restore_point: str | None = None
     statefulset_upgrade_window: str | None = None
     statefulset_upgrade_window_at: str | None = None
     statefulset_candidate_since: datetime | None = None
@@ -512,6 +515,10 @@ class Decision:
     # automate-cloud-releases D4/D3: the attempt's pinned target, and its phase.
     upgrade_target: str | None = None
     upgrade_phase: str | None = None
+    # hosted-tenant-cell: the store migration action that the upgrade hold pinned at its start, and the restic id
+    # of the tagged restore point its backup recorded. Every Decision that leaves them None drops them.
+    store_migration: str | None = None
+    store_restore_point: str | None = None
     # automate-cloud-releases D10: when the waiting target last showed catalogue rebuild progress, kept on the
     # StatefulSet so a cellctl restart keeps it.
     rebuild_seen_at: datetime | None = None

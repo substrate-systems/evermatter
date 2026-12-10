@@ -55,12 +55,17 @@ def _configured_roots(evidence) -> list[Path]:
     return roots
 
 
-def _client_evidence(path: Path, evidence) -> str | None:
-    """Sync-client metadata at this path or any ancestor (the client's root)."""
-    if any(part in evidence["path-component"] for part in path.parts):
+def _client_evidence(path: Path, evidence, *, inert: Path | None = None) -> str | None:
+    """Sync-client metadata at this path or any ancestor (the client's root).
+
+    ``inert`` is a tree whose own contents and names prove nothing: a Cloud cell's vault, which an import
+    or an owner's folder copy fills. Its ancestors still count.
+    """
+    above = path if inert is None or not path.is_relative_to(inert) else inert.parent
+    if any(part in evidence["path-component"] for part in above.parts):
         return f"cloud document path {path}"
     prefixes = evidence["root-journal-prefix"]
-    for directory in (path, *path.parents):
+    for directory in (above, *above.parents):
         found = [name for name in evidence["root-entry"] if (directory / name).exists()]
         found += [name for name in evidence["root-file"] if (directory / name).is_file()]
         try:
@@ -131,7 +136,15 @@ def _custody_evidence(vault: Path) -> dict[str, tuple[str, ...]]:
 
 
 def verify(vault_root) -> Custody:
-    """Verify single-host/no-sync custody of the vault, its marker and the live store."""
+    """Verify single-host/no-sync custody of the vault, its marker and the live store.
+
+    On a Cloud cell, in-vault evidence is inert: no sync client runs in the cell, and a vault that an owner
+    synced elsewhere carries its plugin settings, client markers and conflict copies in. Evidence under the
+    state directory, the overlap checks and the host environment still count.
+    """
+    from .. import cloud_cell
+
+    inert = _resolved(vault_root) if cloud_cell.cloud_mode_enabled() else None
     try:
         vault = _resolved(vault_root)
         state_root = _resolved(state_paths.state_store_root())
@@ -144,10 +157,11 @@ def verify(vault_root) -> Custody:
                 return Custody(False, f"configured sync root {root} overlaps the vault or live store")
         mounts = _windows_mounts()
         for path in (vault, _resolved(authority.marker_path(vault).parent), store_directory):
-            found = _client_evidence(path, evidence) or _windows_sync_folder(path, mounts, evidence)
+            found = (_client_evidence(path, evidence, inert=inert)
+                     or _windows_sync_folder(path, mounts, evidence))
             if found is not None:
                 return Custody(False, found)
-        found = _vault_application_sync(vault, evidence)
+        found = None if inert is not None else _vault_application_sync(vault, evidence)
         if found is not None:
             return Custody(False, found)
     except (OSError, ValueError) as error:

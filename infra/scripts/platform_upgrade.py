@@ -289,12 +289,13 @@ def selector_matches(
     cell_may_carry: Callable[[str, Sequence[str]], bool] = lambda key, values: False,
     cell_may_differ: Callable[[str], bool] = lambda key: False,
 ) -> bool:
-    """A `metav1.LabelSelector` as the API server evaluates it: `matchLabels` and `matchExpressions` are ANDed,
-    an absent or empty selector matches every object, and an expression with no string key, or an operator
-    outside the four the API accepts, stops the command at `step`. It is the one evaluator for both callers: exact on `labels` alone, and widened
-    by the two hooks where `labels` is one sample of many (see `label_selector_matches`). `cell_may_carry`
-    says whether another cell's value could satisfy a pinned value of a key, `cell_may_differ` whether
-    another cell's value could differ from the sample's."""
+    """A `metav1.LabelSelector` as the API server evaluates it: `matchLabels` and `matchExpressions`
+    are ANDed, an absent or empty selector matches every object, and an expression with no string
+    key, or an operator outside the four the API accepts, stops the command at `step`. It is the one
+    evaluator for both callers: exact on `labels` alone, and widened by the two hooks where `labels`
+    is one sample of many (see `label_selector_matches`). `cell_may_carry` says whether another
+    cell's value could satisfy a pinned value of a key, `cell_may_differ` whether another cell's
+    value could differ from the sample's."""
     if not selector:
         return True
     for key, value in (selector.get("matchLabels") or {}).items():

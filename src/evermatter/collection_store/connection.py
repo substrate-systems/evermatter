@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -29,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import request_budget
+from .. import request_budget, stack_sites
 from . import schema
 
 if TYPE_CHECKING:
@@ -45,6 +46,19 @@ UNSUPPORTED_WRITERS = (
     "unsupported: once one finds the other's replica, its collection writes refuse with "
     "COLLECTION_STORE_DIVERGED until the owner runs adopt-local, while reads and knowledge writes continue."
 )
+
+
+# Only shipped caller names belong in the log. This module carries the call rather than opening it.
+_TRANSACTION_PLUMBING = frozenset({__name__})
+
+
+def _transaction_owner() -> str | None:
+    """The package call site that opened the transaction, when it can be inspected."""
+    try:
+        site = stack_sites.caller_site(sys._getframe(), skip_modules=_TRANSACTION_PLUMBING, module_prefix="evermatter.")
+    except Exception:  # noqa: BLE001 - a runtime may refuse frame inspection
+        return None
+    return None if site == "unknown" else site.removeprefix("evermatter.")
 
 
 class _StoreConnection(sqlite3.Connection):
@@ -455,6 +469,7 @@ class WriterConnection:
         from sqlalchemy.exc import DBAPIError
 
         self.require_write_authority(allow_diverged=resolve_divergence)
+        owner = _transaction_owner()
         from .. import write_intake
 
         # The store's commit gate: a queued save's replay records that it reached its commit first.
@@ -465,7 +480,7 @@ class WriterConnection:
             self.core.begin()
         except DBAPIError as error:
             raise error.orig from error
-        cache.begin(collection_free=collection_free)
+        cache.begin(collection_free=collection_free, owner=owner)
         self._owns_transaction = True
         try:
             yield self.connection
@@ -1146,6 +1161,21 @@ def recorded_schema(path: Path) -> int | None:
         return None
 
 
+#: Set by ``vault_store.readonly.clone_reads`` in a process that reads a clone that nothing writes, such as the
+#: backup Job's read-only volume. The one place that decides ``immutable=1``: outside a clone, a store with no
+#: ``-shm`` may still gain a writer between that check and the read, so every other read-only open is ``mode=ro``.
+_CLONE_READS = False
+
+
+def no_live_wal(path: Path) -> bool:
+    """Whether the store at ``path`` has no WAL to read and no ``-shm`` that a live connection keeps."""
+    try:
+        wal = os.stat(f"{path}-wal").st_size
+    except FileNotFoundError:
+        wal = 0
+    return wal == 0 and not os.path.lexists(f"{path}-shm")
+
+
 def _open_read_only(
     path: Path, busy_timeout_ms: int, *, checkpoint=None, governed: bool = False, settled_busy_ms: int | None = None,
 ) -> tuple[sqlite3.Connection, int]:
@@ -1154,7 +1184,8 @@ def _open_read_only(
     A ``governed`` reader, one that serves store-mode page reads, gets the governed page views
     (``vault_store.governed_views``). They are created before ``query_only`` refuses DDL. Its authorizer
     (``vault_store.store_guard``) comes last, after the opening reads, and refuses a PRAGMA that writes: a reader
-    that keeps another busy timeout once open names it as ``settled_busy_ms``.
+    that keeps another busy timeout once open names it as ``settled_busy_ms``. Under ``_CLONE_READS`` a store with
+    no WAL to read opens ``immutable=1``, so a read-only volume needs no ``-shm`` (``vault_store.readonly``).
     """
     if type(busy_timeout_ms) is not int or busy_timeout_ms < 0:
         raise ValueError("busy_timeout_ms must be a non-negative integer")
@@ -1163,8 +1194,10 @@ def _open_read_only(
     target = Path(path)
     if not target.is_file():
         raise CollectionStoreError("COLLECTION_STORE_ABSENT", "the collection store does not exist")
+    immutable = _CLONE_READS and no_live_wal(target)
     conn = _connect(
-        f"{target.resolve().as_uri()}?mode=ro", uri=True, busy_timeout_ms=busy_timeout_ms
+        f"{target.resolve().as_uri()}?{'immutable=1' if immutable else 'mode=ro'}", uri=True,
+        busy_timeout_ms=busy_timeout_ms,
     )
     try:
         conn.execute("PRAGMA recursive_triggers=ON")

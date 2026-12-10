@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.233.0" # x-release-please-version
+version = "0.234.0" # x-release-please-version
 description = "Local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -66,6 +66,7 @@ dependencies = [
     "tzdata>=2026.2",           # import time zones: the same IANA rules on every platform, versioned per job
     "pathspec>=1.1.1,<2",       # gitignore rules of a folder selected for import (exomem import, exomem cloud import)
     "charset-normalizer>=3.4,<4", # encoding of a text artifact that is not UTF-8 (extract.decode_plain_text)
+    "protego>=0.7,<0.8",          # RFC 9309 robots.txt (BSD): urllib.robotparser ignores `*` and `$` on 3.11/3.12
     "webvtt-py>=0.8,<0.9",        # SubRip and WebVTT subtitle files (MIT)
     "defusedxml>=0.7.1",        # untrusted XML parsed with entity expansion refused: Evernote notebooks, XMP packets of captured PDFs
 ]
@@ -177,6 +178,7 @@ media-cpu = [
     "markitdown[docx,xlsx,pptx]>=0.1.1",
     "odfdo>=3.26",       # OpenDocument text, spreadsheet and presentation (Apache-2.0)
     "striprtf>=0.0.33",  # RTF (BSD-3-Clause)
+    "trafilatura>=2.0.0",  # main text of a fetched web page (Apache-2.0): `link-acquisition`'s page-capture route
 ]
 # Server-side media extraction (transduction, not a brain): ASR for audio/video,
 # OCR for images, text for PDFs, MarkItDown for office/html docs. Optional so a lean box

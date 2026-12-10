@@ -84,6 +84,8 @@ from .manifests import (
     RESTORED_SNAPSHOT_ANNOTATION,
     ROW_GENERATION_ANNOTATION,
     SNAPSHOT_NAME,
+    STORE_MIGRATION_ANNOTATION,
+    STORE_RESTORE_POINT_ANNOTATION,
     TARGET_APPLIED_ANNOTATION,
     UPGRADE_PHASE_ANNOTATION,
     UPGRADE_START_ANNOTATION_KEYS,
@@ -1087,6 +1089,7 @@ class ClusterClient:
         backup_retry_minutes = render_digest = render_digest_applied_at = row_generation = grow_storage_gib = None
         media_engines_rendered = None
         upgrade_target = upgrade_phase = upgrade_window = upgrade_window_at = candidate_since = None
+        store_migration = store_restore_point = None
         started_raw = None
         patched_hold: frozenset[str] = frozenset()
         if statefulset is not None:
@@ -1131,6 +1134,8 @@ class ClusterClient:
             row_generation = int(row_generation_raw) if row_generation_raw and row_generation_raw.isdigit() else None
             upgrade_target = annotations.get(UPGRADE_TARGET_ANNOTATION) or None
             upgrade_phase = annotations.get(UPGRADE_PHASE_ANNOTATION) or None
+            store_migration = annotations.get(STORE_MIGRATION_ANNOTATION) or None
+            store_restore_point = annotations.get(STORE_RESTORE_POINT_ANNOTATION) or None
             upgrade_window = annotations.get(UPGRADE_WINDOW_ANNOTATION) or None
             upgrade_window_at = annotations.get(UPGRADE_WINDOW_AT_ANNOTATION) or None
             candidate_since = _parse_timestamp(annotations.get(CANDIDATE_SINCE_ANNOTATION))
@@ -1270,6 +1275,8 @@ class ClusterClient:
             statefulset_row_generation=row_generation,
             statefulset_upgrade_target=upgrade_target,
             statefulset_upgrade_phase=upgrade_phase,
+            statefulset_store_migration=store_migration,
+            statefulset_store_restore_point=store_restore_point,
             statefulset_upgrade_window=upgrade_window,
             statefulset_upgrade_window_at=upgrade_window_at,
             statefulset_candidate_since=candidate_since,

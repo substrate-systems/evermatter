@@ -46,9 +46,9 @@ from . import (
 )
 
 MAX_EXPANDED_ENV = "EVERMATTER_IMPORT_MAX_EXPANDED_BYTES"
-# The held archive is at most 100 MiB, which a compressed archive can expand a thousandfold; this bounds that
-# bomb to what one import may stage. The unpack runs inside one MCP request (50 s): it took about 10 s per GiB on
-# a fast local volume, so this leaves room for a volume ten times slower.
+# The ticket refuses an archive larger than this, and a compressed one within it can still expand a thousandfold;
+# this bounds that bomb to what one import may stage. The unpack runs inside one MCP request (50 s), and this cap
+# keeps it well inside that even on a slow volume.
 DEFAULT_MAX_EXPANDED_BYTES = 512 * 1024**2
 #: The unpacker's own refusal tokens, spelled for the agent that sent the archive; the set is fixed by its checks.
 _MEMBER_REASONS = {
@@ -100,6 +100,21 @@ def max_expanded_bytes() -> int:
     """The most bytes one import upload may expand to: the operator's setting, else the default."""
     raw = os.environ.get(MAX_EXPANDED_ENV, "").strip()
     return int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else DEFAULT_MAX_EXPANDED_BYTES
+
+
+def too_large_to_import(size: int) -> str | None:
+    """The ticket's refusal for an archive that the unpack would refuse after it is sent, else None.
+
+    An archive's members take about its own size or more, so one larger than the expansion cap cannot fit it.
+    """
+    from .env_compat import emitted_name
+
+    cap = max_expanded_bytes()
+    if size <= cap:
+        return None
+    return (f"{cloud_import.ARCHIVE_TOO_LARGE}: this archive is {size:,} bytes and an import on this server unpacks "
+            f"at most {cap:,} bytes. Send the folder in smaller archives, or the server's "
+            f"{emitted_name(MAX_EXPANDED_ENV)} setting raises that limit")
 
 
 def stage_path(upload: object) -> str:

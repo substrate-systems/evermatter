@@ -389,6 +389,7 @@ def primary_admission(
     the caller that edit; unrelated namespaces keep independent admission.
     """
     from . import access, context_refs, find_corpus, state_paths, vault
+    from .cli_ops import target_unavailable
     from .governance import connector_boundary, membership, policy
     from .governance.principal import effective_principal
     from .memory_refs import memory_ref, read_identity
@@ -401,7 +402,7 @@ def primary_admission(
         page = find_corpus.parse_page(root / primary_path, 0, root, content=source.encode("utf-8"))
         found = read_identity(page.frontmatter).id if page is not None else None
         if page is None or require_identity and (found is None or identity is not None and found != identity):
-            raise ValueError("WRITE_REFUSED: target is unavailable")
+            raise target_unavailable()
         identity = found
         classes = page.frontmatter.get("classes") or []
         subjects.append(membership.MetadataSubject(
@@ -416,10 +417,10 @@ def primary_admission(
 
     def check_primary() -> tuple[policy.Policy, frozenset[str], tuple[membership.MetadataSubject, ...]]:
         if effective_principal() != who:
-            raise ValueError("WRITE_REFUSED: target is unavailable")
+            raise target_unavailable()
         # Current and proposed admission must precede a content-staleness result.
         if access.writable_reason(root, primary_path) is not None:
-            raise ValueError("WRITE_REFUSED: target is unavailable")
+            raise target_unavailable()
         connector_boundary.require_write(root, primary_path, content=proposed_source.encode("utf-8"))
         compiled = policy.load(root)
         boundary = connector_boundary.snapshot(root, compiled)
@@ -436,14 +437,14 @@ def primary_admission(
             except membership.ClassesUnproven:
                 blocked = True
             if blocked:
-                raise ValueError("WRITE_REFUSED: target is unavailable")
+                raise target_unavailable()
         current, _ = vault.read_guarded_text(root, root / primary_path)
         current_hash = _hash(current)
         if current_hash == primary_guard.expected_content_hash:
             primary_guard.recheck(root)
         elif current_hash != proposed_hash:
             primary_guard.recheck(root)
-            raise ValueError("WRITE_REFUSED: target is unavailable")
+            raise target_unavailable()
         return compiled, denied, admitted_subjects
 
     def prepare() -> Callable[[str], bool]:
@@ -473,6 +474,7 @@ def lifecycle_admission(
 ) -> PrimaryAdmission:
     """Keep lifecycle admission inside the primary's exact UUID directory."""
     from . import memory_refs, relation_review
+    from .cli_ops import target_unavailable
 
     root = Path(vault_root).resolve()
     primary = primary_admission(
@@ -490,5 +492,5 @@ def lifecycle_admission(
     # Missing or empty directories cannot invoke the census predicate.
     admit = PrimaryAdmission(prepare)
     if not admit(f"{directory}/prepared.json"):
-        raise ValueError("WRITE_REFUSED: target is unavailable")
+        raise target_unavailable()
     return admit

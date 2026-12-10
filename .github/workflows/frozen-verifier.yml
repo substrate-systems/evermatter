@@ -2,6 +2,9 @@ name: frozen stance verifier
 
 on:
   push:
+    # A merge queue candidate is a pull request on which this check already ran.
+    branches-ignore:
+      - "merge-queue/**"
     paths:
       - src/evermatter/claims.py
       - src/evermatter/sensing.py

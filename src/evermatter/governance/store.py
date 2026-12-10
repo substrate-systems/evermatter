@@ -48,6 +48,11 @@ _Read = TypeVar("_Read")
 class UnsupportedGovernanceSchema(RuntimeError):
     """The authoring core cannot safely interpret this sidecar version."""
 
+    # Positional arguments stay as RuntimeError takes them: callers raise it bare or with a message.
+    def __init__(self, *args: object, version: int | None = None) -> None:
+        super().__init__(*args)
+        self.version = version
+
 
 class GovernanceStoreUnreadable(RuntimeError):
     """A sidecar exists at the bound path but cannot be read as v3 or v4.
@@ -61,6 +66,14 @@ class GovernanceStoreUnreadable(RuntimeError):
 
     def __init__(self) -> None:
         super().__init__("governance store is present but unreadable")
+
+
+class GovernanceStoreNewerSchema(GovernanceStoreUnreadable):
+    """The sidecar's schema is newer than this release reads, so it may hold what this release cannot see."""
+
+
+class GovernanceStoreContended(GovernanceStoreUnreadable):
+    """A lock kept the read out past its own wait; a later read can succeed."""
 
 
 def _reset_initialized_sidecars_after_fork() -> None:
@@ -126,7 +139,8 @@ def _open_existing_read_connection(
 
                         if version not in (SCHEMA_USER_VERSION, schema_v4.SCHEMA_USER_VERSION):
                             raise UnsupportedGovernanceSchema(
-                                "governance read requires an existing v3 or v4 store"
+                                "governance read requires an existing v3 or v4 store",
+                                version=version,
                             )
                         reserved_paths._publish_sqlite_owner_family(
                             vault_root, path, "governance-store", connection
@@ -529,8 +543,10 @@ def authorization_session_schema_version(vault_root: Path) -> int | None:
     ``None`` means one thing only: no sidecar exists at the bound path.  A
     sidecar that exists but cannot be read as exact v3 or v4 -- a denied open,
     a lease-scope failure, a directory in its place, a version this release
-    does not know -- raises `GovernanceStoreUnreadable`.  Callers that must
-    keep treating both as "unavailable" use
+    does not know -- raises `GovernanceStoreUnreadable`: as
+    `GovernanceStoreNewerSchema` for a version above v4, and as
+    `GovernanceStoreContended` when a lock outlasted the read's wait.
+    Callers that must keep treating both as "unavailable" use
     `authorization_session_schema_version_if_readable`.
     """
 
@@ -545,7 +561,17 @@ def authorization_session_schema_version(vault_root: Path) -> int | None:
     try:
         connection, version = _open_existing_read_connection(vault_root)
         return version
-    except (OSError, RuntimeError, sqlite3.Error):
+    except UnsupportedGovernanceSchema as error:
+        from . import schema_v4
+
+        if error.version is not None and error.version > schema_v4.SCHEMA_USER_VERSION:
+            raise GovernanceStoreNewerSchema from None
+        raise GovernanceStoreUnreadable from None
+    except sqlite3.Error as error:
+        if _locked_out(error):
+            raise GovernanceStoreContended from None
+        raise GovernanceStoreUnreadable from None
+    except (OSError, RuntimeError):
         raise GovernanceStoreUnreadable from None
     finally:
         if connection is not None:

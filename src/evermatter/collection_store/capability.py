@@ -43,6 +43,8 @@ COLLECTION_VIEWS_V1 = "collection-views-v1"
 VAULT_STORE_V1 = state_migration.VAULT_STORE_COMPATIBILITY_ID
 VAULT_STORE_DEFAULT_V1 = "vault-store-default-v1"
 VAULT_STORE_FIRST_START_V1 = "vault-store-first-start-v1"
+#: A Cloud cell's cell-init migrates or rolls back on its upgrade hold's key. It ships dark: not in ``RELEASED``.
+VAULT_STORE_CLOUD_V1 = "vault-store-cloud-v1"
 
 #: The store capabilities this build enables.
 RELEASED: frozenset[str] = frozenset(
@@ -154,6 +156,11 @@ def vault_store_enabled() -> bool:
 def vault_store_default_enabled() -> bool:
     """Whether this build makes store mode the initial mode of a new vault."""
     return VAULT_STORE_DEFAULT_V1 in RELEASED
+
+def vault_store_cloud_enabled() -> bool:
+    """Whether this build lets a Cloud cell's cell-init move the vault between file and store mode."""
+    return VAULT_STORE_CLOUD_V1 in RELEASED
+
 
 def vault_store_first_start_enabled() -> bool:
     """Whether this build migrates a file-mode vault before its first serve."""

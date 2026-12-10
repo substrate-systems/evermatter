@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from .. import activation_manifest, find_corpus, reserved_paths, state_migration, state_paths
 from .. import structured_collections as collections
+from ..cli_ops import target_unavailable
 from ..kbdir import managed_join
 from . import companions, membership, policy
 from .decisions import Decision, decide
@@ -31,6 +32,27 @@ class BoundaryUnavailable(ValueError):
 
     def __init__(self) -> None:
         super().__init__("connector content boundary is unavailable")
+
+
+class RegistryStorageRefused(ValueError):
+    """A page write to a vocabulary registry's own file or history, which only the schema tool changes."""
+
+    def __init__(self, subject: str) -> None:
+        super().__init__("WRITE_REFUSED: use the vocabulary registry to change this path")
+        self.subject = subject
+
+    def as_public_dict(self) -> dict[str, str]:
+        # The code's shared remediation says to read the page and resend, which can never pass here.
+        from .. import capabilities
+
+        return {
+            "code": "WRITE_REFUSED",
+            "message": "use the vocabulary registry to change this path",
+            "remediation": (
+                f"Change these entries with {capabilities.active_tools_text('schema_memory', 'write')} "
+                f"and subject \"{self.subject}\", and leave this file where it is."
+            ),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -669,8 +691,8 @@ def _require_target(
     from .principal import effective_principal
 
     tree = moving_tree or (existing and directory)
-    if instances.cross_registry_storage(Path(root), path, moving_tree=tree) is not None:
-        raise ValueError("WRITE_REFUSED: use the vocabulary registry to change this path")
+    if (registry := instances.cross_registry_storage(Path(root), path, moving_tree=tree)) is not None:
+        raise RegistryStorageRefused(registry.name)
     try:
         ceiling = write_ceiling(root, effective_principal())
         if ceiling is None or _target_admitted(root, path, ceiling, existing=existing, directory=directory):
@@ -678,7 +700,7 @@ def _require_target(
     except BoundaryUnavailable:
         pass
     # One answer for a withheld, an absent and a read-only target, decided from scope sets alone.
-    raise ValueError("WRITE_REFUSED: target is unavailable")
+    raise target_unavailable()
 
 
 def require_create(root: Path, path: str, *, replace_existing: bool = False, directory: bool = False) -> None:
@@ -762,7 +784,7 @@ def inbox_destination(root: Path, folder: str, leaf: str) -> str | None:
                     return target
     except BoundaryUnavailable:
         pass
-    raise ValueError("WRITE_REFUSED: target is unavailable")
+    raise target_unavailable()
 
 
 def require_target(root: Path, path: str) -> None:
@@ -859,15 +881,15 @@ def require_write(
     from ..vocabulary import instances
     from .principal import effective_principal
 
-    if not registry_authoring and instances.cross_registry_storage(Path(root), path) is not None:
-        raise ValueError("WRITE_REFUSED: use the vocabulary registry to change this path")
+    if not registry_authoring and (registry := instances.cross_registry_storage(Path(root), path)) is not None:
+        raise RegistryStorageRefused(registry.name)
     who = effective_principal()
     ceiling = write_ceiling(root, who)
     current = ceiling.current if ceiling is not None else snapshot(root)
     folder = _capture_destination(current, path) if current is not None else None
     if ceiling is None and folder is None:
         return
-    refused = ValueError("WRITE_REFUSED: target is unavailable")
+    refused = target_unavailable()
     # Portable aliases could expose hidden collision state. All writers use
     # the configured folder spelling; choosing that spelling costs no content.
     if folder is not None and not path.startswith(f"{folder}/"):

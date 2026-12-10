@@ -991,7 +991,8 @@ class Projector:
                 continue
 
             def work(writer: CollectionWriter, hold: write.HeldRow = hold) -> None:
-                with writer.handle.transaction() as tx:
+                # A hold is the vault store's own row: no collection's release reads it.
+                with writer.handle.transaction(collection_free=True) as tx:
                     tx.execute(
                         "DELETE FROM store_held WHERE path = ? AND kind = ? AND detected_at = ? AND sha256 IS ?",
                         (hold.rel, hold.kind, hold.detected_at, hold.sha256),
@@ -1037,7 +1038,8 @@ class Projector:
         body: bytes | None,
     ) -> None:
         def work(writer: CollectionWriter) -> None:
-            with writer.handle.transaction() as tx:
+            # A hold is the vault store's own row: no collection's release reads it.
+            with writer.handle.transaction(collection_free=True) as tx:
                 record_held(tx, rel, kind, base_revision, store_revision, sha256, body)
 
         self._run(work)
@@ -1084,7 +1086,8 @@ class Projector:
 
     def _record_removed(self, rel: str, revision: int) -> None:
         def work(writer: CollectionWriter) -> None:
-            with writer.handle.transaction() as tx:
+            # The manifest and the projection queue are the vault store's own tables, as in `_record_projected`.
+            with writer.handle.transaction(collection_free=True) as tx:
                 tx.execute("DELETE FROM store_manifest WHERE path = ?", (rel,))
                 tx.execute(
                     "DELETE FROM store_projection_queue WHERE path = ? AND revision <= ?",
@@ -1099,7 +1102,8 @@ class Projector:
         """The old file now sits at the new path and holds the page's bytes."""
 
         def work(writer: CollectionWriter) -> None:
-            with writer.handle.transaction() as tx:
+            # The manifest and the projection queue are the vault store's own tables, as in `_record_projected`.
+            with writer.handle.transaction(collection_free=True) as tx:
                 tx.execute("DELETE FROM store_manifest WHERE path = ?", (old_path,))
                 record_file(
                     tx, page.path, page.sha256, renamed.size, renamed.mtime_ns, page.revision
@@ -1115,7 +1119,8 @@ class Projector:
         """The old path has no file left: the rest of the move is a write of the new path."""
 
         def work(writer: CollectionWriter) -> None:
-            with writer.handle.transaction() as tx:
+            # The manifest and the projection queue are the vault store's own tables, as in `_record_projected`.
+            with writer.handle.transaction(collection_free=True) as tx:
                 tx.execute("DELETE FROM store_manifest WHERE path = ?", (old_path,))
                 _turn_into_write(tx, intent)
 
@@ -1182,6 +1187,25 @@ class Projector:
                     _retrying(partial(filesystem.unlink, leftover))
                     removed += 1
         return removed
+
+
+def drain(
+    vault_root: Path, writer: CollectionWriter, *, relation_files: RelationFileProjection | None = None,
+) -> dict[str, str]:
+    """Project every queued intent under the caller's writer, as the service's projector does.
+
+    It first removes the temporaries that a killed publication left, so a second run continues where a
+    kill stopped the first. It ends when a pass settles nothing, and returns each intent left unsettled
+    with the projector's reason. A rollback and every export drain through here before they read the files.
+    """
+    loop = Projector(vault_root, run=lambda work: work(writer), relation_files=relation_files)
+    loop.sweep_at_start()
+    try:
+        while (report := loop.run_pass()).settled:
+            pass
+    except Deferred as refusal:
+        return {"*": str(refusal)}
+    return report.deferred
 
 
 class Judgement(enum.Enum):
@@ -1472,7 +1496,8 @@ def _drop_intent(writer: CollectionWriter, path: str, revision: int) -> None:
 
 def _settle_binary_move(writer: CollectionWriter, intent: Intent) -> None:
     assert intent.from_path is not None
-    with writer.handle.transaction() as tx:
+    # The projection queue is the vault store's own table, as in `_drop_intent`.
+    with writer.handle.transaction(collection_free=True) as tx:
         drop_binary_move(tx, intent.path, intent.from_path)
 
 

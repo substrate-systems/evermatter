@@ -17,9 +17,10 @@ import binascii
 import hashlib
 import json
 import mimetypes
+import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,13 +57,14 @@ PROTOCOL_VERSION = "2026-07-28"
 SCHEME = "skill://"
 #: A page of the list; an entry is atomic, so the count is of skills and never of their files. A new offer walks and
 #: releases every folder on the page, so the size bounds a cold page's cost; the design's list budget sets it.
-PAGE_SIZE = 50
+PAGE_SIZE = skill_files.SKILLS_PER_PAGE
 
 #: What marks the trailer that a served `SKILL.md` carries beyond its page.
 TRAILER_BEGIN = "<!-- evermatter:skill-notes:begin -->"
 TRAILER_END = "<!-- evermatter:skill-notes:end -->"
 
-#: The cached offers, skills and file digests are rebuilt on demand, so a full cache is emptied instead of evicted entry by entry.
+#: The cached offers and skills are rebuilt on demand, so a full cache of them is emptied; the file digests evict their
+#: least recently used entry instead.
 _CACHE_MAX = 4096
 _LOCK = threading.Lock()
 
@@ -127,8 +129,9 @@ class _Held:
 _HELD: dict[tuple[str, str, str | None, str], _Held] = {}
 #: `(root, audience, purpose) -> offer`: a list, a get and every read after them reuse one offer while its token holds.
 _OFFERS: dict[tuple[str, str, str | None], _Offer] = {}
-#: `(root, ref) -> (size on disk, modified, digest of the served bytes, length of the served bytes)`.
-_DIGESTS: dict[tuple[str, str], tuple[int, float, str, int]] = {}
+#: `(root, ref) -> (size on disk, modified, digest of the served bytes, length of the served bytes)`. The least recently
+#: used entry leaves first, so a list of more files than the cache holds no longer drops every digest at once.
+_DIGESTS: OrderedDict[tuple[str, str], tuple[int, float, str, int]] = OrderedDict()
 
 
 def uri(name: str, path: str = vault_skills.SKILL_FILE) -> str:
@@ -222,6 +225,8 @@ def _file_digest(root: Path, file: skill_files.FolderFile) -> tuple[str, int] | 
     key = (str(root), file.ref)
     with _LOCK:
         known = _DIGESTS.get(key)
+        if known is not None:
+            _DIGESTS.move_to_end(key)
     if known is not None and known[:2] == (file.size, file.modified):
         return known[2], known[3]
     raw = _read(root, file.ref)
@@ -230,9 +235,10 @@ def _file_digest(root: Path, file: skill_files.FolderFile) -> tuple[str, int] | 
     data = _served_bytes(raw)
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
     with _LOCK:
-        if len(_DIGESTS) >= _CACHE_MAX:
-            _DIGESTS.clear()
         _DIGESTS[key] = (file.size, file.modified, digest, len(data))
+        _DIGESTS.move_to_end(key)
+        if len(_DIGESTS) > _CACHE_MAX:
+            _DIGESTS.popitem(last=False)
     return digest, len(data)
 
 
@@ -252,9 +258,64 @@ def _trailer(root: Path, offer: _Offer, skill: _Skill, body: str) -> str:
     return "\n\n" + "\n".join(lines) + "\n"
 
 
+#: The characters YAML does not take raw or reads as a line break (YAML 1.2.2, sections 5.1 and 5.4; YAML 1.1 adds
+#: U+0085): a closed set the specification fixes. JSON leaves them raw, so they are escaped inside its strings.
+_YAML_UNSAFE = re.compile("[\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]")
+
+
+def _yaml_json(value: Any) -> str:
+    """A value as JSON that every YAML reader reads back unchanged. Escaping all non-ASCII would split a character
+    past U+FFFF into a surrogate pair, which libyaml refuses, so only the unsafe set is escaped."""
+    return _YAML_UNSAFE.sub(lambda match: f"\\u{ord(match.group()):04x}", _json_text(value))
+
+
+def _json_text(value: Any) -> str:
+    """`json.dumps`, except that a float's mantissa always has a dot: YAML 1.1 reads `1e-07` as text, `1.0e-07` as the
+    number, and JSON reads both as the number. `json.dumps` has no hook for floats, so maps and lists are walked here."""
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{_json_text(key)}: {_json_text(item)}" for key, item in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(_json_text(item) for item in value) + "]"
+    text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+    if isinstance(value, float):
+        mantissa, exponent, power = text.partition("e")
+        if exponent and "." not in mantissa:
+            return f"{mantissa}.0e{power}"
+    return text
+
+
+def _served_frontmatter(frontmatter: dict[str, Any]) -> str:
+    """The served page's frontmatter, written from the listed values, each as JSON.
+
+    The client reads the served `SKILL.md` and compares its frontmatter with the list field by field, and YAML readers
+    differ: a YAML 1.1 reader takes an unquoted `2026-03-14T08:30:00Z` as a date and `yes` as true, the 1.2 core
+    schema takes both as text. A JSON value reads the same in all of them, so the check holds whatever the client's
+    reader.
+    """
+    # Keys too: a bare `on` is a boolean to YAML 1.1.
+    lines = [f"{_yaml_json(key)}: {_yaml_json(value)}" for key, value in frontmatter.items()]
+    return "---\n" + "\n".join(lines) + "\n---\n"
+
+
 def _json_safe(value: Any) -> Any:
-    """A frontmatter value as JSON carries it; a date is its ISO text, as a YAML 1.2 reader reads an unquoted date."""
-    return json.loads(json.dumps(value, default=lambda item: item.isoformat() if hasattr(item, "isoformat") else str(item)))
+    """A frontmatter value as JSON carries it: a date is its ISO text, and every map key is text.
+
+    The vault's YAML 1.1 reader makes a date of a key such as `2026-03-14:`, and `json.dumps` converts values only,
+    never keys, so the keys are converted here.
+    """
+    if isinstance(value, dict):
+        return {_json_key(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
+def _json_key(key: Any) -> str:
+    if isinstance(key, str):
+        return key
+    return key.isoformat() if hasattr(key, "isoformat") else json.dumps(key)
 
 
 def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderFiles) -> _Served | None:
@@ -263,11 +324,21 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
     if page is None:
         return None
     page = scrubber.scrub_text(page)[0]
-    frontmatter, body, _ = vault.parse_frontmatter(page)
-    # The client compares the served frontmatter with the listed one field by field, so the list is read from the served bytes.
+    parsed, body, _ = vault.parse_frontmatter(page)
+    try:
+        frontmatter = _json_safe(parsed)
+        head = _served_frontmatter(frontmatter)
+    except (ValueError, TypeError, RecursionError):
+        # A NaN or infinite float has no JSON spelling, a binary key has no text, and an anchor that refers to itself
+        # never ends: this skill drops out alone, not the whole page.
+        return None
     if frontmatter.get("name") != skill.name or not isinstance(frontmatter.get("description"), str):
         return None
-    data = (page + _trailer(root, offer, skill, body)).encode("utf-8")
+    if scrubber.scrub_text(head)[0] != head:
+        # The page was scrubbed as written, and a YAML escape such as `\x41` spells a credential only once decoded.
+        # A scrubbed head would no longer match the list, so the skill is withheld, which keeps it out of the list too.
+        return None
+    data = (head + "\n" + body + _trailer(root, offer, skill, body)).encode("utf-8")
     resources = [{"uri": uri(skill.name), "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "size": len(data)}]
     total = len(data)
     for file in listed.files:
@@ -279,7 +350,7 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
     if total > skill_files.SERVED_MAX_BYTES:
         return None
     return _Served(
-        (skill.signature, offer.skillset), data, _json_safe(frontmatter), tuple(resources),
+        (skill.signature, offer.skillset), data, frontmatter, tuple(resources),
         {file.path: file for file in listed.files},
     )
 

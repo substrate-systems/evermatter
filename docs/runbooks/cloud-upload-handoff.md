@@ -14,14 +14,22 @@ authorize a live rollout.
   A download returns the descriptor and a `next_step` command, never a link or blob.
 - It serves one private `POST /upload` route. The route requires the cell bearer,
   then a gateway proof bound to the exact ticket, before it claims the ticket.
-- It refuses the route while `EXOMEM_CLOUD_READ_ONLY` is set, and leaves the
+- It refuses the route while `EVERMATTER_CLOUD_READ_ONLY` is set, and leaves the
   ticket unspent.
+- With the session switch on, it also serves the tus session routes:
+  `POST /upload/sessions`, and `HEAD`, `PATCH`, `GET`, `DELETE` and `OPTIONS` on
+  `/upload/sessions/{id}`. Creation requires a resumable ticket under
+  `x-exomem-cloud-upload-ticket` and the `upload` proof bound to it; every
+  session request requires the `upload-session` proof for the session id in its
+  path, before any body byte is read. The read-only window refuses session
+  requests the same way, and a pending commit stays retryable.
 - It serves one private `GET /download?path=<vault path>` route. The route requires
   the cell bearer, then a gateway proof with `purpose: "download"` bound to the exact
   path, before it resolves anything. Each request, including each range request, has
   its own proof; there is no ticket. It serves a single byte range, and hydrates an
   evicted original through the media store first.
-- It keeps every other Cloud exclusion. It serves no REST or resumable upload route.
+- It keeps every other Cloud exclusion. It serves no REST route, and serves no
+  resumable upload route while the session switch is off.
 
 ## Configuration
 
@@ -32,10 +40,10 @@ list into both consumers, so the two lists cannot differ:
 
 | Consumer | What the chart renders |
 |---|---|
-| Gateway | `EXOMEM_CLOUD_UPLOAD_ENABLED=true`, `EXOMEM_CLOUD_UPLOAD_CELL_IDS` with the list, and `EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY` from the private signing-key Secret. |
+| Gateway | `EVERMATTER_CLOUD_UPLOAD_ENABLED=true`, `EVERMATTER_CLOUD_UPLOAD_CELL_IDS` with the list, and `EVERMATTER_CLOUD_ARTIFACT_SIGNING_KEY` from the private signing-key Secret. |
 | cellctl | `CELLCTL_UPLOAD_CELL_IDS` with the same list. `CELLCTL_UPLOAD_PUBLIC_KEY` from the public-key Secret, whenever the gateway holds the signing key: `cloudGateway.artifactTransportEnabled` is true or the list is not empty. |
-| Selected cell | `EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY`: the PEM public half of the gateway's Ed25519 artifact signing pair. cellctl sets it only on listed cells, and it is the switch that registers the upload and download routes. |
-| Every cell | `EXOMEM_CLOUD_PROOF_PUBLIC_KEY`: the same PEM public key. cellctl sets it on every cell whenever it holds `CELLCTL_UPLOAD_PUBLIC_KEY`. The cell verifies the gateway's request proofs with it, and registers no route for it. |
+| Selected cell | `EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY`: the PEM public half of the gateway's Ed25519 artifact signing pair. cellctl sets it only on listed cells, and it is the switch that registers the upload and download routes. |
+| Every cell | `EVERMATTER_CLOUD_PROOF_PUBLIC_KEY`: the same PEM public key. cellctl sets it on every cell whenever it holds `CELLCTL_UPLOAD_PUBLIC_KEY`. The cell verifies the gateway's request proofs with it, and registers no route for it. |
 | Ingress | One route for `POST /upload` and one for `GET /download` on the gateway host. Each adds only the trusted-ingress header and sets no body limit or buffering, so the Traefik edge stays a pass-through for large bodies. |
 
 The cell reads the public half from `artifactBroker.publicKeySecretName` /
@@ -76,6 +84,52 @@ request, or a large upload fails at the gateway behind a correct edge.
 The edge rule for `GET /download` sets no timeout. The gateway bounds each
 download stream with an idle bound (default 60 seconds) and a total cap (default 900 seconds).
 
+## Resumable upload sessions
+
+A file larger than the 101 MiB one-request cap goes in parts through an upload
+session. `cloudGateway.uploadSessions.cellIds` lists the upload cells that also
+serve sessions; each must also be in `uploadCellIds`. It is empty by default.
+`maxGiB` (default 4) is the largest file one session commits. It is a ceiling,
+not a promise: a file needs about three times its size free on the cell's
+volume, for its parts and two copies, on a cell that keeps shared originals,
+which every new Cloud cell does. Twice applies only to a Source that commits
+itself, either when the cell keeps no shared originals, or when its file's name
+has no suffix; a held file needs three times on every cell. So the cell's
+room bounds a file to about a third of its free bytes:
+
+| Consumer | What the chart renders |
+|---|---|
+| Gateway | `EVERMATTER_CLOUD_UPLOAD_SESSIONS_ENABLED=true` once `cellIds` is not empty. |
+| cellctl | `CELLCTL_UPLOAD_SESSION_CELL_IDS` and `CELLCTL_UPLOAD_SESSION_MAX_BYTES` (`maxGiB` × 2^30). cellctl refuses to start when a listed cell is not an upload cell. |
+| Listed cell | `EVERMATTER_CLOUD_UPLOAD_SESSIONS=1` and `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`. |
+| Ingress | `PathPrefix(/upload/sessions)` with only the trusted-ingress header — no body limit or buffering, the `/upload` rule's shape. |
+
+The served shell lines need curl 7.55 or later on the agent's side, for
+`--suppress-connect-headers` and `-H @file`.
+
+A listed cell issues session handoffs at once, and an older gateway answers
+them 404, so the agent's upload fails. Roll out in this order:
+
+1. Release the gateway that serves `/upload/sessions`.
+2. Set `cellIds` to the canary cell alone and upgrade the chart. cellctl restarts that cell once.
+3. Send a file of at least 1 GiB through an agent, with one interruption, and compare its SHA-256.
+4. Add the other upload cells to `cellIds` and upgrade the chart.
+
+The cell's room bounds a file to about a third of the volume's free bytes,
+less the bytes that other open sessions have still to send, because a file
+needs about three times its size free. A file above that bound is
+refused before any byte moves: the session's open answers
+`507 UPLOAD_SESSION_NO_SPACE` with the largest file the cell can take now, and
+the handoff stays usable. A refused upload writes nothing, so it never makes the
+cell grow.
+
+Rotating the signing pair retires the key every session capsule is checked
+against. A live session then cannot be resumed or deleted. It expires 24 hours
+after its last part, or after it opened if no part arrived. Until then it holds
+its whole declared length (its received bytes stay on disk and its unsent bytes
+count as reserved room) and one of its binding's four open-session slots.
+Rotate between uploads.
+
 ## Check a selected cell
 
 1. Call `tools/list` through the gateway; expect `upload_files` and `inspect_memory` with status, with video decoding excluded.
@@ -97,10 +151,13 @@ gateway change, because the gateway must build `upload_url` on another origin.
 
 ## Undo
 
-1. Remove the cell from `cloudGateway.uploadCellIds` and upgrade the chart; the gateway stops selecting it, so new uploads to it fail.
-2. Wait for cellctl to restart the cell; `upload_files` is withdrawn.
-3. Empty `cloudGateway.uploadCellIds` to withdraw the handoff everywhere. The cells keep the proof key while `cloudGateway.artifactTransportEnabled` is true; with it false, the chart renders as it did before.
-4. Emptying the list does not revert the 900 s read timeout. Remove `traefik.ports.websecure.transport.respondingTimeouts.readTimeout` from the private values, or set the earlier value, and upgrade the chart. The Traefik pod restarts, which causes a short edge outage.
+1. Empty `cloudGateway.uploadSessions.cellIds` and upgrade the chart; the cells stop serving session routes first, so no cell keeps a route its gateway stopped proving.
+2. Read the `cell` StatefulSet of each formerly listed cell; expect no `EVERMATTER_CLOUD_UPLOAD_SESSIONS`. Admission checks only new writes, so a StatefulSet that cellctl has not rewritten keeps the settings.
+3. Roll the gateway back to the release before sessions, if the gateway change itself must be undone.
+4. Remove the cell from `cloudGateway.uploadCellIds` and upgrade the chart; the gateway stops selecting it, so new uploads to it fail.
+5. Wait for cellctl to restart the cell; `upload_files` is withdrawn.
+6. Empty `cloudGateway.uploadCellIds` to withdraw the handoff everywhere. The cells keep the proof key while `cloudGateway.artifactTransportEnabled` is true; with it false, the chart renders as it did before.
+7. Emptying the list does not revert the 900 s read timeout. Remove `traefik.ports.websecure.transport.respondingTimeouts.readTimeout` from the private values, or set the earlier value, and upgrade the chart. The Traefik pod restarts, which causes a short edge outage.
 
 Existing capture receipts stay valid. Unused holds and tickets expire through
 their normal lifetimes.
