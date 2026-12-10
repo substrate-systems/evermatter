@@ -256,6 +256,22 @@ def test_a_wrapped_editor_wikilink_uses_paths_relative_to_the_editor(vault: Path
         assert gate.resolve(f"[[{managed}]]") == (archived,)
 
 
+def test_an_exact_wikilink_uses_only_the_directory_the_editor_opens(vault: Path) -> None:
+    sibling = KB.swapcase()
+    if (vault / sibling).exists():
+        pytest.skip("This filesystem treats the two directory spellings as the same name.")
+    tail = "Notes/Insights/Overview.md"
+    (vault / KB / ".obsidian").mkdir(exist_ok=True)
+    _write(vault, f"{KB}/{tail}")
+    _write(vault, f"{sibling}/{tail}")
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert gate.resolve(f"[[{tail}]]") == (f"{KB}/{tail}",)
+
+
 def test_a_published_unicode_namesake_cannot_hide_a_new_literal_wikilink_target(vault: Path) -> None:
     _withhold_from_external(vault, "Notes/Patterns/Café.md")
     existing = _write(vault, f"{WITHHELD_DIR}/Cafe\u0301.md")

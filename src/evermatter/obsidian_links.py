@@ -155,9 +155,9 @@ class IndexResolver:
         self._lookup = index if callable(index) else index.get
         # A caller can keep canonical paths in the result while the keys follow the editor's root.
         self._root_prefix = root_prefix
-        self._keyed: dict[str, tuple[dict[str, set[str]], dict[str, set[str]]]] = {}
+        self._keyed: dict[str, tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]] = {}
 
-    def _group(self, key: str) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    def _group(self, key: str) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
         """The group's files by full path key, and by every shorter trailing path key at a folder boundary."""
         found = self._keyed.get(key)
         if found is None:
@@ -168,7 +168,10 @@ class IndexResolver:
                 exact.setdefault("/".join(parts), set()).add(path)
                 for depth in range(1, len(parts)):
                     tails.setdefault("/".join(parts[-depth:]), set()).add(path)
-            found = self._keyed[key] = (exact, tails)
+            found = self._keyed[key] = (
+                {name: tuple(sorted(paths)) for name, paths in exact.items()},
+                {name: tuple(sorted(paths)) for name, paths in tails.items()},
+            )
         return found
 
     def resolve(self, page: str) -> LinkMatch:
@@ -187,7 +190,7 @@ class IndexResolver:
         # `text` has already lost its single `.md`; a stem that still ends in `.md` is part of the file name.
         exact, tails = self._group(vault_name_key(text.rsplit("/", 1)[-1]))
         key = vault_name_key(text)
-        found = tuple(sorted(exact.get(key) or tails.get(key) or ()))
+        found = exact.get(key) or tails.get(key) or ()
         if not found:
             return LinkMatch(Resolution.UNRESOLVED)
         return LinkMatch(Resolution.RESOLVED if len(found) == 1 else Resolution.AMBIGUOUS, found)

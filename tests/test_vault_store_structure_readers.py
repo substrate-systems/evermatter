@@ -932,7 +932,7 @@ def test_a_restricted_root_vault_listing_does_not_shorten_a_link_around_a_withhe
     assert "sealed" not in external.casefold()
 
 
-def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(stored_root):  # noqa: F811
+def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(stored_root, monkeypatch):  # noqa: F811
     """The listing looked an item's name up by full path or bare name only, so it dropped an item that a `root`
     vault's writer had linked by the end of its path, although the reader may read the page."""
     restrict_external(stored_root, 'tags: ["secret"]')
@@ -994,10 +994,19 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
         binaries=(write.BinaryRecord("Sources/Papers/Brief.pdf", hashlib.sha256(binary).hexdigest(), len(binary)),),
     ))
     settle(stored_root, bound)
+    checked = set()
+    permits = egress._ArtifactReferenceGate._permits
+
+    def record_check(gate, path):
+        checked.add(path)
+        return permits(gate, path)
+
+    monkeypatch.setattr(egress._ArtifactReferenceGate, "_permits", record_check)
     read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
     with request_scope(EXTERNAL):
         external = invoke_command(read_memory, stored_root, path="index.md")["body"]
 
+    assert {"Sources/First/Papers/Shared notes.md", "Sources/Second/Papers/Shared notes.md"}.isdisjoint(checked)
     assert "- 2026-01-01 — [[Sources/Papers/Open study]]\n" in external
     assert "- [[Sources/Papers/Release 1.2.md]]\n" in external
     assert "[[Sources/Archive/Release 1]]" not in external

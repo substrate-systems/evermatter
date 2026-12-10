@@ -2050,7 +2050,6 @@ def _released_item(
             not (links or spans)
             or any(path in line for path in hidden_paths)
             or any(_folder(target) in folders for target in (*links, *spans))
-            or withholds(line)
         ):
             return None
         # One entry for each page, in the form it first appears: a wikilink or inline code.
@@ -2066,6 +2065,9 @@ def _released_item(
             if rendered is None:
                 return None
             names.setdefault(shown, rendered)
+        # A row with an ambiguous link cannot appear. Discard it before checking its prose or link aliases.
+        if withholds(line):
+            return None
         date = _ITEM_DATE.match(line.strip())
         listed = " ".join(names.values())
         return f"- {date.group(1)} — {listed}" if date else f"- {listed}"

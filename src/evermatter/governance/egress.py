@@ -8890,6 +8890,16 @@ def _binary_boundary(
 #: scrubber's notice: a per-item description would itself carry information.
 WITHHELD_REFERENCE = "[withheld]"
 
+
+def _literal_path(token: str) -> str:
+    return token.replace("\\", "/").strip().strip("/")
+
+
+def _markdown_path(path: str) -> str:
+    suffix = obsidian_links.MARKDOWN_SUFFIX
+    return path if path.lower().endswith(suffix) else path + suffix
+
+
 class _ArtifactReferenceGate:
     """Resolve and gate references against the vault's actual artifact set.
 
@@ -8929,6 +8939,8 @@ class _ArtifactReferenceGate:
         self._spellings = artifact_census.DiskSpellings()
         self._stored: bool | None = None
         self._confirmed_retired: frozenset[str] = frozenset()
+        self._wikilinks: dict[tuple[str, str | None], tuple[str, ...] | None] = {}
+        self._wikilink_verdicts: dict[str, tuple[bool, str]] = {}
         # Originals that the census lists no file for, each judged once on what its page binds; see `_filing`.
         self._filed: dict[str, tuple[str, ...] | None] = {}
         # One gate pass shares one lifecycle view, as the release walk does.
@@ -8968,7 +8980,7 @@ class _ArtifactReferenceGate:
         self.link_root = managed_join("") if vault.obsidian_uses_kb_root(self.vault_root) else ""
 
         def link_group(paths: tuple[str, ...]) -> tuple[str, ...]:
-            return tuple(path for path in paths if path.startswith(self.link_root)) if self.link_root else paths
+            return tuple(path for path in paths if self._in_editor_root(path)) if self.link_root else paths
 
         self._link_pages = obsidian_links.IndexResolver(
             lambda key: link_group(self.census.link_group(key, markdown=True)), root_prefix=self.link_root,
@@ -9006,6 +9018,7 @@ class _ArtifactReferenceGate:
 
         if read.request_memo(self.vault_root) is None:
             return  # Only the release request's own snapshot can establish store absence.
+        seen: set[str] = set()
         for text in texts:
             if "[[" not in text:
                 continue  # The wikilink grammar fixes this opening delimiter.
@@ -9013,13 +9026,24 @@ class _ArtifactReferenceGate:
             if not self.census.published:
                 return
             for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text):
-                token = match.group()
-                if token.startswith("[[") and token.endswith("]]"):
-                    request_budget.checkpoint()
-                    self.resolve(token)
+                page, wikilink = self._unwrap(match.group())
+                token = _literal_path(page)
+                if not wikilink or not token or token in seen:
+                    continue
+                request_budget.checkpoint()
+                seen.add(token)
+                for path in (f"{self.link_root}{token}", self._legacy_spelling(token)):
+                    if path is None:
+                        continue
+                    names = (_markdown_path(path), path) if obsidian_links.names_attachment(token) else (_markdown_path(path),)
+                    for name in names:
+                        if self._exact_paths(self.census.paths(held_fs.vault_name_key(name)), name) - {name}:
+                            self._directly_named(name)
         retired = {path for disk in self._directly.values() if disk is not None for path in disk.retired}
         if retired:
             self._confirmed_retired = frozenset(retired - artifact_census.stored_paths(self.vault_root, retired))
+            self._wikilinks.clear()
+            self._wikilink_verdicts.clear()
 
     def _retired(self, disk: artifact_census.DiskMatches) -> frozenset[str]:
         if not disk.retired or not self._store_mode():
@@ -9027,36 +9051,48 @@ class _ArtifactReferenceGate:
         # A spelling that the batch did not check may still name an unprojected canonical page.
         return disk.retired & self._confirmed_retired
 
+    def _in_editor_root(self, path: str) -> bool:
+        return path.startswith(self.link_root)
+
+    def _exact_paths(self, paths: Iterable[str], token: str) -> set[str]:
+        key = held_fs.vault_name_key(token)
+        return {path for path in paths if self._in_editor_root(path) and held_fs.vault_name_key(path) == key}
+
     def _exact_link_path(self, token: str) -> tuple[str, ...] | None:
         key = held_fs.vault_name_key(token)
-        found = {path for path in self.census.paths(key) if held_fs.vault_name_key(path) == key}
+        found = self._exact_paths(self.census.paths(key), token)
         # A published census can predate the literal spelling even when it knows a normalised equivalent.
         if self.census.published and found != {token}:
             directly_named = self._directly_named(token)
             if directly_named is None:
                 return None
             found.difference_update(self._retired(directly_named))
-            found.update(path for path in directly_named.paths if held_fs.vault_name_key(path) == key)
-        found.update(path for path in self.tombstone_paths.get(key, ()) if held_fs.vault_name_key(path) == key)
+            found.update(self._exact_paths(directly_named.paths, token))
+        found.update(self._exact_paths(self.tombstone_paths.get(key, ()), token))
         if found:
             return tuple(sorted(found))
-        filings = tuple(path for path in self.filings.paths(key) if held_fs.vault_name_key(path) == key)
+        filings = tuple(sorted(self._exact_paths(self.filings.paths(key), token)))
         return self._with_filings((), filings)
+
+    def _legacy_spelling(self, token: str) -> str | None:
+        if self.link_root:
+            return token if self._in_editor_root(token) else None
+        return managed_form(token)
 
     def _link_candidates(self, token: str, sibling: str | None) -> tuple[str, ...] | None:
         """The artifacts a wikilink can open, using its literal page spelling."""
         rooted = f"{self.link_root}{token}"
         names = (rooted, sibling)
+        legacy = self._legacy_spelling(token)
         if not self.link_root:
-            legacy = managed_form(token)
             # Below the wrapper this spelling is a trailing match, alongside any other trailing matches.
             return self._editor_candidates(token, names, extra_suffix=legacy if legacy not in names else None)
         if (found := self._editor_candidates(token, names)) != ():
             return found
         # Try stored wrapper spellings only after the actual editor namespace has no match.
-        if not token.startswith(self.link_root):
+        if legacy is None:
             return ()
-        return self._editor_candidates(token.removeprefix(self.link_root), (token,))
+        return self._editor_candidates(token.removeprefix(self.link_root), (legacy,))
 
     def _including_suffix(self, paths: tuple[str, ...] | None, extra: str | None) -> tuple[str, ...] | None:
         if paths is None or extra is None:
@@ -9067,14 +9103,14 @@ class _ArtifactReferenceGate:
         disk = self._directly.get(extra)
         if disk is not None:
             retired = self._retired(disk)
-            paths = tuple(path for path in paths if path not in retired)
-        return tuple(dict.fromkeys((*paths, *exact)))
+            if retired:
+                paths = tuple(path for path in paths if path not in retired)
+        return tuple(dict.fromkeys((*paths, *exact))) if exact else paths
 
     def _editor_candidates(
         self, lookup: str, names: tuple[str | None, ...], *, extra_suffix: str | None = None,
     ) -> tuple[str, ...] | None:
-        spellings = tuple(dict.fromkeys(path for path in names if path is not None and path.startswith(self.link_root)))
-        suffix = obsidian_links.MARKDOWN_SUFFIX
+        spellings = tuple(dict.fromkeys(path for path in names if path is not None and self._in_editor_root(path)))
         if obsidian_links.names_attachment(lookup):
             for path in spellings:
                 if obsidian_links.visible_attachment(path) and (exact := self._exact_link_path(path)) != ():
@@ -9087,12 +9123,12 @@ class _ArtifactReferenceGate:
             if originals != ():
                 return originals
         for path in spellings:
-            markdown = path if path.lower().endswith(suffix) else path + suffix
+            markdown = _markdown_path(path)
             if obsidian_links.visible(markdown) and (exact := self._exact_link_path(markdown)) != ():
                 return exact
         extra_page = None
         if extra_suffix is not None:
-            markdown = extra_suffix if extra_suffix.lower().endswith(suffix) else extra_suffix + suffix
+            markdown = _markdown_path(extra_suffix)
             if obsidian_links.visible(markdown):
                 extra_page = markdown
         return self._including_suffix(self._link_pages.resolve(lookup).paths, extra_page)
@@ -9174,12 +9210,15 @@ class _ArtifactReferenceGate:
         if not wikilink or legacy_wikilink:
             token = unquote(token)
         decoded_link = wikilink and token != authored
-        token = token.replace("\\", "/").strip().strip("/")
+        token = _literal_path(token)
         if not token:
             return ()
         sibling = f"{directory.rstrip('/')}/{token}" if directory and "/" not in token else None
         if wikilink and (not legacy_wikilink or decoded_link):
-            candidates = self._link_candidates(token, sibling)
+            key = token, sibling
+            if key not in self._wikilinks:
+                self._wikilinks[key] = self._link_candidates(token, sibling)
+            candidates = self._wikilinks[key]
             if candidates != () or not legacy_wikilink:
                 return candidates
         # Each lookup also takes the originals that a pooled archive keeps no file for, so that a reference to one
@@ -9276,17 +9315,20 @@ class _ArtifactReferenceGate:
                     # The caller sent this. Echoing it back tells them nothing;
                     # replacing it tells them the item exists.
                     return False, ""
-            candidates = self.resolve(token)
             wikilink = token.startswith("[[") and token.endswith("]]")
-            page = vault.split_wikilink_target(token)[0] if wikilink and candidates else ""
+            target = vault.split_wikilink_target(token)[0] if wikilink else ""
+            if target in self._wikilink_verdicts:
+                return self._wikilink_verdicts[target]
+            candidates = self.resolve(token)
+            page = target if candidates else ""
             if candidates == () and wikilink:
                 # Legacy aliases can redact an unresolved link, but cannot supply a listing destination.
                 candidates = self.resolve(token, legacy_wikilink=True)
-            if candidates is None or (
-                candidates and not all(self._permits(rel) for rel in candidates)
-            ):
-                return True, ""
-            return False, page
+            withheld = candidates is None or not all(self._permits(rel) for rel in candidates)
+            result = (True, "") if withheld else (False, page)
+            if target:
+                self._wikilink_verdicts[target] = result
+            return result
 
         blocked: list[tuple[int, int]] = []
         admitted_pages: list[tuple[int, int]] = []
