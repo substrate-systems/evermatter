@@ -38,7 +38,7 @@ from evermatter.governance.principal import (
     owner_principal,
     request_scope,
 )
-from evermatter.vault_store import write
+from evermatter.vault_store import importer, projector, rederive, scope_pass, write
 
 OPEN = "Knowledge Base/Notes/Open.md"
 VIDEO = "Knowledge Base/Evidence/Video/clip.mp4.md"
@@ -380,6 +380,99 @@ def test_a_record_write_to_one_collection_decides_no_view_of_another_again(serve
     writer.handle.release_cache.clear()
     assert kept == {name: admit(served, who, paths, kept=True) for name, who in callers.items()}
     assert kept["restricted"] < kept["owner"], "the restricted caller is still withheld views of other collections"
+
+
+@pytest.mark.timeout(300)
+def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_again(served, writer, monkeypatch):  # noqa: F811
+    """Defect: the store thread's own bookkeeping of the vault store (the importer's sweep record, the projector's
+    record of a held edit, a move or a removal, the scope pass) wrote the writer connection with no accounting.
+    The release cache read each as an unrecorded write and dropped every kept view decision, so the next save
+    decided every collection view again while other work waited for the store.
+
+    Each caller's admission is warm. Each job runs through its production path. The next admission decides no
+    view again and the cache drops nothing; each caller's admission is the one that an empty release cache
+    gives. The views tick, which does change one collection's views, decides that collection's views again
+    and says which it wrote. A write that changes a collection's rows, made inside a collection-free
+    transaction, still drops the kept decisions of every collection.
+    """
+    grow_rows(writer, 100, 3)
+    settle_views(writer)
+    restrict_external(served, "tags: [secret]")
+    held, moved = "Knowledge Base/Notes/Held.md", "Knowledge Base/Notes/Moved.md"
+    archived = "Knowledge Base/Notes/Archive/Moved.md"
+    for path in (held, moved):
+        write.commit(writer, put(path, page("title: Note\n")))
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    importing = importer.Importer(served, run=lambda work: work(writer))
+    projecting.run_pass()
+    callers = {
+        "owner": owner_principal(surface="mcp"),
+        "restricted": RequestPrincipal(audience_id=EXTERNAL.audience_id, surface="mcp"),
+    }
+    paths = collection_views(served)
+    cache = writer.handle.release_cache
+    made = projection_decisions(monkeypatch)
+    retry = scope_pass.Retry()
+
+    def scope_pass_to_the_end():
+        while scope_pass.settle(served, writer, retry) == rederive.ADVANCED:
+            pass
+
+    def hold_a_persons_edit():
+        (served / held).write_bytes(page("title: Note\nby: hand\n"))
+        write.commit(writer, put(held, page("title: Note\nby: store\n")))
+        assert projecting.run_pass().held == 1
+
+    def move_a_page():
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", moves=(write.PageMove(moved, archived),)))
+        projecting.run_pass()
+        assert (served / archived).is_file() and not (served / moved).exists()
+
+    def remove_a_page():
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", deletes=(write.PageDelete(archived),)))
+        projecting.run_pass()
+        assert not (served / archived).exists()
+
+    def write_a_row_in_a_free_transaction():
+        with writer.handle.transaction(collection_free=True):
+            writer._execute("UPDATE item_rows SET body = body WHERE item_key = ?", (row_key(101),))
+
+    background = {
+        "the importer's sweep": importing.sweep,
+        "the projector holds a person's edit": hold_a_persons_edit,
+        "the projector moves a file": move_a_page,
+        "the projector removes a file": remove_a_page,
+        "the scope pass": scope_pass_to_the_end,
+    }
+
+    def publish_views_of_one_collection():
+        # The views tick: it records what it wrote, naming each collection whose views it changed.
+        writer.invalidate_history_pages()
+        settle_views(writer)
+
+    wrong = []
+    named = {
+        "the views tick": publish_views_of_one_collection,
+        "a collection write in a collection-free transaction": write_a_row_in_a_free_transaction,
+    }
+    for event, action in {**background, **named}.items():
+        for _ in range(2):
+            for who in callers.values():
+                admit(served, who, paths, kept=True)
+        cache.last_drop = None
+        made.clear()
+        action()
+        kept = {name: admit(served, who, paths, kept=True) for name, who in callers.items()}
+        decided_again, dropped = list(made), cache.last_drop
+        writer.handle.release_cache.clear()
+        assert kept == {name: admit(served, who, paths, kept=True) for name, who in callers.items()}, event
+        if event in background and (decided_again or dropped):
+            wrong.append((event, "decided again", len(decided_again), "dropped by", dropped))
+        elif event == "the views tick" and not (0 < len(decided_again) < len(paths) and dropped.startswith("view write ")):
+            wrong.append((event, "decided again", len(decided_again), "of", len(paths), "dropped by", dropped))
+        elif event not in background and event != "the views tick" and not set(decided_again) >= set(paths):
+            wrong.append((event, "decided again", len(decided_again), "of", len(paths)))
+    assert not wrong, "\n".join(map(str, wrong))
 
 
 @pytest.mark.timeout(300)
