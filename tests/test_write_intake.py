@@ -7597,18 +7597,3 @@ def test_a_reclaimed_refusal_does_not_wait_on_the_queue_while_it_holds_the_idemp
         write_intake._apply(vault, claim_head(vault))
     assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applied"
     assert len(_pages_titled(vault, "Queued save 39")) == 1
-
-
-def test_a_held_save_whose_attempts_are_far_apart_still_gives_up_after_the_head_wait(monkeypatch) -> None:
-    """Defect: the head wait dropped a held save's own entry once two of its attempts were more than
-    twice the head wait apart, so its wait restarted at every attempt and the save never gave up."""
-    monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
-    clock = [100.0]
-    monkeypatch.setattr(write_intake.time, "monotonic", lambda: clock[0])
-    claim = write_intake._Claim(id="save", command="remember", arguments={}, principal={}, surface=None,
-                                attempts=1, generation=0, origin=None, origin_ttl=None)
-    wait = write_intake._HeadWait()
-
-    assert wait.held_for(claim) == 0
-    clock[0] += 3.0  # a slow replay: more than twice the head wait later
-    assert wait.held_for(claim) >= write_intake.head_wait_seconds()

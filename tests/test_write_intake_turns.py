@@ -185,6 +185,22 @@ def test_two_held_saves_each_give_up_on_their_own_wait(monkeypatch: pytest.Monke
     assert wait.held_for(second) == 50
 
 
+
+def test_a_held_save_whose_attempts_are_far_apart_still_gives_up_after_the_head_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the head wait dropped a held save's own entry once two of its attempts were more than
+    twice the head wait apart, so its wait restarted at every attempt and the save never gave up."""
+    monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
+    clock = [1000.0]
+    monkeypatch.setattr(write_intake.time, "monotonic", lambda: clock[0])
+    wait, claim = write_intake._HeadWait(), _claim_of("a")
+
+    assert wait.held_for(claim) == 0
+    clock[0] += 3  # a slow replay: more than twice the head wait later
+    assert wait.held_for(claim) >= write_intake.head_wait_seconds()
+
+
 def test_a_failing_refusal_lookup_ends_only_its_own_save(vault: Path) -> None:
     """Defect: the lookup count kept one save per vault, so two saves whose lookups failed in turn reset each
     other's count and neither reached the limit."""

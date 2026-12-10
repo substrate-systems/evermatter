@@ -2496,7 +2496,8 @@ def test_completed_paged_report_stores_held_evidence_only_privately(
             assert error.code == "RECLASSIFICATION_PREVIEW_WARMING", error.code
             summary = {"state": "running"}
         except request_budget.ReadBudgetExhausted:
-            # A poll that meets the job's own commit: MCP and REST answer it as warming with retry_after.
+            # A poll that meets the job's own commit: MCP and REST answer it as warming,
+            # with retry_after.
             summary = {"state": "running"}
         if summary.get("state") != "running":
             break
@@ -2535,7 +2536,9 @@ def test_completed_paged_report_stores_held_evidence_only_privately(
 
 
 @pytest.mark.parametrize("resident", ["cold", "uncertified"])
-def test_a_cold_preview_resolver_on_a_busy_registry_is_built_in_the_background(vault, monkeypatch, resident):
+def test_a_cold_preview_resolver_on_a_busy_registry_is_built_in_the_background(
+    vault, monkeypatch, resident,
+):
     """Defect: a preview that found the freshness registry busy borrowed no resolver and scheduled
     no build, so it answered warming while nothing restored a missing or uncertified resolver."""
     from evermatter import find, freshness
