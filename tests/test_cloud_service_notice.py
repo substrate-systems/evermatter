@@ -208,6 +208,7 @@ def test_a_personal_service_ignores_the_notice_header(run_cell):
     (encode(MAINTENANCE), True),
     (encode(MAINTENANCE, padded=True), True),
     (encode(INCIDENT), True),
+    (encode({**INCIDENT, "kind": "account"}), True),
     (encode({**MAINTENANCE, "say": "x" * 400}), True),
     (encode({**MAINTENANCE, "say": "x" * 401}), False),
     (encode({**MAINTENANCE, "say": ""}), False),

@@ -250,25 +250,32 @@ The record proves that a received event exists and when the shipper went silent.
 
 The platform SHALL derive each cell's access log from the access record into the control database.
 The control plane SHALL serve it while the cell is locked, stopped or deleted, until the log's retention ends.
-Entries SHALL appear within ten minutes of receipt. The log SHALL list:
+Received entries SHALL appear within ten minutes of receipt. The log SHALL list:
 - every received connect-subresource or Secret event in the cell's namespace;
 - every received node session on the node that hosted the cell at that time;
 - every break-glass credential issued while the cell ran;
 - every image or configuration change to the component that derives the log;
 - every gap in the record;
-- every owner export and grant that the control plane issued for the cell, an entry that catches mistakes, not a compromised control plane.
+- every owner export, and every operation grant or deletion grant, that the control plane issued for the cell, recorded in the control database when it is issued, an entry that catches mistakes, not a compromised control plane.
 
 Each entry SHALL give time, identity tier (routine, deploy, admin, or service for a credential that a running service holds), action and target.
 It SHALL show a stated reason only where a content-free structured source supplies one; otherwise the reason SHALL be unavailable.
 It SHALL NOT collect free-text reasons or copy arbitrary annotations into a reason.
 It SHALL NOT contain vault content, and it SHALL render every field as text.
-The log SHALL state that it lists what the record received.
+The log SHALL state that its received entries list what the record received. It SHALL show the control-database entries apart from them, and state their source and that limit. An entry whose issue time the database never recorded SHALL show that the time is unavailable.
 
 #### Scenario: Break-glass exec into a tenant's cell
 
 - **WHEN** the operator opens a break-glass exec session in a tenant's cell namespace
 - **THEN** that tenant's access log shows the session within ten minutes, with time, tier and target, and another tenant's log does not show it
 - **AND** it shows the reason only from a content-free structured source, or reports that the reason is unavailable
+
+#### Scenario: Control-plane issuance
+
+- **WHEN** the control plane issues an owner export, an operation grant or a deletion grant for a cell, by any database role
+- **THEN** that cell's access log lists it as issued by the control plane, from the control database, with the limit that it catches mistakes, not a compromised control plane
+- **AND** another tenant's log does not show it
+- **AND** the entry holds no grant token
 
 #### Scenario: Locked cell's access log
 

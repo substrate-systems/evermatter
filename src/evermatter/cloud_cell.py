@@ -60,7 +60,7 @@ SERVICE_NOTICE_VERSION = 1
 SERVICE_NOTICE_MAX_HEADER_BYTES = 1024
 SERVICE_NOTICE_MAX_SAY_CHARS = 400
 # nosemgrep: ep-word-set -- the closed kinds and states of the control plane's published notice header, not a reading of text.
-SERVICE_NOTICE_KINDS = frozenset({"maintenance", "incident"})
+SERVICE_NOTICE_KINDS = frozenset({"maintenance", "incident", "account"})
 SERVICE_NOTICE_STATES = frozenset({"scheduled", "active"})  # nosemgrep: ep-word-set -- same published header contract.
 #: The header's fields after `v`, which the cell checks and drops; the cell relays these and no other.
 _SERVICE_NOTICE_RELAYED = ("kind", "state", "starts_at", "ends_at", "say")  # nosemgrep: ep-word-set -- same published header contract.
