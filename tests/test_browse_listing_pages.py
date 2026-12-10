@@ -16,6 +16,8 @@ from evermatter import commands, list_directory
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 _BULK = "Knowledge Base/Notes/Bulk"
+_PATH_SCOPE = 'paths: ["Notes/Bulk/*-secret.md"]'
+_TAG_SCOPE = 'tags: ["secret"]'
 
 
 def _write_notes(vault: Path, names: list[str]) -> None:
@@ -31,12 +33,12 @@ def _paths(page: dict) -> list[str]:
     return [entry["path"] for entry in page["entries"]]
 
 
-def _govern_browse(vault: Path, audience: str) -> None:
+def _govern_browse(vault: Path, audience: str, selector: str = _PATH_SCOPE) -> None:
     governance = vault / "Knowledge Base" / "_Governance"
     (governance / "scopes").mkdir(parents=True, exist_ok=True)
     (governance / "rules").mkdir(parents=True, exist_ok=True)
     (governance / "scopes" / "secret.yaml").write_text(
-        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Secret\npaths: ["Notes/Bulk/*-secret.md"]\n',
+        f"governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Secret\n{selector}\n",
         encoding="utf-8",
     )
     (governance / "rules" / f"secret-{audience}.yaml").write_text(
@@ -103,25 +105,40 @@ def test_an_unsafe_name_is_reported_once_among_paged_entries(vault: Path) -> Non
     assert restricted == last
 
 
-def test_governed_owner_browse_reports_unsafe_names_without_disclosing_them(vault: Path) -> None:
+@pytest.mark.parametrize(("selector", "readable_sibling"), [
+    pytest.param(_PATH_SCOPE, True, id="path-scope"),
+    pytest.param(_TAG_SCOPE, True, id="tag-scope"),
+    pytest.param(_PATH_SCOPE, False, id="only-unsafe-name"),
+])
+def test_governed_owner_browse_reports_unsafe_names_without_disclosing_them(
+    vault: Path, selector: str, readable_sibling: bool,
+) -> None:
     from evermatter.governance.principal import library_scope
 
-    _write_notes(vault, ["a／b", "z-note"])
-    _govern_browse(vault, "external")
+    _write_notes(vault, ["a／b", "z-note"] if readable_sibling else ["a／b"])
+    _govern_browse(vault, "external", selector)
+    expected = [f"{_BULK}/z-note.md"] if readable_sibling else []
 
     with library_scope():
         whole = commands.op_list_directory(vault, path=_BULK)
         page = commands.op_browse_memory(vault, path=_BULK, mode="list")
         overview = commands.op_browse_memory(vault, path=_BULK)
     for listing in (whole, page):
-        assert _paths(listing) == [f"{_BULK}/z-note.md"]
+        assert _paths(listing) == expected
         assert "partial" in listing["outcome"]
+        assert "Rename files with unsafe names" in listing["outcome"]
         assert "diagnostics" not in listing
-    assert overview["totals"]["files"] == 1
+    assert overview["totals"]["files"] == len(expected)
     assert any("partial" in warning for warning in overview["warnings"])
 
     with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
         page = commands.op_browse_memory(vault, path=_BULK, mode="list")
+        if not readable_sibling:
+            with pytest.raises(ValueError, match="NOT_FOUND"):
+                commands.op_browse_memory(vault, path=_BULK)
+            assert _paths(page) == []
+            assert "outcome" not in page and "diagnostics" not in page
+            return
         overview = commands.op_browse_memory(vault, path=_BULK)
     assert _paths(page) == [f"{_BULK}/z-note.md"]
     assert "outcome" not in page and "diagnostics" not in page
@@ -143,17 +160,26 @@ def test_an_anonymous_omission_is_reported_on_its_own_page(vault: Path) -> None:
     )]
     assert "outcome" not in first and "outcome" not in last
     assert "partial" in second["outcome"] and "diagnostics" not in second
+    assert "Rename files with unsafe names" in second["outcome"]
     assert last["next_cursor"] is None
 
 
 @pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="requires POSIX read permissions")
-@pytest.mark.parametrize("governed", [False, True])
-def test_owner_browse_reports_a_file_already_unreadable_when_the_call_starts(vault: Path, governed: bool) -> None:
+@pytest.mark.parametrize(("selector", "readable_sibling"), [
+    pytest.param(None, True, id="ungoverned"),
+    pytest.param(_PATH_SCOPE, True, id="path-scope"),
+    pytest.param(_TAG_SCOPE, True, id="tag-scope"),
+    pytest.param(_PATH_SCOPE, False, id="only-unreadable-file"),
+])
+def test_owner_browse_reports_a_file_already_unreadable_when_the_call_starts(
+    vault: Path, selector: str | None, readable_sibling: bool,
+) -> None:
     from evermatter.governance.principal import library_scope
 
-    _write_notes(vault, ["a-locked", "z-note"])
-    if governed:
-        _govern_browse(vault, "external")
+    _write_notes(vault, ["a-locked", "z-note"] if readable_sibling else ["a-locked"])
+    if selector is not None:
+        _govern_browse(vault, "external", selector)
+    expected = [f"{_BULK}/z-note.md"] if readable_sibling else []
     locked = vault / _BULK / "a-locked.md"
     try:
         locked.chmod(0)
@@ -161,24 +187,28 @@ def test_owner_browse_reports_a_file_already_unreadable_when_the_call_starts(vau
             whole = commands.op_list_directory(vault, path=_BULK)
             page = commands.op_browse_memory(vault, path=_BULK, mode="list")
             overview = commands.op_browse_memory(vault, path=_BULK)
-        assert overview["totals"]["files"] == 1
+        assert overview["totals"]["files"] == len(expected)
         assert any("partial" in warning for warning in overview["warnings"])
         for listing in (whole, page):
-            assert _paths(listing) == [f"{_BULK}/z-note.md"]
+            assert _paths(listing) == expected
             assert "partial" in listing["outcome"]
-            if governed:
+            assert "Rename" not in listing["outcome"]
+            if selector is not None:
                 assert "diagnostics" not in listing
     finally:
         locked.chmod(0o644)
 
 
 @pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="requires POSIX read permissions")
-def test_an_owner_policy_denial_does_not_count_as_a_read_failure(vault: Path) -> None:
+@pytest.mark.parametrize("selector", [_PATH_SCOPE, _TAG_SCOPE], ids=["path-scope", "tag-scope"])
+def test_an_owner_policy_denial_does_not_count_as_a_read_failure(vault: Path, selector: str) -> None:
     from evermatter.governance.principal import library_scope
 
     _write_notes(vault, ["z-note", "a-secret", "b／name-secret"])
-    _govern_browse(vault, "owner")
+    _govern_browse(vault, "owner", selector)
     locked = vault / _BULK / "a-secret.md"
+    for path in (locked, vault / _BULK / "b／name-secret.md"):
+        path.write_text("---\ntype: note\ntags: [secret]\n---\n\nPrivate note.\n", encoding="utf-8")
     try:
         locked.chmod(0)
         with library_scope():
@@ -190,8 +220,12 @@ def test_an_owner_policy_denial_does_not_count_as_a_read_failure(vault: Path) ->
             assert "outcome" not in listing and "diagnostics" not in listing
         assert overview["totals"]["files"] == 1
         assert not overview["warnings"]
+        (vault / _BULK / "z-note.md").unlink()
+        with library_scope(), pytest.raises(ValueError, match="NOT_FOUND"):
+            commands.op_browse_memory(vault, path=_BULK)
     finally:
         locked.chmod(0o644)
+
 
 @pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="requires POSIX read permissions")
 @pytest.mark.parametrize("governed", [False, True])

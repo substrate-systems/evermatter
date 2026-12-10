@@ -75,6 +75,7 @@ class ListDirectoryResult:
     skipped: list[SkippedEntry] = field(default_factory=list)
     #: A read failed for an entry the listing can report without giving its name.
     unnamed_failure: bool = False
+    unnamed_unsafe_name: bool = False
     #: False when the caller deferred the owner's terminal egress pass (`release_pass=False`) and owes it on `entries`.
     released: bool = True
     resume_after: tuple[int, str, str] | None = None
@@ -84,21 +85,20 @@ class ListDirectoryResult:
             "path": self.path,
             "entries": [e.as_dict() for e in self.entries],
         }
-        if self.skipped:
+        if self.unnamed_failure or self.skipped:
             count = len(self.skipped)
-            rename = any(entry.code == "UNSAFE_NAME" for entry in self.skipped)
-            outcome = (
-                "This listing is partial. Some entries could not be opened." if self.unnamed_failure else
-                f"This listing is partial: {count} {'entry' if count == 1 else 'entries'} "
-                f"could not be opened, so {'it is' if count == 1 else 'they are'} missing from it."
-            )
-            payload = {
-                "outcome": outcome + (" Rename files with unsafe names on disk before opening them." if rename else ""),
-                **payload,
-                "diagnostics": {"skipped_entries": [entry.as_dict() for entry in self.skipped]},
-            }
-        elif self.unnamed_failure:
-            payload = {"outcome": "This listing is partial. Some entries could not be opened.", **payload}
+            if self.unnamed_failure:
+                outcome = "This listing is partial. Some entries could not be opened."
+            else:
+                outcome = (
+                    f"This listing is partial: {count} {'entry' if count == 1 else 'entries'} "
+                    f"could not be opened, so {'it is' if count == 1 else 'they are'} missing from it."
+                )
+            if self.unnamed_unsafe_name or any(entry.code == "UNSAFE_NAME" for entry in self.skipped):
+                outcome += " Rename files with unsafe names on disk before opening them."
+            payload = {"outcome": outcome, **payload}
+            if self.skipped:
+                payload["diagnostics"] = {"skipped_entries": [entry.as_dict() for entry in self.skipped]}
         return payload
 
 
@@ -242,7 +242,8 @@ def _list_directory(
         return relative_path if not rel_path else f"{rel_path.rstrip('/')}/{relative_path}"
 
     omission_visibility = egress.browse_omission_visibility(vault_root)
-    first_omission: tuple[int, str, str] | None = None
+    # Keep one sort key for each kind of omission so lookahead does not report it on the wrong page.
+    first_omissions: dict[bool, tuple[int, str, str]] = {}
 
     def eligible(relative_path: str) -> bool:
         parts = relative_path.split("/")
@@ -258,11 +259,12 @@ def _list_directory(
         return True
 
     def remember_omission(relative: str, kind: str) -> None:
-        nonlocal first_omission
         path = child_path(relative)
         key = entry_sort_key(kind, path)
-        if (first_omission is None or key < first_omission) and omission_visibility(path)[0]:
-            first_omission = key
+        unsafe_name = reserved_paths.classify_logical(path).invalid_code == "UNSAFE_NAME"
+        first = first_omissions.get(unsafe_name)
+        if (first is None or key < first) and omission_visibility(path)[0]:
+            first_omissions[unsafe_name] = key
 
     def listed(relative_path: str, is_dir: bool) -> bool:
         if not eligible(relative_path):
@@ -381,9 +383,9 @@ def _list_directory(
                     remember_omission(*skipped_candidates[entry.path])
             skipped = [entry for entry in skipped if entry.path in allowed]
     # A failure discovered in the lookahead belongs to the page whose cursor reaches it.
-    unnamed_failure = first_omission is not None and (
-        not truncated or bool(selected) and first_omission <= entry_sort_key(selected[-1][1], child_path(selected[-1][0]))
-    )
+    last_selected = entry_sort_key(selected[-1][1], child_path(selected[-1][0])) if selected else None
+    omissions_here = {unsafe for unsafe, first in first_omissions.items()
+                      if not truncated or (last_selected is not None and first <= last_selected)}
     skipped.sort(key=lambda entry: entry.path)
     resume_after = None
     if truncated:
@@ -402,10 +404,12 @@ def _list_directory(
                 after=entry_sort_key(kind, child_path(relative)), exclude=exclude, release_pass=release_pass,
                 refill=False,
             )
-            later.unnamed_failure |= unnamed_failure
+            later.unnamed_failure |= bool(omissions_here)
+            later.unnamed_unsafe_name |= True in omissions_here
             return later
     return ListDirectoryResult(
-        path=rel_path, entries=entries, truncated=truncated, skipped=skipped, unnamed_failure=unnamed_failure,
+        path=rel_path, entries=entries, truncated=truncated, skipped=skipped,
+        unnamed_failure=bool(omissions_here), unnamed_unsafe_name=True in omissions_here,
         released=release_pass or keep is not None or limit is None, resume_after=resume_after,
     )
 

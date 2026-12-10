@@ -9729,12 +9729,14 @@ def browse_omission_visibility(vault_root: Path) -> Callable[[str], tuple[bool, 
         if policy_empty_without_writer(vault_root, basis.policy):
             return True, True
         try:
-            scopes = membership_module.evaluate_path_only(
+            membership = membership_module.evaluate_path_only(
                 vault_root, path, basis.policy, resolve_bytes=False,
-            ).require_classified()
+            )
         except membership_module.MembershipUnresolved:
             return False, False
-        # A metadata-free policy decision governs this notice, without authorizing the entry's name.
+        # A failed read cannot establish its parent binding or earn a content grant. An anonymous
+        # notice needs permission under every possible scope when the page metadata is unavailable.
+        scopes = membership.scope_ids if membership.state == "classified" else basis.policy.scopes
         decision = decide(scopes, audience=basis.who.audience_id, purpose=basis.purpose,
                           policy=basis.policy, active_grants=())
         return decision.level >= RELEASE_FLOOR, False

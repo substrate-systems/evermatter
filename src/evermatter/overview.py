@@ -609,11 +609,10 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
     _select("")
 
     # Scoped-probe refusal, the same shape PR #321 used for excluded subtrees:
-    # asking specifically about a subtree that governance empties reads as
-    # NOT_FOUND — byte-identical to a path that does not exist — rather than
-    # returning a valid report full of zeroes, which would confirm both that
-    # the folder exists and that it is being withheld.
-    if release_keep is not None and rel and dirstats[""].files_rec == 0:
+    # A withheld subtree answers like a missing one. An owner who can learn of
+    # an omission gets a partial report even if the walk could read nothing.
+    if (release_keep is not None and rel and dirstats[""].files_rec == 0
+            and not (unreadable_release or skipped_unsafe_names)):
         raise OverviewError("NOT_FOUND", f"no such vault path: {rel}")
 
     tree: list[dict] = []
