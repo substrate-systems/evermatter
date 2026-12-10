@@ -27,6 +27,9 @@ from . import wire_headers
 
 FETCH_PATH = "/internal/artifacts/fetch/v1"
 BROKER_PORT = 8767
+#: The broker's saturation counters. A separate port from `BROKER_PORT`, which every cell reaches for its grants:
+#: the network policy admits this one from cellctl alone, so a cell cannot read fleet-wide counters.
+BROKER_METRICS_PORT = 8771
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 GRANT_AUDIENCE = "exomem-artifact-broker"
 MAX_GRANT_CHARS = 8192

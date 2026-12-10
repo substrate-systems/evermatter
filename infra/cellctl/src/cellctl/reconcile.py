@@ -91,8 +91,8 @@ from .exports import HOLD as EXPORT_HOLD
 from .imports import StagedObjects
 from .key_expiry import backup_expiry, key_expiry, retained_inventory
 from .manifests import (
+    ARTIFACT_BROKER_METRICS_PORT,
     ARTIFACT_BROKER_POD_LABEL_VALUE,
-    ARTIFACT_BROKER_PORT,
     BACKUP_JOB_NAME,
     CANDIDATE_SINCE_ANNOTATION,
     CLONE_CLAIM_NAME,
@@ -3077,7 +3077,7 @@ async def _host_alerts(
             await _deliver_alert(cluster, cluster_config, memory, alert, firing, now)
 
 
-# The artifact broker's pod, as the cells' network policies name it (manifests.py); its /metrics is on the Service port.
+# The artifact broker's pod, as the cells' network policies name it (manifests.py); its /metrics is on its own port, not the cells' Service port.
 _BROKER_SELECTOR = f"app.kubernetes.io/name={ARTIFACT_BROKER_POD_LABEL_VALUE}"
 
 
@@ -3095,7 +3095,7 @@ async def _broker_alerts(
         return
     memory.broker_alerts_at = now
     try:
-        scrapes = await asyncio.to_thread(cluster.scrape_pod_metrics, namespace, _BROKER_SELECTOR, ARTIFACT_BROKER_PORT)
+        scrapes = await asyncio.to_thread(cluster.scrape_pod_metrics, namespace, _BROKER_SELECTOR, ARTIFACT_BROKER_METRICS_PORT)
     except Exception as error:  # noqa: BLE001 - an alert must not take the pass down
         logger.error("cellctl: the artifact broker pod could not be listed, so no saturation alert is read: %s",
                      _describe_error(error))

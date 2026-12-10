@@ -95,6 +95,17 @@ def _acquire(app, grant: str, url: str, *, max_bytes: int = ACQUIRE_MAX_BYTES):
 # --- the broker ----------------------------------------------------------------------------------------------
 
 
+def test_the_fleet_counters_are_served_only_on_the_metrics_app(broker):
+    """Failure caught: `/metrics` back on the port every cell reaches, handing each cell the fleet's saturation counters."""
+    async def get(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://broker") as client:
+            return await client.get("/metrics")
+
+    assert asyncio.run(get(broker)).status_code == 404
+    served = asyncio.run(get(broker_module.MetricsApp(broker)))
+    assert served.status_code == 200 and "exomem_artifact_broker_acquire_saturated" in served.text
+
+
 def test_the_broker_refuses_a_grant_signed_for_another_address(broker, gateway, origin):
     origin.serve("/article", ARTICLE)
 

@@ -971,7 +971,7 @@ spec:
             matchLabels:
               app.kubernetes.io/name: exomem-artifact-broker
       ports:
-        - port: 8767
+        - port: 8771
           protocol: TCP
     {{- end }}
     {{- if $local }}

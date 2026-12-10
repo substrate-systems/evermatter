@@ -1446,13 +1446,15 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
         assert _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa"})
         assert not _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa", "exomem.io/cell-job": "backup"})
     # The saturation alert (acquire-sources-from-links D11): cellctl reads the broker's /metrics and nothing else does.
+    # The metrics port is not the cells' port, so no cell policy rule opens it.
     metrics_peer, = policies["ingress"][1]["from"]
     assert len(policies["ingress"]) == 2 and metrics_peer == {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "cellctl"}}}
-    assert policies["ingress"][1]["ports"] == [{"protocol": "TCP", "port": 8767}]
+    assert policies["ingress"][1]["ports"] == [{"protocol": "TCP", "port": 8771}]
+    assert {port["containerPort"] for port in container["ports"]} == {8767, 8771}
     assert env["CELLCTL_ARTIFACT_BROKER_METRICS_NAMESPACE"] == "exomem-cloud"
     cellctl_to_broker = [rule for rule in _find(documents, "NetworkPolicy", "cellctl")["spec"]["egress"]
                          if rule.get("to", [{}])[0].get("podSelector", {}).get("matchLabels") == {"app.kubernetes.io/name": "exomem-artifact-broker"}]
-    assert [rule["ports"] for rule in cellctl_to_broker] == [[{"port": 8767, "protocol": "TCP"}]]
+    assert [rule["ports"] for rule in cellctl_to_broker] == [[{"port": 8771, "protocol": "TCP"}]]
     https, dns = policies["egress"]
     assert https["ports"] == [{"protocol": "TCP", "port": 443}]
     values = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text())
