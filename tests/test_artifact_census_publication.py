@@ -198,12 +198,14 @@ def test_a_partial_wikilink_cannot_miss_a_withheld_page_with_an_equivalent_unico
     assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
 
 
-def test_an_unmatched_wikilink_redacts_a_withheld_url_encoded_path(vault: Path) -> None:
+@pytest.mark.parametrize(("filename", "encoded"), [("Archived plan.md", "Archived%20plan.md"),
+                                                   ("Archived#plan.pdf", "Archived%23plan.pdf")])
+def test_an_unmatched_wikilink_redacts_a_withheld_url_encoded_path(vault: Path, filename: str, encoded: str) -> None:
     _withhold_from_external(vault, "Notes/Patterns/**")
-    _write(vault, f"{WITHHELD_DIR}/Archived plan.md")
+    _write(vault, f"{WITHHELD_DIR}/{filename}")
     _publish(vault)
 
-    assert _gate(vault, f"See [[{WITHHELD_DIR}/Archived%20plan.md]].") == f"See {egress.WITHHELD_REFERENCE}."
+    assert _gate(vault, f"See [[{WITHHELD_DIR}/{encoded}]].") == f"See {egress.WITHHELD_REFERENCE}."
 
 
 def test_rewriting_published_unicode_paths_does_not_spend_the_overlay(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

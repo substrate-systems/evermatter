@@ -163,7 +163,7 @@ The resolver's order becomes:
 
 Step 6 runs last, so only links that resolve nowhere today change. A retired collection path keeps precedence over it. A link text that two files satisfy stays unresolved at step 6. The link index leaves out the machinery folders, so a link into `_Schema/` stays unresolved in Exomem, although Obsidian resolves it. Writers still count the files in those folders when they pick a short form (L6).
 
-The reference gate checks exact paths before it uses `IndexResolver` for the path in a wikilink. The shared parser keeps punctuation and percent escapes in the page name. For redaction, the gate checks a URL-decoded wikilink when the literal lookup finds nothing. A listing never uses the decoded spelling to choose a target. A published census can miss a new page. The exact check includes the path on disk and the Markdown extension implied by the wikilink.
+The reference gate checks exact paths before it uses `IndexResolver` for the path in a wikilink. The shared parser keeps punctuation and percent escapes in the page name. For redaction, the gate checks the URL-decoded name when the literal lookup finds nothing. It decodes the name after separating the link's anchor and alias. A listing never uses the decoded spelling to choose a target. A published census can miss a new page. The exact check includes the path on disk and the Markdown extension implied by the wikilink.
 
 A restricted listing keeps the existing lookup for bare names and literal paths. It omits a partial wikilink when the fallback finds more than one candidate. The listing uses the resolver's page spelling so a link to `Guide.md.md` still opens the companion.
 

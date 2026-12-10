@@ -9027,6 +9027,7 @@ class _ArtifactReferenceGate:
 
     def resolve(
         self, value: str, *, directory: str | None = None, single_trailing_match: bool = False,
+        decode_wikilink: bool = False,
     ) -> tuple[str, ...] | None:
         self._ensure_index()
         token, wikilink = self._unwrap(value)
@@ -9052,7 +9053,7 @@ class _ArtifactReferenceGate:
             token = paths[0]
         elif (encoded := context_refs.encoded_path(token)) is not None:
             token = unquote(encoded)
-        if not wikilink:
+        if not wikilink or decode_wikilink:
             token = unquote(token)
         token = token.replace("\\", "/").strip().strip("/")
         if not token:
@@ -9169,11 +9170,9 @@ class _ArtifactReferenceGate:
                     # replacing it tells them the item exists.
                     return token
             candidates = self.resolve(token)
-            if candidates == () and "%" in token:
+            if candidates == () and "%" in token and token.startswith("[[") and token.endswith("]]"):
                 # Redact unresolved links that used URL encoding before literal wikilink lookup was available.
-                page, wikilink = self._unwrap(token)
-                if wikilink and (decoded := unquote(page)) != page:
-                    candidates = self.resolve(f"[[{decoded}]]")
+                candidates = self.resolve(token, decode_wikilink=True)
             if candidates is None or (
                 candidates and not all(self._permits(rel) for rel in candidates)
             ):
