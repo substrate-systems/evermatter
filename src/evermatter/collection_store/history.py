@@ -803,8 +803,10 @@ class PageContext:
             original = json.loads(txn["legacy_event_json"])
             key = original.get("item_key")
             if key is not None:
-                row = self.conn.execute("SELECT row_id,item_key,row_version,payload_hash,view_path,governance_json "
-                    "FROM item_rows WHERE collection_id=? AND item_key=?", (self.manifest.collection_id, key)).fetchone()
+                row = self.conn.execute(
+                    "SELECT i.row_id,i.item_key,i.row_version,i.payload_hash,i.view_path,i.governance_json,"
+                    f"{self.history_classes} FROM item_rows i WHERE i.collection_id=? AND i.item_key=?",
+                    (self.manifest.collection_id, key)).fetchone()
                 if row is None:
                     self.unresolved = True
                     return None
