@@ -120,6 +120,10 @@ REGISTRY: dict[str, Mapped | Excluded] = {
                 "read looks a walk up by an Entity path or name the caller already holds",
                 "graph_name_mention_pass", "graph_name_mention_pass_entities"),
     **_excluded("names no page", "graph_meta", "meta", "store_meta", "store_mode", "store_mode_objects"),
+    **_excluded("class lineage: item keys, lookup keys and class tokens and no text; only the governance kernel, the "
+                "store thread and the owner's status read it, and no reader returns a row of it to a caller",
+                "sensitivity_items", "sensitivity_support", "sensitivity_names", "sensitivity_claims",
+                "sensitivity_edges", "sensitivity_work", "sensitivity_retired", "sensitivity_owed"),
     **_excluded("belongs to SQLite or to the schema migrations", "sqlite_schema", "sqlite_sequence", "alembic_version"),
     **_excluded(
         "a Records table: Records disclosure comes from the collection governance layer",

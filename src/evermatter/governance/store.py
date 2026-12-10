@@ -345,6 +345,17 @@ class GovernanceStoreBusy(request_budget.ReadBudgetExhausted):
     """A bounded read or receipt that the lock of another write on the governance store kept out."""
 
 
+class LineageUnsettled(GovernanceStoreBusy):
+    """A filtering read under a class policy while the store cannot prove sensitivity lineage for the vault.
+
+    It takes the retry outcome of `GovernanceStoreBusy`, so no route serves a partial answer in its place.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class _BoundedReadConnection(sqlite3.Connection):
     """A read connection whose lock waits together end at the read's deadline.
 

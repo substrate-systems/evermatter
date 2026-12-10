@@ -868,6 +868,8 @@ def require_write(
     if ceiling is not None and not scope_exempt and not _target_admitted(root, path, ceiling, existing=True):
         raise refused
     compiled = ceiling.compiled if ceiling is not None else policy.load(root)
+    if content is not None and compiled.class_scope_ids and path.lower().endswith(".md"):
+        _require_owner_removal(root, path, content)
 
     def admitted(target: str, **evidence) -> bool:
         try:
@@ -903,6 +905,26 @@ def require_write(
         raise refused from None
     if not admitted(path, content=content, proposed_companion=companion):
         raise refused
+
+
+def _labels(raw: bytes) -> tuple[str, ...]:
+    from .. import sensitivity_classes, vault
+
+    try:
+        frontmatter, _, _ = vault.parse_frontmatter(raw.decode("utf-8"))
+    except (UnicodeDecodeError, vault.FrontmatterError):
+        return ()  # labels that cannot be read cannot be compared; the lineage reads them as unknown
+    return sensitivity_classes.classes_of(frontmatter) if isinstance(frontmatter, dict) else ()
+
+
+def _require_owner_removal(root: Path, path: str, content: bytes) -> None:
+    """Refuse a page write that drops a class label of the stored page, unless the owner writes it."""
+    from .. import sensitivity_classes
+    from ..vault_store import read
+
+    stored = read.owned_bytes(Path(root), path)
+    if stored is not None:
+        sensitivity_classes.require_owner_removal(root, _labels(stored), _labels(content), item=path)
 
 
 def requirement_relative_path() -> str:

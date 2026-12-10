@@ -16,7 +16,7 @@ from pathlib import Path
 from sqlite3 import Connection
 
 from ..governance import page_admission, scope_sets
-from . import read, rederive
+from . import read, rederive, sensitivity_lineage
 
 #: Rows one batch derives: twice the registry pass's batch, because a stored row derives in memory from
 #: stored facts where a registry batch derives whole pages. A request then waits for one short transaction.
@@ -138,12 +138,14 @@ def _refresh(tx: Connection, root: Path, basis: scope_sets.Basis, paths: list[st
     found: set[str] = set()
     for start in range(0, len(paths), read.KEYS_PER_QUERY):
         chunk = json.dumps(paths[start:start + read.KEYS_PER_QUERY])
-        for path, sha256, simple, subject, body in tx.execute(_PAGES, (chunk, page_admission.FACTS_VERSION)).fetchall():
-            found.add(path)
-            if simple:
-                scope_sets.refresh_from_facts(tx, root, path, sha256, subject, basis)
-            else:
-                scope_sets.refresh_row(tx, root, path, body, scope_sets.parsed_page(root, path, body), basis)
+        # The rows read each page's classes in this transaction, not at another snapshot.
+        with sensitivity_lineage.reading(tx):
+            for path, sha256, simple, subject, body in tx.execute(_PAGES, (chunk, page_admission.FACTS_VERSION)).fetchall():
+                found.add(path)
+                if simple:
+                    scope_sets.refresh_from_facts(tx, root, path, sha256, subject, basis)
+                else:
+                    scope_sets.refresh_row(tx, root, path, body, scope_sets.parsed_page(root, path, body), basis)
     tx.executemany("DELETE FROM page_scope_set WHERE path = ?", [(path,) for path in paths if path not in found])
 
 

@@ -246,7 +246,7 @@ def _count(n: int, one: str, many: str | None = None) -> str:
     return f"{n} {one if n == 1 else (many or one + 's')}"
 
 
-def _state_sentences(vault_root: Path) -> list[str]:
+def _state_sentences(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> list[str]:
     """Plain sentences for what Evermatter is doing, each naming the call that acts.
 
     A producer that cannot be read says so; nothing reports zero for something it
@@ -328,6 +328,15 @@ def _state_sentences(vault_root: Path) -> list[str]:
     except Exception:  # noqa: BLE001 - same unreadable-part rule
         sentences.append("Uploads waiting to be saved could not be counted.")
 
+    if isinstance(lineage, Exception):
+        sentences.append("Whether connectors can read pages with an inherited sensitivity class could not be checked.")
+    elif lineage is not None:
+        from .vault_store import sensitivity_lineage
+
+        sentence = sensitivity_lineage.owner_sentence(lineage)
+        if sentence:
+            sentences.append(sentence)
+
     lagged = None
     try:
         from .vault_store import read as store_read
@@ -358,7 +367,8 @@ def _show(vault_root: Path, session_id: str | None) -> dict[str, Any]:
     from . import prominence
 
     applied = prominence._applied_context(None)
-    state = _state_sentences(vault_root)
+    lineage = _lineage_view(vault_root)
+    state = _state_sentences(vault_root, lineage)
     if session_id:
         note_shown(session_id, _fingerprint(vault_root))
     level = prominence.levels()[applied]["level"]
@@ -379,7 +389,19 @@ def _show(vault_root: Path, session_id: str | None) -> dict[str, Any]:
     cadence = prominence._hook_cadence_for_context(applied)
     if cadence is not None:
         reply["hook_cadence"] = cadence
+    if isinstance(lineage, dict):
+        reply["sensitivity_lineage"] = lineage
     return reply
+
+
+def _lineage_view(vault_root: Path) -> dict[str, Any] | None | Exception:
+    """The owner's lineage diagnostics; None when no rule reads a class, and the error when the read failed."""
+    try:
+        from .vault_store import sensitivity_lineage
+
+        return sensitivity_lineage.owner_view(vault_root)
+    except Exception as error:  # noqa: BLE001 - an unreadable part says so in `state`, never a zero
+        return error
 
 
 def _why_text(why: object) -> str:

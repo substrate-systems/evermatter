@@ -4401,8 +4401,16 @@ def _release_admission_identity(
         boundary = connector_boundary.admission_identity(root, who)
     except connector_boundary.BoundaryUnavailable:
         return None
+    lineage = ()
+    if policy.class_scope_ids:
+        from ..vault_store import sensitivity_lineage
+
+        # A verdict under a class policy read inherited classes, which spread without a byte of the page moving.
+        if (stamp := sensitivity_lineage.pages_stamp(root)) is None:
+            return None
+        lineage = (stamp,)
     return ("release", str(root), policy.fingerprint, grants_hash, who.audience_id,
-            purpose, boundary, tombstones)
+            purpose, boundary, tombstones, *lineage)
 
 
 def _freeze_identity_value(value: Any) -> Any:
@@ -9748,8 +9756,11 @@ def path_levels(vault_root: Path, basis: ReleaseBasis, rel_paths: Iterable[str])
     """
     root = Path(vault_root)
     levels: dict[str, int] = {}
+    paths = list(rel_paths)
     with release_decision_context(root):
-        for rel_path in rel_paths:
+        # One lineage read for the set; each page's decision then finds its classes in the request memo.
+        membership_module.prefetch_classes(root, paths, basis.policy)
+        for rel_path in paths:
             decision = _decide_path(
                 root, rel_path, policy=basis.policy, principal=basis.who, audience=basis.who.audience_id,
                 purpose=basis.purpose, grants_hash=basis.grants_hash,

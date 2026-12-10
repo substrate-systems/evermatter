@@ -19,11 +19,12 @@ import logging
 import sqlite3
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .. import find_corpus, layout, state_paths
 from ..find_types import ParsedPage
+from ..vault_store import sensitivity_lineage
 from . import connector_boundary, membership, page_admission, policy, raw_protection, trusted_views
 
 log = logging.getLogger(__name__)
@@ -179,7 +180,8 @@ def _derive(
     try:
         if parents:
             return _inheriting_row(conn, root, parents[0], page, raw, basis.policy)
-        subject = membership.markdown_subject(page)
+        classes = membership.effective_classes(root, path, basis.policy, hashlib.sha256(raw).hexdigest())
+        subject = replace(membership.markdown_subject(page), sensitivity=classes)
         return _Row(RESOLVED, membership.evaluate_subject(root, subject, basis.policy))
     except membership.MembershipUnresolved:
         return _Row(UNRESOLVED, None)
@@ -191,10 +193,12 @@ def _write_row(conn: sqlite3.Connection, path: str, sha256: str, row: _Row, basi
     if row.scope_ids is not None:
         set_id, text = _set_id(row.scope_ids)
         conn.execute("INSERT OR IGNORE INTO scope_set(scope_set_id, scope_ids) VALUES (?, ?)", (set_id, text))
+    # Only a class policy reads lineage into the set, so only its rows record the generation they read (doctor's check).
+    generation = sensitivity_lineage.generation(conn, path) if basis.policy.class_scope_ids else None
     conn.execute(
         "INSERT OR REPLACE INTO page_scope_set(path, sha256, epoch, state, scope_set_id, inherit_path, "
-        "inherit_sha256, sensitivity_generation) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
-        (path, sha256, basis.epoch, row.state, set_id, row.inherit_path, row.inherit_sha256),
+        "inherit_sha256, sensitivity_generation) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (path, sha256, basis.epoch, row.state, set_id, row.inherit_path, row.inherit_sha256, generation),
     )
 
 
@@ -294,7 +298,8 @@ def refresh_from_facts(
     unresolved until the page's own derivation writes its facts anew.
     """
     try:
-        subject = page_admission.decode_subject(subject_text, path)
+        classes = membership.effective_classes(root, path, basis.policy, sha256)
+        subject = page_admission.decode_subject(subject_text, path, classes)
         row = _Row(RESOLVED, membership.evaluate_subject(root, subject, basis.policy))
     except membership.MembershipUnresolved:
         row = _Row(UNRESOLVED, None)

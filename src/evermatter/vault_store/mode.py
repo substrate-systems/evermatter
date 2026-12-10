@@ -247,6 +247,7 @@ STORE_FIGURES = (
     "name_changes_failed",
     "unit_anchors",
     "case_twins",
+    "sensitivity_lineage",
     "wal",
     "collection_import",
 )
@@ -331,7 +332,7 @@ def _reason(error: Exception) -> str:
 
 def _store_figures(vault_root: Path) -> dict:
     from ..collection_store import served_import
-    from . import derivation, read, rederive, unit_anchors, wal_record
+    from . import derivation, read, rederive, sensitivity_lineage, unit_anchors, wal_record
 
     reader, _ = connection._open_read_only(
         connection.store_path(vault_root), connection.BUSY_TIMEOUT_MS
@@ -376,6 +377,7 @@ def _store_figures(vault_root: Path) -> dict:
         )
         # Counted at this call, from the stored case keys, as of their last refresh (``case_twin_figure``).
         twins = case_twin_figure(reader) if "store_path_keys" in present else UNKNOWN
+        lineage = sensitivity_lineage.figures(reader)
     return {
         "revision": revision,
         "release": release,
@@ -401,6 +403,8 @@ def _store_figures(vault_root: Path) -> dict:
         "unowned_rows_as_of": unowned.get("at"),
         "unit_anchors": anchors,
         "case_twins": twins,
+        # Whether the store can prove each item's sensitivity classes, and what it cannot prove, by cause.
+        "sensitivity_lineage": lineage,
         "wal": wal,
         "collection_import": served_import.status(vault_root),
     }

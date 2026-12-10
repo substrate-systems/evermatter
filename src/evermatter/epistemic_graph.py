@@ -2593,6 +2593,11 @@ def _dependency_lookup_keys(raw_target: str) -> set[str]:
     return keys
 
 
+def dependency_lookup_keys(raw_target: str) -> set[str]:
+    """The conservative lookup keys of one authored target, as the dependency index keys it."""
+    return _dependency_lookup_keys(raw_target)
+
+
 def name_mention_dependency_key(name: str) -> str:
     return f"{relation_registry.NAME_MENTION_ORIGIN}:{entity_recurrence.identity_key(name)}"
 
@@ -16489,6 +16494,11 @@ def _body_wikilink_observations(
     return out
 
 
+def frontmatter_links(value: Any) -> list[str]:
+    """The link targets that a frontmatter value names, as the graph reads a bound field."""
+    return _frontmatter_links(value)
+
+
 def _frontmatter_links(value: Any) -> list[str]:
     out: list[str] = []
     if value is None:
@@ -16711,6 +16721,11 @@ def _target_kind(
 
 def _file_key(rel_path: str) -> str:
     return f"file:{_page_rel(rel_path)}"
+
+
+def page_file_key(rel_path: str) -> str:
+    """The graph key of the page at `rel_path`, as an edge's source or target names it."""
+    return _file_key(rel_path)
 
 
 def _name_mentions_page(

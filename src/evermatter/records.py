@@ -273,22 +273,25 @@ def validate_new_row(
 
 def _registered_classes(
     root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any],
-    stored: Mapping[str, Any] | None = None,
+    stored: Mapping[str, Any] | None = None, *, deleted: bool = False,
 ) -> Mapping[str, Any]:
     """The row with its own `sensitivity` classes in canonical form, or a refusal naming the registered keys.
 
     Every collection, file or store, takes the same check that a page capture applies, so a row never keeps a
     class that a policy would read as unclassified. An update passes the `stored` row, so the row keeps a
-    deprecated class it already carries and cannot add one.
+    deprecated class it already carries and cannot add one. `deleted` says that the update deletes the field.
     """
     from . import sensitivity_classes
     from .collection_store import governance
 
     own = governance._own_classes(manifest.schema, values)
-    if not own:
-        return values
     try:
         carried = governance._own_classes(manifest.schema, stored) if stored is not None else ()
+        if carried and (deleted or governance.SENSITIVITY in values):
+            # An update that names or deletes the field replaces it; one that leaves it out keeps the stored classes.
+            sensitivity_classes.require_owner_removal(root, carried, own, item="this record")
+        if not own:
+            return values
         canonical = sensitivity_classes.validated(root, own, carried)
     except sensitivity_classes.SensitivityError as error:
         issue = {"field": governance.SENSITIVITY, "code": error.code, "reason": error.reason}
@@ -1974,7 +1977,10 @@ def _file_update_target(
     if len(matches) != 1 or matches[0].ambiguous:
         raise collections.CollectionError("AMBIGUOUS_RECORD", "record key is ambiguous")
     record = matches[0]
-    changes = _registered_classes(root, manifest, changes, record.values)
+    from . import sensitivity_classes
+
+    changes = _registered_classes(
+        root, manifest, changes, record.values, deleted=sensitivity_classes.FIELD in delete_fields)
     final_values = dict(record.values)
     for name in delete_fields:
         final_values.pop(name, None)

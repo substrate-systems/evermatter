@@ -2046,7 +2046,7 @@ class StoreServer:
         # When each maintenance tick is next due; between two requests the most overdue one runs.
         self._ticks = {
             "create": 0.0, "import": 0.0, "backfill": 0.0, "views": 0.0, "derived": 0.0,
-            "registry": 0.0, "anchors": 0.0, "scopes": 0.0,
+            "registry": 0.0, "anchors": 0.0, "scopes": 0.0, "lineage": 0.0,
         }
         self._scope_retry = None  # when the scope-set pass next tries its unresolved rows, made at its first tick
         self._served_at = 0.0  # when the store thread last finished a request
@@ -2661,6 +2661,10 @@ class StoreServer:
                 fields["refused"] = 1
                 from ..governance import store as governance_store
 
+                if isinstance(error, governance_store.LineageUnsettled):
+                    raise connection.readers_busy(
+                        "the store is still deciding which items inherit a sensitivity class "
+                        f"({error.reason}); send the same read again in a moment") from None
                 if isinstance(error, governance_store.GovernanceStoreBusy):
                     raise connection.governance_store_busy() from None
                 if deadline is not None:
@@ -4535,6 +4539,39 @@ class StoreServer:
         # Rows that stayed unresolved wait for their own delay, which may fall due before the next look at the epoch.
         retry = self._scope_retry
         return min(SCOPES_IDLE_SECONDS, retry.wait(time.monotonic())) if retry.due else SCOPES_IDLE_SECONDS
+
+    def _lineage_tick(self):
+        """Derive the sensitivity lineage that commits left owed: page debt, Records rows and rechecks.
+
+        The job is ``vault_store.sensitivity_lineage``: one bounded transaction per tick, never while an intent is
+        due, so a saved page's own derivation writes its lineage first. A plain read decides first, so a tick with
+        nothing to do opens no writer.
+        """
+        from ..governance import policy, principal
+        from ..vault_store import derivation, rederive, sensitivity_lineage
+        from ..vault_store import mode as store_mode
+        from .preview import preview_store
+
+        if self.runtime is None or self._idle_released():
+            return SCOPES_IDLE_SECONDS
+        try:
+            if not store_mode.store_mode_for_reads(self.root):
+                return IMPORT_RETRY_SECONDS
+            with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+                outcome = sensitivity_lineage.pending(reader, self.root)
+                if outcome == rederive.READY and derivation.due(reader):
+                    # Committed pages derive first, and their derivation writes their lineage.
+                    outcome = rederive.WAITING
+            if outcome == rederive.READY:
+                # Derived rows only, so the batch holds no vault boundary, as a drain does.
+                with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+                      state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
+                      derivation.scope(self.root)):
+                    outcome = sensitivity_lineage.settle(self.root, writer)
+        except Exception:  # noqa: BLE001 - a refused batch leaves the debt rows, and a later tick retries
+            logger.warning("the sensitivity lineage of the vault store could not advance; retrying later", exc_info=True)
+            return IMPORT_RETRY_SECONDS
+        return {rederive.ADVANCED: 0.0, rederive.WAITING: DERIVED_RETRY_SECONDS}.get(outcome, SCOPES_IDLE_SECONDS)
 
     def _aside(self):
         """Whether background work ends after its current batch or window, which only frees the store sooner.

@@ -155,8 +155,20 @@ class AdmittedView:
                 fill = None if basis.filtering else egress.LEVEL_FULL
             levels: dict[str, int] = {}
             over: dict[str, int] = {}
+            if fill is None and basis.policy.class_scope_ids:
+                from ..vault_store import sensitivity_lineage
+
+                # The stored scope sets read stored lineage; what a pending change may grow is withheld past them.
+                lineage = sensitivity_lineage.request_gate(self._root)
+                if lineage.overlay.unsettled is not None:
+                    lineage.refuse()
+                    fill = egress.DISCLOSURE_MIN
+                else:
+                    over = dict.fromkeys(
+                        (key for key in lineage.overlay.withheld if not key.startswith("/")), egress.DISCLOSURE_MIN,
+                    )
             if fill is None:
-                over = self._exceptions(conn, basis)
+                over = {**self._exceptions(conn, basis), **over}
                 # Each set's text is its identity's preimage (`scope_sets._set_id`); sets are deduplicated across pages.
                 levels = {
                     set_id: egress.scope_set_level(basis, frozenset(json.loads(text)))
@@ -231,8 +243,10 @@ class AdmittedView:
         self.require_built()
         return self._over
 
-    def stale_level(self, path: str, subject: str) -> int:
+    def stale_level(self, path: str, subject: str, classes: str | None) -> int:
         """The release level of a simple page whose row is stale, from the stored `subject` under the current policy (D4).
+
+        `classes` is the JSON array of the page's proven effective classes, or None when the store cannot prove them.
 
         The policy and the header come from this view and never from a request memo, so a worker thread of the
         request takes the route as the request's own thread does. A subject that does not decode, or whose
@@ -250,10 +264,12 @@ class AdmittedView:
         if header is None:
             with state_paths.pinned_lookups(self._lookups):
                 header = self._header = page_admission.scope_header(self._root, basis.policy)
-        scopes = page_admission.kept_scopes(self._root, header, path, subject)
+        # Only a class policy reads the classes, so any other policy keys every page as unclassified.
+        held = () if not basis.policy.class_scope_ids else None if classes is None else tuple(sorted(json.loads(classes)))
+        scopes = page_admission.kept_scopes(self._root, header, path, subject, classes=held)
         if scopes is page_admission.UNKNOWN:
             with state_paths.pinned_lookups(self._lookups):
-                scopes = page_admission.subject_scopes(self._root, basis.policy, header, path, subject)
+                scopes = page_admission.subject_scopes(self._root, basis.policy, header, path, subject, classes=held)
         if scopes is None:
             return egress.DISCLOSURE_MIN
         level = self._stale_levels.get(scopes)

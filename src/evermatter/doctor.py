@@ -1457,6 +1457,61 @@ def _check_store_case_twins(vault_root: Path | None) -> DoctorCheck | None:
     )
 
 
+def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
+    """Compare stored sensitivity lineage with a fresh derivation; None when no policy scope reads a class.
+
+    A fresh derivation reads every stored page, so only a vault whose policy selects by class pays for it.
+    """
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from .governance import policy
+    from .vault_store import mode, sensitivity_lineage
+
+    try:
+        if not policy.load(vault_root).class_scope_ids:
+            return None
+        in_store_mode, unreadable = mode.store_mode_or_unreadable(vault_root)
+        if unreadable is not None or not in_store_mode:
+            return None  # the vault store checks in this report name an unreadable store
+        found = sensitivity_lineage.compare_with_fresh(vault_root)
+    except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
+        return _check(
+            "governance.sensitivity", "warn",
+            f"Stored sensitivity lineage could not be compared with a fresh derivation "
+            f"({getattr(error, 'code', type(error).__name__)}).",
+            "Fix the store failure that the vault store checks in this report name, then run doctor again.",
+        )
+    if found["state"] == "absent":
+        return _check(
+            "governance.sensitivity", "warn",
+            "The store keeps no sensitivity lineage yet, so connectors under the policy's class scopes are refused.",
+            "Restart the service on this build; the store derives lineage when it starts.",
+        )
+    if found["missing_count"]:
+        shown = "; ".join(f"{entry['item']} ({', '.join(entry['classes'])})" for entry in found["missing"])
+        return _check(
+            "governance.sensitivity", "fail",
+            f"{found['missing_count']} item(s) lack a sensitivity class that a fresh derivation gives them: {shown}.",
+            "Report this as a defect with this check's details: a filtered connector may read these items.",
+            details=found,
+        )
+    if found["extra_count"] and not found["changes_waiting"]:
+        return _check(
+            "governance.sensitivity", "warn",
+            f"{found['extra_count']} item(s) hold a sensitivity class that a fresh derivation does not give them, "
+            "and no recheck is waiting to remove it.",
+            "Report this as a defect. These items are withheld more than they need to be; nothing is disclosed.",
+            details=found,
+        )
+    waiting = f"; {found['behind']} item(s) wait for the store thread" if found["behind"] else ""
+    return _check(
+        "governance.sensitivity", "pass",
+        f"Stored sensitivity lineage holds every class that a fresh derivation gives {found['compared']} "
+        f"item(s){waiting}.",
+        details=found,
+    )
+
+
 def _check_graph_sync_state(vault_root: Path | None) -> DoctorCheck:
     """graph_sync epoch health: whether the derived graph is servable.
 
@@ -5071,6 +5126,9 @@ def _doctor_report(
     store_case_twins = _check_store_case_twins(vault_root)
     if store_case_twins is not None:
         checks.append(store_case_twins)
+    sensitivity_lineage = _check_sensitivity_lineage(vault_root)
+    if sensitivity_lineage is not None:
+        checks.append(sensitivity_lineage)
     runtime_processes = _check_runtime_processes()
     if runtime_processes is not None:
         checks.append(runtime_processes)

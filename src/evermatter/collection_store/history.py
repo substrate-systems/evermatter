@@ -694,6 +694,7 @@ class PageContext:
 
     def __init__(self, conn, root, manifest, *, cache=None, through=None):
         from ..governance import membership
+        from ..vault_store import sensitivity_lineage
         from . import governance
 
         self.conn, self.root, self.manifest, self.cache = conn, root, manifest, cache
@@ -711,8 +712,14 @@ class PageContext:
          self.make, raw, version, digest) = governance.subject_factory(conn, manifest.collection_id, "unbound")
         self.manifest_subject = self.make(self.path, None, self.path, "collection", raw, version, digest, "manifest")
         basis = self.manifest_subject.basis
+        # An event shows a row's earlier versions, so it reads the classes they held too (the history companion).
+        self.history_classes = (sensitivity_lineage.row_classes_sql("i.row_id")
+                                if sensitivity_lineage.owner_tables_present(conn) else "NULL")
+        # A window keeps decisions that a row's inherited classes made, which move without a row write.
+        rows_stamp = sensitivity_lineage.stamp(conn, sensitivity_lineage.ROWS_STAMP + manifest.collection_id)
         self.epoch = (self.path, self.source, self.layout, self.view_mode, version, digest,
-                      basis.type_name, basis.type_version, basis.declaration_hash, basis.default_audience, found.key)
+                      basis.type_name, basis.type_version, basis.declaration_hash, basis.default_audience, found.key,
+                      rows_stamp)
         self.subjects, self.windows, self.reader_sets = OrderedDict(), OrderedDict(), OrderedDict()
         self.unresolved = False
         if cache is not None:
@@ -737,9 +744,10 @@ class PageContext:
         return readers
 
     def _subject(self, row):
+        from ..vault_store import sensitivity_lineage
         from . import governance
 
-        row_id, key, version, digest, view_path, raw = row
+        row_id, key, version, digest, view_path, raw, classes = row
         if row_id in self.subjects:
             self.subjects.move_to_end(row_id)
             return self.subjects[row_id]
@@ -748,7 +756,8 @@ class PageContext:
             raise ValueError("canonical row project differs from its manifest")
         path = self.path if self.view_mode == "summary" else self.source if self.layout == "markdown-log" else view_path
         subject = self.make(governance.row_prefix(self.declared.item_type, self.manifest.collection_id) + key,
-                            row_id, path, self.declared.item_type, raw, version, digest, "row")
+                            row_id, path, self.declared.item_type, raw, version, digest, "row",
+                            classes=sensitivity_lineage.decoded(classes))
         self.subjects[row_id] = subject
         while len(self.subjects) > 128:
             self.subjects.popitem(last=False)
@@ -825,7 +834,8 @@ class PageContext:
         while batch := list(islice(iterator, 64)):
             effects = {}
             for row in self.conn.execute(
-                "SELECT e.txn_id,i.row_id,i.item_key,i.row_version,i.payload_hash,i.view_path,i.governance_json "
+                "SELECT e.txn_id,i.row_id,i.item_key,i.row_version,i.payload_hash,i.view_path,i.governance_json,"
+                f"{self.history_classes} "
                 "FROM audit_effects e LEFT JOIN item_rows i ON i.row_id=e.row_id "
                 "WHERE e.txn_id IN (SELECT value FROM json_each(?)) ORDER BY e.txn_id,e.ordinal",
                 (json.dumps([txn["txn_id"] for txn in batch]),),
