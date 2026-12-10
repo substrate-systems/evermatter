@@ -742,6 +742,72 @@ async def test_rest_on_local_ingress_does_not_need_the_rest_key_configured(
 
 
 @pytest.mark.anyio
+async def test_signed_rest_withholds_a_settlement_refusal_after_issuer_failure(
+    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from evermatter import auth_sessions, write_intake, write_intake_redeem, writer_lease
+
+    identifier = "c" * 32
+    ref = write_intake.ref_for(identifier)
+    prepare_outage = issuer_unreadable = seeded = False
+    revalidate = auth_sessions.origin_login_state_sync
+    reaches = write_intake_redeem.reaches
+    invoke = writer_lease.invoke_command
+
+    def authority(who, *, require_owner=False):
+        if issuer_unreadable and require_owner:
+            return auth_sessions.OriginLogin.UNREADABLE
+        return revalidate(who, require_owner=require_owner)
+
+    def check_reach(*args, **kwargs):
+        nonlocal issuer_unreadable
+        permitted = reaches(*args, **kwargs)
+        if prepare_outage:
+            issuer_unreadable = True
+        return permitted
+
+    def seed_and_settle(command, vault, *args, **kwargs):
+        nonlocal seeded
+        if command.name == "triage_memory" and not seeded:
+            caller = principal_module.effective_principal()
+            with write_intake._write(vault, create=True) as database:
+                database.execute(
+                    "INSERT INTO intake (id, command, principal, state, kept_custody, error_code, "
+                    "accepted_at, updated_at, next_attempt_at) VALUES (?, 'remember', ?, 'kept', 1, 'SCHEMA_ENUM', 1, 1, 1)",
+                    (identifier, json.dumps(write_intake.principal_record(caller))),
+                )
+            seeded = True
+        return invoke(command, vault, *args, **kwargs)
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", authority)
+    monkeypatch.setattr(write_intake_redeem, "reaches", check_reach)
+    monkeypatch.setattr(writer_lease, "invoke_command", seed_and_settle)
+
+    async with _real_doors(real_worker) as doors:
+        headers = {"authorization": f"Bearer {real_worker.local_token}"}
+
+        async def settle(selected):
+            response = await doors.local.post("/api/triage_memory", headers=headers, json={
+                "ref": selected, "action": "settle", "outcome": "superseded", "why": "Check the earlier save.",
+            })
+            assert selected not in response.text
+            return {key: value for key, value in response.json()["error"].items() if key != "request_id"}
+
+        assert (await settle(ref))["code"] == "KEPT_SAVE_NOT_UNKNOWN"
+        missing_ref = write_intake.ref_for("f" * 32)
+        assert (await settle(missing_ref))["code"] == "QUEUED_WRITE_NOT_FOUND"
+        prepare_outage = True
+        existing = await settle(ref)
+        assert issuer_unreadable
+        issuer_unreadable = False
+        missing = await settle(missing_ref)
+        assert existing == missing
+        assert missing["code"] == "AUTHORIZATION_SESSION_UNAVAILABLE"
+
+
+@pytest.mark.anyio
 async def test_signed_rest_checks_receipt_authority_at_delivery(
     real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
