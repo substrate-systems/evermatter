@@ -214,8 +214,12 @@ def backup_main(argv: list[str]) -> int:
     cloud_grant.check_repository(operation="backup", cell_id=cell_id)
     try:
         from .vault import _is_vault
+        from .vault_store import readonly
 
-        is_vault = _is_vault(DATA / "vault")
+        # The Job mounts the stopped cell's volume, or the hold's clone, read-only, and nothing writes it. The live
+        # store reader cannot open a store there, so a vault whose sentinel only its store holds failed the check.
+        with readonly.clone_reads():
+            is_vault = _is_vault(DATA / "vault")
     except Exception:  # noqa: BLE001 -- a check that cannot run says nothing about the volume.
         return _fail("BACKUP_VAULT_CHECK_FAILED")
     if not is_vault:
