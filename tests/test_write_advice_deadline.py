@@ -19,7 +19,9 @@ class _Advice:
         return None
 
     def inside(self) -> dict[str, object]:
-        self.calls.append(self.name)
+        self.calls.append(self.name + ":first")
+        write_advice.stop_at_deadline()
+        self.calls.append(self.name + ":second")
         return {"note": self.name}
 
     def due(self) -> dict[str, object]:
@@ -33,7 +35,7 @@ def _run(tmp_path: Path, calls: list[str]) -> write_advice.Run:
     return write_advice.Run(collector, {})
 
 
-def test_advice_that_has_not_started_at_the_deadline_is_marked_unavailable(tmp_path: Path) -> None:
+def test_advice_stops_after_its_first_step_at_the_deadline_and_is_marked_unavailable(tmp_path: Path) -> None:
     calls: list[str] = []
     run = _run(tmp_path, calls)
     token = request_budget.set_current(request_budget.RequestBudget(seconds=0))
@@ -42,8 +44,9 @@ def test_advice_that_has_not_started_at_the_deadline_is_marked_unavailable(tmp_p
     finally:
         request_budget.reset_current(token)
 
-    assert calls == []
+    assert calls == ["a:first", "b:first"]
     assert run.inside_failed is True
+    assert run.inside_blocks == {}
 
 
 def test_advice_inside_its_budget_runs_every_entry(tmp_path: Path) -> None:
@@ -55,7 +58,7 @@ def test_advice_inside_its_budget_runs_every_entry(tmp_path: Path) -> None:
     finally:
         request_budget.reset_current(token)
 
-    assert calls == ["a", "b"]
+    assert calls == ["a:first", "a:second", "b:first", "b:second"]
     assert run.inside_failed is False
 
 
@@ -67,3 +70,27 @@ def test_a_step_between_advice_parts_stops_at_the_deadline() -> None:
     finally:
         request_budget.reset_current(token)
     write_advice.stop_at_deadline()
+
+
+def test_a_page_advice_past_the_deadline_keeps_its_first_step_and_skips_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first step can append the ownership item of a created page, so it must run; the reads after it must not."""
+    from evermatter import capture_sweep, semantic_writes
+
+    ran: list[str] = []
+    monkeypatch.setattr(semantic_writes, "_structure_suggestion", lambda *a, **k: ran.append("structure"))
+    monkeypatch.setattr(semantic_writes, "_routing_outcome", lambda *a, **k: ran.append("routing"))
+    monkeypatch.setattr(capture_sweep, "advisory", lambda *a, **k: ran.append("sweep"))
+    advice = semantic_writes._PageAdvice(
+        vault_root=tmp_path, state=None, corpus=None, record=None, previous=None, referent_previous=None,
+        created=True,
+    )
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=0))
+    try:
+        with pytest.raises(write_advice.AdviceSkipped):
+            advice.inside()
+    finally:
+        request_budget.reset_current(token)
+
+    assert ran == ["structure"]
