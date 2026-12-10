@@ -325,7 +325,7 @@ def test_a_source_preview_that_refuses_after_its_stop_ends_interrupted(server, v
     }
 
 
-def test_a_source_preview_claim_does_not_wait_for_a_busy_job_store(server, vault):
+def test_a_source_preview_claim_on_a_held_job_store_answers_busy_within_its_budget(server, vault):
     def unexpected_build(_stop):
         pytest.fail("the busy store must leave the worker unstarted")
 

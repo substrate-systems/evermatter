@@ -185,7 +185,6 @@ def test_two_held_saves_each_give_up_on_their_own_wait(monkeypatch: pytest.Monke
     assert wait.held_for(second) == 50
 
 
-
 def test_a_held_save_whose_attempts_are_far_apart_still_gives_up_after_the_head_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
