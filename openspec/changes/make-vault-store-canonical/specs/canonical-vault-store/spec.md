@@ -502,7 +502,7 @@ In store mode, knowledge writes SHALL take the collection store's writer lease a
 - **AND** a knowledge write runs only after the writer holds the lease and has migrated the store
 
 ### Requirement: Store mode admits no enrolled governance catalog
-Store mode SHALL admit no vault whose governance store is at schema v4, which holds an enrolled catalog, or newer: `store-mode migrate` SHALL refuse it at its preflight and a store-mode start SHALL refuse to serve it, each with `VAULT_STORE_GOVERNANCE_CATALOG`. A store locked past the read's wait SHALL refuse both with `VAULT_STORE_GOVERNANCE_BUSY`. No store-mode write SHALL prepare or publish a catalog, and the `governance-schema` migration commands SHALL refuse a store-mode vault.
+Store mode SHALL admit no vault whose governance store is at schema v4 or newer: `store-mode migrate` and a store-mode start SHALL refuse it with `VAULT_STORE_GOVERNANCE_CATALOG`, and a store locked past the read's wait with the retryable `VAULT_STORE_GOVERNANCE_BUSY`. A store-mode write SHALL prepare and publish no catalog, except on a store that reached v4 after the start (design D8). The `governance-schema` migration commands SHALL refuse a store-mode vault.
 
 #### Scenario: The migration refuses a vault with an enrolled catalog
 - **WHEN** an owner runs `store-mode migrate --apply` on a file-mode vault whose governance store is at schema v4
@@ -517,7 +517,7 @@ Store mode SHALL admit no vault whose governance store is at schema v4, which ho
 #### Scenario: A start refuses a governance store at a newer schema
 - **WHEN** the service starts on a store-mode vault whose governance store is at a schema newer than the release reads
 - **THEN** the start refuses with `VAULT_STORE_GOVERNANCE_CATALOG`
-- **AND** the refusal names the release that wrote the store and `store-mode rollback`
+- **AND** the refusal tells the owner to start the release that wrote the store, or to run `store-mode rollback`
 
 #### Scenario: A start refuses a governance store that a lock keeps unreadable
 - **WHEN** the service starts on a store-mode vault whose governance store a lock keeps unreadable past the read's wait

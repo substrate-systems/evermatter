@@ -559,11 +559,6 @@ def authorization_session_schema_version(vault_root: Path) -> int | None:
         if _locked_out(error):
             raise GovernanceStoreContended from None
         raise GovernanceStoreUnreadable from None
-    except OpError as error:
-        # The identity guard held past the mutation timeout; any other OpError keeps its own route.
-        if error.code == "MUTATION_BUSY":
-            raise GovernanceStoreContended from None
-        raise
     except (OSError, RuntimeError):
         raise GovernanceStoreUnreadable from None
     finally:
