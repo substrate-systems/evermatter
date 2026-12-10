@@ -1831,8 +1831,8 @@ class Rehearsal:
                     rig.child, _PATH_VARIANTS_CHILD, None, args.long_step_seconds
                 )
                 entry["detail"] = merged
-                # An emptied spelling the merge could not remove is no split; a split left (a folder
-                # pair, file-name twins or a pair the merge refuses) still fails the migration.
+                # An emptied spelling the merge could not remove is no split. Any split left fails
+                # this step, though the migration refuses only the pairs that differ by case alone.
                 if merged["splits_left"]:
                     raise RuntimeError(f"the merge left case splits it could not merge: {merged}")
         with self.step("build the sidecars: exomem maintain --reconcile", fatal=True):
