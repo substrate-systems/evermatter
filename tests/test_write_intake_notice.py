@@ -869,7 +869,7 @@ def test_a_queued_save_whose_outcome_is_not_known_names_the_read_first_and_its_d
     with request_scope(sender):
         prepared = write_intake_settle.prepare(vault, failed["ref"], "dismiss", None, "the save landed")
 
-    assert "do not send it again on your own" in named and "settle it as superseded" in named
+    assert "Wait for their next message" in named and "settle the earlier save as superseded" in named
     assert "settle it in review" not in named
     assert "whose outcome is not known" in prepared["for_the_person"]
     assert "did not save" not in prepared["for_the_person"]
@@ -934,7 +934,7 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
     assert "Correct it and send it again" in said["Refused note"]
     assert write_intake_settle.DISMISSAL_OFFER in said["Refused note"]
     # An unmarked unknown row reads as read-first: the agent sends nothing until the person has heard what it holds.
-    assert "do not send it again on your own" in said["Unconfirmed note"]
+    assert "Wait for their next message" in said["Unconfirmed note"]
     assert "Correct it" not in said["Unconfirmed note"]
     assert not any(word in line for line in said.values() for word in ("SCHEMA_ENUM", "remember", refused, unconfirmed))
     for ref in (refused, unconfirmed):

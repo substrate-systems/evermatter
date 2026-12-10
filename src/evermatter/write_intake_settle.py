@@ -57,19 +57,25 @@ NEXT_STEP = (
     ("If it holds this save, settle it as landed with {call}.", True),
     ("If it does not, send the same call again, unchanged.", False),
 )
+#: Read-first replies require a new message after the person hears what the target holds.
+READ_FIRST_CONFIRMATION = (
+    ("If the change is absent, end your reply after telling the person what you found. Wait for their next message.", False),
+    ("If that new message asks for the change again or says to drop it, first settle the earlier save as superseded "
+     "with {call}.", True),
+    ("Send the change once only if that new message asks for it again.", False),
+)
 #: The line of a read-first save, whose target may have changed after it (decision 3): the person decides.
 READ_FIRST_STEP = (
-    ("{title} may have changed after this save, so do not send it again on your own.", False),
+    ("{title} may have changed after this save.", False),
     ("Read {title} and tell the person what it holds now.", False),
     ("If it holds this save, settle it as landed with {call}.", True),
-    ("If not, settle it as superseded with {call}.", True),
-    ("If the person still wants the change, send it after that.", False),
+    *READ_FIRST_CONFIRMATION,
 )
 #: The answer to an identical call that a read-first save holds within its window (decision 3). It runs nothing.
 HELD_READ_FIRST = (
     "Not sent again: {title} may have changed after an identical save that was never confirmed.",
     "Read {title} and tell the person what it holds now.",
-    "If they still want this change, settle the earlier save as superseded with {call}, then send it again.",
+    *(text for text, _ in READ_FIRST_CONFIRMATION),
 )
 #: The agent's sentence when a call that ran may have added content a second time (decision 6).
 SECOND_COPY = (
@@ -380,8 +386,8 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
     if outcome == LANDED:
         summary = "Settled: the save landed, so its entry is closed."
     else:
-        summary = ("Settled as superseded: the earlier save leaves the open saves and is not sent again. If the "
-                   "person still wants the change, send it now.")
+        summary = ("Settled as superseded: the earlier save leaves the open saves. Send the change once only if the "
+                   "person asked for it again after you told them what the target holds.")
     return {"user_summary": summary, "settled": {"ref": ref, "outcome": outcome}}
 
 

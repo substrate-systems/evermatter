@@ -1986,7 +1986,7 @@ def test_a_status_save_whose_record_changed_after_it_holds_its_identical_call_an
     (row,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]
     assert row["status"] == "blocked"
     step = _next_step_of(_send(_command("remember"), vault, _remember_kwargs(vault, 990)), ref)
-    assert "do not send it again on your own" in step and "send the same call again" not in step
+    assert "Wait for their next message" in step and "send the same call again" not in step
 
     wall = time.time
     monkeypatch.setattr(time, "time", lambda: wall() + 700)
@@ -2079,7 +2079,7 @@ def test_an_observation_edit_by_unit_reference_that_ended_unknown_is_read_first(
 
     step = _next_step_of(_send(_command("remember"), vault, _remember_kwargs(vault, 991)), ref)
 
-    assert "do not send it again on your own" in step and "send the same call again" not in step
+    assert "Wait for their next message" in step and "send the same call again" not in step
 
 
 def test_an_observation_edit_by_versioned_unit_id_that_ended_unknown_keeps_its_resend_step(

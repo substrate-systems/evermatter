@@ -120,8 +120,9 @@ A read-first row counts once, in the not-confirmed group.
 
 **What a read-first save does.**
 
-- Its line tells the agent the person's route: "<title> may have changed after this save, so do not send it again on your own. Read <title> and tell the person what it holds now. If it holds this save, settle it as landed with <call>. If not, settle it as superseded with <call>. If the person still wants the change, send it after that."
-- For the call's retry window from `read_first_at`, an identical call runs nothing. The window is 600 s for an implicit key and 24 h for an explicit one. The call answers: "Not sent again: <title> may have changed after an identical save that was never confirmed. Read <title> and tell the person what it holds now. If they still want this change, settle the earlier save as superseded with <call>, then send it again."
+- The agent reads the target and tells the person what it holds. It settles the earlier save as `landed` if the change is present.
+- If the change is absent, the agent ends the reply and waits for the person's next message. If they ask again or say to drop it, the agent settles the earlier save as `superseded`. The agent sends the change once only when that new message asks for it.
+- For the call's retry window from `read_first_at`, an identical call runs nothing. The window is 600 s for an implicit key and 24 h for an explicit one. Its reply starts with "Not sent again" and gives the same read-first instructions.
 - A `superseded` settlement ends the window, so the change that the person asked for again runs instead of looping. That route works for every effect. A call that states the current version would also run, as a different call, but `replace_memory` and a create have no version to state.
 - After the window, the identical call runs as a new save, as an identical call to an applied save does after its own window.
 
@@ -129,7 +130,7 @@ The critic's case runs like this:
 
 1. A queued save sets a record's status to done and ends unknown.
 2. A later save of another login sets the status to blocked. Its settlement marks the done save.
-3. The done save's line says not to send it again. The agent reads blocked and tells the person, then settles the done save as superseded.
+3. The agent reads blocked and tells the person. If they ask for done again or say to drop it, the agent settles the done save as superseded.
 4. An identical done call before that settlement, within the window, runs nothing. The status stays blocked.
 
 What can still overwrite: a rebuilt call, or an identical call after the window or after a `superseded` settlement, of an update whose target changed where Evermatter did not see it. No line asks for either without the person.

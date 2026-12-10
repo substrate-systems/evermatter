@@ -122,7 +122,7 @@ A save whose effect is unknown SHALL be read-first when a later save of any scop
 - **AND** the same done call arrives within its retry window
 - **THEN** no write runs and the status stays blocked
 - **AND** the reply tells the agent to read the record and to tell the person what it holds now
-- **AND** it says that a change that the person still wants goes after the earlier save is settled as superseded
+- **AND** it tells the agent to end the reply and wait for the person to ask again before settling as superseded and sending the change once
 - **AND** the save notice names the done save without a step that sends it again
 
 #### Scenario: An edit by reference that states no version is read-first
@@ -609,8 +609,9 @@ The first sentence of a named line SHALL be what the agent tells the person. Wha
 
 - **WHEN** a not-confirmed save is read-first
 - **THEN** its line says not to send it again on the agent's own and to tell the person what the target holds now
-- **AND** it says to settle it as `landed` if the target holds it, and as `superseded` if not
-- **AND** it says that a change that the person still wants goes after that settlement
+- **AND** it says to settle it as `landed` if the target holds it
+- **AND** if the change is absent, it says to wait for the person's next message
+- **AND** the agent supersedes the earlier save when the person asks again or says to drop it, and sends the change once only if asked again
 
 #### Scenario: An untitled save is named by its file name
 
@@ -805,7 +806,8 @@ Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `faile
 
 - **WHEN** a login's save whose outcome is unknown is read-first
 - **THEN** that login's replies tell the agent not to send it again on its own and to tell the person what the target holds now
-- **AND** they name its `landed` and `superseded` settlements, and say that a change that the person still wants goes after the `superseded` one
+- **AND** they name its `landed` and `superseded` settlements
+- **AND** they say to send the change once only if the person asks again after the agent tells them what the target holds
 
 #### Scenario: A Cloud login is sent to redeem, not to a local command
 
