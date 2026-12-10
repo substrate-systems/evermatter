@@ -305,15 +305,20 @@ def test_a_label_waiting_for_derivation_withholds_its_citers_and_releases_nothin
     assert withheld_from_external(stored, [CLINIC, SUMMARY, OPEN]) == {CLINIC, SUMMARY}
 
 
-def test_a_body_edit_to_a_cited_page_adds_no_refusal(stored, writer, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("another_edit_pending", [False, True])
+def test_a_body_edit_to_a_cited_page_adds_no_refusal(stored, writer, monkeypatch, another_edit_pending):  # noqa: F811
     """Defect: every save to a hub withholds or refuses its citers until it is derived, though no class can grow."""
     restrict_external(stored, HEALTH)
     commit(writer, {
         CLINIC: UNLABELLED,
         SUMMARY: note('title: Visit Summary\ntype: note\nsources: ["[[Clinic Visit]]"]\n'),
+        OPEN: note("title: Harbour Walk\ntype: note\n"),
     })
     monkeypatch.setattr(derivation, "committed", lambda *_arguments: None)
-    commit(writer, {CLINIC: note("title: Clinic Visit\ntype: note\n", "A longer note about the visit.\n")})
+    pending = {CLINIC: note("title: Clinic Visit\ntype: note\n", "A longer note about the visit.\n")}
+    if another_edit_pending:
+        pending[OPEN] = note("title: Harbour Walk\ntype: note\n", "Added the route.\n")
+    commit(writer, pending)
 
     with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
         reader.execute("BEGIN")

@@ -3757,6 +3757,8 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                             str(stored), caller, operation, state.split()[1],
                         ], check=True, capture_output=True, text=True, timeout=1800, env=drill_subprocess_env())
                         samples.append(json.loads(result.stdout.splitlines()[-1]))
+                        if caller in CLASS_CALLERS:
+                            assert_class_cell(stored, samples[-1], f"{caller}/{operation}/{state}")
                         continue
                     if state == "first after commit":
                         write.commit(writer, put(EVIDENCE, PAGES[EVIDENCE].encode() + f"\n{repeat}\n".encode()))

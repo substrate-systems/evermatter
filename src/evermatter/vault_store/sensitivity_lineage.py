@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import relation_registry, sensitivity_classes
+from ..collection_store import schema
 
 log = logging.getLogger(__name__)
 
@@ -840,7 +841,7 @@ def _row_names(cid: str, item_key: str, view_path: str | None, title: str | None
 # the current manifest. Older rows prove their origin through the committed event.
 _ROW_ORIGIN = (
     "COALESCE(birth.manifest_version_after, CASE WHEN r.row_version = 1 AND r.created_txn = r.updated_txn "
-    "AND r.created_txn = (SELECT COALESCE(MAX(txn_id), 0) + 1 FROM txns) THEN c.manifest_version END)"
+    f"AND r.created_txn = ({schema.NEXT_TXN_ID_SQL}) THEN c.manifest_version END)"
 )
 _ROW_ORIGIN_JOIN = "LEFT JOIN txns birth ON birth.txn_id = r.created_txn AND birth.collection_id = r.collection_id "
 
@@ -1764,7 +1765,11 @@ def _growth_seeds(
         names -= {row[0] for row in conn.execute("SELECT lookup_key FROM sensitivity_names WHERE item_id = ?", (item,))}
     named = json.dumps(sorted(names))
     forward_keys = {key for key, reverse in claims if not reverse}
-    may_inherit_pending = other_pages_pending or (rows_pending and bool(forward_keys))
+    may_inherit_pending = False
+    if other_pages_pending or rows_pending:
+        existing = set(conn.execute("SELECT lookup_key, reverse FROM sensitivity_claims WHERE stater = ?", (item,)))
+        # A body edit keeps its existing edges. The overlay reaches it if one of those edges can grow.
+        may_inherit_pending = bool(names or claims.keys() - existing)
     would = set(own_classes(frontmatter, held)) | _retired_classes(conn, forward_keys)
     would |= _held_classes(conn, _resolve(conn, forward_keys))
     if names:

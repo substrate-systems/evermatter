@@ -34,5 +34,5 @@
 ## 6. Proof and delivery
 
 - [ ] 6.1 Add lineage layouts to the registered-read canary and equality runs, the lineage equality sequence, one canary per deciding route and the review cases.
-- [ ] 6.2 Add the class layouts and cells to the store-load drill and dispatch it once; accept when every class cell is within its bar.
+- [ ] 6.2 Add the class layouts to the hosted store-load drill and dispatch it once. Accept when every class cell meets its bar, including the canonical p99 hold bar for restricted class-hub row publications.
 - [ ] 6.3 Add a user note and the scaffold text. Review, merge, release and archive.

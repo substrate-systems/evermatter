@@ -20,6 +20,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
+from threading import Event
 
 import pytest
 from test_collection_store_migration import stop_writer
@@ -892,6 +893,113 @@ def prepare_seed(root, pages, links, saves):
     return count
 
 
+def lineage_hub_holds(root, pages, links, tmp_path, monkeypatch):
+    """Use the production hold instrument while a fenced Records write changes a hub's class."""
+    from granted_writer import grant_writer
+    from test_collection_store_summary import sqlite_text
+    from test_collection_store_writer import CID, manifest_text
+    from test_records_contention_drill import call_as
+    from test_vault_store_readers import EXTERNAL, restrict_external
+
+    from evermatter import latency_watch, structured_collections
+    from evermatter.collection_store import capability
+    from evermatter.governance import store as governance_store
+    from evermatter.governance.principal import OWNER_AUDIENCE, request_scope
+    from evermatter.vault_store import sensitivity_lineage
+
+    collection = "acdd5def-9d79-4fe9-aaa5-0b125dc5119e"
+    row_key = "e16ce2a4-4aeb-4bc8-9d41-84506bfd6e1d"
+    source_path = "Knowledge Base/Notes/Survey Budget.md"
+    manifest = "Knowledge Base/Records/Survey Budget/_collection.md"
+    records = sqlite_text(manifest_text()).replace(CID, collection).replace("title: Work", "title: Survey Budget").replace(
+        "    count: {type: integer}\n", "    about: {type: link, relation: cites}\n")
+    citation = structured_collections.record_ref(collection, row_key)
+    stop_writer()
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(root, handle)
+        write.commit(writer, put(source_path, b"---\ntitle: Survey Budget\ntype: note\n"
+                                 b"sensitivity: [financial]\n---\n\nThe survey budget.\n"))
+        for start in range(0, links, 200):
+            puts = []
+            for index in range(start, min(start + 200, links)):
+                path, body = linked_page(index, pages=pages)
+                puts.append(write.PagePut(path, body.replace(b"sources: []", f'sources: ["{citation}"]'.encode())))
+            write.commit(writer, write.StoreChange(write.Origin.GOVERNED, WHY, puts=tuple(puts)))
+        project(writer, root)
+        derivation.drain(root, writer)
+
+    restrict_external(root, 'sensitivity: ["financial"]')
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
+    bound_principal = grant_writer(root, tmp_path, monkeypatch, writable_paths=["Records/**"],
+                                   capture_paths=["Knowledge Base/Records/Inbox"], assign_public_vocabulary=True)
+    principal = bound_principal(OWNER_AUDIENCE)
+    assert egress.caller_restricted(root, principal=principal)
+    contract = load_contract()
+    bar = next(item for item in contract.bars if item.id == latency_watch.HOLD_BAR_ID)
+    interval = 1 / contract.references["served-write-load"]["contended_saves_per_second"]
+    watch = latency_watch.Watch(started_at=time.time() - latency_watch.STARTUP_GRACE_SECONDS)
+    stop = Event()
+
+    def filter_while_writing():
+        counts = Counter()
+        cited, _ = linked_page(0, pages=pages)
+        with request_scope(bound_principal(EXTERNAL.audience_id)):
+            while not stop.is_set():
+                try:
+                    with read.request_snapshot(root):
+                        levels = egress.path_levels(root, egress.release_basis(root), [CLAIM, cited])
+                except governance_store.LineageUnsettled:
+                    counts["lineage_retry"] += 1
+                except governance_store.GovernanceStoreBusy:
+                    counts["store_busy"] += 1
+                else:
+                    assert levels[CLAIM] >= egress.RELEASE_FLOOR
+                    counts["answered"] += 1
+                stop.wait(interval / 8)
+        return counts
+
+    with store_thread(root, startup_seconds=WARM_TIMEOUT_SECONDS, shutdown_seconds=120):
+        call(root, "record_memory", action="create", manifest_path=manifest, manifest_text=records, why=WHY)
+        published = call(root, "record_memory", action="append", collection=collection, item_key=row_key,
+                         item={"title": "Survey budget"}, why=WHY)
+        assert published["outcome"] == "committed"
+        run = projector.store_thread_runner(root)
+
+        def settle():
+            result = rederive.ADVANCED
+
+            def tick(writer):
+                nonlocal result
+                result = sensitivity_lineage.settle(root, writer)
+
+            while result == rederive.ADVANCED:
+                run(tick)
+
+        settle()
+        with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
+            patch.setattr(latency_watch, "_HOLDS", watch)
+            reads = pool.submit(filter_while_writing)
+            try:
+                for index in range(bar.min_samples):
+                    started = time.monotonic()
+                    published = call_as(root, principal, {
+                        "action": "update", "collection": collection, "item_key": row_key, "why": WHY,
+                        "changes": {"about": None if index % 2 else f"[[{source_path.removesuffix('.md')}]]"},
+                        "expected_container_hash": published["after_container_hash"],
+                        "expected_item_version": published["after_item_hash"],
+                    })
+                    assert published["outcome"] == "committed"
+                    settle()
+                    time.sleep(max(0.0, started + interval - time.monotonic()))
+            finally:
+                stop.set()
+            counts = reads.result()
+    holds = watch.verdicts()
+    assert len(holds) == 1, holds
+    return {"layout": "class hub", "linked_pages": links, "publications": bar.min_samples,
+            "filtering_reads": dict(counts), "filtering_read_attempts": sum(counts.values()), **holds[0]}
+
+
 def warm_half(root, half, cell):
     warm_case = Save("remember", "remember", remember(f"Survey warm-up {cell} {half[-1]}"))
     deadline = time.monotonic() + WARM_TIMEOUT_SECONDS
@@ -1085,6 +1193,14 @@ def test_served_write_load(stored, tmp_path, monkeypatch, coordinator_url):  # n
     finally:
         (seed / "vault").rename(stored)
         (seed / "state").rename(state)
+    if vault_at_target:
+        hold = lineage_hub_holds(stored, pages, links, tmp_path, monkeypatch)
+        report["lineage_hub_holds"] = hold
+        report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        assert hold["verdict"] == "observed-within-bar", hold
+        attempts = hold["filtering_read_attempts"]
+        assert attempts >= 100 and hold["filtering_reads"].get("answered", 0) > 0, hold
+        assert hold["filtering_reads"].get("lineage_retry", 0) / attempts <= 0.01, hold
     report["state"] = "measured"
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if os.environ.get("EVERMATTER_SERVED_WRITE_DRILL_REQUIRE_TARGET"):

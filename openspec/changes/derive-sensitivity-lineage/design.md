@@ -68,7 +68,7 @@ The transaction that changes an item's effective classes adds the page's path an
 
 ### D7. Unsettled lineage refuses, and a write's reply withholds
 
-A filtering read under a class policy refuses with the retry outcome when page derivation debt remains, the readiness mark is absent, the claim-rules digest differs, or the request overlay exceeds its bound. The overlay follows stored and retired names. It also checks recently written row identities and view names before their edges exist. It withholds items that could inherit classes through these pending changes.
+A filtering read under a class policy refuses with the retry outcome when page derivation debt remains, the readiness mark is absent, the claim-rules digest differs, or the request overlay exceeds its bound. The overlay follows stored and retired names. It also checks recently written row identities and view names before their edges exist. Pending changes widen the overlay when they could add a class, claim or name. Body edits that keep those facts use the existing edges.
 
 ### D8. Only the owner removes a class label under a class policy
 
@@ -77,7 +77,7 @@ The write boundary compares the stored own classes with the proposed bytes and r
 ## Risks / Trade-offs
 
 - The store-load drill measures store-thread and item-transaction costs. If page writes exceed the run-to-run spread, move page lineage to the background tick and withhold pages until it runs.
-- The governed-write hold bar remains 100 ms at p99. If the in-transaction row proof causes a breach, move its graph propagation to the background tick. The item transaction must still prove the affected row from pinned inputs or refuse publication.
+- The class-hub drill must measure restricted row publications with the canonical `governed-write-hold` instrument. Accept only with at least the bar's minimum sample count and a p99 within the bar. If the in-transaction row proof causes a breach, move its graph propagation to the background tick. The item transaction must still prove the affected row from pinned inputs or refuse publication.
 - If row triggers exceed the Records spread, record one debt entry per transaction and resolve it through `audit_effects`. If filtering refusals exceed 1% in the contended cell, narrow the overlay to affected item and class pairs.
 - Name-based resolution over-restricts where names collide. It cannot under-restrict.
 - A vault rebuilt from Markdown alone loses retired names, and file mode keeps no lineage.

@@ -1067,9 +1067,7 @@ class CollectionWriter:
         """
         self._publication.business_started = True
         seq, previous = chain.recorded_head(self.connection)
-        txn_id = self.connection.execute(
-            "SELECT COALESCE(MAX(txn_id), 0) + 1 FROM txns"
-        ).fetchone()[0]
+        txn_id = self.connection.execute(schema.NEXT_TXN_ID_SQL).fetchone()[0]
         generation = 0 if row is None else row["generation"]
         before_manifest = None if row is None else row["manifest_version"]
         after_manifest = 1 if row is None else before_manifest + (operation == "revise")

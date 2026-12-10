@@ -154,7 +154,8 @@ def test_a_confined_writer_cannot_trash_an_inbox_note_after_its_source_gains_a_c
     restrict_external(served, HEALTH)
     commit(writer, {CLINIC: clinic(), inbox_note: CITING})
     fenced = fence(served, tmp_path, monkeypatch, "Notes")
-    assert connector_boundary.permits(served, inbox_note, fenced)
+    with request_scope(fenced):
+        assert connector_boundary.permits(served, inbox_note, fenced)
 
     commit(writer, {CLINIC: clinic(LABELS["inherited"])})
     with request_scope(fenced), pytest.raises(ValueError, match="WRITE_REFUSED: target is unavailable"):
