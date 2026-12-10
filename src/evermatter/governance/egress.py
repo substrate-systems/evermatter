@@ -8968,10 +8968,18 @@ class _ArtifactReferenceGate:
             self.tombstones, managed_root_rel()
         )
 
-    def _paths_for(self, alias: str) -> tuple[str, ...] | None:
+    def _paths_for(self, alias: str, *, literal_wikilink: bool = False) -> tuple[str, ...] | None:
         key = held_fs.vault_name_key(alias)
         found = (*self.census.paths(key), *self.tombstone_paths.get(key, ()))
-        return self._with_filings(found, self.filings.paths(key))
+        proposed = self.filings.paths(key)
+        if literal_wikilink:
+            def authored(path: str) -> bool:
+                # The census keeps URL-decoded aliases for prose. A link names the path as written.
+                return "%" not in path or key != held_fs.vault_name_key(unquote(path)) or key == held_fs.vault_name_key(path)
+
+            found = tuple(path for path in found if authored(path))
+            proposed = tuple(path for path in proposed if authored(path))
+        return self._with_filings(found, proposed)
 
     def _directly_named(self, token: str) -> tuple[str, ...]:
         found = self._directly.get(token)
@@ -9058,21 +9066,22 @@ class _ArtifactReferenceGate:
         token = token.replace("\\", "/").strip().strip("/")
         if not token:
             return ()
+        literal_wikilink = wikilink and not decode_wikilink
         # Each lookup also takes the originals that a pooled archive keeps no file for, so that a reference to one
         # resolves to the same paths as a reference to an ordinary file would. `None` withholds the reference.
-        if (direct := self._paths_for(token)) != ():
+        if (direct := self._paths_for(token, literal_wikilink=literal_wikilink)) != ():
             return direct
         sibling = None
         if directory is not None and "/" not in token:
             sibling = f"{directory.rstrip('/')}/{token}" if directory else token
-            if (direct := self._paths_for(sibling)) != ():
+            if (direct := self._paths_for(sibling, literal_wikilink=literal_wikilink)) != ():
                 return direct
         if "/" not in token:
             key = held_fs.vault_name_key(token)
             if (named := self._with_filings(self.census.names(key), self.filings.names(key))) != ():
                 return named
             if wikilink or "." not in token:
-                key = held_fs.vault_name_key(Path(token).stem)
+                key = obsidian_links.basename_key(token) if wikilink else key
                 if (stemmed := self._with_filings(self.census.stems(key), self.filings.stems(key))) != ():
                     return stemmed
         if self.census.published:
@@ -9087,8 +9096,9 @@ class _ArtifactReferenceGate:
         if "/" in token:
             # A path that names a file exactly, here or under the managed root, names only that file even when a
             # deeper file's path ends with the same text.
-            if (rooted := managed_form(token)) != token and (direct := self._paths_for(rooted)) != ():
-                return direct
+            if (rooted := managed_form(token)) != token:
+                if (direct := self._paths_for(rooted, literal_wikilink=literal_wikilink)) != ():
+                    return direct
             # Obsidian's trailing-path rule comes last, and only for link text: a path that Evermatter writes in
             # inline code or a log heading is exact.
             if wikilink:
@@ -9158,7 +9168,7 @@ class _ArtifactReferenceGate:
             return text
         self._ensure_index()
 
-        def _replace_token(token: str) -> str:
+        def _replacement(token: str) -> tuple[str, str]:
             if self.exempt:
                 canonical = _canonical_reference(token)
                 # Compare both forms: the caller may have supplied either the
@@ -9168,33 +9178,55 @@ class _ArtifactReferenceGate:
                 ):
                     # The caller sent this. Echoing it back tells them nothing;
                     # replacing it tells them the item exists.
-                    return token
+                    return token, ""
             candidates = self.resolve(token)
-            if candidates == () and "%" in token and token.startswith("[[") and token.endswith("]]"):
+            wikilink = token.startswith("[[") and token.endswith("]]")
+            page = vault.split_wikilink_target(token)[0] if wikilink and candidates else ""
+            if candidates == () and "%" in token and wikilink:
                 # Redact unresolved links that used URL encoding before literal wikilink lookup was available.
                 candidates = self.resolve(token, decode_wikilink=True)
             if candidates is None or (
                 candidates and not all(self._permits(rel) for rel in candidates)
             ):
-                return WITHHELD_REFERENCE
-            return token
+                return WITHHELD_REFERENCE, ""
+            return token, page
 
-        out = context_refs.ARTIFACT_REFERENCE_TOKEN.sub(lambda match: _replace_token(match.group(0)), text)
-        spans = artifact_census.literal_alias_spans(
-            out, (*self.census.literals, self.tombstone_literals)
-        )
-        if self.census.published:
-            spans = artifact_census.with_path_spans(out, spans)
-        if not spans:
-            return out
-        pieces: list[str] = []
+        aliases = (*self.census.literals, self.tombstone_literals)
+
+        def _gate_literals(prose: str) -> str:
+            spans = artifact_census.literal_alias_spans(prose, aliases)
+            if self.census.published:
+                spans = artifact_census.with_path_spans(prose, spans)
+            if not spans:
+                return prose
+            pieces: list[str] = []
+            cursor = 0
+            for start, end in spans:
+                pieces.append(prose[cursor:start])
+                pieces.append(_replacement(prose[start:end])[0])
+                cursor = end
+            pieces.append(prose[cursor:])
+            return "".join(pieces)
+
+        output: list[str] = []
+        prose: list[str] = []
         cursor = 0
-        for start, end in spans:
-            pieces.append(out[cursor:start])
-            pieces.append(_replace_token(out[start:end]))
-            cursor = end
-        pieces.append(out[cursor:])
-        return "".join(pieces)
+        for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text):
+            prose.append(text[cursor:match.start()])
+            token = match.group()
+            replacement, page = _replacement(token)
+            if page:
+                # The page passed as a link. Its anchor and alias still pass as prose.
+                start = token.index(page, 2)
+                prose.append(token[:start])
+                output.extend((_gate_literals("".join(prose)), page))
+                prose = [token[start + len(page):]]
+            else:
+                prose.append(replacement)
+            cursor = match.end()
+        prose.append(text[cursor:])
+        output.append(_gate_literals("".join(prose)))
+        return "".join(output)
 
     def gate_payload(self, value: Any, *, scan_strings: bool = False) -> Any:
         request_budget.checkpoint()

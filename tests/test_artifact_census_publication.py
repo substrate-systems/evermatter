@@ -208,6 +208,29 @@ def test_an_unmatched_wikilink_redacts_a_withheld_url_encoded_path(vault: Path, 
     assert _gate(vault, f"See [[{WITHHELD_DIR}/{encoded}]].") == f"See {egress.WITHHELD_REFERENCE}."
 
 
+def test_a_released_wikilink_keeps_its_literal_page_name(vault: Path) -> None:
+    _withhold_from_external(
+        vault, "Notes/Insights/Stop.md", "Notes/Insights/Release Notes.md",
+        "Notes/Insights/Project%20Plan.md", "Notes/Patterns/**",
+    )
+    for path in (
+        f"{RELEASED_DIR}/Stop!.md", f"{RELEASED_DIR}/Stop.md",
+        f"{RELEASED_DIR}/Release%20Notes.md", f"{RELEASED_DIR}/Release Notes.md",
+        f"{RELEASED_DIR}/Project Plan.md", f"{RELEASED_DIR}/Project%20Plan.md",
+        f"{WITHHELD_DIR}/Draft.md",
+    ):
+        _write(vault, path)
+    _publish(vault)
+
+    assert _gate(vault, f"See [[{RELEASED_DIR}/Stop!]] and [[{RELEASED_DIR}/Release%20Notes]].") == (
+        f"See [[{RELEASED_DIR}/Stop!]] and [[{RELEASED_DIR}/Release%20Notes]]."
+    )
+    assert _gate(vault, f"[[{RELEASED_DIR}/Project Plan.md]]") == f"[[{RELEASED_DIR}/Project Plan.md]]"
+    assert _gate(vault, f"[[{RELEASED_DIR}/Stop!#{WITHHELD_DIR}/Draft.md|{WITHHELD_DIR}/Draft.md]]") == (
+        f"[[{RELEASED_DIR}/Stop!#{egress.WITHHELD_REFERENCE}|{egress.WITHHELD_REFERENCE}]]"
+    )
+
+
 def test_rewriting_published_unicode_paths_does_not_spend_the_overlay(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     paths = [_write(vault, f"{RELEASED_DIR}/Cafe\u0301-{label}.md") for label in ("one", "two")]
     _publish(vault)
