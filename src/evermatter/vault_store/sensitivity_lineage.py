@@ -274,8 +274,9 @@ def stored_relation_claims(conn: sqlite3.Connection, rules: ClaimRules, path: st
     own_key = epistemic_graph.page_file_key(path)
     # The request overlay reads these on a guarded snapshot, which only its trusted views may read.
     edges = trusted_views.source(conn, "graph_edges")
+    # The metadata, not the `raw_target` column: a store before the owner pass lacks the column, which copies it.
     for src_key, dst_key, relation, raw_relation, raw_target, dst_page_key in conn.execute(
-        "SELECT src_key, dst_key, relation_type, raw_relation, raw_target, dst_page_key "
+        "SELECT src_key, dst_key, relation_type, raw_relation, json_extract(metadata, '$.raw_target'), dst_page_key "
         f"FROM {edges} WHERE source_path = ? AND origin != 'frontmatter'",
         (path,),
     ):
