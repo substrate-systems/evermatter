@@ -883,7 +883,9 @@ def encrypt(plain: Path, recipient: str, target: Path) -> None:
 def verdict_lines(job: str, gate_results: Mapping[str, Any], budgets: Mapping[str, Any], error: str | None) -> list[str]:
     lines = [f"store-mode-measure job {job.upper()}"]
     if JOB_ARM_ENV[job].get("EVERMATTER_DISABLE_EMBEDDINGS") == "1":
-        lines.append("- embeddings: off in all arms. These verdicts cover lexical recall and exclude vector catch-up.")
+        lines.append("- embeddings: off in all arms. The measurements exclude vector catch-up.")
+        if job == "a":
+            lines.append("- recall timings: lexical search only.")
     else:
         lines.append("- embeddings: on. Startup timing ends at readiness and excludes post-start vector catch-up.")
     for name, result in gate_results.items():
@@ -910,7 +912,6 @@ async def measure(settings: Settings) -> int:
                                          "rounds": settings.rounds, "read_seconds": settings.read_seconds,
                                          "ladder": list(settings.ladder), "idle_windows": settings.idle_windows,
                                          "idle_window_seconds": settings.idle_window_seconds,
-                                         "dense_recall": "off",
                                          "arm_environment": dict(JOB_ARM_ENV[settings.job])}})
     try:
         gate_results = await JOBS[settings.job](job)

@@ -365,7 +365,7 @@ The `store-mode-measure` mode measures a store-mode Cloud cell against file mode
 
 The branch image is this checkout's `cloud` image with `vault-store-cloud-v1` released (`release_store_cloud.py`), because the batch ships the capability dark. The vault comes from `scripts/synth_vault.py`. A probe container beside each arm reads its queues in its own cgroup, and every CPU and memory figure comes from the arm's cgroup on the host. The read budgets come from `request_latency_contract.json`. G2's hold check reads each governed write's `boundary_hold_ms` from the store arm's own mutation journal (`logs/mutations.jsonl`), the same population that the serving process's hold ring takes, and judges the p99 of the write pairs' window against the `governed-write-hold` bar, which needs at least 100 holds.
 
-Every arm runs with `EVERMATTER_RECALL_REEMBED=off`. A fresh vault's first-start recall build exceeds the phase budgets. The report's `configuration` records that dense recall is off.
+Every arm runs with `EVERMATTER_RECALL_REEMBED=off`. A fresh vault's first-start recall rebuild exceeds the phase budgets. The report's `configuration.arm_environment` records the setting.
 
 Jobs A and B also run every arm with `EVERMATTER_DISABLE_EMBEDDINGS=1`. After cell-init migrates the vault, the store's vector drain stamps every page again (`vault_store/vectors.py`). The seed vault holds no vectors, so this work exceeds the phase budgets. The store-load drill that sets the read bars also runs with embeddings off. Job C keeps embeddings on and measures startup through readiness. The summary and the report's `configuration.arm_environment` name the settings. Serving performance during vector catch-up still needs evidence before canary admission.
 
