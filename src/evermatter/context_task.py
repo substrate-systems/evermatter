@@ -10,7 +10,9 @@ import copy
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import ExitStack
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -152,17 +154,25 @@ def _reasoned(block: dict[str, Any], link: dict[str, Any], reach: Reach | None =
     return True
 
 
+def _admission_leg(root: Path, source_ref: str, caller: Any) -> str | None:
+    """The first admission leg that refuses `source_ref`, or None when every cheap leg passes."""
+    path = (root / source_ref).resolve()
+    if not path.is_relative_to(root.resolve()) or path.relative_to(root.resolve()).as_posix() != source_ref:
+        return "confinement"
+    if not caller.sees(source_ref):
+        return "caller"
+    if not egress.quick_page_visible(root, source_ref, purpose=caller.purpose):
+        return "visible"
+    return None
+
+
 def _source(root: Path, source_ref: str, caller: Any):
     # Continuation references are read hints, so confinement and current admission precede every read.
+    if _admission_leg(root, source_ref, caller) is not None:
+        return None
     path = (root / source_ref).resolve()
-    if (not path.is_relative_to(root.resolve())
-            or path.relative_to(root.resolve()).as_posix() != source_ref
-            or not caller.sees(source_ref)):
-        return None
-    if not egress.quick_page_visible(root, source_ref, purpose=caller.purpose):
-        return None
     page = find_corpus.CACHE.get(path, root)
-    if page is None or not caller.sees(source_ref) or not egress.quick_page_visible(root, source_ref, purpose=caller.purpose):
+    if page is None or _admission_leg(root, source_ref, caller) is not None:
         return None
     return page
 
@@ -261,6 +271,8 @@ def _deadline_check() -> None:
 
 #: Every request-budget stage of task discovery is named under this prefix, from the whole lane down to its links.
 DISCOVERY_STAGE_PREFIX = "working_set.task_context"
+#: The stage that projects each found lead; a discovery stage, so `Reach.gap` reads a stop in it as a deadline.
+PROJECTION_STAGE = f"{DISCOVERY_STAGE_PREFIX}_projection"
 #: The final guard's recheck of the served task sources, named when the call's deadline stops it.
 GUARD_STAGE = f"{DISCOVERY_STAGE_PREFIX}_guard"
 
@@ -277,6 +289,9 @@ class Reach:
 
     paths: set[str] = field(default_factory=set)
     stopped: str | None = None
+    # The call's own budget, taken when the call builds its Reach: a stage hold (`request_budget.leaving`) binds a
+    # child budget with its own record, and the positions stage runs inside one, so `current()` would miss a cut.
+    budget: request_budget.RequestBudget | None = field(default_factory=request_budget.current)
 
     def stop(self, reason: str) -> None:
         if self.stopped is None:
@@ -285,7 +300,7 @@ class Reach:
     def gap(self) -> str | None:
         if self.stopped is not None:
             return self.stopped
-        budget = request_budget.current()
+        budget = self.budget
         cut = budget is not None and any(
             stage.startswith(DISCOVERY_STAGE_PREFIX) for stage in (*budget.skipped, *budget.truncated)
         )
@@ -303,8 +318,8 @@ def _serve_until_the_call_deadline() -> None:
     The guard rechecks only leads already found, so a nearer activation deadline must not drop them. The stages
     before it may run to the call's deadline, so it gets one stage reserve beyond it, within the time between
     the request budget and the client's own timeout. On a starved host it once kept rechecking leads 12-32 s
-    past the deadline, and the packet missed a 60 s client timeout. `guarded` withholds the task context when
-    this stops it, as any failed recheck does, and names the stage.
+    past the deadline, and the packet missed a 60 s client timeout. When this stops it, `guarded` serves the leads
+    it already rechecked and names the stage.
     """
     if request_budget.request_overrun() > request_budget.ACTIVATION_STAGE_RESERVE_SECONDS:
         raise TaskDeadline("the call's deadline arrived while the served task sources were rechecked")
@@ -320,15 +335,59 @@ def full_source_access(root: Path, caller: Any, *, provider=None) -> bool:
     return provider is None and egress.unrestricted_source_access(root, purpose=caller.purpose)
 
 
-def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expected_hash=None, provider=None, check=None):
+def _recorded_projection_cost(root: Path, caller: Any) -> float:
+    store = principal.invocation_served()
+    if store is None:
+        return 0.0
+    return float(store.get(("task_context_projection_cost", str(root), caller.binding), 0.0))
+
+
+def _guard_ceiling() -> float:
+    """The most a guard reserve may hold, from the budget bound now: read it on the call's budget, before a hold."""
+    return max(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS, request_budget.task_context_reserve())
+
+
+def _guard_reserve(
+    root: Path, caller: Any, paths: Collection[str], method_paths: Collection[str], *, full_cost: float,
+    ceiling: float | None = None,
+) -> float:
+    """Seconds held for the final guard over `paths`, before the caller's own deadline."""
+    distinct = set(paths)
+    if not distinct:
+        return 0.0
+    full = len(distinct & set(method_paths)) if full_source_access(root, caller) else len(distinct)
+    light = len(distinct) - full
+    reserve = (
+        request_budget.ACTIVATION_STAGE_RESERVE_SECONDS
+        + full * full_cost
+        + light * request_budget.GUARD_LIGHT_RECHECK_SECONDS
+    )
+    ceiling = _guard_ceiling() if ceiling is None else ceiling
+    return min(max(reserve, request_budget.ACTIVATION_STAGE_RESERVE_SECONDS), ceiling)
+
+
+def guard_reserve(root: Path, caller: Any, block: Mapping[str, Any]) -> float:
+    """Seconds the turn-reading stages must leave for rechecking the items `block` serves."""
+    methods = block.get("methods") or {}
+    method_items = methods.get("items") or ()
+    paths = {item["source_ref"] for item in (*(block.get("candidates") or ()), *method_items)}
+    return _guard_reserve(
+        root, caller, paths, {item["source_ref"] for item in method_items},
+        full_cost=_recorded_projection_cost(root, caller),
+    )
+
+
+def project_source(
+    root: Path, source_ref: str, caller: Any, *, cache=None, expected_hash=None, provider=None, check=None,
+    light: bool = False,
+):
     """Release one immutable source before its text, metadata or version can influence a task."""
     check = check or _deadline_check
     check()
     if cache is not None and source_ref in cache and expected_hash is None and provider is None:
         return cache[source_ref]
     path = (root / source_ref).resolve()
-    if (not path.is_relative_to(root.resolve()) or path.relative_to(root.resolve()).as_posix() != source_ref
-            or not caller.sees(source_ref) or not egress.quick_page_visible(root, source_ref, purpose=caller.purpose)):
+    if _admission_leg(root, source_ref, caller) is not None:
         return None
     check()
     if full_source_access(root, caller, provider=provider):
@@ -341,15 +400,22 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
         page = _source(root, source_ref, caller)
         if page is None:
             return None
-        current, methods = _current_methods(root, page, caller, check=check)
         public = {"path": source_ref, "frontmatter": dict(page.frontmatter), "body": page.body}
         reference = procedure_approval.page_ref(page.frontmatter)
-        skill, off = skill_block.identify(root, public["path"], public.get("frontmatter"))
-        result = SourceProjection(
-            public, page.snapshot_hash, page.snapshot_hash, _with_skill(methods, skill is not None and not off, public, reference),
-            egress.without_wikilinks(page.title), page.page_type, reference, current=current, skill=skill,
-            switched_off=off,
-        )
+        if light:
+            result = SourceProjection(
+                public, page.snapshot_hash, page.snapshot_hash, None,
+                egress.without_wikilinks(page.title), page.page_type, reference,
+            )
+        else:
+            current, methods = _current_methods(root, page, caller, check=check)
+            skill, off = skill_block.identify(root, public["path"], public.get("frontmatter"))
+            result = SourceProjection(
+                public, page.snapshot_hash, page.snapshot_hash,
+                _with_skill(methods, skill is not None and not off, public, reference),
+                egress.without_wikilinks(page.title), page.page_type, reference, current=current, skill=skill,
+                switched_off=off,
+            )
     else:
         with runtime_resources.semantic_preparation(root, path, check=check, expected_hash=expected_hash) as prepared:
             raw = prepared.source.encode("utf-8")
@@ -424,6 +490,31 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
     if cache is not None and provider is None:
         cache[source_ref] = result
     return result
+
+
+def _recheck_source(
+    root: Path, source_ref: str, caller: Any, expected_hash: str, *, needs_methods: bool,
+) -> SourceProjection | None:
+    """Recheck one served source for the final guard."""
+    return project_source(
+        root, source_ref, caller, expected_hash=expected_hash, check=_serve_until_the_call_deadline,
+        light=not needs_methods,
+    )
+
+
+def _absent_leg(root: Path, source_ref: str, caller: Any) -> str:
+    """The first cheap recheck leg that still fails, for diagnostics only."""
+    try:
+        if (leg := _admission_leg(root, source_ref, caller)) is not None:
+            return leg
+        if not full_source_access(root, caller):
+            return "release"
+        path = (root / source_ref).resolve()
+        if find_corpus.CACHE.get(path, root) is None:
+            return "corpus"
+        return "flapped"
+    except Exception as error:  # noqa: BLE001 - diagnostics never change the withhold
+        return f"error:{type(error).__name__}"
 
 
 def skill_ref(source: SourceProjection) -> str:
@@ -573,6 +664,7 @@ def _allocation_order(
 
 def _remember_sources(
     root: Path, caller: Any, sources: Mapping[str, SourceProjection | None], order: Sequence[tuple[str, str, str]],
+    *, projection_cost: float | None = None,
 ) -> None:
     store = principal.invocation_served()
     if store is not None:
@@ -580,6 +672,8 @@ def _remember_sources(
             path: source.raw_hash for path, source in sources.items() if source is not None
         }
         store[("task_context_order", str(root), caller.binding)] = list(order)
+        if projection_cost is not None:
+            store[("task_context_projection_cost", str(root), caller.binding)] = projection_cost
 
 
 def contract_of(body: str, max_chars: int) -> dict[str, Any] | None:
@@ -845,8 +939,13 @@ def compile_context(
             reach.stop("task_context_unavailable")
         return empty("unavailable", reset=bool(held))
     sources: dict[str, SourceProjection | None] = {}
+    projected = 0
+    projection_seconds = 0.0
+    revalidate_started = time.monotonic()
     with find_types.timing_span(timings, "working_set.methods"):
         reset, rechecked_short = _revalidate(root, held, caller, sources)
+    projection_seconds += time.monotonic() - revalidate_started
+    projected += len(sources)
     block = empty(reset=reset)
     if rechecked_short:
         # The deadline stopped the recheck of held methods: they stay held, and the next call rechecks them.
@@ -869,6 +968,10 @@ def compile_context(
         _add_missing(block, "budget")
         block["state"] = "partial"
         return block
+    # Read once on the call's budget: inside the completion hold below, the bound child's shorter budget would
+    # shrink the cap, and the declared-method top-up would never fire when time is short.
+    guard_ceiling = _guard_ceiling()
+    completion_holds = ExitStack()
     try:
         try:
             with find_types.timing_span(timings, "working_set.task_context"):
@@ -895,15 +998,36 @@ def compile_context(
             activation_conventions.load_conventions(root).conventions.budget("method_contract_max_chars") or 0
         )
         for candidate in discovered:
+            if projected:
+                mean_projection = projection_seconds / projected
+                lead_paths = {item["source_ref"] for item in candidates}
+                lead_paths.add(candidate["source_ref"])
+                reserve = _guard_reserve(
+                    root, caller, lead_paths, set(methods_by_source), full_cost=mean_projection, ceiling=guard_ceiling,
+                )
+                budget = request_budget.current()
+                if budget is not None and not budget.can_afford(mean_projection + reserve):
+                    # The leads already projected are complete; the next one would leave the guard no time. It is a
+                    # time cut like the deadline's, so the request budget records it: the reply says time ran out,
+                    # and the positions read it, rather than a lead that did not fit the size limit.
+                    working_set.note_stopped(PROJECTION_STAGE)
+                    _add_missing(block, "budget")
+                    break
             if candidate.pop("routed", False):
                 routed.add(candidate["source_ref"])
+            cache_hit = candidate["source_ref"] in sources
+            started = time.monotonic()
             try:
-                with find_types.timing_span(timings, "working_set.task_context_projection"):
+                with find_types.timing_span(timings, PROJECTION_STAGE):
                     source = project_source(root, candidate["source_ref"], caller, cache=sources)
             except TaskDeadline:
                 # The leads already projected are complete; the rest stay unread and the block says so.
                 _add_missing(block, "budget")
                 break
+            finally:
+                if not cache_hit:
+                    projection_seconds += time.monotonic() - started
+                    projected += 1
             if source is None:
                 # A discovered lead the caller cannot be served in full is a page the turn reaches and no block reads.
                 _add_missing(block, _LANE_FAILED)
@@ -942,6 +1066,12 @@ def compile_context(
                 source, candidate["source_ref"],
             ):
                 methods_by_source.setdefault(candidate["source_ref"], []).extend(items)
+        projection_cost = projection_seconds / projected if projected else 0.0
+        completion_reserve = _guard_reserve(
+            root, caller, {item["source_ref"] for item in candidates}, set(methods_by_source),
+            full_cost=projection_cost, ceiling=guard_ceiling,
+        )
+        completion_holds.enter_context(request_budget.leaving(completion_reserve))
         if len(candidates) > 1 and full_source_access(root, caller):
             working_set_runtime.prefer_named_task_notes(root, turn, candidates, routed, current)
         with find_types.timing_span(timings, "working_set.method_fit"):
@@ -951,6 +1081,12 @@ def compile_context(
             )
         selected_paths = {method["source_ref"] for method in selected}
         declared_by_lead, cut_short, resolver_cold = _declared_methods(root, caller, candidates, sources, methods_by_source)
+        declared_reserve = _guard_reserve(
+            root, caller, {item["source_ref"] for item in candidates} | set(methods_by_source), set(methods_by_source),
+            full_cost=projection_cost, ceiling=guard_ceiling,
+        )
+        if declared_reserve > completion_reserve:
+            completion_holds.enter_context(request_budget.leaving(declared_reserve - completion_reserve))
         if cut_short:
             _add_missing(block, "budget")
         if resolver_cold:
@@ -1096,6 +1232,7 @@ def compile_context(
         block["state"] = "partial" if block["missing"] else ("ready" if has_content else "empty")
         _remember_sources(
             root, caller, sources, _allocation_order(block, selected, candidates, methods_by_source, declared_by_lead),
+            projection_cost=projection_cost if projected else None,
         )
         return block
     except (TaskDeadline, working_set.BudgetExhausted, working_set_index.ManifestReadBudgetExhausted):
@@ -1111,6 +1248,8 @@ def compile_context(
         if reach is not None:
             reach.stop(_LANE_FAILED)
         return empty("unavailable", reset=bool(held))
+    finally:
+        completion_holds.close()
 
 
 def _record_reach(
@@ -1155,15 +1294,15 @@ def pin(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) -> dic
     return frozen
 
 
-#: What the guard last kept of what compile found, for the activation log: `{"kept": n, "found": n}`.
-#: The activation command sets a dict for its own call and reads it after the guard ran.
-GUARD_COUNTS: ContextVar[dict[str, int] | None] = ContextVar("task_context_guard_counts", default=None)
+#: What the guard last kept of what compile found, for the activation log: kept and found counts, its wall
+#: time and what stopped it. The activation command sets a dict for its own call and reads it after the guard ran.
+GUARD_COUNTS: ContextVar[dict[str, object] | None] = ContextVar("task_context_guard_counts", default=None)
 
 
-def _count_guard(kept: int, found: int) -> None:
+def _count_guard(kept: int, found: int, *, started: float, stop: str | None) -> None:
     counts = GUARD_COUNTS.get()
     if counts is not None:
-        counts.update(kept=kept, found=found)
+        counts.update(kept=kept, found=found, ms=int((time.monotonic() - started) * 1000), stop=stop)
 
 
 def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) -> dict[str, Any]:
@@ -1179,8 +1318,10 @@ def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) ->
     held = None if store is None else store.get(key)
     if held is None:
         return empty("unavailable", reset=True)
+    started = time.monotonic()
     result = copy.deepcopy(held["block"])
     sources = {}
+    method_paths = {item["source_ref"] for item in result["methods"]["items"]}
     # These two sections are fixed by the task-context wire schema; methods lead, as they do in compile's order.
     rank = {name: place for place, name in enumerate(held.get("order", ()))}
     items = sorted(
@@ -1193,38 +1334,40 @@ def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) ->
             path = item["source_ref"]
             expected = held["sources"].get(path)
             if expected is None:
-                return _withheld(len(items), section, place, "unrecorded")
+                return _withheld(len(items), section, place, "unrecorded", started=started)
             if path not in sources:
-                sources[path] = project_source(
-                    root, path, caller, expected_hash=expected, check=_serve_until_the_call_deadline,
-                )
+                sources[path] = _recheck_source(root, path, caller, expected, needs_methods=path in method_paths)
             source = sources[path]
             if source is None:
-                return _withheld(len(items), section, place, "absent")
+                return _withheld(
+                    len(items), section, place, f"absent:{_absent_leg(root, path, caller)}", started=started,
+                )
             if source.version != item["source_version"] or (section == "methods" and not _holds_method(source, item["ref"])):
-                return _withheld(len(items), section, place, "changed")
+                return _withheld(len(items), section, place, "changed", started=started)
         except TaskDeadline:
             # Named here, where the context is cut: a stop that a helper swallowed cut nothing.
             working_set.note_stopped(GUARD_STAGE)
-            _count_guard(len(passed), len(items))
+            _count_guard(len(passed), len(items), started=started, stop="deadline")
             return _checked_prefix(result, passed)
         except Exception as error:  # noqa: BLE001 - source races and admission failures release no projection
             # A guard error carries a fixed code that tells a changed page from a moved or unreadable one.
             code = getattr(error, "code", None)
             kind = f"unreadable:{type(error).__name__}"
-            return _withheld(len(items), section, place, f"{kind}:{code}" if isinstance(code, str) else kind)
+            return _withheld(
+                len(items), section, place, f"{kind}:{code}" if isinstance(code, str) else kind, started=started,
+            )
         passed.add(id(item))
-    _count_guard(len(passed), len(items))
+    _count_guard(len(passed), len(items), started=started, stop=None)
     return result
 
 
-def _withheld(found: int, section: str, place: int, kind: str) -> dict[str, Any]:
+def _withheld(found: int, section: str, place: int, kind: str, *, started: float) -> dict[str, Any]:
     """The whole block withheld because one item failed its recheck, with the reason a reader can see.
 
     The service log gets the section, the item's place and the kind of failure, never a page path: a call whose
     leads were all found and then all dropped must be traceable to the one recheck that failed.
     """
-    _count_guard(0, found)
+    _count_guard(0, found, started=started, stop=kind)
     log.warning("task context withheld at the final guard: item %d of %d (%s), %s", place + 1, found, section, kind)
     block = empty("partial", reset=True)
     # One reason for every kind, so a page withheld from the caller reads as a deleted or changed one.
