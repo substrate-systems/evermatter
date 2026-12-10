@@ -434,7 +434,7 @@ The sign-in capability SHALL give an owner session for an emailed code alone onl
 
 ### Requirement: Custody ceremonies notify the owner
 
-Each operation that an unwrap ceremony authorises SHALL take effect at once and SHALL notify the owner by email, in Home and in the cell's replies to assistants. This covers leaving the lock, wrap and code changes, an owner export and re-keying. The deletion email SHALL announce a deletion.
+Each operation that an unwrap ceremony authorises SHALL take effect at once. Each one except a deletion SHALL notify the owner by email, in Home and in the cell's replies to assistants. This covers leaving the lock, wrap and code changes, an owner export and re-keying. The deletion email SHALL announce a deletion.
 
 #### Scenario: A ceremony with a stolen passkey
 
@@ -444,7 +444,7 @@ Each operation that an unwrap ceremony authorises SHALL take effect at once and 
 #### Scenario: A deletion is announced by its own email
 
 - **WHEN** a locked cell is deleted under a ceremony or through a matured wait
-- **THEN** the account deletion email announces it, and the platform queues no separate lock notice
+- **THEN** the account deletion email announces it, and the platform sends no lock notice for the deletion
 
 ### Requirement: Account recovery revokes sign-in and keeps wraps
 
@@ -524,6 +524,7 @@ In an unwrap ceremony, the client SHALL unwrap the cell root key with a passkey'
 - **WHEN** the client registers the ceremony key, asks for the first tenant-locked statement, or enrols or removes a wrap
 - **THEN** it signs a challenge that the platform issued: 32 random bytes, bound before issue to the tenant, the session, the cell, the operation and the argument hash
 - **AND** the platform accepts the challenge once, within 5 minutes of its issue
+- **AND** the platform refuses the proof's issue time more than 60 seconds ahead of its own clock, as for a client-chosen challenge, so the browser signs on the server's clock
 
 #### Scenario: A client-chosen challenge
 
@@ -653,13 +654,6 @@ Turning the lock on for any cell SHALL need, in the request for the first tenant
 - **WHEN** the lock turns on for a cell
 - **THEN** the owner receives a notice by email and in Home
 
-#### Scenario: The lock-enable flow warns about losing every usable sign-in factor
-
-- **WHEN** an owner turns the lock on
-- **THEN** the flow says that an owner who loses the only passkey device signs in again with the recovery code
-- **AND** it says that an owner who can use none of the account's sign-in factors and holds no code cannot start a request and loses the vault, and that a second passkey or an authenticator app on another device avoids this
-- **AND** while the lock is on, Home's sign-in recommendation shows the same line, whichever factors the account holds
-
 ### Requirement: Sign-in changes read the live cell's lock
 
 The sign-in reset, the refusal of code-key changes and Home's sign-in factors card SHALL read the lock of the tenant's live cell. The sign-in reset SHALL NOT start or finish while that lock is on.
@@ -719,7 +713,7 @@ A re-key, owner export or deletion of a locked cell without any secret SHALL run
 
 #### Scenario: A use before the sweep
 
-- **WHEN** an owner uses a matured wait before the platform's sweep has marked it
+- **WHEN** an owner uses a matured wait for an export or a re-key before the platform's sweep has marked it
 - **THEN** the owner receives the use notice only, which announces the use, and the sweep never sends its notice for that wait
 
 #### Scenario: A session cookie cannot use a matured wait
@@ -746,6 +740,11 @@ A re-key, owner export or deletion of a locked cell without any secret SHALL run
 
 - **WHEN** the cell locks while a wait is live
 - **THEN** the wait ends, and an owner with no secret left cannot unlock the cell, so the vault is lost
+
+#### Scenario: The cell locks after a use, before the re-key's export completes
+
+- **WHEN** an owner has used a matured wait for a re-key, and the cell locks before the re-key's export completes
+- **THEN** the re-key stops, and an owner with no secret left cannot unlock the cell, so the vault is lost
 
 #### Scenario: The cell of a live wait is deleted
 
@@ -780,6 +779,13 @@ A re-key, owner export or deletion of a locked cell without any secret SHALL run
 
 - **WHEN** a session holder spends the app's failed codes and locks it
 - **THEN** the app can be neither checked nor removed without another sign-in factor or a code
+
+#### Scenario: The lock-enable flow warns about losing every usable sign-in factor
+
+- **WHEN** an owner turns the lock on
+- **THEN** the flow says that an owner who loses the only passkey device signs in again with the recovery code
+- **AND** it says that an owner who can use none of the account's sign-in factors and holds no code cannot start a request and loses the vault, and that a second passkey or an authenticator app on another device avoids this
+- **AND** while the lock is on, Home's sign-in recommendation shows the same line, whichever factors the account holds
 
 ### Requirement: A locked cell refuses saves and tells the owner
 

@@ -294,7 +294,7 @@ The log SHALL state that its received entries list what the record received.
 - **THEN** that cell's access log shows the gap as a gap, not as an access
 ### Requirement: The log lists control-database entries apart from the record
 
-A database trigger SHALL write an append-only entry for each owner export, signed import grant and cell deletion, whatever role wrote the row. The log SHALL list them apart from the received entries, with the limit that they catch mistakes, not a compromised control plane. Each entry SHALL give its kind, time, signed state and path: "Marked by the application", "Not marked by the application" or "Path unknown". The mark shows a write's path, not who made it. It SHALL NOT hold a grant.
+A database trigger SHALL write an append-only entry for each owner export, signed import grant and cell deletion, whatever role wrote the row. The log SHALL list them apart from received entries, saying they catch mistakes, not a compromised control plane. Each entry SHALL show kind, time, signed state and path: "Marked by the application", "Not marked by the application" or "Path unknown: recorded before this log existed". The mark shows the path, not the author. It SHALL NOT hold a grant.
 
 #### Scenario: Control-plane issuance
 
@@ -306,7 +306,7 @@ A database trigger SHALL write an append-only entry for each owner export, signe
 #### Scenario: Entries that predate the trigger
 
 - **WHEN** the trigger is deployed
-- **THEN** earlier exports, signed import grants and deletions are filled in from their rows' own times, and their path shows as "Path unknown"
+- **THEN** earlier exports, signed import grants and deletions are filled in from their rows' own times, and their path shows as "Path unknown: recorded before this log existed"
 - **AND** a time that the database never recorded shows as unavailable
 
 #### Scenario: A hand-run statement that sets the mark
