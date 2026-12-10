@@ -22,10 +22,12 @@ from test_working_set_index import _seed_structure, _write
 
 from evermatter import (
     capabilities,
+    context_fit,
     context_task,
     context_views,
     lexstore,
     read_next_action,
+    recall_summary,
     request_budget,
     skills_context,
     stance,
@@ -158,6 +160,36 @@ def test_a_deadline_while_held_methods_are_rechecked_keeps_them_for_the_next_cal
     page.write_text(page.read_text().replace("Exclude handheld field checks.", "Exclude all optical alignment checks."))
     later = _activate(vault, turn=ALIGNMENT_TURN, continuity=cut["continuity"], max_chars=8000)
     assert later["task_context"]["methods"]["reset"] is True
+
+
+def test_a_deadline_after_the_leads_are_projected_keeps_them_and_resets_nothing(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deadline in a stage after projection (method fit, declared methods, context fit, approvals) emptied the
+    block, though every projected lead was complete and the guard had its time kept for them."""
+    _alignment_pages(vault)
+    method, first = _held_method(vault, monkeypatch)
+    found = _activate(vault, turn=ALIGNMENT_TURN, continuity=first["continuity"], max_chars=8000)["task_context"]
+    assert found["candidates"]
+
+    def stops_at_the_budget(*args, **kwargs):
+        raise working_set.BudgetExhausted("working_set.task_context")
+
+    # Only the injected deadline should affect the reply, even on a busy runner.
+    _clock_at(monkeypatch)
+    monkeypatch.setattr(context_fit, "interpret", stops_at_the_budget)
+    packet, _budget = _activate_within(vault, 50, turn=ALIGNMENT_TURN, continuity=first["continuity"], max_chars=8000)
+
+    task = packet["task_context"]
+    served = {item["source_ref"] for item in task["candidates"]}
+    assert {item["source_ref"] for item in found["candidates"]} <= served
+    # No approval was read, so no method is served; the held one stays held for the next call to recheck.
+    assert task["methods"]["items"] == [] and task["methods"]["reset"] is False
+    assert task["state"] == "partial" and {"role": "task_context", "reason": "budget"} in task["missing"]
+    assert _held_after(packet) == [method]
+    assert packet["next_action"]["state"] == "task_refresh"
+    assert recall_summary._LIMIT_OUT_OF_TIME in packet["limits"]
+    assert recall_summary._LIMIT_DID_NOT_FIT not in packet["limits"]
 
 
 def test_a_budget_stop_that_escapes_discovery_cuts_the_block_without_a_reset(

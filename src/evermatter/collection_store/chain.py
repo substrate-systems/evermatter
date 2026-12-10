@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from .. import call_spans
 from . import schema, tokens
 
 
@@ -32,6 +33,7 @@ def recorded_head(conn: sqlite3.Connection) -> tuple[int, str | None]:
     return int(rows.get(schema.META_COMMIT_SEQ, "0")), rows.get(schema.META_STORE_HEAD_HASH)
 
 
+@call_spans.timed("collection_store.chain_verify")
 def verify_store_chain(conn: sqlite3.Connection, *, check=None) -> tuple[int, str | None]:
     """Recompute every head from genesis and return the verified head.
 

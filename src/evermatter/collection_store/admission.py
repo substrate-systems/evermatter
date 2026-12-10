@@ -18,7 +18,7 @@ from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from .. import held_fs, state_migration, state_paths, writer_lease
+from .. import call_spans, held_fs, state_migration, state_paths, writer_lease
 from .. import structured_collections as collections
 from ..cli_ops import OpError
 from ..kbdir import managed_root
@@ -211,7 +211,8 @@ def create_new(session, manager, manifest_path, manifest_text, *, why, request_i
     session.verify_custody()
     _ProducerSession.bind(session, manager)
     _bind_fence_client(session, fence_client)
-    with manager.consistency_guard(session.root, operation="collection_store_create"):
+    with call_spans.entered("collection_create.guard",
+                            manager.consistency_guard(session.root, operation="collection_store_create")):
         if session.production:
             capability.require_records_summary(session.root)
             if session.path.exists():
@@ -271,6 +272,7 @@ def create_new(session, manager, manifest_path, manifest_text, *, why, request_i
         return _resume_locked(session, fence_client, preparation_token=token)
 
 
+@call_spans.timed("collection_create.prepare")
 def _prepare_new(writer, manifest_path, manifest_text, *, why, request_id, scaffold, fence_client,
                  facade_profile=None, automatic=False):
     from . import ownership
@@ -1360,6 +1362,7 @@ def _settle(session, runtime, token, facts, staged, action, reason, check, *, un
     return code, f"replica publication: {published.reason or published.status}"
 
 
+@call_spans.timed("collection_create.resume")
 def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=None):
     """Finish the one pending intent, a create or a migration, in the A5 order after its store is live.
 
@@ -1446,7 +1449,8 @@ def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=No
                 return {**recovered, "status": "pending", "reason": error.code}
             if intent["kind"] == authority.CREATE:
                 # A migration publishes no view: its imported files are already current.
-                writer.reconcile_views()
+                with call_spans.span("collection_create.views"):
+                    writer.reconcile_views()
             result = _recover_create(writer)
             if result["status"] != "marker_admitted":
                 raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker changed after cutover")
@@ -1497,6 +1501,7 @@ def publish_current_epoch(session, writer, token):
     return _publish_current_epoch(session, writer, token)
 
 
+@call_spans.timed("collection_store.publish_epoch")
 def _publish_current_epoch(session, writer, token, *, unchanged=None):
     from ..vault_store import marker as vault_marker
     from . import legacy_originals
@@ -1548,6 +1553,7 @@ def _require_fence(fence, target, code="COLLECTION_STORE_MARKER_CONFLICT"):
     return fence
 
 
+@call_spans.timed("collection_create.fence")
 def _store_fence(fence_client, fence, target, *, initial, supersedes=None):
     """Cut an unenrolled coordinator over to ``target``'s store once, then bind its fence.
 
@@ -1592,6 +1598,7 @@ def holds_head(conn, recorded, store_id, instance_id, *, lineage=None):
     return recorded.store_id == store_id and belongs and found == (recorded.head_hash,)
 
 
+@call_spans.timed("collection_create.acquisition")
 def _verify_acquisition(writer, runtime, fence, target):
     _require_fence(fence, target, "COLLECTION_STORE_CREATE_CONFLICT")
     recorded = _acquired(runtime, fence, "COLLECTION_STORE_CREATE_CONFLICT").collection_store_head
@@ -1623,6 +1630,7 @@ def _require_create_file_ownership(writer, intent):
     authority.require_new_file_ownership(root, current, target["collections"][-1])
 
 
+@call_spans.timed("collection_create.marker")
 def _install_marker(session, token, fence_client, target, intent, current, writer):
     session.verify_custody()
     session.require(token)
@@ -1767,6 +1775,7 @@ def _prepare_create(writer, manifest_path, manifest_text, *, why, request_id,
                 "reason": getattr(error, "code", "COLLECTION_STORE_UNAVAILABLE")}
 
 
+@call_spans.timed("collection_create.recover")
 def _recover_create(writer):
     """The pending intent's marker status, after proving its transactions are in the current chain."""
     writer.handle.require_write_authority()
