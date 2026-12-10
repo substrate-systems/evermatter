@@ -2020,9 +2020,9 @@ def _released_item(
         # One entry for each page, in the form it first appears: a wikilink or inline code.
         names: dict[str, str] = {}
         for name, link in (*((name, True) for name in links), *((name, False) for name in spans)):
-            # A linked name goes to the gate as a wikilink: only link text may name a page by the end of its path.
+            # Only a linked path needs the suffix lookup. A bare name keeps the listing's literal lookup rules.
             forms = _spellings(name)
-            path = released_path(tuple(f"[[{form}]]" for form in forms) if link else forms)
+            path = released_path(tuple(f"[[{form}]]" for form in forms) if link and "/" in name else forms)
             if path is None:
                 return None
             shown = _listing_name(path)
