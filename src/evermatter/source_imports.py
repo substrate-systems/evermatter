@@ -31,7 +31,7 @@ OWNER = "source_imports"
 _MAX_ID_CHARS = 256
 _MAX_RECEIPT_BYTES = 8192
 # A receipt needs one generated Source companion. An oversized edit stays available through ordinary reads.
-_MAX_RECEIPT_PAGE_BYTES = 1 << 20
+MAX_RECEIPT_PAGE_BYTES = 1 << 20
 # Bound request work on a large audit history. An incomplete gate cannot expose custody identifiers.
 _RECEIPT_READ_SECONDS = 0.25
 _PREPARED_STORE = "source-import-intents"
@@ -485,7 +485,7 @@ def upload_receipt_releasable(
             if any(lifecycle.is_tombstoned_in(tombstones, value) for value in (page, ref, artifact)):
                 return False
             compiled = policy.load(root)
-            raw, guard = vault.read_bounded_guarded_bytes(root, page, limit=_MAX_RECEIPT_PAGE_BYTES)
+            raw, guard = vault.read_bounded_guarded_bytes(root, page, limit=MAX_RECEIPT_PAGE_BYTES)
             payload = duplicates.derive_page_payload(page, raw)
             if (payload is None or payload.lane != duplicates.SOURCES or payload.ref != ref
                     or payload.artifact_path != artifact or payload.sha256 != sha256

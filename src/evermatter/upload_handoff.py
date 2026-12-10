@@ -256,16 +256,43 @@ def status_name_of(ticket_key: str | None) -> str | None:
 
 def visible_saved_receipt(vault_root: Path, receipt: object, *, record: bool = True) -> object:
     """Keep attribution only when the current recipient can read the saved artifact."""
-    from .governance import egress
-    from .governance.policy import DISCLOSURE_MAX
+    from . import source_imports, vault
+    from .collection_store.connection import CollectionStoreError
+    from .governance import egress, lifecycle, policy
 
     if not isinstance(receipt, Mapping):
         return receipt
-    paths = dict.fromkeys(path for path in (receipt.get("page"), receipt.get("stored_path"), receipt.get("path"))
-                          if isinstance(path, str) and path)
-    if paths and all(egress.release_level_for(vault_root, path, record=record) == DISCLOSURE_MAX for path in paths):
-        return receipt
-    if receipt.get("state") == upload_sessions.STATE_ALREADY_SAVED:
+    page = receipt.get("page")
+    if page is not None and (not isinstance(page, str) or not page.casefold().endswith(".md")):
+        return _withheld_receipt(receipt)
+    originals = dict.fromkeys(path for path in (receipt.get("stored_path"), receipt.get("path"))
+                              if isinstance(path, str) and path and path != page)
+    if page is None and not originals:
+        return _withheld_receipt(receipt)
+    try:
+        with policy.request_policy_snapshot():
+            compiled = policy.load(vault_root)
+            # A status check must never open the original, even to prove a content-bound grant.
+            if any(egress._release_level_for_path_only_snapshot(
+                vault_root, path, policy=compiled, resolve_bytes=False,
+            ) != policy.DISCLOSURE_MAX for path in originals):
+                return _withheld_receipt(receipt)
+            if page is not None:
+                raw, guard = vault.read_bounded_guarded_bytes(vault_root, page, limit=source_imports.MAX_RECEIPT_PAGE_BYTES)
+                if egress.release_level_for(vault_root, page, record=record, policy=compiled,
+                                            page_snapshot=raw) != policy.DISCLOSURE_MAX:
+                    return _withheld_receipt(receipt)
+                guard.recheck(vault_root)
+            return receipt
+    except (OSError, ValueError, CollectionStoreError, lifecycle.LifecycleError):
+        pass
+    return _withheld_receipt(receipt)
+
+
+def _withheld_receipt(receipt: Mapping) -> dict:
+    from .client_artifacts import reused_copy
+
+    if reused_copy(receipt):
         return {"state": upload_sessions.STATE_ALREADY_SAVED}
     return {}
 

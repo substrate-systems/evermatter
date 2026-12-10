@@ -782,6 +782,67 @@ def test_head_and_get_report_the_same_uncertain_save_after_parts_commit(
     assert head.headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_UNKNOWN
 
 
+def test_a_saved_parts_receipt_checks_current_disclosure_without_reading_the_original(
+        upload_env, source_schema, monkeypatch):  # noqa: F811
+    from evermatter.governance import egress
+    from evermatter.governance.policy import DISCLOSURE_MIN
+
+    _lower_caps(monkeypatch, one=16 * 1024, part=48 * 1024)
+    payload = _payload(40 * 1024)
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
+    opened = _open_session(upload_env, _ticket(reply), len(payload), payload=payload)
+    assert opened.status_code == 201, opened.text
+    url = opened.headers["Location"]
+    headers = {upload_sessions.SECRET_HEADER: opened.headers[upload_sessions.SECRET_HEADER],
+               "Tus-Resumable": upload_sessions.TUS_VERSION}
+    status_name = reply["diagnostics"]["status"]
+
+    async def verify_receipts():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upload_env[-1]),
+                                     base_url="https://capture.example") as client:
+            part = await client.patch(url, headers={**headers, "Upload-Offset": "0",
+                                      "Content-Type": "application/offset+octet-stream"}, content=payload)
+            assert part.status_code == 204, part.text
+            for _ in range(300):
+                get = await client.get(url, headers=headers)
+                if get.headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_SAVED:
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                pytest.fail(f"The session did not finish: {get.text}")
+            assert get.json()["outcome"] != "Saved the file."
+            saved = _status(upload_env, status_name)["receipt"]
+            page = saved["page"]
+            original = saved["stored_path"]
+            assert get.json()["receipt"]["diagnostics"]["page"] == page
+            release = egress.release_level_for
+            path_release = egress._release_level_for_path_only_snapshot
+            denied = False
+
+            def page_level(root, path, **kwargs):
+                assert path == page and kwargs.get("page_snapshot"), path
+                return release(root, path, **kwargs)
+
+            def original_level(root, path, **kwargs):
+                assert path == original and kwargs.get("resolve_bytes") is False, path
+                return DISCLOSURE_MIN if denied else path_release(root, path, **kwargs)
+
+            monkeypatch.setattr(egress, "release_level_for", page_level)
+            monkeypatch.setattr(egress, "_release_level_for_path_only_snapshot", original_level)
+            permitted = await client.get(url, headers=headers)
+            assert permitted.json()["receipt"] == get.json()["receipt"]
+            denied = True
+            withheld = await client.get(url, headers=headers)
+            assert withheld.headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_SAVED
+            assert withheld.json()["outcome"] == "Saved the file."
+            assert withheld.json()["receipt"]["diagnostics"] == {"status": status_name}
+            assert json.loads(withheld.headers[upload_handoff.RECEIPT_HEADER]) == {"status": status_name}
+            status = _status(upload_env, status_name)
+            assert status["state"] == "saved" and status["receipt"] == {}
+
+    asyncio.run(verify_receipts())
+
+
 # The ticket: one spend across both send routes, and every refusal before it keeps the ticket.
 
 def test_a_non_owners_over_cap_session_is_refused_before_the_spend_and_the_ticket_still_works(
