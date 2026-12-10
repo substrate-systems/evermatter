@@ -1147,7 +1147,8 @@ def recorded_schema(path: Path) -> int | None:
 
 
 #: Set by ``vault_store.readonly.clone_reads`` in a process that reads a clone that nothing writes, such as the
-#: backup Job's read-only volume: every read-only open there follows the read-only opener's rule.
+#: backup Job's read-only volume. The one place that decides ``immutable=1``: outside a clone, a store with no
+#: ``-shm`` may still gain a writer between that check and the read, so every other read-only open is ``mode=ro``.
 _CLONE_READS = False
 
 
@@ -1162,15 +1163,14 @@ def no_live_wal(path: Path) -> bool:
 
 def _open_read_only(
     path: Path, busy_timeout_ms: int, *, checkpoint=None, governed: bool = False, settled_busy_ms: int | None = None,
-    immutable: bool | None = None,
 ) -> tuple[sqlite3.Connection, int]:
     """An existing store opened read-only at any schema up to the current one, with that schema.
 
     A ``governed`` reader, one that serves store-mode page reads, gets the governed page views
     (``vault_store.governed_views``). They are created before ``query_only`` refuses DDL. Its authorizer
     (``vault_store.store_guard``) comes last, after the opening reads, and refuses a PRAGMA that writes: a reader
-    that keeps another busy timeout once open names it as ``settled_busy_ms``. ``immutable`` opens a store that no
-    process writes and that has no WAL to read, so a read-only volume needs no ``-shm`` (``vault_store.readonly``).
+    that keeps another busy timeout once open names it as ``settled_busy_ms``. Under ``_CLONE_READS`` a store with
+    no WAL to read opens ``immutable=1``, so a read-only volume needs no ``-shm`` (``vault_store.readonly``).
     """
     if type(busy_timeout_ms) is not int or busy_timeout_ms < 0:
         raise ValueError("busy_timeout_ms must be a non-negative integer")
@@ -1179,8 +1179,7 @@ def _open_read_only(
     target = Path(path)
     if not target.is_file():
         raise CollectionStoreError("COLLECTION_STORE_ABSENT", "the collection store does not exist")
-    if immutable is None:
-        immutable = _CLONE_READS and no_live_wal(target)
+    immutable = _CLONE_READS and no_live_wal(target)
     conn = _connect(
         f"{target.resolve().as_uri()}?{'immutable=1' if immutable else 'mode=ro'}", uri=True,
         busy_timeout_ms=busy_timeout_ms,

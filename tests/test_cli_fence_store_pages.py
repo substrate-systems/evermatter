@@ -464,6 +464,7 @@ def test_a_wal_without_its_shm_is_unknown(companion, tmp_path, monkeypatch, caps
     assert "unknown" in err
     from evermatter.vault_store import readonly
 
-    with pytest.raises(cli_fence.StoreFenceRefusal) as refused:
+    # The Job runs the fence inside clone_reads, where an unreadable store's mode is unknown.
+    with readonly.clone_reads(), pytest.raises(cli_fence.StoreFenceRefusal) as refused:
         cli_fence.require("cell-media-manifest", companion)
     assert refused.value.code == readonly.UNKNOWN

@@ -1,8 +1,9 @@
 """Open a vault store for reading where nothing may write, such as the backup Job's read-only clone.
 
-One opener serves the commands that read a store-mode vault's mode or pages without the service: the media
-manifest, ``cli_fence.require``'s mode check and the vault check's store fallback. The backup Job mounts the
-volume read-only, so a plain ``mode=ro`` open of a WAL store fails there whenever SQLite must create ``-shm``.
+One opener serves the commands that read a store-mode vault's pages without the service: the media manifest and
+the vault check's store fallback. Under ``clone_reads`` it also serves the mode read, ``cli_fence.require``'s
+included. The backup Job mounts the volume read-only, so a plain ``mode=ro`` open of a WAL store fails there
+whenever SQLite must create ``-shm``. Inside ``clone_reads``:
 
 | The ``-wal`` file                       | The open           | The result               |
 |-----------------------------------------|--------------------|--------------------------|
@@ -12,6 +13,8 @@ volume read-only, so a plain ``mode=ro`` open of a WAL store fails there wheneve
 
 A ``-shm`` means that a connection may still be open: SQLite removes it at the last close. ``immutable=1`` would
 then read the database file without the commits that a live writer adds, so such a store opens ``mode=ro``.
+Outside ``clone_reads`` every open is ``mode=ro``: only a clone guarantees that no writer opens after the check
+(``connection._CLONE_READS`` is the one switch).
 """
 
 from __future__ import annotations
@@ -34,10 +37,14 @@ def open_reader(path: Path) -> tuple[sqlite3.Connection, int]:
     build wrote keeps its own refusal. Any other failure to open or read is ``UNKNOWN``.
     """
     try:
-        immutable = connection.no_live_wal(path)
-        return connection._open_read_only(path, connection.BUSY_TIMEOUT_MS, immutable=immutable)
+        return connection._open_read_only(path, connection.BUSY_TIMEOUT_MS)
     except (sqlite3.Error, OSError) as error:
         raise _unknown(error) from None
+
+
+def in_clone() -> bool:
+    """Whether this process reads a clone that nothing writes, inside ``clone_reads``."""
+    return connection._CLONE_READS
 
 
 @contextmanager

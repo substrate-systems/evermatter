@@ -206,8 +206,12 @@ def _stored_row(vault_root: Path, statement: str) -> tuple | None:
             raise
     from . import readonly
 
-    # The one read-only opener, so a read-only clone's mode reads as it is or as unknown, never as file mode.
-    reader, found = readonly.open_reader(path)
+    # A clone's store that cannot be read is unknown (readonly.UNKNOWN), never file mode. A live store keeps its
+    # sqlite error, which callers report as their own unreadable state (graph_state.STORE_UNREADABLE).
+    if readonly.in_clone():
+        reader, found = readonly.open_reader(path)
+    else:
+        reader, found = connection._open_read_only(path, connection.BUSY_TIMEOUT_MS)
     with closing(reader):
         if found < schema.VAULT_STORE_SCHEMA_VERSION:
             return None
