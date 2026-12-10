@@ -607,6 +607,31 @@ def test_describe_lists_the_collections_after_one_whose_count_exceeds_its_budget
     assert not result["has_more"]
 
 
+def test_describe_keeps_the_ref_and_later_collections_when_a_title_exceeds_a_page(store):
+    ids = [f"00000000-0000-4000-8000-{index:012d}" for index in range(1, 4)]
+    oversized = "é" * (runtime.MAX_RESULT_BYTES // 2 + 4096)
+    for path, cid, title in zip(("First", "Large", "Last"), ids, ("First", oversized, "Last"), strict=True):
+        store.create_collection(
+            f"Knowledge Base/Records/{path}/_collection.md",
+            manifest(fields={"id": "{type: string, required: true}"}, summary=False, cid=cid, title=title),
+            why="create", scaffold=False,
+        )
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with preview_store(store.root, store.handle):
+        first = invoke_command(command, store.root, action="query", query={"version": 1, "describe": {}})
+        assert [relation["ref"] for relation in first["relations"]] == [f"ref:{ids[0]}"]
+        second = invoke_command(command, store.root, action="query", query={
+            "version": 1, "describe": {"after": first["next_cursor"]},
+        })
+
+    assert runtime.wire_bytes(second) <= runtime.MAX_RESULT_BYTES
+    large, last = second["relations"]
+    assert large["ref"] == f"ref:{ids[1]}" and large["names"] == [large["ref"]]
+    assert large["title"] is None and large["title_note"]
+    assert last["ref"] == f"ref:{ids[2]}" and last["title"] == "Last"
+    assert second["has_more"] is False
+
+
 def describe_refused(store, request):
     command = next(command for command in commands.COMMANDS if command.name == "record_memory")
     with pytest.raises(OpError) as error, preview_store(store.root, store.handle):

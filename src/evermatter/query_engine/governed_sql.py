@@ -770,9 +770,19 @@ def describe(session, found: Catalogue, request: dict, deadline: Deadline) -> di
         relation = found.relation(cid, aliases_only=True)
         entry = built if relation is None else _relation(session, relation, detail=False)
         size = wire_bytes(entry) + 2
-        if listed and used + size > MAX_RESULT_BYTES:
-            page["has_more"] = True
-            break
+        if used + size > MAX_RESULT_BYTES:
+            if listed:
+                page["has_more"] = True
+                break
+            # A cursor before an oversized first entry would visit it again. Keep its ref and advance.
+            if relation is None:
+                entry = {"ref": entry["ref"], "title": None, "reason": "the description exceeds the page size cap"}
+            else:
+                entry = {**entry, "title": None, "title_note": "the display title does not fit on this page"}
+            size = wire_bytes(entry) + 2
+            if used + size > MAX_RESULT_BYTES:
+                raise _refuse("QUERY_RESULT_TOO_LARGE", "describe", "the listing exceeds the result size cap",
+                              "Describe a collection by its ref.")
         page["unavailable_relations" if relation is None else "relations"].append(entry)
         used, listed, walked = used + size, listed + 1, cid
     if page["has_more"]:
