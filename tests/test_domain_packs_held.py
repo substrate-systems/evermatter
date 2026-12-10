@@ -115,6 +115,18 @@ def test_a_limited_worklist_and_keyed_context_build_only_the_selected_holds(vaul
     assert next_item.ref.endswith("/reading-list/skill-01")
 
 
+def test_an_unreadable_pack_record_keeps_review_totals_unknown(vault):
+    record_path = vault / pack_record.record_rel()
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path.write_text('{"packs": []}')
+
+    report = attention.attention(vault, categories=[held.CATEGORY]).as_dict()
+
+    assert report["shown"] == 0 and report["total"] is None and report["truncated"] is None
+    assert report["meta"]["coverage"][held.CATEGORY] == "unknown"
+    assert "Restore it from a backup" in report["note"]
+
+
 def test_take_pack_adds_only_the_optional_fields_validate_accepts_and_holds_the_rest(service, tmp_path):  # noqa: F811
     source = held_mapped_books(service, tmp_path)
     mine = pack_record.read(service.root).pack("reading-list").parts["books"].target

@@ -51,14 +51,39 @@ async def test_queue_leads_with_the_measured_reason(make_app):
         assert "2 of 2 shown" in view and "v cycles" in view
 
 
-async def test_partial_review_shows_the_count_as_unknown(make_app, fake_backend):
-    fake_backend.attention_payload = {"items": fake_backend.attention_payload["items"][:1], "shown": 1, "total": None, "truncated": None}
+@pytest.mark.parametrize("shown", [0, 1])
+async def test_partial_review_shows_the_count_as_unknown(make_app, fake_backend, shown):
+    fake_backend.attention_payload = {
+        "items": fake_backend.attention_payload["items"][:shown], "shown": shown, "total": None, "truncated": None,
+        "note": "The pack record could not be read.",
+    }
     app = make_app()
     async with app.run_test(size=(80, 24)) as pilot:
         await _settle(app, pilot)
         assert "queue total unknown" in _text(app, "#home-now-body")
         await _open(app, pilot)
-        assert "1 shown, total unknown" in _text(app, "#review-view")
+        assert f"{shown} shown, total unknown" in _text(app, "#review-view")
+        if not shown:
+            recovery = " ".join(str(widget.render()) for widget in app.screen.query("#review-recovery Static"))
+            assert "no review items shown" in recovery and "pack record could not be read" in recovery
+
+
+async def test_review_context_shows_the_diffs_of_a_held_part(make_app, fake_backend, monkeypatch):
+    def held_item_context(_ref):
+        return {"item": {"reasons": [{"meta": {"diff": {
+            "base_to_yours": {"lines": ["+Keep the local note."], "cut": 0},
+            "base_to_pack": {"lines": ["+Record the short note."], "cut": 2},
+        }}}], "proposed_fix": "Preview the pack to resolve the hold."}}
+
+    monkeypatch.setattr(fake_backend, "item_context", held_item_context)
+    app = make_app()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _open(app, pilot)
+        await pilot.press("enter")
+        await _settle(app, pilot)
+        detail = _text(app, "#review-detail-body")
+        assert "Keep the local note." in detail and "Record the short note." in detail
+        assert "2 more lines omitted." in detail and "Preview the pack" in detail
 
 
 async def test_studio_is_a_pointer_not_an_affordance(make_app):

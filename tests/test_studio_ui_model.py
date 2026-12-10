@@ -73,6 +73,21 @@ def test_worklist_model_preserves_server_order_filters_and_honest_counts() -> No
     assert result["partialStatus"] == "1 shown · total unknown"
 
 
+def test_held_pack_diff_preserves_both_versions_and_the_response_bound() -> None:
+    item = {"reasons": [{"meta": {"diff": {
+        "base_to_yours": {"lines": ["+Keep the local note."], "cut": 2},
+        "base_to_pack": {"lines": [], "cut": 0, "unreadable": "The kept source could not be read"},
+    }}}]}
+    source = f"""
+      import {{heldPackDiff}} from {MODEL.as_uri()!r};
+      console.log(JSON.stringify(heldPackDiff({json.dumps(item)})));
+    """
+    assert _node(source) == (
+        "Base to your version\n+Keep the local note.\n2 more lines omitted.\n\n"
+        "Base to pack version\nThe kept source could not be read"
+    )
+
+
 def test_worklist_filters_hidden_only_for_relation_queue_mode() -> None:
     # Bug: switching to the relation-queue tab left the Inbox/Activation
     # state+category filters live; changing one re-rendered the STALE

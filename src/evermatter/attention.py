@@ -566,11 +566,13 @@ def attention(
         ),
         held,
     )
-    if pack_coverage.get(HOLD_REVIEW_CATEGORY) == "partial":
+    pack_status = pack_coverage.get(HOLD_REVIEW_CATEGORY)
+    if pack_status:
         report.total = report.truncated = report.all_total = None
         report.state_summary = None
         report.summary.pop(HOLD_REVIEW_CATEGORY, None)
-        report.note = "More held pack items remain. Increase the limit to include them."
+        report.note = ("More held pack items remain. Increase the limit to include them." if pack_status == "partial"
+                       else "The pack record could not be read. Restore it from a backup, then refresh the worklist.")
     return report
 
 

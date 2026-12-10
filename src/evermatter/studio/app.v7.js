@@ -1,6 +1,7 @@
 import {ApiError, command, setStoredKey, storedKey} from "/studio/assets/api.v1.js";
 import {
   categoriesFor,
+  heldPackDiff,
   relationQueueModel,
   relationQueueStatus,
   reportStatus,
@@ -185,7 +186,9 @@ function renderWorklist() {
   if (report?.note) status.textContent += ` · ${report.note}`;
   replaceChildren(reviewList, items.map(renderReviewItem));
   if (!items.length) {
-    const empty = element("li", activation ? "No activation findings in this view." : "Nothing needs attention in this view.", "section-note empty");
+    const emptyText = report?.total == null ? "No items shown." :
+      activation ? "No activation findings in this view." : "Nothing needs attention in this view.";
+    const empty = element("li", emptyText, "section-note empty");
     reviewList.append(empty);
   }
 }
@@ -282,22 +285,26 @@ async function restoreSelection() {
 function renderContext(data) {
   const item = data.item || {};
   const target = data.target || {};
+  const packDiff = heldPackDiff(item);
   byId("item-state").textContent = `State: ${label(item.state)}`;
-  byId("item-title").textContent = target.title || target.path || "Review item";
+  byId("item-title").textContent = target.title || target.path || item.path || "Review item";
   byId("item-path").textContent = target.ref ? `${target.path} · ${target.ref}` : target.path || "";
   replaceChildren(byId("item-reasons"), (item.reasons || []).map((reason) => {
     const node = element("div", reason.detail || label(reason.category), "reason");
     if (reason.category) node.prepend(element("strong", `${label(reason.category)} · `));
     return node;
   }));
-  byId("target-body").textContent = target.body || "No readable body was returned.";
+  byId("target-heading").textContent = packDiff ? "Pack changes" : "Target";
+  byId("target-body").textContent = packDiff || target.body || "No readable body was returned.";
+  for (const control of document.querySelectorAll("[data-page-context]")) control.hidden = Boolean(packDiff);
+  if (packDiff && item.proposed_fix) byId("item-reasons").append(element("p", item.proposed_fix, "reason"));
   if (target.body_truncated) byId("target-body").append("\n\nTarget body was truncated by the requested bound.");
   renderRelated(data.related);
   renderProvenance(data.provenance);
   renderGraph(data.graph);
   renderHistory(data.history);
   renderEvolution(data.evolution);
-  setPanel(route.panel);
+  setPanel(packDiff ? "context" : route.panel);
   byId("workspace-empty").hidden = true;
   byId("workspace-content").hidden = false;
   byId("workspace").focus();
@@ -413,7 +420,8 @@ function openTriage(action) {
   restoreRef = context.item.ref;
   byId("dialog-kicker").textContent = "Governed triage";
   byId("dialog-title").textContent = `${label(action)} this review signal?`;
-  byId("dialog-description").textContent = `${context.target.title || context.target.path} · ${context.item.ref}`;
+  const target = context.target?.title || context.target?.path || context.item.path;
+  byId("dialog-description").textContent = target ? `${target} · ${context.item.ref}` : context.item.ref;
   const fields = [];
   if (action === "snooze") {
     const labelNode = element("label", "Snooze through");
@@ -448,7 +456,7 @@ function inputField(labelText, name, value = "", {required = false, multiline = 
 }
 
 async function openProposal(kind) {
-  if (!context) return;
+  if (!context?.target?.path) return;
   restoreRef = context.item.ref;
   workspaceError.hidden = true;
   byId("dialog-error").hidden = true;

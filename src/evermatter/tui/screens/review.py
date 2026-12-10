@@ -169,6 +169,18 @@ def context_lines(item: dict, context: dict, skin: Skin, budget: int) -> Text:
     if measured:
         field("measured", measured[:10])
 
+    detail_item = context.get("item") or {}
+    reasons = detail_item.get("reasons") or []
+    pack_diff = next((diff for reason in reasons if (diff := (reason.get("meta") or {}).get("diff"))), None)
+    if pack_diff:
+        for key, label in (("base_to_yours", "your diff"), ("base_to_pack", "pack diff")):
+            side = pack_diff[key]
+            lines = [side["unreadable"]] if side.get("unreadable") else list(side["lines"]) or ["No changes."]
+            if side["cut"]:
+                lines.append(f"{side['cut']} more lines omitted.")
+            for index, line in enumerate(lines):
+                prose(label if index == 0 else "", line)
+
     text.append(skin.g("hrule") * max(8, min(budget, 52)), style=skin.dim)
     text.append("\n")
     prose(
@@ -176,11 +188,14 @@ def context_lines(item: dict, context: dict, skin: Skin, budget: int) -> Text:
         f"d dismiss {skin.g('bullet')} s snooze — bound to the fingerprint",
         style_value=skin.secondary,
     )
-    prose(
-        "studio",
-        f"supersede or reconcile {skin.g('arrow')} evermatter --transport http, then /studio/",
-        style_value=skin.secondary,
-    )
+    if pack_diff:
+        prose("resolve", str(detail_item.get("proposed_fix") or ""), style_value=skin.secondary)
+    else:
+        prose(
+            "studio",
+            f"supersede or reconcile {skin.g('arrow')} evermatter --transport http, then /studio/",
+            style_value=skin.secondary,
+        )
     return text
 
 
@@ -352,11 +367,12 @@ class ReviewScreen(ExomemScreen):
             self.set_footer(list(self.FOOTER_KEYS))
         else:
             options.display = False
+            partial = payload.get("total", 0) is None
             recovery.show(
-                state="ok",
-                word="clear",
-                what="nothing needs attention",
-                facts=wrap(EMPTY_DOCTRINE, budget - 3),
+                state="warn" if partial else "ok",
+                word="incomplete" if partial else "clear",
+                what="no review items shown" if partial else "nothing needs attention",
+                facts=wrap(str(payload.get("note") or "The queue total is unknown.") if partial else EMPTY_DOCTRINE, budget - 3),
                 options=[
                     ("refresh", "Re-measure now", "u does the same thing"),
                     ("cycle", "Show snoozed and dismissed items", "v cycles the view"),

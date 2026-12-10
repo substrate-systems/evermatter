@@ -22,6 +22,16 @@ export function reportStatus(report, visibleCount) {
   return parts.join(" · ");
 }
 
+export function heldPackDiff(item) {
+  const diff = item?.reasons?.find((reason) => reason.meta?.diff)?.meta.diff;
+  if (!diff) return null;
+  return [["Base to your version", diff.base_to_yours], ["Base to pack version", diff.base_to_pack]]
+    .map(([label, side]) => {
+      const text = side.unreadable || side.lines.join("\n") || "No changes.";
+      return `${label}\n${text}${side.cut ? `\n${side.cut} more lines omitted.` : ""}`;
+    }).join("\n\n");
+}
+
 export function worklistFiltersVisible(mode) {
   return mode !== "relation-queue";
 }
