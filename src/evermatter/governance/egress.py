@@ -8454,6 +8454,7 @@ def release_level_for(
     policy: Policy | None = None,
     tombstones: frozenset[str] | None = None,
     page_snapshot: bytes | None = None,
+    require_unstripped: bool = False,
 ) -> int | None:
     """The disclosure ceiling for one item, or `None` when it cannot be decided.
 
@@ -8465,6 +8466,8 @@ def release_level_for(
 
     `record=False` decides without leaving a release receipt, for a caller that only asks what it
     may show and hands nothing from the item itself to anyone.
+
+    Whole-document consumers can require an unstripped decision on the very bytes they retained.
     """
     vault_root = Path(vault_root)
     if (lifecycle.is_tombstoned(vault_root, rel_path) if tombstones is None
@@ -8503,6 +8506,8 @@ def release_level_for(
         page_snapshot=page_snapshot,
     )
     level = None if decision is None else decision.level
+    if require_unstripped and decision is not None and decision.release_strip:
+        level = DISCLOSURE_MIN
     if not record:
         return level
     _outcome_for_decision(

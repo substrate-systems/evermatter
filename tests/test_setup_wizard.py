@@ -154,7 +154,7 @@ def test_setup_lists_an_installed_domain_pack_beside_the_guidance_packs_and_leav
     assert _setup(vault, home, Recorder())[0] == 0
     held = record.read(vault)
     held.packs["reading-list"] = record.PackRecord(
-        id="reading-list", version="1.0.0", state=record.DISABLED, plan_id="p" * 64, plan={"parts": {}},
+        id="reading-list", version="1.0.0", state=record.DISABLED, plan_id="p" * 64, plan={"parts": []},
         capabilities=[], source=record.source_rel("reading-list", "1.0.0"),
     )
     record.write(vault, held)

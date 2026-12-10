@@ -354,12 +354,19 @@ class CollectionWriter:
 
     def _collection(
         self, selector: str | Path | collections.CollectionManifest, *, facade_profile: str | None = None,
-        action: str | None = None,
+        action: str | None = None, max_manifest_bytes: int | None = None,
     ):
         """The collection row, manifest and declared type; `action` is the writer action that asked, for a refusal's advice."""
         row = self._collection_row(selector, facade_profile=facade_profile)
         with self._authorization() as operation:
             operation.require_collection(row["collection_id"], complete=operation.mutation)
+        if max_manifest_bytes is not None:
+            (size,) = self.connection.execute(
+                "SELECT length(CAST(manifest_text AS BLOB)) FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
+                (row["collection_id"], row["manifest_version"]),
+            ).fetchone()
+            if size > max_manifest_bytes:
+                raise collections.CollectionError("COLLECTION_MANIFEST_TOO_LARGE", "the manifest exceeds the requested byte limit")
         manifest, declared = self._collection_manifest(row)
         profile = facade_profile or (self._facade_profile if operation.mutation else None)
         if profile is not None and not (profile == "records" and not operation.mutation) and manifest.semantic_profile != profile:
@@ -3778,10 +3785,15 @@ class CollectionWriter:
                         for key, values in plans.items()}
         return proposed, mode_change, plans, metadata, row_metadata
 
-    def manifest_text(self, collection):
+    def manifest_text(self, collection, *, max_bytes: int | None = None, require_unstripped: bool = False):
         """The collection's current manifest and the text the store holds for it: what an additive revision edits."""
         with self.read_snapshot(mutation=True):
-            row, current, _declared = self._collection(collection)
+            row, current, _declared = self._collection(collection, max_manifest_bytes=max_bytes)
+            if require_unstripped:
+                # This is the canonical manifest's release, independent of its rendered file view.
+                operation = self._operation
+                if operation.decision(operation.manifest_subject(row["collection_id"])).release_strip:
+                    operation.refuse()
             (text,) = self.connection.execute(
                 "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
                 (row["collection_id"], row["manifest_version"]),

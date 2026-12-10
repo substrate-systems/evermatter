@@ -673,7 +673,8 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
 
 
 def _current_manifest(
-    vault_root: Path, collection: Any, action: str
+    vault_root: Path, collection: Any, action: str, *, max_bytes: int | None = None,
+    require_unstripped: bool = False,
 ) -> tuple[structured_collections.CollectionManifest, str, bool | None]:
     """The Records collection `collection` names, with its manifest text, from the store that owns it or from its file.
 
@@ -682,23 +683,36 @@ def _current_manifest(
     """
     from .collection_store import preview
 
-    selected, found = preview.dispatch(vault_root, "records", "manifest_text", {"collection": collection})
+    selected, found = preview.dispatch(vault_root, "records", "manifest_text", {
+        "collection": collection, "max_bytes": max_bytes, "require_unstripped": require_unstripped or None,
+    })
     if selected:
         return found
     manifest = record_governance.require_records_profile(
         record_governance.resolve_collection_for_mutation(vault_root, collection), action
     )
-    return manifest, records.manifest_text(vault_root, manifest), None
+    text = records.manifest_text(vault_root, manifest, max_bytes=max_bytes)
+    if require_unstripped:
+        from .governance import egress
+
+        # Recheck the retained bytes in case the file changed during manifest resolution.
+        level = egress.release_level_for(vault_root, manifest.path, page_snapshot=text.encode("utf-8"),
+                                         require_unstripped=True, record=False)
+        if level != egress.LEVEL_FULL:
+            raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+    return manifest, text, None
 
 
 def collection_manifest(
-    vault_root: Path, collection: Any
+    vault_root: Path, collection: Any, *, max_bytes: int | None = None, require_unstripped: bool = False,
 ) -> tuple[structured_collections.CollectionManifest, str]:
     """The Records collection `collection` names, with its manifest text, from the store that owns it or from its file.
 
     A store collection's file is a projection that can lag its revision, so a reader of the current manifest asks here.
     """
-    manifest, text, _created_automatically = _current_manifest(vault_root, collection, "inspect")
+    manifest, text, _created_automatically = _current_manifest(
+        vault_root, collection, "inspect", max_bytes=max_bytes, require_unstripped=require_unstripped,
+    )
     return manifest, text
 
 

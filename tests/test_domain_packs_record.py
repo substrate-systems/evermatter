@@ -12,8 +12,11 @@ from evermatter.domain_packs.errors import PackError
 from evermatter.vocabulary import registry
 
 
-def entry(pack_id="reading-list", version="1.0.0", state=record.INSTALLING):
-    return record.PackRecord(id=pack_id, version=version, state=state, plan_id="p" * 64, plan={"parts": {}},
+def entry(pack_id="reading-list", version="1.0.0", state=record.INSTALLED):
+    plan = {"source_digest": "d" * 64, "strategy": "", "resolutions": {"sessions": {"map": "abc"}},
+            "parts": [{"id": "sessions", "kind": "collection", "action": "map", "target": "abc",
+                       "page": "Knowledge Base/Records/Sessions/_collection.md"}]}
+    return record.PackRecord(id=pack_id, version=version, state=state, plan_id="p" * 64, plan=plan,
                              capabilities=[], source=record.source_rel(pack_id, version))
 
 
@@ -54,6 +57,22 @@ def test_a_selection_write_keeps_the_record_because_the_two_files_are_apart(vaul
 
     assert (vault / record.record_rel()).read_bytes() == before
     assert json.loads(before)["packs"]["reading-list"]["version"] == "1.0.0"
+
+
+def test_a_malformed_confirmed_plan_is_rejected_before_publication(vault):
+    current = record.read(vault)
+    pack = entry()
+    current.packs[pack.id] = pack
+    reread = record.write(vault, current)
+    path = vault / record.record_rel()
+    before = path.read_bytes()
+    del reread.packs[pack.id].plan["parts"][0]["action"]
+
+    with pytest.raises(PackError) as error:
+        record.write(vault, reread)
+
+    assert error.value.code == "PACK_RECORD_UPDATE_INVALID"
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("content", ["{not json", '{"packs": []}', '{"packs": {"reading-list": {"parts": []}}}'])

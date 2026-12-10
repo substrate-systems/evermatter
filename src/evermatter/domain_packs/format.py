@@ -223,8 +223,7 @@ def parse(files: Mapping[str, bytes]) -> Pack:
     raw_parts = root["parts"]
     if not isinstance(raw_parts, list) or not raw_parts:
         raise PackError("PACK_MANIFEST_INVALID", "parts must be a non-empty list.", "List each part as a mapping with id, kind and file.", key="parts")
-    if len(raw_parts) > MAX_PARTS:
-        raise PackError("PACK_TOO_LARGE", f"the pack has {len(raw_parts)} parts; the limit is {MAX_PARTS}.", "Split the pack.", key="parts")
+    check_part_limit(len(raw_parts))
     headers = [_header(raw, files) for raw in raw_parts]
     _check_files(files, headers)
     parts = tuple(_read_part(header, files) for header in headers)
@@ -242,6 +241,11 @@ def parse(files: Mapping[str, bytes]) -> Pack:
         f"{name}\0{hashlib.sha256(content).hexdigest()}\n".encode() for name, content in sorted(files.items())
     )).hexdigest()
     return Pack(pack_id, version, title, description, parts, capabilities, dict(files), digest)
+
+
+def check_part_limit(count: int) -> None:
+    if count > MAX_PARTS:
+        raise PackError("PACK_TOO_LARGE", f"the pack has {count} parts; the limit is {MAX_PARTS}.", "Split the pack.", key="parts")
 
 
 def _load_yaml(data: bytes) -> dict[str, Any]:

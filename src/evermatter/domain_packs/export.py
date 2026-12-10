@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import copy
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from .. import (
 )
 from .. import vocabulary as vocabularies
 from ..cli_ops import OpError
+from ..governance import egress
 from ..vault_store import read
 from ..vocabulary import registry
 from . import build, collisions, export_checks, source, symbols
@@ -80,9 +82,12 @@ def export(
     if to is not None and surface != source.LOCAL:
         raise PackError("PACK_SOURCE_NOT_ALLOWED", "a remote call cannot write to a path on the host.",
                         "Leave out the path and take the zip from the vault with the existing file download.")
-    parts = [*_collections(root, collections), *_skills(root, skills), *_vocabulary(root, vocabulary or {})]
-    if not parts:
+    selected_vocabulary = vocabulary or {}
+    count = len(collections) + len(skills) + len(selected_vocabulary)
+    if not count:
         raise PackError("PACK_EXPORT_EMPTY", "nothing is selected.", "Select at least one collection, skill or vocabulary key to export.")
+    pack_format.check_part_limit(count)
+    parts = [*_collections(root, collections), *_skills(root, skills), *_vocabulary(root, selected_vocabulary)]
     _name_parts(parts)
     _check_capabilities(capabilities, parts)
     refused = _symbolise(root, parts)
@@ -131,7 +136,7 @@ def _collections(root: Path, selected: Sequence[str | Mapping[str, str]]) -> lis
     for item in selected:
         reference, part_id = _selection(item)
         try:
-            manifest, text = inventory.resolve(reference)
+            manifest, text = inventory.resolve(reference, max_bytes=pack_format.MAX_PART_BYTES, require_unstripped=True)
         except (structured_collections.CollectionError, OpError) as error:
             raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{reference} is no collection of this vault.",
                             "Use the exact vault path of the collection manifest.", selected=reference) from error
@@ -148,7 +153,17 @@ def _skills(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Pa
         if page is None or not vault_skills.is_skill_file(page):
             raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{reference} is no skill page of this vault.",
                             "Select a skill by the path of its SKILL.md page.", selected=reference)
-        text, _guard = vault.read_guarded_text(root, root / page)
+        try:
+            data, _guard = vault.read_bounded_guarded_bytes(root, page, limit=pack_format.MAX_PART_BYTES)
+        except vault.PathGuardError as error:
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", "a selected skill could not be read within the pack's file limit.",
+                            f"Select a readable SKILL.md of at most {pack_format.MAX_PART_BYTES} bytes.", selected=reference) from error
+        _require_part_release(root, page, data)
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", "a selected skill is not UTF-8 text.",
+                            "Save the selected SKILL.md as UTF-8, then export again.", selected=reference) from error
         front, body, _block = vault.parse_frontmatter(text, strict=False)
         identity = next((memory_refs.normalize_id(front[key]) for key in memory_refs.IDENTITY_KEYS if key in front), None)
         ref_identity = memory_refs.parse_memory_ref(vault.split_wikilink_target(reference)[0])
@@ -157,6 +172,13 @@ def _skills(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Pa
                             "Select the skill by the exact vault path of its SKILL.md page.", selected=reference)
         found.append(_Part(part_id, pack_format.KIND_SKILL, str(front.get("name") or ""), dict(front), body, page, identity))
     return found
+
+
+def _require_part_release(root: Path, page: str, data: bytes) -> None:
+    level = egress.release_level_for(root, page, page_snapshot=data, require_unstripped=True, record=False)
+    if level != egress.LEVEL_FULL:
+        raise PackError("PACK_EXPORT_SELECTION_UNAVAILABLE", "a selected part cannot be released in full, so nothing was exported.",
+                        "Remove the unavailable part from the export selection.")
 
 
 def _vocabulary(root: Path, selected: Mapping[str, Sequence[str]]) -> list[_Part]:
@@ -216,29 +238,53 @@ def _check_capabilities(capabilities: Sequence[Mapping[str, Any]], parts: list[_
 # --- symbols and text ------------------------------------------------------------------------------------------------
 
 
-def _exact_page(root: Path, reference: str) -> str | None:
+def _exact_page(root: Path, reference: str, *, selected_paths: Mapping[str, _Part] | None = None) -> str | None:
     """Find one current path without walking pages. Callers verify full refs against the selected bytes."""
     page, _anchor = vault.split_wikilink_target(reference)
     try:
         if memory_refs.parse_memory_ref(page):
             return memory_refs.owner_without_walk(root, page)
         resolved = memory_refs.resolve_identifier_read_only(root, page)
-        return next((path for path in page_names.path_spellings(resolved)
+        spellings = page_names.path_spellings(resolved)
+        if selected_paths is not None and selected_paths.keys().isdisjoint(spellings):
+            return None
+        return next((path for path in spellings
                      if not reserved_paths.classify_logical(path).blocked and read.holds_file(root, path)), None)
     except (OSError, ValueError, OpError, memory_refs.ReferenceError):
         return None
+
+
+def _linked_reference_ids(parts: list[_Part]) -> Iterator[str]:
+    for part in parts:
+        for page, _span in symbols.prose_targets(part.body):
+            if identity := memory_refs.parse_memory_ref(page):
+                yield identity
+        if part.kind == pack_format.KIND_COLLECTION and isinstance(method := symbols.method_value(part.front), str):
+            page, _anchor = vault.split_wikilink_target(method)
+            if identity := memory_refs.parse_memory_ref(page):
+                yield identity
 
 
 def _symbolise(root: Path, parts: list[_Part]) -> list[Finding]:
     """Write each part's text with symbols for the selected parts; the findings are what names a part outside the selection."""
     by_identity = {part.identity: part.id for part in parts if part.identity}
     pages = {part.page: part for part in parts if part.page}
+    try:
+        # Resolve selected full refs together so repeated links do not reopen the ownership view.
+        indexed = memory_refs.owners_by_id_without_walk(root, by_identity.keys() & _linked_reference_ids(parts)) or {}
+    except (OSError, ValueError, OpError, memory_refs.ReferenceError):
+        indexed = {}
 
+    @cache
     def part_of(page: str) -> str | None:
         # A selected name is no proof of a link's owner. Only exact paths and verified full refs can travel.
-        target = _exact_page(root, page)
-        selected = pages.get(target) if target is not None else None
         identity = memory_refs.parse_memory_ref(page)
+        if identity is None:
+            target = _exact_page(root, page, selected_paths=pages)
+        else:
+            owners = indexed.get(identity, ())
+            target = owners[0] if len(owners) == 1 else None
+        selected = pages.get(target) if target is not None else None
         return selected.id if selected is not None and (identity is None or identity == selected.identity) else None
 
     def identity_of(value: str) -> str | None:

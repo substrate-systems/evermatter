@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -187,6 +188,16 @@ def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates
         preview(service, replacement)
     assert refusal.value.code == "PACK_SOURCE_CHANGED"
     assert preview(service, source)["plan_id"] == plan_id
+
+    record_path = service.root / pack_record.record_rel()
+    original_record = record_path.read_bytes()
+    malformed = json.loads(original_record)
+    del malformed["packs"]["reading-list"]["plan"]["parts"][0]["action"]
+    record_path.write_text(json.dumps(malformed))
+    with pytest.raises(PackError) as refusal:
+        preview(service, source)
+    assert refusal.value.code == "PACK_RECORD_UNREADABLE"
+    record_path.write_bytes(original_record)
 
     skill = service.root / SKILL_PAGE
     original = skill.read_bytes()

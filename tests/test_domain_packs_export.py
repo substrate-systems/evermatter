@@ -34,12 +34,15 @@ from evermatter import (
 from evermatter import (
     vault as vault_module,
 )
+from evermatter.cli_ops import OpError
 from evermatter.domain_packs import export as pack_export
 from evermatter.domain_packs import format as pack_format
 from evermatter.domain_packs import install as pack_install
 from evermatter.domain_packs import plan as pack_plan
 from evermatter.domain_packs import upgrade as pack_upgrade
 from evermatter.domain_packs.errors import PackError
+from evermatter.governance import egress
+from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault import content_hash
 
 NOTES_PAGE = "Knowledge Base/Records/Notes/_collection.md"
@@ -471,6 +474,49 @@ def test_an_unverified_file_collection_identity_does_not_discover_collections(va
         export(vault, collections=[identity], skills=[])
 
 
+def test_an_oversized_export_is_refused_before_it_opens_the_selected_pages(vault):
+    absent_skills = [f"Knowledge Base/Skills/example-{index}/SKILL.md" for index in range(pack_format.MAX_PARTS + 1)]
+
+    with pytest.raises(PackError) as error:
+        export(vault, collections=[], skills=absent_skills)
+
+    assert error.value.code == "PACK_TOO_LARGE"
+
+
+def test_export_preserves_a_file_release_ceiling_for_the_owner(vault):
+    write_skill(vault, "note-keeper", "Keep a small note.", "A private instruction.")
+    governance = vault / "Knowledge Base/_Governance"
+    (governance / "scopes").mkdir(parents=True, exist_ok=True)
+    (governance / "rules").mkdir(exist_ok=True)
+    (governance / "scopes/skill.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\npaths: ["Skills/note-keeper/**"]\n'
+    )
+    (governance / "rules/owner.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\n'
+        'audience: owner\nceiling: 2\n'
+    )
+    owner = owner_principal(surface="mcp")
+    selection = {"version": "1.0.0", "title": "Note pack", "description": "Keep small notes.", "skills": [SKILL_PAGE]}
+
+    with request_scope(owner):
+        assert egress.unrestricted_content_access(vault, owner)
+        assert egress.release_level_for(vault, SKILL_PAGE, record=False) == 2
+        with pytest.raises(OpError) as error:
+            commands.op_manage_packs(vault, "export", pack="note-pack", selection=selection)
+
+    assert error.value.code == "PACK_EXPORT_SELECTION_UNAVAILABLE"
+    assert not (vault / EXPORT_ZIP).exists()
+
+
+def test_export_refuses_an_oversized_skill_before_parsing_its_text(vault):
+    write_skill(vault, "note-keeper", "Keep a note.", "*" * pack_format.MAX_PART_BYTES)
+
+    with pytest.raises(PackError, match="within the pack's file limit"):
+        export(vault, collections=[], skills=[SKILL_PAGE])
+
+    assert not (vault / EXPORT_ZIP).exists()
+
+
 def test_the_existing_file_download_serves_the_export_zip(vault, monkeypatch):
     accepted_export(vault)
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
@@ -530,16 +576,16 @@ def test_a_collection_that_references_another_and_a_vault_relation_exports_only_
     skill = service.root / READING_SKILL
     skill.write_text(skill.read_text() + f"\nSee [[{collection_ref}]].\n")
     read_projected_owner = memory_refs.read_reference_owner
-    read_indexed_owners = memory_refs.owners_without_walk
+    read_indexed_owners = memory_refs.owners_by_id_without_walk
 
     def missing_projection(root, path):
         return None if path == service.root / READING_PAGES["books"] else read_projected_owner(root, path)
 
-    def published_owner(root, ref):
-        return (READING_PAGES["books"],) if ref == collection_ref else read_indexed_owners(root, ref)
+    def published_owners(root, ids):
+        return {collection: (READING_PAGES["books"],)} if ids == {collection} else read_indexed_owners(root, ids)
 
     monkeypatch.setattr(memory_refs, "read_reference_owner", missing_projection)
-    monkeypatch.setattr(memory_refs, "owners_without_walk", published_owner)
+    monkeypatch.setattr(memory_refs, "owners_by_id_without_walk", published_owners)
     selection = {"collections": [{"ref": page, "id": part} for part, page in READING_PAGES.items()],
                  "skills": [{"ref": READING_SKILL, "id": "reading"}], "vocabulary": {"relations": ["vault.reading_note"]}}
     linked = run(**selection)

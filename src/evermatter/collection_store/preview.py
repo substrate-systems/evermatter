@@ -889,7 +889,8 @@ def dispatch(
             return False, None
         return True, writer.validate_revision(args["collection"], manifest_text=args["manifest_text"])
     if action == "manifest_text":
-        current, text = writer.manifest_text(args["collection"])
+        current, text = writer.manifest_text(args["collection"], max_bytes=args.get("max_bytes"),
+                                             require_unstripped=args.get("require_unstripped", False))
         return True, (current, text, writer.created_automatically(current.collection_id))
     # Records inspection is generic in file mode; only its mutations require
     # the Records profile. Planning inspection retains its profile guard.

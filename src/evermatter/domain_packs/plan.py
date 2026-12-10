@@ -165,7 +165,10 @@ def recorded_plan(root: Path, pack: Pack, entry: record_mod.PackRecord, resolved
     if entry.version != pack.version or entry.plan.get("source_digest") != pack.digest:
         raise PackError("PACK_SOURCE_CHANGED", f"this source differs from the one that started the unfinished {action}.",
                         f"Pass the original source of {entry.id} {entry.version}.")
-    recorded = {key: next(iter(value.items())) for key, value in entry.plan.get("resolutions", {}).items()}
+    try:
+        recorded = normalise(pack, entry.plan["resolutions"])
+    except PackError as error:
+        raise record_mod.unreadable() from error
     if resolved and resolved != recorded:
         raise PackError("PACK_PLAN_CHANGED", f"these resolutions differ from the recorded {action} plan.",
                         "Leave the resolutions out to resume the recorded plan.")

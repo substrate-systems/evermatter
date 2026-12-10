@@ -140,10 +140,14 @@ def export_rel(pack_id: str, version: str) -> str:
 def read(root: Path) -> Record:
     raw, guard = read_documents(root)
     try:
-        packs = {key: PackRecord.from_dict(value) for key, value in raw.items()}
+        packs = _parse_packs(raw)
     except (ValueError, KeyError, TypeError) as error:
         raise unreadable() from error
     return Record(packs, guard, guard.expected_content_hash)
+
+
+def _parse_packs(documents: dict[str, Any]) -> dict[str, PackRecord]:
+    return {key: PackRecord.from_dict(value) for key, value in documents.items()}
 
 
 def read_documents(root: Path) -> tuple[dict[str, Any], vault.PathGuard]:
@@ -184,15 +188,42 @@ def pack_document(raw: Any) -> dict[str, Any]:
         raise ValueError("a pack record must name its identity, state, plan and source")
     if not isinstance(raw.get("plan"), dict) or not isinstance(raw.get("earlier_sources", {}), dict):
         raise ValueError("pack provenance must hold a plan and keyed source digests")
-    parts = raw["plan"].get("parts", [])
-    if not isinstance(parts, list) or any(not isinstance(part, dict) or not isinstance(part.get("id"), str) for part in parts):
-        raise ValueError("a pack plan must name its parts")
+    plan = raw["plan"]
+    parts = plan.get("parts", [])
+    if not isinstance(parts, list) or any(not _valid_plan_part(part) for part in parts):
+        raise ValueError("a pack plan must hold the action and destination of each part")
+    if len({part["id"] for part in parts}) != len(parts):
+        raise ValueError("a pack plan must name each part once")
+    pending = raw.get("switch_pending")
+    if raw["state"] in (INSTALLING, UPGRADING) or pending in ("install", "upgrade"):
+        resolutions = plan.get("resolutions")
+        if not (parts and isinstance(plan.get("strategy"), str) and isinstance(plan.get("source_digest"), str)
+                and isinstance(resolutions, dict)
+                and all(isinstance(value, dict) and len(value) == 1 for value in resolutions.values())):
+            raise ValueError("an unfinished pack must hold a confirmed plan that can resume")
     return raw
 
 
+def _valid_plan_part(part: Any) -> bool:
+    return (
+        isinstance(part, dict)
+        and all(isinstance(part.get(key), str) for key in ("id", "kind", "action"))
+        and all(key in part and (part[key] is None or isinstance(part[key], str)) for key in ("target", "page"))
+        and all(isinstance(part.get(key, []), list) and all(isinstance(item, str) for item in part.get(key, []))
+                for key in ("adds", "accepted"))
+        and (part.get("before_hash") is None or isinstance(part["before_hash"], str))
+    )
+
+
 def render(packs: dict[str, PackRecord]) -> str:
-    document = {"record_version": RECORD_VERSION, "packs": {key: pack.as_dict() for key, pack in sorted(packs.items())}}
-    return json.dumps(document, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    documents = {key: pack.as_dict() for key, pack in packs.items()}
+    try:
+        # Validate before a batch can publish the record or any source bytes that travel with it.
+        _parse_packs(documents)
+        return json.dumps({"record_version": RECORD_VERSION, "packs": documents}, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    except (ValueError, KeyError, TypeError) as error:
+        raise PackError("PACK_RECORD_UPDATE_INVALID", "the proposed pack record is invalid. The update was not written.",
+                        "Report this operation and its error code to the Evermatter maintainer.") from error
 
 
 def planned_write(root: Path, record: Record) -> vault.PlannedWrite:

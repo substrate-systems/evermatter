@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, partial
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -45,32 +45,36 @@ class Inventory:
             return {"manifest_path": page}
         return {"collection_id": manifest.collection_id, "manifest_path": manifest.path, "title": manifest.title}
 
-    def resolve(self, reference: str, *, recorded_page: str | None = None):
+    def resolve(self, reference: str, *, recorded_page: str | None = None, max_bytes: int | None = None,
+                require_unstripped: bool = False):
+        read_manifest = partial(record_memory.collection_manifest, self.root, max_bytes=max_bytes,
+                                require_unstripped=require_unstripped)
         identity = memory_refs.parse_memory_ref(reference) or memory_refs.normalize_id(reference)
         if identity:
             if self.proof.selected(self.root, identity) is not None:
-                return record_memory.collection_manifest(self.root, identity)
+                return read_manifest(identity)
             if recorded_page is not None:
-                result = self._manifest_at(recorded_page, identity)
+                result = self._manifest_at(recorded_page, identity, read_manifest)
                 if result is not None:
                     return result
             owners = memory_refs.owners_without_walk(self.root, memory_refs.memory_ref(identity))
             path = owners[0] if owners is not None and len(owners) == 1 else None
             if path is not None and path != recorded_page:
-                result = self._manifest_at(path, identity)
+                result = self._manifest_at(path, identity, read_manifest)
                 if result is not None:
                     return result
             if recorded_page is not None and owners != ():
                 raise collections.CollectionError(COLLECTION_UNCHECKED, "the current collection path could not be verified")
         elif Path(reference).name == collections.MANIFEST_FILENAME:
-            return record_memory.collection_manifest(self.root, reference)
+            return read_manifest(reference)
         raise collections.CollectionError("COLLECTION_NOT_FOUND", "no collection matched this identity or manifest path")
 
-    def _manifest_at(self, path: str, identity: str):
+    @staticmethod
+    def _manifest_at(path: str, identity: str, read_manifest):
         if Path(path).name != collections.MANIFEST_FILENAME:
             return None
         try:
-            manifest, source = record_memory.collection_manifest(self.root, path)
+            manifest, source = read_manifest(path)
         except collections.CollectionError as error:
             if error.code == "COLLECTION_NOT_FOUND":
                 return None
