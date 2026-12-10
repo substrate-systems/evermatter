@@ -6,7 +6,7 @@ The intake keeps each queued save as a row of `.write-intake.sqlite`, with a seq
 
 **Goals:**
 
-- A login's oldest open save, an append or a create with only appends ahead of it, waits for at most one save of each other login.
+- With the receipt-scope index ready, a login's oldest save waits for at most one claim per other login once it is ready to claim.
 - A login's own saves keep their order, and no save runs before a save of another login that it could depend on or break.
 - A claim's cost does not grow with the backlog.
 - A failed queued save that a later save of its target answered says so, without leaving the reply or losing its content.

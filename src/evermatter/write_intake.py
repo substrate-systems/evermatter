@@ -6,11 +6,12 @@ serving HTTP process an eligible save is accepted instead: its arguments go to
 ``.write-intake.sqlite`` in the vault's state directory and the caller gets a
 ``queued`` receipt. One drainer thread applies the queued saves, through
 ``writer_lease.invoke_command``, as the principal that sent each one, so every
-ordinary check still runs. Logins take turns: each login's saves apply in
-acceptance order. A login's oldest open save may run before earlier saves of
-other logins only when it is an append or a create and every earlier open save
-is an append. Once that condition holds, it waits for at most one claim per
-other login (`_claim_head`, `_held_by_order`).
+ordinary check still runs. A login's saves apply in acceptance order. With the
+receipt-scope index ready, a login's oldest open save waits for at most one
+claim per other login once it is due and unheld. An append or create can pass
+earlier saves of other logins only while all those saves are appends. Until the
+index is ready, the drainer uses acceptance order across all logins
+(`_claim_head`, `_held_by_order`).
 
 Exactly once: the drainer replays a save under its own explicit identity,
 ``intake:<id>``, which the idempotency store keeps for 24 hours. Before the
