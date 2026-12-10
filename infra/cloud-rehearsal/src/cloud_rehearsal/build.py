@@ -46,6 +46,7 @@ CELLCTL_ROOT = images.REPO_ROOT / "infra/cellctl"
 ENTRY_MODULE = Path(__file__).with_name("cellctl_entry.py")
 CUSTODIAN_ENTRY_MODULE = Path(__file__).with_name("custodian_entry.py")
 BUMP_MODULE = Path(__file__).with_name("bump_parser_version.py")
+RELEASE_STORE_CLOUD_MODULE = Path(__file__).with_name("release_store_cloud.py")
 
 # What the broken target writes into each backed-up path before it fails, as a half-run migration would.
 # The release mode reads it while the attempt runs and again after the restore.
@@ -133,16 +134,32 @@ def build_catalogue_target_images(run_id: str, workdir: Path, base: str, count: 
     return tags
 
 
-def build_cell_image(tag: str, *, labels: list[str] | None = None) -> None:
-    """This checkout's `Dockerfile --target cloud`, stamped with a build time."""
+def build_cell_image(tag: str, *, labels: list[str] | None = None, source: Path = images.REPO_ROOT) -> None:
+    """A checkout's `Dockerfile --target cloud`, stamped with a build time; this checkout by default."""
 
     run(
         [
             "docker", "build", *(labels or []), "--target", "cloud", "--tag", tag,
             "--build-arg", f"EXOMEM_RELEASE_BUILD_TIME={_now_iso()}",
-            str(images.REPO_ROOT),
+            str(source),
         ],
         timeout=3600,
+    )
+
+
+def release_store_cloud(run_id: str, workdir: Path, base: str, tag: str) -> None:
+    """`base` with `vault-store-cloud-v1` released, as the release that enables the batch will be."""
+
+    context = workdir / "cell-store-cloud"
+    context.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(RELEASE_STORE_CLOUD_MODULE, context / RELEASE_STORE_CLOUD_MODULE.name)
+    _derive(
+        context, base, tag,
+        "USER root\n"
+        f"COPY {RELEASE_STORE_CLOUD_MODULE.name} /tmp/{RELEASE_STORE_CLOUD_MODULE.name}\n"
+        f"RUN python3 /tmp/{RELEASE_STORE_CLOUD_MODULE.name} && rm /tmp/{RELEASE_STORE_CLOUD_MODULE.name}\n"
+        "USER 10001:10001\n",
+        labels=docker_labels(run_id, image=True),
     )
 
 
