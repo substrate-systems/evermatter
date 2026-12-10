@@ -645,7 +645,7 @@ While a tenant-locked cell is `locking` or `locked`, the gateway SHALL refuse a 
 #### Scenario: The lock state is unknown
 
 - **WHEN** cellctl has lost the node or the agent, so the cell's lock state is unknown
-- **THEN** the gateway forwards the request and lets the cell answer, and queues no save in plaintext
+- **THEN** the gateway forwards the request and lets the cell answer, with its ordinary unavailable reply if the cell does not, and queues no save in plaintext
 
 #### Scenario: A cell stays locked for a day
 

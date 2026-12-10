@@ -50,7 +50,7 @@ GATEWAY_APP_ID_HEADER = "x-exomem-app-id"
 #: itself and forwards only allowlisted caller headers (`mcp-param-*`), so a caller's copy of
 #: either spelling never reaches the cell.
 GATEWAY_APP_ORIGIN_HEADER = "x-exomem-app-origin"
-#: The gateway passes the operator's current maintenance or incident notice here, as
+#: The gateway passes the operator's current maintenance, incident or account notice here, as
 #: base64url-encoded UTF-8 JSON. Trusted on the same terms as `GATEWAY_CLIENT_HEADER`: the
 #: gateway forwards only allowlisted caller headers (`mcp-param-*`), so a caller's copy of
 #: either spelling never reaches the cell. The cell relays the notice in its MCP results
