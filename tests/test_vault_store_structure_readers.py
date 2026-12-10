@@ -944,6 +944,7 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
         "- 2026-01-03 — [[Release%20Notes]]\n"
         "- [[Papers/Guide.md.md]]\n"
         "- [[Papers/Shared notes]]\n"
+        "- [[Shared 1.2]]\n"
         "- 2026-01-02 — `Sources/Papers/Guide.md`\n"
     )
     bound = preview._BOUND.get()[1]
@@ -962,6 +963,8 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
             write.PagePut("Sources/Papers/Guide.md.md", b"# Guide companion\n"),
             write.PagePut("Sources/First/Papers/Shared notes.md", b"# Shared notes\n"),
             write.PagePut("Sources/Second/Papers/Shared notes.md", b"# Shared notes\n"),
+            write.PagePut("Sources/First/Shared 1.2.md", b"# Shared 1.2\n"),
+            write.PagePut("Sources/Second/Shared 1.2.md", b"# Shared 1.2\n"),
             write.PagePut("Insights/Withheld.md", b"---\ntags: [secret]\n---\n# Withheld\n"),
             write.PagePut("index.md", index.encode()),
         ),
@@ -981,6 +984,7 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
     assert "[[Sources/Papers/Release Notes]]" not in external
     assert "- [[Sources/Papers/Guide.md.md]]\n" in external
     assert "Shared notes" not in external
+    assert "Shared 1.2" not in external
     assert "- 2026-01-02 — `Sources/Papers/Guide`\n" in external
 
 
