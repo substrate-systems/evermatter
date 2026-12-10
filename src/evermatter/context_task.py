@@ -1116,6 +1116,7 @@ def compile_context(
             # Each lead is already projected in full and the guard's time is held for it, so a deadline here costs
             # only what these stages add: selected, declared and approved methods, and the interpretation. Without an
             # approval no method is served (the filter below), and the held methods stay held for the next call.
+            working_set.note_stopped(DISCOVERY_STAGE_PREFIX)
             _add_missing(block, "budget")
             for stage in unfinished:
                 block[stage] = {"state": "unavailable"}
