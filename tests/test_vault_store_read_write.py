@@ -560,6 +560,38 @@ def test_a_projection_that_lags_the_store_is_not_what_the_byte_readers_return(st
     assert reserved_paths.read_generic_bytes(stored, ALPHA).data == EDITED
 
 
+def test_skill_inspection_reads_canonical_references_even_when_their_projections_are_wrong(stored, writer):
+    from test_context_catalogue import _built
+
+    from evermatter import skill_findings, skills_extension
+    from evermatter.governance import principal
+
+    folder = "Knowledge Base/Skills/example"
+    page = f"{folder}/SKILL.md"
+    reference = f"{folder}/steps.md"
+    fixture = {
+        page: b"---\nname: example\ndescription: Check the example.\n---\n\n1. Read the steps.\n",
+        reference: b"# Steps\n",
+    }
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "skill-reference", puts=tuple(
+            write.PagePut(path, content) for path, content in fixture.items()
+        ),
+    ))
+    (stored / reference).mkdir(parents=True, exist_ok=True)
+    _built(stored).close()
+
+    owner = principal.owner_principal(surface="library")
+    (skill,) = skills_extension.list_skills(stored, owner, None)["skills"]
+    assert [resource["uri"] for resource in skill["resources"]] == [
+        "skill://example/SKILL.md", "skill://example/steps.md",
+    ]
+    (content,) = skills_extension.read_skill_file(stored, owner, "example", "steps.md").contents
+    assert content.content == fixture[reference].decode()
+    findings, coverage, _ = skill_findings.check(stored)
+    assert (findings, coverage) == ([], "complete")
+
+
 def test_the_text_reader_bounds_a_stored_page_by_its_stored_size_not_its_files(stored, writer):
     """A text reader that takes its limit from the file: a stored page that grew refuses as over its
     limit, and a page that the projector has not written yet reads as missing."""

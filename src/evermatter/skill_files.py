@@ -196,15 +196,20 @@ def sniff_text(root: Path, file: FolderFile, *, verify_open: bool = True) -> boo
         if cached_text is not None:
             return cached_text
         head = source.stream.read(SNIFF_BYTES)
-    try:
-        # Not final: the cut at `SNIFF_BYTES` may fall inside one character.
-        codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
-        text = True
-    except UnicodeDecodeError:
-        text = False
+    text = is_text_prefix(head)
     with _LOCK:
         _TEXT[key] = (file.size, file.modified, text)
         _TEXT.move_to_end(key)
         if len(_TEXT) > _CACHE_MAX:
             _TEXT.popitem(last=False)
     return text
+
+
+def is_text_prefix(head: bytes) -> bool:
+    """Whether a bounded prefix can start a UTF-8 text file."""
+    try:
+        # A prefix can end inside one character.
+        codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
+    except UnicodeDecodeError:
+        return False
+    return True

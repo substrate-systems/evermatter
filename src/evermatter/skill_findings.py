@@ -346,6 +346,10 @@ def _client_findings(
     over: list[str] = []
     refused: list[str] = []
     scanned = 0
+    # Stored references use the same path rules as the extension, even if a projection is stale.
+    prefixes = reserved_paths.read_stored_generic_prefixes(
+        root, (file.ref for file in files), max_bytes=skill_files.SNIFF_BYTES,
+    )
     md_bytes = _skill_page_bytes(root, path)
     if md_bytes is not None:
         # `SKILL.md` sits at the skill folder's root, so no folder the client refuses text in can hold it.
@@ -355,14 +359,17 @@ def _client_findings(
     for file in files:
         request_budget.checkpoint()
         try:
-            is_text = skill_files.sniff_text(root, file)
+            if file.ref in prefixes:
+                head = prefixes[file.ref]
+                if head is None:
+                    raise reserved_paths.ReservedPathLeafError("MISSING")
+                is_text = skill_files.is_text_prefix(head)
+            else:
+                is_text = skill_files.sniff_text(root, file)
         except reserved_paths.ReservedPathLeafError as error:
             if error.code not in reserved_paths.CHANGE_CODES:
                 return skill_serving.Withheld(skill_serving.UNREADABLE, file.path)
-            # A store-owned page remains readable when its projected file is absent.
-            if error.code != "MISSING" or not _has_stored_page(root, file.ref):
-                raise
-            is_text = True
+            raise
         name = file.path.rpartition("/")[2]
         if (f".{name.rpartition('.')[2].casefold()}" in limits.unscanned_suffixes
                 or name.casefold() in limits.dependency_lock_files):
@@ -405,13 +412,6 @@ def _client_findings(
             paths=refused[:_SHOWN], meta={"class": CLIENT_LIMIT, "limit": "unsupported_file"},
         ))
     return None
-
-
-def _has_stored_page(root: Path, ref: str) -> bool:
-    try:
-        return find_corpus.stored_page_signature(root / ref, root) is not None
-    except FileNotFoundError:
-        return False
 
 
 #: The end of each scanned-connector finding: the limit holds only where the client scans the skill.
