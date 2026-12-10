@@ -1072,10 +1072,10 @@ def compile_context(
             full_cost=projection_cost, ceiling=guard_ceiling,
         )
         completion_holds.enter_context(request_budget.leaving(completion_reserve))
+        unfinished = ["method_fit", "interpretation"]
         try:
             if len(candidates) > 1 and full_source_access(root, caller):
                 working_set_runtime.prefer_named_task_notes(root, turn, candidates, routed, current)
-            unfinished = ["method_fit", "interpretation"]
             with find_types.timing_span(timings, "working_set.method_fit"):
                 selected, block["method_fit"] = _selected_methods(
                     root, caller=caller, catalogue=catalogue, turn=turn, conversation=conversation, sources=sources,
