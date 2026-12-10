@@ -258,7 +258,7 @@ def visible_saved_receipt(
     vault_root: Path, receipt: object, *, record: bool = True, include_title: bool = False,
 ) -> tuple[object, str | None]:
     """Release the receipt and, when asked, read its title from the disclosed page snapshot."""
-    from . import source_imports, vault
+    from . import request_budget, source_imports, vault
     from .collection_store.connection import CollectionStoreError
     from .governance import egress, lifecycle, policy
 
@@ -273,23 +273,29 @@ def visible_saved_receipt(
         return _withheld_receipt(receipt), None
     title = None
     try:
-        with policy.request_policy_snapshot():
+        checkpoint = source_imports.receipt_read_checkpoint()
+        lifecycle_view = lifecycle.receipt_lifecycle(vault_root)
+        with request_budget.checking(checkpoint), policy.request_policy_snapshot():
+            proof = lifecycle_view.snapshot(checkpoint)
+            if proof is None:
+                return _withheld_receipt(receipt), None
             compiled = policy.load(vault_root)
             # A status check must never open the original, even to prove a content-bound grant.
             if any(egress._release_level_for_path_only_snapshot(
-                vault_root, path, policy=compiled, resolve_bytes=False,
+                vault_root, path, policy=compiled, tombstones=proof.tombstones, resolve_bytes=False,
             ) != policy.DISCLOSURE_MAX for path in originals):
                 return _withheld_receipt(receipt), None
             if page is not None:
                 raw, guard = vault.read_bounded_guarded_bytes(vault_root, page, limit=source_imports.MAX_RECEIPT_PAGE_BYTES)
                 if egress.release_level_for(vault_root, page, record=record, policy=compiled,
-                                            page_snapshot=raw) != policy.DISCLOSURE_MAX:
+                                            tombstones=proof.tombstones, page_snapshot=raw) != policy.DISCLOSURE_MAX:
                     return _withheld_receipt(receipt), None
                 guard.recheck(vault_root)
                 if include_title:
                     title = vault.display_title_from_bytes(raw, page)
-            return receipt, title
-    except (OSError, ValueError, CollectionStoreError, lifecycle.LifecycleError):
+            if lifecycle_view.current(proof, checkpoint):
+                return receipt, title
+    except (OSError, ValueError, CollectionStoreError, lifecycle.LifecycleError, request_budget.ReadBudgetExhausted):
         pass
     return _withheld_receipt(receipt), None
 

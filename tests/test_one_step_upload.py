@@ -181,6 +181,15 @@ def test_an_invalid_document_form_is_refused_before_issuing_a_ticket(upload_env,
         _save_source(upload_env, source_schema, document_form="00", upload={"path": "/data/recording.wav"})
 
 
+def test_a_compound_source_with_an_import_id_gets_no_ticket(upload_env, source_schema, monkeypatch):  # noqa: F811
+    def unexpected_ticket(*args, **kwargs):
+        pytest.fail("A known refusal must not issue an upload ticket")
+
+    monkeypatch.setattr(upload_handoff, "prepare_upload", unexpected_ticket)
+    with pytest.raises(ValueError, match="IMPORT_IDENTITY_COMPOUND_SOURCE: Save this container without an import ID"):
+        _save_source(upload_env, source_schema, import_identity="record-1", upload={"path": "/data/records.asice"})
+
+
 def test_the_status_of_a_parked_bound_parts_save_names_its_own_send_line(upload_env, source_schema):  # noqa: F811
     reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.wav"})
     name = reply["diagnostics"]["status"]
@@ -785,7 +794,7 @@ def test_head_and_get_report_the_same_uncertain_save_after_parts_commit(
 @pytest.mark.parametrize("lane", ["source", "evidence"])
 def test_a_saved_parts_receipt_checks_current_disclosure_without_reading_the_original(
         upload_env, source_schema, monkeypatch, lane):  # noqa: F811
-    from evermatter.governance import egress
+    from evermatter.governance import egress, lifecycle
     from evermatter.governance.policy import DISCLOSURE_MIN
 
     _lower_caps(monkeypatch, one=16 * 1024, part=48 * 1024)
@@ -831,8 +840,12 @@ def test_a_saved_parts_receipt_checks_current_disclosure_without_reading_the_ori
                 assert path == original and kwargs.get("resolve_bytes") is False, path
                 return DISCLOSURE_MIN if denied and lane == "source" else path_release(root, path, **kwargs)
 
+            def unbounded_audit(*args, **kwargs):
+                pytest.fail("A receipt must use the bounded lifecycle proof rather than scanning audit history")
+
             monkeypatch.setattr(egress, "release_level_for", page_level)
             monkeypatch.setattr(egress, "_release_level_for_path_only_snapshot", original_level)
+            monkeypatch.setattr(lifecycle, "tombstone_snapshot", unbounded_audit)
             permitted = await client.get(url, headers=headers)
             assert permitted.json()["receipt"] == get.json()["receipt"]
             denied = True

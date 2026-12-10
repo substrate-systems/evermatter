@@ -2564,8 +2564,7 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
     from . import cloud_cell, cloud_origin
 
     session_max_bytes = upload_sessions.max_bytes_from_env()
-    # One per route: its proof is computed in the background and cached, so a per-request instance never answers.
-    source_lifecycle = lifecycle.ReceiptLifecycle(vault_root)
+    source_lifecycle = lifecycle.receipt_lifecycle(vault_root)
 
     def _read_only() -> JSONResponse:
         return JSONResponse(
@@ -2622,8 +2621,7 @@ def register_transfer_routes(
 ) -> TransferConfig:
     """Register /upload and /download routes and return their config."""
     config = load_transfer_config()
-    # One per route: its proof is computed in the background and cached, so a per-request instance never answers.
-    source_lifecycle = lifecycle.ReceiptLifecycle(vault_root)
+    source_lifecycle = lifecycle.receipt_lifecycle(vault_root)
     artifact_recovery.install_log_redaction()
 
     def _upload_lane(request: Request) -> str:

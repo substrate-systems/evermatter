@@ -71,7 +71,7 @@ A parts session marks arrival and extends the status in one worker write. A one-
 
 When a refused save pins the uploaded file, the pin retains the status identifier. A redeem that successfully stores those bytes marks the upload saved with the file receipt. The kept row still owns cleanup of the pin.
 
-A late arrival refusal leaves a published save receipt in place. If redemption completed before the send publishes its answer, the send uses that receipt. Recovery, a parts GET, and the status lookup use the recipient's current disclosure decision. They read the bounded Source page or Evidence sidecar and check the original's path without opening its bytes. The reuse answer reads the title from the disclosed snapshot. If disclosure fails, the saved outcome remains and attribution is withheld. A redeem that found an earlier copy still answers already saved. If the sender gives a status lookup, the agent reads it before replying or following a recovery step.
+A late arrival refusal leaves a published save receipt in place. If redemption completed before the send publishes its answer, the send uses that receipt. Recovery, a parts GET, and the status lookup use the recipient's current disclosure decision. They share the vault's bounded lifecycle proof. They read the bounded Source page or Evidence sidecar and check the original's path without opening its bytes. The reuse answer reads the title from the disclosed snapshot. If the proof is unavailable or disclosure fails, the saved outcome remains and attribution is withheld. A redeem that found an earlier copy still answers already saved. If the sender gives a status lookup, the agent reads it before replying or following a recovery step.
 
 ### The served path survives the egress scrubber
 

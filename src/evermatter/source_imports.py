@@ -18,6 +18,7 @@ from . import (
     duplicates,
     memory_refs,
     private_state,
+    request_budget,
     reserved_paths,
     source_capture,
     vault,
@@ -46,6 +47,14 @@ def validate_import_identity(value: object) -> str:
     except UnicodeEncodeError:
         raise ValueError("INVALID_IMPORT_IDENTITY: use valid Unicode") from None
     return value
+
+
+def require_single_original(filename: str) -> None:
+    """An import ID can name one original, so a compound Source cannot carry one."""
+    from . import document_containers
+
+    if document_containers.is_container(filename):
+        raise source_capture.SourceCaptureError("IMPORT_IDENTITY_COMPOUND_SOURCE: Save this container without an import ID.")
 
 
 def issuer_key(value: object) -> str:
@@ -461,11 +470,15 @@ def _released_upload_payload(
     return None
 
 
+def receipt_read_checkpoint() -> request_budget.ReadCheckpoint:
+    return request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=_RECEIPT_READ_SECONDS))
+
+
 def upload_receipt_releasable(
     root: Path, *, page: object, ref: object, artifact: object, sha256: object, lifecycle_view: ReceiptLifecycle,
 ) -> bool | None:
     """Decide current receipt release. None means a lifecycle snapshot is pending."""
-    from . import document_containers, request_budget
+    from . import document_containers
     from .collection_store.connection import CollectionStoreError
     from .governance import egress, lifecycle, policy
 
@@ -474,7 +487,7 @@ def upload_receipt_releasable(
     if any(reserved_paths.classify_logical(path).blocked or document_containers.in_payload_tree(path)
            for path in (page, artifact)):
         return False  # Container members need their separate parent proof.
-    checkpoint = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=_RECEIPT_READ_SECONDS))
+    checkpoint = receipt_read_checkpoint()
     try:
         with request_budget.checking(checkpoint), policy.request_policy_snapshot():
             checkpoint()

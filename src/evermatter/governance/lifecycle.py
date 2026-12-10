@@ -2316,6 +2316,18 @@ class ReceiptLifecycle:
                 )
 
 
+def receipt_lifecycle(vault_root: Path) -> ReceiptLifecycle:
+    """Share a vault's background proof between the upload routes and status tool."""
+    from .. import state_paths
+
+    return _receipt_lifecycle(state_paths.resolved_vault_path(vault_root, expanduser=False))
+
+
+@lru_cache(maxsize=16)
+def _receipt_lifecycle(vault_root: Path) -> ReceiptLifecycle:
+    return ReceiptLifecycle(vault_root)
+
+
 def tombstone_snapshot(vault_root: Path) -> TombstoneSnapshot:
     # Only the path resolution is memoised for the request. The generation
     # below stats the marker directories and every marker file on each call
