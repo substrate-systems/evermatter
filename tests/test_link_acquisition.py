@@ -737,14 +737,16 @@ def test_the_heartbeat_adopts_a_lease_that_goes_stale_after_start(upload_env, or
     origin.hold = threading.Event()  # the adopted fetch stays open long enough to observe it
     vault = upload_env[0]
     job_id = ref.rsplit("/", 1)[-1]
+    first_owner = link_acquisition._read(vault, job_id)["owner"]
     acquirer = link_acquisition.start(vault)  # the serving runtime's acquirer
-    assert job_id not in acquirer._open
+    assert link_acquisition._read(vault, job_id)["owner"] == first_owner
 
+    # The claim writes the new owner's token; the adopted job may already have finished by the time we look.
     deadline = time.monotonic() + 5
-    while job_id not in acquirer._open and time.monotonic() < deadline:
+    while link_acquisition._read(vault, job_id)["owner"] == first_owner and time.monotonic() < deadline:
         time.sleep(0.05)
 
-    assert job_id in acquirer._open
+    assert link_acquisition._read(vault, job_id)["owner"] != first_owner
     origin.hold.set()
     acquirer.stop(timeout=1)
 
