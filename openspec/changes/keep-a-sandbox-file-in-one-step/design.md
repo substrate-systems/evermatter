@@ -4,7 +4,7 @@ An agent on a sandboxed client holds many of its files only as paths on disk. Th
 
 - A ticket record binds the lane, an expected digest, a byte cap, the issuing session and a declared file, and can carry an Evidence `destination` (`prepare_upload`, `status_name`, `update_status`, `read_status` in `src/evermatter/upload_handoff.py`).
 - The send route parses a fixed multipart form (`file`, `lane`, `hold`, `filename`, `sha256`). It admits from `Content-Length` before the ticket is spent and saves on arrival for a destination ticket. A send refused before it kept anything leaves the ticket usable, up to `MAX_SENDS` sends (`_ticket_admission`, `_hold_ticket_upload`, `_receive_ticket_upload`, `_save_on_arrival` in `src/evermatter/server_transfer.py`; `restore_ticket` in `src/evermatter/upload_handoff.py`).
-- A resumable session exists on every lane of a personal server, and a held session saves on arrival (`src/evermatter/upload_sessions.py`, `_commit_held_session`).
+- A resumable session exists on every lane of a personal server, and a held session saves on arrival (`src/evermatter/upload_sessions.py`; `_commit_held_session` in `src/evermatter/server_transfer.py`).
 - `uploads.status` reads a status store for the session a ticket binds (`src/evermatter/commands.py`).
 - A keyed command's terminal result is stored by key and digest, and `completed_terminal` and `earlier_attempt_committed` read it without writing (`src/evermatter/writer_lease.py`). `_commit_source_session` already runs its save under a key it derives.
 - The Cloud send route shares `_receive_ticket_upload`. The Cloud gateway relays the cell's status and JSON body byte for byte, streams the body without `Content-Length`, and serves no upload sessions.
@@ -65,7 +65,7 @@ A Cloud cell's gateway serves no sender and no sessions. Cloud keeps one inline 
 
 ## Size budget for what the agent copies
 
-Measured as `len(reply["send"]["shell"])`, rendered with a 64-character base URL and a 64-character path that holds a space, an apostrophe and a comma. The personal line holds at most 759 characters, no placeholder, and no lowercase-hex run over 64 characters. The Cloud line holds at most 1,250 characters of logic, not counting the gateway's route token, which only a gateway change shortens. Most of that logic is the plain sentences the line must print without a sender. One test renders both lines and asserts these limits.
+Measured as `len(reply["send"]["shell"])`, rendered with a 64-character base URL and a 64-character path that holds a space, an apostrophe and a comma. The personal line holds at most 775 characters, no placeholder, and no lowercase-hex run over 64 characters. The Cloud line holds at most 1,250 characters of logic, not counting the gateway's route token, which only a gateway change shortens. Most of that logic is the plain sentences the line must print without a sender. One test renders both lines and asserts these limits.
 
 ## Risks
 
