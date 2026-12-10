@@ -134,6 +134,7 @@ def set_frontmatter_field(
     relation_review_hash: str | None = None,
     relation_review_reason: str | None = None,
     _validate_frontmatter: Callable[[str, str], None] | None = None,
+    _auxiliary_writes: tuple[PlannedWrite, ...] = (),
     drop: bool = False,
 ) -> SetFrontmatterResult | SetFrontmatterValidation:
     """Set one frontmatter field, or with ``drop`` remove the key so no empty key stays on the page."""
@@ -322,7 +323,8 @@ def set_frontmatter_field(
     if log_plan.rotation_note is not None:
         warnings.append(log_plan.rotation_note)
 
-    auxiliaries = [*project_plan, *topic_writes, *log_plan.writes]
+    # A pack records the status it wrote in the same commit, so a retry can distinguish it from a manual edit.
+    auxiliaries = [*project_plan, *topic_writes, *log_plan.writes, *_auxiliary_writes]
     try:
         committed = semantic_writes.commit_existing(
             vault_root,

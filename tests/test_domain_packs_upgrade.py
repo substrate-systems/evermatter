@@ -250,6 +250,25 @@ def test_keep_mine_at_the_installed_version_records_the_packs_text_as_the_base_a
     assert held.findings(service.root) == ([], None)
 
 
+def test_taking_the_packs_skill_requires_confirmation_again_after_another_edit(service, tmp_path):  # noqa: F811
+    from test_domain_packs_install import install
+
+    confirmed_install(service, write_folder(tmp_path, files_of("v1"), "v1"))
+    edit_skill_page(service, "Tell the user the one row you wrote.", "Say nothing.")
+    second = write_folder(tmp_path, files_of("v2"), "v2")
+    confirmed_upgrade(service, second)
+    resolutions = {"reading": {"take_pack": True}}
+    shown = preview_upgrade(service, second, resolutions)
+    assert "total pages read" in shown["skills"][0]["text"]
+    edit_skill_page(service, "Say nothing.", "Give my latest reading summary.")
+
+    with pytest.raises(PackError) as refusal:
+        install(service, second, resolutions, shown["plan_id"])
+
+    assert refusal.value.code == "PACK_PLAN_CHANGED"
+    assert "Give my latest reading summary." in (service.root / SKILL_PAGE).read_text()
+
+
 def test_upgrade_refuses_a_pack_that_is_not_installed_and_names_pack_install(tmp_path):
     with pytest.raises(PackError) as refusal:
         pack_upgrade.upgrade(tmp_path, write_folder(tmp_path / "src", files_of("v2")), surface="local")

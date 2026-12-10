@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from domain_pack_support import files_of, in_store, settled, write_folder  # noqa: F401
+from domain_pack_support import edited, files_of, in_store, settled, write_folder  # noqa: F401
 from test_collection_store_service import service as service  # noqa: F401
 
 from evermatter import record_memory, vault, writer_lease
@@ -172,6 +172,13 @@ def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates
     assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
     assert len(titles(service)) == 1
 
+    changed = edited(files_of(), "skills/reading/SKILL.md", "Tell the user the one row you wrote.", "Report all rows.")
+    replacement = write_folder(tmp_path, changed, "replacement")
+    with pytest.raises(PackError) as refusal:
+        preview(service, replacement)
+    assert refusal.value.code == "PACK_SOURCE_CHANGED"
+    assert preview(service, source)["plan_id"] == plan_id
+
     result = install(service, source, None, plan_id)
 
     assert result["outcome"].startswith("Installed Reading list 1.0.0")
@@ -253,10 +260,11 @@ def test_a_difference_outside_the_accepted_list_holds_the_part_again(service, tm
     mine = create_collection(service, BOOKS_PAGE, "My books", MY_BOOKS_FIELDS, "book_key")
     confirmed_install(service, source, {"books": {"map": mine}})
     confirmed_install(service, source, {"books": {"accept_differences": True}})
-    entry = pack_record.read(service.root).pack("reading-list")
+    record = pack_record.read(service.root)
+    entry = record.pack("reading-list")
     entry.parts["books"].accepted_differences = [key for key in entry.parts["books"].accepted_differences if not key.startswith("author")]
 
-    outcome = in_store(service, lambda: switch.apply(service.root, entry, switch.kept_pack(service.root, entry), why="test"))
+    outcome = in_store(service, lambda: switch.apply(service.root, record, switch.kept_pack(service.root, entry), why="test"))
 
     assert outcome["held"] == ["books"] and not outcome["on"]
     assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
@@ -266,11 +274,42 @@ def test_a_status_the_user_set_by_hand_is_never_overwritten(service, tmp_path): 
     source = write_folder(tmp_path, files_of("v1"))
     confirmed_install(service, source)
     page = service.root / SKILL_PAGE
-    page.write_text(page.read_text().replace("status:\n", "status: mine\n", 1))
-    entry = pack_record.read(service.root).pack("reading-list")
+    page.write_text(page.read_text().replace("\nname:", "\nstatus: mine\nname:", 1))
+    record = pack_record.read(service.root)
+    entry = record.pack("reading-list")
     entry.state = pack_record.DISABLED
 
-    outcome = in_store(service, lambda: switch.apply(service.root, entry, switch.kept_pack(service.root, entry), why="test"))
+    outcome = in_store(service, lambda: switch.apply(service.root, record, switch.kept_pack(service.root, entry), why="test"))
 
     assert outcome["left_alone"][0]["status"] == "mine" and outcome["written"] == []
     assert front_of(service.root, SKILL_PAGE)["status"] == "mine"
+
+
+def test_file_install_resumes_if_the_status_record_landed_before_the_skill(vault, tmp_path, monkeypatch):
+    source = write_folder(tmp_path, {
+        "pack.yaml": (
+            b"pack_format: 1\nid: reading\nversion: 1.0.0\ntitle: Reading\ndescription: Helps with a reading log.\n"
+            b"parts:\n  - {id: reading, kind: skill, file: SKILL.md, path: Skills/reading-list}\n"
+        ),
+        "SKILL.md": b"---\nname: reading\ndescription: Help log reading.\n---\n\nLog a session.\n",
+    })
+    plan_id = pack_plan.preview(vault, source, surface="local")["plan_id"]
+
+    def interrupt(root, **arguments):
+        # Simulate the file writer stopping after publishing the record but before replacing the skill.
+        from evermatter.vault import batch_atomic_write
+
+        batch_atomic_write(arguments["_auxiliary_writes"], vault_root=root)
+        raise OpError("TEST_SWITCH_STOP", "test interrupted the status batch")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(switch, "set_frontmatter_field", interrupt)
+        with pytest.raises(OpError, match="test interrupted the status batch"):
+            pack_install.install(vault, source, plan_id=plan_id, surface="local")
+
+    assert front_of(vault, SKILL_PAGE)["status"] == switch.off_status()
+    assert pack_record.read(vault).pack("reading").switch_pending == "install"
+    pack_install.install(vault, source, plan_id=plan_id, surface="local")
+
+    assert not front_of(vault, SKILL_PAGE).get("status")
+    assert pack_record.read(vault).pack("reading").switch_pending is None

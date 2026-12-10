@@ -170,6 +170,7 @@ from . import vault as vault_module
 from .collection_store import ownership
 from .collection_store.aliases import link_target as retired_link_target
 from .collection_store.preview import canonical_read, selected_writer
+from .domain_packs import HOLD_REVIEW_CATEGORY
 from .kbdir import (
     managed_form,
     managed_join,
@@ -248,7 +249,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "transient_state_review",
     "collection_view_corrections",
     "collection_import_gaps",
-    "pack_part_held",
+    HOLD_REVIEW_CATEGORY,
     "original_fixity",
     "source_pointer_drift",
     "source_identity_conflict",
@@ -970,12 +971,12 @@ def audit(
             findings.extend(gap_findings)
             if gap_coverage is not None:
                 metadata.setdefault("coverage", {})["collection_import_gaps"] = gap_coverage
-    with stage('pack_part_held') as run:
+    with stage(HOLD_REVIEW_CATEGORY) as run:
         if run:
             held_findings, held_coverage = _check_pack_part_held(vault_root)
             findings.extend(held_findings)
             if held_coverage is not None:
-                metadata.setdefault("coverage", {})["pack_part_held"] = held_coverage
+                metadata.setdefault("coverage", {})[HOLD_REVIEW_CATEGORY] = held_coverage
     with stage('original_fixity') as run:
         if run:
             fixity_findings, fixity_coverage = _check_original_fixity(vault_root)
@@ -1080,7 +1081,7 @@ def _check_collection_import_gaps(vault_root: Path) -> tuple[list[AuditFinding],
     ], None
 
 
-@call_spans.timed("audit.pack_part_held")
+@call_spans.timed(f"audit.{HOLD_REVIEW_CATEGORY}")
 def _check_pack_part_held(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
     """The domain pack parts that an install or upgrade holds for the owner's decision, read from the pack record alone.
 

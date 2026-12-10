@@ -33,7 +33,7 @@ def upgrade(root: Path, source: object, resolutions: object = None, plan_id: str
     opened = open_source(root, source, surface=surface)
     record = record_mod.read(root)
     require_upgradable(record.pack(opened.pack.id), opened.pack)
-    plan = plan_mod.build_plan(root, opened, resolutions)
+    plan = plan_mod.build_plan(root, opened, resolutions, record=record)
     install.require_confirmed(plan, plan_id)
     return install.execute(root, opened, plan, record, run_class=_UpgradeRun)
 
@@ -43,10 +43,10 @@ def require_upgradable(entry: record_mod.PackRecord | None, pack: Pack) -> None:
     if entry is None:
         raise PackError("PACK_NOT_INSTALLED", f"{pack.id} is not installed in this vault, so there is nothing to upgrade.",
                         f"Call {plan_mod.PREVIEW_CALL} with this source, then pack.install with its plan_id.", pack=pack.id)
-    if entry.state == record_mod.INSTALLING:
+    if entry.state == record_mod.INSTALLING or entry.switch_pending == "install":
         raise PackError("PACK_INSTALL_UNFINISHED", f"the install of {pack.id} {entry.version} is unfinished, so it cannot be upgraded yet.",
                         f"Finish it with pack.install and the source of {entry.version}.", installed=entry.version, source=pack.version)
-    if entry.state == record_mod.UPGRADING:
+    if entry.state == record_mod.UPGRADING or entry.switch_pending == plan_mod.UPGRADE_MODE:
         if pack.version != entry.version:
             raise PackError("PACK_UPGRADE_UNFINISHED", f"an upgrade of {pack.id} to {entry.version} is unfinished, and this source is {pack.version}.",
                             f"Finish it with pack.upgrade and the source of {entry.version}.", target=entry.version, source=pack.version)
@@ -127,13 +127,14 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
     pack = opened.pack
     require_upgradable(entry, pack)
     if entry.state == record_mod.UPGRADING:
-        return _recorded(pack, entry, resolved)
+        return plan_mod.recorded_plan(pack, entry, resolved, plan_mod.UPGRADE_MODE)
     plan = Plan(pack, plan_mod.UPGRADE_MODE, resolved)
     plan.strategy = automatic_collection.create_storage(root)
     plan.record_extra = {"from_version": entry.version, "from_state": entry.state}
     bindings = apply.bindings_from_record(root, pack, entry)
-    inventory = collisions.inventory(root)
-    skills = collisions.live_skill_names(root)
+    inventory = collisions.Inventory(root)
+    skills = collisions.live_skill_names(root, [plan_mod.skill_name(part) for part in pack.parts
+                                               if part.kind == KIND_SKILL and part.id not in entry.parts])
     plan.observed["skill_names_checked"] = skills.checked
     kept: dict[str, Pack | None] = {}
     pages = _recorded_pages(entry)
@@ -164,21 +165,6 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
 
 def _recorded_pages(entry: record_mod.PackRecord) -> dict[str, str]:
     return {item["id"]: item["page"] for item in entry.plan.get("parts", []) if item.get("page")}
-
-
-def _recorded(pack: Pack, entry: record_mod.PackRecord, resolved: dict[str, tuple[str, Any]]) -> Plan:
-    """The plan that an interrupted upgrade recorded before it wrote anything, which the run resumes."""
-    recorded = {key: next(iter(value.items())) for key, value in entry.plan.get("resolutions", {}).items()}
-    if entry.plan.get("source_digest") != pack.digest:
-        raise PackError("PACK_SOURCE_CHANGED", "this source is not the one that the unfinished upgrade recorded.",
-                        f"Pass the source of {pack.id} {entry.version} that started the upgrade.")
-    if resolved and resolved != recorded:
-        raise PackError("PACK_PLAN_CHANGED", "these resolutions differ from the recorded plan of the unfinished upgrade.",
-                        "Leave the resolutions out to resume the recorded plan.")
-    plan = install.plan_from_record(pack, entry, plan_mod.UPGRADE_MODE)
-    plan.record_extra = {key: entry.plan[key] for key in ("from_version", "from_state") if key in entry.plan}
-    plan.notes.append(f"An upgrade of {pack.id} to {pack.version} is unfinished; this call resumes it after the parts that already landed.")
-    return plan
 
 
 def _plan_existing(root: Path, plan: Plan, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Part,
@@ -212,18 +198,8 @@ def _plan_resolution(root: Path, plan: Plan, landed: record_mod.PartRecord, part
     if landed.held is None:
         raise PackError("PACK_RESOLUTION_INVALID", f"{part.id!r} is not held, so {verb} has nothing to resolve.",
                         f"Remove {part.id!r} from the resolutions.", part=part.id)
-    apply.require_resolvable(root, landed, verb, plan_mod.TAKE_PACK)
-    detail: dict[str, Any] = {"resolution": verb, "held": landed.held}
-    if verb == plan_mod.ACCEPT:
-        accepted = plan_mod.blocking_keys(root, part, landed)
-        if landed.disposition != record_mod.MAPPED or not accepted:
-            raise PackError("PACK_RESOLUTION_INVALID", f"accept_differences applies only to a mapped collection held for blocking differences, which {part.id!r} is not.",
-                            "Use take_pack or keep_mine for it.", part=part.id)
-        detail["accepted"] = accepted
-    if verb == plan_mod.TAKE_PACK and part.kind == KIND_SKILL and landed.disposition == record_mod.CREATED:
-        detail.update(name=plan_mod.skill_name(part), text=part.text)
-    plan.observed[part.id] = {"resolution": verb, "held": True}
-    return PartPlan(part.id, part.kind, RESOLVE, landed.target, page, detail)
+    return PartPlan(part.id, part.kind, RESOLVE, landed.target, page,
+                    plan_mod.resolution_detail(root, plan, part, landed, verb))
 
 
 def _decision_detail(landed: record_mod.PartRecord, part: Part, found: Assessment) -> dict[str, Any]:
@@ -337,8 +313,10 @@ class _UpgradeRun(install._Run):
                     or not landed.in_pack):
                 continue
             if item.action == RESOLVE:
+                if landed.held is None:
+                    continue
                 said = held.resolve_part(self.root, pack, self.entry, landed, self.plan.resolutions[item.id][0], item.detail.get("accepted"),
-                                         why=install.why_of(self.plan, "upgrade"))
+                                         before_hash=item.detail.get("before_hash"), why=install.why_of(self.plan, "upgrade"))
                 self.did.append({"part": landed.id, "did": said})
             else:
                 self._reconcile(landed, part)

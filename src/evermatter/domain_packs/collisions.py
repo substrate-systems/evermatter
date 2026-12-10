@@ -1,64 +1,99 @@
-"""What the vault already holds where a pack part would land: by target path and by live skill name, never by search."""
+"""Bounded collision lookups for the destinations and names in a pack."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from functools import cached_property
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from .. import context_catalogue, record_memory, vault_skills
-from ..governance import egress
+from .. import context_catalogue, find, memory_refs, record_memory, vault
+from .. import structured_collections as collections
+from ..cli_ops import OpError
+from ..collection_store import ownership, preview
+
+# These are hints for preview. An explicit path or identity still resolves a named collection directly.
+_MAX_MATCHES = 8
 
 
-@dataclass(slots=True)
 class Inventory:
-    """The vault's collections as the collection inventory lists them."""
+    def __init__(self, root: Path) -> None:
+        self.root = root
 
-    collections: list[dict[str, Any]] = field(default_factory=list)
-    #: False when the inventory cut its list, so a title match that it lacks is unknown, not absent.
-    complete: bool = True
+    @cached_property
+    def proof(self):
+        writer = preview.bound_writer(self.root)
+        if writer is None:
+            return ownership.current(self.root)
+        return ownership.current(self.root, conn=writer.connection, private=not preview.production_bound(self.root))
+
+    @cached_property
+    def resolver(self):
+        return find.borrow_preview_resolver(self.root)
 
     def at_path(self, page: str) -> dict[str, Any] | None:
-        return next((item for item in self.collections if item.get("manifest_path") == page), None)
+        selected = self.proof.selected(self.root, page)
+        if selected is not None:
+            return {"collection_id": selected["collection_id"], "manifest_path": selected["manifest_path"]}
+        if not (self.root / page).exists():
+            return None
+        try:
+            manifest, _ = record_memory.collection_manifest(self.root, page)
+        except (collections.CollectionError, OpError):
+            return {"manifest_path": page}
+        return {"collection_id": manifest.collection_id, "manifest_path": manifest.path, "title": manifest.title}
 
-    def titled(self, title: str) -> list[dict[str, Any]]:
-        wanted = " ".join(title.split()).casefold()
-        return [item for item in self.collections if " ".join(str(item.get("title", "")).split()).casefold() == wanted]
+    def resolve(self, reference: str):
+        identity = memory_refs.parse_memory_ref(reference) or memory_refs.normalize_id(reference)
+        if identity:
+            if self.proof.selected(self.root, identity) is not None:
+                return record_memory.collection_manifest(self.root, identity)
+            path = memory_refs.owner_without_walk(self.root, memory_refs.memory_ref(identity))
+            if path is not None and Path(path).name == collections.MANIFEST_FILENAME:
+                manifest, text = record_memory.collection_manifest(self.root, path)
+                if manifest.collection_id == identity:
+                    return manifest, text
+        elif Path(reference).name == collections.MANIFEST_FILENAME:
+            return record_memory.collection_manifest(self.root, reference)
+        raise collections.CollectionError("COLLECTION_NOT_FOUND", "no collection matched this identity or manifest path")
 
-
-def inventory(root: Path) -> Inventory:
-    """One inventory read: the path and title of every collection, with no row read."""
-    listed = record_memory.record_memory(Path(root), action="inspect")
-    truncated = listed.get("truncated") or {}
-    return Inventory(list(listed.get("collections", [])), complete=not truncated.get("collections", False))
+    def titled(self, title: str) -> tuple[list[dict[str, str]], bool]:
+        candidates = self.proof.titled_records(title)
+        matches = {path: {"collection_id": cid, "title": stored_title, "path": path}
+                   for cid, path, stored_title in candidates[:_MAX_MATCHES] if cid in self.proof.admitted}
+        if self.resolver is None:
+            return list(matches.values()), False
+        key = vault.title_key(title)
+        paths = self.resolver.titles.get(key, ())
+        complete = len(matches) == len(candidates) and len(paths) <= _MAX_MATCHES
+        for path_key in islice(paths, _MAX_MATCHES):
+            indexed = self.resolver.candidates_by_key.get(path_key, ())
+            complete = complete and len(indexed) <= _MAX_MATCHES
+            for candidate in islice(indexed, _MAX_MATCHES):
+                path = candidate.path
+                if candidate.title_key != key or Path(path).name != collections.MANIFEST_FILENAME or path in matches:
+                    continue
+                try:
+                    manifest, _ = record_memory.collection_manifest(self.root, path)
+                except (collections.CollectionError, OpError):
+                    complete = False
+                    continue
+                if vault.title_key(manifest.title) == key:
+                    if len(matches) == _MAX_MATCHES:
+                        return list(matches.values()), False
+                    matches[path] = {"collection_id": manifest.collection_id, "title": manifest.title, "path": path}
+        return list(matches.values()), complete
 
 
 @dataclass(frozen=True, slots=True)
 class SkillNames:
-    """The live skills' names with their pages, or ``checked`` False when the catalogue cannot answer."""
-
     names: dict[str, list[str]]
     checked: bool
-    #: Pages the catalogue has not read yet: a clash among them goes unseen, so the check is partial.
-    behind: int = 0
 
 
-def live_skill_names(root: Path) -> SkillNames:
-    """Each live skill's name, from the catalogue; a vault whose catalogue is not built is reported as not checked."""
-    root = Path(root)
-    if egress.owner_only_aggregate(root) is not None or not context_catalogue.sidecar_path(root).exists():
-        return SkillNames({}, False)
-    catalogue = context_catalogue.ContextCatalogue(root)
-    try:
-        if not catalogue.built():
-            return SkillNames({}, False)
-        pending = catalogue.pending()
-        rows = [row for row in catalogue.skill_file_rows() if row[0] not in pending and vault_skills.is_skill_file(row[0])]
-        behind = sum(1 for path in pending if vault_skills.is_skill_file(path))
-    finally:
-        catalogue.close()
-    names: dict[str, list[str]] = {}
-    for path, name, lifecycle_class in rows:
-        if name and not vault_skills.switched_off(lifecycle_class):
-            names.setdefault(name, []).append(path)
-    return SkillNames(names, True, behind)
+def live_skill_names(root: Path, names: list[str]) -> SkillNames:
+    if not names:
+        return SkillNames({}, True)
+    found, checked = context_catalogue.ContextCatalogue(root).skills_named(names, limit=_MAX_MATCHES)
+    return SkillNames(found, checked)

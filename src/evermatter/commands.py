@@ -1044,7 +1044,16 @@ def op_bootstrap(
     )
     requested_workflow = workflow.strip() if workflow and workflow.strip() else "general"
     selected_packs = knowledge_packs_module.selected_pack_state(vault_root)
-    pack_listing = pack_list_module.one_list(vault_root, selection=selected_packs, selected_only=profile != "full")
+    shows_pack_list = (
+        profile != "compact"
+        or (session_requested and session_unavailable is None)
+        # The section index reports each section's actual size, including adoption.
+        or section in ("all", "adoption", "index")
+    )
+    pack_listing = (
+        pack_list_module.bootstrap_list(vault_root, selected_packs, principal, selected_only=profile != "full")
+        if shows_pack_list else None
+    )
     workflow_inventory = workflow_contracts_module.inventory_contracts(vault_root)
     workflow_summaries = workflow_inventory.get("summaries", [])
     workflow_defaults = [item for item in workflow_summaries if not any(item["scope"].values())]
@@ -1836,8 +1845,7 @@ def op_bootstrap(
                 else _pack_index(knowledge_packs_module.list_builtin_packs())
             ),
             "selected": selected_packs,
-            # Every pack with its kind and state, read from the selection file and the record of installed packs.
-            "list": pack_listing,
+            **({"list": pack_listing} if pack_listing is not None else {}),
             "selection_rule": (
                 "Guidance packs are product guidance only. They help route simple user intent "
                 "into typed tools; they do not create folders, migrate files, or bypass governance. "

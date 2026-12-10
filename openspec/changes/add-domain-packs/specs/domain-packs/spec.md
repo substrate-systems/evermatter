@@ -79,7 +79,9 @@ A pack capability SHALL declare `id`, `description`, `optional`, `used_by` and `
 
 ### Requirement: Preview finds collisions by target, never by search
 
-Preview SHALL find a collision by the target path and, for a skill part, by the names of live skills. It SHALL NOT find a collision by search. A collection whose title equals a part's title SHALL be listed as a possible match and SHALL NOT be mapped. A target that the record names as this pack's own landed part SHALL be listed as already present, not as a collision.
+Preview SHALL check target paths and live skill names by keyed lookup. It SHALL report incomplete name and title checks, which may accompany a plan ID. A collection with an equal title SHALL be listed as a possible match when the title lookup can answer. Mapping requires an explicit resolution. Preview SHALL list a part that this pack has landed as already present.
+
+If preview cannot verify a collection identity by keyed lookup, it SHALL ask for the manifest path.
 
 #### Scenario: A skill written on disk is found by its path
 - **WHEN** a `Skills/reading-list/SKILL.md` page exists that search does not return
@@ -172,7 +174,7 @@ Install SHALL resolve every symbol to the identity or path that the target vault
 
 ### Requirement: Install writes parts in an order that is never half-live
 
-Install SHALL record the confirmed plan and its `plan_id` before it writes a part. It SHALL add vocabulary entries, then write each skill with the shipped status for the `retired` class, then create collections in reference order. Where references form a cycle, a self-reference included, it SHALL create each collection without the references that close the cycle and add them by a guarded revise. Its last step SHALL mark the pack installed and apply the skill switch rule.
+Install SHALL record the confirmed plan and its `plan_id` before it writes a part. It SHALL add vocabulary entries, then write each skill with the shipped status for the `retired` class, then create collections in reference order. Where references form a cycle, a self-reference included, it SHALL create each collection without the references that close the cycle and add them by a guarded revise. It SHALL record that the parts have settled before switching on their skills. If the switch stops part-way, the record SHALL show a pending switch and a retry with the confirmed plan SHALL finish it.
 
 #### Scenario: A partial install serves no workflow
 - **WHEN** install has stopped before its last step
@@ -500,7 +502,7 @@ Each pack result SHALL lead with a short outcome that an agent can repeat to the
 
 ### Requirement: Pack operations stay bounded on a large vault
 
-Preview SHALL cost work bounded by the pack's size and by lookups by path, identity, skill name and collection title. It SHALL NOT scan or search the vault and SHALL NOT read rows. Export SHALL read only the selected parts, and its name check SHALL grow with the exported text, not with the vault. Install and upgrade SHALL add no row work beyond the existing cost of a guarded revise. Pack operations SHALL run only when called.
+Preview SHALL read the pack and installed-pack record. An enrolled store SHALL verify ownership of its collection declarations through the existing service boundary. Collision checks SHALL use keyed lookups by path, identity, skill name, and collection title. Preview SHALL NOT walk vault pages or read collection rows. Export SHALL read only the selected parts, and its name check SHALL grow with the exported text, not with the vault. Install and upgrade SHALL add no row work beyond the existing cost of a guarded revise. Pack operations SHALL run only when called.
 
 #### Scenario: Preview on a large vault
 - **WHEN** an owner previews a pack in a vault whose collections hold 100,000 rows

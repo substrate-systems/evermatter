@@ -38,7 +38,7 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
     # operation brings back in line, never a page that the record would later call a hand edit.
     record = record_mod.write(root, record) if changed else record
     entry = record.packs[pack_id]
-    summary = switch.apply(root, entry, pack, why=f"pack {pack.id} {entry.version}: {action}")
+    summary = switch.apply(root, record, pack, why=f"pack {pack.id} {entry.version}: {action}")
     record_mod.write(root, record)
     return _result(pack.title, action, changed, summary)
 
@@ -49,6 +49,10 @@ def _installed(record: record_mod.Record, pack_id: str, action: str) -> record_m
         installed = ", ".join(sorted(record.packs)) or "none"
         raise PackError("PACK_NOT_INSTALLED", f"no pack named {pack_id!r} is installed (installed: {installed}).",
                         f"Pass the id of an installed pack to pack.{action}.", pack=pack_id)
+    if entry.switch_pending is not None:
+        raise PackError("PACK_NOT_SETTLED", f"{entry.id} {entry.version} still needs to finish switching its skills.",
+                        f"Run pack.{entry.switch_pending} with the original source and plan_id, then call pack.{action}.",
+                        pack=pack_id)
     if entry.state not in (record_mod.INSTALLED, record_mod.DISABLED):
         raise PackError("PACK_NOT_SETTLED", f"{entry.id} {entry.version} is still {entry.state}, so its skills are not switched yet.",
                         f"Run pack.install again with the same source and plan_id to finish it, then call pack.{action}.",

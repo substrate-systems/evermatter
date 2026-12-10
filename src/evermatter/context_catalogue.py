@@ -28,6 +28,7 @@ import secrets
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -477,6 +478,32 @@ class ContextCatalogue:
                 (f"*/{vault_skills.SKILL_FILE}",),
             )
         ]
+
+    def skills_named(self, names: Iterable[str], *, limit: int) -> tuple[dict[str, list[str]], bool]:
+        """Read bounded live candidates by name from an existing catalogue, without migrating it."""
+        found: dict[str, list[str]] = {}
+        if disabled() or not self.path.is_file():
+            return found, False
+        try:
+            with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=0)) as conn:
+                conn.execute("BEGIN")
+                if conn.execute("SELECT value FROM catalogue_meta WHERE key = 'built'").fetchone() != ("1",):
+                    return found, False
+                complete = conn.execute("SELECT 1 FROM pending LIMIT 1").fetchone() is None
+                for name in set(names):
+                    rows = conn.execute(
+                        "SELECT path, lifecycle_class FROM entries WHERE skill != '' AND skill = ? "
+                        "AND NOT EXISTS (SELECT 1 FROM pending WHERE pending.path = entries.path) LIMIT ?",
+                        (name, limit + 1),
+                    ).fetchall()
+                    complete = complete and len(rows) <= limit
+                    found[name] = [
+                        path for path, lifecycle_class in rows[:limit]
+                        if vault_skills.is_skill_file(path) and not vault_skills.switched_off(lifecycle_class)
+                    ]
+        except sqlite3.Error:
+            return {}, False
+        return found, complete
 
     def current_skill_rows(self, paths: Iterable[str]) -> dict[str, tuple[str, str | None, str | None]]:
         """`path -> (skill name, page ref, status class)` for the named skill pages whose row still matches the file.

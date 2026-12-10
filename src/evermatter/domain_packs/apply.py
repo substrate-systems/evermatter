@@ -75,7 +75,18 @@ def require_resolvable(root: Path, landed: record_mod.PartRecord, verb: str, tak
                         "Use keep_mine to leave it deleted, or restore the part and preview again.", part=landed.id)
 
 
-def edit_skill(root: Path, page: str, part: Part, bindings: Bindings, *, why: str) -> str:
+def part_content_hash(root: Path, landed: record_mod.PartRecord) -> str | None:
+    if landed.target is None:
+        return None
+    try:
+        if landed.kind == KIND_SKILL:
+            return vault.read_guarded_text(root, root / landed.target)[1].expected_content_hash
+        return vault.content_hash(record_memory.collection_manifest(root, landed.target)[1])
+    except (OSError, UnicodeError, vault.VaultPathError, vault.PathGuardError, OpError, CollectionError):
+        return None
+
+
+def edit_skill(root: Path, page: str, part: Part, bindings: Bindings, *, why: str, expected_hash: str | None = None) -> str:
     """Edit the skill page in place to the pack's text and return the canonical hash of the page as the vault now stores it.
 
     The page keeps its identity, created time and status: only the body and the keys that the pack's file declares change.
@@ -83,13 +94,20 @@ def edit_skill(root: Path, page: str, part: Part, bindings: Bindings, *, why: st
     """
     root = Path(root)
     path = root / page
-    front, body = build.page_parts(vault.read_guarded_text(root, path)[0])
+    text, guard = vault.read_guarded_text(root, path)
+    if expected_hash is not None and guard.expected_content_hash != expected_hash:
+        raise PackError("PACK_PLAN_CHANGED", f"{page} changed since the pack was previewed.",
+                        "Preview the resolution again.")
+    front, body = build.page_parts(text)
+    expected_hash = guard.expected_content_hash
     wanted_front, wanted_body = build.skill_content(part, bindings.links, status=None)
     if _trimmed(body) not in {_trimmed(text) for text in build.body_spellings(root, wanted_body)}:
-        edit.edit(root, path=page, new_body=wanted_body, why=why)
+        result = edit.edit(root, path=page, new_body=wanted_body, why=why, expected_hash=expected_hash)
+        expected_hash = result.semantic["after_hash"]
     for key, value in wanted_front.items():
         if key not in SYSTEM_KEYS and front.get(key) != value:
-            set_frontmatter_field(root, path=page, field=key, value=value, why=why)
+            result = set_frontmatter_field(root, path=page, field=key, value=value, why=why, expected_hash=expected_hash)
+            expected_hash = result.semantic["after_hash"]
     return canonical.skill(*build.page_parts(vault.read_guarded_text(root, path)[0]))
 
 

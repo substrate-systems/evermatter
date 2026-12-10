@@ -84,7 +84,7 @@ def test_disable_switches_the_skill_off_and_enable_restores_the_declared_status_
 
 def test_enable_after_a_fixed_blocking_difference_gives_the_declared_status_never_the_placeholder(vault, tmp_path):
     mine = my_notes(vault)
-    held = install(vault, tmp_path, {"notes": {"map": mine}})
+    held = install(vault, tmp_path, {"notes": {"map": MY_NOTES}})
     assert held["held"] == ["notes"] and status_of(vault) == lifecycle_statuses.pack_status_for_class("retired")
     pack_disable.disable(vault, "note-pack")
 
@@ -100,7 +100,8 @@ def test_enable_after_a_fixed_blocking_difference_gives_the_declared_status_neve
 
 
 def test_enable_with_a_held_part_clears_the_mark_and_keeps_the_skill_off(vault, tmp_path):
-    install(vault, tmp_path, {"notes": {"map": my_notes(vault)}})
+    my_notes(vault)
+    install(vault, tmp_path, {"notes": {"map": MY_NOTES}})
     pack_disable.disable(vault, "note-pack")
 
     enabled = pack_disable.enable(vault, "note-pack")

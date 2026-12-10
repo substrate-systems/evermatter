@@ -5,10 +5,19 @@ from __future__ import annotations
 import json
 
 import pytest
-from domain_pack_support import files_of, settled, write_folder, zipped  # noqa: F401
+from domain_pack_support import (  # noqa: F401
+    edited,
+    files_of,
+    in_store,
+    settled,
+    write_folder,
+    zipped,
+)
 from test_collection_store_service import OWNER
 from test_collection_store_service import service as service  # noqa: F401
 from test_domain_packs_install import (
+    BOOKS_PAGE,
+    MY_BOOKS_FIELDS,
     PAGES,
     SKILL_PAGE,
     create_collection,
@@ -18,8 +27,9 @@ from test_domain_packs_install import (
 )
 
 from evermatter import __main__ as cli
-from evermatter import commands, writer_lease
+from evermatter import commands, record_memory, writer_lease
 from evermatter.cli_ops import OpError
+from evermatter.collection_store import runtime
 from evermatter.domain_packs import record as pack_record
 from evermatter.domain_packs import switch
 from evermatter.governance.principal import RequestPrincipal, request_scope
@@ -74,6 +84,66 @@ def test_the_command_line_takes_a_pack_folder_and_a_pack_id_without_json(service
     assert "Installed Reading list 1.0.0" in capsys.readouterr().out
     assert cli.main(["pack", "disable", "reading-list", *vault]) == 0
     assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
+
+
+def test_enrolled_vault_refuses_cli_install_before_writes_when_no_service_serves_it(service, tmp_path, capsys, monkeypatch):  # noqa: F811
+    folder = write_folder(tmp_path, files_of("v1"))["path"]
+    args = ["--vault", str(service.root), "--json"]
+    assert cli.main(["pack", "preview", folder, *args]) == 0
+    plan_id = json.loads(capsys.readouterr().out)["data"]["plan_id"]
+
+    with monkeypatch.context() as offline:
+        offline.setattr(runtime, "_server", lambda _root: None)
+        assert cli.main(["pack", "install", folder, "--plan-id", plan_id, *args]) != 0
+
+    assert "COLLECTION_STORE_UNAVAILABLE" in capsys.readouterr().out
+    assert pack_record.read(service.root).pack("reading-list") is None
+    assert not (service.root / SKILL_PAGE).exists()
+
+
+def test_activation_retry_switches_off_a_skill_it_landed_before_a_mapped_collection_changed(service, monkeypatch):  # noqa: F811
+    from test_domain_packs_upgrade import SHELF_PAGE, with_shelf_skill
+
+    mine = create_collection(service, BOOKS_PAGE, "My books", MY_BOOKS_FIELDS + "    author: {type: string}\n", "book_key")
+    files = edited(files_of(), "collections/books.md", "    last_session: {type: string, references: {collection: '@sessions'}}\n", "")
+    target = service.root / ZIP
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(zipped(with_shelf_skill(files)))
+    source = {"zip": ZIP}
+    resolutions = {"books": {"map": mine}}
+    plan_id = leaf(call(service, action="preview", source=source, resolutions=resolutions))["plan_id"]
+    set_field = switch.set_frontmatter_field
+
+    def interrupt_second(root, *, path, **arguments):
+        if path == SHELF_PAGE:
+            raise OpError("TEST_SWITCH_STOP", "test interrupted the second activation")
+        return set_field(root, path=path, **arguments)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(switch, "set_frontmatter_field", interrupt_second)
+        stopped = leaf(call(service, action="install", source=source, plan_id=plan_id, resolutions=resolutions))
+
+    assert stopped["stopped"] is True
+    entry = pack_record.read(service.root).pack("reading-list")
+    assert entry.state == "installed" and entry.switch_pending
+    assert not front_of(service.root, SKILL_PAGE).get("status")
+    assert front_of(service.root, SHELF_PAGE)["status"] == switch.off_status()
+
+    def add_required_field():
+        _, text = record_memory.collection_manifest(service.root, mine)
+        changed = text.replace("  fields:\n", "  fields:\n    shelf_code: {type: string, required: true}\n", 1)
+        checked = record_memory.record_memory(service.root, action="validate", collection=mine, manifest_text=changed)
+        with writer_lease.mutation_step("test: revise books"):
+            record_memory.record_memory(service.root, action="revise", collection=mine, manifest_text=changed,
+                                        why="The owner now requires a shelf code", **checked["lifecycle_guards"])
+
+    in_store(service, add_required_field)
+    resumed = leaf(call(service, action="install", source=source, plan_id=plan_id))
+
+    assert resumed["held"] == ["books"]
+    assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
+    assert front_of(service.root, SHELF_PAGE)["status"] == switch.off_status()
+    assert pack_record.read(service.root).pack("reading-list").switch_pending is None
 
 
 def test_a_refusal_before_any_write_leads_with_its_cause_and_names_the_fix(service):  # noqa: F811

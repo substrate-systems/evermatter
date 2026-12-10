@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 
-from .. import collection_profiles, held_fs, request_budget, state_migration, state_paths
+from .. import collection_profiles, held_fs, request_budget, state_migration, state_paths, vault
 from .. import structured_collections as collections
 from ..kbdir import managed_join, managed_root_rel
 from ..planning_values import PlanningValues
@@ -83,6 +83,7 @@ class Proof:
     binding: tuple
     marker: dict | None
     admitted: frozenset[str] = frozenset()
+    _titles: dict | None = None
 
     @property
     def entries(self):
@@ -90,6 +91,10 @@ class Proof:
 
     def selected(self, root, selector):
         return None if self.marker is None else authority.selected_entry(root, self.marker, selector)
+
+    def titled_records(self, title):
+        """Candidates by exact title from the canonical declarations already parsed by this proof."""
+        return () if self._titles is None else self._titles.get(vault.title_key(title), ())
 
     def owner(self, root, path, *, ancestors=False):
         if self.marker is None:
@@ -119,6 +124,11 @@ _PARSED_LOCK = threading.Lock()
 
 def declarations(root, conn, *, generation=1, check=None):
     """Validate the complete immutable declaration namespace, also at verified ingestion boundaries."""
+    marker, declared, _titles = _parsed_declarations(root, conn, generation=generation, check=check)
+    return marker, declared
+
+
+def _parsed_declarations(root, conn, *, generation, check):
     sid = conn.execute("SELECT value FROM store_meta WHERE key=?", (schema.META_STORE_ID,)).fetchone()[0]
     if check is not None:
         check()
@@ -144,15 +154,15 @@ def declarations(root, conn, *, generation=1, check=None):
         if cached is not None:
             _PARSED.move_to_end(key)
     if cached is not None and planning_values.matches(cached[2]):
-        marker, declared, _overlay = cached
+        marker, declared, _overlay, titles = cached
     else:
-        marker, declared = _declarations(root, sid, rows, generation, planning_values, check=check)
+        marker, declared, titles = _declarations(root, sid, rows, generation, planning_values, check=check)
         with _PARSED_LOCK:
-            _PARSED[key] = (marker, declared, planning_values.dependency)
+            _PARSED[key] = (marker, declared, planning_values.dependency, titles)
             _PARSED.move_to_end(key)
             while len(_PARSED) > _PARSED_MAX:
                 _PARSED.popitem(last=False)
-    return copy.deepcopy(marker), declared
+    return copy.deepcopy(marker), declared, titles
 
 
 def _bounded_rows(candidates, check):
@@ -173,6 +183,7 @@ def _bounded_rows(candidates, check):
 
 def _declarations(root, sid, rows, generation, planning_values, *, check=None):
     entries, declarations = [], []
+    titles = {}
     # Ownership is caller-independent; vocabulary admission can itself require this unfinished proof.
     for cid, path, source, layout, text, _digest in rows:
         if check is not None:
@@ -184,12 +195,14 @@ def _declarations(root, sid, rows, generation, planning_values, *, check=None):
         entries.append(authority.marker_entry(cid, path, sid, manifest.semantic_profile, source, layout))
         # Row saves advance the manifest's audit head without changing namespace ownership.
         declarations.append((cid, path, source, layout, manifest.semantic_profile))
+        if manifest.semantic_profile == "records":
+            titles.setdefault(vault.title_key(manifest.title), []).append((cid, path, manifest.title))
     marker = authority.parse_marker(root, json.dumps({
         "version": 2, "mode": "store", "default_authority": "file", "store_id": sid,
         "authority_epoch": 1, "collection_store_fence": {"capability": "collections-store-v1",
         "generation": generation}, "collections": entries,
     }), check=check)
-    return marker, tuple(declarations)
+    return marker, tuple(declarations), {key: tuple(matches) for key, matches in titles.items()}
 
 
 _MUTATION_FENCES: ContextVar[dict | None] = ContextVar("collection_ownership_mutation_fences", default=None)
@@ -278,8 +291,8 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
     if not active and not private and intent is None and not recorded and restored is None:
         # An incidental dark preview database cannot enroll a file-only vault.
         return Proof((placement, None), None)
-    marker, declared = declarations(root, conn, generation=1 if fence is None else max(1, fence.generation),
-                                    check=check)
+    marker, declared, titles = _parsed_declarations(root, conn, generation=1 if fence is None else max(1, fence.generation),
+                                                   check=check)
     if marker is None:
         if active or intent is not None:
             raise unavailable()
@@ -328,7 +341,7 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
         # An unadmitted backup cannot grant file authority; relevant readers must retry adoption.
         raise unavailable()
     return Proof((placement, sid, instance, None if fence is None else (fence.enrolled, fence.generation),
-                  declared, transition), marker, frozenset(admitted))
+                  declared, transition), marker, frozenset(admitted), titles)
 
 
 def _read_guard(manager, root, operation):

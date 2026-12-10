@@ -6,10 +6,13 @@ file or the record of installed packs.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
-from .. import knowledge_packs
+from .. import knowledge_packs, vault
+from ..governance.principal import RequestPrincipal
+from ..governance.raw_protection import has_unrestricted_access
 from . import record as record_mod
 from .errors import PackError
 
@@ -17,6 +20,9 @@ from .errors import PackError
 GUIDANCE, DOMAIN = "guidance", "domain"
 # A guidance pack is selected or only offered by the product; a domain pack shows the state its record holds.
 SELECTED, AVAILABLE = "selected", "available"
+# Session startup uses this much input and output at most, regardless of the pack catalogue's size.
+_BOOTSTRAP_RECORD_BYTES = 128 * 1024
+_BOOTSTRAP_DOMAIN_BYTES = 1024
 
 
 def domain_packs(root: Path | str) -> tuple[list[dict[str, Any]], list[str]]:
@@ -34,6 +40,7 @@ def domain_packs(root: Path | str) -> tuple[list[dict[str, Any]], list[str]]:
             "id": pack.id,
             "version": pack.version,
             "state": pack.state,
+            **({"switch_pending": True} if pack.switch_pending else {}),
             "held_parts": sum(1 for part in pack.parts.values() if part.held),
             "capabilities": [
                 {key: item[key] for key in ("id", "optional", "without_it") if key in item} for item in pack.capabilities
@@ -44,19 +51,56 @@ def domain_packs(root: Path | str) -> tuple[list[dict[str, Any]], list[str]]:
     return sorted(entries, key=lambda entry: entry["id"]), []
 
 
-def one_list(root: Path | str, *, selection: dict | None = None, selected_only: bool = False) -> dict[str, Any]:
+def one_list(root: Path | str, *, selection: dict | None = None) -> dict[str, Any]:
     """Every pack with its kind and state: the guidance packs of the catalogue, then the installed domain packs.
 
-    A caller that already read the selection passes it as ``selection``. ``selected_only`` keeps only the guidance
-    packs that the selection names, for a caller whose size is bounded.
+    A caller that already read the selection passes it as ``selection``.
     """
     selection = selection if selection is not None else knowledge_packs.selected_pack_state(root)
+    domain, warnings = domain_packs(root)
+    return {"packs": [*_guidance(selection), *domain], "warnings": [*selection["warnings"], *warnings]}
+
+
+def _guidance(selection: dict, *, selected_only: bool = False) -> list[dict[str, Any]]:
     chosen = set(selection["selected_pack_ids"])
-    guidance = [
+    return [
         {"kind": GUIDANCE, "id": pack["id"], "name": pack["name"], "state": SELECTED if pack["id"] in chosen else AVAILABLE}
         for pack in knowledge_packs.list_builtin_packs()
+        if not selected_only or pack["id"] in chosen
     ]
-    if selected_only:
-        guidance = [entry for entry in guidance if entry["state"] == SELECTED]
-    domain, warnings = domain_packs(root)
-    return {"packs": [*guidance, *domain], "warnings": [*selection["warnings"], *warnings]}
+
+
+def bootstrap_list(root: Path, selection: dict, principal: RequestPrincipal, *, selected_only: bool) -> dict[str, Any]:
+    """Give the owner a bounded state summary. Pack details stay on the pack and setup surfaces."""
+    entries = _guidance(selection, selected_only=selected_only)
+    warnings = list(selection["warnings"])
+    if not has_unrestricted_access(root, principal):
+        return {"packs": entries, "warnings": warnings}
+    domain, complete = _domain_summary(root)
+    if not complete:
+        warnings.append("The installed pack summary is incomplete. Open the pack list in Evermatter setup for details.")
+    return {"packs": [*entries, *domain], "warnings": warnings}
+
+
+def _domain_summary(root: Path) -> tuple[list[dict[str, Any]], bool]:
+    rel = record_mod.record_rel()
+    if not (root / rel).is_file():
+        return [], True
+    try:
+        raw, _ = vault.read_bounded_guarded_bytes(root, rel, limit=_BOOTSTRAP_RECORD_BYTES)
+        packs = json.loads(raw)["packs"]
+        entries = []
+        size = 0
+        for key in sorted(packs):
+            entry = {"kind": DOMAIN, **{field: packs[key][field] for field in ("id", "version", "state")}}
+            if not all(isinstance(value, str) for value in entry.values()):
+                return entries, False
+            if packs[key].get("switch_pending"):
+                entry["switch_pending"] = True
+            size += len(json.dumps(entry)) + 2
+            if size > _BOOTSTRAP_DOMAIN_BYTES:
+                return entries, False
+            entries.append(entry)
+    except (OSError, ValueError, TypeError, KeyError, vault.VaultPathError):
+        return [], False
+    return entries, True

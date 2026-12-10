@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from evermatter import commands
 from evermatter.domain_packs import record
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.tui.backend import ExomemBackend
 
 CAPABILITY = {
@@ -26,14 +27,12 @@ def install_record(vault, state=record.DISABLED):
 def test_bootstrap_lists_the_selected_guidance_pack_and_a_disabled_domain_pack_and_changes_neither(vault):
     before = install_record(vault)
 
-    listing = commands.op_bootstrap(vault, section="all")["knowledge_packs"]["list"]
+    with request_scope(owner_principal(surface="mcp")):
+        listing = commands.op_bootstrap(vault, section="all")["knowledge_packs"]["list"]
 
     assert listing["packs"] == [
         {"kind": "guidance", "id": "personal-records", "name": "Personal records", "state": "selected"},
-        {
-            "kind": "domain", "id": "reading-list", "version": "1.0.0", "state": "disabled", "held_parts": 0,
-            "capabilities": [{key: CAPABILITY[key] for key in ("id", "optional", "without_it")}],
-        },
+        {"kind": "domain", "id": "reading-list", "version": "1.0.0", "state": "disabled"},
     ]
     assert (vault / record.record_rel()).read_bytes() == before
 
@@ -53,10 +52,40 @@ def test_a_record_that_does_not_read_is_a_warning_not_an_empty_list_of_installed
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("{not json")
 
-    listing = commands.op_bootstrap(vault, section="all")["knowledge_packs"]["list"]
+    with request_scope(owner_principal(surface="mcp")):
+        listing = commands.op_bootstrap(vault, section="all")["knowledge_packs"]["list"]
 
     assert [entry["kind"] for entry in listing["packs"]] == ["guidance"]
-    assert record.record_rel() in " ".join(listing["warnings"])
+    assert "installed pack summary is incomplete" in " ".join(listing["warnings"])
+
+
+def test_full_bootstrap_keeps_installed_pack_ids_private(vault):
+    install_record(vault)
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        listing = commands.op_bootstrap(vault, profile="full")["knowledge_packs"]["list"]
+
+    assert listing["packs"]
+    assert {entry["kind"] for entry in listing["packs"]} == {"guidance"}
+
+
+def test_session_bootstrap_bounds_the_installed_pack_summary(vault):
+    from evermatter import workflow_skills
+
+    current = record.read(vault)
+    for index in range(50):
+        key = f"pack-{index:02}"
+        current.packs[key] = record.PackRecord(
+            id=key, version="1.0.0", state=record.INSTALLED, plan_id="p" * 64, plan={"parts": []},
+            capabilities=[CAPABILITY], source=record.source_rel(key, "1.0.0"),
+        )
+    record.write(vault, current)
+
+    with request_scope(owner_principal(surface="mcp")):
+        listing = commands.op_bootstrap(vault, profile="session", skill_contract=workflow_skills.skill_contract())["knowledge_packs"]["list"]
+
+    domains = [item for item in listing["packs"] if item["kind"] == "domain"]
+    assert 0 < len(domains) < len(current.packs)
+    assert "installed pack summary is incomplete" in " ".join(listing["warnings"])
 
 
 def test_the_tui_backend_returns_the_installed_domain_pack_beside_the_catalogue(vault):

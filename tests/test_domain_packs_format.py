@@ -156,6 +156,17 @@ def test_a_collection_part_cannot_declare_storage_because_the_vault_decides_it()
     assert error.code == "PACK_PART_INVALID" and "storage" in error.reason
 
 
+def test_distinct_parts_cannot_land_on_the_same_portable_skill_path():
+    files = edited(files_of(), "pack.yaml", "  - {id: relations,",
+                   "  - {id: other, kind: skill, file: skills/other/SKILL.md, path: Skills/READING-LIST}\n  - {id: relations,")
+    files["skills/other/SKILL.md"] = b"---\nname: other\ndescription: A different skill.\n---\n"
+
+    error = refused(files)
+
+    assert error.code == "PACK_PART_INVALID"
+    assert "land on the same page" in error.reason
+
+
 def test_a_collection_part_cannot_carry_a_system_key():
     error = refused(edited(files_of(), "collections/books.md", "type: collection", "type: collection\nexomem_id: 1"))
 

@@ -131,7 +131,7 @@ A part's canonical form is what the pack controls, with symbols in their resolve
 
 `status` is not part of a skill's canonical form. Only the switch rule (D10) writes it.
 
-The six shipped knowledge packs become guidance packs: packs whose only content is guidance, shipped with the product and refreshed by its release. Selecting one works as it does today and writes only the selection file. Setup, the TUI and bootstrap's existing pack section read both files and show one list. No separate list operation exists.
+The six shipped knowledge packs become guidance packs. Their only content is guidance, which the product ships and refreshes with its releases. Selecting one writes only the selection file. Setup and the TUI list both kinds of pack. Bootstrap gives the owner a bounded summary and reports when it could not list every installed pack. Preview shows a pack's capabilities. No separate list operation exists.
 
 The machinery lives in `src/evermatter/domain_packs/`, beside the `packs/` data directory and apart from it. "Pack" in this change means a domain or guidance pack. The vocabulary registries' own shipped entry files under `vocabulary/packs/` keep their code name, and this text calls them shipped entries.
 
@@ -146,7 +146,7 @@ The machinery lives in `src/evermatter/domain_packs/`, beside the `packs/` data 
 - every precondition, such as a missing collection store;
 - for a mapped collection, every difference from the pack's manifest.
 
-Collisions are found by the target path and the skill name, through the catalogue and the collection inventory, never by search. A skill on disk that search would miss is still found by its path. A collection whose title equals a part's title is listed as a possible match and never mapped. A target that the record names as this pack's own landed part is "already present", not a collision.
+Preview checks target paths and skill names. Index gaps can hide name collisions, so preview reports incomplete checks before the owner confirms the plan. Known collisions still need explicit resolutions. Collection titles are advisory matches. An incomplete title check still permits an exact path or identity mapping. Preview lists a part that the pack has already landed as present.
 
 The caller resolves each collision in the request: `map` onto an existing collection identity or skill path, or `skip`. A skipped part that another part's symbol needs leaves the plan incomplete, and preview names the dependent part. Field renames between a pack and a mapped collection are not mapped.
 
@@ -279,7 +279,7 @@ Every result leads with a short outcome that an agent can repeat to the user. Co
 
 ## Failure modes
 
-- **Partial install or upgrade.** The record names the confirmed plan and every landed part. A re-run resumes that plan, adopts a landed part that was not yet recorded, and stops at any target it did not expect. Skills stay switched off until the last step.
+- **Partial install or upgrade.** The record binds the source and confirmed plan and names each landed part. A retry uses that plan, adopts a landed part that was not yet recorded, and stops at an unexpected target. The last step records the settled parts before it switches on their skills. Each status commit records its target status and the original skill hash. In file mode, a retry uses the original hash to recognise a record that landed before the skill.
 - **Drift.** A vault changed after preview no longer matches `plan_id`, and install refuses. A part changed after install is held on upgrade, never overwritten.
 - **A mapped collection that the skill cannot write.** The skills stay switched off and the part stays held until the blocking-difference check passes, so no turn runs a workflow whose writes would fail.
 - **A kept source removed by hand.** The base hash stays in the record, so the three-way comparison still works. Only the review item's diff loses the base text, and it says so.
@@ -291,7 +291,7 @@ Every result leads with a short outcome that an agent can repeat to the user. Co
 
 Records records its load target: a store collection of up to 100,000 rows on one personal service (`records` spec, "Records records its load target"). Pack operations work on manifests and pages, not rows.
 
-- Preview's cost is bounded by the pack's size: at most 64 parts and 4 MiB. Lookups go by path, by identity, by skill name in the catalogue and by title in the collection inventory. It never scans or searches the vault and never reads rows.
+- Preview uses keyed lookups for paths, identities, skill names, and collection titles. It reads the provenance record and shares the serving store's ownership proof over collection declarations. It reads no collection rows and does not walk vault pages.
 - Install writes one create or one page per part, and one kept source. A collection created empty costs no row work.
 - A guarded revise or its dry run revalidates every existing row, as every revise does. Upgrade adds no row work beyond that existing cost.
 - Export reads only the selected parts. Its name check grows with the exported text, not with the vault.

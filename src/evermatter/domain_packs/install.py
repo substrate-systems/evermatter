@@ -17,7 +17,7 @@ from . import build, canonical, collisions, switch, symbols, vocab
 from . import plan as plan_mod
 from . import record as record_mod
 from .errors import PackError
-from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack
+from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY
 from .plan import CREATE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION, Plan
 from .source import REMOTE, OpenedSource, open_source
 
@@ -29,9 +29,7 @@ def install(root: Path, source: object, resolutions: object = None, plan_id: str
     pack = opened.pack
     record = record_mod.read(root)
     entry = record.pack(pack.id)
-    if entry is not None and entry.state == record_mod.INSTALLING and entry.version == pack.version and plan_id == entry.plan_id:
-        return _resume(root, opened, record, entry, resolutions)
-    plan = plan_mod.build_plan(root, opened, resolutions)
+    plan = plan_mod.build_plan(root, opened, resolutions, record=record)
     if plan.mode == plan_mod.UPGRADE_MODE:
         if entry.version == pack.version:
             raise PackError("PACK_UPGRADE_UNFINISHED", f"an upgrade of {pack.id} to {pack.version} is unfinished.",
@@ -74,37 +72,17 @@ def why_of(plan: Plan, action: str) -> str:
 # --- a fresh install and a resume ------------------------------------------------------------------------------------
 
 
-def _resume(root: Path, opened: OpenedSource, record: record_mod.Record, entry: record_mod.PackRecord, resolutions: object) -> dict[str, Any]:
-    """Run the recorded plan again. The source must be the recorded one, checked by its digest, not recomputed."""
-    pack = opened.pack
-    if entry.plan.get("source_digest") != pack.digest:
-        raise PackError("PACK_SOURCE_CHANGED", "this source is not the one that the unfinished install recorded.",
-                        f"Pass the source of {pack.id} {entry.version} that started the install.")
-    recorded = {key: next(iter(value.items())) for key, value in entry.plan.get("resolutions", {}).items()}
-    if resolutions and plan_mod.normalise(pack, resolutions) != recorded:
-        raise PackError("PACK_PLAN_CHANGED", "these resolutions differ from the recorded plan of the unfinished install.",
-                        "Leave the resolutions out to resume the recorded plan.")
-    return execute(root, opened, plan_from_record(pack, entry), record)
-
-
-def plan_from_record(pack: Pack, entry: record_mod.PackRecord, mode: str = "resume") -> Plan:
-    """The plan that an operation recorded before it wrote anything, so a rerun resumes it without a new preview."""
-    recorded = entry.plan
-    plan = Plan(pack, mode, {key: next(iter(value.items())) for key, value in recorded.get("resolutions", {}).items()},
-                strategy=recorded["strategy"], plan_id=entry.plan_id)
-    for raw in recorded["parts"]:
-        detail: dict[str, Any] = {key: raw[key] for key in ("adds", "accepted") if key in raw}
-        plan.parts.append(plan_mod.PartPlan(raw["id"], raw["kind"], raw["action"], raw["target"], raw["page"], detail))
-    plan_mod.assign_symbols(plan)
-    return plan
-
-
 def _run(root: Path, opened: OpenedSource, plan: Plan, record: record_mod.Record) -> dict[str, Any]:
     return execute(root, opened, plan, record)
 
 
 def execute(root: Path, opened: OpenedSource, plan: Plan, record: record_mod.Record, run_class: type[_Run] | None = None) -> dict[str, Any]:
     run = (run_class or _Run)(root, plan, opened)
+    existing = record.pack(plan.pack.id)
+    if existing is not None and existing.switch_pending is not None:
+        run.record, run.entry = record, existing
+        run.complete_switch()
+        return run.result()
     run.begin(record)
     try:
         run.vocabulary()
@@ -143,6 +121,10 @@ class _Run:
         pack, plan = self.pack, self.plan
         entry_source = record_mod.source_rel(pack.id, pack.version)
         existing = record.pack(pack.id)
+        if existing is not None and existing.state == self.STATE:
+            self.record, self.entry = record, existing
+            self.identities = self._starting_identities()
+            return
         parts = dict(existing.parts) if existing is not None else {}
         for item in plan.parts:
             if self.KEEPS_RECORDED_PARTS and item.id in parts:
@@ -219,7 +201,7 @@ class _Run:
     def collections(self) -> None:
         created = frozenset(item.id for item in self.plan.parts if item.kind == KIND_COLLECTION and item.action == CREATE)
         order = build.order(self.pack.parts, created=created)
-        inventory = collisions.inventory(self.root)
+        inventory = collisions.Inventory(self.root)
         for part_id in order.collections:
             if part_id in self.entry.parts:
                 continue
@@ -227,8 +209,10 @@ class _Run:
             item = self.plan.part(part_id)
             leave_out = order.closing.get(part_id, frozenset())
             existing = inventory.at_path(str(item.page))
-            if existing is not None:
+            if existing is not None and existing.get("collection_id"):
                 self._adopt(part, existing["collection_id"], leave_out)
+            elif existing is not None:
+                raise _unexpected(part.id, f"{item.page} holds a file that cannot be read as a collection")
             else:
                 self._create(part, str(item.page), leave_out)
             self.land(record_mod.PartRecord(part.id, part.kind, record_mod.CREATED, self.identities[part_id], base_version=self.pack.version))
@@ -298,9 +282,17 @@ class _Run:
             landed.base_version = pack.version
 
     def close(self, state: str, what: str) -> None:
-        """The last step: the pack's settled state, then the one switch rule, then one record write."""
+        """Settle the parts durably before any of their skills can be served."""
         self.entry.state = state
-        self.summary = switch.apply(self.root, self.entry, self.pack, why=why_of(self.plan, f"{what}: apply the skill switch rule"))
+        self.entry.switch_pending = what
+        self.record = record_mod.write(self.root, self.record)
+        self._reload()
+        self.complete_switch()
+
+    def complete_switch(self) -> None:
+        # Keep the original confirmation until every status write succeeds. A retry recognises statuses already written.
+        self.summary = switch.apply(self.root, self.record, self.pack, why=why_of(self.plan, f"{self.entry.switch_pending}: switch skills"))
+        self.entry.switch_pending = None
         self.record = record_mod.write(self.root, self.record)
         self._reload()
 
@@ -321,7 +313,7 @@ class _Run:
             outcome = (f"Installed {pack.title} {pack.version}, and its skills stay off: {', '.join(held)} "
                        "differs from the collection it was mapped onto. Review the held part to switch them on.")
         else:
-            outcome = f"Installed {pack.title} {pack.version}: {len(landed)} part(s) created, skills on."
+            outcome = f"Installed {pack.title} {pack.version}: {len(landed)} part(s) created."
         return {"outcome": outcome, "held": held,
                 "parts": [{"part": part.id, "kind": part.kind, "disposition": part.disposition, "target": part.target}
                           for part in self.entry.parts.values()],

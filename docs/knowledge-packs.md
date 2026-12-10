@@ -240,7 +240,9 @@ Every result starts with a short outcome that an agent can repeat to you. Codes,
 4. Run `pack.install` with the same `source`, the same `resolutions` and the `plan_id` from preview. Install refuses when the vault changed since preview, and names `pack.preview`.
 5. Check the outcome. It names the parts that landed and the parts held for your review.
 
-Install writes in this order: the plan, a kept copy of the source, vocabulary, skills, then collections. Every skill stays switched off until the last step. If a run stops, run `pack.install` again with the same source. It resumes the recorded plan and needs no new preview.
+Install saves the plan and a copy of the source, then writes vocabulary, skills, and collections. It settles the parts before switching on the skills. If a run stops, repeat `pack.install` with the original source and `plan_id`. When the vault has an enrolled collection store, send the write to the service that serves the vault.
+
+If preview cannot verify a collection identity, map the part using the collection's manifest path.
 
 Install never revises a collection that you mapped. When the pack declares a field that the mapped collection lacks, or the collection requires a field that the pack does not declare, install holds that part. The pack's skills stay off until you settle it.
 
@@ -307,6 +309,6 @@ Every write to the record is guarded by its content hash, so two pack operations
 Setup, the TUI and the bootstrap pack section read the selection file, the shipped catalogue and the record, and show one list:
 
 - Each guidance pack shows whether it is selected.
-- Each installed domain pack shows its version and state. Bootstrap also shows its capabilities and what happens without them.
+- An installed domain pack shows its version and state. Bootstrap gives the owner a bounded summary and flags an incomplete list. Use `pack.preview` with the source to read the pack's capabilities.
 
 Reading the list never installs, enables or changes a pack. Setup and the TUI never change a domain pack or the record. Use the pack operations above for that.

@@ -61,9 +61,10 @@ def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[
     return held
 
 
-def apply(root: Path, entry: record_mod.PackRecord, pack: Pack, *, why: str) -> dict[str, Any]:
-    """Apply the rule to ``entry`` (changed in place, not yet recorded) and return what it did to each skill."""
+def apply(root: Path, record: record_mod.Record, pack: Pack, *, why: str) -> dict[str, Any]:
+    """Apply the rule, committing each changed status with its pack provenance."""
     root = Path(root)
+    entry = record.packs[pack.id]
     held = refresh_holds(root, entry, pack)
     on = entry.state != record_mod.DISABLED and not held
     placeholder = off_status()
@@ -77,14 +78,23 @@ def apply(root: Path, entry: record_mod.PackRecord, pack: Pack, *, why: str) -> 
             left_alone.append({"part": part_record.id, "path": part_record.target, "status": None, "note": "the page no longer exists"})
             continue
         wanted = part_record.declared_status if on else placeholder
-        current = page_status(root, part_record.target)
+        text, guard = vault.read_guarded_text(root, root / part_record.target)
+        current = _page_status(text)
+        interrupted = part_record.switch_before_hash is not None and part_record.switch_before_hash == guard.expected_content_hash
+        part_record.switch_before_hash = None
         if current == wanted:
-            part_record.written_status = wanted
-        elif current == part_record.written_status:
+            continue
+        elif current == part_record.written_status or interrupted:
             # No status to restore: remove the key the placeholder added, unless the pack's own file carries an empty one.
             drop = wanted is None and canonical.STATUS_KEY not in pack.part(part_record.id).frontmatter
-            set_frontmatter_field(root, path=part_record.target, field="status", value=wanted, why=why, drop=drop)
+            # A retry may decide the opposite status. Record who wrote this status in the same governed batch.
             part_record.written_status = wanted
+            part_record.switch_before_hash = guard.expected_content_hash
+            set_frontmatter_field(root, path=part_record.target, field=canonical.STATUS_KEY, value=wanted, why=why, drop=drop,
+                                  expected_hash=guard.expected_content_hash,
+                                  _auxiliary_writes=(record_mod.planned_write(root, record),))
+            record_mod.rebind_written(root, record)
+            part_record.switch_before_hash = None
             written.append({"part": part_record.id, "path": part_record.target, "status": wanted})
         else:
             left_alone.append({"part": part_record.id, "path": part_record.target, "status": current,
@@ -97,5 +107,9 @@ def page_status(root: Path, page: str) -> str | None:
     path = root / page
     if not path.is_file():
         return None
-    status = vault.parse_frontmatter(vault.read_guarded_text(root, path)[0], strict=False)[0].get("status")
+    return _page_status(vault.read_guarded_text(root, path)[0])
+
+
+def _page_status(text: str) -> str | None:
+    status = vault.parse_frontmatter(text, strict=False)[0].get(canonical.STATUS_KEY)
     return status if isinstance(status, str) and status.strip() else None

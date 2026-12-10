@@ -44,6 +44,8 @@ class PartRecord:
     #: A skill's status as its pack file declares it (None: no status), and the status a pack operation last wrote.
     declared_status: str | None = None
     written_status: str | None = None
+    #: A file-mode batch can stop between the record and the skill. This binds the skill's original bytes.
+    switch_before_hash: str | None = None
     #: Vocabulary keys that this pack added, each with its canonical entry hash.
     keys: dict[str, str] = field(default_factory=dict)
     #: Why the part awaits review, or None. ``{"reason": ..., "differences": [...], "proposed": {...}}``.
@@ -65,6 +67,8 @@ class PackRecord:
     #: Vault-relative path of the kept source zip.
     source: str
     parts: dict[str, PartRecord] = field(default_factory=dict)
+    #: The install or upgrade that settled the parts and still needs to finish switching skills.
+    switch_pending: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -143,6 +147,14 @@ def write(root: Path, record: Record, *also: vault.PlannedWrite) -> Record:
         raise PackError("PACK_RECORD_CHANGED", "another pack operation changed the record of installed packs.",
                         "Run the operation again; it reads the record afresh.") from error
     return read(root)
+
+
+def rebind_written(root: Path, record: Record) -> None:
+    """Rebind a record committed alongside a governed skill status write."""
+    content = render(record.packs)
+    digest = vault.content_hash(content)
+    record.guard = vault.PathGuard.capture(root, record_rel(), leaf_policy="content", expected_content_hash=digest)
+    record.sha256 = digest
 
 
 def source_write(root: Path, pack_id: str, version: str, data: bytes) -> vault.PlannedWrite:

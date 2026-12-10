@@ -12,6 +12,7 @@ from typing import Any
 
 from .. import capabilities, writer_lease
 from ..cli_ops import OpError
+from ..collection_store import ownership, preview, runtime
 from ..governance import raw_protection
 from ..governance.principal import effective_principal
 from . import disable as disable_mod
@@ -44,6 +45,10 @@ def run(
     root = Path(vault_root)
     try:
         _require_owner(root)
+        if action != "preview" and preview.bound_writer(root) is None:
+            proof = ownership.current(root)
+            if proof.marker is not None:
+                runtime.refuse_unserved_create(root, proof.marker)
         return {"operation": OPERATION, **_dispatch(root, action, _surface(), source, resolutions, plan_id, pack, selection, accept, to)}
     except (PackError, OpError) as error:
         if writer_lease.active_mutation_committed():

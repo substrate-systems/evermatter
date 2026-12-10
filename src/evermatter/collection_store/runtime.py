@@ -1569,19 +1569,17 @@ def _curation_route(command, root, arguments):
 
 
 def _pack_route(root):
-    """A pack request on the store thread when the vault has a store, because its collection creates and revises commit there.
-
-    Every action routes the same way, a read included: the preview reads the collection inventory, which the store
-    answers. A vault with no store keeps file collections, and the request runs in process.
-    """
+    """Route pack operations to the serving store before any part can be written."""
     from . import ownership
 
+    server = _server(root)
+    if server is None:
+        return Routed(None)
     proof = ownership.current(root)
     if proof.marker is None:
         return Routed(None)
     connection.load_store_libraries()
-    server = _server(root)
-    return Routed(server, proof) if server is not None and server.runtime is not None else Routed(None)
+    return Routed(server, proof)
 
 
 def projection_route(vault_root, path):

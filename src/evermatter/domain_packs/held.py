@@ -16,14 +16,13 @@ from .. import record_memory, vault
 from ..audit import AuditFinding
 from ..cli_ops import OpError
 from ..structured_collections import CollectionError
+from . import HOLD_REVIEW_CATEGORY as CATEGORY
 from . import apply, build, canonical, compare, mapped, switch, symbols
 from . import record as record_mod
 from .errors import PackError
 from .format import KIND_SKILL, Pack, read_zip
 from .plan import ACCEPT, RESOLVE, TAKE_PACK, Plan
 
-#: The review family that lists held parts, as the audit and the review queue name it.
-CATEGORY = "pack_part_held"
 #: A diff that the item carries is cut here and says so, so one large manifest cannot fill the queue.
 DIFF_LINES = 40
 
@@ -37,8 +36,8 @@ def resolve(root: Path, plan: Plan, record: record_mod.Record, entry: record_mod
         if item.action != RESOLVE:
             continue
         said.append(resolve_part(root, pack, entry, entry.parts[item.id], item.detail["resolution"], item.detail.get("accepted"),
-                                 why=f"pack {pack.id} {pack.version}"))
-    summary = switch.apply(root, entry, pack, why=f"pack {pack.id} {pack.version}: resolve held parts")
+                                 before_hash=item.detail.get("before_hash"), why=f"pack {pack.id} {pack.version}"))
+    summary = switch.apply(root, record, pack, why=f"pack {pack.id} {pack.version}: resolve held parts")
     record_mod.write(root, record)
     held = summary["held"]
     outcome = " ".join(said) + (f" Skills stay off until {', '.join(held)} is resolved." if held else " The pack's skills are on." if summary["on"] else "")
@@ -46,10 +45,12 @@ def resolve(root: Path, plan: Plan, record: record_mod.Record, entry: record_mod
 
 
 def resolve_part(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord, verb: str,
-                 accepted: list[str] | None, *, why: str) -> str:
+                 accepted: list[str] | None, *, before_hash: str | None, why: str) -> str:
     """Apply one resolution to a held part and say what it did. A change that the part's own rules refuse leaves the part held."""
     part = pack.part(landed.id)
     mapped_part = landed.disposition == record_mod.MAPPED
+    if verb in (TAKE_PACK, ACCEPT) and (before_hash is None or apply.part_content_hash(root, landed) != before_hash):
+        return f"Your {landed.id} part changed after preview and stays held. Preview the resolution again."
     if verb == ACCEPT:
         landed.accepted_differences = sorted({*landed.accepted_differences, *(accepted or [])})
         said = (f"Accepted {len(accepted or [])} difference(s) for {landed.id}: the pack's skill may fail to write rows "
@@ -57,7 +58,7 @@ def resolve_part(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: r
     elif verb == TAKE_PACK and mapped_part:
         said = _take_pack(root, pack, entry, landed, part)
     elif verb == TAKE_PACK:
-        refused = _apply_created(root, pack, entry, landed, part, why)
+        refused = _apply_created(root, pack, entry, landed, part, before_hash, why)
         if refused is not None:
             landed.held = {**(landed.held or {}), "reason": compare.NEEDS_NEW_COLLECTION if refused.needs_new_collection else compare.REVISE_REFUSED,
                            "note": refused_note(landed.id, refused)}
@@ -79,11 +80,13 @@ def refused_note(part_id: str, refused: apply.Refused) -> str:
     return f"the collection refuses the new version of {part_id}: {refused.reason}"
 
 
-def _apply_created(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Any, why: str) -> apply.Refused | None:
+def _apply_created(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Any,
+                   before_hash: str | None, why: str) -> apply.Refused | None:
     """Give a part that the pack created its new version and record the part as the vault now stores it."""
     bindings = apply.bindings_from_record(root, pack, entry)
     if landed.kind == KIND_SKILL:
-        landed.base_hash = apply.edit_skill(root, str(landed.target), part, bindings, why=f"{why}: take the pack's version of {landed.id}")
+        landed.base_hash = apply.edit_skill(root, str(landed.target), part, bindings,
+                                            expected_hash=before_hash, why=f"{why}: take the pack's version of {landed.id}")
     else:
         refused = apply.revise_collection(root, str(landed.target), part, bindings, step=f"pack:{pack.id}:{landed.id}",
                                           why=f"{why}: take the pack's version of {landed.id}")

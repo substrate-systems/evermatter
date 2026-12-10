@@ -52,6 +52,33 @@ def test_a_skill_written_on_disk_is_a_collision_found_by_its_path(service, tmp_p
 
     assert parts_by_id(result)["reading"]["action"] == "collision"
     assert result["plan_id"] is None
+
+
+def test_skill_only_preview_finds_a_live_name_elsewhere_without_a_collection_census(vault, tmp_path, monkeypatch):
+    from test_context_catalogue import _built
+
+    other_path = "Knowledge Base/Skills/another-reading/SKILL.md"
+    skill = b"---\nname: reading\ndescription: Help log reading.\n---\n\nLog a session.\n"
+    target = vault / other_path
+    target.parent.mkdir(parents=True)
+    target.write_bytes(skill)
+    _built(vault).close()
+    files = {
+        "pack.yaml": (
+            b"pack_format: 1\nid: reading\nversion: 1.0.0\ntitle: Reading\ndescription: Helps with a reading log.\n"
+            b"parts:\n  - {id: reading, kind: skill, file: SKILL.md, path: Skills/reading-list}\n"
+        ),
+        "SKILL.md": skill,
+    }
+
+    def unexpected_records_call(*_args, **_kwargs):
+        pytest.fail("A skill-only preview does not need to read collections.")
+
+    monkeypatch.setattr(record_memory, "record_memory", unexpected_records_call)
+    result = pack_plan.preview(vault, write_folder(tmp_path, files), surface="local")
+
+    assert result["plan_id"] is None
+    assert parts_by_id(result)["reading"]["collision"]["existing"]["path"] == other_path
     assert "map" in result["needs"][0]["fix"] and "skip" in result["needs"][0]["fix"]
 
 

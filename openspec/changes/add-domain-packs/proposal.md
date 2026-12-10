@@ -24,7 +24,7 @@ One limit stays outside this change. Real packs declare references between their
 - A **pack** is a declared bundle of ordinary Evermatter parts: collection manifests without rows, workflow skills, add-only vocabulary entries and declared optional capabilities. Saved views and capture-method links travel inside the manifests. Symbols (`@<part id>`) stand for identities that the target vault assigns at install.
 - Install copies each part into the vault, where it becomes ordinary user-owned content. A record of installed packs, `_Packs/installed-packs.json`, keeps per-part provenance: pack id, version, the part's target and the hash of the part as installed. Install keeps each applied source as a zip under `_Packs/sources/`, so a later review can show a part's base text.
 - One operation family, one call each: `pack.preview` on `inspect_memory`, and `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` on `manage_memory`. The CLI and REST reach the same leaf.
-- Preview lists every part, vocabulary addition, capability, collision and precondition, and returns a `plan_id`. Install applies only the plan that `plan_id` names. Install is ordered and resumes its recorded plan after a part-way stop. A partial install never exposes a live skill.
+- Preview lists the pack parts, additions, capabilities, collisions, and preconditions. Install applies only the confirmed plan and can resume it after a stop. A new skill becomes available only after the pack's parts settle.
 - A collision resolves only by an explicit mapping onto an existing collection or skill, or by skipping the part. A title match is listed and never mapped. A mapped collection is never revised without a review decision. When it differs in a way that the pack's skill cannot write, the skills stay off until the user resolves it.
 - Upgrade compares each part three ways: the hash as installed, the user's current part and the new version. An untouched part updates. A part the user changed becomes a review item. A collection change applies only when the guarded revise's own dry run accepts it. Upgrade never changes a skill's status, so a disabled pack stays disabled.
 - Disable switches the pack's skills off by status and never deletes data. Capture routing, subject records and inspection stop treating a switched-off skill as a capture method. Enable switches them back on when no blocking mapped difference holds them off. One rule decides every skill's status, and no pack operation overwrites a status that the user set by hand.
@@ -45,7 +45,7 @@ Nothing runs until a caller asks. Packs ship nowhere in the product release, and
 - `records`: the deferral of collection blueprints and activation is replaced by packs.
 - `cognition-layer`: knowledge packs become guidance packs within the one pack concept.
 - `guided-setup`: setup lists guidance packs and installed packs together.
-- `agent-bootstrap-contract`: bootstrap's pack section lists every pack with its kind and state.
+- `agent-bootstrap-contract`: bootstrap's pack section lists guidance packs and gives the owner a bounded summary of installed domain packs.
 - `structured-collections`: a switched-off skill is no capture method.
 - `procedure-approval`: an approval refusal for a skill page names the status switch and `pack.disable`.
 

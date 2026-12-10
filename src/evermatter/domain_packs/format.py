@@ -20,6 +20,7 @@ from typing import Any
 import yaml
 
 from .. import archive_members, knowledge_packs, memory_refs, reserved_paths, vault
+from .. import structured_collections as collections
 from . import symbols
 from .errors import PackError
 
@@ -313,6 +314,7 @@ def _managed_path(part_id: str, value: object) -> str:
 def _check_files(files: Mapping[str, bytes], headers: list[_Header]) -> None:
     seen: set[str] = set()
     named: dict[str, str] = {}
+    destinations: dict[tuple[str, str], str] = {}
     for header in headers:
         if header.id in seen:
             raise PackError("PACK_PART_INVALID", f"two parts share the id {header.id!r}.", "Give each part its own id.", part=header.id)
@@ -321,6 +323,13 @@ def _check_files(files: Mapping[str, bytes], headers: list[_Header]) -> None:
             raise PackError("PACK_PART_INVALID", f"parts {named[header.file]!r} and {header.id!r} name one file.",
                             "Give each part its own file.", part=header.id, file=header.file)
         named[header.file] = header.id
+        if header.path is not None:
+            # Each placed kind has its own fixed basename. Compare folders portably, as for collection paths.
+            destination = (header.kind, collections._portable_path_key(header.path))
+            if destination in destinations:
+                raise PackError("PACK_PART_INVALID", f"parts {destinations[destination]!r} and {header.id!r} land on the same page.",
+                                "Give each part of the same kind its own destination folder.", part=header.id, path=header.path)
+            destinations[destination] = header.id
         if header.kind != KIND_SKILL and header.file.rpartition("/")[2] == SKILL_FILE_NAME:
             raise PackError("PACK_PART_INVALID", f"{header.file} is a SKILL.md outside a skill part.",
                             "Declare it as a skill part or rename the file.", part=header.id, file=header.file)
