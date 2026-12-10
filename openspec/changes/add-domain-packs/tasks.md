@@ -46,15 +46,15 @@
 ## 6. Surface, setup and docs
 
 - [x] 6.1 Add the pack grouped command: `pack.preview` on `inspect_memory`; `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` on `manage_memory`; the `evermatter pack` CLI; and REST. Make them owner-only, outcome first, with a diagnostics part. Regenerate the MCP schema baseline and the tool-surface fingerprint.
-- [ ] 6.2 Show guidance packs and installed domain packs in one list in setup, the TUI and bootstrap's pack section, read from the selection file and the record.
-- [ ] 6.3 Make `docs/knowledge-packs.md` the one pack document: the format, the operations, the store precondition and guidance packs. Remove its deferral sentence.
-- [ ] 6.4 Document the pack operations generically in the skill scaffold's tool reference and regenerate its derived copies. The scaffold leak test passes.
-- [ ] 6.5 Add one file under `user-notes/`.
+- [x] 6.2 Show guidance packs and installed domain packs in one list in setup, the TUI and bootstrap's pack section, read from the selection file and the record.
+- [x] 6.3 Make `docs/knowledge-packs.md` the one pack document: the format, the operations, the store precondition and guidance packs. Remove its deferral sentence.
+- [x] 6.4 Document the pack operations generically in the skill scaffold's tool reference and regenerate its derived copies. The scaffold leak test passes.
+- [x] 6.5 Add one file under `user-notes/`.
 
 ## 7. Proof, handoffs and delivery
 
-- [ ] 7.1 Add one end-to-end test over a temporary vault with the reading-list pack: install, user edit, upgrade, disable, enable and export. Run the scoped tests and name the scope.
-- [ ] 7.2 Run the OpenSpec strict gate and the public-artifact privacy gate.
+- [x] 7.1 Add one end-to-end test over a temporary vault with the reading-list pack: install, user edit, upgrade, disable, enable and export. Run the scoped tests and name the scope.
+- [x] 7.2 Run the OpenSpec strict gate and the public-artifact privacy gate.
 - [ ] 7.3 Get a full blind review of the batch, because install writes stored data and instructions.
 - [ ] 7.4 On the released version, on a self-hosted vault with an enrolled store, run P1 to P6 with a real domain pack kept outside the repository and with the reading-list pack. Run P2, P4 and P6 with a fresh agent on a real model, P6 from a plain request with no hint. Record each result. For P4, record whether the agent reached the skill through the catalogue or search. For P3, use `accept_differences` with a skill adapted to the collection, and record the row written through it.
 - [ ] 7.5 Hand the short-turn catalogue finding, with its hand-run evidence, to the owner of `recognize-situations-and-project-methods`.
