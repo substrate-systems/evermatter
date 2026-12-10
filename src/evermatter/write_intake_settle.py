@@ -58,7 +58,10 @@ NEXT_STEP = (
     ("If it does not, send the same call again, unchanged.", False),
 )
 #: Read-first replies require a new message after the person hears what the target holds.
-READ_FIRST_PAUSE = "If the change is absent, end your reply after telling the person what you found. Wait for their next message."
+READ_FIRST_PAUSE = (
+    "If the change is absent, tell the person only what the target says now and end your reply. "
+    "Leave any kept copy of this change for review. Wait for their next message."
+)
 READ_FIRST_CONFIRMATION = (
     (READ_FIRST_PAUSE, False),
     ("If that new message asks for the change again or says to drop it, first settle the earlier save as superseded "
@@ -364,6 +367,15 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
             write_intake_kept._add_late_columns(conn)  # noqa: SLF001
             named = write_intake_redeem.reaches(conn, intake_id, caller)
             row = _row(conn, intake_id, queued=True) if named else None
+            if named and observed is not None:
+                # Claim settlement may have applied the same authorised row before this transaction.
+                applied = conn.execute(
+                    "SELECT 1 FROM intake WHERE id = ? AND generation = ? AND state = ?",
+                    (intake_id, observed["generation"], write_intake.APPLIED),
+                ).fetchone()
+                if applied:
+                    return {"user_summary": "Already settled: the earlier save landed.",
+                            "settled": {"ref": ref, "outcome": LANDED}}
             if row is None:
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)
             _check_open(row, SETTLE)

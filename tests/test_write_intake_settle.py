@@ -422,8 +422,9 @@ def test_a_read_first_save_with_an_open_claim_cannot_be_superseded_or_resent(
     assert (vault / _PAGE).read_bytes() == original
 
 
+@pytest.mark.parametrize("target_read", ["check", "key"])
 def test_a_recovery_read_deadline_leaves_later_queued_saves_running(
-    vault: Path, managers, drainer, signed_logins, monkeypatch,
+    vault: Path, managers, drainer, signed_logins, monkeypatch, target_read,
 ) -> None:
     from test_write_intake import _Hold, _wait_for_state
 
@@ -436,7 +437,7 @@ def test_a_recovery_read_deadline_leaves_later_queued_saves_running(
         raise request_budget.ReadBudgetExhausted()
 
     with monkeypatch.context() as slow:
-        slow.setattr(write_intake_target, "check", expired)
+        slow.setattr(write_intake_target, target_read, expired)
         ref = _queued_unknown_edit(vault, holder, slow, sender)
     assert _state(vault, ref)["error_code"] == kept.OUTCOME_UNKNOWN
 

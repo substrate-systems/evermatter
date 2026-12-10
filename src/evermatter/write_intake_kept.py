@@ -1319,6 +1319,7 @@ def failure_target(vault_root: Path, name: str, arguments: Mapping[str, Any],
         return None  # an invalid scope matches no later caller
     check = request_budget.ReadCheckpoint(
         request_budget.RequestBudget(seconds=_FAILURE_KEY_SECONDS), bound_store_reads=True,
+        parent=request_budget.current_checkpoint(),
     )
     try:
         command = write_intake.command_named(name)
@@ -1329,6 +1330,8 @@ def failure_target(vault_root: Path, name: str, arguments: Mapping[str, Any],
             return None
         with request_scope(write_intake.restore_principal(principal)), request_budget.checking(check):
             key = write_intake_target.key(vault_root, custody, arguments, for_resend=True)
+    except request_budget.ReadBudgetExhausted:
+        return None
     except Exception:  # noqa: BLE001 - a failure without a key stays listed as not confirmed
         log.debug("a failed queued save's target key could not be read", exc_info=True)
         return None
@@ -1659,8 +1662,9 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
         if not row["unresolved"] or row["superseded_at"] is not None:
             continue
         if not row["kept_custody"]:
-            keys = tuple(key for key in write_intake_unknown.claims_of(root, row) if key != claim_key)
             try:
+                keys = tuple(key for key in write_intake_unknown.claims_of(root, row, deadline=deadline)
+                             if key != claim_key)
                 if keys and write_intake_unknown.stands(root, keys, deadline)[0] == "open":
                     return Hold(not_confirmed_yet(title))
             except (OSError, sqlite3.Error, TimeoutError, RuntimeError) as error:

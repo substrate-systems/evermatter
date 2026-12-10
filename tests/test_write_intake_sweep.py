@@ -10,10 +10,10 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-import time
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from textwrap import dedent
 
@@ -337,13 +337,14 @@ def _held(vault: Path) -> int:
     return (vault / _OBSERVATION["path"]).read_text(encoding="utf-8").count(_OBSERVATION["content"])
 
 
-@pytest.mark.parametrize("first", ["the-sweep", "a-resend"])
+@pytest.mark.parametrize("first", ["the-sweep", "a-resend", "agent-settlement"])
 def test_a_give_up_whose_request_committed_ends_applied_by_its_claim(
     vault: Path, managers, drainer, monkeypatch, first: str,
 ) -> None:
     """Defect: a queued save whose request committed after its acknowledgement was lost stayed "not confirmed", and
     its resend wrote the observation a second time (task 4.2)."""
-    from evermatter import write_intake_unknown
+    from evermatter import write_intake_settle, write_intake_unknown
+    from evermatter.governance.principal import local_owner_principal, request_scope
 
     _writer, holder = managers
     ref = _a_give_up_whose_request(vault, holder, monkeypatch, commits=True)
@@ -351,11 +352,14 @@ def test_a_give_up_whose_request_committed_ends_applied_by_its_claim(
 
     if first == "the-sweep":
         assert write_intake_unknown.sweep_claims(vault) == 1
-        assert _wait_for_state(vault, ref, "applied")
-    else:
+    elif first == "a-resend":
         resent = _send(_command("observe_memory"), vault, _OBSERVATION)
         assert resent.get("state") == "applied" or resent.get("committed") is True, resent
-        _wait_for_state(vault, ref, "applied")
+    else:
+        with request_scope(local_owner_principal(surface="mcp")):
+            settled = write_intake_settle.prepare(vault, ref, "settle", "landed", "The page holds the observation.")
+        assert settled["settled"] == {"ref": ref, "outcome": "landed"}
+    assert _wait_for_state(vault, ref, "applied")
     assert _held(vault) == 1
 
 
@@ -391,6 +395,28 @@ def test_an_unconfirmed_call_can_check_its_claim_while_an_unrelated_receipt_writ
     with sqlite3.connect(writer.idempotency.path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         assert write_intake_unknown.hold_of(vault, intake_id, window=600, now=time.time()) is None
+
+    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "failed"
+    assert _held(vault) == 0
+
+
+def test_a_locked_replay_namespace_leaves_the_unknown_save_unresolved(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    from evermatter import write_intake_unknown
+
+    writer, holder = managers
+    ref = _a_give_up_whose_request(vault, holder, monkeypatch, commits=False)
+    intake_id = ref.removeprefix(write_intake.REF_PREFIX)
+    write_intake.stop(vault)
+    # Rollback mode makes the exclusive lock block readers as well as writers.
+    with sqlite3.connect(writer.idempotency.path, isolation_level=None) as conn:
+        assert conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+        conn.execute("BEGIN EXCLUSIVE")
+        started = time.monotonic()
+        held = write_intake_unknown.hold_of(vault, intake_id, window=600, now=time.time())
+        assert time.monotonic() - started < 1
+        assert held == "open"
 
     assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "failed"
     assert _held(vault) == 0

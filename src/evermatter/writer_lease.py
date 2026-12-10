@@ -3958,10 +3958,15 @@ class IdempotencyStore:
             return None if terminal is None else terminal.get("state") == "committed"
         return None
 
-    def has_identity(self, key: str) -> bool:
+    def has_identity(self, key: str, *, deadline: float | None = None) -> bool:
         """Choose an existing replay namespace without reserving or decoding it."""
+        query = "SELECT 1 FROM mutations WHERE key = ?"
+        if deadline is not None:
+            if not self.path.exists():
+                return False
+            return self._foreground_row(query, (key,), subject="the replay namespace", deadline=deadline) is not None
         with self._connect() as conn:
-            return conn.execute("SELECT 1 FROM mutations WHERE key = ?", (key,)).fetchone() is not None
+            return conn.execute(query, (key,)).fetchone() is not None
 
     def has_retained_claim(self, origin: ReplayOrigin) -> bool:
         """Inspect an original mutation without taking over its execution or reconciling it."""
@@ -4039,15 +4044,19 @@ class IdempotencyStore:
         )
 
     def _foreground_row(
-        self, sql: str, parameters: tuple[Any, ...], *, subject: str,
+        self, sql: str, parameters: tuple[Any, ...], *, subject: str, deadline: float | None = None,
     ) -> tuple[Any, ...] | None:
         """One row read without the writer and within the foreground claim allowance.
 
         TimeoutError means the allowance ran out; any other error means the read itself failed.
         """
-        deadline = time.monotonic() + _FOREGROUND_CLAIM_READ_SECONDS
+        now = time.monotonic()
+        limit = now + _FOREGROUND_CLAIM_READ_SECONDS
+        deadline = limit if deadline is None else min(limit, deadline)
+        if deadline <= now:
+            raise TimeoutError(f"{subject} could not be checked in time")
         try:
-            with self._connect(timeout=_FOREGROUND_CLAIM_READ_SECONDS, read_only=True) as conn:
+            with self._connect(timeout=deadline - now, read_only=True) as conn:
                 conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
                 row = conn.execute(sql, parameters).fetchone()
         except sqlite3.OperationalError as error:
@@ -5931,6 +5940,7 @@ def replay_origin(
 
 def explicit_claim_key(
     vault_root: Path, idempotency_key: str, principal_scope: str | None, *, intake_replay: bool = False,
+    deadline: float | None = None,
 ) -> str | None:
     """The claim key that `invoke_command` derives on `vault_root` for this caller's explicit key.
 
@@ -5943,12 +5953,13 @@ def explicit_claim_key(
         manager, command=None, mutation_subject=manager._mutation_subject((vault_root,)), digest="",
         idempotency_key=idempotency_key, principal_scope=principal_scope, intake_replay=intake_replay,
     )
-    return _existing_intake_claim(manager.idempotency, key) if intake_replay and key is not None else key
+    return (_existing_intake_claim(manager.idempotency, key, deadline=deadline)
+            if intake_replay and key is not None else key)
 
 
-def _existing_intake_claim(store: IdempotencyStore, key: str) -> str:
+def _existing_intake_claim(store: IdempotencyStore, key: str, *, deadline: float | None = None) -> str:
     # Earlier drainers hashed the same inputs in the public explicit namespace.
-    return key if store.has_identity(key) else f"explicit:{key.partition(':')[2]}"
+    return key if store.has_identity(key, deadline=deadline) else f"explicit:{key.partition(':')[2]}"
 
 
 def _is_receipt_vault_root(root: Path) -> bool:

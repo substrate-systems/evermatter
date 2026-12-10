@@ -38,14 +38,15 @@ def _replay_column(columns: set[str]) -> str:
     return "replay_key" if "replay_key" in columns else "NULL AS replay_key"
 
 
-def claims_of(vault_root: Path, row: Mapping[str, Any]) -> tuple[str, ...]:
+def claims_of(vault_root: Path, row: Mapping[str, Any], *, deadline: float | None = None) -> tuple[str, ...]:
     """The claims through which an unknown queued row may still settle: its open receipt's, then its own replay's."""
     replay_key = row["replay_key"] if "replay_key" in row.keys() else None  # noqa: SIM118 - sqlite3.Row
-    return claim_keys(vault_root, row["id"], row["generation"], json.loads(row["principal"]), replay_key)
+    return claim_keys(vault_root, row["id"], row["generation"], json.loads(row["principal"]), replay_key,
+                      deadline=deadline)
 
 
 def claim_keys(vault_root: Path, intake_id: str, generation: int, stored: Mapping[str, Any],
-               replay_key: str | None) -> tuple[str, ...]:
+               replay_key: str | None, *, deadline: float | None = None) -> tuple[str, ...]:
     """Resolve the same two identities from a retained row or its in-memory replay."""
     from . import write_intake, writer_lease
     from .governance.principal import request_scope
@@ -55,7 +56,7 @@ def claim_keys(vault_root: Path, intake_id: str, generation: int, stored: Mappin
     with request_scope(principal):
         own = writer_lease.explicit_claim_key(
             vault_root, write_intake.replay_identity(intake_id, generation),
-            principal.audience_id, intake_replay=True,
+            principal.audience_id, intake_replay=True, deadline=deadline,
         )
     return tuple(dict.fromkeys(key for key in (replay_key, own) if key))
 
@@ -66,7 +67,7 @@ def can_infer_replay_effect(vault_root: Path, claim: _Claim, *, seconds: float) 
 
     deadline = time.monotonic() + seconds
     try:
-        keys = claim_keys(vault_root, claim.id, claim.generation, claim.principal, claim.replay_key)
+        keys = claim_keys(vault_root, claim.id, claim.generation, claim.principal, claim.replay_key, deadline=deadline)
         state, _ = stands(vault_root, keys, deadline)
     except (OSError, sqlite3.Error, OpError, TimeoutError, ValueError):
         return False
@@ -267,7 +268,7 @@ def settle_by_claims(vault_root: Path, row: Mapping[str, Any], *, deadline: floa
     from .cli_ops import OpError
 
     try:
-        state, found = stands(vault_root, claims_of(vault_root, row), deadline)
+        state, found = stands(vault_root, claims_of(vault_root, row, deadline=deadline), deadline)
         if deadline is not None and time.monotonic() >= deadline:
             return "open"
         if state != "open":
