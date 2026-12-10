@@ -1106,10 +1106,10 @@ def test_referents_counters_present_on_ungoverned_vault_without_tombstones(
     gate_calls = 0
     original_gate_state = egress.gate_state
 
-    def counted_gate_state(vault_root: Path):
+    def counted_gate_state(vault_root: Path, **kwargs):
         nonlocal gate_calls
         gate_calls += 1
-        return original_gate_state(vault_root)
+        return original_gate_state(vault_root, **kwargs)
 
     monkeypatch.setattr(egress, "gate_state", counted_gate_state)
     block = {

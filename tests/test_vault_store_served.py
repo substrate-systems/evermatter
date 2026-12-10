@@ -1735,13 +1735,11 @@ def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_releas
     MUTATION_ACKNOWLEDGEMENT_PENDING "uncertain" when the store could not release its reply, as if
     it might have committed. Nothing committed, so the caller is told a retry is safe. A filter
     that fails on such a reply may carry page text in its error, so that reply stays content-free."""
+    from evermatter import save_answer
     from evermatter.cli_ops import OpError, error_dict
     from evermatter.governance import egress
 
     worker_writes(monkeypatch)
-    if failure == "not_released_in_budget":
-        # The answer budget (always on in Cloud) rebuilds the busy refusal as its own answer.
-        monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
     evidence = {"scope": "northwind-hp7", "category": "notes", "filename": "visit.txt",
                 "content": "The technician replaced the fan on the second visit.\n"}
     postfilter = egress.postfilter
@@ -1758,6 +1756,10 @@ def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_releas
         kept = call(stored, "preserve_evidence", **evidence)
         server = runtime._SERVERS[stored.resolve()]
         with monkeypatch.context() as cut, pytest.raises(OpError) as refused:
+            if failure == "not_released_in_budget":
+                # Exercise the injected cutoff even if a loaded host delays ordinary processing.
+                cut.setenv(save_answer.SWITCH, "1")
+                cut.setenv(save_answer.BUDGET_ENV, "15000")
             if failure != "filter_fault":
                 cut.setattr(server, "read_write_terminal", no_turn_left)
             else:

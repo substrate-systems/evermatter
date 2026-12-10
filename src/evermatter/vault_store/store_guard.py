@@ -119,7 +119,10 @@ REGISTRY: dict[str, Mapped | Excluded] = {
     **_excluded("a name walk's bookkeeping: name keys, spellings and Entity paths; the builder reads it, and a status "
                 "read looks a walk up by an Entity path or name the caller already holds",
                 "graph_name_mention_pass", "graph_name_mention_pass_entities"),
-    **_excluded("names no page", "graph_meta", "meta", "store_meta", "store_mode", "store_mode_objects"),
+    **_excluded("names no page", "graph_meta", "meta", "store_mode", "store_mode_objects"),
+    **_excluded("store settings and bookkeeping; its outside-name-advice rows name a page and a registered spelling, "
+                "and their one request-path reader, the audit's outside_name_advice check, serves the owner-only audit "
+                "and the attention queue, which drops a finding for a caller who may not see its page", "store_meta"),
     **_excluded("class lineage: item keys, lookup keys and class tokens and no text; only the governance kernel, the "
                 "store thread and the owner's status read it, and no reader returns a row of it to a caller",
                 "sensitivity_items", "sensitivity_support", "sensitivity_names", "sensitivity_claims",
