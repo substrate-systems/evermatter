@@ -140,6 +140,9 @@ def prepare_page_read(vault_root: Path, *, path: str) -> PreparedPageRead:
         raise GetError(code="INVALID_PATH", reason="path is reserved by hosted runtime")
     named = spellings(path)
     rel = missing_path = named[0]
+    classification = reserved_paths.classify_logical(rel)
+    if classification.invalid_code == "UNSAFE_NAME":
+        raise GetError(code=classification.invalid_code, reason=classification.reason)
 
     with call_spans.span("read.prepare.resolve_path"):
         # Back-compat shortcut: if the literal path doesn't exist but the same
