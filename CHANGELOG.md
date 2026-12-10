@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.234.2](https://github.com/substrate-systems/evermatter/compare/v0.234.1...v0.234.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **store:** keep a restricted listing's item linked by a partial path ([#3943](https://github.com/substrate-systems/evermatter/issues/3943)) ([331e3cd](https://github.com/substrate-systems/evermatter/commit/331e3cda1710476da9f36040386517208477abe3))
+
 ## [0.234.1](https://github.com/substrate-systems/evermatter/compare/v0.234.0...v0.234.1) (2026-12-10)
 
 
