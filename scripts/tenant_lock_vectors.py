@@ -316,7 +316,21 @@ def validate_prf_output(output: bytes) -> None:
         raise ValueError("PRF output must be 32 bytes")
 
 
+# The stored fields: version 0x13 and the 32-byte output are fixed by version 1, not stored.
+# A refused-parameter override that leaves its key out of the case, to model a row with a missing field.
+ABSENT_FIELD = object()
+ARGON2_ROW_FIELDS = ("memory_cost_kib", "iterations", "lanes")
+
+
 def validate_argon2_parameters(parameters: dict[str, int]) -> None:
+    # A tampered row controls its shape as well as its values, so a missing or fractional field is
+    # a refusal like an out-of-bound one, never a KeyError or a silent float comparison.
+    for name in ARGON2_ROW_FIELDS:
+        value = parameters.get(name)
+        # JSON does not tell 65536.0 from 65536, so an integral float is a whole number here too.
+        is_whole = isinstance(value, int) or (isinstance(value, float) and value.is_integer())
+        if isinstance(value, bool) or not is_whole:
+            raise ValueError(f"{name} must be present as a whole number")
     memory = parameters["memory_cost_kib"]
     iterations = parameters["iterations"]
     lanes = parameters["lanes"]
@@ -807,6 +821,31 @@ def render_vectors() -> dict[str, object]:
             {"lanes": ARGON2_UPPER_BOUND["lanes"] + 1},
             lanes_reason,
         ),
+        (
+            "memory_fractional",
+            {"memory_cost_kib": ARGON2_MEMORY_KIB + 0.5},
+            "memory_cost_kib must be present as a whole number",
+        ),
+        (
+            "iterations_fractional",
+            {"iterations": ARGON2_ITERATIONS + 0.5},
+            "iterations must be present as a whole number",
+        ),
+        (
+            "lanes_fractional",
+            {"lanes": ARGON2_LANES + 0.5},
+            "lanes must be present as a whole number",
+        ),
+        (
+            "memory_missing",
+            {"memory_cost_kib": ABSENT_FIELD},
+            "memory_cost_kib must be present as a whole number",
+        ),
+        (
+            "iterations_string",
+            {"iterations": str(ARGON2_ITERATIONS)},
+            "iterations must be present as a whole number",
+        ),
         ("obsolete_version", {"version": 0x10}, "version must be 0x13"),
         ("salt_length_15", {"salt_length": 15}, "salt length must be 16 bytes"),
         ("salt_length_17", {"salt_length": 17}, "salt length must be 16 bytes"),
@@ -824,6 +863,7 @@ def render_vectors() -> dict[str, object]:
             "output_length": 32,
             **overrides,
         }
+        parameters = {key: value for key, value in parameters.items() if value is not ABSENT_FIELD}
         try:
             validate_argon2_parameters(parameters)
         except ValueError as error:
