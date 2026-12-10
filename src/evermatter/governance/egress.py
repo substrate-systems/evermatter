@@ -57,6 +57,7 @@ from .. import (
     find_corpus,
     held_fs,
     memory_refs,
+    obsidian_links,
     originals,
     request_budget,
     reserved_paths,
@@ -71,7 +72,7 @@ from ..collection_store.preview import (
     projection_decision,
 )
 from ..find_types import Hit, SemanticUnitHit
-from ..kbdir import managed_form, managed_root_rel, managed_split
+from ..kbdir import managed_form, managed_join, managed_root_rel, managed_split
 from ..plan_row_release import PagesWithPlanRows, PlanRowRelease
 from ..published_admission import (
     Admission,
@@ -8919,6 +8920,21 @@ def _binary_boundary(
 #: scrubber's notice: a per-item description would itself carry information.
 WITHHELD_REFERENCE = "[withheld]"
 
+
+def _literal_path(token: str) -> str:
+    return token.replace("\\", "/").strip().strip("/")
+
+
+def _context_path(token: str) -> str:
+    encoded = context_refs.encoded_path(token)
+    return token if encoded is None else unquote(encoded)
+
+
+def _markdown_path(path: str) -> str:
+    suffix = obsidian_links.MARKDOWN_SUFFIX
+    return path if path.lower().endswith(suffix) else path + suffix
+
+
 class _ArtifactReferenceGate:
     """Resolve and gate references against the vault's actual artifact set.
 
@@ -8953,8 +8969,12 @@ class _ArtifactReferenceGate:
         self.filings = self.census.filings
         self.tombstone_paths: Mapping[str, tuple[str, ...]] = {}
         self.tombstone_literals = artifact_census.LiteralAliases()
-        # Path-shaped tokens that the census lacked, checked on disk once each.
-        self._directly: dict[str, tuple[str, ...]] = {}
+        # Cache each group of exact filesystem candidates for this response.
+        self._directly: dict[tuple[str, bool], artifact_census.DiskMatches | None] = {}
+        self._stored: bool | None = None
+        self._confirmed_retired: frozenset[str] = frozenset()
+        self._wikilinks: dict[tuple[str, str | None], tuple[str, ...] | None] = {}
+        self._wikilink_verdicts: dict[str, tuple[bool, str]] = {}
         # Originals that the census lists no file for, each judged once on what its page binds; see `_filing`.
         self._filed: dict[str, tuple[str, ...] | None] = {}
         # One gate pass shares one lifecycle view, as the release walk does.
@@ -8991,20 +9011,230 @@ class _ArtifactReferenceGate:
         self._index_entered = True
         self.census = artifact_census.request_census(self.vault_root)
         self.filings = self.census.filings
+        self.link_root = managed_join("") if vault.obsidian_uses_kb_root(self.vault_root) else ""
+        disk_root = (
+            artifact_census.directory_spelling(self.vault_root, self.link_root.rstrip("/"))
+            if self.link_root else None
+        )
+        self.link_disk_root = f"{disk_root}/" if disk_root is not None else self.link_root
+
+        def link_group(paths: tuple[str, ...]) -> tuple[str, ...]:
+            if not self.link_root:
+                return paths
+            return tuple(page for path in paths if (page := self._editor_path(path)) is not None)
+
+        self._link_pages = obsidian_links.IndexResolver(
+            lambda key: link_group(self.census.link_group(key, markdown=True)), root_prefix=self.link_root,
+        )
+        self._link_files = obsidian_links.IndexResolver(
+            lambda key: link_group(self.census.link_group(key, markdown=False)), root_prefix=self.link_root,
+        )
+        self._link_filings = obsidian_links.IndexResolver(
+            lambda key: link_group(self.filings.link_group(key, markdown=False)), root_prefix=self.link_root,
+        )
         self.tombstone_paths, self.tombstone_literals = artifact_census.tombstone_aliases(
             self.tombstones, managed_root_rel()
         )
 
     def _paths_for(self, alias: str) -> tuple[str, ...] | None:
-        key = alias.casefold()
+        key = held_fs.vault_name_key(alias)
         found = (*self.census.paths(key), *self.tombstone_paths.get(key, ()))
         return self._with_filings(found, self.filings.paths(key))
 
-    def _directly_named(self, token: str) -> tuple[str, ...]:
-        found = self._directly.get(token)
-        if found is None:
-            found = self._directly[token] = artifact_census.direct_paths(self.vault_root, token)
+    def _editor_spellings(self, key: str) -> Iterable[str]:
+        return (path for path in self.census.paths(key) if self._editor_path(path) is not None)
+
+    def _directly_named(self, token: str, *, editor: bool = False) -> artifact_census.DiskMatches | None:
+        key = token, editor
+        if key not in self._directly:
+            if editor:
+                # Probe only the physical editor path and census spellings in that same namespace.
+                candidates = (self.link_disk_root + token.removeprefix(self.link_root),)
+                indexed = self._editor_spellings
+            else:
+                candidates = tuple(dict.fromkeys((token, managed_join(token))))
+                indexed = self.census.paths
+            self._directly[key] = artifact_census.direct_paths(self.vault_root, candidates, indexed)
+        return self._directly[key]
+
+    def _store_mode(self) -> bool:
+        from ..vault_store import mode
+
+        if self._stored is None:
+            self._stored = mode.store_mode_for_reads(self.vault_root)
+        return self._stored
+
+    def prepare_text(self, texts: Iterable[str]) -> None:
+        """Collect disk retirements and check canonical ownership once for this response."""
+        from ..vault_store import read
+
+        if read.request_memo(self.vault_root) is None:
+            return  # Only the release request's own snapshot can establish store absence.
+        tokens: set[str] = set()
+        for text in texts:
+            if "[[" not in text:
+                continue  # The wikilink grammar fixes this opening delimiter.
+            self._ensure_index()
+            if not self._index_entered:
+                return
+            for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text):
+                page, wikilink = self._unwrap(match.group())
+                if not wikilink:
+                    continue
+                authored = _context_path(page)
+                tokens.update((_literal_path(authored), _literal_path(unquote(authored))))
+                request_budget.checkpoint()
+        tokens.discard("")
+        if self.census.published:
+            for token in tokens:
+                for path in (f"{self.link_root}{token}", self._legacy_spelling(token)):
+                    if path is None:
+                        continue
+                    names = (_markdown_path(path), path) if obsidian_links.names_attachment(token) else (_markdown_path(path),)
+                    for name in names:
+                        if self._exact_paths(self.census.paths(held_fs.vault_name_key(name)), name):
+                            self._directly_named(name, editor=True)
+        retired = {path for disk in self._directly.values() if disk is not None for path in disk.retired}
+        if retired:
+            canonical = {path: self._editor_path(path) or path for path in retired}
+            owned = artifact_census.stored_paths(self.vault_root, retired.union(canonical.values()))
+            self._confirmed_retired = frozenset(
+                path for path, managed in canonical.items() if path not in owned and managed not in owned
+            )
+            self._wikilinks.clear()
+            self._wikilink_verdicts.clear()
+        if tokens:
+            self._prepare_listed_filings(tokens)
+
+    def _prepare_listed_filings(self, tokens: Iterable[str]) -> None:
+        """Read the stored companions of the response's attachment links together."""
+        proposed: dict[str, None] = {}
+        for token in tokens:
+            request_budget.checkpoint()
+            if not obsidian_links.names_attachment(token):
+                continue
+            rooted = f"{self.link_root}{token}"
+            legacy = self._legacy_spelling(token)
+            # Exact files win before any suffix filing is consulted.
+            if self._exact_file_paths(rooted) != set():
+                continue
+            proposed.update(dict.fromkeys(self._exact_filing_paths(rooted)))
+            proposed.update(dict.fromkeys(self._link_filings.resolve(token).paths))
+            if legacy is not None and legacy != rooted:
+                proposed.update(dict.fromkeys(self._exact_filing_paths(legacy)))
+                if self.link_root:
+                    proposed.update(dict.fromkeys(self._link_filings.resolve(legacy.removeprefix(self.link_root)).paths))
+        unread = [logical for logical in proposed if logical not in self._filed]
+        with self._filing_batch(unread):
+            for logical in unread:
+                request_budget.checkpoint()
+                self._filing(logical)
+
+    def _retired(self, disk: artifact_census.DiskMatches) -> frozenset[str]:
+        if not disk.retired or not self._store_mode():
+            return disk.retired
+        # A spelling that the batch did not check may still name an unprojected canonical page.
+        return disk.retired & self._confirmed_retired
+
+    def _editor_path(self, path: str) -> str | None:
+        """Return the store spelling of an editor path, using only the verified wrapper alias."""
+        if path.startswith(self.link_root):
+            return path
+        if path.startswith(self.link_disk_root):
+            return self.link_root + path[len(self.link_disk_root):]
+        return None
+
+    def _exact_paths(self, paths: Iterable[str], token: str) -> set[str]:
+        key = held_fs.vault_name_key(token)
+        return {page for path in paths if (page := self._editor_path(path)) is not None
+                and held_fs.vault_name_key(page) == key}
+
+    def _exact_file_paths(self, token: str) -> set[str] | None:
+        key = held_fs.vault_name_key(token)
+        indexed = self.census.paths(key)
+        found = self._exact_paths(indexed, token)
+        # A published census can predate the literal spelling even when it knows a normalised equivalent.
+        if self.census.published:
+            directly_named = self._directly_named(token, editor=True)
+            if directly_named is None:
+                return None
+            if retired := self._retired(directly_named):
+                found = self._exact_paths((path for path in indexed if path not in retired), token)
+            found.update(self._exact_paths(directly_named.paths, token))
+        found.update(self._exact_paths(self.tombstone_paths.get(key, ()), token))
         return found
+
+    def _exact_link_path(self, token: str) -> tuple[str, ...] | None:
+        found = self._exact_file_paths(token)
+        if found is None:
+            return None
+        if found:
+            return tuple(sorted(found))
+        return self._with_filings((), self._exact_filing_paths(token))
+
+    def _exact_filing_paths(self, token: str) -> tuple[str, ...]:
+        return tuple(sorted(self._exact_paths(self.filings.paths(held_fs.vault_name_key(token)), token)))
+
+    def _legacy_spelling(self, token: str) -> str | None:
+        if self.link_root:
+            return self._editor_path(token)
+        return managed_form(token)
+
+    def _link_candidates(self, token: str, sibling: str | None) -> tuple[str, ...] | None:
+        """The artifacts a wikilink can open, using its literal page spelling."""
+        rooted = f"{self.link_root}{token}"
+        names = (rooted, sibling)
+        legacy = self._legacy_spelling(token)
+        if not self.link_root:
+            # Below the wrapper this spelling is a trailing match, alongside any other trailing matches.
+            return self._editor_candidates(token, names, extra_suffix=legacy if legacy not in names else None)
+        if (found := self._editor_candidates(token, names)) != ():
+            return found
+        # Try stored wrapper spellings only after the actual editor namespace has no match.
+        if legacy is None:
+            return ()
+        return self._editor_candidates(legacy.removeprefix(self.link_root), (legacy,))
+
+    def _including_suffix(self, paths: tuple[str, ...] | None, extra: str | None) -> tuple[str, ...] | None:
+        if paths is None or extra is None:
+            return paths
+        exact = self._exact_link_path(extra)
+        if exact is None:
+            return None
+        disk = self._directly.get((extra, True))
+        if disk is not None:
+            retired = self._retired(disk)
+            if retired:
+                canonical = {self._editor_path(path) for path in retired}
+                paths = tuple(path for path in paths if path not in canonical)
+        return tuple(dict.fromkeys((*paths, *exact))) if exact else paths
+
+    def _editor_candidates(
+        self, lookup: str, names: tuple[str | None, ...], *, extra_suffix: str | None = None,
+    ) -> tuple[str, ...] | None:
+        spellings = tuple(dict.fromkeys(page for path in names if path is not None
+                                        and (page := self._editor_path(path)) is not None))
+        if obsidian_links.names_attachment(lookup):
+            for path in spellings:
+                if obsidian_links.visible_attachment(path) and (exact := self._exact_link_path(path)) != ():
+                    return exact
+            originals = self._with_filings(
+                self._link_files.resolve(lookup).paths, self._link_filings.resolve(lookup).paths,
+            )
+            extra_attachment = extra_suffix if extra_suffix and obsidian_links.visible_attachment(extra_suffix) else None
+            originals = self._including_suffix(originals, extra_attachment)
+            if originals != ():
+                return originals
+        for path in spellings:
+            markdown = _markdown_path(path)
+            if obsidian_links.visible(markdown) and (exact := self._exact_link_path(markdown)) != ():
+                return exact
+        extra_page = None
+        if extra_suffix is not None:
+            markdown = _markdown_path(extra_suffix)
+            if obsidian_links.visible(markdown):
+                extra_page = markdown
+        return self._including_suffix(self._link_pages.resolve(lookup).paths, extra_page)
 
     def _filing(self, logical: str) -> tuple[str, ...] | None:
         """The path that a reference to the original at `logical`, a path the census lists no file at, is judged on.
@@ -9033,24 +9263,37 @@ class _ArtifactReferenceGate:
         A proposed original that an ordinary file holds is in `found` already. `None` means one page was unreadable.
         """
         judged = set(found)
-        for logical in proposed:
-            if logical not in judged:
-                filed = self._filing(logical)
-                if filed is None:
-                    return None
-                judged.update(filed)
+        unread = [logical for logical in proposed if logical not in judged and logical not in self._filed]
+        with self._filing_batch(unread):
+            for logical in proposed:
+                request_budget.checkpoint()
+                if logical not in judged:
+                    filed = self._filing(logical)
+                    if filed is None:
+                        return None
+                    judged.update(filed)
         return tuple(sorted(judged))
+
+    def _filing_batch(self, unread: Sequence[str]) -> AbstractContextManager[None]:
+        if len(unread) < 2 or not self._store_mode():
+            return nullcontext()
+        companions = (path for logical in unread for path in originals.companion_paths(logical))
+        return reserved_paths.prefetch_generic_pages(self.vault_root, companions, max_bytes=8 * 1024 * 1024)
 
     @staticmethod
     def _unwrap(value: str) -> tuple[str, bool]:
         token = value.strip()
         wikilink = token.startswith("[[") and token.endswith("]]")
         if wikilink:
-            token = token[2:-2].strip().split("|", 1)[0]
+            page, _anchor = vault.split_wikilink_target(token)
+            return page, True
+        # A sentence can put punctuation next to a path. Inside a wikilink it belongs to the page name.
         token = token.split("#", 1)[0].strip().strip("\"'").rstrip(".,;:!?")
-        return token, wikilink
+        return token, False
 
-    def resolve(self, value: str, *, directory: str | None = None) -> tuple[str, ...] | None:
+    def resolve(
+        self, value: str, *, directory: str | None = None, legacy_wikilink: bool = False,
+    ) -> tuple[str, ...] | None:
         self._ensure_index()
         token, wikilink = self._unwrap(value)
         if lifecycle.is_tombstoned_in(self.tombstones, token):
@@ -9073,26 +9316,35 @@ class _ArtifactReferenceGate:
             if len(paths) != 1:
                 return ()
             token = paths[0]
-        elif (encoded := context_refs.encoded_path(token)) is not None:
-            token = unquote(encoded)
-        token = unquote(token).replace("\\", "/").strip().strip("/")
+        else:
+            token = _context_path(token)
+        authored = token
+        if not wikilink or legacy_wikilink:
+            token = unquote(token)
+        decoded_link = wikilink and token != authored
+        token = _literal_path(token)
         if not token:
             return ()
+        sibling = f"{directory.rstrip('/')}/{token}" if directory and "/" not in token else None
+        if wikilink and (not legacy_wikilink or decoded_link):
+            key = token, sibling
+            if key not in self._wikilinks:
+                self._wikilinks[key] = self._link_candidates(token, sibling)
+            candidates = self._wikilinks[key]
+            if candidates != () or not legacy_wikilink:
+                return candidates
         # Each lookup also takes the originals that a pooled archive keeps no file for, so that a reference to one
         # resolves to the same paths as a reference to an ordinary file would. `None` withholds the reference.
         if (direct := self._paths_for(token)) != ():
             return direct
-        sibling = None
-        if directory is not None and "/" not in token:
-            sibling = f"{directory.rstrip('/')}/{token}" if directory else token
-            if (direct := self._paths_for(sibling)) != ():
-                return direct
+        if sibling is not None and (direct := self._paths_for(sibling)) != ():
+            return direct
         if "/" not in token:
-            key = token.casefold()
+            key = held_fs.vault_name_key(token)
             if (named := self._with_filings(self.census.names(key), self.filings.names(key))) != ():
                 return named
             if wikilink or "." not in token:
-                key = Path(token).stem.casefold()
+                key = held_fs.vault_name_key(Path(token).stem)
                 if (stemmed := self._with_filings(self.census.stems(key), self.filings.stems(key))) != ():
                     return stemmed
         if self.census.published:
@@ -9102,8 +9354,12 @@ class _ArtifactReferenceGate:
             for shaped in (token, sibling):
                 if shaped is not None and "/" in shaped:
                     named = self._directly_named(shaped)
-                    if named:
-                        return tuple(sorted(named))
+                    if named is None:
+                        return None
+                    if named.paths:
+                        return tuple(sorted(named.paths))
+        if "/" in token and (rooted := managed_form(token)) != token:
+            return self._paths_for(rooted)
         return ()
 
     def _permits(self, rel_path: str) -> bool:
@@ -9160,7 +9416,7 @@ class _ArtifactReferenceGate:
             return text
         self._ensure_index()
 
-        def _replace_token(token: str) -> str:
+        def _decision(token: str) -> tuple[bool, str]:
             if self.exempt:
                 canonical = _canonical_reference(token)
                 # Compare both forms: the caller may have supplied either the
@@ -9170,32 +9426,63 @@ class _ArtifactReferenceGate:
                 ):
                     # The caller sent this. Echoing it back tells them nothing;
                     # replacing it tells them the item exists.
-                    return token
+                    return False, ""
+            wikilink = token.startswith("[[") and token.endswith("]]")
+            target = vault.split_wikilink_target(token)[0] if wikilink else ""
+            if target in self._wikilink_verdicts:
+                return self._wikilink_verdicts[target]
             candidates = self.resolve(token)
-            if candidates is None or (
-                candidates and not all(self._permits(rel) for rel in candidates)
-            ):
-                return WITHHELD_REFERENCE
-            return token
+            page = target if candidates else ""
+            if candidates == () and wikilink:
+                # Legacy aliases can redact an unresolved link, but cannot supply a listing destination.
+                candidates = self.resolve(token, legacy_wikilink=True)
+            withheld = candidates is None or not all(self._permits(rel) for rel in candidates)
+            result = (True, "") if withheld else (False, page)
+            if target:
+                self._wikilink_verdicts[target] = result
+            return result
 
-        out = context_refs.ARTIFACT_REFERENCE_TOKEN.sub(lambda match: _replace_token(match.group(0)), text)
-        spans = artifact_census.literal_alias_spans(
-            out, (*self.census.literals, self.tombstone_literals)
-        )
+        blocked: list[tuple[int, int]] = []
+        admitted_pages: list[tuple[int, int]] = []
+        for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text):
+            token = match.group()
+            withheld, page = _decision(token)
+            if page:
+                start = match.start() + token.index(page, 2)
+                admitted_pages.append((start, start + len(page)))
+            if withheld:
+                blocked.append(match.span())
+
+        # Scan the original text so a filename can span a token that happens to look like a wikilink.
+        spans = artifact_census.literal_alias_spans(text, (*self.census.literals, self.tombstone_literals))
         if self.census.published:
-            spans = artifact_census.with_path_spans(out, spans)
-        if not spans:
-            return out
-        pieces: list[str] = []
-        cursor = 0
+            spans = artifact_census.with_path_spans(text, spans)
+        pages = iter(admitted_pages)
+        admitted = next(pages, None)
         for start, end in spans:
-            pieces.append(out[cursor:start])
-            pieces.append(_replace_token(out[start:end]))
-            cursor = end
-        pieces.append(out[cursor:])
-        return "".join(pieces)
+            while admitted is not None and admitted[1] <= start:
+                admitted = next(pages, None)
+            if admitted is not None and admitted[0] <= start and end <= admitted[1]:
+                continue  # The link decision covers its page alone. Aliases, anchors and larger filenames still count.
+            if _decision(text[start:end])[0]:
+                blocked.append((start, end))
+
+        if not blocked:
+            return text
+        output: list[str] = []
+        cursor = 0
+        for start, end in sorted(blocked):
+            if start >= cursor:
+                output.extend((text[cursor:start], WITHHELD_REFERENCE))
+            cursor = max(cursor, end)
+        output.append(text[cursor:])
+        return "".join(output)
 
     def gate_payload(self, value: Any, *, scan_strings: bool = False) -> Any:
+        self.prepare_text(_artifact_texts(value, scan_strings))
+        return self._gate_payload(value, scan_strings=scan_strings)
+
+    def _gate_payload(self, value: Any, *, scan_strings: bool) -> Any:
         request_budget.checkpoint()
         if isinstance(value, str):
             return self.gate_text(value) if scan_strings else value
@@ -9210,12 +9497,12 @@ class _ArtifactReferenceGate:
                         # the structural map-key filter.
                         continue
                 key_marks_free_text = _artifact_text_key(key)
-                gated[key] = self.gate_payload(
+                gated[key] = self._gate_payload(
                     item, scan_strings=scan_strings or key_marks_free_text
                 )
             return gated
         if isinstance(value, (list, tuple, set, frozenset)):
-            items = [self.gate_payload(item, scan_strings=scan_strings) for item in value]
+            items = [self._gate_payload(item, scan_strings=scan_strings) for item in value]
             if isinstance(value, tuple):
                 rebuild = getattr(type(value), "_make", None)
                 return rebuild(items) if rebuild is not None else type(value)(items)
@@ -9223,6 +9510,21 @@ class _ArtifactReferenceGate:
                 return type(value)(items)
             return items
         return value
+
+
+def _artifact_texts(value: Any, scan_strings: bool) -> Iterator[str]:
+    """Read the strings that the payload gate can redact."""
+    request_budget.checkpoint()
+    if isinstance(value, str) and scan_strings:
+        yield value
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            if isinstance(key, str) and scan_strings:
+                yield key
+            yield from _artifact_texts(item, scan_strings or _artifact_text_key(key))
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for item in value:
+            yield from _artifact_texts(item, scan_strings)
 
 
 def redact_withheld_references(
@@ -9233,9 +9535,9 @@ def redact_withheld_references(
     purpose: str | None = None,
 ) -> str:
     """Replace any actual vault-artifact reference withheld from the caller."""
-    return _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose).gate_text(
-        text
-    )
+    gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose)
+    gate.prepare_text((text,))
+    return gate.gate_text(text)
 
 
 def release_generated_listing(
@@ -9267,15 +9569,21 @@ def release_generated_listing(
         return None
     keep = cut_release_filter(vault_root, keep)
     gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, release=keep)
+    gate.prepare_text((text,))
 
     def released_path(forms: tuple[str, ...]) -> str | None:
         # The page that a listing's name answers to, when the caller may read every page it could mean. A listing keeps
         # the name of a page after it moved or went; with no page to decide, the name is withheld (None).
         # `None` withholds the name at the first spelling that returns it; only `()` (no page) tries the next one.
-        found = next((paths for form in forms if (paths := gate.resolve(form)) != ()), ())
-        if not found or not all(gate._permits(path) for path in found):
-            return None
-        return min(found)
+        for form in forms:
+            found = gate.resolve(form)
+            if found == ():
+                continue
+            # A listing needs one wikilink destination even when the reader may read every candidate.
+            if found is None or (form.startswith("[[") and len(found) != 1):
+                return None
+            return min(found) if all(gate._permits(path) for path in found) else None
+        return None
 
     return indexes.released_listing(
         Path(vault_root), rel_path, text, keep=keep,
