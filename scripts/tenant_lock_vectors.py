@@ -316,14 +316,14 @@ def validate_prf_output(output: bytes) -> None:
         raise ValueError("PRF output must be 32 bytes")
 
 
-# The stored fields. Version 1 fixes version 0x13 and the 32-byte output, so a row may omit them; one
-# that carries them must hold them.
-# A refused-parameter override that leaves its key out of the case, to model a row with a missing field.
+# A case override that leaves its key out of the case, to model a row with a missing field.
 ABSENT_FIELD = object()
-ARGON2_ROW_FIELDS = ("memory_cost_kib", "iterations", "lanes")
+# The stored cost fields, taken from the bounds table so the two cannot drift. Version 1 fixes version
+# 0x13 and the 32-byte output, so a row may omit them; one that carries them must hold them.
+ARGON2_ROW_FIELDS = tuple(ARGON2_BOUNDS)
 
 
-def validate_argon2_parameters(parameters: dict[str, int]) -> None:
+def validate_argon2_parameters(parameters: dict[str, object]) -> None:
     # A tampered row controls its shape as well as its values, so a missing or fractional field is
     # a refusal like an out-of-bound one, never a KeyError or a silent float comparison.
     for name in ARGON2_ROW_FIELDS:
@@ -843,19 +843,40 @@ def render_vectors() -> dict[str, object]:
             "memory_cost_kib must be present as a whole number",
         ),
         (
+            "iterations_missing",
+            {"iterations": ABSENT_FIELD},
+            "iterations must be present as a whole number",
+        ),
+        (
+            "lanes_missing",
+            {"lanes": ABSENT_FIELD},
+            "lanes must be present as a whole number",
+        ),
+        (
+            "memory_string",
+            {"memory_cost_kib": str(ARGON2_MEMORY_KIB)},
+            "memory_cost_kib must be present as a whole number",
+        ),
+        (
             "iterations_string",
             {"iterations": str(ARGON2_ITERATIONS)},
             "iterations must be present as a whole number",
         ),
+        (
+            "lanes_string",
+            {"lanes": str(ARGON2_LANES)},
+            "lanes must be present as a whole number",
+        ),
+        ("salt_length_missing", {"salt_length": ABSENT_FIELD}, "salt length must be 16 bytes"),
         ("obsolete_version", {"version": 0x10}, "version must be 0x13"),
         ("salt_length_15", {"salt_length": 15}, "salt length must be 16 bytes"),
         ("salt_length_17", {"salt_length": 17}, "salt length must be 16 bytes"),
         ("output_length_31", {"output_length": 31}, "output length must be 32 bytes"),
         ("output_length_33", {"output_length": 33}, "output length must be 32 bytes"),
     ]
-    refused_parameter_cases = []
-    for name, overrides, reason in refused_parameter_specs:
-        parameters = {
+
+    def argon2_row(overrides: dict[str, object]) -> dict[str, object]:
+        row = {
             "memory_cost_kib": ARGON2_MEMORY_KIB,
             "iterations": ARGON2_ITERATIONS,
             "lanes": ARGON2_LANES,
@@ -864,7 +885,29 @@ def render_vectors() -> dict[str, object]:
             "output_length": 32,
             **overrides,
         }
-        parameters = {key: value for key, value in parameters.items() if value is not ABSENT_FIELD}
+        return {key: value for key, value in row.items() if value is not ABSENT_FIELD}
+
+    accepted_row_specs = [
+        ("enrolment_values", {}),
+        (
+            "whole_number_floats",
+            {
+                "memory_cost_kib": float(ARGON2_MEMORY_KIB),
+                "iterations": float(ARGON2_ITERATIONS),
+                "lanes": float(ARGON2_LANES),
+            },
+        ),
+        ("no_version_or_output_length", {"version": ABSENT_FIELD, "output_length": ABSENT_FIELD}),
+    ]
+    accepted_row_cases = []
+    for name, overrides in accepted_row_specs:
+        row = argon2_row(overrides)
+        validate_argon2_parameters(row)
+        accepted_row_cases.append({"name": name, "parameters": row, "must_accept": True})
+
+    refused_parameter_cases = []
+    for name, overrides, reason in refused_parameter_specs:
+        parameters = argon2_row(overrides)
         try:
             validate_argon2_parameters(parameters)
         except ValueError as error:
@@ -994,6 +1037,7 @@ def render_vectors() -> dict[str, object]:
                 "salt_length_bytes": 16,
                 "output_length_bytes": 32,
             },
+            "accepted_row_cases": accepted_row_cases,
             "refused_parameter_cases": refused_parameter_cases,
         },
         "root_derived_keys": {
