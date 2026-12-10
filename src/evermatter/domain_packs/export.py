@@ -438,9 +438,13 @@ def _write(root: Path, pack_id: str, version: str, data: bytes, to: str | None) 
         reserved_paths.publish_generic_bytes(root, rel, data, expected_identity=previous,
                                              before_install=writer_lease.validate_active_write_fence, exact_leaf=True)
     except (OSError, reserved_paths.ReservedPathLeafError) as error:
-        if isinstance(error, reserved_paths.ReservedPathLeafError) and error.code == "DESTINATION_ALIAS":
-            raise PackError("PACK_EXPORT_WRITE_FAILED", "The export name matches an existing file with a different spelling.",
-                            "Use a version that gives the ZIP a distinct name.") from error
+        if isinstance(error, reserved_paths.ReservedPathLeafError):
+            if error.code == "DESTINATION_ALIAS":
+                raise PackError("PACK_EXPORT_WRITE_FAILED", "The export name matches an existing file with a different spelling.",
+                                "Use a version that gives the ZIP a distinct name.") from error
+            if error.code == "DESTINATION_CHANGED":
+                raise PackError("PACK_EXPORT_WRITE_FAILED", "The export destination changed before the ZIP was written.",
+                                "Check the export folder, then repeat pack.export.") from error
         try:
             observed = reserved_paths.read_generic_bytes(root, rel, max_bytes=pack_format.MAX_ZIP_BYTES)
         except reserved_paths.ReservedPathLeafError as unreadable:
