@@ -675,7 +675,7 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
 
     assert invocations == ([True, True] if replay_cut else [True])
     assert filters == ([False, False] if replay_cut else [fallback])
-    if filter_busy:
+    if release_route in ("started_filter_busy", "fallback_filter_busy"):
         assert reply["committed"] is True
         assert reply["request_id"]
         assert reply["withheld"] == {"state": "unavailable", "reason": "terminal_filter_failed"}
@@ -1722,33 +1722,50 @@ def test_a_started_maintenance_job_answers_with_its_handle_when_the_terminal_rea
     assert [job["run_id"] for job in jobs if not job["preview"]] == [started["run_id"]]
 
 
-def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_released(stored, monkeypatch):
+@pytest.mark.parametrize("failure", ["not_released", "filter_fault"])
+def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_released(stored, monkeypatch, failure):
     """Defect: a save whose leaf wrote nothing (the same evidence kept again) answered
     MUTATION_ACKNOWLEDGEMENT_PENDING "uncertain" when the store could not release its reply, as if
-    it might have committed. Nothing committed, so the caller is told a retry is safe."""
-    from evermatter.cli_ops import OpError
+    it might have committed. Nothing committed, so the caller is told a retry is safe. A filter
+    that fails on such a reply may carry page text in its error, so that reply stays content-free."""
+    from evermatter.cli_ops import OpError, error_dict
+    from evermatter.governance import egress
 
     worker_writes(monkeypatch)
     evidence = {"scope": "northwind-hp7", "category": "notes", "filename": "visit.txt",
                 "content": "The technician replaced the fan on the second visit.\n"}
+    postfilter = egress.postfilter
 
     def no_turn_left(_work):
         raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    def failing_filter(name, result, root, **kwargs):
+        if name == "preserve_evidence":
+            raise RuntimeError(f"private contents of {result['path']}")
+        return postfilter(name, result, root, **kwargs)
 
     with store_thread(stored):
         kept = call(stored, "preserve_evidence", **evidence)
         server = runtime._SERVERS[stored.resolve()]
         with monkeypatch.context() as cut, pytest.raises(OpError) as refused:
-            cut.setattr(server, "read_write_terminal", no_turn_left)
+            if failure == "not_released":
+                cut.setattr(server, "read_write_terminal", no_turn_left)
+            else:
+                cut.setattr(egress, "postfilter", failing_filter)
             call(stored, "preserve_evidence", **evidence)
         again = call(stored, "preserve_evidence", **evidence)
 
     assert "duplicate_of" not in kept
-    assert refused.value.code == "COLLECTION_STORE_BUSY"
-    assert refused.value.details["committed"] is False
-    assert refused.value.details["status"] == "retryable"
-    assert refused.value.details["withheld"] == {"state": "unavailable", "reason": "terminal_read_not_taken"}
     assert again["duplicate_of"]["path"] == kept["path"]
+    if failure == "not_released":
+        assert refused.value.code == "COLLECTION_STORE_BUSY"
+        assert refused.value.details["committed"] is False
+        assert refused.value.details["status"] == "retryable"
+        assert refused.value.details["withheld"] == {"state": "unavailable", "reason": "terminal_read_not_taken"}
+    else:
+        assert refused.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
+        assert refused.value.details["withheld"] == {"state": "unavailable", "reason": "terminal_filter_failed"}
+        assert "private contents" not in json.dumps(error_dict(refused.value))
 
 
 def test_an_unreflected_observation_stays_pending_in_a_large_collection_after_rebuilds(stored, monkeypatch):

@@ -577,12 +577,12 @@ def test_the_declined_refs_rebuild_is_single_flighted(
     started = threading.Event()
     release = threading.Event()
 
-    def blocking_rebuild(self) -> dict[str, int]:
+    def blocking_scan(self, **_kwargs):
         started.set()
         assert release.wait(timeout=30.0)
-        return {"indexed": 0, "duplicates": 0, "malformed": 0}
+        return None
 
-    monkeypatch.setattr(memory_refs.ReferenceIndex, "rebuild_all", blocking_rebuild)
+    monkeypatch.setattr(memory_refs.ReferenceIndex, "scan_if_unavailable", blocking_scan)
     try:
         first = memory_refs.request_rebuild(vault)
         assert started.wait(timeout=30.0), "the first rebuild never started"

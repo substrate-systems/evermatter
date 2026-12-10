@@ -121,7 +121,7 @@ A write leaf SHALL declare, as a flag on its command, that it supplies its commi
 
 ### Requirement: A Store-Mode Write's Reply Is Built On The Request Worker
 
-Only a store-mode write's leaf SHALL run on the store thread. The worker SHALL run the terminal egress filter, the disclosure receipt and the advice blocks in a served snapshot bound as the writer, so each decision matches the store-thread path. Where no snapshot can open, the filter SHALL run on the store thread, and no reply MAY leave unfiltered. The reply's content MUST NOT change, except in the cut cases of "A Committed Save Never Answers Busy Because Its Filter Cannot Run".
+Only a store-mode write's leaf SHALL run on the store thread. The worker SHALL run the terminal egress filter, the disclosure receipt and the advice blocks in a served snapshot bound as the writer, so each decision matches the store-thread path. Where no snapshot can open, the filter SHALL run on the store thread, and no reply MAY leave unfiltered. The reply's content MUST NOT change, except in the cases of "A Committed Save Never Answers Busy Because Its Filter Cannot Run".
 
 #### Scenario: A slow terminal filter does not hold the store thread
 
@@ -232,6 +232,11 @@ When the terminal filter of a committed store-mode save cannot run, the reply SH
 - **THEN** the stored outcome shows the withheld mark and its reason
 - **AND** the replay returns the stored result through the filter, or the cut reply with its mark again if the filter still cannot run
 - **AND** its advice is `sync: unavailable` with the withheld reason, unless advice was attached since
+
+#### Scenario: A save that committed nothing cannot release its reply
+
+- **WHEN** a save's outcome states that it committed nothing and the store cannot release its reply
+- **THEN** the save answers the retryable `COLLECTION_STORE_BUSY` with `committed: false`, the request id and the withheld mark
 
 ### Requirement: Advice That Cannot Run Is Marked, Never Dropped
 

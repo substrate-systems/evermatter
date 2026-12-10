@@ -10971,10 +10971,12 @@ def _worker_write_reply(
             )
         if not isinstance(terminal, _WorkerTerminal):
             return withheld(failure, committed=None)
-        if terminal.committed is False and not isinstance(failure, TerminalReadUnavailable):
-            # A filter fault fails each retry the same way. Use the store-thread behavior.
-            raise
-        return withheld(failure, committed=terminal.committed, advisory_ref=terminal.advisory_ref,
+        committed = terminal.committed
+        if committed is False and not isinstance(failure, TerminalReadUnavailable):
+            # Only a reply the store would not release says retry. A filter fault, a rollback after the open or a
+            # budget cut keeps the content-free pending answer: a raised fault may carry page text.
+            committed = None
+        return withheld(failure, committed=committed, advisory_ref=terminal.advisory_ref,
                         canonical_request_id=terminal.canonical_request_id)
     finally:
         if deferred is not None and deferred.key is not None and advised is not None:
