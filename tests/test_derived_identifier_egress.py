@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -31,13 +32,14 @@ from _vault_backend import backend_writer, initialize_backend, page_bytes, prepa
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 
-from evermatter import commands, epistemic_graph, graph_sync, writer_lease
+from evermatter import commands, epistemic_graph, graph_sync, write_intake, writer_lease
 from evermatter import find as find_module
 from evermatter.governance import connector_boundary, egress
 from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     RequestPrincipal,
+    effective_principal,
     library_scope,
     owner_principal,
     request_scope,
@@ -2746,6 +2748,64 @@ def test_a_guests_referents_count_as_if_the_marked_entity_were_absent(tmp_path: 
     guest = [_call(vaults[variant], _principal("external"), "ask_memory", **query) for variant in vaults]
     assert guest[0]["referents"] == guest[1]["referents"]
 
+
+
+def test_the_owner_keeps_referent_counts_while_the_service_binds_its_store_writer(
+    tmp_path: Path, vault_backend: str
+) -> None:
+    """A store-mode service binds its store writer for every read. On a vault with no policy that kept the release
+    gate active, so the owner's referents lost the counts that explain an answer."""
+
+    def entity(entity_type: str, title: str) -> str:
+        return (
+            f"---\ntype: entity\nentity_type: {entity_type}\ntitle: {title}\nstatus: active\n"
+            f"---\n# {title}\n\n{title} entity page.\n"
+        )
+
+    vault = _materialize(tmp_path / "vault", {
+        **_filler(),
+        f"{KB}/Entities/People/jane-zephyr.md": entity("person", "Jane Zephyr"),
+        f"{KB}/Entities/Organizations/acme.md": entity("organization", "Acme Corp"),
+        f"{KB}/Entities/Organizations/zephyr-holdings.md": entity("organization", "Zephyr Holdings"),
+    }, "external")
+    shutil.rmtree(vault / KB / "_Governance")
+    _reset()
+    with backend_writer(vault):
+        owner = _call_bound(vault, None, "ask_memory", query="which person is Jane Zephyr", detail="full")
+        # A guest decided inside the owner's request, as a context provider is, keeps the gate it always had.
+        with library_scope():
+            guest_gate = egress.gate_state(vault, principal=_principal("external"))[1]
+            owner_details = write_intake.stored_receipt_details_admitted(vault, effective_principal())
+            guest_details = write_intake.stored_receipt_details_admitted(vault, _principal("external"))
+
+    assert owner["referents"]["reasons"]["type_mismatch"] == 2, owner
+    assert owner_details is True
+    assert guest_details is False
+    assert guest_gate is (vault_backend == "store")
+
+
+
+def test_a_caller_that_no_surface_bound_stays_restricted_while_the_service_binds_its_store_writer(
+    tmp_path: Path, vault_backend: str
+) -> None:
+    """Code that forgot to bind a principal reads as the most restrictive caller. Under a bound store writer on a
+    vault with no policy, the gate stays active for it and the walk keeps no page, as before the owner fix."""
+    vault = _materialize(tmp_path / "vault", _filler(), "external")
+    shutil.rmtree(vault / KB / "_Governance")
+    _reset()
+    pages = sorted(path.relative_to(vault).as_posix() for path in vault.rglob("*.md"))
+    with backend_writer(vault):
+        gate_active = egress.gate_state(vault)[1]
+        keep = egress.release_walk_filter(vault)
+        kept = [page for page in pages if keep is None or keep(page)]
+
+    if vault_backend == "store":
+        assert gate_active is True
+        assert kept == []
+    else:
+        # File mode binds no writer, so only the content floor decides, as it always has.
+        assert gate_active is False
+        assert kept == pages
 
 def test_a_guest_deletes_a_page_a_marked_page_links_as_if_the_linker_were_absent(
     tmp_path: Path,
