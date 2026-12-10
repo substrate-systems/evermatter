@@ -194,6 +194,8 @@ Install SHALL keep the source before publishing the confirmed plan. It SHALL add
 
 Running install again with the same source SHALL resume the recorded plan, checked against the recorded `plan_id`, without a new preview. It SHALL skip a landed part whose canonical hash matches, adopt a target that holds the planned part without a record entry, and stop at any other existing target, naming it. Each written part's history SHALL name the pack, its version and the operation.
 
+An install or upgrade retry SHALL add only the vocabulary keys named in the confirmed plan.
+
 #### Scenario: A stop between parts resumes
 - **WHEN** install stops after it created the Books collection and before Reading sessions, and the owner runs install again with the same source
 - **THEN** the second run creates Reading sessions and Book opinions, creates no second Books collection, and marks the pack installed
@@ -390,6 +392,8 @@ Upgrade preview SHALL verify a file collection or installed skill at the recorde
 
 Upgrade SHALL apply an untouched collection's new version only when `records.validate` accepts it as a revision against the current rows. Any refusal SHALL hold the part. When the refusal is a change of natural key or storage, the review item SHALL say that the pack version needs a new collection.
 
+Upgrade SHALL bind the revision to the assessed manifest and validated row set. A changed manifest SHALL leave the owner's edit in place and hold the part.
+
 #### Scenario: A change the rows refuse is held
 - **WHEN** v2 makes an existing optional field of Book opinions required, some rows lack it, and the user never edited the collection
 - **THEN** upgrade does not revise the collection and holds the part for review
@@ -420,11 +424,17 @@ A held part SHALL appear in the owner's review queue as an item of the registere
 
 ### Requirement: Listing and opening held parts bounds work
 
-The system SHALL build held summaries from the record without opening archives. A limited open list SHALL bound how many summaries it builds. When more parts remain, the list SHALL report partial coverage and mark exact totals unknown. A held item reference SHALL resolve a single part by pack and part key, without building other review items.
+The system SHALL build held summaries from the record without opening archives. A limited list SHALL apply the requested review state before it builds summaries. When more eligible parts remain, the list SHALL report partial coverage and mark exact totals unknown. An unreadable record SHALL also leave exact totals unknown. A held item reference SHALL resolve a single part by pack and part key, without building other review items.
+
+Detail SHALL verify that reconstructed base text matches its recorded hash. When the base cannot be verified, the diff SHALL report it as unavailable.
 
 #### Scenario: The owner opens one of many held parts
 - **WHEN** the owner lists held parts with a limit and opens one result
 - **THEN** the list builds only enough summaries for that limit, and opening the result builds no unrelated summaries
+
+#### Scenario: An open item follows dismissed items
+- **WHEN** the owner requests one open item and the record lists two dismissed items before it
+- **THEN** the list shows the open item
 
 ### Requirement: A held part resolves through a confirmed install or upgrade
 
@@ -469,6 +479,8 @@ Disable and enable SHALL record a pending switch before changing skill statuses,
 ### Requirement: Export builds a pack from selected parts
 
 `pack.export` SHALL build a pack from selected collections, skills and vocabulary keys, with the pack's id, version, title, description and capabilities. It SHALL read only the selected parts and SHALL NOT read rows. It SHALL strip system-written keys, identities, `storage` and skill `status`. It SHALL replace each identity, skill path or prose wiki link that names a selected part with that part's symbol.
+
+Export SHALL verify each link's destination in the vault before it substitutes a symbol. An ambiguous, unresolved, or unselected destination SHALL refuse the export.
 
 #### Scenario: Export carries no identities or rows
 - **WHEN** the owner exports the three reading-list collections and the skill
@@ -518,6 +530,8 @@ Export SHALL run the existing name-mention matcher over prose and over every str
 
 Every export result SHALL name the name check's limits and report a partial or unavailable check as a listed finding. The owner check SHALL use the identified page's current title and aliases independently of the name index. A successful export SHALL write and name a zip at `<managed root>/_Packs/exports/<id>-<version>.zip`. A Cloud cell SHALL refuse export before writing and say the selected parts must be in a self-hosted vault.
 
+Export SHALL stage the full zip before replacing an earlier zip. If a replacement is readable after a publication error, the result SHALL name it and report that durability is unknown.
+
 #### Scenario: A clean export names its zip and its limit
 - **WHEN** an export on a self-hosted vault finds nothing to refuse and the caller accepts every listed id
 - **THEN** the result names the zip's path and each case that the check did not cover
@@ -552,11 +566,15 @@ The six shipped knowledge packs SHALL be guidance packs: packs whose only conten
 
 ### Requirement: Pack operations sit on the two doors and are owner-only
 
-The system SHALL expose `pack.preview` on `inspect_memory`, and `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` on `manage_memory`. The CLI and REST SHALL reach the same leaf. Each operation SHALL be owner-only, because an installed skill changes what every turn may serve.
+The system SHALL expose `pack.preview` on `inspect_memory`, and `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` on `manage_memory`. The CLI and REST SHALL reach the same leaf. Each operation SHALL require owner authority and whole-vault access under the connector ceiling.
 
 #### Scenario: A guest cannot install
 - **WHEN** a principal that is not the owner calls `pack.install`
 - **THEN** the call is refused and writes nothing
+
+#### Scenario: A scoped owner cannot access whole-vault packs
+- **WHEN** the owner connects through a client whose ceiling covers only part of the vault
+- **THEN** the client cannot manage packs, list installed packs, or read their held parts
 
 ### Requirement: Pack results lead with their outcome
 

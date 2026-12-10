@@ -180,6 +180,8 @@ A part-way stop leaves the record naming the confirmed plan and every landed par
 - a target that holds the planned part with no record entry is adopted;
 - any other existing target stops the resume and names the part.
 
+A retry adds only the vocabulary keys in the confirmed plan. If a planned key already holds the confirmed entry, the retry can record it without rewriting it.
+
 When the store declines a step as busy, the operation returns a resumable pause. The caller retries the recorded plan after the store settles. Waiting inside the operation would hold the same service thread that must finish publication.
 
 Install of a pack already at that version changes nothing, with one exception: a request that resolves a held part applies that resolution. Until step 7, every skill of the pack is switched off, so no turn serves a workflow whose collections are missing. Each written part's history names the pack, its version and the operation.
@@ -188,9 +190,11 @@ A collection install is a confirmed create, so it does not count toward the boun
 
 ### D8. A held part is a review item
 
-A held part appears in the owner's review queue under `pack_part_held`. The list reads the record and names the calls that resolve each part. A limited open list builds only the requested summaries and an allowance for existing decisions. When that limit leaves more held parts, the list marks coverage partial and leaves exact totals unknown. The item reference names the pack and part, so opening it reads that part directly from the record. The detail reads the part's page and verified kept versions to show the bounded diff.
+A held part appears in the owner's review queue under `pack_part_held`. The list reads the record and names the calls that resolve each part. The pack, part, and hold version bind triage. The list applies those decisions before it builds each state's limited page. When the limit leaves more eligible parts, the list marks coverage partial and leaves exact totals unknown. An unreadable record also leaves exact totals unknown.
 
-Only the owner can list or open a held part, because the archive can hold text that the page's release does not cover. The item clears when the record no longer holds the part. Dismissing it does not resolve the part.
+The item reference identifies one part in one record read. Its detail reads the page, the verified archives, and the part bindings needed to render them. The detail shows the base text only when those bindings reproduce its recorded hash. It names an unavailable base in the diff.
+
+The owner needs whole-vault access to list or open a held part. The archive can hold text outside the connector's ceiling. The item clears when the record no longer holds the part. Dismissing it does not resolve the part.
 
 The user resolves a held part as `take_pack` or `keep_mine`, or a held mapped part as `accept_differences` (D6), through `pack.preview` and then `pack.install` at the installed version or `pack.upgrade` at a new one. `take_pack` applies the pack's version, through the guarded revise for a collection. For a mapped collection it applies only the proposed optional fields, never the pack's whole manifest. `keep_mine` records the pack's version as the new base and keeps the user's part. A mapped part whose blocking difference remains unaccepted stays held after `take_pack` or `keep_mine`, so `keep_mine` there records the new base and nothing else. Every resolution ends by applying the switch rule (D10).
 
@@ -201,6 +205,8 @@ The review family ships with install, not with the deferrable upgrade, because i
 For each part, upgrade resolves the new version with the record's bindings. It compares three canonical hashes: B, the base as installed; C, the user's current part; N, the new version's part.
 
 Preview verifies a file collection or installed skill at its recorded path. If it moved, the published identity index can supply the new path. For a skill, the resolved path enters the confirmed plan and its symbol bindings. Only a settled lookup can establish absence. A cold or ambiguous lookup leaves the plan open until the vault can verify the part.
+
+The base retains the original dependency paths. A governed move can rewrite an inbound skill link. When the current text matches the base rendered with the verified new paths, the comparison treats that rewrite as an equivalent spelling.
 
 | Case | Result |
 |---|---|
@@ -215,6 +221,8 @@ Preview verifies a file collection or installed skill at its recorded path. If i
 | Part mapped | Never apply. Hold for review when N ≠ B. |
 
 Revise's own dry run decides whether a collection change applies, not a classifier kept by hand. A change that the dry run refuses is held. That includes a new required field that existing rows lack, a presentation change outside `markdown-items` storage, and a change of natural key or storage. For the last two, the review item says that the pack version needs a new collection.
+
+Upgrade binds the revision to the assessed manifest and the validated row set. A changed manifest holds the part, including an edit between comparison and validation.
 
 An active part id keeps its kind across versions. A new kind needs a new id. For a skill, upgrade and `take_pack` replace the body and pack-owned frontmatter in one guarded page write. The record's confirmed base identifies the keys the pack owned. The edit removes dropped pack keys and keeps user fields that the new pack does not declare. A retained user field stays a difference from the confirmed base. A later pack that declares a different value holds the part until the owner decides.
 
@@ -245,7 +253,7 @@ An agent that tries procedure revocation on a skill page now gets a refusal that
 It builds the pack as follows:
 
 1. It strips system-written keys, identities, `storage` and skill `status`.
-2. It replaces each identity, skill path or prose wiki link that names a selected part with that part's symbol.
+2. Resolve each link in the vault, then substitute its symbol when the resolved page is selected.
 3. It writes `pack.yaml`.
 
 It then checks every text it would write:
@@ -268,6 +276,8 @@ A refused finding writes nothing and names the part, the field or line, and the 
 
 On a self-hosted vault, export writes one zip at `<managed root>/_Packs/exports/<id>-<version>.zip` and names its path. The file download serves it, and the CLI can also write it to a local path. Cloud download and `transfer_artifact` serve only recorded originals. A Cloud cell refuses `pack.export` before writing and names the supported route for parts held in a self-hosted vault.
 
+Export stages the full zip before replacing an earlier one. If publication fails, it inspects the exact destination. A readable replacement with unverified durability gets a partial outcome.
+
 ### D12. Where a pack comes from
 
 A pack kept in a vault is a zip, which is no `SKILL.md` page and exposes no skill. Remote surfaces accept only a zip path inside the vault, as `{zip: <vault-relative path>}`. A remote client first stores the zip in the vault through the existing upload flow. A held upload is not a source, because it is redeemable once, within an hour, by one session, and a pack must outlive preview, install and resume. Remote surfaces never accept a host path, because a remote caller must not make the service read host files outside the vault. The CLI also accepts a local folder or zip path. Preview refuses a pack folder inside managed knowledge, whose skill is already live there, and names the fix: keep it as a zip or move it out.
@@ -285,7 +295,7 @@ A pack kept in a vault is a zip, which is no `SKILL.md` page and exposes no skil
 
 `resolutions` maps a part id to `{map: <collection identity or skill path>}`, `{skip: true}`, `{take_pack: true}`, `{keep_mine: true}` or, for a mapped collection held for blocking differences, `{accept_differences: true}`. Preview turns `accept_differences` into the list of differences it accepts, and the plan, with its `plan_id`, carries that list.
 
-Every result leads with a short outcome that an agent can repeat to the user. Codes, digests, hashes and per-part detail sit in a marked diagnostics part. Every refusal names exactly what to change. Pack operations are owner-only, because an installed skill can change what every turn serves. The CLI (`evermatter pack <action>`) and REST reach the same leaf. The operation enum grows, so the tool-surface fingerprint and the MCP schema baseline change.
+Every result leads with a short outcome that an agent can repeat to the user. Codes, digests, hashes and per-part detail sit in a marked diagnostics part. Every refusal names exactly what to change. Pack operations require owner authority and whole-vault access under the connector ceiling. The CLI (`evermatter pack <action>`) and REST reach the same leaf. The operation enum grows, so the tool-surface fingerprint and the MCP schema baseline change.
 
 ## Failure modes
 
