@@ -142,6 +142,8 @@ def test_the_served_line_saves_the_file_through_the_gateway(cell, tmp_path, monk
 
 @needs_shell
 def test_a_cloud_upload_distinguishes_an_existing_save(cell, tmp_path, monkeypatch):  # noqa: F811
+    from evermatter import lexstore
+
     key, app, vault = cell
     payload = b"one original already kept\n"
     file = tmp_path / "recording.bin"
@@ -151,6 +153,8 @@ def test_a_cloud_upload_distinguishes_an_existing_save(cell, tmp_path, monkeypat
         _behind_gateway(monkeypatch, listener)
         first = _save_source(app, key, str(file))
         assert _run_line(first["send"]["shell"], tmp_path)[0] == 0
+        # The digest catalogue normally catches up after the save returns.
+        lexstore.get_store(vault).rebuild_atomic()
         second = _run(app, lambda client: _tool(client, "save_source", {
             "title": "A different title", "source_kind": "session", "upload": {"path": str(file)},
         }, _mcp_origin(key, LOGIN_A)))

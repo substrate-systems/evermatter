@@ -421,8 +421,10 @@ def test_the_served_line_sends_a_file_over_the_one_request_cap_in_parts(upload_e
 
 
 @needs_shell
-def test_missing_parts_receipt_directs_the_agent_to_the_saved_status(upload_env, monkeypatch, tmp_path):  # noqa: F811
-    """The last part can save the bytes even when an intermediary strips the terminal receipt body."""
+@pytest.mark.parametrize("outcome_lost", [False, True], ids=["outcome-present", "outcome-lost"])
+def test_missing_parts_receipt_directs_the_agent_to_the_saved_status(
+        upload_env, monkeypatch, tmp_path, outcome_lost):  # noqa: F811
+    """The terminal outcome can still confirm a save when an intermediary strips the diagnostics."""
     _lower_caps(monkeypatch, one=16 * 1024, part=16 * 1024)
     payload = _payload(40 * 1024)
     file = tmp_path / "large.bin"
@@ -438,6 +440,9 @@ def test_missing_parts_receipt_directs_the_agent_to_the_saved_status(upload_env,
                 headers = dict(message["headers"])
                 lost = scope.get("method") == "GET" and headers.get(state_header) == upload_sessions.STATE_SAVED.encode()
                 if lost:
+                    headers.pop(upload_handoff.RECEIPT_HEADER.lower().encode(), None)
+                    if outcome_lost:
+                        headers.pop(upload_handoff.OUTCOME_HEADER.lower().encode(), None)
                     headers[b"content-length"] = b"0"
                     message = {**message, "headers": list(headers.items())}
             elif message["type"] == "http.response.body" and lost:
@@ -452,8 +457,9 @@ def test_missing_parts_receipt_directs_the_agent_to_the_saved_status(upload_env,
             "title": "Large recording", "source_kind": "session", "upload": {"path": str(file)}})
         rc, output = _run_line(reply["send"]["shell"], tmp_path)
 
-    assert rc != 0, output
-    assert output.splitlines()[:2] == [NOT_KNOWN, upload_handoff._READ_STATUS], output
+    assert rc == (1 if outcome_lost else 0), output
+    sentence = NOT_KNOWN if outcome_lost else "Saved Large recording."
+    assert output.splitlines()[:2] == [sentence, upload_handoff._READ_STATUS], output
     assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "saved"
     assert len(_stored(upload_env[0], payload)) == 1
     assert not list(tmp_path.glob("evermatter-upload-*"))
