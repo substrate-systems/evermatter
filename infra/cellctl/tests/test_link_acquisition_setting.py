@@ -114,6 +114,17 @@ def test_a_cloud_cell_refuses_every_column_whose_pack_reservation_is_record(monk
         dataclasses.replace(_cluster_config(), link_acquisition_fleet_default={"column": "owner-device"})
 
 
+def test_a_pack_reservation_outside_the_declared_ones_is_refused(monkeypatch, tmp_path) -> None:
+    """A typo in the pack must stop cellctl, as it stops the runtime, not let a column through."""
+    pack = tmp_path / "link-providers.yaml"
+    pack.write_text(
+        "reservations: [record, link-only]\ncolumns:\n  personal: {reservation: recrod}\n", encoding="utf-8")
+    monkeypatch.setattr(reconcile, "_link_providers_pack_path", lambda: pack)
+
+    with pytest.raises(ValueError, match="reservations"):
+        reconcile._read_link_acquisition_column_reservations()
+
+
 @pytest.mark.parametrize("setting", [
     {"column": "platinum"},
     {"routes": {"take-it-all": "off"}},

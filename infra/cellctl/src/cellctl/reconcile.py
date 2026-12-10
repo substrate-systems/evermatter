@@ -242,11 +242,14 @@ def _read_link_acquisition_column_reservations() -> dict[str, str]:
     """The reservation action of each deployment column, read from the pack rather than copied here."""
     document = yaml.safe_load(_link_providers_pack_path().read_text(encoding="utf-8"))
     columns = document.get("columns") if isinstance(document, dict) else None
-    if not isinstance(columns, dict) or not all(
-        isinstance(name, str) and isinstance(value, Mapping) and isinstance(value.get("reservation"), str)
+    declared = document.get("reservations") if isinstance(document, dict) else None
+    if not isinstance(columns, dict) or not isinstance(declared, list) or not all(
+        isinstance(name, str) and isinstance(value, Mapping) and value.get("reservation") in declared
         for name, value in columns.items()
     ):
-        raise ValueError("link-providers.yaml columns must map each deployment column to its reservation")
+        raise ValueError(
+            "link-providers.yaml columns must map each deployment column to a reservation that its "
+            "`reservations` list declares")
     return {name: value["reservation"] for name, value in columns.items()}
 
 
