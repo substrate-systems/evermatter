@@ -160,7 +160,7 @@ A save whose effect is unknown SHALL be read-first when a later save of any scop
 
 ### Requirement: An agent closes a read-first save as superseded
 
-After a read and a new user instruction, `decide_review_item` SHALL settle a read-first save as `superseded` with a reason. Settlement SHALL run immediately on personal and Cloud installs. It SHALL preserve the vault and keep the save and its arguments in owner review. The save SHALL leave the notice and `unsettled_writes` and SHALL never be redeemed. Other saves SHALL receive the next step for their state.
+The agent SHALL wait for a new instruction after telling the person what the target holds. The service SHALL settle a read-first save as `superseded` with a reason in the same call on personal and Cloud installs. It SHALL keep the save and its arguments in owner review, remove it from the notice and `unsettled_writes`, and refuse redeem. It SHALL leave vault content intact. Other saves SHALL receive the next step for their state.
 
 #### Scenario: A save that the person no longer wants leaves the notice
 

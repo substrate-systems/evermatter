@@ -1994,9 +1994,10 @@ def test_a_status_save_whose_record_changed_after_it_holds_its_identical_call_an
     monkeypatch.setattr(time, "time", lambda: wall() + 700)
     with pytest.raises(OpError) as after_the_window:
         _send(record, vault, done)
-    # Past its window the call runs: its own stale guard now refuses it, and nothing holds it.
-    assert after_the_window.value.code != "SAVE_HELD_READ_FIRST"
-    assert len(reached) == tried + 1
+    # Past the hold window, the record's version guard still protects the newer value.
+    assert after_the_window.value.code == "STALE_RECORD", after_the_window.value.as_public_dict()
+    (row,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]
+    assert row["status"] == "blocked"
 
 
 def test_another_sign_ins_identical_call_meets_a_read_first_save_and_runs_nothing(

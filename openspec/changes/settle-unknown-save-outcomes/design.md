@@ -198,16 +198,16 @@ The sweep's existing steps do not change, and the sweep never runs a save.
   - Redeem today refuses an unknown row only while it is `failed` (`write_intake_redeem.py:451-462`). It now refuses a row that carries the unknown error code in any state, so no redeem runs a superseded row. The settlement ends the read-first window (decision 3).
   - A row that is not read-first changes nothing. The reply gives decision 7's next step, with `KEPT_SAVE_NOT_READ_FIRST` in diagnostics and no retry. Such a save may simply be missing, so the read, then `landed` or the resend, is its honest next step.
 
-Decision 12 gives two reasons to keep the agent away from an unknown row: a wrong call duplicates a write, and a dismissal deletes content. Neither settlement runs anything or makes the row redeemable, so neither can duplicate a write. Neither deletes anything, so no content is lost. A `superseded` row is what decision 15 already leaves of a kept row that a later save supersedes, without the person. Both settlements reach the rows that a dismissal reaches (`write_intake_redeem.reaches`), a failed queued row included. Both need no person, so they run on a Cloud cell while its switch is off. A `not_landed` settlement and a dismissal still go to the person: the first makes a save redeemable, and the second deletes content.
+Decision 12 gives two reasons to keep the agent away from an unknown row: a wrong call duplicates a write, and a dismissal deletes content. Neither settlement applies or deletes the save. A `superseded` row is what decision 15 already leaves of a kept row that a later save supersedes. Both settlements reach the rows that a dismissal reaches (`write_intake_redeem.reaches`), a failed queued row included. Neither needs a confirmation link, so both run on a Cloud cell while its switch is off. A `not_landed` settlement and a dismissal still go to the person: the first makes a save redeemable, and the second deletes content.
 
-The service records the agent's reason. The real-model proof (task 5.4) checks that the agent reads and tells first, then waits for the person's next instruction before it supersedes the earlier save.
+The service receives the reference, outcome, and reason. It records the reason and cannot see the conversation. The real-model proof (task 5.4) checks that the agent reads and tells first, then waits for the person's next instruction before it supersedes the earlier save.
 
 ### 7. One next step, and no retry in a reply that runs nothing
 
 One constant in `write_intake_settle.py` replaces `UNCONFIRMED_NEXT_STEP` (`write_intake_settle.py:52-54`) and `cloud_unknown_help` (`write_intake_kept.py:878-883`): "Read <title> once. If it holds this save, settle it as landed with <call>. If it does not, send the same call again, unchanged." A second constant holds the read-first line of decision 3. Every place that names an unknown save picks between the two by the stored `read_first`:
 
 - the seam's first reply when the save was kept (`write_intake_kept.py:1552-1571`);
-- the seam's first reply when the save was not kept (`write_intake_kept.py:1581-1587`). No `read_first` is stored there, so it classifies the arguments in memory, as decision 3 does at write time. It leaves out the settlement steps, because no row exists to settle. A read-first save is then told to read <title>, to tell the person what it holds now, and to send the change after that if the person still wants it;
+- the seam's first reply when the save was not kept (`write_intake_kept.py:1581-1587`). It classifies the arguments in memory, as decision 3 does at write time. With no row to settle, the agent reads the target and tells the person what it holds. It waits for a new message and sends the change only if that message asks for it again;
 - the notice's line for queued and kept saves (`write_intake_notice.py:134-138`);
 - the `unsettled_writes` entry, on a personal install and on Cloud (`write_intake.py:4336-4338`);
 - the agent refusal's Cloud branch (`agent_refusal.py:366-373`);
@@ -231,14 +231,14 @@ A Cloud cell gets the same next step, the same resend, the same read-first line 
 - **The drainer takes a queued row while another sign-in ends it.** The conditional write misses, and the answer is "being applied".
 - **A dismissal and an identical call at once.** The call meets the row, which holds it only as decision 3 says, or no row, which holds nothing.
 - **A later save and an identical call at once.** The mark and the call's row read are separate transactions. A call that reads the row before the mark runs, and the version guard of an edit that states one still refuses it.
-- **A settlement and an identical call at once.** Each settlement is a conditional write on the row's state. A call that reads the row before it acts on the row's state then.
+- **A settlement and an identical call at once.** Each settlement is a conditional write on the row's state. An identical call answers from the row's state at the time it reads it.
 - **A rollback to an earlier release** restores the permanent hold for rows that are still unresolved. Rows that this release closed stay closed. A later save made while the earlier release runs sets no mark. Rows that the earlier release writes have `read_first` null after the next upgrade, so the sweep classifies them.
 
 ## Load
 
 - A save that meets no retained row reads nothing more. The uncontended path adds no read.
 - An identical call of an unresolved row reads that row, as today, with three more columns. A row with a claim that may still commit adds one point read of the idempotency store. An identical call or a `superseded` settlement that meets an unclassified row parses that row's arguments once, up to 4 MiB, on that path only.
-- An unknown terminal of a call that the intake can keep adds at most three indexed reads of the intake, on that path only. Two seek by the claim's key, and one reads the call over the claim's client registration. It writes nothing beyond the new attempt.
+- An unknown terminal of a call that the intake can keep adds up to three indexed intake reads. Two seek by the claim's key, and one reads the call over the claim's client registration. A verified family can also need an indexed alias lookup for each of the at most 65 kept candidates. The path writes nothing beyond the new attempt.
 - A reply reads `read_first` and `read_first_at` with each row that it names: at most five in `unsettled_writes` and five in the notice. It parses no stored arguments, so read-first adds two integer columns to the 100 ms read.
 - The classification at write time works on arguments that are already in memory.
 - The later-save mark checks up to two target indexes for an unresolved save. A match updates the unresolved rows on that target across scopes.
