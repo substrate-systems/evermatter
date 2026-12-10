@@ -8650,6 +8650,7 @@ def release_level_for_path_only(
     policy: Any | None = None,
     tombstones: frozenset[str] | None = None,
     content_fingerprint: str | None | object = _CURRENT_PATH_FINGERPRINT,
+    resolve_bytes: bool = True,
     _registry_projection: bool = False,
 ) -> int:
     """Decide an opaque candidate without parsing its bytes.
@@ -8673,12 +8674,12 @@ def release_level_for_path_only(
     once (`lifecycle.tombstoned_paths`), for the same reason `policy` is handed
     in: the plane does not move while one pass runs.
 
-    The shared implementation owns the canonical read boundary for both entrypoints.
+    With `resolve_bytes=False`, the caller needs a decision without opening the candidate or any companion bytes.
     """
     return _release_level_for_path_only_snapshot(
         vault_root, rel_path, principal=principal, purpose=purpose,
         receipt_decision=receipt_decision, policy=policy, tombstones=tombstones,
-        content_fingerprint=content_fingerprint, _registry_projection=_registry_projection,
+        content_fingerprint=content_fingerprint, resolve_bytes=resolve_bytes, _registry_projection=_registry_projection,
     )
 
 

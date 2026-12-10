@@ -162,6 +162,7 @@ def _skills(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Pa
             data, _guard = vault.read_bounded_guarded_bytes(root, page, limit=pack_format.MAX_PART_BYTES)
         except vault.PathGuardError as error:
             if error.exceeds_size_limit:
+                _require_part_release(root, page)
                 raise PackError("PACK_EXPORT_SELECTION_INVALID", "a selected skill exceeds the pack's file limit.",
                                 f"Select a readable SKILL.md of at most {pack_format.MAX_PART_BYTES} bytes.", selected=reference) from error
             raise PackError("PACK_EXPORT_SELECTION_INVALID", "a selected skill could not be read.",
@@ -182,8 +183,9 @@ def _skills(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Pa
     return found
 
 
-def _require_part_release(root: Path, page: str, data: bytes) -> None:
-    level = egress.release_level_for(root, page, page_snapshot=data, require_unstripped=True, record=False)
+def _require_part_release(root: Path, page: str, data: bytes | None = None) -> None:
+    level = (egress.release_level_for_path_only(root, page, resolve_bytes=False) if data is None else
+             egress.release_level_for(root, page, page_snapshot=data, require_unstripped=True, record=False))
     if level != egress.LEVEL_FULL:
         raise PackError("PACK_EXPORT_SELECTION_UNAVAILABLE", "a selected part cannot be released in full, so nothing was exported.",
                         "Remove the unavailable part from the export selection.")

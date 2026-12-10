@@ -546,6 +546,13 @@ def test_export_refuses_an_oversized_skill_before_parsing_its_text(vault):
 
     assert not (vault / EXPORT_ZIP).exists()
 
+    set_owner_export_ceiling(vault, "Skills/note-keeper/**")
+    with request_scope(owner_principal(surface="mcp")), pytest.raises(PackError) as withheld:
+        export(vault, collections=[], skills=[SKILL_PAGE])
+
+    assert withheld.value.code == "PACK_EXPORT_SELECTION_UNAVAILABLE"
+    assert not (vault / EXPORT_ZIP).exists()
+
 
 def test_export_distinguishes_an_oversized_collection_manifest_from_a_missing_path(vault, tmp_path):
     installed_notes(vault, tmp_path)

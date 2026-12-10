@@ -150,7 +150,7 @@ Preview checks target paths and skill names. Index gaps can hide name collisions
 
 The caller resolves each collision in the request: `map` onto an existing collection identity or skill path, or `skip`. A skipped part that another part's symbol needs leaves the plan incomplete, and preview names the dependent part. Field renames between a pack and a mapped collection are not mapped.
 
-A complete plan carries a `plan_id`: a digest of the source, the resolutions and the observed state of every target. Install recomputes the plan and refuses when the digest differs, naming `pack.preview` again. The one exception is a resume of the recorded plan (D7). No plan is stored on the server before install, so any instance can answer.
+A complete plan carries a `plan_id` that fingerprints the source, resolutions, saved actions and destinations, and a digest of the observed target state. Install recomputes the plan and asks for a new preview when the fingerprint differs. Resume checks the fingerprint against the saved plan before using its decisions (D7). No plan is stored on the server before install, so any instance can answer.
 
 Preview validates each collection part with the manifest validation that `records.create` runs, and each reference with the shared target check (D3). Create refuses a `link` field whose relation the vault's `relations` registry lacks (`INVALID_LINK_RELATION`), so validation must see the pack's own vocabulary additions. One function builds that view: the vault's effective registries with the entries that install will add applied in memory. Those are the pack's `upsert` entries minus the keys that the request resolves by `skip`, for which the vault's entry stays. Preview validates against it, and install's order, vocabulary before collections, gives create the same entries. Install therefore refuses nothing that preview accepted, except after a vault change in between.
 
@@ -249,6 +249,8 @@ An agent that tries procedure revocation on a skill page now gets a refusal that
 ### D11. Export lists or refuses what must not leave the vault
 
 `pack.export` takes the selected collections, skills and vocabulary keys plus the pack metadata. It reads those parts, the identified owner page and bounded matches from published name spellings. It reads no rows.
+
+Export requires full release of each selected part. For a file, it checks the exact bytes it will use. For a collection in the store, it checks the canonical manifest's release in the snapshot that supplies its text. A withheld row does not block export of a fully released manifest. Export checks the part count before opening the selection and bounds each manifest and skill read. It reports an exceeded file limit only when it can determine full release from the path without reading the file.
 
 It builds the pack as follows:
 
