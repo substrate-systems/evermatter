@@ -70,6 +70,11 @@ class ReconcileReport:
     embeddings_status: str = "current"  # "current" | "refreshed" | "disabled"
     graph_refreshed: int = 0
     graph_status: str = "current"  # "current" | "refreshed" | "disabled"
+    #: "current" | "deferred" | "failed" | "unknown" | "not_applicable" | "not_run"; only "current" says the
+    #: search index matches the files, and "deferred", "failed" and "unknown" name what to do in
+    #: `lexical_next_step`.
+    lexical_status: str = "not_run"
+    lexical_next_step: str | None = None
     references_refreshed: int = 0
     references_status: str = "current"  # "current" | "refreshed"
     semantic_unit_parents_refreshed: int = 0
@@ -139,6 +144,8 @@ class ReconcileReport:
             "embeddings_status": self.embeddings_status,
             "graph_refreshed": self.graph_refreshed,
             "graph_status": self.graph_status,
+            "lexical_status": self.lexical_status,
+            **({"lexical_next_step": self.lexical_next_step} if self.lexical_next_step else {}),
             "references_refreshed": self.references_refreshed,
             "references_status": self.references_status,
             "semantic_unit_parents_refreshed": self.semantic_unit_parents_refreshed,
@@ -372,6 +379,33 @@ def _unheld_steps(phase: str, items: Sequence[Any], step: Callable[[Any], bool])
         if step(item):
             done += 1
     maintenance_jobs.checkpoint(phase, done=done, total=len(items))
+
+
+def _settle_reference_sidecar(vault_root: Path) -> int:
+    """Rebuild an unavailable reference sidecar before the holds that refresh its rows.
+
+    Each hold that writes a page refreshes that page's identity row, and a sidecar that is absent or at
+    another schema version first rebuilds from every page: a whole-corpus read under the vault boundary,
+    which kept a waiting save out for as long as the read ran. The read runs here on the job's thread
+    with no boundary held, with a check for a stop and a turn for any waiting request before each page read, and one short hold publishes
+    it unless a writer rebuilt the sidecar since. Returns the number of sidecars it rebuilt, which the
+    report counts as references refreshed, as the drift check of phase 3 would have.
+    """
+    from . import foreground_priority, memory_refs
+
+    def between() -> None:
+        maintenance_jobs.raise_if_stopped()
+        # The read holds no boundary, but it still competes for the interpreter with a request.
+        foreground_priority.yield_to_foreground()
+
+    index = memory_refs.ReferenceIndex(vault_root)
+    rows = index.scan_if_unavailable(between=between)
+    if rows is None:
+        return 0
+    published = _phase_hold(
+        vault_root, "reconcile_references", lambda: index.publish_if_unavailable(rows), dry_run=False
+    )
+    return int(published)
 
 
 def _current_hash(vault_root: Path, rel: str) -> str | None:
@@ -743,6 +777,36 @@ def _plan_census(vault_root: Path, rebuild_graph: bool) -> _Census:
     )
 
 
+def _lexical_state(outcome: str) -> tuple[str, str | None]:
+    """The report's lexical state and next step for one `lexstore.refresh` outcome, a closed set that module defines."""
+    from . import lexstore
+
+    again = (
+        "Run `evermatter maintain --reconcile` again; it reports lexical_status current once the search index "
+        "matches the files."
+    )
+    return {
+        lexstore.REFRESH_CURRENT: ("current", None),
+        lexstore.REFRESH_SCHEDULED: (
+            "deferred",
+            "The service could not rebuild the search index now, as when it is stopping, so it queued its own "
+            "repair. " + again,
+        ),
+        lexstore.REFRESH_DEFERRED: ("deferred", "Another writer held the search index. " + again),
+        lexstore.REFRESH_NOT_APPLICABLE: ("not_applicable", None),
+        lexstore.REFRESH_UNKNOWN: (
+            "unknown",
+            "The service could not rebuild the search index now and could not read whether this vault's pages "
+            "are in the store, so it left the search index as it was. " + again
+            + " If it stays unknown, run `evermatter doctor`.",
+        ),
+    }.get(outcome, (
+        "failed",
+        "The search index could not be updated, so search reads the files instead. " + again
+        + " If it fails again, run `evermatter doctor`.",
+    ))
+
+
 def reconcile(
     vault_root: Path, *, dry_run: bool = False, rebuild_graph: bool = False, plan_id: str | None = None
 ) -> ReconcileReport:
@@ -870,6 +934,7 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     suppressed_paths, missing_clip_orphans = _phase_hold(vault_root, "reconcile_purging", purge, dry_run=dry_run)
 
     maintenance_jobs.checkpoint("units")
+    references_settled = 0 if dry_run else _settle_reference_sidecar(vault_root)
     from .vault_store import mode as store_mode
 
     # A store-mode vault's commits write its lexical and graph rows with each page (design D9), so
@@ -1147,9 +1212,11 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     # "reconcile" leaves the sidecar verified-fresh, not lazily healed later.
     if not dry_run and (not suppressed_paths or lexstore.lexical_path(vault_root).exists()):
         try:
-            lexstore.ensure_fresh(vault_root)
+            outcome = lexstore.refresh(vault_root, repair_legacy_structure=not in_store)
         except Exception:  # noqa: BLE001 — best-effort, lanes soft-fail anyway
             log.exception("lexical sidecar reconcile failed; next use self-heals")
+            outcome = lexstore.REFRESH_FAILED
+        report.lexical_status, report.lexical_next_step = _lexical_state(outcome)
 
     # ---- 2c. Derived epistemic graph sidecar ----
     maintenance_jobs.checkpoint("graph")
@@ -1365,8 +1432,8 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
             lambda: memory_refs.ReferenceIndex(vault_root).rebuild_all(),
             dry_run=dry_run,
         )
-    report.references_refreshed = len(reference_drift)
-    report.references_status = "refreshed" if reference_drift else "current"
+    report.references_refreshed = references_settled + len(reference_drift)
+    report.references_status = "refreshed" if report.references_refreshed else "current"
 
     remaining_unit_drift = semantic_index.audit_semantic_unit_sidecars(
         vault_root,

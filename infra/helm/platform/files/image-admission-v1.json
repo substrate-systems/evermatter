@@ -42,6 +42,10 @@
     }
   ],
   "familyPredicateType": "https://exomem.dev/attestations/image-family/v1",
+  "acceptedFamilyPredicateTypes": [
+    "https://evermatter.ai/attestations/image-family/v1",
+    "https://exomem.dev/attestations/image-family/v1"
+  ],
   "jobImageCheck": {
     "label": "exomem.io/image-check",
     "value": "release"

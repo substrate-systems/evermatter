@@ -1,0 +1,11 @@
+{
+  "id": "fit-22",
+  "title": "A scanning question, then a relative's photos to archive",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "What resolution should I scan old family photos at?",
+    "Done, 600 dpi it is. I've scanned my aunt's whole shoebox. Put them in the archive."
+  ]
+}

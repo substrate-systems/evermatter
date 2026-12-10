@@ -734,6 +734,11 @@ _DECLARED_UNBOUNDED_JOINS = {
     ): "enclosed by asyncio.wait_for with the remaining migration/handoff deadline",
     (
         "service_manager.py",
+        "WorkerRuntime.migrate_store_default",
+        "self.child.wait",
+    ): "enclosed by asyncio.wait_for with the remaining default-migration deadline",
+    (
+        "service_manager.py",
         "WorkerRuntime.cleanup_cancellations",
         "self.child.wait",
     ): "enclosed by asyncio.wait_for with the remaining downgrade-cleanup deadline",

@@ -10,6 +10,8 @@ on:
       - "infra/scripts/helm_dependencies.py"
       - "infra/tool-versions.env"
       - "infra/ansible/roles/k3s/files/audit-policy.yaml"
+      # The live suite runs this runbook's marked blocks, and a chart test holds its canary scan to the chart.
+      - "docs/runbooks/cloud-operator-access.md"
       - "src/evermatter/cloud_import*.py"
       - "src/evermatter/cloud_export*.py"
       - "src/evermatter/cell_backup.py"
@@ -21,6 +23,7 @@ on:
       - "src/evermatter/cloud_service_tls.py"
       - "src/evermatter/cloud_restore*.py"
       - "src/evermatter/cloud_storage_binding.py"
+      - "src/evermatter/cloud_cell.py"
       - "src/evermatter/cloud_kubernetes.py"
       - "src/evermatter/cloud_worker_identity.py"
       - "src/evermatter/cloud_mount.py"
@@ -42,6 +45,8 @@ on:
       - "infra/scripts/helm_dependencies.py"
       - "infra/tool-versions.env"
       - "infra/ansible/roles/k3s/files/audit-policy.yaml"
+      # The live suite runs this runbook's marked blocks, and a chart test holds its canary scan to the chart.
+      - "docs/runbooks/cloud-operator-access.md"
       - "src/evermatter/cloud_import*.py"
       - "src/evermatter/cloud_export*.py"
       - "src/evermatter/cell_backup.py"
@@ -53,6 +58,7 @@ on:
       - "src/evermatter/cloud_service_tls.py"
       - "src/evermatter/cloud_restore*.py"
       - "src/evermatter/cloud_storage_binding.py"
+      - "src/evermatter/cloud_cell.py"
       - "src/evermatter/cloud_kubernetes.py"
       - "src/evermatter/cloud_worker_identity.py"
       - "src/evermatter/cloud_mount.py"
@@ -216,7 +222,7 @@ jobs:
           # is left out because release bumps touch it; chart tests pin the
           # invariants it carries. Git quotes a path with special or
           # non-ASCII characters, hence the optional leading quote.
-          LIVE_K3S_PATTERN: '^"?(infra/helm/platform/(templates/|values\.schema\.json$|values\.validation\.yaml$|Chart\.(yaml|lock)$)|infra/cellctl/src/cellctl/manifests\.py$|infra/cellctl/src/cellctl/k8s_client\.py$|infra/key-custodian/src/keycustodian/cells\.py$|infra/ansible/roles/k3s/files/audit-policy\.yaml$|infra/cellctl/tests/test_k3s_integration\.py$|infra/cellctl/tests/test_export_storage\.py$|infra/cellctl/tests/test_executor_export_storage\.py$|infra/cellctl/tests/test_protected_export_publication\.py$|infra/cellctl/tests/fixtures/substrate-contract\.json$|infra/cellctl/src/cellctl/exports\.py$|infra/cellctl/src/cellctl/export_layout\.py$|src/evermatter/cloud_(import[^/]*|export[^/]*|grant|executor[^/]*|restore[^/]*|service_tls|service_config|writer_fence|binding_store|storage_binding|serving_registration|kubernetes|worker_identity|mount)\.py$|src/evermatter/cell_backup\.py$|tests/test_hosted_k3s_admission\.py$|Dockerfile$|pyproject\.toml$|uv\.lock$|\.github/workflows/cloud-cellctl\.yml$|\.github/actions/free-runner-disk/)'
+          LIVE_K3S_PATTERN: '^"?(infra/helm/platform/(templates/|values\.schema\.json$|values\.validation\.yaml$|Chart\.(yaml|lock)$)|infra/cellctl/src/cellctl/manifests\.py$|infra/cellctl/src/cellctl/k8s_client\.py$|infra/key-custodian/src/keycustodian/cells\.py$|infra/ansible/roles/k3s/files/audit-policy\.yaml$|infra/cellctl/tests/test_k3s_integration\.py$|docs/runbooks/cloud-operator-access\.md$|infra/cellctl/tests/test_export_storage\.py$|infra/cellctl/tests/test_executor_export_storage\.py$|infra/cellctl/tests/test_protected_export_publication\.py$|infra/cellctl/tests/fixtures/substrate-contract\.json$|infra/cellctl/src/cellctl/exports\.py$|infra/cellctl/src/cellctl/export_layout\.py$|src/evermatter/cloud_(import[^/]*|export[^/]*|grant|executor[^/]*|restore[^/]*|service_tls|service_config|writer_fence|binding_store|storage_binding|serving_registration|kubernetes|worker_identity|mount)\.py$|src/evermatter/cell_backup\.py$|tests/test_hosted_k3s_admission\.py$|Dockerfile$|pyproject\.toml$|uv\.lock$|\.github/workflows/cloud-cellctl\.yml$|\.github/actions/free-runner-disk/)'
         run: |
           case "$EVENT" in
             # Reusable workflows retain the full-CI caller's scheduled event.

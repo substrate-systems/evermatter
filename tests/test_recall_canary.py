@@ -1368,3 +1368,34 @@ def test_a_failed_report_write_turns_a_pass_into_one_failed_event(tmp_path, monk
     assert report["failure"] == "report-write-failed"
     assert not report_file.exists()
     assert "private-write-error" not in output.out + output.err
+
+
+def test_the_canary_names_itself_to_the_server_so_usage_counts_can_leave_its_turns_out(tmp_path, monkeypatch, capsys):
+    # Without its own name the canary's probe turns read as an anonymous agent's turns in every activation count.
+    import fastmcp
+
+    server = fastmcp.FastMCP("test")
+    seen: list[str] = []
+
+    @server.tool
+    def search_memory(query: str) -> dict:
+        from fastmcp.server.dependencies import get_context
+
+        seen.append(get_context().session.client_params.client_info.name)
+        return {"ok": True, "hits": []}
+
+    real_client = fastmcp.Client
+    monkeypatch.setattr(
+        fastmcp, "Client", lambda transport, **kwargs: real_client(server, client_info=kwargs.get("client_info")),
+    )
+    monkeypatch.setenv("TEST_CANARY_TOKEN", "observer-test-token")
+    path = tmp_path / "cases.json"
+    path.write_text(json.dumps([_canary_case()]))
+    gate.main(
+        [
+            "--mcp-url", "https://observer.invalid/mcp", "--cases", str(path),
+            "--token-env", "TEST_CANARY_TOKEN", "--package-mode", "source", "--check", "availability",
+        ]
+    )
+    capsys.readouterr()
+    assert seen and set(seen) == {gate.CANARY_CLIENT_NAME}

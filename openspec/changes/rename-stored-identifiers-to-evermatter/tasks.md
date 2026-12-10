@@ -26,12 +26,15 @@
 
 - [x] 5.1 Rename the import package to `evermatter` in an announced freeze window. Ship the `exomem` alias package with the same module objects and `python -m` entry points, and re-target `kb_mcp`. Move the internal settings names and every in-process writer to `EVERMATTER_X` in the same commit.
 - [x] 5.2 Add the explicit command that renames the state directory, the mode config and the import journals on Linux, macOS and Windows, after it stops and re-pins every installed service whose pin lies inside a moving location. Every location takes its name from one decision anchored on the state home, so a machine that never runs the command keeps working.
-- [ ] 5.4 Move the installer-owned paths, `%ProgramData%\exomem` and the local unit names (`$XDG_CONFIG_HOME/exomem`, `$XDG_DATA_HOME/exomem/service`, `~/Library/Application Support/Exomem`, `exomem.service`, `com.exomem`, NSSM `exomem`) through the installer and upgrade path: readers first, new installs on the new names, and an existing machine moves only on the owner's explicit request with an undo.
+- [x] 5.4 Move the installer-owned paths, `%ProgramData%\exomem` and the local unit names (`$XDG_CONFIG_HOME/exomem`, `$XDG_DATA_HOME/exomem/service`, `~/Library/Application Support/Exomem`, `exomem.service`, `com.exomem`, NSSM `exomem`) through the installer and upgrade path: readers first, new installs on the new names, and an existing machine moves only on the owner's explicit request with an undo.
 
 ## 6. Cloud infrastructure (D7)
 
-- [ ] 6.1 Move labels and annotations readers first, including the tenant isolation policy, with a second review pass.
-- [ ] 6.2 Move metric names, systemd units, the Helm release and images readers first, each under a runbook and a production grant.
+- [ ] 6.1 Keep the exomem.io/ label and annotation domain, and the release.exomem.io API group, and record why in D7. New keys join exomem.io/.
+- [ ] 6.2 Move the image provenance assets to evermatter-image-*, with release recovery reading both prefixes. Keep the exomem-platform release and the installed host unit names, and record why in D7.
+  - [ ] 6.2.1 Move the product and executor metrics to `evermatter_*`: the metrics snapshot restores old names to new ones, and the executor's alert rules read both names for one release. Keep the four `exomem_hosted_scheduler_*` names until a schedules v2.
+  - [ ] 6.2.2 Accept both image-family predicate types in the release verifier, the admission policies and the chart profile, and keep the signer on the old type.
+  - [ ] 6.2.3 Flip the signer to `https://evermatter.ai/attestations/image-family/v1` only when three things hold: the release verifier image that the platform values pin accepts a repeated `--predicate-type`; a real-cluster admission run admits an image whose only attestation carries the new type; and the same commit makes the new type `familyPredicateType` and moves it last in `acceptedFamilyPredicateTypes`.
   - [ ] 6.2.4 After the release that serves `evermatter_executor_*` is live, drop `exomem` from the protected executor alerts' name pattern.
 - [ ] 6.3 Give new namespaces, secrets and cellctl tables the new name, and leave existing ones unchanged.
   - [x] 6.3.1 Make every reader of a cell namespace accept `exo-cell-` and `evm-cell-`: cellctl, the key custodian, the protected executor, the chart's admission, break-glass, operator-access and network policies, and the restore and node tooling.

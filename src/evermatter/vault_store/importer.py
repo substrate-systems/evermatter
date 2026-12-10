@@ -62,7 +62,7 @@ from ..cli_ops import OpError
 from ..collection_store import edit_back
 from ..collection_store import ownership as collection_ownership
 from ..media_store import DEFER, SUPPRESS
-from . import media, ownership, projector, read, relationship_files, write
+from . import media, name_advice, ownership, projector, read, relationship_files, write
 from .projector import HELD_DELETE, HELD_EDIT, Facts, OnDisk, Runner
 
 if TYPE_CHECKING:
@@ -118,6 +118,14 @@ class Verdict(enum.Enum):
     GONE = enum.auto()
     #: A held delete whose file is back with Evermatter's own bytes: nothing is left to review.
     CLEAR = enum.auto()
+
+
+class _RenameOutcome(enum.Enum):
+    """How one rename commit ended: committed, refused by the store, or left for settled bytes."""
+
+    COMMITTED = enum.auto()
+    REFUSED = enum.auto()
+    UNSETTLED = enum.auto()
 
 
 def judge(facts: Facts, disk: OnDisk | None) -> Verdict:
@@ -280,6 +288,14 @@ def _version(version: held_fs.FileVersion | None) -> str | None:
     return json.dumps(asdict(version), sort_keys=True, separators=(",", ":"))
 
 
+def _still_settling(version: held_fs.FileVersion | None) -> bool:
+    """Whether the file's bytes may still be moving: the ordinary import path's settle rule."""
+    if version is None:
+        return False
+    latest = max(version.mtime_ns, version.change_time_ns)
+    return time.time_ns() - latest < edit_back.SETTLE_SECONDS * 1_000_000_000
+
+
 class Importer:
     """Settles a store-mode vault's outside changes: ``import_paths`` and ``sweep`` are the job."""
 
@@ -302,6 +318,7 @@ class Importer:
         #: The version and hash of each binary that the last sweep found equal to its record.
         self._clean: dict[str, tuple[held_fs.FileVersion, str]] = {}
         self._rename_cursor = 0
+        self._name_advice_cursor = ""
 
     @staticmethod
     def takes(rel: str) -> bool:
@@ -375,9 +392,50 @@ class Importer:
                 # A sweep that left an unowned file unjudged leaves the record of the last complete
                 # one, which is still the oldest that any unowned row can be.
                 self._record_unowned_sweep(unowned_from, report.corpus_files)
+            self._compact_name_advice()
             self._derive_media(report)
             report.media_attempted = media.recover(self._root)
         return report
+
+    def _compact_name_advice(self) -> None:
+        """Remove resolved outside-name advice, at most one bounded batch in a sweep."""
+        try:
+            with read.snapshot(self._root) as view:
+                rows = view.connection.execute(
+                    "SELECT key, value FROM store_meta WHERE key LIKE ? AND key > ? ORDER BY key LIMIT 64",
+                    (name_advice.KEY_PREFIX + "%", self._name_advice_cursor),
+                ).fetchall()
+                if len(rows) < 64:
+                    rows.extend(
+                        row for row in view.connection.execute(
+                            "SELECT key, value FROM store_meta WHERE key LIKE ? AND key <= ? ORDER BY key LIMIT ?",
+                            (name_advice.KEY_PREFIX + "%", self._name_advice_cursor, 64 - len(rows)),
+                        ).fetchall()
+                        if row not in rows
+                    )
+                removals = []
+                for key, value in rows:
+                    advice = name_advice.decode(value)
+                    if advice is not None and not name_advice.still_needed(self._root, view, advice):
+                        removals.append(key)
+                if rows:
+                    self._name_advice_cursor = rows[-1][0]
+            if not removals:
+                return
+
+            def work(writer: CollectionWriter) -> None:
+                write.commit(
+                    writer,
+                    write.StoreChange(
+                        write.Origin.OUTSIDE_EDITOR,
+                        "resolved name advice",
+                        meta_removals=tuple(removals),
+                    ),
+                )
+
+            self._run(work)
+        except Exception as error:  # noqa: BLE001 - review compaction never fails the person's import sweep
+            log.debug("resolved name advice compaction unavailable (%s)", type(error).__name__)
 
     def _take_refresh(self) -> dict[str, str | None]:
         """The unowned Markdown paths whose derived rows are stale, in order; clears the list."""
@@ -784,8 +842,12 @@ class Importer:
         def settle(writer: CollectionWriter, rename: _Rename) -> None:
             if rename.src in marked:
                 self._settle_marked_rename(writer, filesystem, rename, report)
-            elif self._commit_rename(writer, filesystem, rename):
+                return
+            outcome = self._commit_rename(writer, filesystem, rename)
+            if outcome is _RenameOutcome.COMMITTED:
                 report.moved[rename.dst] = rename.src
+            elif outcome is _RenameOutcome.UNSETTLED:
+                report.deferred.extend((rename.src, rename.dst))
             else:
                 refused.append(rename)
 
@@ -824,14 +886,16 @@ class Importer:
         *, pending: _PendingRename | None = None,
     ) -> None:
         try:
-            accepted = self._commit_rename(writer, filesystem, rename, marked=True, pending=pending)
+            outcome = self._commit_rename(writer, filesystem, rename, marked=True, pending=pending)
         except OpError as refusal:
             if refusal.code != media_capacity.UPLOAD_SPACE_BUSY:
                 raise
             report.unjudged[rename.src] = report.unjudged[rename.dst] = refusal.code
         else:
-            if accepted:
+            if outcome is _RenameOutcome.COMMITTED:
                 report.moved[rename.dst] = rename.src
+            elif outcome is _RenameOutcome.UNSETTLED:
+                report.deferred.extend((rename.src, rename.dst))
             else:
                 # These were paired already. Neither path may take the unmarked
                 # single-file route after pressure or a conflicting observation.
@@ -840,10 +904,16 @@ class Importer:
     def _commit_rename(
         self, writer: CollectionWriter, filesystem: held_fs.HeldFilesystem, rename: _Rename,
         *, marked: bool = False, pending: _PendingRename | None = None,
-    ) -> bool:
+    ) -> _RenameOutcome:
         if not self._same_files(filesystem, rename):
-            return False
+            return _RenameOutcome.REFUSED
         if rename.page:
+            stored = read.page_source(writer.connection, self._root, rename.src)
+            advice = name_advice.folder_advice(self._root, rename.dst, replacing=rename.src)
+            if stored is not None:
+                advice = tuple(dict.fromkeys((
+                    *advice, *name_advice.vocabulary_advice(self._root, rename.dst, stored[0])
+                )))
             change = write.StoreChange(
                 write.Origin.OUTSIDE_EDITOR,
                 "an outside rename",
@@ -854,6 +924,7 @@ class Importer:
                     rename.src: write.Expect(revision=rename.revision),
                     rename.dst: write.Expect(absent=True),
                 },
+                meta_entries=advice,
             )
         else:
             # The store has no binary move: the new record and the old one's removal are one commit.
@@ -862,7 +933,7 @@ class Importer:
             stored = source.binary
             if (stored is None or stored.revision != rename.revision
                     or source.stored_sha256 != rename.disk.sha256):
-                return False
+                return _RenameOutcome.REFUSED
             destination = projector.read_facts(self._root, rename.dst)
             change = write.StoreChange(
                 write.Origin.OUTSIDE_EDITOR,
@@ -880,7 +951,13 @@ class Importer:
             # move. A fresh watcher will otherwise see just unrelated names.
             pending = self._remember_rename(rename)
             if pending is None or not self._same_files(filesystem, rename):
-                return False
+                return _RenameOutcome.REFUSED
+
+        if rename.page and advice and _still_settling(rename.disk.version):
+            # A rename moves the file's change time, so a just-renamed page with advice
+            # defers until the next event or sweep re-pairs it, as the ordinary path does.
+            # A marked rename's pairing is already persisted above, so the retry retakes it.
+            return _RenameOutcome.UNSETTLED
 
         def validate() -> None:
             if not self._same_files(filesystem, rename):
@@ -889,10 +966,10 @@ class Importer:
         try:
             write.commit(writer, change, before_move_commit=validate)
         except write.StoreConflict:
-            return False
+            return _RenameOutcome.REFUSED
         if pending is not None:
             self._retire_rename(pending)
-        return True
+        return _RenameOutcome.COMMITTED
 
     @staticmethod
     def _same_files(filesystem: held_fs.HeldFilesystem, rename: _Rename) -> bool:
@@ -1025,14 +1102,13 @@ class Importer:
         if facts.held or disk.body is None:
             self._hold(writer, rel, HELD_EDIT, facts, disk.sha256, disk.body, report)
             return
-        if facts.page is not None and disk.version is not None:
-            latest = max(disk.version.mtime_ns, disk.version.change_time_ns)
-            if (
-                time.time_ns() - latest < edit_back.SETTLE_SECONDS * 1_000_000_000
-                and unit_references.has_stored_references(writer.connection, rel)
-            ):
-                report.deferred.append(rel)
-                return
+        advice = name_advice.entries_for_import(self._root, rel, disk.body)
+        if (facts.page is not None or advice) and _still_settling(disk.version) and (
+            unit_references.has_stored_references(writer.connection, rel) or advice
+        ):
+            # A still-moving file may be rewritten under the advice the import would leave.
+            report.deferred.append(rel)
+            return
         base = facts.manifest or facts.page
         # One test says whether the store has moved since the file was projected: the commit's own.
         # An orphaned manifest row is no base: the store holds no page there to overwrite.
@@ -1050,7 +1126,7 @@ class Importer:
             return
         change = write.StoreChange(
             write.Origin.OUTSIDE_EDITOR, "an outside change", puts=(put,),
-            expect={rel: expect}, files_seen=seen,
+            expect={rel: expect}, files_seen=seen, meta_entries=advice,
         )
         try:
             write.commit(writer, change)
@@ -1124,7 +1200,8 @@ class Importer:
 
     @staticmethod
     def _clear_held_delete(writer: CollectionWriter, rel: str) -> None:
-        with writer.handle.transaction() as tx:
+        # A hold is the vault store's own row: no collection's release reads it.
+        with writer.handle.transaction(collection_free=True) as tx:
             tx.execute("DELETE FROM store_held WHERE path = ? AND kind = ?", (rel, HELD_DELETE))
 
     def _hold(
@@ -1141,7 +1218,8 @@ class Importer:
         revision = stored.revision if stored is not None else None
         if ownership.relation_source(rel) is not None and facts.manifest is not None:
             revision = facts.manifest.revision
-        with writer.handle.transaction() as tx:
+        # A hold is the vault store's own row: no collection's release reads it.
+        with writer.handle.transaction(collection_free=True) as tx:
             projector.record_held(
                 tx,
                 rel,
@@ -1307,7 +1385,8 @@ class Importer:
         """
 
         def work(writer: CollectionWriter) -> None:
-            with writer.handle.transaction() as tx:
+            # The sweep's record is the vault store's own `store_meta` key: no collection's release reads it.
+            with writer.handle.transaction(collection_free=True) as tx:
                 row = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()
                 record = {
                     "revision": None if row is None else row[0],

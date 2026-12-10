@@ -280,7 +280,7 @@ Keep the image qualification record and admission bindings outside the Helm rele
    docker run --rm "$VERIFIER_IMAGE" --repository=ghcr.io/substrate-systems/evermatter=substrate-systems/evermatter --repository=ghcr.io/artexis10/exomem=Artexis10/exomem --workflow=.github/workflows/release-please.yml --family=cloud --predicate-type=https://exomem.dev/attestations/image-family/v1 --release v0.228.0 --print
    ```
 
-   Set `VERIFIER_IMAGE` to the digest-pinned verifier image of the release that you run, from its verifier attestation asset (step 2 of [Start the release verifier](#start-the-release-verifier)). Pass the same `--repository` pairs that `cellctl.cellImageRepositories` holds. Expected result: a JSON object that maps each `repository@digest` to its version. A pair with no image for that release stays out of the object, and the command exits non-zero when no pair verified.
+   Set `VERIFIER_IMAGE` to the digest-pinned verifier image of the release that you run, from its verifier attestation asset (step 2 of [Start the release verifier](#start-the-release-verifier)). Pass the same `--repository` pairs that `cellctl.cellImageRepositories` holds. Pass `--predicate-type` once for each type in `acceptedFamilyPredicateTypes` of `infra/helm/platform/files/image-admission-v1.json`; a release signed under the old type needs only that one. Expected result: a JSON object that maps each `repository@digest` to its version. A pair with no image for that release stays out of the object, and the command exits non-zero when no pair verified.
 3. Populate the current qualification record with the floor and the entries that step 2 printed. The verifier cannot create the record.
 4. Install the workload qualification policy and bindings. Prove an unqualified image is refused in managed and scratch namespaces.
 5. Account for live Pods, older revisions and pending Jobs. Drain any unqualified workload before enabling closed workload enforcement.
@@ -321,7 +321,7 @@ The release verifier is a CronJob in `exomem-release-policy` that runs every fiv
    ```
 
    Expected result: the last command prints nothing. List here the same `ghcr.io` repositories as `cellctl.cellImageRepositories`. A repository in only one of the two lists is refused or never checked, and neither case widens the verifier's rights.
-2. Set `releaseVerifier.image` to the digest in the release's verifier attestation asset. The asset is named `exomem-image-release-verifier-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Check the digest with `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-release-verifier@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
+2. Set `releaseVerifier.image` to the digest in the release's verifier attestation asset. The asset is named `evermatter-image-release-verifier-<commit>-<digest>-<run>-<attempt>.sigstore.json`; a release cut before the name switch names it `exomem-image-release-verifier-...`. Check the digest with `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-release-verifier@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
 3. The first release that publishes the verifier image creates a new `evermatter-release-verifier` package. The verifier CronJob has no image pull secret, so set the package's visibility to public in the organisation's GitHub package settings before the first Job runs.
 4. Set `releaseVerifier.enabled` to `true` and upgrade the release.
 5. After five minutes, list the verifier's Jobs.
@@ -450,7 +450,7 @@ Expected result: the probe command prints `The floor is X.Y.Z. Admission refuses
 ### Turn on the hourly retention floor
 
 The floor makes admission refuse every `daily` backup in a cell namespace, and every other command that holds a
-backup repository's credential, except the fixed `cell-backup` (hourly or none), `cell-restore`, `cell-original-offer`
+backup repository's credential, except the fixed `cell-backup` (hourly, none or restore-point), `cell-restore`, `cell-original-offer`
 and restic verification commands. It also refuses a shared process namespace in a pod that holds the credential, an
 ephemeral container that targets a container that holds it, and an exec lifecycle hook or exec probe on such a container. Cells keep their daily and weekly restore points. The step
 cannot be undone: the record policy refuses a change that removes the field. The operator restore tools must come from a release that

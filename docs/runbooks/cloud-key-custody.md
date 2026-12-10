@@ -646,7 +646,7 @@ An export or import object left in the old bucket is orphaned.
 
 The key custodian is in release 0.157.0 and later. The cell-deletion purge is in release 0.171.0 and later.
 Take the `cellctl.image` digest from the cellctl attestation asset of the release that you choose.
-The asset is named `exomem-image-cellctl-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Check the digest with
+The asset is named `evermatter-image-cellctl-<commit>-<digest>-<run>-<attempt>.sigstore.json`; a release cut before the name switch names it `exomem-image-cellctl-...`. Check the digest with
 `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-cellctl@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
 The command passes only when the repository's release workflow signed the image on that release tag.
 A release cut before the repository moved published its image as `ghcr.io/artexis10/exomem-cellctl`, built by `Artexis10/exomem`; verify it with
@@ -655,7 +655,7 @@ That command names the owner, not the repository: GitHub reports the moved repos
 Use that one `cellctl.image` digest in both releases.
 
 A release has a key custodian image of its own when its assets include a file named
-`exomem-image-key-custodian-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Take the `keyCustodian.image` digest from that asset.
+`evermatter-image-key-custodian-<commit>-<digest>-<run>-<attempt>.sigstore.json` (`exomem-image-key-custodian-...` on a release cut before the name switch). Take the `keyCustodian.image` digest from that asset.
 Check the digest with
 `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
 A release without that asset runs the key custodian from the `cellctl` image, and its chart refuses the value `keyCustodian.image`.

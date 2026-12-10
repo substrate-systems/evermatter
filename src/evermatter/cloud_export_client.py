@@ -19,11 +19,12 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 
-from . import cloud_address, mutation_lock, state_paths
+from . import cloud_address, mutation_lock, state_paths, vault_portability
 from .cloud_import_client import (
     CloudImportClientConfig,
     add_endpoint_arguments,
     authorized_api_client,
+    safe_code,
     server_code,
 )
 
@@ -240,12 +241,19 @@ async def _current_export(api: httpx2.AsyncClient, base: str) -> dict:
 
 # A token that needs quoting takes double quotes where they are safe, so the paste also works in
 # cmd.exe and Git Bash, which read a single-quoted literal differently from PowerShell. Where double
-# quotes are not safe it takes a PowerShell single-quoted literal, which is inert. These are closed
-# sets fixed by the shells' grammar, not a reading of what the owner meant.
-_POWERSHELL_BARE = frozenset(string.ascii_letters + string.digits + "-_./:=\\")
-# Inside double quotes PowerShell expands `$` and the backtick, cmd.exe expands `%`, and PowerShell
-# reads the typographic double quotes (U+201C, U+201D, U+201E) as quotes that close the string.
-_UNSAFE_IN_DOUBLE_QUOTES = frozenset("$`%“”„")
+# quotes are not safe it takes a PowerShell single-quoted literal, which is inert; cmd.exe then
+# passes the quotes through, and a path with a drive letter is refused, while a network path names a
+# relative folder. Git Bash reads a doubled ASCII apostrophe in that literal as none, and a doubled
+# typographic one as two. These are closed sets fixed by the shells' grammar, not a reading of what
+# the owner meant.
+# A backslash is not bare: Git Bash drops an unquoted one, so a Windows path always takes quotes.
+# A network path keeps double quotes, which cmd.exe needs; Git Bash reads its leading `\\` as one
+# backslash, so no one form serves all three shells there, and the Windows shells win.
+_POWERSHELL_BARE = frozenset(string.ascii_letters + string.digits + "-_./:=")
+# Inside double quotes PowerShell expands `$` and the backtick, cmd.exe expands `%`, an interactive
+# Git Bash expands `!` from its history, and PowerShell reads the typographic double quotes
+# (U+201C, U+201D, U+201E) as quotes that close the string.
+_UNSAFE_IN_DOUBLE_QUOTES = frozenset("$`%!“”„")
 # PowerShell reads the typographic single quotes as quotes too, so each is doubled like `'`.
 _POWERSHELL_SINGLE_QUOTES = frozenset("'‘’‚‛")
 # A line break would submit half a command and NUL cannot be pasted. A double quote inside a
@@ -264,8 +272,15 @@ def _quote_powershell(token: str) -> str:
         raise ValueError("token cannot be written safely for PowerShell")
     if token and chars <= _POWERSHELL_BARE:
         return token
-    if not _UNSAFE_IN_DOUBLE_QUOTES & chars:
-        return f'"{token}"'
+    unsafe = _UNSAFE_IN_DOUBLE_QUOTES
+    if token.startswith("\\\\"):
+        # `!` is unsafe only in Git Bash, which a network path already defeats; cmd.exe needs the double quotes.
+        unsafe = unsafe - {"!"}
+    if not unsafe & chars:
+        # Final backslashes before the closing quote escape it in Git Bash and the C runtime. With the whole
+        # run doubled, both read the run as written, and Windows reads doubled separators as one.
+        run = token[len(token.rstrip("\\")):]
+        return '"' + token + run + '"'
     doubled = "".join(char * 2 if char in _POWERSHELL_SINGLE_QUOTES else char for char in token)
     return f"'{doubled}'"
 
@@ -306,6 +321,15 @@ def _given_endpoint_args(actions: list[argparse.Action], args: argparse.Namespac
         if value != action.default:
             endpoint_args += [action.option_strings[0], str(value)]
     return endpoint_args
+
+
+def _shown_state(display: dict) -> str:
+    """The export's state as a message may print it: a protocol token, or a plain unknown.
+
+    The state comes from the Cloud, which this client does not trust, and the owner may paste the
+    advice that follows it, so free text never reaches the message.
+    """
+    return safe_code(display.get("state")) or "in a state this client does not know"
 
 
 def _replacement_effects(display: dict) -> list[str]:
@@ -355,7 +379,7 @@ def _request_predecessor(display: dict, *, export_id: str, origin: str, out_dir:
                         f"{_command_advice(out_dir, endpoint, prog, '--replace', newest)}.")
     raise CloudExportError(
         "REPLACE_NEEDS_CONFIRMATION",
-        f"Your newest export is {newest} ({state}); nothing was requested.\n"
+        f"Your newest export is {newest} ({_shown_state(display)}); nothing was requested.\n"
         f"{alternatives}\n" + "\n".join(effects))
 
 
@@ -434,7 +458,7 @@ async def _replacement_refused(api: httpx2.AsyncClient, base: str, error: CloudE
         if newest != replaces:
             return CloudExportError(
                 "EXPORT_ALREADY_REPLACED",
-                f"Export {replaces} is no longer your current export; {newest} is {display.get('state')}. "
+                f"Export {replaces} is no longer your current export; {newest} is {_shown_state(display)}. "
                 f"Nothing was replaced. To replace {newest}, run "
                 f"{_command_advice(out_dir, endpoint, prog, '--replace', newest)}.",
                 status=error.status)
@@ -768,7 +792,10 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
         if own_api:
             await api.aclose()
     digest_field = "ciphertext_sha256" if identity_file is not None else "sha256"
-    result = {"export_id": ready_id, "path": str(final), "bytes": published_size, digest_field: sha256}
+    result = {
+        "export_id": ready_id, "path": str(final), "bytes": published_size, digest_field: sha256,
+        "migration_loss": vault_portability.MARKDOWN_EXPORT_MIGRATION_LOSS,
+    }
     if replaces is not None:
         result["replaces_export_id"] = replaces
     return result

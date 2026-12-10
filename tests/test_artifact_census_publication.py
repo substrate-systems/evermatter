@@ -10,15 +10,28 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from evermatter import create_file, file_watcher, move_file, preserve, request_budget, reserved_paths
+from evermatter import (
+    commands,
+    create_file,
+    file_watcher,
+    held_fs,
+    move_file,
+    preserve,
+    request_budget,
+    reserved_paths,
+)
+from evermatter.cli_ops import OpError
 from evermatter.file_watcher import FileWatcher
 from evermatter.governance import artifact_census, egress, lifecycle, membership, policy
 from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 from evermatter.vault_store.importer import Importer, ImportReport
+from evermatter.writer_lease import invoke_command
+from tests.conftest import bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"
 WITHHELD_DIR = f"{KB}/Notes/Patterns"
@@ -33,7 +46,7 @@ def _fresh_census():
 
 
 def _withhold_from_external(vault: Path, *globs: str, ceiling: int = 0) -> None:
-    governance = vault / KB / "_Governance"
+    governance = policy.governance_root(vault)
     (governance / "scopes").mkdir(parents=True, exist_ok=True)
     (governance / "rules").mkdir(parents=True, exist_ok=True)
     paths = ", ".join(f'"{glob}"' for glob in globs)
@@ -164,6 +177,370 @@ def test_a_path_shaped_reference_to_an_unindexed_file_is_checked_on_disk(
     assert walks == []
 
 
+@pytest.mark.parametrize("link_suffix", [".md", ""])
+def test_an_unindexed_file_that_a_wikilink_names_exactly_wins_over_a_trailing_match(
+    vault: Path, link_suffix: str
+) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{KB}/Sources/Notes/Patterns/orchid-direct-memo.md")
+    _publish(vault)
+    _write(vault, f"{WITHHELD_DIR}/orchid-direct-memo.md")  # no event reached the watcher
+
+    gated = _gate(vault, f"See [[Notes/Patterns/orchid-direct-memo{link_suffix}]] for the memo.")
+    assert gated == f"See {egress.WITHHELD_REFERENCE} for the memo."
+
+
+def test_a_bare_wikilink_probes_a_new_root_markdown_page_before_using_a_namesake(tmp_path, monkeypatch):
+    root = bind_root_vault(tmp_path / "root", monkeypatch)
+    initialize_vault_state_offline(root, source="artifact census root fixture")
+    _withhold_from_external(root, "Brief.md")
+    _write(root, "Archive/Brief.md")
+    _write(root, "Brief")
+    _publish(root)
+    assert _gate(root, "[[Brief]]") == "[[Brief]]"
+
+    _write(root, "Brief.md")  # The root Markdown page wins even before the census learns about it.
+
+    assert _gate(root, "[[Brief]]") == egress.WITHHELD_REFERENCE
+
+
+def test_a_partial_wikilink_cannot_miss_a_withheld_page_with_an_equivalent_unicode_name(vault: Path) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/Cafe\u0301.md")
+    _write(vault, f"{KB}/Sources/Notes/Patterns/Café.md")
+    _publish(vault)
+
+    assert _gate(vault, "See [[Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
+    assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
+
+
+def test_a_wikilink_in_released_text_resolves_inside_the_editors_vault(vault: Path) -> None:
+    page = "Notes/Patterns/Brief.md"
+    _withhold_from_external(vault, f"{KB}/{page}")
+    (vault / KB / ".obsidian").mkdir(exist_ok=True)
+    _write(vault, page)
+    _write(vault, f"{KB}/{page}")
+    _publish(vault)
+
+    assert _gate(vault, f"See [[{page}]].") == f"See {egress.WITHHELD_REFERENCE}."
+
+
+def test_a_managed_relative_wikilink_keeps_both_editor_suffix_matches(vault: Path) -> None:
+    tail = "Notes/Insights/Overview.md"
+    managed = f"{KB}/{tail}"
+    archived = f"Archive/{tail}"
+    _write(vault, managed)
+    _write(vault, archived)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert set(gate.resolve(f"[[{tail}]]") or ()) == {managed, archived}
+        assert gate.resolve(f"[[{managed}]]") == (managed,)
+
+
+def test_a_wrapped_editor_wikilink_uses_paths_relative_to_the_editor(vault: Path) -> None:
+    tail = "Notes/Insights/Overview.md"
+    managed = f"{KB}/{tail}"
+    archived = f"{KB}/Archive/{managed}"
+    (vault / KB / ".obsidian").mkdir(exist_ok=True)
+    _write(vault, managed)
+    _write(vault, archived)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert gate.resolve(f"[[{tail}]]") == (managed,)
+        assert gate.resolve(f"[[{managed}]]") == (archived,)
+
+
+def test_an_exact_wikilink_uses_only_the_directory_the_editor_opens(vault: Path, monkeypatch) -> None:
+    sibling = KB.swapcase()
+    if (vault / sibling).exists():
+        pytest.skip("This filesystem treats the two directory spellings as the same name.")
+    tail = "Notes/Insights/Overview.md"
+    (vault / KB / ".obsidian").mkdir(exist_ok=True)
+    _write(vault, f"{KB}/{tail}")
+    _write(vault, f"{sibling}/{tail}")
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+    probe = artifact_census._probe
+    opened = []
+
+    def record_probe(root, relative):
+        opened.append(relative)
+        return probe(root, relative)
+
+    monkeypatch.setattr(artifact_census, "_probe", record_probe)
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert gate.resolve(f"[[{tail}]]") == (f"{KB}/{tail}",)
+    assert opened == [f"{KB}/{tail}"]
+
+
+@pytest.mark.parametrize("opens_wrapper", [False, True], ids=["vault-editor", "managed-editor"])
+def test_a_verified_editor_path_needs_no_second_root_probe(vault: Path, monkeypatch, opens_wrapper: bool) -> None:
+    tail = "Notes/Insights/Overview.md"
+    exact = f"{KB}/{tail}"
+    if opens_wrapper:
+        (vault / KB / ".obsidian").mkdir(exist_ok=True)
+    _write(vault, exact)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+    probe = artifact_census._probe
+    opened = []
+
+    def probe_editor_file(root, relative):
+        opened.append(relative)
+        return probe(root, relative) if relative == exact else "unknown"
+
+    monkeypatch.setattr(artifact_census, "_probe", probe_editor_file)
+    link = f"[[{tail if opens_wrapper else exact}]]"
+    assert _gate(vault, link) == link
+    assert opened == [exact]
+
+
+def test_a_wrapped_editor_uses_the_canonical_path_for_its_physical_folder(vault: Path, monkeypatch) -> None:
+    actual = KB.swapcase()
+    (vault / KB / ".obsidian").mkdir(exist_ok=True)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    if (vault / actual).exists():
+        temporary = vault / "temporary-wrapper"
+        (vault / KB).rename(temporary).rename(vault / actual)
+    tail = "Notes/Insights/Overview.md"
+    _write(vault, f"{actual}/{tail}")
+    _write(vault, f"Archive/{tail}")
+    _publish(vault)
+    if not (vault / KB / tail).exists():
+        with held_fs.acquire(vault).require() as fs:
+            backend = type(fs)
+        open_parent = backend.parent
+
+        def case_insensitive_open(fs, relative, **options):
+            return open_parent(fs, actual if relative == KB else relative, **options)
+
+        monkeypatch.setattr(backend, "parent", case_insensitive_open)
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert gate.resolve(f"[[{tail}]]") == (f"{KB}/{tail}",)
+        assert gate.resolve("[[Overview]]") == (f"{KB}/{tail}",)
+
+
+def test_a_published_unicode_namesake_cannot_hide_a_new_literal_wikilink_target(vault: Path) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/Café.md")
+    existing = _write(vault, f"{WITHHELD_DIR}/Cafe\u0301.md")
+    _publish(vault)
+    literal = existing.with_name("Café.md")
+    if literal.exists():
+        pytest.skip("This filesystem treats the two spellings as the same name.")
+    literal.write_bytes(b"Another page with the exact spelling.")
+
+    assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
+
+
+def _case_insensitive_leaves(vault: Path, monkeypatch: pytest.MonkeyPatch, aliases: dict[str, str]) -> None:
+    """Make a byte-exact volume open each alias through the same held file as its native spelling."""
+    with held_fs.acquire(vault).require() as fs:
+        backend = type(fs)
+    original = backend.file
+    names = {Path(alias).name: Path(actual).name for alias, actual in aliases.items()}
+
+    def open_leaf(fs, parent, leaf, **options):
+        return original(fs, parent, names.get(leaf, leaf), **options)
+
+    monkeypatch.setattr(backend, "file", open_leaf)
+
+
+def test_a_case_insensitive_open_keeps_one_wikilink_destination(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    actual = f"{RELEASED_DIR}/Brief.md"
+    requested = f"{RELEASED_DIR}/BRIEF.md"
+    _write(vault, actual)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+    if not (vault / requested).exists():
+        _case_insensitive_leaves(vault, monkeypatch, {requested: actual})
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert gate.resolve(f"[[{requested}]]") == (actual,)
+
+
+def test_an_unindexed_case_alias_keeps_the_held_file_spelling(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    actual = f"{RELEASED_DIR}/Brief.md"
+    requested = f"{RELEASED_DIR}/BRIEF.md"
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+    _write(vault, actual)
+    if not (vault / requested).exists():
+        _case_insensitive_leaves(vault, monkeypatch, {requested: actual})
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert gate.resolve(f"[[{requested}]]") == (actual,)
+    assert artifact_census.published_view(vault).paths(held_fs.vault_name_key(requested)) == (actual,)
+
+
+def test_a_case_insensitive_open_uses_the_new_spelling_after_a_rename(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    actual = f"{RELEASED_DIR}/Brief.md"
+    requested = f"{RELEASED_DIR}/BRIEF.md"
+    before = _write(vault, actual)
+    _withhold_from_external(vault, "Notes/Insights/BRIEF.md")
+    _publish(vault)
+    before.rename(before.with_name("temporary-name.md")).rename(vault / requested)
+    if not (vault / actual).exists():
+        _case_insensitive_leaves(vault, monkeypatch, {actual: requested})
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert gate.resolve(f"[[{requested}]]") == (requested,)
+        # A later gate holds both the old base and the add-only overlay.
+        later = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert later.resolve(f"[[{requested.removeprefix(KB + '/')}]]") == (requested,)
+    assert _gate(vault, f"[[{requested}]]") == egress.WITHHELD_REFERENCE
+
+
+def test_case_aliases_resolve_without_enumerating_their_directory(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    requested = [f"{RELEASED_DIR}/BRIEF-{i}.md" for i in range(12)]
+    originals = {path: f"{RELEASED_DIR}/Brief-{i}.md" for i, path in enumerate(requested)}
+    for path in originals.values():
+        _write(vault, path)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+    if not (vault / requested[0]).exists():
+        _case_insensitive_leaves(vault, monkeypatch, originals)
+    with held_fs.acquire(vault).require() as fs:
+        backend = type(fs)
+    iterations = 0
+    original_iter = backend.iter_names
+
+    def count_entries(fs, directory, **kwargs):
+        nonlocal iterations
+        iterations += 1
+        yield from original_iter(fs, directory, **kwargs)
+
+    monkeypatch.setattr(backend, "iter_names", count_entries)
+    text = " ".join(f"[[{path}]]" for path in requested)
+    assert _gate(vault, text) == text
+    assert iterations == 0
+
+
+def test_hard_linked_spellings_keep_separate_release_decisions(vault: Path) -> None:
+    actual = _write(vault, f"{RELEASED_DIR}/Brief.md")
+    requested = actual.with_name("BRIEF.md")
+    if requested.exists():
+        pytest.skip("This filesystem treats the two spellings as the same name.")
+    _withhold_from_external(vault, "Notes/Insights/BRIEF.md")
+    _publish(vault)
+    requested.hardlink_to(actual)
+
+    assert _gate(vault, f"[[{RELEASED_DIR}/BRIEF.md]]") == egress.WITHHELD_REFERENCE
+
+
+def test_published_spelling_probes_stop_at_the_read_deadline(vault: Path, monkeypatch) -> None:
+    actual = f"{RELEASED_DIR}/Brief.md"
+    alias = f"{RELEASED_DIR}/BRIEF.md"
+    _write(vault, actual)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+    if not (vault / alias).exists():
+        _case_insensitive_leaves(vault, monkeypatch, {alias: actual})
+    with held_fs.acquire(vault).require() as fs:
+        backend = type(fs)
+    original = backend.file
+    deadline = request_budget.RequestBudget(seconds=60)
+    opened = []
+
+    def expire_after_open(fs, parent, leaf, **options):
+        result = original(fs, parent, leaf, **options)
+        if leaf.casefold() == "brief.md":
+            opened.append(leaf)
+            deadline.deadline = time.monotonic()
+        return result
+
+    monkeypatch.setattr(backend, "file", expire_after_open)
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        with request_budget.checking(request_budget.ReadCheckpoint(deadline)):
+            with pytest.raises(request_budget.ReadBudgetExhausted):
+                gate.resolve(f"[[{alias}]]")
+    assert opened == ["BRIEF.md"]
+
+
+def test_a_withheld_path_can_contain_an_admitted_wikilink(vault: Path) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{RELEASED_DIR}/Public.md")
+    secret = f"{WITHHELD_DIR}/[[Public]].pdf"
+    _write(vault, secret)
+    text = f"See [[Public]] and `{secret}`."
+
+    assert _gate(vault, text) == f"See [[Public]] and `{egress.WITHHELD_REFERENCE}`."
+    _publish(vault)
+    assert _gate(vault, text) == f"See [[Public]] and `{egress.WITHHELD_REFERENCE}`."
+
+
+def test_a_partial_attachment_name_checks_the_attachment_before_a_markdown_namesake(vault: Path) -> None:
+    _withhold_from_external(vault, "Sources/Papers/Brief.pdf")
+    _write(vault, f"{KB}/Sources/Papers/Brief.pdf")
+    _write(vault, f"{KB}/Papers/Brief.pdf.md")
+    _publish(vault)
+
+    assert _gate(vault, "[[Papers/Brief.pdf]]") == egress.WITHHELD_REFERENCE
+    assert _gate(vault, "[[Papers/Brief.pdf.md]]") == "[[Papers/Brief.pdf.md]]"
+
+
+@pytest.mark.parametrize(("filename", "encoded"), [("Archived plan.md", "Archived%20plan.md"),
+                                                   ("Archived#plan.pdf", "Archived%23plan.pdf")])
+def test_an_unmatched_wikilink_redacts_a_withheld_url_encoded_path(vault: Path, filename: str, encoded: str) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/{filename}")
+    _publish(vault)
+
+    assert _gate(vault, f"See [[{WITHHELD_DIR}/{encoded}]].") == f"See {egress.WITHHELD_REFERENCE}."
+
+
+def test_a_released_wikilink_keeps_its_literal_page_name(vault: Path) -> None:
+    _withhold_from_external(
+        vault, "Notes/Insights/Stop.md", "Notes/Insights/Release Notes.md",
+        "Notes/Insights/Project%20Plan.md", "Notes/Insights/Brief.pdf", "Notes/Patterns/**",
+    )
+    for path in (
+        f"{RELEASED_DIR}/Stop!.md", f"{RELEASED_DIR}/Stop.md",
+        f"{RELEASED_DIR}/Release%20Notes.md", f"{RELEASED_DIR}/Release Notes.md",
+        f"{RELEASED_DIR}/Project Plan.md", f"{RELEASED_DIR}/Project%20Plan.md",
+        f"{RELEASED_DIR}/Brief.md", f"{RELEASED_DIR}/Brief.pdf",
+        f"{WITHHELD_DIR}/Draft.md",
+    ):
+        _write(vault, path)
+    _publish(vault)
+
+    assert _gate(vault, f"See [[{RELEASED_DIR}/Stop!]] and [[{RELEASED_DIR}/Release%20Notes]].") == (
+        f"See [[{RELEASED_DIR}/Stop!]] and [[{RELEASED_DIR}/Release%20Notes]]."
+    )
+    assert _gate(vault, f"[[{RELEASED_DIR}/Project Plan.md]]") == f"[[{RELEASED_DIR}/Project Plan.md]]"
+    assert _gate(vault, f"[[Brief]] and [[{RELEASED_DIR}/Brief]]") == f"[[Brief]] and [[{RELEASED_DIR}/Brief]]"
+    assert _gate(vault, "[[Brief.pdf]]") == egress.WITHHELD_REFERENCE
+    assert _gate(vault, f"[[{RELEASED_DIR}/Stop!#{WITHHELD_DIR}/Draft.md|{WITHHELD_DIR}/Draft.md]]") == (
+        f"[[{RELEASED_DIR}/Stop!#{egress.WITHHELD_REFERENCE}|{egress.WITHHELD_REFERENCE}]]"
+    )
+
+
+def test_rewriting_published_unicode_paths_does_not_spend_the_overlay(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = [_write(vault, f"{RELEASED_DIR}/Cafe\u0301-{label}.md") for label in ("one", "two")]
+    _publish(vault)
+    monkeypatch.setattr(artifact_census, "_OVERLAY_LIMIT", 1)
+
+    watcher = FileWatcher(vault)
+    for path in paths:
+        path.write_text("# Updated\n", encoding="utf-8")
+        watcher._record(path, deleted=False)
+
+    assert artifact_census.published_view(vault) is not None
+
+
 def test_a_path_shaped_reference_that_names_no_file_or_leaves_the_vault_passes_unchanged(
     vault: Path,
 ) -> None:
@@ -247,6 +624,99 @@ def test_a_cold_gate_obeys_its_deadline_while_indexing_pending_store_pages(
             _gate(vault, "See second-pending.md.")
     assert indexed == [pending[0]]
     assert _gate(vault, "See second-pending.md.") == "See [withheld]."
+
+
+MEMO = "See orchid-unpublished-memo.txt for the memo."
+
+
+def _dispatch(vault: Path, name: str, leaf, *, seconds_left: float, as_name: str | None = None, **arguments):
+    """The command through the real dispatcher, as an external caller, with `seconds_left` on its request budget.
+
+    A tool call binds a budget and no read checkpoint of its own, so nothing here bounds the census walk but the code
+    under test."""
+    command = replace(next(c for c in commands.COMMANDS if c.name == name), leaf=leaf, **({'name': as_name} if as_name else {}))
+    budget = request_budget.RequestBudget(seconds=60)
+    budget.deadline = time.monotonic() + seconds_left
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        token = request_budget.set_current(budget)
+        try:
+            return invoke_command(command, vault, **({"content": "x"} | arguments))
+        finally:
+            request_budget.reset_current(token)
+
+
+def test_a_read_whose_cold_census_walk_outlasts_its_deadline_gets_the_fixed_budget_refusal(vault: Path) -> None:
+    """The walk stops at the deadline, nothing it cut is kept as the census, and the next call walks it whole."""
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/orchid-unpublished-memo.txt")
+
+    with pytest.raises(OpError) as refused:
+        _dispatch(vault, "get", lambda *_a, **_k: MEMO, seconds_left=0)
+    assert refused.value.code == "AUDIT_BUDGET_EXHAUSTED"
+    assert artifact_census.published_view(vault) is None
+
+    released = _dispatch(vault, "get", lambda *_a, **_k: MEMO, seconds_left=50)
+    assert egress.WITHHELD_REFERENCE in released and "orchid-unpublished-memo" not in released
+
+
+def test_a_gate_whose_index_was_cut_indexes_again_instead_of_releasing_on_an_empty_census(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gate that a caller keeps using after a cut must not take its half-built index for a finished one."""
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/orchid-unpublished-memo.txt")
+    budget = request_budget.RequestBudget(seconds=60)
+    add_file = artifact_census._Tables.add_file
+
+    def add_then_expire(tables, relative):
+        add_file(tables, relative)
+        budget.deadline = time.monotonic()
+
+    monkeypatch.setattr(artifact_census._Tables, "add_file", add_then_expire)
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        with request_budget.checking(request_budget.ReadCheckpoint(budget)):
+            with pytest.raises(request_budget.ReadBudgetExhausted):
+                gate.gate_text(MEMO)
+        monkeypatch.setattr(artifact_census._Tables, "add_file", add_file)
+        released = gate.gate_text(MEMO)
+
+    assert egress.WITHHELD_REFERENCE in released and "orchid-unpublished-memo" not in released
+
+
+@pytest.mark.parametrize("outcome", ["returns", "raises"])
+def test_a_write_past_its_deadline_still_reports_its_own_outcome_through_a_cold_census(
+    vault: Path, outcome: str,
+) -> None:
+    """A write's reply and an error's filter are not where a cut becomes a refusal: a cut there would escape the
+    dispatcher as a bare `ReadBudgetExhausted` and drop the write's outcome, committed or not."""
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/orchid-unpublished-memo.txt")
+
+    def leaf(*_args, **_kwargs):
+        if outcome == "raises":
+            raise OpError("NOT_FOUND", "no page named orchid-unpublished-memo.txt")
+        return MEMO
+
+    if outcome == "returns":
+        reply = _dispatch(vault, "note", leaf, seconds_left=0)
+        assert egress.WITHHELD_REFERENCE in reply and "orchid-unpublished-memo" not in reply
+    else:
+        with pytest.raises(OpError) as refused:
+            _dispatch(vault, "note", leaf, seconds_left=0)
+        assert refused.value.code == "NOT_FOUND"
+        assert "orchid-unpublished-memo" not in str(refused.value)
+
+
+def test_a_write_outside_the_writer_keeps_the_unbounded_census_walk_past_its_deadline(vault: Path) -> None:
+    """A transfer cancel is counted read-only by the lease but is a write: its reply must not become the audit refusal."""
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/orchid-unpublished-memo.txt")
+
+    reply = _dispatch(
+        vault, "get", lambda *_a, **_k: MEMO, seconds_left=0, as_name="transfer_artifact", operation="cancel",
+    )
+    assert egress.WITHHELD_REFERENCE in reply and "orchid-unpublished-memo" not in reply
 
 
 def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(

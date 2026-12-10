@@ -1070,6 +1070,20 @@ def agent_refusal_result(
     ))
 
 
+def _published_defaults(visible: Iterable[inspect.Parameter]) -> dict[str, typing.Any]:
+    return {p.name: p.default for p in visible if p.default is not inspect.Parameter.empty}
+
+
+def mcp_call_arguments(command: Command, skip: int, arguments: Mapping[str, typing.Any]) -> dict[str, typing.Any]:
+    """The arguments that the bound MCP tool of `command` hands the dispatcher for a call that sets `arguments`.
+
+    FastMCP passes every published default to the bound wrapper, so a call's dispatcher identity includes them.
+    `skip` counts the injected arguments, as `bind_vault` does.
+    """
+    _sig, visible, _hints = _published_parameters(command.leaf, skip, description=None, command=command)
+    return {**_published_defaults(visible), **arguments}
+
+
 def bind_vault(
     leaf: Callable,
     *injected: object,
@@ -1084,7 +1098,7 @@ def bind_vault(
     )
     # Raw transport consumes credentials before validation; tools advertise task inputs only.
     new_sig = sig.replace(parameters=visible)
-    defaults = {p.name: p.default for p in visible if p.default is not inspect.Parameter.empty}
+    defaults = _published_defaults(visible)
 
     def set_arguments(kwargs):
         """The arguments the caller set, which the refusal spells its retry from.

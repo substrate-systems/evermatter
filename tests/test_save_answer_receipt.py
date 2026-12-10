@@ -7,6 +7,7 @@ the receipt holds the head of the drainer's queue.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -163,6 +164,35 @@ def test_a_late_uncommitted_refusal_leaves_the_receipt_to_the_drainers_replay(
 
     (row,) = _rows(root)
     assert row["has_arguments"] == 1 and row["kept_custody"] == 0 and '"committed":false' in row["error"].replace(" ", "")
+    assert titles(root, CID) == ["Canonical"]
+
+
+def test_a_late_coded_refusal_ends_the_receipt_failed_with_its_own_code(
+    service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a late refusal raised as a coded `ValueError`, not an `OpError`, marked the receipt commit unconfirmed.
+    The replay could then only read a claim that the refusal had deleted, so the save ended `MUTATION_OUTCOME_UNKNOWN`
+    and its real reason was lost."""
+    root = service.root
+    write_intake.start(root)
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError("SCHEMA_REQUIRED_FIELD: the row needs a reviewer")
+
+    release = _hold_the_append(monkeypatch, then=refuse)
+    try:
+        reply = _slow_save(root, "coded-refusal-late")
+        assert reply["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
+        release.set()
+        _wait_for(lambda: [row["state"] for row in _rows(root)] == ["failed"])
+    finally:
+        release.set()
+        write_intake.stop(root)
+
+    (row,) = _rows(root)
+    error = json.loads(row["error"])
+    assert error["code"] == "SCHEMA_REQUIRED_FIELD" and error.get("committed") is False
+    assert row["commit_reached"] == 0 and row["has_arguments"] == 1
     assert titles(root, CID) == ["Canonical"]
 
 

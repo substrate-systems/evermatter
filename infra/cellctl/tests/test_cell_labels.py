@@ -8,11 +8,13 @@ import itertools
 import json
 import subprocess
 import sys
+from hashlib import sha256
 from pathlib import Path
 
 from keycustodian.cells import CELL_ID_RE
 
-from cellctl.cell_labels import label_sets
+from cellctl import cell_labels
+from cellctl.cell_labels import SAMPLE_CELL_ID, label_sets
 from cellctl.manifests import (
     CELL_JOB_KINDS,
     CLOUD_CELL_LABEL,
@@ -70,7 +72,7 @@ def test_the_scratch_namespace_and_helper_pod_carry_the_labels_the_restore_tooli
     """Defect: a render that differs from the real scratch namespace or helper Pod makes the upgrade's webhook
     check count a selector no restore write can match, or miss one that a restore write does match."""
     tool = _restore_tool()
-    cell_id = "0" * 16  # the ID the label render samples
+    cell_id = SAMPLE_CELL_ID
     image = "example.invalid/cell@sha256:" + "0" * 64
     scratch = tool.scratch_documents(
         cell_id=cell_id, scratch=f"exo-scratch-{cell_id}-0123abcd", snapshot="a" * 64, image=image, storage_gib=10,
@@ -100,6 +102,26 @@ def test_the_per_cell_label_keys_are_the_ones_that_differ_between_two_cells() ->
     assert not {"app.kubernetes.io/name", "pod-security.kubernetes.io/enforce", "exomem.io/cell-job"} & per_cell
     assert {"job-name", "controller-uid", "controller-revision-hash"} <= set(sets["arbitrary_label_keys"])
     assert sets["cell_id_pattern"] == CELL_ID_RE.pattern
+    # The pattern the upgrade check searches values with must match the IDs the render sampled.
+    assert CELL_ID_RE.fullmatch(SAMPLE_CELL_ID)
+
+
+def test_a_key_that_differs_between_cells_without_carrying_the_id_is_arbitrary(monkeypatch) -> None:
+    """Defect: a label whose value derives from the ID without containing it (a hash) was counted per-cell, so a
+    selector that pins one such value looked like a selector for one cell's write instead of any cell's."""
+    render = cell_labels._documents
+
+    def with_hashed_label(spec):
+        documents = render(spec)
+        digest = sha256(spec.cell_id.encode()).hexdigest()[:10]
+        documents[0]["metadata"].setdefault("labels", {})["example.invalid/hashed"] = digest
+        return documents
+
+    monkeypatch.setattr(cell_labels, "_documents", with_hashed_label)
+    sets = label_sets()
+
+    assert "example.invalid/hashed" in sets["arbitrary_label_keys"]
+    assert "example.invalid/hashed" not in sets["per_cell_label_keys"]
 
 
 def test_a_cell_namespace_is_rendered_with_every_combination_of_the_labels_a_flag_or_the_platform_adds() -> None:

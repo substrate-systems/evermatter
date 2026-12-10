@@ -132,12 +132,13 @@ def test_a_resolver_answers_twenty_thousand_links_into_one_basename_group_in_sec
 
     started = time.perf_counter()
     answers = [resolver.resolve(f"batch-{number}/Scan") for number in range(20_000)]
+    ambiguous = all(resolver.resolve("Scan").outcome is Resolution.AMBIGUOUS for _ in range(10_000))
     elapsed = time.perf_counter() - started
 
     assert all(
         answer.path == f"Evidence/batch-{number}/Scan.md" for number, answer in enumerate(answers)
     )
-    assert resolver.resolve("Scan").outcome is Resolution.AMBIGUOUS
+    assert ambiguous
     assert elapsed < 10  # measured near 0.1 s; the margin absorbs a loaded host
 
 

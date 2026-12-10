@@ -153,13 +153,21 @@ The cell entry also checks the Jobs that carry the release label; its Job target
 {{- $inRepository := list }}
 {{- $signed := list }}
 {{- $built := list }}
-{{- $sourceRef := "extractPayload(image,attestations.family).predicate.source.ref" }}
 {{- $releasePrefix := "refs/tags/v" }}
 {{- range $index, $source := $policy.sources }}
 {{- $match := printf "image.startsWith(%s)" (printf "%s@sha256:" $source.repository | toJson) }}
 {{- $inRepository = append $inRepository $match }}
-{{- $signed = append $signed (printf "(%s && verifyAttestationSignatures(image, attestations.family, [attestors.release%d]) > 0)" $match $index) }}
-{{- $built = append $built (printf "(%s && extractPayload(image,attestations.family).predicate.source.repository == %s)" $match ($source.builder | toJson)) }}
+{{- /* One attestation per accepted predicate type. The payload checks of the last validation repeat the signature
+check on the same attestation: with two attestations, a signed one of another family could otherwise vouch
+for the payload of an unsigned one. CEL's || and && ignore an error in a branch that cannot change the result,
+so the branch of a type that the image does not carry never denies on its own. */}}
+{{- range $type := until (len $profile.acceptedFamilyPredicateTypes) }}
+{{- $attestation := printf "attestations.family%d" $type }}
+{{- $verified := printf "verifyAttestationSignatures(image, %s, [attestors.release%d]) > 0" $attestation $index }}
+{{- $payload := printf "extractPayload(image,%s).predicate" $attestation }}
+{{- $signed = append $signed (printf "(%s && %s)" $match $verified) }}
+{{- $built = append $built (printf "(%s && %s && %s.family == %s && %s.source.repository == %s && %s.source.ref.startsWith(%s))" $match $verified $payload ($policy.family | toJson) $payload ($source.builder | toJson) $payload ($releasePrefix | toJson)) }}
+{{- end }}
 {{- end }}
 {{- range $target := $targets }}
 ---
@@ -241,9 +249,11 @@ spec:
           url: https://rekor.sigstore.dev
     {{- end }}
   attestations:
-    - name: family
+    {{- range $type, $predicateType := $profile.acceptedFamilyPredicateTypes }}
+    - name: family{{ $type }}
       intoto:
-        type: {{ $profile.familyPredicateType | quote }}
+        type: {{ $predicateType | quote }}
+    {{- end }}
   validations:
     - expression: >-
         images.workload.all(image, {{ join " || " $inRepository }})
@@ -252,10 +262,7 @@ spec:
         images.workload.all(image, {{ join " || " $signed }})
       message: The image needs a release family assertion signed by the workflow of the repository that built it.
     - expression: >-
-        images.workload.all(image,
-          extractPayload(image,attestations.family).predicate.family == {{ $policy.family | toJson }} &&
-          ({{ join " || " $built }}) &&
-          {{ $sourceRef }}.startsWith({{ $releasePrefix | toJson }}))
+        images.workload.all(image, {{ join " || " $built }})
       message: The signed source and image family must match this workload.
 {{- end }}
 {{- end }}

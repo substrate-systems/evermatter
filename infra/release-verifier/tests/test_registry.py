@@ -25,7 +25,7 @@ def test_the_family_bundle_is_the_one_whose_predicate_annotation_matches_not_the
     world = FakeWorld()
     world.publish("1.2.3-cloud", DIGEST, b'{"family":"bundle"}')
     with world.client() as client:
-        assert Registry(client).family_bundles(REPOSITORY, DIGEST, PREDICATE) == [b'{"family":"bundle"}']
+        assert Registry(client).family_bundles(REPOSITORY, DIGEST, (PREDICATE,)) == [(PREDICATE, b'{"family":"bundle"}')]
 
 
 def test_an_image_with_no_fallback_index_has_no_bundles_yet() -> None:
@@ -33,14 +33,14 @@ def test_an_image_with_no_fallback_index_has_no_bundles_yet() -> None:
     world = FakeWorld()
     world.publish("1.2.3-cloud", DIGEST)
     with world.client() as client:
-        assert Registry(client).family_bundles(REPOSITORY, DIGEST, PREDICATE) == []
+        assert Registry(client).family_bundles(REPOSITORY, DIGEST, (PREDICATE,)) == []
 
 
 def test_a_junk_bundle_beside_the_real_one_cannot_exhaust_the_run() -> None:
     world = FakeWorld()
     world.publish("1.2.3-cloud", DIGEST, *[f'{{"junk":{n}}}'.encode() for n in range(MAX_BUNDLES + 5)])
     with world.client() as client:
-        assert len(Registry(client).family_bundles(REPOSITORY, DIGEST, PREDICATE)) == MAX_BUNDLES
+        assert len(Registry(client).family_bundles(REPOSITORY, DIGEST, (PREDICATE,))) == MAX_BUNDLES
 
 
 def test_one_token_serves_every_read_of_a_repository_in_a_run() -> None:
@@ -68,7 +68,7 @@ def test_a_digest_that_could_change_the_url_is_refused_before_it_is_used() -> No
     """Defect: a registry answer with a path in the digest field steers the next read to another resource."""
     world = FakeWorld()
     with world.client() as client, pytest.raises(RegistryError):
-        Registry(client).family_bundles(REPOSITORY, "sha256:../../other", PREDICATE)
+        Registry(client).family_bundles(REPOSITORY, "sha256:../../other", (PREDICATE,))
 
 
 def test_only_ghcr_repositories_are_read() -> None:

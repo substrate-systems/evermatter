@@ -123,6 +123,21 @@ def _visible(caller: Any, entries: Collection[Any], pending: Collection[str]) ->
     return [entry for entry in entries if entry.path and entry.path not in pending and caller.sees(entry.path)]
 
 
+def live_skills(caller: Any, catalogue: Any, pending: Collection[str] | None = None) -> list[Any]:
+    """The catalogue's skill entries that are current, visible to the caller and switched on, by name then path.
+
+    A skill whose status class is not live is switched off: it is no visible skill page, so no route offers it. The
+    catalogue's own list and the MCP skills extension both start here, so they offer the same skills. `pending` is the
+    catalogue's pending paths when the caller already read them.
+    """
+    pending = set(catalogue.pending()) if pending is None else pending
+    skills = [
+        entry for entry in _visible(caller, catalogue.entries_by_id(catalogue.skill_ids()), pending)
+        if not vault_skills.switched_off(entry.lifecycle_class)
+    ]
+    return sorted(skills, key=lambda entry: (entry.skill, entry.path))
+
+
 def _of_the_turn(root: Path, candidates: list[_Candidate], domains: Collection[str], reached: Collection[str]) -> list[_Candidate]:
     """The candidates of the touched domains, then those the turn reached; each tier keeps its order, and the rest are left out.
 
@@ -167,11 +182,7 @@ def compile_block(
     catalogue = catalogue or context_catalogue.ContextCatalogue(root)
     try:
         pending = set(catalogue.pending())
-        # A skill whose status class is not live is switched off: it is no visible skill page, so no line names it.
-        skills = [
-            entry for entry in _visible(caller, catalogue.entries_by_id(catalogue.skill_ids()), pending)
-            if not vault_skills.switched_off(entry.lifecycle_class)
-        ]
+        skills = live_skills(caller, catalogue, pending)
         collections = _visible(caller, catalogue.entries_by_id(_records_manifest_paths(root)), pending)
     finally:
         if own_catalogue:
@@ -182,7 +193,7 @@ def compile_block(
             {"kind": vault_skills.KIND_SKILL, "name": entry.skill, "summary": vault_skills.summary(entry.description, summary_chars), "ref": entry.ref or entry.path},
             entry.path, entry.topics,
         )
-        for entry in sorted(skills, key=lambda entry: (entry.skill, entry.path))
+        for entry in skills
         if entry.skill not in native
     ] + [
         _Candidate(

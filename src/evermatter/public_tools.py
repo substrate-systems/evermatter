@@ -25,6 +25,7 @@ from pydantic_core import PydanticCustomError
 from . import prominence
 from .context_refs import parse_ref
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX
+from .memory_refs import REF_PREFIX
 from .query_compat import public_filter_annotation
 from .speech_tracks import MAX_TRACKS
 
@@ -853,14 +854,29 @@ class SaveSource(Wire):
     detail: Detail | None = _DETAIL
 
 
+def _asks_for_fetch(wire: Mapping[str, Any]) -> bool:
+    """Whether a save_source call is only an address: `url` with no content, files or options to keep.
+
+    Null, an empty list, an empty object and text that is only whitespace each count as absent, because a client
+    may fill a declared parameter with one. A call that carries anything else keeps today's behaviour.
+    """
+    content = wire.get("content")
+    return (wire.get("url") is not None and not (content and content.strip())
+            and not wire.get("files") and not wire.get("options"))
+
+
 def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
     leaf = {
         "title": wire["title"], "content": wire.get("content"), "url": wire.get("url"),
         "tags": wire.get("tags"), "why_captured": wire.get("why"), "source_kind": wire.get("source_kind"),
         "domain": wire.get("domain"), "files": wire.get("files"), "response_detail": wire.get("detail"),
         "projects": wire.get("projects"), "document_form": wire.get("document_form"),
-        "sensitivity": wire.get("sensitivity"),
+        "sensitivity": wire.get("sensitivity"), "fetch_link": True if _asks_for_fetch(wire) else None,
     }
+    if leaf["fetch_link"]:
+        if wire.get("detail") is not None:
+            raise Refusal("INVALID_ARGUMENT", "a link fetch takes no detail; drop detail and call again.")
+        leaf["content"] = leaf["files"] = None  # blank content and an empty list are not part of a fetch call
     return "capture_source", _leaf_call(wire, "options", ctx, "capture_source", "save_source", leaf)
 
 
@@ -899,7 +915,7 @@ class SaveEpisode(Wire):
     decided: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was decided, one item per line.")
     open: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was left open.")
     said: list[Annotated[str, Field(max_length=300)]] | None = Field(default=None, max_length=3, description="Up to three facts the person stated.")
-    about: list[str] | None = Field(default=None, max_length=3, description="Pages this concerns, by their evermatter:// ref.")
+    about: list[str] | None = Field(default=None, max_length=3, description=f"{REF_PREFIX}<id> page refs only; not project: anchors or map refs.")
     client: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
     detail: Detail | None = _DETAIL
@@ -1440,9 +1456,10 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           destructive=True,
           captures=True),
     _tool("save_source", "Save source",
-          "Keep original material unchanged. Attach files in files; never retype them.",
+          "Keep original material unchanged. Attach files in files; never retype them. To fetch a web page, document or audio file, send only title and its https url.",
           SaveSource, "write", _save_source,
-          [Route("capture_source", inverse={"why_captured": "why", "response_detail": "detail"}, bag="options")],
+          [Route("capture_source", inverse={"why_captured": "why", "response_detail": "detail"}, bag="options",
+                 derived=frozenset({"fetch_link"}))],
           meta=_FILES_META,
           captures=True),
     _tool("save_evidence", "Save evidence",

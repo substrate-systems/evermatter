@@ -27,7 +27,7 @@ from test_connector_boundary import (
 
 from granted_writer import grant_writer
 
-from evermatter import commands, delete_file, find, lexstore, pointer_write, recover_from_trash, state_migration, writer_lease
+from evermatter import cli_ops, commands, delete_file, find, lexstore, pointer_write, recover_from_trash, state_migration, writer_lease
 from evermatter import schema as schema_module
 from evermatter.governance import connector_boundary, egress, membership, policy, principal
 
@@ -180,6 +180,22 @@ def test_a_writer_writes_only_the_targets_its_kind_may(confined, vault, kind, ta
     else:
         assert _refused(answer), answer
         assert after == before
+
+
+def test_a_refused_target_answers_that_nothing_was_saved_and_what_to_do_next(confined, vault):
+    """Defect: a refused target answered with no remediation and no commit state, so an agent could not tell
+    whether its edit had landed or what to try next."""
+    _, authenticate = confined
+    writer = _writers(authenticate)["fenced-connector"]
+    blocks = []
+    for path, door in ((SHARED_PAGE, _edit), (PRIVATE, _edit), (NEW_OUTSIDE_PAGE, _create)):
+        command, arguments = door(path)
+        with principal.request_scope(writer), pytest.raises(ValueError) as refused:
+            writer_lease.invoke_command(_COMMANDS[command], vault, **arguments)
+        blocks.append(cli_ops.error_dict(refused.value))
+
+    assert [block["code"] for block in blocks] == ["WRITE_REFUSED"] * 3
+    assert all(block["committed"] is False and block["remediation"] for block in blocks), blocks
 
 
 @pytest.mark.parametrize("path", [OWN_NOTE, NEW_INBOX_PAGE])

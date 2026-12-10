@@ -47,6 +47,8 @@ def test_the_verifier_takes_the_repository_pairs_the_workflow_and_the_family_fro
         "--repository=ghcr.io/example/older=Example/older",
         "--workflow=.github/workflows/ship.yml",
         "--family=runtime",
+        "--predicate-type=https://evermatter.ai/attestations/image-family/v1",
+        # Last: an older verifier image keeps only the last one, and the signer still emits this type.
         "--predicate-type=https://exomem.dev/attestations/image-family/v1",
         "--deadline-seconds=240",
     ]

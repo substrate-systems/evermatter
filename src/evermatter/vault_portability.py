@@ -38,6 +38,11 @@ ARMED_MANIFEST_SCHEMA_VERSION = 2
 CLASSIFICATION_VERSION = 1
 ARCHIVE_FORMAT = "zip"
 
+#: What a Markdown-vault export loses when it is migrated afresh.
+MARKDOWN_EXPORT_MIGRATION_LOSS = (
+    "A fresh migration of this export starts a new audit trail and carries no held corrections."
+)
+
 _ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 # These regexes check fixed archive field formats and absolute Windows path prefixes.
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -690,12 +695,19 @@ def _reject_unsafe_entry(source: Path, message: str) -> None:
         _fail("UNSAFE_SOURCE_ENTRY", message)
 
 
-def iter_archive_members(vault_root: Path) -> Iterator[ArchiveMember]:
+def iter_archive_members(vault_root: Path, drained: Any = None) -> Iterator[ArchiveMember]:
     """Every file that the classification puts in the archive, in walk order, unread.
 
     The vault walk and the external state walk are the archive's one membership rule; the
-    export, the Cloud export's pause and its pack all take their members from here.
+    export, the Cloud export's pause and its pack all take their members from here. ``drained``
+    (`vault_store.drained_export.Drained`) puts a drained store's versions, held copies and proven
+    replica in place of the files on disk.
     """
+    members = _iter_live_members(vault_root)
+    return members if drained is None else drained.members(members)
+
+
+def _iter_live_members(vault_root: Path) -> Iterator[ArchiveMember]:
     try:
         root_stat = vault_root.lstat()
     except OSError:
@@ -827,10 +839,10 @@ def check_path_collisions(paths: Iterable[str]) -> None:
         _fail("CASE_COLLISION", "vault directories collide by case")
 
 
-def _enumerate_source(vault_root: Path, limits: PortabilityLimits) -> list[_SourceSnapshot]:
+def _enumerate_source(vault_root: Path, limits: PortabilityLimits, drained: Any = None) -> list[_SourceSnapshot]:
     snapshots: list[_SourceSnapshot] = []
     total_bytes = 0
-    for member in iter_archive_members(vault_root):
+    for member in iter_archive_members(vault_root, drained):
         # Checked on the listed size before any byte is read, so an oversized member costs no hash.
         listed = _safe_lstat(member.source_path).st_size
         check_member_limits(len(snapshots) + 1, listed, total_bytes + listed, limits)
@@ -888,7 +900,7 @@ def _shared_original_writer(vault: Path, path: str, digest: str, size: int) -> C
     return write
 
 
-def _enumerate_compatible(vault_root: Path, limits: PortabilityLimits) -> list[_SourceSnapshot]:
+def _enumerate_compatible(vault_root: Path, limits: PortabilityLimits, drained: Any = None) -> list[_SourceSnapshot]:
     """The archive as ordinary files: each original at its logical path, without the shared pool or its marker.
 
     Every bound original's bytes must equal its binding and every companion its bound bytes. A placement's
@@ -910,7 +922,7 @@ def _enumerate_compatible(vault_root: Path, limits: PortabilityLimits) -> list[_
         check_member_limits(len(snapshots) + 1, snapshot.size, total_bytes, limits)
         snapshots.append(snapshot)
 
-    for member in iter_archive_members(vault_root):
+    for member in iter_archive_members(vault_root, drained):
         if original_pool.is_canonical_member(member.path):
             continue  # The ordinary files below carry these bytes; an older reader knows no pool.
         listed = _safe_lstat(member.source_path).st_size
@@ -1066,6 +1078,31 @@ def _flush_collection_replica(vault_root: Path) -> None:
         _fail("COLLECTION_STORE_FLUSH_PENDING", f"collection store replica is not flushed: {error}")
 
 
+@contextmanager
+def drained_store(vault_root: Path, scratch_parent: Path) -> Iterator[Any]:
+    """Drain a store-mode vault before its members are listed, and yield what its export carries; None in file mode.
+
+    Every export of a store-mode vault reads through here, so none enumerates files that a queued projection
+    is about to replace. The scratch it stages in lies under ``scratch_parent``, outside the vault, and goes.
+    """
+    from .cli_ops import OpError
+    from .collection_store.connection import CollectionStoreError
+    from .vault_store import drained_export, mode
+
+    if not mode.store_mode_active(vault_root):
+        yield None
+        return
+    scratch_parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".drained-export-", dir=scratch_parent) as scratch:
+        try:
+            drained = drained_export.prepare(vault_root, Path(scratch))
+        except OpError as error:
+            _fail(error.code, f"the store could not be drained before the export: {error.message}")
+        except CollectionStoreError as error:
+            _fail(error.code, f"the store could not be drained before the export: {error.reason}")
+        yield drained
+
+
 def export_quiesced_vault(
     vault_root: Path | str,
     artifact_root: Path | str,
@@ -1109,7 +1146,7 @@ def _publish_export(
     exomem_release: str | None,
     limits: PortabilityLimits | None,
     mutation_guard: AbstractContextManager[Any] | None,
-    enumerate_members: Callable[[Path, PortabilityLimits], list[_SourceSnapshot]],
+    enumerate_members: Callable[..., list[_SourceSnapshot]],
     artifact_prefix: str,
 ) -> ExportResult:
     _validate_context(context, allowed_states={"quiesced"})
@@ -1133,13 +1170,32 @@ def _publish_export(
         if stat.S_ISLNK(output_stat.st_mode) or not stat.S_ISDIR(output_stat.st_mode):
             _fail("UNSAFE_ARTIFACT_ROOT", "artifact root must be a regular directory")
 
+    with drained_store(source_root, output_root) as drained:
+        return _publish_drained_export(
+            source_root, output_root, drained, context=context, release=release, limits=effective_limits,
+            mutation_guard=mutation_guard, enumerate_members=enumerate_members, artifact_prefix=artifact_prefix)
+
+
+def _publish_drained_export(
+    source_root: Path,
+    output_root: Path,
+    drained: Any,
+    *,
+    context: PortabilityContext,
+    release: str,
+    limits: PortabilityLimits,
+    mutation_guard: AbstractContextManager[Any] | None,
+    enumerate_members: Callable[..., list[_SourceSnapshot]],
+    artifact_prefix: str,
+) -> ExportResult:
+    effective_limits = limits
     _flush_collection_replica(source_root)
     guard = mutation_guard if mutation_guard is not None else nullcontext()
     with guard, exported_originals(source_root):
         armed_requirement = connector_boundary.read_requirement(source_root)
         if connector_boundary.snapshot(source_root) is not None:
             state_migration.require_vault_state_ready(source_root)
-        snapshots = enumerate_members(source_root, effective_limits)
+        snapshots = enumerate_members(source_root, effective_limits, drained)
         manifest = _build_manifest(snapshots, context, release, armed_requirement)
         output_root.mkdir(parents=True, exist_ok=True)
         descriptor, pending_name = tempfile.mkstemp(
@@ -1156,7 +1212,7 @@ def _publish_export(
 
             # Re-read the source after archive construction.  A caller claiming
             # quiescence while bytes or membership change never receives success.
-            repeated = enumerate_members(source_root, effective_limits)
+            repeated = enumerate_members(source_root, effective_limits, drained)
             original_records = [(item.path, item.size, item.sha256) for item in snapshots]
             repeated_records = [(item.path, item.size, item.sha256) for item in repeated]
             if original_records != repeated_records:
@@ -1209,20 +1265,32 @@ def prepare_quiesced_export(vault_root: Path) -> dict | None:
 
 def stream_quiesced_vault(
     vault_root: Path, sink: BinaryIO, *, context: PortabilityContext,
-    limits: PortabilityLimits | None = None,
+    limits: PortabilityLimits | None = None, scratch: Path | None = None,
 ) -> dict[str, Any]:
-    """Write the canonical ZIP to a bounded sink; publication requires independent verification."""
+    """Write the canonical ZIP to a bounded sink; publication requires independent verification.
+
+    ``scratch`` is a directory outside the vault where a store-mode vault's drained versions are staged,
+    by default the system's temporary directory.
+    """
     # PortabilityContext fixes the quiesced lifecycle token.
     _validate_context(context, allowed_states={"quiesced"})
     effective_limits = limits or PortabilityLimits()
     _validate_limits(effective_limits)
     source_root = Path(vault_root).absolute()
+    with drained_store(source_root, scratch or Path(tempfile.gettempdir())) as drained:
+        return _stream_drained(source_root, sink, drained, context=context, limits=effective_limits)
+
+
+def _stream_drained(
+    source_root: Path, sink: BinaryIO, drained: Any, *, context: PortabilityContext, limits: PortabilityLimits,
+) -> dict[str, Any]:
+    effective_limits = limits
     armed_requirement = prepare_quiesced_export(source_root)
     with exported_originals(source_root):
-        snapshots = _enumerate_source(source_root, effective_limits)
+        snapshots = _enumerate_source(source_root, effective_limits, drained)
         manifest = _build_manifest(snapshots, context, __version__, armed_requirement)
         _write_export_archive(sink, snapshots, manifest)
-        repeated = _enumerate_source(source_root, effective_limits)
+        repeated = _enumerate_source(source_root, effective_limits, drained)
         if [(item.path, item.size, item.sha256) for item in snapshots] != [
                 (item.path, item.size, item.sha256) for item in repeated]:
             _fail("SOURCE_CHANGED_DURING_EXPORT", "vault contents changed during export")

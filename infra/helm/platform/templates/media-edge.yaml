@@ -85,24 +85,24 @@ spec:
               containerPort: 8769
               protocol: TCP
           env:
-            - name: EXOMEM_MEDIA_EDGE_PORT
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_EDGE_PORT
               value: "8769"
-            - name: EXOMEM_MEDIA_EDGE_PUBLIC_KEY_FILE
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_EDGE_PUBLIC_KEY_FILE
               value: {{ printf "%s/%s" $keyDir $edge.publicKeySecretKey | quote }}
-            - name: EXOMEM_MEDIA_EDGE_ACTIVE_SET_FILE
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_EDGE_ACTIVE_SET_FILE
               value: {{ printf "%s/active-set.json" $setDir | quote }}
-            - name: EXOMEM_MEDIA_EDGE_STATE_DIR
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_EDGE_STATE_DIR
               value: {{ $stateDir | quote }}
-            - name: EXOMEM_MEDIA_EDGE_BUCKET
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_EDGE_BUCKET
               value: {{ $edge.bucket | quote }}
-            - name: EXOMEM_MEDIA_EDGE_MAX_OBJECT_BYTES
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_EDGE_MAX_OBJECT_BYTES
               value: {{ int64 $edge.maxObjectBytes | quote }}
-            - name: EXOMEM_MEDIA_EDGE_B2_KEY_ID
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_EDGE_B2_KEY_ID
               valueFrom:
                 secretKeyRef:
                   name: {{ $edge.b2SecretName }}
                   key: keyId
-            - name: EXOMEM_MEDIA_EDGE_B2_APPLICATION_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_EDGE_B2_APPLICATION_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ $edge.b2SecretName }}
@@ -110,23 +110,23 @@ spec:
             # The purge pass lists a deleted cell's prefix with this list-only key. The edge purges only
             # when the key and all three files are present, so a missing Secret leaves the edge serving
             # and the cell purge undone, which the key watcher reports per cell.
-            - name: EXOMEM_MEDIA_EDGE_LIST_KEY_ID
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_EDGE_LIST_KEY_ID
               valueFrom:
                 secretKeyRef:
                   name: {{ $edge.purgeListSecretName }}
                   key: keyId
                   optional: true
-            - name: EXOMEM_MEDIA_EDGE_LIST_APPLICATION_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_EDGE_LIST_APPLICATION_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ $edge.purgeListSecretName }}
                   key: applicationKey
                   optional: true
-            - name: EXOMEM_MEDIA_EDGE_GRANTS_FILE
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_EDGE_GRANTS_FILE
               value: {{ printf "%s/grants.json" $grantsDir | quote }}
-            - name: EXOMEM_MEDIA_EDGE_GRANT_PUBLIC_KEYS_FILE
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_EDGE_GRANT_PUBLIC_KEYS_FILE
               value: {{ printf "%s/grant-public-keys.json" $policyDir | quote }}
-            - name: EXOMEM_MEDIA_EDGE_HOLD_LIST_FILE
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_EDGE_HOLD_LIST_FILE
               value: {{ printf "%s/hold-cells.json" $policyDir | quote }}
             - name: TMPDIR
               value: /tmp

@@ -332,6 +332,8 @@ class SemanticPageState:
     neutral_document: SemanticUnitDocument | None = field(default=None, repr=False)
     # None means that an older state did not retain carrier coverage.
     prose_carriers: Mapping[str, Any] | None = field(default=None, repr=False)
+    # Where the body starts in the newline-normalized source; embed offsets add it to unit positions.
+    source_body_start: int | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "frontmatter", _freeze(dict(self.frontmatter)))
@@ -1909,6 +1911,7 @@ def _parse_page_state(
     raw_source = source
     logical_source = raw_source.replace("\r\n", "\n").replace("\r", "\n")
     frontmatter, body, _ = vault.parse_frontmatter(logical_source)
+    source_body_start = len(logical_source) - len(body)
     page_type_value = frontmatter.get("type")
     page_type = str(page_type_value) if page_type_value else None
     projects = _page_projects(frontmatter)
@@ -2027,6 +2030,7 @@ def _parse_page_state(
         ),
         neutral_document=document,
         prose_carriers=prose_carriers,
+        source_body_start=source_body_start,
     )
 
 

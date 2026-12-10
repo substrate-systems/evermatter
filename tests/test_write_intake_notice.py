@@ -699,13 +699,16 @@ def test_the_same_arguments_recorded_under_another_command_clear_nothing(
 
 
 def _wait_for_recorded_call(vault: Path) -> None:
-    """The drainer records a failed save's call just after it publishes the failure; a resend that beats it would
-    queue behind the drainer's own count, not apply."""
+    """The drainer records a failed save's call just after it publishes the failure, and recounts its open saves
+    only after the whole apply returns; a resend before that recount would queue behind the stale count, not apply."""
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         with sqlite3.connect(write_intake.store_path(vault)) as conn:
-            if conn.execute("SELECT 1 FROM intake WHERE state = 'failed' AND resend_digest IS NOT NULL").fetchone():
-                return
+            recorded = conn.execute(
+                "SELECT 1 FROM intake WHERE state = 'failed' AND resend_digest IS NOT NULL").fetchone()
+        drainer = write_intake.drainer_for(vault)
+        if recorded and (drainer is None or not drainer.has_backlog()):
+            return
         time.sleep(0.05)
     raise AssertionError("the failed save never recorded its call")
 
@@ -935,6 +938,37 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
     assert not any(word in line for line in said.values() for word in ("SCHEMA_ENUM", "remember", refused, unconfirmed))
     for ref in (refused, unconfirmed):
         assert ref in notice[-1]
+
+
+def test_a_long_remediation_is_named_whole() -> None:
+    """Defect: the notice cut a remediation at 240 characters, so the agent read half an instruction."""
+    remediation = ("Read the note again and keep every heading it has. " * 6).strip()
+    refused = write_intake_notice.Named(
+        ref="evermatter://queued-write/example", seq=1, outcome=write_intake_notice.NOT_SAVED, command="remember",
+        label="Field notes", code="SCHEMA_ENUM", message="a refusal", remediation=remediation, held=None,
+        told_at=None,
+    )
+
+    said = write_intake_notice.lines(write_intake_notice.Counts(failed=1, named=(refused,)))
+
+    assert len(remediation) > 240
+    assert remediation in said[1]
+
+
+def test_a_remediation_past_the_notice_bound_is_not_quoted_at_all() -> None:
+    """Defect: a remediation that embeds registry values grows with the vault, and the notice that rides on every
+    reply quoted it whole; cutting it instead would hand the agent half an instruction."""
+    remediation = "Use one of: " + ", ".join(f"precision-{number}" for number in range(80)) + "."
+    refused = write_intake_notice.Named(
+        ref="evermatter://queued-write/example", seq=1, outcome=write_intake_notice.NOT_SAVED, command="remember",
+        label="Field notes", code="SCHEMA_ENUM", message="a refusal", remediation=remediation, held=None,
+        told_at=None,
+    )
+
+    said = write_intake_notice.lines(write_intake_notice.Counts(failed=1, named=(refused,)))
+
+    assert "precision-0" not in said[1]
+    assert "Evermatter refused it" in said[1]
 
 
 def test_the_notices_login_check_has_slots_that_an_exact_receipt_lookup_cannot_hold(

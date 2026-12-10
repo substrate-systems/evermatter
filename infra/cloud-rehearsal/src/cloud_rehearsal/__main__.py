@@ -46,6 +46,7 @@ from . import (
     platform,
     raw_import,
     release_rollout,
+    store_measure,
     substrate,
     tls,
 )
@@ -200,6 +201,7 @@ def _parser() -> argparse.ArgumentParser:
     link_parser.add_argument("--keep", action="store_true", help="leave the cluster running for inspection")
     link_parser.add_argument("--label", default=None, help="a key=value label for every container, network and volume it creates")
     link_parser.add_argument("--image-label", default=None, help="a key=value label for the image it builds")
+    store_measure.add_parser(sub)
     return parser
 
 
@@ -265,6 +267,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(drill.run_drill(args))
     if args.command == "k3s-link":
         return asyncio.run(k3s_link.run_link(args))
+    if args.command == "store-mode-measure":
+        return store_measure.main(args)
     return asyncio.run(_run(args))
 
 
@@ -554,7 +558,7 @@ async def _run(args: argparse.Namespace) -> int:
         if not guarded(report, "report", lambda: report.write(args.report)):
             code = 2
         if stack is not None and not args.keep:
-            guarded(report, "diagnostics", lambda: _collect_diagnostics(stack, workdir))
+            guarded(report, "diagnostics", lambda: _collect_diagnostics(stack, workdir, relay_throughput=args.relay_throughput))
         if not guarded(report, "teardown", lambda: infra.teardown(stack, keep=args.keep)):
             code = 2
         if node is not None and not args.keep:
@@ -663,19 +667,29 @@ def _publish_kept_diagnostics(workdir: Path) -> None:
         shutil.copytree(workdir / "diagnostics", Path(artifacts), dirs_exist_ok=True)
 
 
-def _collect_diagnostics(stack: infra.Stack, workdir: Path) -> None:
-    out = workdir / "diagnostics"
-    out.mkdir(exist_ok=True)
-    # What the scenario kept leaves first: the reads below can still run long.
-    _publish_kept_diagnostics(workdir)
-    for name, command in {
+def _diagnostic_reads(*, relay_throughput: bool) -> dict[str, list[str]]:
+    reads = {
         "pods": ["get", "pods", "--all-namespaces", "-o", "wide"],
         "events": ["get", "events", "--all-namespaces", "--sort-by=.lastTimestamp"],
         "cellctl": ["logs", "--namespace", platform.CLOUD_NAMESPACE, "deployment/cellctl", "--tail=400"],
         "gateway": ["logs", "--namespace", platform.CLOUD_NAMESPACE, "deployment/exomem-cloud-gateway", "--tail=400"],
         # The stand-in Traefik's warnings and errors, and its access log of every 5xx it returned.
         "traefik": ["logs", "--namespace", platform.EDGE_NAMESPACE, "deployment/rehearsal-traefik", "--tail=1000"],
-    }.items():
+    }
+    if relay_throughput:
+        # The measurement reports a range refusal the executor's own log explains; the namespace exists only in this mode.
+        from .relay_throughput import EXECUTOR_NAME, EXECUTOR_NAMESPACE
+
+        reads["protected-executor"] = ["logs", "--namespace", EXECUTOR_NAMESPACE, f"deployment/{EXECUTOR_NAME}", "--tail=400"]
+    return reads
+
+
+def _collect_diagnostics(stack: infra.Stack, workdir: Path, *, relay_throughput: bool = False) -> None:
+    out = workdir / "diagnostics"
+    out.mkdir(exist_ok=True)
+    # What the scenario kept leaves first: the reads below can still run long.
+    _publish_kept_diagnostics(workdir)
+    for name, command in _diagnostic_reads(relay_throughput=relay_throughput).items():
         try:
             result = stack.k3s.kubectl(*command, check=False, timeout=DIAGNOSTIC_READ_SECONDS)
         except subprocess.TimeoutExpired:

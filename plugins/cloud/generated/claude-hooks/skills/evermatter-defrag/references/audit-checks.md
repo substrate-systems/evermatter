@@ -85,6 +85,40 @@ A `VIEW_INVALID` edit kept in place, or a `VIEW_DELETED` view, resolves when the
 view or when you discard it. Discarding an invalid view that is still in place renders the view from the store
 again.
 
+## Outside name advice
+
+`outside_name_advice` lists outside edits in a store-mode vault that use a spelling the vault does not register. An
+outside edit is one that a person makes to the vault's files with another editor. The import keeps the person's bytes
+and records one item per path and suggested spelling. Each finding is `info` and carries `meta.advice_kind` (`folder`
+or `vocabulary`), `meta.suggested_spelling` and `meta.term`. The category is part of the default review surface. An
+item closes by itself when the page is gone, or when the page no longer uses the unregistered spelling.
+
+1. Show the owner the page, the spelling it uses and the registered spelling.
+2. If the advice is `folder` and the owner agrees, move the page to the registered folder spelling.
+3. If the advice is `vocabulary`, ask the owner to decide the term: use the registered spelling, or register the new term.
+4. If the owner keeps their own spelling, dismiss the item and leave the page as it is.
+
+## Collection import gaps
+
+`collection_import_gaps` lists held files that the service's import of a file collection did not take. Only a
+store-mode vault imports in the service. The files stay on disk, and only the owner's acknowledgement closes the
+item. Each finding carries `meta.collection_id` and the held files in `paths`. A connector surface names no path in
+the sentence; `evermatter store-mode status` names them on the host. The category is part of the default review
+surface. An unreadable store reports the category's coverage as unknown, never as empty.
+
+1. Show the owner the held files and ask whether any of them belongs in the collection.
+2. With the owner's agreement, use `add_record` or `add_plan_item` to save a new item.
+3. For an existing item, use `query_records` or `query_plan_items` to get its current ID.
+4. Use that ID with `edit_record` or `edit_plan_item`.
+5. Confirm each requested save before closing the gap.
+6. Once the owner accepts the disposition, call `inspect_memory(operation="maintenance.collections")` for the acknowledgement hint.
+7. Call `manage_memory(operation="maintenance.collections")` with the acknowledgement arguments below.
+
+In `arguments`, copy `collection` and `plan_id` from the hint. Set `dry_run=false` and `acknowledge_skipped=true`.
+Give the reason for the acknowledgement in `why`.
+
+The acknowledgement leaves the held files on disk.
+
 ## Duplicate content and source URLs
 
 Both categories are opt-in. The default audit and the default review surface skip them, and every finding is
@@ -147,14 +181,32 @@ and reports coverage `unknown` when it cannot say yet; that is not a clean resul
 ## Skills
 
 `skill_findings` (run by default, owner only) reports the owner's skills that are not served as written. It lists the
-catalogue's skill pages and opens only the live skills' pages, and it reports only: no finding blocks a write, a turn or
-the catalogue.
+catalogue's skill pages and opens only the live skills' pages and folders, and it reports only: no finding blocks a
+write, a turn or the catalogue.
 Each kind has `meta.class`, and a kind lists at most 50 findings, then one `omitted` finding with the count.
 
 - `broken_link` (`warn`): a live skill's text links a page whose last path segment is `SKILL`, and that page does not
   exist or is switched off. `meta.cause` says which. Propose: link the skill's current page, or remove the link. A
   link by bare title that names no page is normal and is not reported.
 - `duplicate_name` (`warn`): two or more live skills share a `name`. Propose: give each its own name.
+- `invalid_name` (`warn`): a live skill's `name` is outside the Agent Skills format (1 to 64 lowercase letters, digits
+  and single hyphens), so a client that lists skills over MCP does not show it. Recall and `read_page` still offer it.
+  Propose: rename it, such as `plan-a-trip`.
+- `long_description` (`warn`): a live skill's `description` is longer than the format's 1,024 characters, so recall
+  offers only its first 1,024. `meta.chars` gives the length. Propose: keep what the skill does and when to use it,
+  and move the rest into its steps.
+- `large_folder` (`warn`): a live skill's folder passes the skills extension's limits of 512 files, `SKILL.md`
+  included, and 16 MiB, so a client that lists skills over MCP does not show it. Recall and `read_page` still offer
+  it. Propose: move the files the skill does not need out of its folder.
+- `client_limit`: a live skill a Claude client does not load, or more live skills than the 100 one lists per
+  server. `meta.limit` says which client limit. `skills_per_server` (`warn`) holds on every client. `text_file`
+  (100 KB of text a file), `skill_bytes` (400 KB of scanned text a skill) and `unsupported_file` (an archive or
+  another binary, or text in a `dist/` folder inside the skill) are `info`: they hold only on a scanned connector,
+  such as a Directory connector on claude.ai, and a server added with `claude mcp add` loads the skill. The file types
+  the client names as unscanned, such as PNG, SVG and PDF, and dependency lock files count nothing. The limits are the
+  client's own, below the extension's, and they move with the client's documentation. Recall and `read_page` still
+  offer the skill. Propose: shrink the file, move what the skill does not need out of its folder, or switch skills
+  off by their status.
 - `missing_fields` (`warn`): a `SKILL.md` page outside Sources and Evidence has no text `name` and text
   `description`, so it is no skill. A write that leaves a page like that says so on its receipt.
 - `not_checked` (`info`): skill pages that changed since the catalogue last read them. Run the audit again later.

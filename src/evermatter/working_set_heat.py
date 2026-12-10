@@ -46,6 +46,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1116,15 +1117,16 @@ def _connect(vault_root: Path, *, rebuilt: bool = False) -> sqlite3.Connection |
     sidecar's rows for no reason (review R2-C)."""
     if disabled():
         return None
+    from . import sidecar_store
+
     try:
         path = sidecar_path(vault_root)
         parent = str(path.parent)
         if parent not in _PARENTS:
-            from . import sidecar_store
-
             sidecar_store.ensure_sidecar_parent(path)
             _PARENTS.add(parent)
-        conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000)
+        # Each heat event opens and closes this connection, so closing it must not checkpoint the WAL.
+        conn = sidecar_store.skip_checkpoint_on_close(sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000), path)
     except (OSError, sqlite3.Error, ValueError):
         log.debug("heat sidecar unavailable", exc_info=True)
         return None
@@ -1134,7 +1136,7 @@ def _connect(vault_root: Path, *, rebuilt: bool = False) -> sqlite3.Connection |
         # created, every later connection committed at FULL and fsynced its WAL
         # on each activation's session mark (~50 ms a turn on WSL). Recorded
         # telemetry, best-effort: in WAL mode a power loss costs at most the
-        # last few committed rows and never corrupts the file.
+        # rows committed since the last checkpoint and never corrupts the file.
         conn.execute("PRAGMA synchronous=NORMAL")
         _ensure_schema(conn)
     except sqlite3.OperationalError:
@@ -2132,13 +2134,15 @@ def _live_signatures(vault_root: Path) -> dict[str, tuple[int, int, int]] | None
     return out
 
 
-def _flush(vault_root: Path, fold: _Fold, *, now_ns: int) -> bool:
+def _flush(
+    vault_root: Path, fold: _Fold, *, now_ns: int, meta: Mapping[str, str] | None = None
+) -> bool:
     """Write pending external events and purge tombstoned pages. The
     watermark advances only when the write landed."""
     with _LOCK:
         events = list(fold.pending)
         gone = set(fold.tombstones)
-    if not events and not gone:
+    if not events and not gone and not meta:
         return True
 
     def work(conn: sqlite3.Connection) -> None:
@@ -2162,6 +2166,11 @@ def _flush(vault_root: Path, fold: _Fold, *, now_ns: int) -> bool:
             "INSERT OR REPLACE INTO heat_meta (key, value) VALUES ('observed_through_ns', ?)",
             (str(int(now_ns)),),
         )
+        if meta:
+            conn.executemany(
+                "INSERT OR REPLACE INTO heat_meta (key, value) VALUES (?, ?)",
+                sorted(meta.items()),
+            )
 
     if not _write(vault_root, work, what="fold"):
         return False
@@ -2301,6 +2310,66 @@ def _schedule_reconcile(vault_root: Path, fold: _Fold) -> None:
             fold.reconciling = False
 
 
+def _audit_ts_ns(value: str, fallback: int) -> int:
+    """The audit row's second-precision UTC time as nanoseconds; a malformed row folds at now."""
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    except (TypeError, ValueError):
+        return fallback
+    return int(parsed.timestamp() * 1_000_000_000)
+
+
+def _fold_store_audit(vault_root: Path, fold: _Fold, persisted: HeatProfile, *, now_ns: int) -> bool:
+    """Fold the store's canonical outside-editor rows once each.
+
+    The file projection is not authority in store mode: the audit row is what proves a person's
+    edit landed, and its sequence is the watermark.
+    """
+    from contextlib import closing
+
+    from .collection_store import connection
+    from .vault_store.write import Origin
+
+    database = connection.store_path(vault_root)
+    if not database.exists():
+        return False
+    through = int(persisted.meta.get("store_audit_through_seq") or 0)
+    try:
+        with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=0.2)) as store:
+            rows = store.execute(
+                "SELECT seq, path, operation, at, from_path FROM store_audit "
+                "WHERE origin = ? AND seq > ? AND path IS NOT NULL ORDER BY seq",
+                (Origin.OUTSIDE_EDITOR.value, through),
+            ).fetchall()
+    except (OSError, sqlite3.Error):
+        return False
+    if not rows:
+        return True
+    changed: dict[str, tuple[int, int, int]] = {}
+    deleted: list[str] = []
+    latest = through
+    for seq, path, operation, at, from_path in rows:
+        latest = max(latest, int(seq))
+        stamp = _audit_ts_ns(at, now_ns)
+        if operation == "import" or (operation == "move" and from_path):
+            changed[str(path)] = (stamp, stamp, 0)
+        elif operation in ("delete", "move"):
+            deleted.append(str(path))
+    folded = fold_external_events(
+        changed,
+        deleted=deleted,
+        now_ns=now_ns,
+        reason_for=default_reason_for((*changed, *deleted), vault_root=vault_root),
+    )
+    with _LOCK:
+        have = set(fold.pending)
+        fold.pending.extend(event for event in folded.events if event not in have)
+        fold.tombstones |= set(folded.tombstones)
+    return _flush(
+        vault_root, fold, now_ns=now_ns, meta={"store_audit_through_seq": str(latest)}
+    )
+
+
 def fold_external(vault_root: Path, *, persisted: HeatProfile | None = None) -> str:
     """Fold the live registry's changes since this process's checkpoint.
 
@@ -2317,9 +2386,17 @@ def fold_external(vault_root: Path, *, persisted: HeatProfile | None = None) -> 
         return "empty"
     fold = _fold_for(vault_root)
     try:
+        from .vault_store import mode as store_mode
+
+        in_store_mode = store_mode.store_mode_for_reads(vault_root)
+    except Exception:  # noqa: BLE001 - an unknown mode leaves the file-mode fold as it was
+        in_store_mode = False
+    try:
+        persisted = persisted or load(vault_root)
+        if in_store_mode:
+            _fold_store_audit(vault_root, fold, persisted, now_ns=time.time_ns())
         if not freshness.is_live(vault_root, "kb"):
             return "partial"
-        persisted = persisted or load(vault_root)
         if "seeded_at_ns" not in persisted.meta:
             return "seeded" if _seed(vault_root, fold) else "partial"
         with _LOCK:
@@ -2340,6 +2417,12 @@ def fold_external(vault_root: Path, *, persisted: HeatProfile | None = None) -> 
         deleted = [
             rel for key in delta.deleted if (rel := _kb_relative(vault_root, key)) is not None
         ]
+        if in_store_mode:
+            # Store-owned files reach heat through their audit rows; unowned files still use file freshness.
+            from .vault_store.importer import Importer
+
+            changed = {rel: signature for rel, signature in changed.items() if not Importer.takes(rel)}
+            deleted = [rel for rel in deleted if not Importer.takes(rel)]
         with _LOCK:
             fold.checkpoint = delta.to
         _classify(vault_root, fold, changed, deleted, now_ns=now)  # type: ignore[arg-type]
@@ -2358,8 +2441,9 @@ def profile(vault_root: Path) -> HeatProfile:
         return build_profile((), state="empty")
     persisted = load(vault_root)
     watcher = fold_external(vault_root, persisted=persisted)
-    if watcher in ("seeded", "current", "behind"):
-        persisted = load(vault_root)
+    # Every state the fold returns here may follow a sidecar write (the store audit fold runs before the liveness
+    # check), and a reload with nothing moved is one token read.
+    persisted = load(vault_root)
     fold = _fold_for(vault_root)
     with _LOCK:
         pending = list(fold.pending)

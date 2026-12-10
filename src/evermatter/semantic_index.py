@@ -390,7 +390,7 @@ def build_parent_index_state(
         parser_version=PARSER_VERSION,
         document=document, body=body, frontmatter=frontmatter, candidates=candidates,
         prose_carriers=neutral.prose_carriers,
-        source_body_start=len(source.replace("\r\n", "\n")) - len(body),
+        source_body_start=neutral.source_body_start,
     )
 
 
@@ -547,6 +547,7 @@ def from_semantic_page_state(
         body=state.body, frontmatter=state.frontmatter, candidates=candidates,
         prose_carriers=getattr(state, "prose_carriers", None),
         audit_occurrence_keys=state.audit_occurrence_keys,
+        source_body_start=state.source_body_start,
     )
 
 

@@ -250,6 +250,19 @@ spec:
         - name: exomem-cloud-gateway
           port: 8080
           serversTransport: exomem-cloud-gateway
+{{- if and .Values.cloudGateway.uploadSessions .Values.cloudGateway.uploadSessions.cellIds }}
+    # Resumable sessions ride the same unbuffered path: the gateway checks each request's
+    # upload-session proof before a body byte reaches the cell, so the route adds no buffering
+    # or body-size middleware either.
+    - kind: Rule
+      match: {{ include "exomem.cloudHostMatch" . }} && PathPrefix(`/upload/sessions`)
+      middlewares:
+        - name: exomem-cloud-trusted-ingress
+      services:
+        - name: exomem-cloud-gateway
+          port: 8080
+          serversTransport: exomem-cloud-gateway
+{{- end }}
     # The gateway's original download route. It checks the caller's access token and signs a
     # per-request proof before it contacts the cell, and it streams the body back unbuffered.
     - kind: Rule

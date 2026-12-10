@@ -28,7 +28,6 @@ from . import (
     media_processing,
     metrics,
     privacy_log,
-    project_keys,
     schema,
     vocabulary_recovery,
 )
@@ -44,6 +43,10 @@ log = logging.getLogger(__name__)
 RECALL_SEED_WAIT_SECONDS = 120.0
 # How soon a seed that outlasted that wait notices a shutdown while it keeps waiting.
 RECALL_SEED_FOLLOW_POLL_SECONDS = 1.0
+#: The release line the first-start refusal names. The release that enables
+#: vault-store-first-start-v1 must update it to the final release that serves file mode.
+LAST_FILE_MODE_RELEASE = "0.229.0"
+STORE_MIGRATION_OWNER_ENV = "EVERMATTER_STORE_MIGRATION_OWNER"
 
 # Failed catalogue publication can require another whole-vault build. Back off
 # to limit repeated I/O under persistent failure, with a cap for quiet recovery.
@@ -51,11 +54,46 @@ CATALOGUE_RECOVERY_FIRST_BACKOFF_SECONDS = 1.0
 CATALOGUE_RECOVERY_MAX_BACKOFF_SECONDS = 60.0
 
 
+def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
+    """Run the default migration before a post-file-mode build serves, or refuse the start."""
+    from . import vault_backup
+    from .collection_store import capability
+    from .vault_store import default_migration, mode
+
+    if not capability.vault_store_first_start_enabled() or mode.store_mode_active(vault_root):
+        return
+    if os.environ.get(STORE_MIGRATION_OWNER_ENV) == "supervisor":
+        # The supervisor that started this worker runs the migration after verifying it; ingress stays paused until then.
+        log.warning("the managed upgrade owns this vault's store migration; first start leaves it file mode")
+        return
+    try:
+        plan = default_migration.migration_plan(vault_root)
+        log.warning(
+            "migrating the vault to store mode before serving; estimated %.1f seconds for the migration "
+            "step alone, from a planning rate (the backup and the starts are not included)",
+            plan["downtime"]["expected_seconds"],
+        )
+        default_migration.migrate_by_default(vault_root, why="first start after file mode retired")
+    except Exception as error:
+        code = getattr(error, "code", type(error).__name__)
+        remedy = (
+            " configure a backup target for this vault first."
+            if code == vault_backup.NOT_CONFIGURED
+            else ""
+        )
+        detail = getattr(error, "message", "") or getattr(error, "detail", "") or str(error)
+        refusal = code if detail in {"", code} else f"{code}: {detail}"
+        raise RuntimeError(
+            "this release no longer serves file mode, and the vault could not migrate: "
+            f"{refusal}.{remedy} The last release that serves file mode is "
+            f"{LAST_FILE_MODE_RELEASE}."
+        ) from error
+
+
 @dataclass(frozen=True)
 class ServerRuntime:
     vault_root: Path
     source_schema: Any
-    project_keys_hint: str
     base_url: str
     media_worker: Any | None = None
     file_watcher: Any | None = None
@@ -141,11 +179,18 @@ def initialize_runtime(
     from .vault_store import availability
 
     state_migration.require_vault_state_ready(vault_root)
+    _migrate_file_mode_at_first_start(vault_root)
+    if cloud_cell.cloud_mode_enabled():
+        from . import cell_lease
+
+        cell_lease.embed_in_store_mode("serve", vault_root)
     availability.require_servable(vault_root)
+    from . import runtime_readiness
+
+    runtime_readiness.measure_vault_store_at_start(vault_root)
     source_schema = schema.load_source_schema(vault_root)
     log.info("vault=%s source_types=%s", vault_root, source_schema.source_types)
 
-    project_keys_hint = project_keys.keys_hint(vault_root)
     try:
         projection_runtime.preactivate_projection_runtime(vault_root)
     except projection_runtime.ProjectionRuntimeUnavailable:
@@ -156,7 +201,6 @@ def initialize_runtime(
     return ServerRuntime(
         vault_root=vault_root,
         source_schema=source_schema,
-        project_keys_hint=project_keys_hint,
         base_url=base_url,
     )
 
@@ -378,6 +422,7 @@ class LocalRuntimeActivation:
             ("review pass", self._start_review_pass),
             ("vault backup", self._start_vault_backup),
             ("import filer", self._start_import_filer),
+            ("link acquirer", self._start_link_acquirer),
             # Last: upkeep is the least important background work and must
             # never contend with admission, the watcher or graph convergence.
             ("dreamer", self._start_dreamer),
@@ -528,7 +573,14 @@ class LocalRuntimeActivation:
 
     def _stop_background_workers(self) -> bool:
         """Stop owned workers and report whether timed joins left a repair producer alive."""
-        from . import import_filing, lexstore, maintenance_jobs, working_set_runtime, write_intake
+        from . import (
+            import_filing,
+            lexstore,
+            link_acquisition,
+            maintenance_jobs,
+            working_set_runtime,
+            write_intake,
+        )
 
         # First, so no queued save starts a replay while the workers below stop; a replay in
         # flight is claimed by this process and re-claimed after the restart.
@@ -536,6 +588,8 @@ class LocalRuntimeActivation:
             write_intake.stop(self.vault_root, worker=self.write_intake)
         # Next, so no new filing call starts; a call in flight finishes and is repeated under its identity after a restart.
         import_filing.stop(self.vault_root)
+        # Likewise: a fetch in flight stops at its next read and its open record resumes after the restart.
+        link_acquisition.stop(self.vault_root)
         working_set_runtime.stop_builds(self.vault_root)
         # Jobs commit in chunks, so each stops at its next checkpoint and a restart can plan the rest again.
         producers_stopped = maintenance_jobs.stop_all(self.vault_root) is True
@@ -782,6 +836,14 @@ class LocalRuntimeActivation:
         from . import import_filing
 
         self.import_filer = import_filing.start(vault_root)
+
+    def _start_link_acquirer(self, vault_root: Path) -> None:
+        """Run again the link fetches that a restart left open, in the serving HTTP runtime only (as the import filer)."""
+        if not self.serves_upload_sessions:
+            return
+        from . import link_acquisition
+
+        link_acquisition.start(vault_root)
 
     def _recover_maintenance_jobs(self, vault_root: Path) -> None:
         """Record the jobs that a previous process left running as interrupted."""

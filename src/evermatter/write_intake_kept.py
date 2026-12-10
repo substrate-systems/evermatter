@@ -203,6 +203,25 @@ def _unknown(row: str | None = None) -> str:
     return f"({column}state = '{FAILED}' AND {column}error_code IS '{OUTCOME_UNKNOWN}')"
 
 
+#: The sweep's read of redeems that ended with an unknown outcome (`write_intake_redeem._sweep_unknown`).
+UNKNOWN_REDEEM_INDEX = "intake_unknown_redeem"
+
+
+def unknown_redeem_sql() -> str:
+    """A row that a redeem's claim left failed with an unknown outcome, which that claim can still settle."""
+    return f"{_unknown()} AND redeem_key IS NOT NULL"
+
+
+def unknown_redeems_indexed(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?",
+                        (UNKNOWN_REDEEM_INDEX,)).fetchone() is not None
+
+
+def _install_unknown_redeems(conn: sqlite3.Connection) -> None:
+    if not unknown_redeems_indexed(conn):
+        conn.execute(f"CREATE INDEX {UNKNOWN_REDEEM_INDEX} ON intake(seq) WHERE {unknown_redeem_sql()}")
+
+
 def _resendable_target_sql() -> str:
     from .write_intake import FAILED
     from .write_intake_settle import NOT_LANDED_CODE
@@ -352,6 +371,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     if current and write_intake_capacity.formula_current(conn):
         # Added after the kept formula: idempotent installs upgrade a current store, where a rebuild would recount.
         _install_later_save(conn)
+        _install_unknown_redeems(conn)
         return
     present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
     for name, declaration in _COLUMNS:
@@ -385,6 +405,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     # column it adds later).
     conn.execute("CREATE INDEX IF NOT EXISTS intake_redeem_key ON intake(redeem_key) "
                  "WHERE redeem_key IS NOT NULL")
+    _install_unknown_redeems(conn)
     if "replay_key" in present:
         conn.execute(REPLAY_KEY_INDEX)
     if not current:
@@ -821,6 +842,25 @@ def _committed(refusal: Mapping[str, Any]) -> bool | None:
     return refusal.get("committed", False)
 
 
+def commit_answer(error: BaseException) -> bool | None:
+    """What a refusal proves about its save, read the same way by a redeem, the drainer and a receipt's settlement.
+
+    `True`: the save committed and only its reply was lost (`writer_lease._PostCommitOutcomeUncertain` carries
+    `committed: true` at the top; a committed cleanup failure carries it in its outcome, and is not this). `False`:
+    a coded refusal that proves nothing was written, raised as an `OpError` or as a "CODE: reason" error. `None`:
+    a fault, an unknown outcome, a committed failure, or a commit that may have left parts unapplied (it carries
+    `unapplied`, even as null when no result said which).
+    """
+    from . import cli_ops
+
+    refusal = cli_ops.public_refusal(error) if isinstance(error, Exception) else None
+    if refusal is None or refusal.get("code") == OUTCOME_UNKNOWN:
+        return None
+    if refusal.get("committed") is True:
+        return None if "unapplied" in refusal else True
+    return False if _committed(refusal) is False else None
+
+
 def _personal() -> bool:
     from . import cloud_cell
 
@@ -1068,11 +1108,13 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any],
                error: BaseException) -> Exception | None:
     """Keep one exit's input. A refusal that is no certain, uncommitted one of the owner's own keeps nothing:
     a fault without a code, a committed or unknown outcome, a login the service could not verify
-    (an authority refusal), a refusal that wrote a held candidate. Returns the refusal to answer
+    (an authority refusal), a refusal that wrote a held candidate, a busy answer whose leaf wrote nothing. Returns the refusal to answer
     with in place of `error`, if any."""
     from . import cli_ops, write_intake
 
     if getattr(error, "kept", None) is not None or not isinstance(error, Exception):
+        return None
+    if getattr(error, "nothing_to_keep", False) is True:
         return None
     refusal = cli_ops.public_refusal(error)
     if refusal is not None and refusal.get("code") == OUTCOME_UNKNOWN:

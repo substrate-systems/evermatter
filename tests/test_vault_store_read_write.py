@@ -1010,3 +1010,17 @@ def test_a_reader_follows_the_manifest_through_an_activation_and_a_rollback(vaul
     assert read.serves(vault, ALPHA) is True
     assert rollback_apply(vault, tmp_path / "export") == 0
     assert read.serves(vault, ALPHA) is False
+
+
+def test_a_short_id_names_a_page_that_only_the_store_holds(stored, writer):
+    """A page an agent just saved is in the store before its file is written; its short id must still resolve."""
+    from evermatter import memory_refs, page_ids, page_names
+
+    identity = "33333333-3333-4333-8333-333333333333"
+    text = f"---\ntitle: Gamma\ntype: note\nexomem_id: {identity}\n---\n# Gamma\n\nOnly the store holds this page.\n"
+    write.commit(writer, put(NEW, text.encode()))
+    assert not (stored / NEW).exists()
+    short_id = page_ids.page_id(identity, NEW, vault_module.content_hash(text))
+
+    assert page_names.memory_ref_of_id(stored, short_id) == memory_refs.memory_ref(identity)
+    assert page_names.memory_ref_of_id(stored, "zzzzzzz.zzzz") is None

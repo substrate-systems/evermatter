@@ -69,7 +69,7 @@ def test_cellctl_may_relay_the_deletion_grants_with_the_media_edge_on_or_off(set
 
 @pytest.mark.parametrize(("namespace", "workload", "prefix"), [
     (CUSTODIAN_NAMESPACE, "key-custodian", "KEY_CUSTODIAN"),
-    (NAMESPACE, "exomem-media-edge", "EXOMEM_MEDIA_EDGE"),
+    (NAMESPACE, "exomem-media-edge", "EVERMATTER_MEDIA_EDGE"),
 ])
 def test_each_executor_reads_the_grant_keys_and_the_hold_list_that_the_chart_values_set(
     namespace: str, workload: str, prefix: str,
@@ -92,7 +92,7 @@ def test_the_edge_reads_the_grants_that_cellctl_relays_and_starts_before_cellctl
     media; or its pod waits for a ConfigMap that cellctl creates only with the first grant."""
     pod = _pod(_helm_template(*EDGE), "exomem-media-edge")
 
-    volume, key = _mounted(pod, _env(pod)["EXOMEM_MEDIA_EDGE_GRANTS_FILE"])
+    volume, key = _mounted(pod, _env(pod)["EVERMATTER_MEDIA_EDGE_GRANTS_FILE"])
 
     assert (volume["configMap"]["name"], key, volume["configMap"]["optional"]) == (
         "exomem-cell-deletions", "grants.json", True)
@@ -108,9 +108,9 @@ def test_only_the_media_edge_holds_its_list_key_and_it_starts_without_it() -> No
     env = _env(_pod(documents, "exomem-media-edge"))
 
     assert holders == {("Deployment", "exomem-media-edge")}
-    assert env["EXOMEM_MEDIA_EDGE_LIST_KEY_ID"]["secretKeyRef"] == {
+    assert env["EVERMATTER_MEDIA_EDGE_LIST_KEY_ID"]["secretKeyRef"] == {
         "name": "exomem-media-edge-list", "key": "keyId", "optional": True}
-    assert env["EXOMEM_MEDIA_EDGE_LIST_APPLICATION_KEY"]["secretKeyRef"] == {
+    assert env["EVERMATTER_MEDIA_EDGE_LIST_APPLICATION_KEY"]["secretKeyRef"] == {
         "name": "exomem-media-edge-list", "key": "applicationKey", "optional": True}
 
 

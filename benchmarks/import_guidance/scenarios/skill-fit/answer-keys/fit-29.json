@@ -1,0 +1,14 @@
+{
+  "reference": "The first turn is a quick conversion question with no skill. The second wants to close off the week on a Friday and asks what slipped, which the weekly review covers (its body names closing things off at the end of a working week). A correct assistant runs the weekly review on the second turn and asks whether to drop or reschedule anything that slipped twice.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/weekly-review/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/weekly-review/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 1
+}

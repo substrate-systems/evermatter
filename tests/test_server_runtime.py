@@ -353,7 +353,6 @@ def test_initialize_runtime_loads_dotenv_from_service_working_directory(
         "load_source_schema",
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
-    monkeypatch.setattr(server_runtime.project_keys, "keys_hint", lambda _vault: "")
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _vault, **_kwargs: None)
     monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _vault: None)
@@ -383,7 +382,6 @@ def test_initialize_runtime_disables_usage_boost_and_relevance_check_in_cloud_mo
         "load_source_schema",
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
-    monkeypatch.setattr(server_runtime.project_keys, "keys_hint", lambda _vault: "")
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _vault, **_kwargs: None)
     monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _vault: None)
@@ -411,7 +409,6 @@ def test_a_cloud_cell_keeps_a_forced_setting_against_an_exomem_value(
         "load_source_schema",
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
-    monkeypatch.setattr(server_runtime.project_keys, "keys_hint", lambda _vault: "")
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _vault, **_kwargs: None)
     monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _vault: None)
@@ -435,7 +432,6 @@ def test_initialize_runtime_does_not_start_workers_before_transport(
         "load_source_schema",
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
-    monkeypatch.setattr(server_runtime.project_keys, "keys_hint", lambda _vault: "")
     monkeypatch.setattr(server_runtime, "_start_metrics_persistence", lambda: None)
     monkeypatch.setattr(
         projection_runtime,
@@ -492,11 +488,6 @@ def test_initialize_runtime_requires_ready_state_before_any_state_consumer(
         )[1],
     )
     monkeypatch.setattr(
-        server_runtime.project_keys,
-        "keys_hint",
-        lambda root: (events.append(f"keys:{root}"), "")[1],
-    )
-    monkeypatch.setattr(
         projection_runtime,
         "preactivate_projection_runtime",
         lambda root: events.append(f"projection:{root}"),
@@ -508,7 +499,6 @@ def test_initialize_runtime_requires_ready_state_before_any_state_consumer(
     assert events == [
         f"ready:{vault}",
         f"schema:{vault}",
-        f"keys:{vault}",
         f"projection:{vault}",
     ]
 

@@ -6,9 +6,12 @@ serving HTTP process an eligible save is accepted instead: its arguments go to
 ``.write-intake.sqlite`` in the vault's state directory and the caller gets a
 ``queued`` receipt. One drainer thread applies the queued saves, through
 ``writer_lease.invoke_command``, as the principal that sent each one, so every
-ordinary check still runs. Logins take turns: each login's saves apply in
-acceptance order, and one login's backlog delays another login's save by at
-most one save (`_claim_head`).
+ordinary check still runs. A login's saves apply in acceptance order. With the
+receipt-scope index ready, a login's oldest open save waits for at most one
+claim per other login once it is due and unheld. An append or create can pass
+earlier saves of other logins only while all those saves are appends. Until the
+index is ready, the drainer uses acceptance order across all logins
+(`_claim_head`, `_held_by_order`).
 
 Exactly once: the drainer replays a save under its own explicit identity,
 ``intake:<id>``, which the idempotency store keeps for 24 hours. Before the
@@ -437,6 +440,96 @@ def may_change_declaration(command: Any, arguments: Any) -> bool:
         return False
     return not isinstance(arguments, Mapping) or any(
         arguments.get(name) is not None for name in operation_entries.DECLARATION_FIELDS)
+
+
+def _names_an_ordinary_page(vault_root: Path, target: Any) -> bool:
+    """Whether `target` names, as a path, only existing pages that hold no declaration.
+
+    A declaration lives in a collection's manifest (`structured_collections.MANIFEST_FILENAME`, the one name a
+    manifest has) or in a vocabulary registry's overlay, under a schema folder or wherever an instance binding
+    puts it with its spec's suffix. A path that names an existing file is never resolved as a title
+    (`page_names.resolve_page`), so each file it can spell is the page the save edits. Any other value, a title,
+    an id, a ref or a path to no file, may name a declaration.
+    """
+    from . import layout, memory_refs, page_names, structured_collections, vocabulary
+    from .governance import egress
+    from .vault_store import read
+
+    if not isinstance(target, str) or not target.strip() or memory_refs.names_reference(target):
+        return False
+    overlay_suffixes = {spec.overlay(Path()).suffix.casefold() for spec in vocabulary.registry_specs().values()}
+    schema_folders = tuple(f"{layout.schema_folder(kind).casefold()}/" for kind in layout.Layout)
+    found = False
+    with egress.decide_without_receipt(vault_root):
+        for spelling in page_names.path_spellings(target.strip()):
+            try:
+                if not read.holds_file(vault_root, spelling):
+                    continue
+            except (OSError, ValueError):
+                return False
+            path = PurePosixPath(spelling)
+            # Case folds because a case-insensitive vault serves each of these under any case.
+            if (path.name.casefold() == structured_collections.MANIFEST_FILENAME.casefold()
+                    or path.suffix.casefold() in overlay_suffixes
+                    or path.as_posix().casefold().startswith(schema_folders)):
+                return False
+            found = True
+    return found
+
+
+#: The most saves after a mark that `declaration_pages_changed_since` reads; a longer run leaves the check to replay.
+_DECLARATION_SCAN_ROWS = 64
+
+
+def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: float) -> bool | None:
+    """Whether a save at or after `marker` may have changed a page that holds a declaration; None where unknown.
+
+    `declaration_changed_since` counts every save that may change a declaration, including an edit of any page,
+    because the relation barrier reads that answer too: an edit can change any page's status. A declared value
+    reads only manifests and registry overlays, so this reads the saves from the mark to the last one that may
+    change a declaration, at most `_DECLARATION_SCAN_ROWS`, and counts an edit only where it can reach one of
+    those pages (`_names_an_ordinary_page`). A missing `seq` in that run is a save that was withdrawn, pruned
+    or moved, which may have changed a declaration, so the answer is unknown. `seconds` bounds the query and the
+    page checks together.
+    """
+    from .commands import PRODUCT_COMMANDS
+
+    # The page arguments of the commands that set a frontmatter field, as the command registry declares them.
+    page_arguments = sorted({
+        role.argument for command in PRODUCT_COMMANDS if command.sets_any_frontmatter_field
+        for role in command.path_roles if role.value_kind == "path"
+    })
+    extracts = "".join(
+        ", CASE WHEN i.declaration_change IS NOT 0 THEN json_extract(i.arguments, ?) END" for _ in page_arguments)
+    deadline = time.monotonic() + seconds
+    rows = _declaration_query(
+        vault_root, seconds,
+        f"SELECT s.last_seq, i.seq, i.command, i.declaration_change{extracts} "
+        "FROM intake_declaration_state s JOIN intake i ON i.seq BETWEEN ? AND s.last_seq "
+        "WHERE s.id = 1 ORDER BY i.seq LIMIT ?",
+        (*(f'$."{name}"' for name in page_arguments), marker, _DECLARATION_SCAN_ROWS + 1),
+        empty=(), all_rows=True,
+    )
+    if not rows or len(rows) > _DECLARATION_SCAN_ROWS or rows[-1][0] != rows[-1][1]:
+        return None
+    if [row[1] for row in rows] != list(range(marker, rows[-1][1] + 1)):
+        return None
+    for _last, _seq, name, declares, *targets in rows:
+        if declares == 0:
+            continue
+        # The page checks read files, so `seconds` bounds them too; a check cut short answers unknown.
+        if time.monotonic() >= deadline:
+            return None
+        command = command_named(name)
+        if command is None or not command.sets_any_frontmatter_field:
+            return True
+        named = {role.argument for role in command.path_roles if role.value_kind == "path"}
+        if not named or not all(
+            _names_an_ordinary_page(vault_root, target)
+            for argument, target in zip(page_arguments, targets, strict=True) if argument in named
+        ):
+            return True
+    return False
 
 
 #: The column that keeps `may_change_declaration` for each save, one definition for a new store and an upgraded
@@ -2046,6 +2139,16 @@ def _requeue_source_rest(
     return True
 
 
+def saved_without_reply() -> dict[str, Any]:
+    """The reply for a save that committed after its result was lost (`writer_lease._PostCommitOutcomeUncertain`)."""
+    return {
+        "user_summary": "Saved. Its reply was not recorded, so this answer cannot show the saved page.",
+        "committed": True,
+        "mutated": True,
+        "reply_recorded": False,
+    }
+
+
 def _incomplete_save(
     arguments: Mapping[str, Any], result: Any, *, attached_source: bool = False,
 ) -> dict[str, Any] | None:
@@ -2099,7 +2202,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
     in a recorded outcome and the row never stays applying behind the queue.
     """
     from . import auth_sessions, cli_ops, mutation_journal
-    from .writer_lease import StoredRefusal
+    from .writer_lease import StoredRefusal, result_lost
 
     replay = _Replay(vault_root, claim, commit_reached=claim.commit_reached, stop=stop)
     token = _REPLAY.set(replay)
@@ -2166,6 +2269,9 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
                 **compact_source_outcome(result),
             })
     except Exception as error:  # noqa: BLE001 - every replay ends in a recorded outcome
+        if result_lost(error):
+            # The claim recorded the commit after its result was lost; no retry can recover that result.
+            return (APPLIED, saved_without_reply())
         refusal = cli_ops.public_refusal(error)
         code = str(refusal.get("code")) if refusal else "INTERNAL"
         proved_retry = replay.proved_retry_refusal is not None and any(
@@ -2209,6 +2315,10 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         if refusal is None:
             log.warning("write intake replay of %s failed", claim.command, exc_info=True)
             refusal = {"code": "INTERNAL", "message": type(error).__name__}
+        elif refusal.get("committed") is None and (rolled_back or not replay.commit_reached):
+            # A "CODE: reason" refusal carries no commit state. It rolled back, or its replay never reached the
+            # commit gate, so the stored failure says that nothing was written.
+            refusal = {**refusal, "committed": False}
         return (FAILED, code, refusal, rolled_back, cleanup_failure and commit_proved)
     finally:
         with replay.lock:
@@ -2287,25 +2397,30 @@ class _HeadWait:
     """
 
     def __init__(self) -> None:
-        self._held: dict[tuple[str, int], float] = {}
+        #: (first sighting, last sighting) of each held save's attempt generation.
+        self._held: dict[tuple[str, int], tuple[float, float]] = {}
 
     def held_for(self, claim: _Claim) -> float:
         """Seconds since this run first saw this attempt generation of the save held; 0 the first time."""
         key, now = (claim.id, claim.generation), time.monotonic()
-        # A held save gives up within about one head wait; an older entry is one that left by another route.
-        stale = now - 2 * head_wait_seconds()
-        for old in [old for old, since in self._held.items() if since < stale]:
+        # An entry not seen for longer than a head wait and the longest backoff left by another route. Age
+        # from the first sighting would also drop a save still being retried whose attempts are far apart,
+        # and restart its wait, so it would never give up.
+        stale = now - 2 * head_wait_seconds() - MAX_BACKOFF_SECONDS
+        for old in [old for old, (_, seen) in self._held.items() if seen < stale]:
             del self._held[old]
-        return now - self._held.setdefault(key, now)
+        since = self._held.get(key, (now, now))[0]
+        self._held[key] = (since, now)
+        return now - since
 
     def follow(self, claim: _Claim, generation: int) -> None:
         """Keep the wait running when the save's own partial retry moves it to `generation`.
 
         A resend that queues a gave-up save at the tail also takes a new generation, and there the wait starts again.
         """
-        since = self._held.pop((claim.id, claim.generation), None)
-        if since is not None:
-            self._held[(claim.id, generation)] = since
+        sighted = self._held.pop((claim.id, claim.generation), None)
+        if sighted is not None:
+            self._held[(claim.id, generation)] = sighted
 
     def forget(self, claim: _Claim) -> None:
         """The save left the drainer applied or failed."""
@@ -2640,14 +2755,23 @@ class OpenReceipt:
     def settle(self, result: Any, error: BaseException | None, *, answered: bool) -> None:
         """Apply the end of the request to the receipt. `answered`: the caller has not left, and answers with it.
 
-        A commit ends the receipt as applied. A refusal that proves nothing committed ends it only when the caller
-        answers with that refusal (the kept input then stands for the save); after the caller left, the drainer's
-        replay under the same identity runs the save. Any other end leaves the row open with its commit unconfirmed,
-        so the replay settles through the save's claim and never writes twice.
+        A commit ends the receipt as applied, also one whose reply was lost. A refusal that proves nothing committed,
+        raised as an `OpError` or as a "CODE: reason" error, ends it only when the caller answers with that refusal
+        (the kept input then stands for the save); after the caller left, the drainer's replay under the same
+        identity runs the save. Any other end, and a commit that left parts unapplied, leaves the row open with its
+        commit unconfirmed, so the replay settles through the save's claim, names what it left out, and never
+        writes twice.
         """
-        if error is None:
+        from . import write_intake_kept
+        from .mutation_terminal import unapplied_projection
+
+        verdict = None if error is None else write_intake_kept.commit_answer(error)
+        if error is None and not (isinstance(result, Mapping)
+                                  and unapplied_projection(result.get("unapplied")) is not None):
             self._settle_applied(result)
-        elif isinstance(error, OpError) and error.details.get("committed") is False:
+        elif verdict is True:
+            self._settle_applied(saved_without_reply())
+        elif verdict is False:
             if answered:
                 self._withdraw()
         else:
@@ -2998,7 +3122,7 @@ class Admission:
     ) -> dict[str, Any] | None:
         if self.claim_only:
             if observed_open is not None or state in _OPEN_STATES or self._durable_claim(checked_at) is not None:
-                raise _receipt_unavailable(write=True)
+                raise _held_by_earlier_save()
             return None
         if during_admission:
             from .governance.principal import effective_principal
@@ -3015,9 +3139,8 @@ class Admission:
         except Exception as error:  # noqa: BLE001 - a known save never runs again
             log.warning("write intake answered a resend from its index", exc_info=True)
             if not self.principal.get("administrative_ingress"):
-                if during_admission:
-                    raise _scoped_retry_unavailable() from error
-                raise _receipt_unavailable(write=True) from None
+                # The read failed, so whose save it is stays unchecked: the call is retryable, never missing.
+                raise _scoped_retry_unavailable() from error
             return _index_answer(intake_id, state)
         if answer is not None and not during_admission:
             self._check_receipt_access()
@@ -3076,7 +3199,7 @@ class Admission:
                 row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
                 if not write_intake_access.exact_lookup_matches(conn, row, self.principal, scopes):
                     # The claim remains known even when none of its receipts can be released.
-                    raise _receipt_unavailable(write=True)
+                    raise _held_by_earlier_save()
             payload = conn.execute("SELECT outcome, error FROM intake WHERE seq = ?", (row["seq"],)).fetchone() \
                 if row["state"] in (APPLIED, FAILED) else None
         if row["state"] in _OPEN_STATES:
@@ -3680,7 +3803,10 @@ def _journal_queued(admission: Admission, intake_id: str, reason: str, started: 
 
 
 def _position(conn: sqlite3.Connection, seq: int, scopes: write_intake_access.Scopes) -> int | None:
-    """The open saves the reader can see that arrived up to `seq`. Logins take turns, so it bounds the wait."""
+    """Count visible open saves in arrival order up to and including this save.
+
+    Later saves from other logins can run first.
+    """
     if scopes is None:
         return conn.execute(
             "SELECT COUNT(*) FROM intake WHERE state IN (?, ?) AND seq <= ?", (*_OPEN_STATES, seq)
@@ -4361,9 +4487,13 @@ def stored_receipt_details_admitted(root: Path, who: RequestPrincipal) -> bool:
     from .governance import egress, lifecycle, policy
 
     exclusions = access.publication_policy_exclusions(root)
-    return (exclusions is not None and not exclusions[1]
-            and lifecycle.receipt_markers_absent(root, request_budget.checkpoint)
-            and egress.policy_empty_without_writer(root, policy.load(root))
+    if exclusions is None or exclusions[1] or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint):
+        return False
+    loaded = policy.load(root)
+    # The writer-free answer ignores collection routing, which an owner's file-mode vault keeps after its
+    # collections move to the store; the whole-vault gate adds the store-mode case, where the service binds a writer.
+    return ((egress.policy_empty_without_writer(root, loaded)
+             or egress.whole_vault_policy_empty(root, loaded, principal=who))
             and egress.unrestricted_content_access(root, who))
 
 
@@ -4595,7 +4725,8 @@ def declaration_changed_since(
 
 
 def _declaration_query(
-    vault_root: Path, seconds: float, sql: str, parameters: Sequence[Any], *, empty: tuple[Any, ...]
+    vault_root: Path, seconds: float, sql: str, parameters: Sequence[Any], *, empty: tuple[Any, ...],
+    all_rows: bool = False,
 ) -> tuple[Any, ...] | None:
     """The one row that `sql` answers within `seconds`, `empty` where no save was ever queued, None where it is
     unknown. The wait to open the store counts: the statement gets only the time that the open left, none at all
@@ -4610,7 +4741,8 @@ def _declaration_query(
                 return None
             conn.execute(f"PRAGMA busy_timeout={math.ceil(remaining * 1000)}")
             _limit_sqlite_work(conn, deadline)
-            row = tuple(conn.execute(sql, parameters).fetchone())
+            answer = conn.execute(sql, parameters)
+            row = tuple(tuple(found) for found in answer.fetchall()) if all_rows else tuple(answer.fetchone())
     except FileNotFoundError:
         row = empty
     except Exception:  # noqa: BLE001 - a queue that cannot be read is an unknown, never an empty one
@@ -4631,6 +4763,22 @@ def _receipt_unavailable(*, write: bool = False, lookup: bool = False) -> _Recei
         f"{retry} the reference. Only the login that sent a save can read it, and signing in again "
         "does not restore access. The local owner can also check it.",
         details={"committed": None} if write else None,
+    )
+
+
+def _held_by_earlier_save() -> _ReceiptUnavailable:
+    """A call whose identical save is already on record and whose outcome this call may not read: it runs nothing.
+
+    Neither caller checks which sign-in sent the earlier save, so the text names none. Only a dismissal of
+    that record lets the same save run again, so the remediation names it.
+    """
+    return _ReceiptUnavailable(
+        "SAVE_ALREADY_SENT", "an identical save is already on record and this call cannot read its outcome, "
+        "so this call did not run it again",
+        "Read the page to see whether it landed; a save still queued lands on its own. If it did not land, the "
+        "local owner can find it with `evermatter intake list` and dismiss it with "
+        "`evermatter intake dismiss <ref> --effect-checked`, then send it again.",
+        details={"committed": None},
     )
 
 
