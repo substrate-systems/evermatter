@@ -290,9 +290,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   Saving several notes in a row no longer pauses while your vault refreshes itself in the background\.
 
-- **One assistant\'s backlog no longer blocks yours**
+- **Assistants can take turns saving**
 
-  Your notes no longer wait behind every save another assistant has queued\, and when a failed save is redone\, your assistant hears the redo went through and checks nothing was left out\.
+  Assistants can take turns adding to your notes\, and your assistant can see when a later save writes to the same place as a failed save\.
 
 - **Recall stays quick while upkeep runs**
 
