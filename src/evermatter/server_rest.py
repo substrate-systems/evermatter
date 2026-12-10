@@ -680,7 +680,7 @@ def register_rest_facade(
                             try:
                                 result = await run_in_threadpool(invoke_bound, bound_principal, kwargs)
                             except cli_ops.OpError as exc:
-                                if not delivery.check_refusal:
+                                if not signed or not delivery.receipt:
                                     raise
                                 # A stored receipt's refusal needs the same wire checks as its successful reply.
                                 receipt_refusal, result = exc, None
@@ -781,6 +781,8 @@ def register_rest_facade(
                             await check_origin()
                             response = await run_in_threadpool(release, response)
                         except write_intake._ReceiptCountsUnavailable:
+                            if receipt_refusal is not None:
+                                return await refuse(authorization_request.AuthorizationContextUnavailable(), "OP_ERROR")
                             response = RestJSONResponse(cli_ops.envelope(
                                 True, data=write_intake.withhold_receipt_counts(result),
                             ))

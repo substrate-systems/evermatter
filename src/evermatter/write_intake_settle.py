@@ -353,7 +353,7 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
     principal = current_principal()
     caller = write_intake_redeem.access(vault_root, principal)
     # Check release for refusals and pending replies too, before learning whether the receipt exists.
-    write_intake.require_receipt_release(principal, check_refusal=True)
+    write_intake.require_receipt_release(principal)
     ref = write_intake.ref_for(intake_id)
     reason = why.strip()[:_WHY_CHARS]
     unresolved = write_intake_access.unresolved_effect_sql()

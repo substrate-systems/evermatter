@@ -4231,8 +4231,6 @@ class ReceiptDelivery:
     """Shared by a transport call and its worker thread until the reply can leave."""
 
     receipt: bool = False
-    #: A refusal from the command can also disclose an existing receipt.
-    check_refusal: bool = False
     admission: bool = False
     #: The vault and login key of a reply that accepts a new save whose admission check could not finish.
     #: The reply names only that save.
@@ -5195,12 +5193,11 @@ def _check_login(
         require_receipt_release(principal)
 
 
-def require_receipt_release(principal: RequestPrincipal | None, *, check_refusal: bool = False) -> None:
+def require_receipt_release(principal: RequestPrincipal | None) -> None:
     """Make the transport recheck authoritative login after a receipt reply is built."""
     delivery = _RECEIPT_DELIVERY.get()
     if delivery is not None and principal is not None and write_intake_access.needs_authoritative_release(principal):
         delivery.receipt = True
-        delivery.check_refusal |= check_refusal
 
 
 def _release_admission(principal: RequestPrincipal, *, unverified: tuple[Path, str] | None = None) -> None:

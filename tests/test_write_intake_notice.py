@@ -1318,5 +1318,5 @@ def test_an_identical_records_edit_closes_its_not_confirmed_row_with_no_second_c
 
     assert write_intake_settle.SECOND_COPY[0] not in json.dumps(reply), reply
     rows = test_write_intake._send(record, vault, {"action": "query", "collection": collection})["rows"]
-    assert [row["status"] for row in rows] == ["published"]
+    assert [row["status"] for row in rows] == ["published"], reply
     assert _not_confirmed(vault, sender) == []

@@ -747,11 +747,17 @@ async def test_signed_rest_withholds_a_settlement_refusal_after_issuer_failure(
 ) -> None:
     import json
 
-    from evermatter import auth_sessions, write_intake, write_intake_redeem, writer_lease
+    from evermatter import (
+        auth_sessions,
+        write_intake,
+        write_intake_kept,
+        write_intake_redeem,
+        writer_lease,
+    )
 
     identifier = "c" * 32
     ref = write_intake.ref_for(identifier)
-    prepare_outage = issuer_unreadable = seeded = False
+    prepare_outage = issuer_unreadable = seeded = marked_refusal = False
     revalidate = auth_sessions.origin_login_state_sync
     reaches = write_intake_redeem.reaches
     invoke = writer_lease.invoke_command
@@ -769,7 +775,11 @@ async def test_signed_rest_withholds_a_settlement_refusal_after_issuer_failure(
         return permitted
 
     def seed_and_settle(command, vault, *args, **kwargs):
-        nonlocal seeded
+        nonlocal seeded, issuer_unreadable
+        if marked_refusal:
+            write_intake.require_receipt_release(principal_module.effective_principal())
+            issuer_unreadable = True
+            raise write_intake_kept.held_read_first_refusal("Fixture note", ref=ref)
         if command.name == "triage_memory" and not seeded:
             caller = principal_module.effective_principal()
             with write_intake._write(vault, create=True) as database:
@@ -805,6 +815,11 @@ async def test_signed_rest_withholds_a_settlement_refusal_after_issuer_failure(
         missing = await settle(missing_ref)
         assert existing == missing
         assert missing["code"] == "AUTHORIZATION_SESSION_UNAVAILABLE"
+
+        # A regular receipt refusal can carry details even when it did not originate in settlement.
+        issuer_unreadable = False
+        marked_refusal = True
+        assert await settle(ref) == missing
 
 
 @pytest.mark.anyio
