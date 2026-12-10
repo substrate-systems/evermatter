@@ -109,7 +109,7 @@ The reply to an `upload` call SHALL lead with the outcome sentence "The file is 
 
 ### Requirement: A Source-bound send saves on arrival
 
-When a Source-bound ticket's send is held, the server SHALL save the held bytes under the ticket's principal, through the same command `save_source` runs, with the ticket's save arguments. The save SHALL run under a key derived from the ticket and SHALL never queue. The send's reply SHALL lead with one plain outcome sentence, and its marked diagnostics part SHALL name only the status and the Source's page, ref and `cite`. The stored hash SHALL stay in the `uploads.status` read.
+When a Source-bound ticket's send is held, the server SHALL save the held bytes under the ticket's principal, through the same command `save_source` runs, with the ticket's save arguments. The save SHALL run under a key derived from the ticket and SHALL never queue. The send's reply SHALL lead with one plain outcome sentence; its diagnostics part SHALL name only the status, the Source's page, ref and `cite`, and a reuse's `state`. The stored hash SHALL stay in the `uploads.status` read.
 
 #### Scenario: The send keeps the file
 
@@ -137,6 +137,21 @@ An arrival save SHALL answer "Saved <title>." with HTTP 201 when it committed, a
 - **WHEN** the arrival save's refusal reports `committed: true`
 - **THEN** the send answers "Saved <title>." with 201, never "Not saved"
 
+### Requirement: An arrival save of a file already saved names the earlier page
+
+When an arrival save finds the file's exact bytes kept by an earlier save, the send SHALL answer 201 "Already saved as <title>; this save's title and details were not added.", naming the earlier page by its own title. Its diagnostics SHALL name that page and ref with `state: already_stored`, and `uploads.status` SHALL read `saved` with that receipt. A withheld or unreadable reply SHALL take that page from the save's own stored result, never from a lookup by the file's bytes.
+
+#### Scenario: A second save of the same file
+
+- **WHEN** a second `save_source` sends bytes that an earlier Source keeps
+- **THEN** the line prints "Already saved as <the earlier title>; this save's title and details were not added." and exits 0
+- **AND** no page carries the second save's title
+
+#### Scenario: Its reply is withheld
+
+- **WHEN** that save's reply is withheld or cannot be read
+- **THEN** the send answers the same with 201, and `uploads.status` reads `saved` naming the earlier page, never `held` or `failed`
+
 ### Requirement: A failed Source save on arrival keeps the sent bytes redeemable
 
 When a Source-bound save on arrival is refused, the send's reply SHALL carry the refusal with HTTP 202 and the sent bytes SHALL stay redeemable. A refusal whose covered save kept its input SHALL name the kept save's ref and the redeem call; a refusal that kept no input SHALL carry the held `file`, which `save_source` redeems before the hold expires. Its leading sentence SHALL omit the refusal's code, which diagnostics carries with the saving step in `next`.
@@ -146,6 +161,15 @@ When a Source-bound save on arrival is refused, the send's reply SHALL carry the
 - **WHEN** the save on arrival is refused
 - **THEN** the send's reply names the refusal and either a kept save's ref and redeem call or the held `file`
 - **AND** redeeming the kept save, or `save_source` with that `file`, stores it
+
+### Requirement: A refused arrival save says held only while its hold lives
+
+A refused arrival save's reply SHALL say that the file is held, and name the redeem call, only while its hold is still there. With the hold gone, the reply SHALL say that whether the file was saved is not known yet, and name no redeem call.
+
+#### Scenario: The hold is already spent
+
+- **WHEN** an arrival save that wrote nothing is refused and its hold is gone
+- **THEN** the reply says whether it was saved is not known yet, with HTTP 202 and no redeem call
 
 ### Requirement: A save-bound reply's status is readable
 
@@ -163,7 +187,7 @@ The reply to an `upload` call SHALL carry a `status` name that cannot redeem the
 
 ### Requirement: The status settles a withheld arrival save without writing
 
-Once an arrival save has ended without a readable outcome, `uploads.status` SHALL read the save's stored result by its key and write nothing. A committed result SHALL read `saved` with its receipt. A save proven not committed SHALL read `held` with the redeem call while the hold lives. Every other case SHALL read `unknown`, never `failed`. The status record SHALL not outlive the key.
+Once an arrival save has ended without a readable outcome, `uploads.status` SHALL read the save's stored result by its key and write nothing. A committed result, or one that found the file already saved, SHALL read `saved` with its receipt. A save proven not committed SHALL read `held` with the redeem call while the hold lives. Every other case SHALL read `unknown`, never `failed`. The status record SHALL not outlive the key.
 
 #### Scenario: The receipt arrives after a withheld reply
 

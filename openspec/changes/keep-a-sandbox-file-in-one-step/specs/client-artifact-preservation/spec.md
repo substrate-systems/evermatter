@@ -162,13 +162,18 @@ A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-Sta
 
 ### Requirement: The send's HTTP status is its exit signal
 
-A save-bound send SHALL answer 201 only when its save committed, 202 when the bytes are held but the save was refused or its outcome is uncertain, and 4xx or 5xx when nothing was kept. Every such answer SHALL carry one JSON object that leads with `outcome`. The one-request answer SHALL carry no `Exomem-Upload-State` header. The line SHALL exit 0 only on 201.
+A save-bound send SHALL answer 201 only when its save committed or found the file already saved, 202 when the bytes are held but the save was refused or its outcome is uncertain, and 4xx or 5xx when nothing was kept. Every such answer SHALL carry one JSON object that leads with `outcome`. The one-request answer SHALL carry no `Exomem-Upload-State` header. The line SHALL exit 0 only on 201.
 
 #### Scenario: A committed save
 
 - **WHEN** a one-request arrival save commits
 - **THEN** the answer is 201 with a JSON body whose `outcome` says it was saved, and the line exits 0
 - **AND** the line prints that sentence, then one diagnostics line that names the status and the saved file's page or `cite`, with no hash, size or warnings
+
+#### Scenario: A file an earlier save keeps
+
+- **WHEN** a one-request arrival save finds the file's exact bytes already saved
+- **THEN** the answer is 201 with a JSON body whose `outcome` says the file was already saved, and the line exits 0
 
 #### Scenario: A refused save keeps the bytes
 
