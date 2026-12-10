@@ -1601,12 +1601,16 @@ def test_projection_stops_when_the_next_lead_plus_the_guard_reserve_no_longer_fi
         return source
 
     monkeypatch.setattr(context_task, "project_source", one_second_projection)
-    packet, _ = _activate_within(vault, 3.5, turn=turn, max_chars=8000)
+    packet, budget = _activate_within(vault, 3.5, turn=turn, max_chars=8000)
     task = packet["task_context"]
 
     assert len(task["candidates"]) == 2
     assert task["state"] == "partial"
     assert {"role": "task_context", "reason": "budget"} in task["missing"]
+    # A time cut, not a size cut: the reply must not tell the agent to ask again with a larger max_chars.
+    assert context_task.PROJECTION_STAGE in budget.truncated
+    assert any("ran out of time" in limit for limit in packet["limits"])
+    assert not any("max_chars" in limit for limit in packet["limits"])
 
 
 @pytest.mark.parametrize("method_backed, expected", [(False, 2), (True, 1)], ids=["light", "method_backed"])

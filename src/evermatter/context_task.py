@@ -271,6 +271,8 @@ def _deadline_check() -> None:
 
 #: Every request-budget stage of task discovery is named under this prefix, from the whole lane down to its links.
 DISCOVERY_STAGE_PREFIX = "working_set.task_context"
+#: The stage that projects each found lead; a discovery stage, so `Reach.gap` reads a stop in it as a deadline.
+PROJECTION_STAGE = f"{DISCOVERY_STAGE_PREFIX}_projection"
 #: The final guard's recheck of the served task sources, named when the call's deadline stops it.
 GUARD_STAGE = f"{DISCOVERY_STAGE_PREFIX}_guard"
 
@@ -287,6 +289,9 @@ class Reach:
 
     paths: set[str] = field(default_factory=set)
     stopped: str | None = None
+    # The call's own budget, taken when the call builds its Reach: a stage hold (`request_budget.leaving`) binds a
+    # child budget with its own record, and the positions stage runs inside one, so `current()` would miss a cut.
+    budget: request_budget.RequestBudget | None = field(default_factory=request_budget.current)
 
     def stop(self, reason: str) -> None:
         if self.stopped is None:
@@ -295,7 +300,7 @@ class Reach:
     def gap(self) -> str | None:
         if self.stopped is not None:
             return self.stopped
-        budget = request_budget.current()
+        budget = self.budget
         cut = budget is not None and any(
             stage.startswith(DISCOVERY_STAGE_PREFIX) for stage in (*budget.skipped, *budget.truncated)
         )
@@ -313,8 +318,8 @@ def _serve_until_the_call_deadline() -> None:
     The guard rechecks only leads already found, so a nearer activation deadline must not drop them. The stages
     before it may run to the call's deadline, so it gets one stage reserve beyond it, within the time between
     the request budget and the client's own timeout. On a starved host it once kept rechecking leads 12-32 s
-    past the deadline, and the packet missed a 60 s client timeout. `guarded` withholds the task context when
-    this stops it, as any failed recheck does, and names the stage.
+    past the deadline, and the packet missed a 60 s client timeout. When this stops it, `guarded` serves the leads
+    it already rechecked and names the stage.
     """
     if request_budget.request_overrun() > request_budget.ACTIVATION_STAGE_RESERVE_SECONDS:
         raise TaskDeadline("the call's deadline arrived while the served task sources were rechecked")
@@ -337,8 +342,14 @@ def _recorded_projection_cost(root: Path, caller: Any) -> float:
     return float(store.get(("task_context_projection_cost", str(root), caller.binding), 0.0))
 
 
+def _guard_ceiling() -> float:
+    """The most a guard reserve may hold, from the budget bound now: read it on the call's budget, before a hold."""
+    return max(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS, request_budget.task_context_reserve())
+
+
 def _guard_reserve(
     root: Path, caller: Any, paths: Collection[str], method_paths: Collection[str], *, full_cost: float,
+    ceiling: float | None = None,
 ) -> float:
     """Seconds held for the final guard over `paths`, before the caller's own deadline."""
     distinct = set(paths)
@@ -351,7 +362,7 @@ def _guard_reserve(
         + full * full_cost
         + light * request_budget.GUARD_LIGHT_RECHECK_SECONDS
     )
-    ceiling = max(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS, request_budget.task_context_reserve())
+    ceiling = _guard_ceiling() if ceiling is None else ceiling
     return min(max(reserve, request_budget.ACTIVATION_STAGE_RESERVE_SECONDS), ceiling)
 
 
@@ -930,12 +941,11 @@ def compile_context(
     sources: dict[str, SourceProjection | None] = {}
     projected = 0
     projection_seconds = 0.0
-    sources_before = len(sources)
     revalidate_started = time.monotonic()
     with find_types.timing_span(timings, "working_set.methods"):
         reset, rechecked_short = _revalidate(root, held, caller, sources)
     projection_seconds += time.monotonic() - revalidate_started
-    projected += len(sources) - sources_before
+    projected += len(sources)
     block = empty(reset=reset)
     if rechecked_short:
         # The deadline stopped the recheck of held methods: they stay held, and the next call rechecks them.
@@ -958,6 +968,9 @@ def compile_context(
         _add_missing(block, "budget")
         block["state"] = "partial"
         return block
+    # Read once on the call's budget: inside the completion hold below, the bound child's shorter budget would
+    # shrink the cap, and the declared-method top-up would never fire when time is short.
+    guard_ceiling = _guard_ceiling()
     completion_holds = ExitStack()
     try:
         try:
@@ -989,10 +1002,15 @@ def compile_context(
                 mean_projection = projection_seconds / projected
                 lead_paths = {item["source_ref"] for item in candidates}
                 lead_paths.add(candidate["source_ref"])
-                reserve = _guard_reserve(root, caller, lead_paths, set(methods_by_source), full_cost=mean_projection)
+                reserve = _guard_reserve(
+                    root, caller, lead_paths, set(methods_by_source), full_cost=mean_projection, ceiling=guard_ceiling,
+                )
                 budget = request_budget.current()
                 if budget is not None and not budget.can_afford(mean_projection + reserve):
-                    # The leads already projected are complete; the next one would leave the guard no time.
+                    # The leads already projected are complete; the next one would leave the guard no time. It is a
+                    # time cut like the deadline's, so the request budget records it: the reply says time ran out,
+                    # and the positions read it, rather than a lead that did not fit the size limit.
+                    working_set.note_stopped(PROJECTION_STAGE)
                     _add_missing(block, "budget")
                     break
             if candidate.pop("routed", False):
@@ -1000,7 +1018,7 @@ def compile_context(
             cache_hit = candidate["source_ref"] in sources
             started = time.monotonic()
             try:
-                with find_types.timing_span(timings, "working_set.task_context_projection"):
+                with find_types.timing_span(timings, PROJECTION_STAGE):
                     source = project_source(root, candidate["source_ref"], caller, cache=sources)
             except TaskDeadline:
                 # The leads already projected are complete; the rest stay unread and the block says so.
@@ -1051,7 +1069,7 @@ def compile_context(
         projection_cost = projection_seconds / projected if projected else 0.0
         completion_reserve = _guard_reserve(
             root, caller, {item["source_ref"] for item in candidates}, set(methods_by_source),
-            full_cost=projection_cost,
+            full_cost=projection_cost, ceiling=guard_ceiling,
         )
         completion_holds.enter_context(request_budget.leaving(completion_reserve))
         if len(candidates) > 1 and full_source_access(root, caller):
@@ -1065,7 +1083,7 @@ def compile_context(
         declared_by_lead, cut_short, resolver_cold = _declared_methods(root, caller, candidates, sources, methods_by_source)
         declared_reserve = _guard_reserve(
             root, caller, {item["source_ref"] for item in candidates} | set(methods_by_source), set(methods_by_source),
-            full_cost=projection_cost,
+            full_cost=projection_cost, ceiling=guard_ceiling,
         )
         if declared_reserve > completion_reserve:
             completion_holds.enter_context(request_budget.leaving(declared_reserve - completion_reserve))
