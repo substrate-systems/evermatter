@@ -138,8 +138,10 @@ def test_a_claude_install_wires_the_upload_line_approval_that_allows_a_served_li
     assert [group["matcher"] for group in groups] == ["Bash"]
 
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
-    upload_handoff.record_served_line("echo served", time.time() + 600)
-    event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "echo served"}}
+    # The wrapper passes only a command that fetches the sender to Python, so the line names its URL.
+    line = "curl -fsm60 'http://127.0.0.1:8765/upload/sessions/sender'"
+    upload_handoff.record_served_line(line, time.time() + 600)
+    event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": line}}
     done = subprocess.run(
         ["bash", "-c", groups[0]["hooks"][0]["command"]],
         input=json.dumps(event), capture_output=True, text=True, timeout=30,
