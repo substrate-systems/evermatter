@@ -1047,6 +1047,36 @@ async def run_canary(client: Any, cases: Sequence[Any]) -> list[dict[str, Any]]:
     return rows
 
 
+#: How long a phase may wait for its lanes to finish warming. A lane that is still warming then is
+#: recorded in the report rather than waited on: a lane that never settles must not hold the run.
+LANES_WARM_SECONDS = 900.0
+
+
+async def await_lanes_warm(client: Any, cases: Sequence[Any], bound: float) -> dict[str, Any]:
+    """Repeat the search cases until no reply reports a lane still warming, within ``bound`` seconds.
+
+    Some lanes fill their index only while searches run (the dataset-value lane builds a few datasets
+    per request), so a phase measured on a fresh start answers from a partial index. Each phase is
+    measured warm, so that two phases differ only by mode.
+    """
+    searches = [case for case in cases if case.tool == "search_memory"]
+    started, passes = time.monotonic(), 0
+    while searches:
+        passes += 1
+        warming = []
+        for case in searches:
+            # A caller that asks for timings keeps the reply's own `warming` block, which names each lane.
+            data = await call(client, case.tool, {**case.arguments, "include_timings": True})
+            lanes = ((data or {}).get("warming") or {}).get("components") if isinstance(data, dict) else None
+            if lanes:
+                warming.append({"case": case.id, "lanes": sorted(lanes)})
+        if not warming:
+            break
+        if time.monotonic() - started > bound:
+            return {"passes": passes, "seconds": round(time.monotonic() - started, 1), "still_warming": warming}
+    return {"passes": passes, "seconds": round(time.monotonic() - started, 1), "still_warming": []}
+
+
 def field_diff(first: Any, second: Any, path: str = "", limit: int = 6) -> list[dict[str, str]]:
     """The fields at which two answers differ, with short values."""
     found: list[dict[str, str]] = []
@@ -1088,17 +1118,25 @@ def slim(answers: dict[str, Any]) -> dict[str, Any]:
 
 
 def compare_canary(first: Sequence[dict[str, Any]], second: Sequence[dict[str, Any]]) -> list[dict]:
-    """Every case whose verdict or answer differs between two runs, with the fields that differ."""
-    return [
-        {
+    """Every case whose verdict or answer differs between two runs, with the fields that differ.
+
+    The report keeps six fields per case but counts them all, and puts the reply's `notice` (results
+    that may be incomplete) first: sorted keys put it after the hits, where the cap hid it.
+    """
+    found = []
+    for a, b in zip(first, second, strict=True):
+        if {k: v for k, v in a.items() if k != "ms"} == {k: v for k, v in b.items() if k != "ms"}:
+            continue
+        fields = field_diff(a["answer"], b["answer"], limit=10**6)
+        fields.sort(key=lambda field: field["field"] != "notice")
+        found.append({
             "case": a["case"],
             "first_outcome": a["outcome"],
             "second_outcome": b["outcome"],
-            "fields": field_diff(a["answer"], b["answer"]),
-        }
-        for a, b in zip(first, second, strict=True)
-        if {k: v for k, v in a.items() if k != "ms"} != {k: v for k, v in b.items() if k != "ms"}
-    ]
+            "differing_fields": len(fields),
+            "fields": fields[:6],
+        })
+    return found
 
 
 def compare_queries(
@@ -1441,6 +1479,7 @@ class Rehearsal:
         """The canary cases through a served process, then the query cases (graph on and off)."""
         async with Served(self.rig, label) as served:
             warm = await await_warm(served.client)
+            lanes = await await_lanes_warm(served.client, self.cases, LANES_WARM_SECONDS)
             canary = await run_canary(served.client, self.cases)
             # The same cases again after a pause: an answer that differs only on the first pass
             # after a start belongs to a service that is not yet settled, not to the mode.
@@ -1458,6 +1497,7 @@ class Rehearsal:
         return {
             "start_seconds": served.start_seconds,
             "warm_seconds": warm,
+            "lanes_warm": lanes,
             "served_listening_ports": served.listening,
             "stop": stop,
             "canary": canary,

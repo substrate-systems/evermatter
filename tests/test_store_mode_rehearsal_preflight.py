@@ -247,3 +247,19 @@ def test_a_stderr_line_ahead_of_a_refusal_does_not_hide_its_code(layout, setting
 
     assert answer["code"] == "VAULT_STORE_RELEASE_NOTHING_HELD"
     assert answer["_exit"] == 1
+
+
+# --- Comparing answers ------------------------------------------------------------------------
+
+
+def test_a_canary_difference_counts_every_field_and_leads_with_the_notice():
+    """Defect: one inserted hit shifted every later hit, and the six-field cap hid the notice that said why."""
+    hit = {"id": "a", "path": "a.md", "ref": "r", "title": "A", "type": "note", "updated": "1"}
+    other = {"id": None, "path": "b.json", "ref": None, "title": "B", "type": "dataset", "updated": "2"}
+    first = {"hits": [hit, hit, hit], "notice": "results may be incomplete"}
+    second = {"hits": [hit, other, hit]}
+    row = {"case": "c", "outcome": "ok", "ms": 1}
+    [found] = rehearsal.compare_canary([{**row, "answer": first}], [{**row, "answer": second}])
+    assert found["differing_fields"] == 7
+    assert [field["field"] for field in found["fields"]][0] == "notice"
+    assert len(found["fields"]) == 6
