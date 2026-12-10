@@ -15,7 +15,6 @@ from typing import Any
 
 import mcp_types
 import pytest
-import yaml
 from fastmcp import Client, FastMCP
 from mcp.shared.exceptions import MCPError
 from pydantic import TypeAdapter
@@ -85,13 +84,20 @@ def test_every_file_a_client_reads_matches_the_digest_and_size_it_was_told(trip_
         assert resource["size"] == len(data)
 
 
-def test_the_listed_frontmatter_is_the_served_pages_frontmatter_field_by_field(trip_vault):
+def test_the_listed_frontmatter_is_the_served_pages_frontmatter_as_a_yaml_1_2_client_reads_it(trip_vault):
+    # A client reads the served bytes by YAML 1.2, where an unquoted timestamp and `yes` stay strings; a YAML 1.1 reading
+    # listed them as a datetime and a boolean, and the client refused the skill.
+    _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\nlicense: MIT\n"
+           "updated: 2026-12-09T09:48:41Z\nshared: yes\n---\n\n# Plan a trip\n\n1. Pack.\n")
+    _refresh(trip_vault)
+
     entry = _entry(trip_vault, "plan-a-trip")
 
     page = _bytes(trip_vault, "skill://plan-a-trip/SKILL.md").decode()
-    served_frontmatter = yaml.safe_load(page.split("---\n")[1])
-
-    assert entry["frontmatter"] == served_frontmatter == {"name": "plan-a-trip", "description": DESCRIPTION, "license": "MIT"}
+    assert page.startswith("---\nname: plan-a-trip\n")
+    assert entry["frontmatter"] == {
+        "name": "plan-a-trip", "description": DESCRIPTION, "license": "MIT", "updated": "2026-12-09T09:48:41Z", "shared": "yes",
+    }
 
 
 def test_a_served_skill_page_ends_with_the_follow_text_and_names_the_linked_skill_from_this_server(trip_vault):

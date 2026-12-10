@@ -17,6 +17,7 @@ import binascii
 import hashlib
 import json
 import mimetypes
+import re
 import threading
 import time
 from collections import Counter
@@ -27,6 +28,7 @@ from typing import Any, NamedTuple
 from urllib.parse import quote
 
 import anyio
+import yaml
 from fastmcp import FastMCP
 from fastmcp.exceptions import NotFoundError
 from fastmcp.resources import ResourceContent, ResourceResult
@@ -252,8 +254,45 @@ def _trailer(root: Path, offer: _Offer, skill: _Skill, body: str) -> str:
     return "\n\n" + "\n".join(lines) + "\n"
 
 
+class _CoreSchemaLoader(yaml.SafeLoader):
+    """Reads frontmatter as the client does, by YAML 1.2's core schema: no timestamps, and only `true` and `false` are
+    booleans. PyYAML reads YAML 1.1, so `updated: 2026-12-09T09:48:41Z` would list as a datetime's ISO text with
+    `+00:00` and `ok: yes` as true, and the client, which reads the served bytes as strings, refuses the skill."""
+
+
+# The core schema's own tags and patterns (YAML 1.2.2, section 10.3.2): a closed set the specification fixes.
+_CoreSchemaLoader.yaml_implicit_resolvers = {}
+for _tag, _pattern, _first in (
+    ("null", r"~|null|Null|NULL|", [*"~nN", ""]),
+    ("bool", r"true|True|TRUE|false|False|FALSE", [*"tTfF"]),
+    ("int", r"[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+", [*"-+0123456789"]),
+    ("float", r"[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)",
+     [*"-+.0123456789"]),
+):
+    _CoreSchemaLoader.add_implicit_resolver(f"tag:yaml.org,2002:{_tag}", re.compile(f"^(?:{_pattern})$"), _first)
+
+
+def _core_int(loader: _CoreSchemaLoader, node: yaml.ScalarNode) -> int:
+    # PyYAML's own constructor reads a leading zero as octal and cannot read `0o`; YAML 1.2 reads `017` as 17.
+    text = loader.construct_scalar(node)
+    if text.startswith(("0o", "0x")):
+        return int(text[2:], 8 if text[1] == "o" else 16)
+    return int(text)
+
+
+_CoreSchemaLoader.add_constructor("tag:yaml.org,2002:int", _core_int)
+
+
+def _listed_frontmatter(frontmatter_text: str | None) -> dict[str, Any] | None:
+    try:
+        loaded = yaml.load(frontmatter_text or "", Loader=_CoreSchemaLoader)  # noqa: S506 - SafeLoader's constructors
+    except yaml.YAMLError:
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
 def _json_safe(value: Any) -> Any:
-    """A frontmatter value as JSON carries it; a date is its ISO text, as a YAML 1.2 reader reads an unquoted date."""
+    """A frontmatter value as JSON carries it; an explicitly tagged date is its ISO text."""
     return json.loads(json.dumps(value, default=lambda item: item.isoformat() if hasattr(item, "isoformat") else str(item)))
 
 
@@ -263,9 +302,10 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
     if page is None:
         return None
     page = scrubber.scrub_text(page)[0]
-    frontmatter, body, _ = vault.parse_frontmatter(page)
+    _, body, frontmatter_text = vault.parse_frontmatter(page)
     # The client compares the served frontmatter with the listed one field by field, so the list is read from the served bytes.
-    if frontmatter.get("name") != skill.name or not isinstance(frontmatter.get("description"), str):
+    frontmatter = _listed_frontmatter(frontmatter_text)
+    if frontmatter is None or frontmatter.get("name") != skill.name or not isinstance(frontmatter.get("description"), str):
         return None
     data = (page + _trailer(root, offer, skill, body)).encode("utf-8")
     resources = [{"uri": uri(skill.name), "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "size": len(data)}]
