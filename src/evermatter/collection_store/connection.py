@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import request_budget
+from .. import request_budget, stack_sites
 from . import schema
 
 if TYPE_CHECKING:
@@ -48,19 +48,17 @@ UNSUPPORTED_WRITERS = (
 )
 
 
-def _transaction_owner() -> str | None:
-    """The code that opened the transaction in progress, for the release cache's log of why it dropped.
+# Only shipped caller names belong in the log. This module carries the call rather than opening it.
+_TRANSACTION_PLUMBING = frozenset({__name__})
 
-    The caller's module and function, found past this module and `contextlib`'s wrapper: a fixed set of code
-    sites that names no path, title or principal. A transaction that opens no caller frame has no owner.
-    """
-    frame = sys._getframe(1)
-    # Skips this module's frames and `contextlib`'s wrapper: the two modules between the caller and here.
-    while frame is not None and frame.f_globals.get("__name__") in (__name__, contextmanager.__module__):
-        frame = frame.f_back
-    if frame is None:
+
+def _transaction_owner() -> str | None:
+    """The package call site that opened the transaction, when it can be inspected."""
+    try:
+        site = stack_sites.caller_site(sys._getframe(), skip_modules=_TRANSACTION_PLUMBING, module_prefix="evermatter.")
+    except Exception:  # noqa: BLE001 - a runtime may refuse frame inspection
         return None
-    return f"{frame.f_globals.get('__name__', '?').rpartition('.')[2]}.{frame.f_code.co_qualname}"
+    return None if site == "unknown" else site.removeprefix("evermatter.")
 
 
 class _StoreConnection(sqlite3.Connection):
@@ -471,6 +469,7 @@ class WriterConnection:
         from sqlalchemy.exc import DBAPIError
 
         self.require_write_authority(allow_diverged=resolve_divergence)
+        owner = _transaction_owner()
         from .. import write_intake
 
         # The store's commit gate: a queued save's replay records that it reached its commit first.
@@ -481,7 +480,7 @@ class WriterConnection:
             self.core.begin()
         except DBAPIError as error:
             raise error.orig from error
-        cache.begin(collection_free=collection_free, owner=_transaction_owner())
+        cache.begin(collection_free=collection_free, owner=owner)
         self._owns_transaction = True
         try:
             yield self.connection

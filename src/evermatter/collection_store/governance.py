@@ -1306,7 +1306,7 @@ class ReleaseCache:
                 # total_changes does not rewind on ROLLBACK. An unknown transaction
                 # stays non-reusable until its owner leaves that transaction.
                 self.unmanaged = self.conn.in_transaction and (changed or self.unmanaged)
-                self.last_drop = self._moved(self._stamp(), "outside a transaction")
+                self.last_drop = self._moved(self._stamp(), "outside a managed transaction")
                 self.clear()
 
     def _moved(self, stamp, where):
