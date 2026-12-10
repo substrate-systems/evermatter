@@ -2610,13 +2610,14 @@ def publish_generic_bytes(
     expected_sha256: str | None = None,
     identities: IdentityCatalogue | None = None,
     before_install: Callable[[], None] | None = None,
+    exact_leaf: bool = False,
 ) -> held_fs.StableIdentity:
-    """Publish one ordinary file through a retained parent and exact leaf CAS.
+    """Publish one ordinary file through a retained parent and leaf CAS.
 
     ``expected_identity=None`` is create-only.  Callers replacing a file must
     first acquire it through :func:`inspect_generic_file` and provide that
-    exact identity; an appearance, disappearance, alias, or link-count change
-    between planning and publication is refused.
+    exact identity. With ``exact_leaf``, replacement also requires the stored
+    name to match the requested leaf, even where lookups ignore case.
     """
 
     if not isinstance(data, bytes):
@@ -2663,6 +2664,14 @@ def publish_generic_bytes(
                 elif expected_identity is not None:
                     raise ReservedPathLeafError("IDENTITY_CHANGED")
 
+                def require_exact_leaf(file: held_fs.HeldFile) -> None:
+                    observed = filesystem.relative_spelling(file)
+                    if not observed.ok:
+                        code = observed.error.code if observed.error is not None else "IO_REFUSED"
+                        raise ReservedPathLeafError(code)
+                    if observed.require().rpartition("/")[2] != leaf:
+                        raise ReservedPathLeafError("DESTINATION_ALIAS")
+
                 _require_current_generic_directory(filesystem, parent)
                 published = held_fs.publish_bytes(
                     filesystem,
@@ -2671,6 +2680,7 @@ def publish_generic_bytes(
                     data,
                     expected_identity=expected_identity,
                     expected_sha256=expected_sha256,
+                    validate_existing=require_exact_leaf if exact_leaf else None,
                     before_install=before_install,
                 )
                 if not published.ok:

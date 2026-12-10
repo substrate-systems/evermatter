@@ -57,17 +57,25 @@ SKILL_FILE_NAME = "SKILL.md"
 _ROOT_KEYS = frozenset({"pack_format", "id", "version", "title", "description", "parts", "capabilities"})  # nosemgrep: ep-word-set -- the keys of pack format 1.
 _PART_KEYS = frozenset({"id", "kind", "file", "path", "registry"})  # nosemgrep: ep-word-set -- the keys of a part in pack format 1.
 _CAPABILITY_KEYS = frozenset({"id", "description", "optional", "used_by", "without_it"})  # nosemgrep: ep-word-set -- the keys of a capability in pack format 1.
-#: A semantic version (semver.org): the form is the spec's own grammar.
-SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+# SemVer 2.0.0 fixes an ASCII grammar. Its numeric core and prerelease identifiers exclude leading zeroes.
+_SEMVER_NUMBER = r"(?:0|[1-9][0-9]*)"
+_SEMVER_PRERELEASE = rf"(?:{_SEMVER_NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_SEMVER_BUILD = r"[0-9A-Za-z-]+"
+SEMVER = re.compile(
+    rf"{_SEMVER_NUMBER}\.{_SEMVER_NUMBER}\.{_SEMVER_NUMBER}"
+    rf"(?:-{_SEMVER_PRERELEASE}(?:\.{_SEMVER_PRERELEASE})*)?"
+    rf"(?:\+{_SEMVER_BUILD}(?:\.{_SEMVER_BUILD})*)?"
+)
 
 
 def is_higher(version: str, than: str) -> bool:
     """Whether ``version`` has higher precedence than ``than`` under semver.org section 11; build metadata never counts."""
-    def key(text: str) -> tuple[tuple[int, ...], bool, tuple[tuple[int, int | str], ...]]:
+    def key(text: str) -> tuple[tuple[tuple[int, str], ...], bool, tuple[tuple[bool, int, str], ...]]:
         core, _, rest = text.partition("+")[0].partition("-")
-        # A release outranks a prerelease of the same core; prerelease identifiers compare number-wise, then by text, and a number is lower than text.
-        identifiers = tuple((0, int(item)) if item.isdigit() else (1, item) for item in rest.split(".")) if rest else ()
-        return tuple(int(item) for item in core.split(".")), not rest, identifiers
+        # Valid numbers have no leading zeroes, so length and lexical order compare them without a conversion limit.
+        numbers = tuple((len(item), item) for item in core.split("."))
+        identifiers = tuple((False, len(item), item) if item.isdigit() else (True, 0, item) for item in rest.split(".")) if rest else ()
+        return numbers, not rest, identifiers
 
     return key(version) > key(than)
 

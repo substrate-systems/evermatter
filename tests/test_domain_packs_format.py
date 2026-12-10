@@ -89,10 +89,18 @@ def test_another_pack_format_is_refused_with_the_one_to_write():
     assert error.code == "PACK_FORMAT_UNSUPPORTED" and "pack_format: 1" in error.fix
 
 
-def test_a_version_that_is_not_semantic_is_refused():
-    error = refused(edited(files_of(), "pack.yaml", "version: 1.0.0", "version: one"))
+@pytest.mark.parametrize("version", ["one", "01.2.3", "1.2.3-01", "1.2.3-rc..1", "1.2.3+build.", "1.２.3"])
+def test_a_version_that_is_not_semantic_is_refused(version):
+    error = refused(edited(files_of(), "pack.yaml", "version: 1.0.0", f"version: {version}"))
 
     assert error.code == "PACK_MANIFEST_INVALID" and "1.0.0" in error.fix
+
+
+def test_semantic_version_allows_mixed_prerelease_labels_and_zero_padded_build_labels():
+    version = "0.2.3-01beta.0+build.001"
+    pack = pack_format.parse(edited(files_of(), "pack.yaml", "version: 1.0.0", f"version: {version}"))
+
+    assert pack.version == version
 
 
 def test_a_pack_id_must_be_a_slug():

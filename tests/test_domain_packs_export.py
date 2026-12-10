@@ -561,6 +561,8 @@ def test_export_refuses_an_oversized_skill_before_parsing_its_text(vault):
 
 def test_export_command_keeps_an_unreadable_manifest_bounded_and_its_refusal_uniform(vault, tmp_path, monkeypatch):
     installed_notes(vault, tmp_path)
+    # Finish indexing from the install before observing reads from the export.
+    _drain_background_threads()
     page = vault / NOTES_PAGE
     manifest = page.read_bytes()
     page.write_bytes(manifest + b"Note.\n" * (pack_format.MAX_PART_BYTES // 6))
@@ -639,6 +641,57 @@ def test_invalid_export_metadata_returns_a_structured_refusal_without_reopening_
     assert error.value.code == code
     assert not full_reads
     assert not any((vault / EXPORT_ZIP).parent.glob("*.zip"))
+
+
+def test_export_rejects_a_fullwidth_version_without_replacing_the_ascii_zip(vault):
+    write_skill(vault, "note-keeper", "Keep a small note.", "Keep the note ready.")
+    identify_owner(vault)
+    command = next(item for item in commands.product_commands_for("mcp") if item.name == "manage_packs")
+    selection = {"version": "2.0.0", "title": "Note pack", "description": "Keep small notes.", "skills": [SKILL_PAGE]}
+
+    with request_scope(owner_principal(surface="mcp")):
+        published = writer_lease.invoke_command(command, vault, action="export", pack="note-pack", selection=selection)
+        assert published["written"] is True
+        path = vault / published["path"]
+        original = path.read_bytes()
+        with pytest.raises(OpError) as refusal:
+            writer_lease.invoke_command(command, vault, action="export", pack="note-pack",
+                                        selection={**selection, "version": "２.０.０", "description": "Keep a longer note."})
+
+    assert refusal.value.code == "PACK_MANIFEST_INVALID"
+    assert path.name == "note-pack-2.0.0.zip"
+    assert path.read_bytes() == original
+
+
+@pytest.mark.skipif(os.name != "posix", reason="emulate a case-insensitive filesystem through the POSIX adapter")
+def test_export_preserves_a_differently_cased_zip_on_a_case_insensitive_filesystem(vault, monkeypatch):
+    from evermatter import _held_fs_posix
+
+    write_skill(vault, "note-keeper", "Keep a small note.", "Keep the note ready.")
+    identify_owner(vault)
+    published = export(vault, collections=[], version="2.0.0-RC")
+    assert published["written"] is True
+    path = vault / published["path"]
+    original = path.read_bytes()
+    open_leaf, rename = _held_fs_posix.PosixHeldFilesystem.file, _held_fs_posix.PosixHeldFilesystem.rename
+
+    def physical_leaf(leaf):
+        return path.name if leaf == path.name.lower() else leaf
+
+    def open_case_insensitively(filesystem, parent, leaf, **options):
+        return open_leaf(filesystem, parent, physical_leaf(leaf), **options)
+
+    def rename_case_insensitively(filesystem, source, parent, leaf, **options):
+        return rename(filesystem, source, parent, physical_leaf(leaf), **options)
+
+    monkeypatch.setattr(_held_fs_posix.PosixHeldFilesystem, "file", open_case_insensitively)
+    monkeypatch.setattr(_held_fs_posix.PosixHeldFilesystem, "rename", rename_case_insensitively)
+    with pytest.raises(PackError, match="different spelling") as refusal:
+        export(vault, collections=[], version="2.0.0-rc", description="Keep a longer note.")
+
+    assert refusal.value.code == "PACK_EXPORT_WRITE_FAILED"
+    assert path.read_bytes() == original
+    assert not path.with_name(path.name.lower()).exists()
 
 
 def test_export_reads_a_collection_manifest_from_one_bounded_snapshot(vault, tmp_path, monkeypatch):

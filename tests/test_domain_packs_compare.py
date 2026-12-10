@@ -52,6 +52,8 @@ def test_two_spellings_of_one_text_count_as_the_pack_not_changing_it():
     ("2.0.0", "2.0.0-rc.1", True),
     ("2.0.0-rc.2", "2.0.0-rc.10", False),
     ("1.0.0+later", "1.0.0", False),
+    pytest.param("9" * 4301 + ".0.0", "2.0.0", True, id="long-core-number"),
+    pytest.param("2.0.0-rc." + "9" * 4301, "2.0.0-rc.3", True, id="long-prerelease-number"),
 ])
 def test_only_a_higher_version_by_semver_precedence_upgrades(version, than, higher):
     assert is_higher(version, than) is higher
