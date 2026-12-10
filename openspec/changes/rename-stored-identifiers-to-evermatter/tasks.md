@@ -33,7 +33,7 @@
 
 - [x] 6.1 Keep the exomem.io/ label and annotation domain, and the release.exomem.io API group, and record why in D7. New keys join exomem.io/.
 - [x] 6.2 Move the image provenance assets to evermatter-image-*, with release recovery reading both prefixes. Keep the exomem-platform release and the installed host unit names, and record why in D7.
-  - [ ] 6.2.1 Move the product and executor metrics to `evermatter_*`: the metrics snapshot restores old names to new ones, and the executor's alert rules read both names for one release. Keep the four `exomem_hosted_scheduler_*` names until a schedules v2.
+  - [x] 6.2.1 Move the product and executor metrics to `evermatter_*`: the metrics snapshot restores old names to new ones, and the executor's alert rules read both names for one release. Keep the four `exomem_hosted_scheduler_*` names until a schedules v2.
   - [x] 6.2.2 Accept both image-family predicate types in the release verifier, the admission policies and the chart profile, and keep the signer on the old type.
   - [ ] 6.2.3 Flip the signer to `https://evermatter.ai/attestations/image-family/v1` only when three things hold: the release verifier image that the platform values pin accepts a repeated `--predicate-type`; a real-cluster admission run admits an image whose only attestation carries the new type; and the same commit makes the new type `familyPredicateType` and moves it last in `acceptedFamilyPredicateTypes`.
   - [ ] 6.2.4 After the release that serves `evermatter_executor_*` is live, drop `exomem` from the protected executor alerts' name pattern.
