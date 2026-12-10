@@ -11885,9 +11885,12 @@ def op_read_media(
         from . import cloud_cell
 
         if cloud_cell.cloud_mode_enabled() and not _cloud_images_selected():
+            asked = ([path] if path else []) + list(paths or [])
+            # One asked path gives the command to run as is; several leave the placeholder.
+            shown = shlex.quote(asked[0]) if len(asked) == 1 else "<path>"
             raise ValueError(
                 "IMAGE_VIEW_UNAVAILABLE: images are not shown here yet. Download the original with "
-                "`evermatter cloud download -- <path>`, or ask the operator to turn images on."
+                f"`evermatter cloud download -- {shown}`, or ask the operator to turn images on."
             )
         return _show_images(vault_root, path=path, paths=paths, max_side=max_side, region=region)
     if path is None or paths is not None:

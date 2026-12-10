@@ -9,6 +9,7 @@ the local writer lease) is the standalone path, unmodified.
 from __future__ import annotations
 
 import asyncio
+import shlex
 from pathlib import Path
 
 import httpx
@@ -732,6 +733,20 @@ def test_cloud_surface_exclusions_keep_live_transfer_and_video_sampling_unavaila
     # A cell with the gateway key serves transfer_artifact for uploads and original downloads.
     assert commands_module.CLOUD_SURFACE_EXCLUSIONS["transfer_artifact"].lifted_by_upload_bridge
     assert not commands_module.CLOUD_SURFACE_EXCLUSIONS["read_media"].lifted_by_upload_bridge
+
+
+def test_the_image_refusal_names_the_download_command_for_the_path_asked(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure caught: an unquoted path in the command the agent runs as written, breaking on a space or quote."""
+    monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    monkeypatch.delenv("EVERMATTER_MEDIA_ENGINES", raising=False)
+    asked = "Trip photos/it's here.jpg"
+
+    with pytest.raises(ValueError, match="IMAGE_VIEW_UNAVAILABLE") as refused:
+        commands_module.op_read_media(vault, media="image", path=asked)
+
+    assert f"evermatter cloud download -- {shlex.quote(asked)}`" in str(refused.value)
 
 
 def test_cloud_tool_list_allows_staged_adoption(
