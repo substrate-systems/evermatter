@@ -357,7 +357,9 @@ def request_rebuild(vault_root: Path) -> bool:
 
     def _run() -> None:
         try:
-            ReferenceIndex(Path(vault_root)).rebuild_all()
+            # The scan shares CPU with foreground calls. The bulk pass still makes progress among them.
+            with foreground_priority.bulk():
+                ReferenceIndex(Path(vault_root)).rebuild_all(between=foreground_priority.yield_in_bulk)
         except Exception:  # noqa: BLE001 - best effort; the next reader retries
             log.warning("background reference sidecar rebuild failed", exc_info=True)
         finally:
@@ -626,13 +628,13 @@ class ReferenceIndex:
                         conn.close()
                         raise
 
-    def rebuild_all(self) -> dict[str, int]:
+    def rebuild_all(self, *, between: Callable[[], None] | None = None) -> dict[str, int]:
         from . import freshness
 
         # A full corpus scan. Exact receipts exist so an ordinary governed
         # write never moves this counter.
         freshness.note_custody_rebuild(_CUSTODY_SEAM)
-        return self._replace_rows(*_scan_rows(self.vault_root))
+        return self._replace_rows(*_scan_rows(self.vault_root, between=between))
 
     def _replace_rows(
         self,
