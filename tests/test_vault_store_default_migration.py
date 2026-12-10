@@ -356,6 +356,27 @@ def test_a_supervised_worker_leaves_the_first_start_migration_to_the_supervisor(
     assert backups
 
 
+def test_a_cloud_cell_start_leaves_a_file_mode_vault_to_cell_init(vault_root, monkeypatch):
+    """Defect: a Cloud cell's serving start ran the first-start migration outside an upgrade hold, and the refusal
+    of that migration then stopped the cell from serving. Only cell-init changes a cell's mode, on the hold's key."""
+    from evermatter import cloud_cell, server_runtime
+
+    init_vault(vault_root)
+    monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    monkeypatch.setattr(
+        capability,
+        "RELEASED",
+        RELEASED | {capability.VAULT_STORE_FIRST_START_V1},
+    )
+    backups = []
+    _recording_backup(monkeypatch, backups)
+
+    server_runtime._migrate_file_mode_at_first_start(vault_root)
+
+    assert mode.state(vault_root) == mode.FILE_MODE
+    assert backups == []
+
+
 def test_a_second_store_migration_owner_refuses_instead_of_running_a_second_backup(vault_root, monkeypatch):
     """The per-vault lock makes the whole backup-and-migration step single-owner."""
     from evermatter import state_paths
