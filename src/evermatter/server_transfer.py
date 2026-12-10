@@ -1266,7 +1266,16 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
         body = _saved_answer(body)
         if not cloud_cell.is_cloud_issuer_family(ticket["principal"].issuer_family):
             response_headers[upload_handoff.RECEIPT_HEADER] = _receipt_header(body)
-    return JSONResponse(body, status_code=status, headers=response_headers or None)
+    if "save" in ticket and cloud_cell.is_cloud_issuer_family(ticket["principal"].issuer_family):
+        if status == 201:
+            receipt_state = body["diagnostics"].get("state")
+            response_headers[upload_sessions.STATE_HEADER] = (
+                upload_sessions.STATE_ALREADY_SAVED if receipt_state == upload_sessions.STATE_ALREADY_SAVED
+                else upload_sessions.STATE_SAVED
+            )
+        elif status == 202:
+            response_headers[upload_sessions.STATE_HEADER] = _bound_verdict(save) or upload_sessions.STATE_UNKNOWN
+    return _upload_response(body, status=status, headers=response_headers)
 
 
 #: What a saved bound send's diagnostics name: the Source's page, the ref and the `cite` an agent writes next.
@@ -1283,15 +1292,27 @@ def _saved_answer(body: Mapping[str, Any]) -> dict:
     receipt = diagnostics.get("receipt")
     kept = ({field: receipt[field] for field in _SAVED_FIELDS if receipt.get(field)}
             if isinstance(receipt, Mapping) else {"receipt": receipt} if receipt == "pending" else {})
-    if isinstance(receipt, Mapping) and receipt.get("state") == "already_stored":
+    if isinstance(receipt, Mapping) and receipt.get("state") == upload_sessions.STATE_ALREADY_SAVED:
         # Only a reuse is told apart: its page is an earlier save's. The sender reads these flat fields alone.
-        kept["state"] = receipt["state"]
+        kept["state"] = upload_sessions.STATE_ALREADY_SAVED
     return {"outcome": body.get("outcome"), "diagnostics": {"status": diagnostics.get("status"), **kept}}
 
 
 def _receipt_header(body: Mapping[str, Any]) -> str:
     # Escaping keeps Unicode and control bytes out of the header while preserving their JSON values.
     return json.dumps(body["diagnostics"], ensure_ascii=True, separators=(",", ":"))
+
+
+def _upload_response(body: dict, *, status: int = 200, headers: dict[str, str] | None = None) -> JSONResponse:
+    """Frame the personal sender's sentence at the same boundary that serialises the receipt."""
+    response = JSONResponse(body, status_code=status, headers=headers)
+    outcome = body.get("outcome")
+    if isinstance(outcome, str):
+        plain = "".join(character for character in outcome if character.isprintable()).encode("utf-8")
+        # A long title cannot overflow a proxy's header budget. The sender checks status if the header is absent.
+        if 0 < len(plain) <= 1024:
+            response.raw_headers.append((upload_handoff.OUTCOME_HEADER.lower().encode("ascii"), plain))
+    return response
 
 
 def _bound_verdict(save: object) -> str:
@@ -1866,11 +1887,11 @@ async def _handoff_spent(vault_root: Path, token: str) -> JSONResponse:
     a guessed token nothing.
     """
     sentence = await run_in_threadpool(upload_handoff.refused_ticket_sentence, vault_root, token)
-    return JSONResponse({
+    return _upload_response({
         "outcome": upload_handoff.outcome_sentence(sentence),
         "code": "UPLOAD_HANDOFF_UNAVAILABLE",
         "reason": upload_handoff.REFUSED_CLAIM_REASON,
-        "handoff_spent": True}, status_code=401)
+        "handoff_spent": True}, status=401)
 
 
 def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
@@ -2069,7 +2090,7 @@ def _tus_refusal(code: str, reason: str, status: int, *, handoff_spent: bool = F
     }
     if handoff_spent:
         body["handoff_spent"] = True
-    return JSONResponse(body, status_code=status, headers=_tus_headers(**extra))
+    return _upload_response(body, status=status, headers=_tus_headers(**extra))
 
 def _tus_options(session_max_bytes: int) -> Response:
     return Response(
@@ -2450,7 +2471,7 @@ async def _serve_upload_session(
             view = {**view, "receipt": answer}
             if not cloud:
                 headers[upload_handoff.RECEIPT_HEADER] = _receipt_header(answer)
-        return JSONResponse({"outcome": upload_handoff.outcome_sentence(outcome), **view}, headers=headers)
+        return _upload_response({"outcome": upload_handoff.outcome_sentence(outcome), **view}, headers=headers)
     if request.method == "HEAD":
         if state == upload_sessions.FAILED:
             return Response(status_code=410, headers=_tus_headers(session))

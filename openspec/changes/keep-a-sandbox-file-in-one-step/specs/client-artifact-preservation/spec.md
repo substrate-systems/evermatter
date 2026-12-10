@@ -49,7 +49,7 @@ A personal server SHALL serve the sender at `GET /upload/sessions/sender` with `
 #### Scenario: The sandbox has no curl
 
 - **WHEN** the shell that runs the served line finds no curl
-- **THEN** it prints "Not sent: this sandbox has no curl. Nothing was kept." and exits non-zero
+- **THEN** it prints "Not sent: this sandbox has no curl." and exits non-zero
 
 #### Scenario: Evermatter refuses, or something else answers
 
@@ -59,7 +59,7 @@ A personal server SHALL serve the sender at `GET /upload/sessions/sender` with `
 #### Scenario: The sandbox has no hash tool
 
 - **WHEN** the shell that runs the served line has neither `sha256sum` nor `shasum`
-- **THEN** it runs nothing and prints "Not sent: this sandbox has no sha256sum or shasum. Nothing was kept."
+- **THEN** it runs nothing and prints "Not sent: this sandbox has no sha256sum or shasum."
 
 #### Scenario: The sender is well formed
 
@@ -127,7 +127,7 @@ A parts send SHALL put the file's digest in `Upload-Metadata`; only a parts send
 #### Scenario: No digest tool
 
 - **WHEN** the sender must send parts and cannot hash the file
-- **THEN** it prints "Not sent: this sandbox has no sha256sum or shasum. Nothing was kept." and nothing is sent
+- **THEN** it prints "Not sent: this sandbox has no sha256sum or shasum." and nothing is sent
 
 ### Requirement: One run of an upload at a time
 
@@ -164,7 +164,7 @@ A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-Sta
 
 ### Requirement: The send's HTTP status is its exit signal
 
-A save-bound send SHALL answer 201 only when its save committed or found the file already saved, 202 when the bytes are held but the save was refused or its outcome is uncertain, and 4xx or 5xx when nothing was kept. Every such answer SHALL carry one JSON object that leads with `outcome`. The one-request answer SHALL carry no `Exomem-Upload-State` header. The line SHALL exit 0 only on 201 with a readable outcome.
+A save-bound send SHALL return JSON with `outcome` first. It SHALL use 201 for a saved or reused file, 202 for a refused or uncertain save after accepting bytes, and 4xx or 5xx for a refused send that kept nothing. A personal sender SHALL read `Exomem-Upload-Outcome`. A Cloud sender SHALL read `Exomem-Upload-State`. The sender SHALL exit 0 only on 201 with a readable saved outcome.
 
 #### Scenario: A committed save
 
@@ -201,16 +201,11 @@ The sender SHALL run silent, with no progress meter and no raw HTTP. The send's 
 
 Each exit the sender or the Cloud line takes without a server reply SHALL print one plain sentence first: an unreachable server, a missing file, a failed part, and a timeout or dropped connection after bytes moved. The after-bytes sentence SHALL be "Whether it was saved is not known yet." Raw curl or HTTP text SHALL sit only in a marked diagnostics part, with the `status` read for an after-bytes exit.
 
-#### Scenario: The local file has gone after an earlier send
+#### Scenario: The local file is unavailable
 
-- **WHEN** the served line runs again and cannot read the file
-- **THEN** it says that this attempt sent nothing
-- **AND** its diagnostics point to status for the earlier attempt
-
-#### Scenario: The file is missing
-
-- **WHEN** the line runs against a file that is not there
-- **THEN** it prints a plain sentence saying the file was not found and nothing was kept
+- **WHEN** the served line runs and cannot read the file, including on a repeat
+- **THEN** it says that it could not read the file and that this attempt sent nothing
+- **AND** its diagnostics point to status for any earlier attempt
 
 #### Scenario: The connection drops after bytes moved
 
@@ -233,7 +228,7 @@ A send refused on a spent or expired save-bound ticket SHALL answer "This upload
 
 ### Requirement: A Cloud cell keeps one inline one-request line
 
-A Cloud `upload` reply SHALL serve one inline line that measures the file and refuses a file over the cell's cap before any byte moves, naming the cap and the file's size. It SHALL send one request and print the answer's `outcome`. The Cloud line does not resume: its run text SHALL say that a rerun sends the whole file again.
+A Cloud `upload` reply SHALL serve one inline line that measures the file and refuses a file over the cell's cap before any byte moves, naming the cap and the file's size. It SHALL send one request and print a plain sentence from the cell's upload verdict. It SHALL preserve the gateway's body in diagnostics. The Cloud line does not resume. Its run text SHALL say that a rerun sends the whole file again.
 
 #### Scenario: A measured file over the cell's cap
 
@@ -242,12 +237,12 @@ A Cloud `upload` reply SHALL serve one inline line that measures the file and re
 
 ### Requirement: The Cloud line names the gateway's own answers
 
-The Cloud line SHALL print a plain sentence for each answer the gateway gives itself: a refused ticket, a body too large, too many requests, a cell not ready, and a timeout. Too many requests and a cell not ready SHALL share one sentence that names no retry time. Every exit after which the file may be kept SHALL print the `status` read: a refused ticket, a timeout and an answer with no `outcome`.
+The Cloud line SHALL print a plain sentence for each answer the gateway gives itself: a refused ticket, a body too large, too many requests, a cell not ready, and a timeout. Too many requests and a cell not ready SHALL share one sentence that names no retry time. Every exit after which the file may be kept SHALL print the `status` read, including a refused ticket, a timeout, or an answer with no readable upload verdict.
 
 #### Scenario: The gateway answers for itself
 
 - **WHEN** the gateway answers 503 with a retry time in `Retry-After`
-- **THEN** the line prints "Not sent: Evermatter Cloud is unavailable; try again later. Nothing was kept."
+- **THEN** the line prints "Evermatter Cloud is unavailable. Try again later."
 
 #### Scenario: The gateway refuses the ticket
 

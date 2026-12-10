@@ -110,6 +110,7 @@ STATE_HEADER = "Exomem-Upload-State"
 #: held, `kept` when the save's input was kept to save later, `unknown` when its outcome is not known. None of
 #: them is `failed`, which the session's own failure keeps. An unbound session reports its record's states.
 STATE_SAVED = "saved"
+STATE_ALREADY_SAVED = "already_stored"
 STATE_HELD = "held"
 STATE_KEPT = "kept"
 STATE_UNKNOWN = "unknown"

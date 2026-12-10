@@ -162,6 +162,37 @@ def test_an_invalid_evidence_filename_is_refused_before_issuing_a_ticket(upload_
     assert "filename is empty or only invalid characters" in refused.value.reason
 
 
+def test_an_unavailable_evidence_folder_is_refused_before_issuing_a_ticket(upload_env):  # noqa: F811
+    from evermatter.preserve import PreserveError, evidence_folder
+
+    folder = evidence_folder(upload_env[0], "Test", "Audio")
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.write_text("An ordinary file occupies the destination.", encoding="utf-8")
+
+    with pytest.raises(PreserveError) as refused:
+        _save_evidence(upload_env, upload={"path": "/data/recording.wav"})
+
+    assert refused.value.code == "WRITE_REFUSED"
+
+
+def test_an_invalid_document_form_is_refused_before_issuing_a_ticket(upload_env, source_schema):  # noqa: F811
+    with pytest.raises(ValueError, match="INVALID_DOCUMENT_FORM: document_form starts with a letter"):
+        _save_source(upload_env, source_schema, document_form="00", upload={"path": "/data/recording.wav"})
+
+
+def test_the_status_of_a_parked_bound_parts_save_names_its_own_send_line(upload_env, source_schema):  # noqa: F811
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.wav"})
+    name = reply["diagnostics"]["status"]
+    opened = _open_session(upload_env, _ticket(reply), upload_sessions.ticket_request_max_bytes() + 1)
+    assert opened.status_code == 201, opened.text
+    upload_handoff.wait_for_save(upload_env[0], name, code="UPLOAD_SPACE_BUSY", reason="waiting for disk room")
+
+    status = _status(upload_env, name)
+
+    assert status["state"] == "waiting"
+    assert "run the same send line" in status["retry"].lower()
+
+
 def test_the_reply_leads_with_the_outcome_and_carries_the_ticket_only_in_the_line(upload_env):  # noqa: F811
     reply = _save_evidence(upload_env, upload={"path": "/data/photo.jpg"})
 
@@ -873,10 +904,32 @@ def test_a_held_status_reads_failed_only_once_its_hold_expired_with_no_save_runn
 # The single-runner lock.
 
 def _resume_folder(tmp_path: Path, ticket: str) -> Path:
-    """The sender's private folder for this ticket: named from the ticket's POSIX `cksum`."""
-    digest = subprocess.run(["sh", "-c", 'printf %s "$1" | cksum | cut -d " " -f 1', "s", ticket],
-                            capture_output=True, text=True, check=True).stdout.strip()
+    """The sender's private folder for this ticket."""
+    digest = hashlib.sha256(ticket.encode("ascii")).hexdigest()
     return tmp_path / f"evermatter-upload-{digest}"
+
+
+@needs_shell
+@pytest.mark.parametrize("symlink", [False, True], ids=["public-folder", "symlink"])
+def test_an_untrusted_resume_folder_receives_no_credentials(upload_env, monkeypatch, tmp_path, symlink):  # noqa: F811
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    with _listening(upload_env[-1]) as listener:
+        _serve_at(monkeypatch, "http://{}:{}".format(*listener))
+        reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
+            "title": "Held recording", "source_kind": "session", "upload": {"path": str(file)}})
+        workspace = _resume_folder(tmp_path, _ticket(reply))
+        public = (tmp_path / "other workspace") if symlink else workspace
+        public.mkdir()
+        public.chmod(0o755)
+        if symlink:
+            workspace.symlink_to(public, target_is_directory=True)
+
+        rc, output = _run_line(reply["send"]["shell"], tmp_path)
+
+    assert rc != 0 and output.splitlines()[0] == upload_handoff._SENT_FOLDER, output
+    assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "not_received"
+    assert list(public.iterdir()) == []
 
 
 @needs_shell
@@ -984,13 +1037,40 @@ REFUSED_START = "Not sent: Evermatter refused the upload. Nothing was kept; save
 
 
 @needs_shell
+@pytest.mark.parametrize("cloud", [False, True], ids=["personal", "cloud"])
+def test_a_malformed_receipt_does_not_confirm_a_save(upload_env, tmp_path, monkeypatch, cloud):  # noqa: F811
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    app = Starlette(routes=[
+        Route("/upload", lambda _request: PlainTextResponse(
+            '{"outcome":"Saved recording.",', status_code=201, media_type="application/json"), methods=["POST"]),
+        Route(upload_handoff.SENDER_PATH,
+              lambda request: PlainTextResponse(upload_handoff.render_sender(str(request.base_url).rstrip("/")))),
+    ])
+
+    with _listening(app) as listener:
+        base = "http://{}:{}".format(*listener)
+        if cloud:
+            line = upload_handoff._cloud_line(base + "/upload", str(file), 100, "sample-ticket")
+        else:
+            _serve_at(monkeypatch, base)
+            reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
+                "title": "Held recording", "source_kind": "session", "upload": {"path": str(file)}})
+            line = reply["send"]["shell"]
+        rc, output = _run_line(line, tmp_path)
+
+    assert rc != 0
+    assert output.splitlines()[:2] == [NOT_KNOWN, upload_handoff._READ_STATUS], output
+
+
+@needs_shell
 def test_a_truncated_cloud_receipt_does_not_confirm_a_save(tmp_path):
     file = tmp_path / "recording.bin"
     file.write_bytes(b"recording bytes\n")
     tools = tmp_path / "short-reply-bin"
     tools.mkdir()
     curl = tools / "curl"
-    curl.write_text("#!/bin/sh\nprintf '%s' '{\"outcome\":\"Saved recording.\",#201'\nexit 18\n")
+    curl.write_text("#!/bin/sh\nprintf '%s' '{\"outcome\":\"Saved recording.\",#201/saved'\nexit 18\n")
     curl.chmod(0o755)
     line = upload_handoff._cloud_line("https://capture.example/upload", str(file), 100, "sample-ticket")
 
@@ -1130,9 +1210,9 @@ def test_a_line_in_a_sandbox_without_a_digest_tool_says_so_and_sends_nothing(
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Small recording", "source_kind": "session", "upload": {"path": str(file)}})
-        rc, output = _run_line(reply["send"]["shell"], tmp_path, tools=tools)
+        rc, output = _run_line("set -e; " + reply["send"]["shell"], tmp_path, tools=tools)
     assert rc != 0
-    assert output.splitlines() == ["Not sent: this sandbox has no sha256sum or shasum. Nothing was kept."], output
+    assert output.splitlines() == ["Not sent: this sandbox has no sha256sum or shasum."], output
     assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "not_received"
 
 

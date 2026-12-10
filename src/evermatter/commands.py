@@ -10392,8 +10392,10 @@ def op_capture_source(
         else _resolve_source_kind_argument(vault_root, source_type, source_kind)
     )
     if upload is not None:
-        from . import upload_handoff
+        from . import document_forms, upload_handoff
 
+        # Planning checks the supplied form before any bytes move. The arriving save plans it again.
+        document_forms.plan(vault_root, document_form)
         arguments = {
             "title": title, "slug": slug, "source_type": kind, "url": url, "tags": tags,
             "why_captured": why_captured, "domain": domain, "projects": projects,
@@ -10985,9 +10987,10 @@ def op_preserve_artifacts(
         checked_sensitivity = _checked_sensitivity(vault_root, sensitivity)
         if type(raw_protection) is not bool:
             raise ValueError("INVALID_PRESERVE: raw_protection must be true or false")
-        preserve_module.evidence_artifact(
+        artifact, _ = preserve_module.evidence_artifact(
             vault_root, scope=scope, category=category, filename=declaration["filename"], raw_protection=raw_protection,
         )
+        preserve_module.admit_destination(vault_root, artifact)
         from . import upload_handoff
 
         reply = upload_handoff.prepare_upload(

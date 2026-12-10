@@ -1,7 +1,7 @@
 """A save with `upload={path}` on a Cloud cell: one capped request through the gateway, run from the reply's line.
 
 Two gateway stand-ins sit on real loopback listeners so the line runs exactly as served. Each verifies the route
-capsule, forwards with fresh origin headers and relays only the cell's status and body, as the gateway does. One
+capsule, forwards with fresh origin headers, validates the JSON body and relays the upload state. One
 streams the body on with no Content-Length; the other buffers it and sends one.
 """
 
@@ -31,7 +31,7 @@ from test_cloud_upload_bridge import (  # noqa: F401 - `cell` is the fixture
 )
 from test_upload_sessions import _listening
 
-from evermatter import cloud_origin, server_transfer, upload_handoff
+from evermatter import cloud_origin, server_transfer, upload_handoff, upload_sessions
 
 needs_shell = pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("sh") is None or shutil.which("curl") is None,
@@ -58,7 +58,16 @@ def _gateway_app(key, cell_app, *, streaming: bool, seen: list):
         body = request.stream() if streaming else await request.body()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=cell_app)) as client:
             forwarded = await client.post("http://cell.local/upload", headers=headers, content=body)
-        return Response(forwarded.content, status_code=forwarded.status_code, media_type="application/json")
+        try:
+            parsed = forwarded.json()
+        except ValueError:
+            return Response(status_code=502)
+        if not isinstance(parsed, dict):
+            return Response(status_code=502)
+        state = forwarded.headers.get(upload_sessions.STATE_HEADER)
+        headers = {upload_sessions.STATE_HEADER: state} if state else {}
+        return Response(forwarded.content, status_code=forwarded.status_code, headers=headers,
+                        media_type="application/json")
 
     return Starlette(routes=[Route("/upload", upload, methods=["POST"])])
 
@@ -66,7 +75,7 @@ def _gateway_app(key, cell_app, *, streaming: bool, seen: list):
 GATEWAYS = pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "buffering"])
 READ_STATUS = upload_handoff._READ_STATUS
 NOT_KNOWN = "Whether it was saved is not known yet."
-UNAVAILABLE = "Not sent: Evermatter Cloud is unavailable; try again later. Nothing was kept."
+UNAVAILABLE = "Evermatter Cloud is unavailable. Try again later."
 
 
 def _save_source(app, key, path: str) -> dict:
@@ -123,12 +132,33 @@ def test_the_served_line_saves_the_file_through_the_gateway(cell, tmp_path, monk
     assert reply["outcome"] == "The file is not kept yet."
     assert rc == 0, output
     sentence, diagnostics = output.splitlines()
-    assert sentence == "Saved Held recording.", output
+    assert sentence == "Saved the file.", output
     digest = hashlib.sha256(payload).hexdigest()
     # The saved answer's diagnostics name the Source's page for the agent to cite, and no hash.
     assert diagnostics.startswith("diagnostics: ") and '"page":' in diagnostics and digest not in output, output
     assert [p for p in vault.rglob("*") if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == digest]
     assert len(seen) == 1
+
+
+@needs_shell
+def test_a_cloud_upload_distinguishes_an_existing_save(cell, tmp_path, monkeypatch):  # noqa: F811
+    key, app, vault = cell
+    payload = b"one original already kept\n"
+    file = tmp_path / "recording.bin"
+    file.write_bytes(payload)
+
+    with _listening(_gateway_app(key, app, streaming=False, seen=[])) as listener:
+        _behind_gateway(monkeypatch, listener)
+        first = _save_source(app, key, str(file))
+        assert _run_line(first["send"]["shell"], tmp_path)[0] == 0
+        second = _run(app, lambda client: _tool(client, "save_source", {
+            "title": "A different title", "source_kind": "session", "upload": {"path": str(file)},
+        }, _mcp_origin(key, LOGIN_A)))
+        rc, output = _run_line(second["send"]["shell"], tmp_path)
+
+    assert rc == 0 and output.splitlines()[0] == "Already saved. This attempt added no details.", output
+    assert '"state":"already_stored"' in output
+    assert sum(path.read_bytes() == payload for path in vault.rglob("*.bin")) == 1
 
 
 @needs_shell
@@ -146,7 +176,7 @@ def test_the_line_refuses_an_over_cap_file_before_a_byte_moves(cell, tmp_path, m
 
     assert rc != 0
     assert output.splitlines() == [
-        "Not sent: the file is 2048 bytes; Evermatter Cloud cannot keep a file over 1,024 bytes yet. Nothing was kept."]
+        "Not sent: the file is 2048 bytes. Evermatter Cloud allows up to 1,024 bytes."]
     assert seen == []
 
 
@@ -186,7 +216,7 @@ def test_an_over_cap_body_is_cut_by_the_cell_and_the_ticket_still_saves(cell, tm
 
 @needs_shell
 def test_a_held_file_answers_202_through_the_gateway_and_the_line_says_so(cell, tmp_path, monkeypatch):  # noqa: F811
-    """The gateway passes 202 and its body unchanged; the line prints the cell's outcome and does not exit 0."""
+    """The gateway passes 202 and the typed result. The shell reports it without reading the JSON."""
     key, app, _ = cell
     monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", str(CAP))
     file = tmp_path / "recording.bin"
@@ -203,8 +233,7 @@ def test_a_held_file_answers_202_through_the_gateway_and_the_line_says_so(cell, 
 
     assert rc != 0
     lines = output.splitlines()
-    assert lines[:2] == ["Not saved: the store refused this file. The file is kept, so it can still be saved.",
-                         READ_STATUS], output
+    assert lines[:2] == ["Not saved. The file is still available.", READ_STATUS], output
     # The kept row is the one redeem path; the held file's own save is not offered beside it.
     assert "review.redeem_save" in lines[2] and "save_source with this" not in output, output
 
@@ -223,8 +252,8 @@ def _answering_gateway(status: int, headers: dict):
 @pytest.mark.parametrize(
     ("status", "headers", "sentences"),
     [(201, {}, [NOT_KNOWN, READ_STATUS]),
-     (401, {}, ["Evermatter Cloud refused this used, expired or mistyped upload.", READ_STATUS]),
-     (413, {}, ["Not sent: the file is too large for Evermatter Cloud. Nothing was kept."]),
+     (401, {}, ["Evermatter Cloud refused this upload ticket.", READ_STATUS]),
+     (413, {}, ["Not sent. File exceeds Evermatter Cloud's limit."]),
      (429, {"Retry-After": "60"}, [UNAVAILABLE]),
      (503, {"Retry-After": "120"}, [UNAVAILABLE]),
      (504, {}, [NOT_KNOWN, READ_STATUS])],

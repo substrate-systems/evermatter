@@ -32,12 +32,11 @@ SENT_SPENT=@@SENT_SPENT@@
 SENT_RUNNING=@@SENT_RUNNING@@
 READ_STATUS=@@READ_STATUS@@
 RECEIPT=@@RECEIPT_HEADER@@
+OUTCOME=@@OUTCOME_HEADER@@
 REOPEN=@@RETRY_OPEN@@
 
 say() { printf '%s\n' "$1"; }
-# A POSIX shell has no JSON parser, so sed reads one field whose shape the server fixes: its own sentence
-# leads the JSON body, and `outcome_sentence` keeps `"` and `\` out of it.
-outcome() { sed -n @@OUTCOME_FIELD@@ "$1" 2>/dev/null | head -n 1; }
+outcome() { header "$OUTCOME" "$1"; }
 diag() { printf 'diagnostics: %s\n' "$(head -c 4000 "$1" 2>/dev/null)"; }
 finish_saved() {
   rc=0
@@ -51,7 +50,7 @@ finish_saved() {
     diag "$1"
     rc=1
   fi
-  rm -rf "$D"
+  clean_upload
   exit "$rc"
 }
 # The last value of one response header in a `curl -D` dump, without its line ending.
@@ -60,6 +59,14 @@ header() {
 }
 unknown() { say "$SENT_UNKNOWN"; say "$READ_STATUS"; [ -z "$1" ] || diag "$1"; exit 1; }
 unreadable() { say "$SENT_FILE"; say "$READ_STATUS"; exit 1; }
+no_workspace() { say "$SENT_FOLDER"; say "$READ_STATUS"; exit 1; }
+clean_upload() {
+  # Files stay anchored to the verified folder even if its parent is renamed or replaced.
+  find . ! -name . -prune ! -name lock -exec rm -rf {} + 2>/dev/null
+  rm -rf "$L"
+  trap - EXIT
+  rmdir "$workspace" 2>/dev/null || :
+}
 # A curl that got no HTTP answer. Connect-class errors moved no byte and a file read error kept
 # nothing; a reset with no byte uploaded is the network too. Anything else may have delivered the
 # file, so whether it was saved is not known.
@@ -82,11 +89,16 @@ if [ "$s" -gt "$ONE" ] && [ "$s" -gt "$MAX" ]; then
   exit 1
 fi
 
-# The private folder of this upload, named from a checksum of its ticket so the same line finds it
+# The private folder of this upload, named from the ticket's digest so the same line finds it
 # again. It holds the lock and, for parts, the resume state.
 umask 077
-D=${TMPDIR:-/tmp}/evermatter-upload-$(printf %s "$T" | cksum | cut -d ' ' -f 1)
-mkdir -p "$D" 2>/dev/null || { say "$SENT_FOLDER"; exit 1; }
+tmp=$(cd -P "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P) || no_workspace
+digest=$(printf %s "$T" | (sha256sum || shasum -a 256) 2>/dev/null) || no_workspace
+workspace=${tmp%/}/evermatter-upload-${digest%% *}
+mkdir "$workspace" 2>/dev/null || :
+[ ! -L "$workspace" ] && cd -P "$workspace" 2>/dev/null && [ "$(pwd -P)" = "$workspace" ] || no_workspace
+[ "$(find . -prune -type d -user "$(id -u)" -perm 700 -print 2>/dev/null)" = . ] || no_workspace
+D=.
 L=$D/lock
 if ! mkdir "$L" 2>/dev/null; then
   p=$(cat "$L/pid" 2>/dev/null)
@@ -115,8 +127,8 @@ if [ "$s" -le "$ONE" ]; then
   q=$(printf %s "$f" | sed 's/[\\"]/\\&/g')
   c=$(curl -s -m 600 -D "$D/v" -o "$D/r" -w '%{http_code} %{size_upload}' -H @"$D/a" -F "file=@\"$q\"" "$B/upload")
   x=$?
-  [ "$x" = 0 ] || { rm -rf "$D"; lost "$x" "${c##* }"; }
-  m=$(outcome "$D/r")
+  [ "$x" = 0 ] || { clean_upload; lost "$x" "${c##* }"; }
+  m=$(outcome "$D/v")
   # The status is the exit signal: 201 is a committed save; 202 holds or keeps the file without one.
   case ${c%% *} in
     201) finish_saved "$D/r" "$m" "$D/v" ;;
@@ -126,7 +138,7 @@ if [ "$s" -le "$ONE" ]; then
          say "$SENT_UNKNOWN"; say "$READ_STATUS"; fi ;;
   esac
   diag "$D/r"
-  rm -rf "$D"
+  clean_upload
   exit 1
 fi
 
@@ -139,22 +151,22 @@ else
   # against it, so a file that changed between resumed runs fails instead of saving a spliced copy.
   h=$(sha256sum <"$f" 2>/dev/null | cut -d ' ' -f 1)
   [ -n "$h" ] || h=$(shasum -a 256 <"$f" 2>/dev/null | cut -d ' ' -f 1)
-  [ -n "$h" ] || { say "$SENT_NO_DIGEST"; rm -rf "$D"; exit 1; }
+  [ -n "$h" ] || { say "$SENT_NO_DIGEST"; clean_upload; exit 1; }
   c=$(curl -s -m 60 -D "$D/o" -o "$D/c" -w '%{http_code}' -X POST -H @"$D/a" -H "Tus-Resumable: $TUS" \
     -H "Upload-Length: $s" -H "Upload-Metadata: sha256 $(printf %s "$h" | base64 | tr -d '[:space:]')" \
     "$B/upload/sessions")
   x=$?
-  [ "$x" = 0 ] || { say "$SENT_OPEN"; say "$REOPEN"; rm -rf "$D"; exit 1; }
-  m=$(outcome "$D/c")
+  [ "$x" = 0 ] || { say "$SENT_OPEN"; say "$REOPEN"; clean_upload; exit 1; }
+  m=$(outcome "$D/o")
   case $c in
     201) ;;
-    401) say "${m:-$SENT_SPENT}"; say "$READ_STATUS"; diag "$D/c"; rm -rf "$D"; exit 1 ;;
-    *) say "${m:-$SENT_OPEN}"; [ -n "$m" ] || say "$REOPEN"; diag "$D/c"; rm -rf "$D"; exit 1 ;;
+    401) say "${m:-$SENT_SPENT}"; say "$READ_STATUS"; diag "$D/c"; clean_upload; exit 1 ;;
+    *) say "${m:-$SENT_OPEN}"; [ -n "$m" ] || say "$REOPEN"; diag "$D/c"; clean_upload; exit 1 ;;
   esac
   loc=$(header location "$D/o")
   case $loc in /*) loc=$B$loc ;; esac
   sec=$(header "$SECRET" "$D/o")
-  [ -n "$loc" ] && [ -n "$sec" ] || { say "$SENT_OPEN"; say "$REOPEN"; diag "$D/c"; rm -rf "$D"; exit 1; }
+  [ -n "$loc" ] && [ -n "$sec" ] || { say "$SENT_OPEN"; say "$REOPEN"; diag "$D/c"; clean_upload; exit 1; }
   printf '%s\n%s\n%s\n%s\n' "$loc" "$sec" "$s" "$h" >"$D/state"
 fi
 printf '%s: %s\n' "$SECRET" "$sec" >"$D/s"
@@ -164,7 +176,7 @@ c=$(curl -s -m 30 -I -D "$D/y" -o /dev/null -w '%{http_code}' -H "Tus-Resumable:
 case $c in
   2*) ;;
   # The session is gone or failed: its outcome is the status's, and this state can no longer resume.
-  404|410) rm -rf "$D"; unknown ;;
+  404|410) clean_upload; unknown ;;
   *) unknown ;;
 esac
 o=$(header upload-offset "$D/y")
@@ -186,7 +198,7 @@ while [ "$o" -lt "$s" ]; do
   o=$(header upload-offset "$D/y")
   if [ "${o:-$p}" -le "$p" ]; then
     [ "$last" = 0 ] || unknown "$D/p"
-    m=$(outcome "$D/p")
+    m=$(outcome "$D/y")
     say "${m:-$SENT_PART}"
     diag "$D/p"
     exit 1
@@ -208,7 +220,7 @@ while :; do
   [ "$i" -lt $((60 + s / PART)) ] || unknown "$D/g"
   sleep 2
 done
-m=$(outcome "$D/g")
+m=$(outcome "$D/v")
 case $st in
   "$SAVED") finish_saved "$D/g" "$m" "$D/v" ;;
   "$RETRYABLE") unknown "$D/g" ;;
@@ -217,5 +229,5 @@ esac
 say "${m:-$SENT_UNKNOWN}"
 [ "$st" = "$FAILED" ] && [ -n "$m" ] || say "$READ_STATUS"
 diag "$D/g"
-rm -rf "$D"
+clean_upload
 exit 1

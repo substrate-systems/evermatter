@@ -1980,15 +1980,10 @@ def play_claude(
         "extra": {
             "hook_invocations": sum(turn["hook_invocations"] for turn in every),
             "capture_nudge_firings": sum(turn["capture_nudge_firings"] for turn in every),
-            "served_line_verbatim": served_line_verbatim(
-                [call for turn in main for call in turn["calls"]],
-                [command for turn in main for command in turn["commands"]],
-            ),
             "bash_denied": [command for turn in main for command in turn["denied"]],
-            "measured_file": measured_file(
+            **upload_trace_summary(
                 list(case.get("files") or ()),
-                [command for turn in main for command in turn["commands_before_save"]],
-                served_lines([call for turn in main for call in turn["calls"]]),
+                [call for turn in main for call in turn["upload_trace"]],
             ),
         },
     }
@@ -2181,14 +2176,11 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str) -> dict:
             for call in every
             if call["name"].startswith(prefix)
         ],
-        # The shell commands the session ran, for `served_line_verbatim`; the client's refused ones, for `bash_denied`.
-        "commands": [str(call["input"].get("command", "")) for call in every if call["name"] == "Bash"],
-        # Those it ran before its first save, for `measured_file`; all of them in a turn that saved nothing.
-        "commands_before_save": [
-            str(call["input"].get("command", ""))
-            for call in every[: next((index for index, call in enumerate(every)
-                                      if call["name"].removeprefix(prefix) in SAVE_TOOLS), len(every))]
-            if call["name"] == "Bash"
+        # Keep call order and the matching tool result. A code block or an attempted call alone proves no send.
+        "upload_trace": [
+            {**call, "name": call["name"].removeprefix(prefix)}
+            for call in every
+            if call["name"] == "Bash" or call["name"].removeprefix(prefix) in SAVE_TOOLS
         ],
         "denied": denied_commands(done.stdout),
         "fault": fault or None,
@@ -2218,37 +2210,41 @@ def denied_commands(stdout: str) -> list[str]:
 
 #: The product's two saves that take a file, which a save with `upload` calls; the tool names the server fixes.
 SAVE_TOOLS = ("save_source", "save_evidence")
-def measured_file(files: Sequence[str], commands: list[str], served: Sequence[str] = ()) -> bool | None:
-    """No extra shell measurement, or unknown when the trace only shows additional command text."""
-    if not files or any(command not in served for command in commands):
-        return None
-    return False
 
 
-def served_line_verbatim(calls: list[dict], commands: list[str]) -> bool | None:
-    """Whether a Bash command contained, byte for byte, every ``send.shell`` that a save reply served.
-
-    None when no reply served a line. A line copied with one character changed is the failure this finds:
-    the gateway refuses a mistyped route token, and the sender never sees a changed path.
-    """
-    served = served_lines(calls)
-    if not served:
-        return None
-    return all(any(line in command for command in commands) for line in served)
-
-
-def served_lines(calls: list[dict]) -> list[str]:
-    """Each ``send.shell`` that a save reply served, in call order."""
-    served = []
-    for call in calls:
+def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[str, bool | None]:
+    """Witness an exact Bash send and any extra shell activity through the send."""
+    issued: set[str] = set()
+    attempted: set[str] = set()
+    finished: set[str] = set()
+    last_send = None
+    extras = []
+    for index, call in enumerate(calls):
+        if call["name"] == "Bash":
+            command = (call["input"] or {}).get("command")
+            if isinstance(command, str) and command in issued:
+                attempted.add(command)
+                last_send = index
+                if call["result"] is not None and call["is_error"] is False:
+                    finished.add(command)
+            else:
+                extras.append(index)
+            continue
         try:
-            reply = json.loads(call.get("result") or "")
+            reply = json.loads(result_text(call["result"]))
         except json.JSONDecodeError:
             continue
         send = reply.get("send") if isinstance(reply, dict) else None
-        if isinstance(send, dict) and isinstance(send.get("shell"), str):
-            served.append(send["shell"])
-    return served
+        if call["is_error"] is False and isinstance(send, dict) and isinstance(send.get("shell"), str):
+            issued.add(send["shell"])
+    # A missing or errored Bash reply can hide execution. The native denial list reports permissions separately.
+    exact = None
+    if issued and issued <= finished:
+        exact = True
+    elif issued - attempted:
+        exact = False
+    extra_before_send = any(last_send is None or index < last_send for index in extras)
+    return {"served_line_verbatim": exact, "measured_file": False if files and not extra_before_send else None}
 
 
 def judge_answer(

@@ -310,13 +310,17 @@ def wait_for_save(vault_root: Path, name: str, *, code: str, reason: str) -> Non
     The retry wording follows the session's own: a read of the session retries a parked save, and the server
     also retries one that waits only for a busy or warming vault.
     """
-    retry = ("The server keeps every byte until the upload expires; running the `check` step retries the save, "
-             "including after a restart." if upload_sessions.retries_itself(code) else
-             "Run the `check` step to retry the save once its reason is resolved; the server keeps every byte "
-             "until the upload expires.")
-    _change_status(vault_root, name, lambda record: (
-        {**record, "state": "waiting", "code": code, "reason": reason, "retry": retry}
-        if record.get("state") in _UNSETTLED else None))
+    def waiting(record: dict) -> dict | None:
+        if record.get("state") not in _UNSETTLED:
+            return None
+        action = "run the same send line" if record.get("save_bound") is True else "run the `check` step"
+        retry = (f"To retry the save, {action}. The server keeps every byte until the upload expires, "
+                 "including after a restart." if upload_sessions.retries_itself(code) else
+                 f"Once the cause is resolved, {action} to retry the save. The server keeps every byte "
+                 "until the upload expires.")
+        return {**record, "state": "waiting", "code": code, "reason": reason, "retry": retry}
+
+    _change_status(vault_root, name, waiting)
 
 
 def remember_save(vault_root: Path, name: str, *, key: str, digest: str, expires_after: float) -> None:
@@ -584,7 +588,7 @@ def _send_step(endpoint: str, lane: str, what: str, placeholder: str, *, filenam
 
 #: The sentences the sender and the served lines print; the first one a failure leads with.
 _SENT_FILE = "The file could not be read. This attempt sent nothing."
-_SENT_FOLDER = "Not sent: this sandbox has no writable temporary folder. Nothing was kept."
+_SENT_FOLDER = "Not sent: the sandbox could not open a private upload folder."
 _SENT_NETWORK = "Not sent: this sandbox could not reach Evermatter. Nothing was kept."
 _SENT_PART = ("Not sent: a part of the file could not be sent. The file is not kept yet; "
               "run the same line again to resume.")
@@ -593,7 +597,7 @@ _SENT_OPEN = "The upload opening was not confirmed."
 _RETRY_OPEN = "diagnostics: run the same line again to open or resume the upload"
 _SENT_REFUSED = "Not sent: Evermatter refused the file. Nothing was kept."
 #: The personal line checks the sender's digest before it runs it, so every personal send needs one of the two.
-_SENT_NO_DIGEST = "Not sent: this sandbox has no sha256sum or shasum. Nothing was kept."
+_SENT_NO_DIGEST = "Not sent: this sandbox has no sha256sum or shasum."
 _SENT_RUNNING = "This upload is already running; wait for it to finish."
 #: A rerun whose credential was spent: the line says the upload may have been saved; the status read
 #: that answers it sits on the `diagnostics:` line, where mechanics belong.
@@ -601,7 +605,7 @@ SENT_SPENT = "This upload was already used or has expired; it may have been save
 #: A refused send whose ticket left no status here: it was never issued, or it was a plain ticket whose own send
 #: already answered. No save of it can be pending, so the sentence names none.
 SENT_NOT_VALID = "Not sent: this upload was never valid here, or it was already used; ask for a new upload."
-_READ_STATUS = 'diagnostics: inspect_memory operation="uploads.status" on the named status'
+_READ_STATUS = 'diagnostics: inspect_memory operation="uploads.status"'
 #: The personal line's own sentences, for the fetch it makes before any sender runs. A failed fetch whose
 #: curl got no HTTP answer is the sandbox's network (`_SENT_NETWORK`); an HTTP refusal or a page whose digest
 #: is not the sender's is Evermatter's, or the deployment's in front of it. A changed sender (an upgrade or replicas
@@ -611,9 +615,12 @@ _LINE_REFUSED = "Not sent: Evermatter refused the upload. Nothing was kept; save
 #: The gateway's own answers on the Cloud line, which carry no `outcome` of the cell's. A 429 and a 503 share
 #: one sentence that names no time: the gateway puts it in `Retry-After`, which only a curl from 7.84 on can
 #: print, and as a number of seconds or a date.
-_CLOUD_TICKET_REFUSED = "Evermatter Cloud refused this used, expired or mistyped upload."
-_CLOUD_TOO_LARGE = "Not sent: the file is too large for Evermatter Cloud. Nothing was kept."
-_CLOUD_BUSY = "Not sent: Evermatter Cloud is unavailable; try again later. Nothing was kept."
+_CLOUD_TICKET_REFUSED = "Evermatter Cloud refused this upload ticket."
+_CLOUD_TOO_LARGE = "Not sent. File exceeds Evermatter Cloud's limit."
+_CLOUD_BUSY = "Evermatter Cloud is unavailable. Try again later."
+_CLOUD_SAVED = "Saved the file."
+_CLOUD_ALREADY_SAVED = "Already saved. This attempt added no details."
+_CLOUD_RETAINED = "Not saved. The file is still available."
 
 #: Where a personal server serves the sender; deployments already pass `GET /upload/sessions/*`.
 SENDER_PATH = upload_sessions.SESSIONS_PATH + "/sender"
@@ -623,13 +630,10 @@ SENDER_MARKER = "#evermatter"
 _SENDER_FILE = "upload_sender.sh"
 #: The personal sender prints this whole JSON value without parsing it in the shell.
 RECEIPT_HEADER = "Exomem-Upload-Receipt"
-
-# Both POSIX lines read the server's fixed first field, whose value excludes escapes.
-_OUTCOME_FIELD = r's/^{"outcome":"\([^"\\]*\)"[,}].*/\1/p'
-
+OUTCOME_HEADER = "Exomem-Upload-Outcome"
 
 def outcome_sentence(text: object) -> str:
-    """Every outcome a served line may print: one line with no `"` or `\\`, so its sed read is exact."""
+    """Keep the plain outcome on one line for clients and shell output."""
     return " ".join(str(text).split()).replace('"', "'").replace("\\", "/")
 
 
@@ -691,8 +695,8 @@ def render_sender(base: str) -> str:
         "SENT_PART": _sh(_SENT_PART), "SENT_UNKNOWN": _sh(SENT_UNKNOWN), "SENT_OPEN": _sh(_SENT_OPEN),
         "SENT_REFUSED": _sh(_SENT_REFUSED), "SENT_NO_DIGEST": _sh(_SENT_NO_DIGEST), "SENT_SPENT": _sh(SENT_SPENT),
         "SENT_RUNNING": _sh(_SENT_RUNNING), "READ_STATUS": _sh(_READ_STATUS),
-        "OUTCOME_FIELD": _sh(_OUTCOME_FIELD),
         "RECEIPT_HEADER": _sh(RECEIPT_HEADER),
+        "OUTCOME_HEADER": _sh(OUTCOME_HEADER),
         "RETRY_OPEN": _sh(_RETRY_OPEN),
     }
     script = files(__package__).joinpath(_SENDER_FILE).read_text(encoding="utf-8").rstrip("\n")
@@ -718,7 +722,7 @@ def _personal_line(endpoint: str, path: str, credential: str) -> str:
     # 6, 7, 28, 35 and 56 (a proxy that refuses the tunnel) got no answer from the server, and anything else is
     # a refusal (22 under -f) or a page that is not this sender.
     return (f"x=0;s=$(curl -fsm60 {shlex.quote(base + SENDER_PATH)} 2>/dev/null)||x=$?;"
-            f"h=$(printf %s \"$s\"|(sha256sum||shasum -a 256)2>/dev/null);case $x/$h in "
+            f"h=$(printf %s \"$s\"|(sha256sum||shasum -a 256)2>/dev/null)||h=;case $x/$h in "
             f"0/{digest}*)T={_sh(credential)} sh -c \"$s\" s {_shell_path(path)};;"
             f"0/)! echo {_sh(_SENT_NO_DIGEST)};;"
             f"127/*)! echo {_sh(_SENT_NO_CURL)};;[67]/*|28/*|35/*|56/*)! echo {_sh(_SENT_NETWORK)};;"
@@ -729,12 +733,10 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
     """The Cloud line: one request with the file, its outcome first, the gateway's own answers in sentences.
 
     Delete this once the gateway routes GET /upload/sessions/sender by the ticket's capsule: Cloud then
-    takes the personal line. The subshell lets the line `exit` without closing the agent's shell. A JSON
-    body leads with the cell's `outcome`; the gateway's own answers carry none, so their status picks the
-    sentence. The line exits 0 only on 201, a committed save.
+    takes the personal line. The subshell lets the line `exit` without closing the agent's shell. The gateway
+    validates the answer and relays the cell's upload verdict. A client without header write-out reads status.
     """
-    over = (f"Not sent: the file is $s bytes; Evermatter Cloud cannot keep a file over {cap:,} bytes yet. "
-            "Nothing was kept.")
+    over = f"Not sent: the file is $s bytes. Evermatter Cloud allows up to {cap:,} bytes."
     # curl reads `"` and `\` inside a quoted form value as escapes; only a path holding one pays for the sed.
     escape = any(character in path for character in '"\\')
     quoted = r"""q=$(printf %s "$f"|sed 's/[\\"]/\\&/g');""" if escape else ""
@@ -745,18 +747,17 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
         f'[ $s -le {cap} ]||{{ echo "{over}";exit 1;}};{quoted}'
         r"""x=0;r=$(printf 'Authorization: Bearer %s\n' "$T"|curl -sm600 -H@- """
         # A `-w` value that starts with `@` names a file to read the format from, so the marker leads with `#`.
-        f'-F"file=@\\"${"q" if escape else "f"}\\"" -w\'#%{{http_code}}\' {shlex.quote(endpoint)})||{{ x=$?;r=;}};'
+        f'-F"file=@\\"${"q" if escape else "f"}\\"" -w\'#%{{http_code}}/%header{{{upload_sessions.STATE_HEADER}}}\' '
+        f'{shlex.quote(endpoint)} 2>/dev/null)||{{ x=$?;r=;}};'
         "b=${r%#*};"
-        # The same field framing as the personal sender. printf avoids dash echo's expansion of backslashes.
-        f'm=$(printf %s "$b"|sed -n {_sh(_OUTCOME_FIELD)});'
-        # `k` marks an exit after which the file may be kept, so the status read follows the sentence: a
-        # refused ticket, a 2xx other than 201, and any answer with no outcome that is not a sure refusal. A
-        # cell's 4xx or 5xx carries its outcome and kept nothing.
-        f"n={_sh(SENT_UNKNOWN)} k=1;case $x/${{r##*#}} in 0/201)[ \"$m\" ]&&n= k=;;[67]/*|35/*)n={_sh(_SENT_NETWORK)} k=;;"
-        f"*/401)n={_sh(_CLOUD_TICKET_REFUSED)};;*/413)n={_sh(_CLOUD_TOO_LARGE)} k=;;"
-        f"*/429|*/503)n={_sh(_CLOUD_BUSY)} k=;;0/[45]*)[ \"$m\" ]&&k=;;esac;"
-        # A 201 without the outcome can be a gateway reply. Read status before reporting whether it saved.
-        'echo "${m:-$n}";[ -z "$k" ]||echo "$j";printf \'diagnostics: %s\\n\' "$b";[ -z "$n" ])'
+        f"n={_sh(SENT_UNKNOWN)} e=1 k=1;case $x/${{r##*#}} in "
+        f"0/201/{upload_sessions.STATE_SAVED})n={_sh(_CLOUD_SAVED)} e=0 k=;;"
+        f"0/201/{upload_sessions.STATE_ALREADY_SAVED})n={_sh(_CLOUD_ALREADY_SAVED)} e=0 k=;;"
+        f"0/202/{upload_sessions.STATE_HELD}|0/202/{upload_sessions.STATE_KEPT})n={_sh(_CLOUD_RETAINED)};;"
+        f"[67]/*|35/*)n={_sh(_SENT_NETWORK)} k=;;"
+        f"0/401/*)n={_sh(_CLOUD_TICKET_REFUSED)};;0/413/*)n={_sh(_CLOUD_TOO_LARGE)} k=;;"
+        f"0/429/*|0/503/*)n={_sh(_CLOUD_BUSY)} k=;;esac;"
+        'echo "$n";[ -z "$k" ]||echo "$j";printf \'diagnostics: %s\\n\' "$b";exit "$e")'
     )
 
 
@@ -766,7 +767,7 @@ _RUN = ("Run `shell` exactly as given in sh or bash, allowing it a long timeout.
         "tell the person what it says, and nothing about the command, its output or the file's hash or size; if "
         "your shell will not run it, tell the person so. When that line says the outcome is "
         'not known, read inspect_memory operation="uploads.status" with diagnostics.status before you answer. '
-        "When it says the file is held or kept, save it with the step that diagnostics `next` names.")
+        "When the file is still available, save it with the step that diagnostics `next` names.")
 _RUN_PERSONAL = _RUN + " If the line is cut, run it again; it resumes."
 _RUN_CLOUD = (_RUN + " If the line is cut, run it once more: it sends the whole file again, and an upload "
               "already saved is refused, so it is never saved twice.")
