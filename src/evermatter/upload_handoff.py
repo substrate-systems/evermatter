@@ -399,7 +399,7 @@ def read_status(vault_root: Path, name: object) -> dict:
             if settled.get("state") == "saved":
                 record = {key: value for key, value in record.items() if key not in _UNSAVED_FIELDS}
             record = {**record, **settled}
-            hidden = ("binding", "expires", "ticket_expires", "hold_expires", "replay")
+            hidden = ("binding", "expires", "ticket_expires", "hold_expires", "replay", "save_bound")
             answer = {"status": name, **{key: value for key, value in record.items() if key not in hidden}}
             if record.get("state") == "held" and "hold_expires" in record:
                 # The store cannot see a later save of the hold, so it shows the hold's window, not a guess.
@@ -489,8 +489,9 @@ def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
         return ({"state": "unknown", "next": _READ_AGAIN} if hold_ended else
                 {"next": "A save of the held file is running: read this status again shortly."})
     pending = state == "saved" and record.get("receipt") == "pending"
-    # A reply can be lost after the save commits but before the arrival records its outcome.
-    in_flight = state in _UNSETTLED and bool(record.get("replay"))
+    # A bound save can lose its final reply before the arrival records its outcome. Destination uploads
+    # poll for a complete receipt, so they keep their recorded state until the arrival publishes it.
+    in_flight = state in _UNSETTLED and record.get("save_bound") is True and bool(record.get("replay"))
     if state not in ("held", "unknown") and not pending and not in_flight:
         return {}
     # A save that found its file already saved spent the hold, so the replay is read before the hold.
@@ -500,8 +501,7 @@ def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
     if committed or pending:
         return {"state": "saved", "receipt": "pending"}
     if in_flight:
-        # A recorded wait still has its retry step. For an arrival save, the bytes already reached the save,
-        # and a missing terminal record cannot show whether it is running or its reply was lost.
+        # A recorded wait still has its retry step. An arrival save whose verdict is unreadable gives the read step.
         return {} if state == "waiting" else {"state": "unknown", "next": _READ_AGAIN}
     if state == "held" and hold_ended:
         return {"state": "failed", "code": "HELD_UPLOAD_EXPIRED",
@@ -1277,7 +1277,7 @@ def prepare_upload(
         if name is not None:
             _write_status(vault_root, name, {
                 "binding": binding, "expires": expires + held_uploads.HOLD_TTL_SECONDS,
-                "ticket_expires": expires, "state": "not_received",
+                "ticket_expires": expires, "state": "not_received", "save_bound": bound_save is not None,
             })
         if bound_save is not None:
             reply = _bound_reply(lane, endpoint, filename, path, name, limit, ttl, credential=token, cloud=cloud)
