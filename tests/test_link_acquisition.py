@@ -737,7 +737,7 @@ def test_the_heartbeat_adopts_a_lease_that_goes_stale_after_start(upload_env, or
     origin.hold = threading.Event()  # the adopted fetch stays open long enough to observe it
     vault = upload_env[0]
     job_id = ref.rsplit("/", 1)[-1]
-    acquirer = link_acquisition._acquirer(vault)[0]
+    acquirer = link_acquisition.start(vault)  # the serving runtime's acquirer
     assert job_id not in acquirer._open
 
     deadline = time.monotonic() + 5
@@ -747,6 +747,65 @@ def test_the_heartbeat_adopts_a_lease_that_goes_stale_after_start(upload_env, or
     assert job_id in acquirer._open
     origin.hold.set()
     acquirer.stop(timeout=1)
+
+
+def test_a_call_scoped_acquirer_never_adopts_another_jobs_stale_lease(upload_env, origin, monkeypatch, tmp_path):
+    """A stdio or CLI call's acquirer runs only its own call's jobs, however stale another lease is."""
+    monkeypatch.setattr(link_acquisition, "LEASE_HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(link_acquisition, "LEASE_STALE_SECONDS", 0.2)
+    ref = _stranded_open_record(upload_env, monkeypatch, tmp_path, origin, lease_age=0)
+    vault = upload_env[0]
+    job_id = ref.rsplit("/", 1)[-1]
+    acquirer = link_acquisition.acquirer_for(vault)
+    try:
+        time.sleep(0.6)  # several heartbeats after the lease went stale
+
+        assert job_id not in acquirer._open
+    finally:
+        acquirer.stop(timeout=1)
+
+
+def test_a_second_adopter_of_one_stale_job_loses_the_claim(upload_env, origin, monkeypatch, tmp_path):
+    """Two runtimes that both see the stale lease run the job once: the claim touches the lease under the mutex."""
+    ref = _stranded_open_record(
+        upload_env, monkeypatch, tmp_path, origin, lease_age=link_acquisition.LEASE_STALE_SECONDS + 60)
+    vault = upload_env[0]
+    job_id = ref.rsplit("/", 1)[-1]
+    first = link_acquisition.Acquirer(vault)
+    second = link_acquisition.Acquirer(vault)
+    try:
+        assert first._claim(job_id) is not None
+        assert second._claim(job_id) is None
+        assert job_id in first._open and job_id not in second._open
+    finally:
+        first.stop(timeout=1)
+        second.stop(timeout=1)
+
+
+def test_an_owner_that_wakes_after_another_adopted_the_job_writes_nothing(upload_env, origin, monkeypatch, tmp_path):
+    ref = _stranded_open_record(
+        upload_env, monkeypatch, tmp_path, origin, lease_age=link_acquisition.LEASE_STALE_SECONDS + 60)
+    vault = upload_env[0]
+    job_id = ref.rsplit("/", 1)[-1]
+    paused_owner = link_acquisition._read(vault, job_id).get("owner")
+    adopter = link_acquisition.Acquirer(vault)
+    try:
+        assert adopter._claim(job_id) is not None
+
+        assert link_acquisition._write_while_open(vault, job_id, {"phase": "filing"}, owner=paused_owner) is None
+        assert link_acquisition._write_while_open(
+            vault, job_id, {"phase": "filing"}, owner=adopter.token(job_id)) is not None
+    finally:
+        adopter.stop(timeout=1)
+
+
+def test_a_closed_record_keeps_no_mutex_file(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", ARTICLE)
+    save = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+    assert save["outcome"] == "saved"
+    store = link_acquisition._store(upload_env[0])
+
+    assert not list(store.glob("*.write.lock"))
 
 
 def test_only_the_caller_who_started_a_fetch_reads_its_ref(upload_env, origin, monkeypatch, tmp_path):

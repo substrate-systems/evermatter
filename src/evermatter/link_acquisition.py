@@ -209,6 +209,13 @@ def _write(vault_root: Path, record: dict[str, Any]) -> None:
     private_state.sync_directory(store)
 
 
+def _drop_mutex(vault_root: Path, job_id: str) -> None:
+    try:
+        (_store(vault_root) / f"{job_id}.write.lock").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 @contextlib.contextmanager
 def _record_mutex(vault_root: Path, job_id: str) -> Iterator[None]:
     """Serialize one record's compare-and-write sections across processes; the OS releases a dead holder."""
@@ -233,21 +240,32 @@ def _record_mutex(vault_root: Path, job_id: str) -> Iterator[None]:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _write_while_open(vault_root: Path, job_id: str, changes: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Write `changes` only over a still-open record, under the record mutex; None means it is already closed or gone."""
+def _write_while_open(
+    vault_root: Path, job_id: str, changes: Mapping[str, Any], *, owner: str | None = None,
+) -> dict[str, Any] | None:
+    """Write `changes` only over a still-open record, under the record mutex; None means it is already closed or gone.
+
+    With `owner`, the write also needs the record to carry that owner token: a paused owner that wakes after
+    another process adopted the job writes nothing, so it cannot overwrite the newer owner's record.
+    """
     with _record_mutex(vault_root, job_id):
         latest = _read(vault_root, job_id)
-        if latest is None or latest["state"] != _OPEN:
+        if latest is None or latest["state"] != _OPEN or (owner is not None and latest.get("owner") != owner):
             return None
         latest.update(changes, updated_at=_now())
         _write(vault_root, latest)
-        return latest
+    if latest["state"] != _OPEN:
+        # A closed record is never written again, so its mutex file has nothing left to serialize; without
+        # this a mutex file would stay beside every record kept for `RETENTION_DAYS`.
+        _drop_mutex(vault_root, job_id)
+    return latest
 
 
-def _record_open(vault_root: Path, job_id: str) -> bool:
+def _record_open(vault_root: Path, job_id: str, owner: str | None = None) -> bool:
+    """Whether the record is still open and, with `owner`, still this owner's."""
     with _record_mutex(vault_root, job_id):
         latest = _read(vault_root, job_id)
-        return latest is not None and latest["state"] == _OPEN
+        return latest is not None and latest["state"] == _OPEN and (owner is None or latest.get("owner") == owner)
 
 
 def _scopes(principal: Any) -> list[str] | None:
@@ -279,28 +297,50 @@ class Acquirer:
         self._by_address: dict[tuple[str, str], str] = {}
         self._threads: dict[str, threading.Thread] = {}
         self._swept = 0.0
+        #: The owner token of each open job this process runs; `_write_while_open` compares it with the record's.
+        self._tokens: dict[str, str] = {}
+        #: Whether the heartbeat adopts other processes' stale jobs. Only the serving runtime sets it (`start()`):
+        #: a call-scoped acquirer lives as long as a client session, so a job adopted there would strand again.
+        self.adopts = False
         heartbeat = threading.Thread(target=self._heartbeat, name="exomem-link-lease", daemon=True)
         heartbeat.start()
 
     def _heartbeat(self) -> None:
-        """Rewrite owned leases and adopt a record whose owner's lease has gone stale since the last beat."""
+        """Rewrite owned leases and, in a runtime acquirer, adopt a job whose owner's lease has gone stale."""
         while not self._stop.wait(LEASE_HEARTBEAT_SECONDS):
             with self._lock:
                 job_ids = list(self._open)
             for job_id in job_ids:
                 _touch_lease(self.vault_root, job_id)
-            self._adopt_stale_open()
+            if self.adopts:
+                # Only open jobs hold a lease, so this lists at most `MAX_OPEN_JOBS` files, not the kept records.
+                self._adopt([lease.stem for lease in _store(self.vault_root).glob("*.lease")
+                             if _lease_stale(self.vault_root, lease.stem)])
 
-    def _adopt_stale_open(self) -> None:
-        """Adopt each open record whose lease is stale now, under the same rules `resume()` applies."""
-        for path in sorted(_store(self.vault_root).glob("*.json")):
-            job_id = path.stem
-            with _record_mutex(self.vault_root, job_id):
-                record = _read(self.vault_root, job_id)
-                adoptable = (
-                    record is not None and record["state"] == _OPEN and _lease_stale(self.vault_root, job_id))
-            if adoptable:
-                self._adopt(record)
+    def _adopt(self, job_ids: list[str]) -> None:
+        for job_id in job_ids:
+            if self._claim(job_id) is not None:
+                self._run(job_id)
+
+    def _claim(self, job_id: str) -> dict[str, Any] | None:
+        """Take over one open job whose lease is stale, or None when it is closed, live or already ours.
+
+        The check and the claim share one record mutex: the lease is touched and the owner token written
+        before the mutex is released, so a second adopter sees a live lease and loses.
+        """
+        with _record_mutex(self.vault_root, job_id):
+            record = _read(self.vault_root, job_id)
+            if record is None or record["state"] != _OPEN:
+                _drop_lease(self.vault_root, job_id)  # a lease beside a closed record is a crash's leftover
+                return None
+            if not _lease_stale(self.vault_root, job_id):
+                return None
+            with self._lock:
+                if job_id in self._open:
+                    return None
+                self._index(record)
+            _write(self.vault_root, record)
+        return record
 
     # ----- lifecycle
 
@@ -310,7 +350,9 @@ class Acquirer:
         Only a record whose lease is stale is adopted: a live lease belongs to a running process,
         which finishes or fails its own job.
         """
-        self._adopt_stale_open()
+        # Unlike the heartbeat, this reads every record: a clean stop dropped the leases, so a lease listing misses them.
+        self._adopt([path.stem for path in sorted(_store(self.vault_root).glob("*.json"))
+                     if (record := _read(self.vault_root, path.stem)) is not None and record["state"] == _OPEN])
         self._sweep()
 
     def stop(self, *, timeout: float) -> None:
@@ -339,6 +381,11 @@ class Acquirer:
         self._swept = now
         _sweep_records(self.vault_root)
 
+    def token(self, job_id: str) -> str | None:
+        """The owner token this process holds for one open job."""
+        with self._lock:
+            return self._tokens.get(job_id)
+
     def running(self, job_id: str) -> bool:
         """Whether this process holds the job's thread: the only state that makes `still_working` honest."""
         with self._lock:
@@ -366,15 +413,9 @@ class Acquirer:
 
     def _index(self, record: dict[str, Any]) -> None:
         self._open[record["id"]] = threading.Event()
+        self._tokens[record["id"]] = record["owner"] = uuid.uuid4().hex
         self._by_address[(record["request"]["canonical"], record["scopes"][0])] = record["id"]
         _touch_lease(self.vault_root, record["id"])  # this process owns the job from here on
-
-    def _adopt(self, record: dict[str, Any]) -> None:
-        with self._lock:
-            if record["id"] in self._open:
-                return
-            self._index(record)
-        self._run(record["id"])
 
     def _run(self, job_id: str) -> None:
         thread = threading.Thread(target=self._work, args=(job_id,), name="exomem-link-acquirer", daemon=True)
@@ -393,7 +434,11 @@ class Acquirer:
             event = self._open.pop(record["id"], None)
             self._by_address.pop((record["request"]["canonical"], record["scopes"][0]), None)
             self._threads.pop(record["id"], None)
-        _drop_lease(self.vault_root, record["id"])  # the job settled: no owner needs the lease any more
+            token = self._tokens.pop(record["id"], None)
+        if record.get("owner") in (None, token) or record["state"] != _OPEN:
+            # The job settled, or this process still owns it: no owner needs the lease any more. A job that
+            # another process adopted keeps the lease its new owner rewrites.
+            _drop_lease(self.vault_root, record["id"])
         if event is not None:
             event.set()
 
@@ -401,6 +446,7 @@ class Acquirer:
         record = _read(self.vault_root, job_id)
         if record is None:
             return
+        token = self.token(job_id)
         try:
             result = _Job(self, record).run()
         except Exception:  # noqa: BLE001 - a fault in one job must not stop the others, and the caller still gets an outcome
@@ -414,9 +460,9 @@ class Acquirer:
             # The grant is a bearer credential that the job no longer needs. A reader may have closed the
             # record while this owner was paused; the compare-and-write keeps that first final answer.
             closed = _write_while_open(
-                self.vault_root, job_id, {"state": _CLOSED, "result": result, "grant": None})
+                self.vault_root, job_id, {"state": _CLOSED, "result": result, "grant": None}, owner=token)
             if closed is None:
-                log.info("link acquisition job %s was already closed; keeping its outcome", job_id)
+                log.info("link acquisition job %s was closed or taken over; keeping its record", job_id)
             else:
                 record = closed
         self._finish(record)
@@ -461,6 +507,7 @@ def _acquirer(vault_root: Path) -> tuple[Acquirer, bool]:
 def start(vault_root: Path) -> Acquirer:
     """Start this process's acquirer for one vault and run its open jobs again: the serving runtime calls it once."""
     acquirer, created = _acquirer(vault_root)
+    acquirer.adopts = True
     if created:
         acquirer.resume()
     return acquirer
@@ -679,12 +726,16 @@ def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
         # again, and it is final — the record closes as failed, so a later resume never adopts it and a repeat read
         # never answers a different outcome for a ref the caller already saved again.
         outcome = {"outcome": FAILED, "reason": "the save stopped when the app closed", "fix": "save the link again"}
+        closed = False
         with _record_mutex(vault_root, job_id):
             latest = _read(vault_root, job_id)  # compare-and-set: close it only if it is still open and still orphaned
             if latest is not None and latest["state"] == _OPEN and _lease_stale(vault_root, job_id):
                 latest.update(state=_CLOSED, result=outcome, updated_at=_now(), grant=None)
                 _write(vault_root, latest)
                 _drop_lease(vault_root, job_id)
+                closed = True
+        if closed:
+            _drop_mutex(vault_root, job_id)
         return _reply_for(record, outcome, title=record["request"]["title"])
     result = record.get("result") or {}
     queued = result.get("queued_write") or {}
@@ -811,7 +862,8 @@ class _Job:
     # ----- bookkeeping
 
     def _note(self, **changes: Any) -> None:
-        latest = _write_while_open(self.vault_root, self.record["id"], changes)
+        latest = _write_while_open(
+            self.vault_root, self.record["id"], changes, owner=self.acquirer.token(self.record["id"]))
         if latest is None:
             raise _RecordClosed
         self.record = latest
@@ -1205,7 +1257,8 @@ class _Job:
         from . import schema as schema_module
         from . import write_intake, writer_lease
 
-        if not self.acquirer.running(self.record["id"]) or not _record_open(self.vault_root, self.record["id"]):
+        if not self.acquirer.running(self.record["id"]) or not _record_open(
+                self.vault_root, self.record["id"], self.acquirer.token(self.record["id"])):
             raise _RecordClosed
         command = write_intake.command_named("capture_source")
         injected: tuple[Any, ...] = (
