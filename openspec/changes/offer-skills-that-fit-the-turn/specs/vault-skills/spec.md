@@ -31,20 +31,20 @@ The served `SKILL.md` SHALL be the page, its frontmatter written from the listed
 
 ### Requirement: A skill the extension cannot serve exactly is withheld alone and reported
 
-The skills extension SHALL withhold a skill whose front matter or files it cannot serve exactly, and SHALL still list the caller's other skills.
-Inspection SHALL report each such skill to its owner once, naming the reason and the fix without quoting the front matter.
+The skills extension SHALL withhold a skill with front matter it cannot serve or a released file it cannot read. It SHALL still list the caller's other eligible skills.
+Inspection SHALL report a front-matter problem or a file it cannot open once per skill. The finding SHALL name the reason and fix without quoting the front matter.
 
 #### Scenario: A skill whose front matter cannot be served exactly is withheld and reported
-- **WHEN** a live skill's front matter holds a value with no JSON spelling, a key longer than the 1,024 characters YAML allows a key as the served page writes it, or a credential that the scrubber finds only once a YAML escape such as `\x68` is decoded
+- **WHEN** a live skill's front matter holds a value with no JSON spelling, a key beyond the YAML implicit key limit as written, or a credential the scrubber detects
 - **THEN** `skills/list` holds the owner's other skills but not that one, inspection reports it once with the reason and the fix, and the skill takes no place in the per-server count
 
 #### Scenario: A skill with a file the server cannot read is withheld and reported
 - **WHEN** the vault's file layer refuses to read one file of a live skill's folder
 - **THEN** `skills/list` holds the owner's other skills but not that one, and inspection reports it once, naming the file
 
-#### Scenario: Front matter that YAML parses but cannot construct fails only its page
-- **WHEN** a skill page's front matter holds a value such as `updated: 2026-02-30`, which YAML parses but cannot construct
-- **THEN** the page reads as having invalid front matter, so it is no skill, and the lexical refresh and `skills/list` still serve every other page
+#### Scenario: A file changes during manifest construction
+- **WHEN** a released file moves or disappears while the extension reads it
+- **THEN** the extension tries that skill's folder again once, and inspection does not report a changed path as unreadable
 
 ### Requirement: The skills extension serves only what reaches full disclosure
 
@@ -72,7 +72,7 @@ It SHALL also report, each as an owner finding naming the limit and the fix, a d
 
 ### Requirement: A skill over a Claude client's limits is an owner finding
 
-Inspection SHALL report more live skills than the 100 a Claude client lists per server as an owner warning, leaving out of the count each skill the extension does not list for its name or its folder.
+Inspection SHALL warn when its estimate exceeds the client's limit of 100 skills per server. It SHALL exclude skills it finds unlistable by name, front matter, folder limits, or unreadable files.
 It SHALL report a skill over a scanned connector's limits — 100 KB a text file, 400 KB a skill, a refused file type — as owner information, naming the limit, that a server added with `claude mcp add` loads the skill, that recall and `read_page` still offer it, and the fix.
 
 #### Scenario: A skill over a scanned connector's limit is reported

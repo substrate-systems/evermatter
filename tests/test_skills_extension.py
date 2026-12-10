@@ -8,6 +8,7 @@ import asyncio
 import dataclasses
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 from contextlib import closing
@@ -236,6 +237,40 @@ def test_a_credential_in_a_skill_file_is_scrubbed_and_the_digest_covers_the_scru
 
     assert KEY not in data.decode()
     assert resource["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def test_a_replacement_with_the_same_size_and_mtime_gets_a_new_digest(trip_vault):
+    uri = "skill://plan-a-trip/scripts/book.py"
+    script = trip_vault / TRIP / "scripts/book.py"
+    script.write_bytes(b"print('old')\n")
+    before = next(resource for resource in _entry(trip_vault, "plan-a-trip")["resources"] if resource["uri"] == uri)
+
+    original = script.stat()
+    replacement = script.with_name("replacement.py")
+    replacement.write_bytes(b"print('new')\n")
+    os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+    replacement.replace(script)
+
+    data = _bytes(trip_vault, uri)
+    after = next(resource for resource in _entry(trip_vault, "plan-a-trip")["resources"] if resource["uri"] == uri)
+    assert data == b"print('new')\n"
+    assert after["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+    assert after["digest"] != before["digest"]
+
+
+def test_a_yaml_merge_keeps_the_explicit_override_in_the_list_and_served_page(trip_vault):
+    _write(
+        trip_vault, f"{TRIP}/SKILL.md",
+        "---\nname: plan-a-trip\ndescription: Help plan travel.\n"
+        "defaults: &defaults {timeout: 10}\nsettings: {<<: *defaults, timeout: 20}\n---\n\n# Trip\n",
+    )
+    _refresh(trip_vault)
+
+    entry = _entry(trip_vault, "plan-a-trip")
+    data = _bytes(trip_vault, "skill://plan-a-trip/SKILL.md").decode()
+    frontmatter = yaml.safe_load(data.split("---\n")[1])
+
+    assert entry["frontmatter"]["settings"] == frontmatter["settings"] == {"timeout": 20}
 
 
 @pytest.mark.parametrize(

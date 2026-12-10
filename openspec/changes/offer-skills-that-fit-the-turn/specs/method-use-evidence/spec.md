@@ -1,14 +1,14 @@
 ## ADDED Requirements
 
-### Requirement: A skill read through the extension counts as invoked
+### Requirement: The report counts extension reads
 
 Each `resources/read` of a skill's `SKILL.md` through the MCP skills extension SHALL record one invocation row with the time, principal, binding and the skill's ref, apart from the served-context rows.
-The report SHALL count those reads as `invoked` once task 4.4 has shown that reads track uses, and as `extension_reads` until then, and SHALL NOT evaluate `opened` for them, because the read delivers the body.
+The report SHALL count these rows as `extension_reads`. It SHALL report this count separately from observed use.
 
-#### Scenario: A skill use is counted
+#### Scenario: An extension read is counted
 
 - **WHEN** a client reads `skill://plan-a-trip/SKILL.md` once
-- **THEN** the report counts one `extension_reads` row for `plan-a-trip`, or one `invoked` serving once reads are shown to track uses
+- **THEN** the report counts one `extension_reads` row for `plan-a-trip`
 
 ### Requirement: The report states what the service cannot see
 

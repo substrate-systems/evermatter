@@ -175,6 +175,14 @@ def is_text(root: Path, file: FolderFile) -> bool:
     A file the vault's file layer will not open is counted as text, so its read reports why. The answer is kept until
     the file's size or modification time moves.
     """
+    try:
+        return sniff_text(root, file)
+    except reserved_paths.ReservedPathLeafError:
+        return True
+
+
+def sniff_text(root: Path, file: FolderFile) -> bool:
+    """Check a bounded prefix. Report a vault file-layer error to the caller."""
     key = (str(root), file.ref)
     with _LOCK:
         known = _TEXT.get(key)
@@ -182,12 +190,8 @@ def is_text(root: Path, file: FolderFile) -> bool:
             _TEXT.move_to_end(key)
     if known is not None and known[:2] == (file.size, file.modified):
         return known[2]
-    try:
-        with reserved_paths.open_generic_binary(root, file.ref) as source:
-            head = source.stream.read(SNIFF_BYTES)
-    except reserved_paths.ReservedPathLeafError:
-        # A page that the vault's store holds has no file to open, and `read_page` serves it as text.
-        return True
+    with reserved_paths.open_generic_binary(root, file.ref) as source:
+        head = source.stream.read(SNIFF_BYTES)
     try:
         # Not final: the cut at `SNIFF_BYTES` may fall inside one character.
         codecs.getincrementaldecoder("utf-8")().decode(head, final=False)

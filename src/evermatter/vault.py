@@ -8780,6 +8780,43 @@ _UniqueKeySafeLoader.add_constructor(
 )
 
 
+class _UniqueAuthoredKeySafeLoader(_YAML_SAFE_LOADER):
+    """Reject duplicate authored keys while keeping the YAML merge-key precedence."""
+
+    def __init__(self, stream):
+        super().__init__(stream)
+        self._checked_mappings: set[yaml.MappingNode] = set()
+
+    def flatten_mapping(self, node):
+        merged = False
+        if node not in self._checked_mappings:
+            # PyYAML flattens an anchor in place. Check it before that merge creates valid overrides.
+            self._checked_mappings.add(node)
+            seen = set()
+            for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    key = (key_node.tag,)
+                    merged = True
+                elif key_node.tag == "tag:yaml.org,2002:value":
+                    key = key_node.value
+                else:
+                    key = self.construct_object(key_node)
+                try:
+                    if key in seen:
+                        raise _DuplicateYamlKey("duplicate mapping key")
+                    seen.add(key)
+                except TypeError as error:
+                    raise yaml.YAMLError("unhashable mapping key") from error
+        super().flatten_mapping(node)
+        if merged:
+            tags = {}
+            for key_node, _ in node.value:
+                key = self.construct_object(key_node)
+                # An override can replace the same key, but Python also equates keys of different YAML types.
+                if tags.setdefault(key, key_node.tag) != key_node.tag:
+                    raise _DuplicateYamlKey("merged keys have different YAML types")
+
+
 @dataclass
 class FrontmatterError(ValueError):
     code: str
@@ -8789,11 +8826,10 @@ class FrontmatterError(ValueError):
         ValueError.__init__(self, f"{self.code}: {self.reason}")
 
 
-# PyYAML's safe constructors reject a malformed scalar with these exceptions, not a YAMLError: `2026-02-30` and
-# `!!int abc` raise ValueError, `!!bool maybe` KeyError, `!!int ''` IndexError and `!!timestamp x` AttributeError.
-# `parse_frontmatter` and the page parser in `find_corpus` treat them as a YAMLError; a direct caller of
-# `yaml_safe_load` catches them itself. FrontmatterError is a ValueError.
-MALFORMED_FRONTMATTER_ERRORS = (ValueError, LookupError, AttributeError)
+# PyYAML's safe constructors raise these errors for bad values such as `2026-02-30` or `!!bool maybe`.
+MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError)
+# Catch the IndexError for `!!int ''` at the parser boundary, where an index error can only come from the loader.
+FRONTMATTER_PARSE_ERRORS = (yaml.YAMLError, *MALFORMED_FRONTMATTER_ERRORS, IndexError)
 
 
 def yaml_safe_load(text: str):
@@ -8874,7 +8910,7 @@ def frontmatter_line_break(text: str, match: re.Match[str]) -> str:
 
 
 def parse_frontmatter(
-    text: str, *, strict: bool = False, custody: bool = False
+    text: str, *, strict: bool = False, custody: bool = False, allow_merge_overrides: bool = False
 ) -> tuple[dict[str, Any], str, str | None]:
     """Split a markdown file into (frontmatter_dict, body, frontmatter_text).
 
@@ -8885,6 +8921,8 @@ def parse_frontmatter(
     also refuses an opening fence with no closing fence, which could hide governed fields.
     Ordinary strict readers treat such a document as a
     plain note, so one stray note never blocks a vault-wide write.
+
+    `allow_merge_overrides` checks authored keys before a merge expands them in ordinary strict reads.
     """
     strict = strict or custody
     m = _FM_PATTERN.match(text)
@@ -8903,8 +8941,9 @@ def parse_frontmatter(
         body = body[1:]
     try:
         if strict:
+            loader = _UniqueAuthoredKeySafeLoader if allow_merge_overrides and not custody else _UniqueKeySafeLoader
             fm = yaml.load(  # noqa: S506 - custom loader retains SafeLoader schema
-                fm_text, Loader=_UniqueKeySafeLoader
+                fm_text, Loader=loader
             )
         else:
             fm = yaml_safe_load(fm_text)
@@ -8914,8 +8953,7 @@ def parse_frontmatter(
                 "DUPLICATE_FRONTMATTER_KEY", "frontmatter contains a duplicate key"
             ) from error
         fm = {}
-    # PyYAML's constructors reject a value such as `2026-02-30` with ValueError, LookupError or AttributeError.
-    except (yaml.YAMLError, *MALFORMED_FRONTMATTER_ERRORS) as error:
+    except FRONTMATTER_PARSE_ERRORS as error:
         if strict:
             raise FrontmatterError(
                 "INVALID_FRONTMATTER", "frontmatter is not valid safe YAML"

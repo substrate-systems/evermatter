@@ -25,6 +25,7 @@ from . import (
     find,
     find_corpus,
     request_budget,
+    reserved_paths,
     skill_files,
     skill_serving,
     vault_skills,
@@ -41,6 +42,7 @@ PER_KIND = 50
 BROKEN_LINK = "broken_link"
 DUPLICATE_NAME = "duplicate_name"
 MISSING_FIELDS = "missing_fields"
+INVALID_FRONTMATTER = "invalid_frontmatter"
 INVALID_NAME = "invalid_name"
 LONG_DESCRIPTION = "long_description"
 LARGE_FOLDER = "large_folder"
@@ -81,7 +83,7 @@ def check(vault_root: Path) -> tuple[list[AuditFinding], str, dict[str, Any] | N
     live = [(path, name) for path, name, lifecycle_class in skills if not vault_skills.switched_off(lifecycle_class)]
     hidden = [path for path, _name, lifecycle_class in skills if vault_skills.switched_off(lifecycle_class)]
     kinds = {
-        MISSING_FIELDS: _missing_fields(path for path, name, _class in rows if not name),
+        **_page_findings(root, (path for path, name, _class in rows if not name)),
         DUPLICATE_NAME: _duplicate_names(live),
         INVALID_NAME: _invalid_names(live),
         LONG_DESCRIPTION: _long_descriptions(root, live),
@@ -108,16 +110,28 @@ def check(vault_root: Path) -> tuple[list[AuditFinding], str, dict[str, Any] | N
     return findings, "complete" if complete else "partial", _switched_off(hidden) if hidden else None
 
 
-def _missing_fields(paths: Iterable[str]) -> list[AuditFinding]:
-    return [
-        AuditFinding(
-            category=CATEGORY, severity="warn", path=path,
-            detail="This SKILL.md page has no text name and text description in its frontmatter, so it is no skill and no turn offers it.",
-            proposed_fix="Give the page a text name and a text description in its frontmatter.",
-            meta={"class": MISSING_FIELDS},
-        )
-        for path in paths
-    ]
+def _page_findings(root: Path, paths: Iterable[str]) -> dict[str, list[AuditFinding]]:
+    found = {INVALID_FRONTMATTER: [], MISSING_FIELDS: []}
+    for path in paths:
+        request_budget.checkpoint()
+        page = find_corpus.CACHE.get(root / path, root)
+        if page is None:
+            continue
+        if not page.frontmatter_valid:
+            found[INVALID_FRONTMATTER].append(AuditFinding(
+                category=CATEGORY, severity="warn", path=path,
+                detail="YAML cannot read this skill's front matter, so the client does not list the skill.",
+                proposed_fix="Correct the value YAML cannot read, such as a date that does not exist.",
+                meta={"class": INVALID_FRONTMATTER},
+            ))
+        elif vault_skills.recognise(path, page.frontmatter) is None:
+            found[MISSING_FIELDS].append(AuditFinding(
+                category=CATEGORY, severity="warn", path=path,
+                detail="This SKILL.md page has no text name and text description in its frontmatter, so it is no skill and no turn offers it.",
+                proposed_fix="Give the page a text name and a text description in its frontmatter.",
+                meta={"class": MISSING_FIELDS},
+            ))
+    return found
 
 
 def _duplicate_names(live: list[tuple[str, str]]) -> list[AuditFinding]:
@@ -187,9 +201,7 @@ def _long_descriptions(root: Path, live: list[tuple[str, str]]) -> list[AuditFin
 
 
 def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[AuditFinding]]:
-    """The folder findings of the live skills: one per skill the skills extension's limits keep unlisted, one per skill
-    it withholds because it cannot serve the skill exactly, one per Claude client limit a served skill breaks, and one
-    when this server lists more skills than a client lists per server.
+    """Folder findings and the estimated per-server count of skills this server lists.
 
     The per-server count leaves out the live skills the extension never lists for a name outside the format, a name
     two skills share, a folder past its limits, or a page or file it cannot serve exactly. It still counts a skill that
@@ -197,21 +209,22 @@ def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[Au
     run high.
 
     What they prevent: an owner who sees a skill in recall and never in the client's skill list. They only report.
-    The folders are walked and released in chunks of the extension's page size, with the budget checked between
-    chunks, so a long audit ends inside its deadline instead of after one pass over every skill.
+    Check the budget between chunks, skills, and file reads. The audit sniffs file prefixes and leaves full reads
+    and digest calculation to the extension.
     """
     limits = claude_skill_limits.load()
     found = {LARGE_FOLDER: [], WITHHELD: [], CLIENT_LIMIT: []}
     shared = {name for name, count in Counter(name for _path, name in live).items() if count > 1}
     unlisted = {path for path, name in live if name in shared or not vault_skills.name_fits_format(name)}
+    candidates = [(path, name) for path, name in live if path not in unlisted]
     downloadable = egress.release_download_filter(root)
-    for start in range(0, len(live), skill_files.SKILLS_PER_PAGE):
+    for start in range(0, len(candidates), skill_files.SKILLS_PER_PAGE):
         request_budget.checkpoint()
-        chunk = live[start:start + skill_files.SKILLS_PER_PAGE]
+        chunk = candidates[start:start + skill_files.SKILLS_PER_PAGE]
         released = skill_files.release_folders(
             root, skill_files.walk_folders(root, [path for path, _name in chunk]), downloadable=downloadable,
         )
-        for path, _name in chunk:
+        for path, name in chunk:
             # A chunk of large skills sniffs many files, so the deadline is checked per skill as well.
             request_budget.checkpoint()
             listed = released[path]
@@ -229,21 +242,31 @@ def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[Au
                     meta={"class": LARGE_FOLDER},
                 ))
                 continue
-            # The extension's own check, so the audit explains exactly the skills it withholds.
-            served = skill_serving.serve(root, path, listed.files)
-            if isinstance(served, skill_serving.Withheld):
+            try:
+                page = skill_serving.serve_page(root, path)
+                if isinstance(page, skill_serving.Withheld):
+                    withheld = page
+                elif page.frontmatter.get("name") != name or not isinstance(page.frontmatter.get("description"), str):
+                    # The current page no longer matches the catalogue row.
+                    unlisted.add(path)
+                    continue
+                else:
+                    withheld = _client_findings(root, path, listed.files, limits, found[CLIENT_LIMIT])
+            except reserved_paths.ReservedPathLeafError:
+                # The read found a changed path. The next audit checks the new version.
                 unlisted.add(path)
-                found[WITHHELD].append(_withheld(path, served))
                 continue
-            _client_findings(root, path, listed.files, limits, found[CLIENT_LIMIT])
+            if withheld is not None:
+                unlisted.add(path)
+                found[WITHHELD].append(_withheld(path, withheld))
     listable = [path for path, _name in live if path not in unlisted]
     if len(listable) > limits.skills_per_server:
         # First of its kind, so the cap on findings per kind never drops the one warning among the information.
         found[CLIENT_LIMIT].insert(0, AuditFinding(
             category=CATEGORY, severity="warn", path=listable[limits.skills_per_server],
             detail=(
-                f"{len(listable)} skills this server lists are more than the {limits.skills_per_server} skills a Claude client "
-                "lists per server, so it may show only part of them. Recall and read_page still offer them."
+                f"Inspection estimates that {len(listable)} skills can appear in the client's list. "
+                f"A Claude client lists up to {limits.skills_per_server} skills per server. Recall and read_page still offer them."
             ),
             proposed_fix="Switch skills off by their status, or serve some of them from another server.",
             meta={"class": CLIENT_LIMIT, "limit": "skills_per_server"},
@@ -255,9 +278,12 @@ def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[Au
 #: quotes the front matter, so a finding never repeats a credential it found there.
 _WITHHELD_TEXT = {
     skill_serving.NO_JSON: (
-        "The skill's front matter holds a value the skills extension cannot write exactly, such as a number that is "
-        "not finite or a value that refers to itself",
+        "The skill's front matter holds a value the skills extension cannot write exactly",
         "Quote the value as text, or remove it.",
+    ),
+    skill_serving.KEY_COLLISION: (
+        "Two front-matter keys would become one field in the skills extension",
+        "Give the keys distinct text names.",
     ),
     skill_serving.CREDENTIAL: (
         "The skill's front matter holds what reads as a credential, so the skills extension does not send it",
@@ -292,16 +318,14 @@ def _withheld(path: str, withheld: skill_serving.Withheld) -> AuditFinding:
 def _client_findings(
     root: Path, path: str, files: tuple[skill_files.FolderFile, ...],
     limits: claude_skill_limits.ClientLimits, out: list[AuditFinding],
-) -> None:
+) -> skill_serving.Withheld | None:
     """One finding per Claude client limit a served skill breaks.
 
     These limits hold only on a connector the client scans, such as a Directory connector on claude.ai; a server
     added with `claude mcp add` is not scanned and loads the skill. So each finding is information, not a warning.
 
-    The manifest's own files are judged: a file the client never sees cannot break its limits. Unscanned types and
-    dependency lock files pass free and count nothing; every other file is scanned, so its text is sniffed once
-    (kept by `is_text` while the file's size and modification time stand) and counted. `SKILL.md` is itself a
-    scanned text file.
+    Open each manifest file and sniff its prefix to check readability and text. Unscanned types and dependency
+    lock files contribute no bytes to the client limits. `SKILL.md` itself counts as a scanned text file.
     """
     over: list[str] = []
     refused: list[str] = []
@@ -313,11 +337,21 @@ def _client_findings(
         if md_bytes > limits.text_file_bytes:
             over.append(vault_skills.SKILL_FILE)
     for file in files:
+        request_budget.checkpoint()
+        try:
+            is_text = skill_files.sniff_text(root, file)
+        except reserved_paths.ReservedPathLeafError as error:
+            if error.code not in reserved_paths.CHANGE_CODES:
+                return skill_serving.Withheld(skill_serving.UNREADABLE, file.path)
+            # A store-owned page remains readable when its projected file is absent.
+            if error.code != "MISSING" or not _has_stored_page(root, file.ref):
+                raise
+            is_text = True
         name = file.path.rpartition("/")[2]
         if (f".{name.rpartition('.')[2].casefold()}" in limits.unscanned_suffixes
                 or name.casefold() in limits.dependency_lock_files):
             continue
-        if _blocked_text(file.path, limits) or not skill_files.is_text(root, file):
+        if _blocked_text(file.path, limits) or not is_text:
             refused.append(file.path)
             continue
         scanned += file.size
@@ -354,6 +388,14 @@ def _client_findings(
             proposed_fix="Move the files the skill does not need out of its folder, or serve them another way.",
             paths=refused[:_SHOWN], meta={"class": CLIENT_LIMIT, "limit": "unsupported_file"},
         ))
+    return None
+
+
+def _has_stored_page(root: Path, ref: str) -> bool:
+    try:
+        return find_corpus.stored_page_signature(root / ref, root) is not None
+    except FileNotFoundError:
+        return False
 
 
 #: The end of each scanned-connector finding: the limit holds only where the client scans the skill.

@@ -107,8 +107,8 @@ class _Served:
     skill_md: bytes
     frontmatter: dict[str, Any]
     resources: tuple[dict[str, Any], ...]
-    #: Each supporting file by its path relative to the skill's folder, with the size and modification time it was digested at.
-    files: dict[str, skill_files.FolderFile]
+    #: Each supporting file and its advertised digest by path relative to the skill's folder.
+    files: dict[str, tuple[skill_files.FolderFile, str]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,7 +210,6 @@ def _trailer(root: Path, offer: _Offer, skill: _Skill, body: str) -> str:
 
 
 def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderFiles) -> _Served | None:
-    # The audit explains each skill that `serve` withholds; a name the page no longer carries is a page edited since the offer.
     served = skill_serving.serve(root, skill.path, listed.files)
     if isinstance(served, skill_serving.Withheld):
         return None
@@ -218,7 +217,7 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
     if page.frontmatter.get("name") != skill.name or not isinstance(page.frontmatter.get("description"), str):
         return None
     data = (page.head + "\n" + page.body + _trailer(root, offer, skill, page.body)).encode("utf-8")
-    resources = [{"uri": uri(skill.name), "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "size": len(data)}]
+    resources = [{"uri": uri(skill.name), "digest": skill_serving.resource_digest(data), "size": len(data)}]
     resources += [
         {"uri": uri(skill.name, file.path), "digest": digest, "size": size}
         for file, (digest, size) in zip(listed.files, served.digests, strict=True)
@@ -227,7 +226,7 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
         return None
     return _Served(
         (skill.signature, offer.skillset), data, page.frontmatter, tuple(resources),
-        {file.path: file for file in listed.files},
+        {file.path: (file, digest) for file, (digest, _size) in zip(listed.files, served.digests, strict=True)},
     )
 
 
@@ -277,7 +276,20 @@ def _manifests(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Se
         served = None
         if files is not None:
             reusable = prior is not None and prior.served is not None and prior.files == files
-            served = prior.served if reusable and prior.served.stamp == (skill.signature, offer.skillset) else _build(root, offer, skill, files)
+            if reusable and prior.served.stamp == (skill.signature, offer.skillset):
+                served = prior.served
+            else:
+                try:
+                    served = _build(root, offer, skill, files)
+                except reserved_paths.ReservedPathLeafError:
+                    # The file changed during the read. Refresh this skill's walk and release once.
+                    refreshed = skill_files.walk_folders(root, [skill.path])
+                    stamps[skill.name] = (governance, refreshed[skill.path])
+                    files = skill_files.release_folders(root, refreshed, downloadable=downloadable)[skill.path]
+                    try:
+                        served = _build(root, offer, skill, files) if files is not None else None
+                    except reserved_paths.ReservedPathLeafError:
+                        served = None
             if served is not None:
                 # The manifest must not promise a page the read refuses; the listing consult leaves no receipt.
                 if not downloadable(skill.path, snapshot=served.skill_md):
@@ -385,19 +397,27 @@ def read_skill_file(root: Path, who: principal.RequestPrincipal, name: str, path
 def _current_file(root: Path, who: principal.RequestPrincipal, name: str, path: str, offer: _Offer, served: _Served) -> tuple[str, bytes]:
     """A supporting file's vault-relative ref and its served bytes, as the manifest of the caller's current offer digests them."""
     for attempt in range(2):
-        file = served.files.get(path)
-        try:
-            snapshot = None if file is None else reserved_paths.read_generic_bytes(root, file.ref)
-        except reserved_paths.ReservedPathLeafError:
-            snapshot = None
-        if file is None or snapshot is None:
+        listed = served.files.get(path)
+        if listed is None:
             break
-        if (len(snapshot.data), snapshot.mtime) == (file.size, file.modified):
-            return file.ref, skill_serving.served_bytes(snapshot.data)
+        file, digest = listed
+        try:
+            snapshot = reserved_paths.read_generic_bytes(root, file.ref)
+        except reserved_paths.ReservedPathLeafError as error:
+            if error.code not in reserved_paths.CHANGE_CODES:
+                break
+            snapshot = None
+        if snapshot is not None and (len(snapshot.data), snapshot.mtime) == (file.size, file.modified):
+            data = skill_serving.served_bytes(snapshot.data)
+            if skill_serving.resource_digest(data) == digest:
+                return file.ref, data
+            # A replacement can keep the file's size and modification time.
+            skill_serving.forget_file_digest(root, file.ref)
         if attempt == 0:
             with _LOCK:
                 if _OFFERS.get(offer.key) is offer:
                     del _OFFERS[offer.key]
+                _HELD.pop((*offer.key, offer.skills[name].path), None)
             offer, _skill, served = _located(root, who, name)
     raise NotFoundError(f"Skill file not found: {uri(name, path)!r}")
 

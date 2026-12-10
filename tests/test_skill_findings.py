@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from evermatter import audit as audit_module
 from evermatter import (
     claude_skill_limits,
     create_file,
+    reserved_paths,
     set_frontmatter_field,
     skill_files,
     skill_findings,
@@ -352,12 +354,24 @@ def _listed(root: Path) -> list[str]:
     ("line", "reason", "secret"),
     [
         ("ratio: .nan", skill_serving.NO_JSON, None),
+        ("detail: !!binary YQ==", skill_serving.NO_JSON, None),
+        ('detail: {true: one, "true": two}', skill_serving.KEY_COLLISION, None),
+        ("detail: {true: one, 1: two}", skill_serving.KEY_COLLISION, None),
+        ("detail: {<<: {true: one}, 1: two}", skill_serving.KEY_COLLISION, None),
         ("k" * 1023 + ": long", skill_serving.LONG_KEY, None),
         ('password: "\\x68unter2hunter2hunter2"', skill_serving.CREDENTIAL, "hunter2hunter2hunter2"),
-        # The scrubber replaces this line of the page as written, which breaks the front matter and its name.
         ("password: hunter2hunter2hunter2", skill_serving.CREDENTIAL, "hunter2hunter2hunter2"),
     ],
-    ids=["number-with-no-json-spelling", "key-past-the-yaml-limit", "escaped-credential", "plain-credential"],
+    ids=[
+        "number-with-no-json-spelling",
+        "binary-with-no-json-spelling",
+        "keys-with-the-same-json-spelling",
+        "keys-merged-by-permissive-yaml",
+        "merged-keys-with-different-yaml-types",
+        "key-past-the-yaml-limit",
+        "escaped-credential",
+        "plain-credential",
+    ],
 )
 def test_a_skill_the_extension_withholds_is_one_finding_that_says_why_and_takes_no_place_in_a_clients_list(
     skills_vault, monkeypatch, line, reason, secret,
@@ -378,12 +392,20 @@ def test_a_skill_the_extension_withholds_is_one_finding_that_says_why_and_takes_
 
 
 def test_a_skill_with_a_file_the_server_cannot_read_is_withheld_and_its_finding_names_the_file(skills_vault, monkeypatch):
-    """The folder walk leaves out a file the file layer refuses, so a refused read is a file that changed after the walk.
-    The stubbed read stands in for that change."""
     steps = f"{KB}/Skills/zeta/references/steps.md"
     _put_file(skills_vault, steps, b"# Steps\n")
     _refresh(skills_vault)
+    open_binary = reserved_paths.open_generic_binary
     read = skill_serving.read
+
+    @contextmanager
+    def refuse_open(root, ref, **kwargs):
+        if ref == steps:
+            raise reserved_paths.ReservedPathLeafError("IO_REFUSED")
+        with open_binary(root, ref, **kwargs) as source:
+            yield source
+
+    monkeypatch.setattr(reserved_paths, "open_generic_binary", refuse_open)
     monkeypatch.setattr(skill_serving, "read", lambda root, ref: None if ref == steps else read(root, ref))
 
     (found,) = _of(skills_vault, skill_findings.WITHHELD)
@@ -394,6 +416,35 @@ def test_a_skill_with_a_file_the_server_cannot_read_is_withheld_and_its_finding_
     assert "zeta" not in _listed(skills_vault) and "alpha" in _listed(skills_vault)
 
 
+def test_an_impossible_date_gets_a_frontmatter_finding_instead_of_missing_fields(skills_vault):
+    _write(skills_vault, BAD, "---\nname: bad\ndescription: Check a date.\nupdated: 2026-02-30\n---\n\n# Bad\n")
+    _refresh(skills_vault)
+
+    (found,) = [finding for finding in _findings(skills_vault) if finding.path == BAD]
+
+    assert found.meta["class"] == skill_findings.INVALID_FRONTMATTER
+    assert "date that does not exist" in found.proposed_fix
+
+
+def test_a_file_removed_while_building_the_list_is_left_out_of_the_refreshed_manifest(skills_vault, monkeypatch):
+    steps = f"{KB}/Skills/zeta/references/steps.md"
+    _put_file(skills_vault, steps, b"# Steps\n")
+    _refresh(skills_vault)
+    read = skill_serving.read
+
+    def remove_on_read(root, ref):
+        if ref == steps:
+            (root / ref).unlink()
+        return read(root, ref)
+
+    monkeypatch.setattr(skill_serving, "read", remove_on_read)
+    listing = skills_extension.list_skills(skills_vault, principal.owner_principal(surface="library"), None)
+
+    (skill,) = [entry for entry in listing["skills"] if entry["frontmatter"]["name"] == "zeta"]
+    assert [resource["uri"] for resource in skill["resources"]] == ["skill://zeta/SKILL.md"]
+    assert not _of(skills_vault, skill_findings.WITHHELD)
+
+
 def test_more_live_skills_than_a_client_lists_is_one_finding(skills_vault, monkeypatch):
     """Each server shows at most the client's per-server number of skills; the extra ones never load there."""
     _client_limits(monkeypatch, skills_per_server=2)
@@ -401,5 +452,5 @@ def test_more_live_skills_than_a_client_lists_is_one_finding(skills_vault, monke
     (found,) = _client(skills_vault, "skills_per_server")
 
     assert found.severity == "warn"
-    assert "3 skills this server lists are more than the 2" in found.detail
+    assert "3 skills" in found.detail and "up to 2 skills per server" in found.detail
     assert "Recall and read_page" in found.detail and found.proposed_fix

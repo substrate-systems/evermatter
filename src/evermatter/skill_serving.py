@@ -1,8 +1,6 @@
 """A vault skill as the MCP skills extension serves it, or the reason it cannot serve it exactly.
 
-The extension builds what it lists and serves from `serve`, and the skill audit calls the same function on the same
-page and files, so every skill the extension withholds here is one the audit explains to the owner (`skill_findings`).
-A file is served through the credential scrubber, as every other read is, and digested as served.
+The extension and the audit share the checks on the page. Only the extension reads and digests each supporting file.
 """
 
 from __future__ import annotations
@@ -14,16 +12,18 @@ import sys
 import threading
 from collections import OrderedDict
 from collections.abc import Iterable
+from datetime import date
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import yaml
 
-from . import reserved_paths, skill_files, vault
+from . import request_budget, reserved_paths, skill_files, vault
 from .governance import scrubber
 
 #: Why a skill cannot be served exactly. A closed set that `serve` decides and the audit words for the owner.
 NO_JSON = "no_json"
+KEY_COLLISION = "key_collision"
 CREDENTIAL = "credential"
 LONG_KEY = "long_key"
 UNREADABLE = "unreadable"
@@ -55,17 +55,18 @@ class Withheld(NamedTuple):
     path: str | None = None
 
 
+class _KeyCollision(ValueError):
+    """Two front-matter keys would become one JSON entry."""
+
+
 def serve(root: Path, skill_path: str, files: Iterable[skill_files.FolderFile]) -> Skill | Withheld:
     """The skill whose page is at `skill_path`, with `files` from its folder, as served, or why it is withheld."""
-    raw = read(root, skill_path)
-    page = None if raw is None else text(raw)
-    if page is None:
-        return Withheld(UNREADABLE, skill_path.rpartition("/")[2])
-    served = _page(page)
+    served = serve_page(root, skill_path)
     if isinstance(served, Withheld):
         return served
     digests = []
     for file in files:
+        request_budget.checkpoint()
         digested = file_digest(root, file)
         if digested is None:
             return Withheld(UNREADABLE, file.path)
@@ -73,18 +74,32 @@ def serve(root: Path, skill_path: str, files: Iterable[skill_files.FolderFile]) 
     return Skill(served, tuple(digests))
 
 
+def serve_page(root: Path, skill_path: str) -> Page | Withheld:
+    """Read the skill page and check whether its front matter can be served."""
+    raw = read(root, skill_path)
+    page = None if raw is None else text(raw)
+    if page is None:
+        return Withheld(UNREADABLE, skill_path.rpartition("/")[2])
+    return _page(page)
+
+
 def _page(page: str) -> Page | Withheld:
     """The page as served, or why it is withheld: the front matter's checks, before any file is read."""
-    scrubbed = scrubber.scrub_text(page)[0]
     try:
-        parsed, body, _ = vault.parse_frontmatter(scrubbed)
-        written = parsed if scrubbed == page else vault.parse_frontmatter(page)[0]
+        # A permissive YAML mapping can discard a duplicate key before JSON conversion sees it.
+        parsed, body, original_head = vault.parse_frontmatter(page, strict=True, allow_merge_overrides=True)
+        if original_head is not None and scrubber.scrub_text(original_head)[1]:
+            return Withheld(CREDENTIAL)
         frontmatter = _json_safe(parsed)
         head = _served_frontmatter(frontmatter)
         # The scrubber reads a labelled secret, such as `password: ...`, only beside a bare key, and the head quotes
         # every key. No line is folded, so a label and its value stay on one line.
         bare = yaml.safe_dump(frontmatter, allow_unicode=True, sort_keys=False, width=sys.maxsize)
         long_key = _long_key(frontmatter)
+    except vault.FrontmatterError as error:
+        return Withheld(KEY_COLLISION if error.code == "DUPLICATE_FRONTMATTER_KEY" else NO_JSON)
+    except _KeyCollision:
+        return Withheld(KEY_COLLISION)
     except (ValueError, TypeError, RecursionError):
         # A NaN or infinite float has no JSON spelling, a binary key has no text, and an anchor that refers to itself
         # never ends: this skill drops out alone, not the whole list.
@@ -93,17 +108,9 @@ def _page(page: str) -> Page | Withheld:
         # The page was scrubbed as written, and a YAML escape such as `\x41` spells a credential only once decoded.
         # A scrubbed head would no longer match the list, so the skill is withheld, which keeps it out of the list too.
         return Withheld(CREDENTIAL)
-    if _identity(parsed) != _identity(written):
-        # A scrub of a whole `password: ...` line breaks the front matter, which then has no name or description.
-        return Withheld(CREDENTIAL)
     if long_key:
         return Withheld(LONG_KEY)
-    return Page(head, frontmatter, body)
-
-
-def _identity(frontmatter: dict[str, Any]) -> tuple[Any, bool]:
-    """What makes a page a skill: its name, and whether its description is text."""
-    return frontmatter.get("name"), isinstance(frontmatter.get("description"), str)
+    return Page(head, frontmatter, scrubber.scrub_text(body)[0])
 
 
 def _long_key(value: Any) -> bool:
@@ -161,18 +168,27 @@ def _json_safe(value: Any) -> Any:
     never keys, so the keys are converted here.
     """
     if isinstance(value, dict):
-        return {_json_key(key): _json_safe(item) for key, item in value.items()}
+        encoded = {}
+        for key, item in value.items():
+            name = _json_key(key)
+            if name in encoded:
+                # YAML keys of different types can share one JSON spelling.
+                raise _KeyCollision
+            encoded[name] = _json_safe(item)
+        return encoded
     if isinstance(value, (list, tuple)):
         return [_json_safe(item) for item in value]
     if value is None or isinstance(value, (str, bool, int, float)):
         return value
-    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    raise TypeError("front matter value has no JSON spelling")
 
 
 def _json_key(key: Any) -> str:
     if isinstance(key, str):
         return key
-    return key.isoformat() if hasattr(key, "isoformat") else json.dumps(key)
+    return key.isoformat() if isinstance(key, date) else json.dumps(key, allow_nan=False)
 
 
 def text(raw: bytes) -> str | None:
@@ -192,11 +208,17 @@ def served_bytes(raw: bytes) -> bytes:
     return raw if cleaned == decoded else cleaned.encode("utf-8")
 
 
+def resource_digest(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
 def read(root: Path, ref: str) -> bytes | None:
-    """A file's bytes through the vault's file layer, or None when that layer will not read it."""
+    """Read through the vault's file layer. Let the caller retry a changed file."""
     try:
         return reserved_paths.read_generic_bytes(root, ref).data
-    except reserved_paths.ReservedPathLeafError:
+    except reserved_paths.ReservedPathLeafError as error:
+        if error.code in reserved_paths.CHANGE_CODES:
+            raise
         return None
 
 
@@ -205,6 +227,12 @@ _LOCK = threading.Lock()
 #: `(root, ref) -> (size on disk, modified, digest of the served bytes, length of the served bytes)`. The least recently
 #: used entry leaves first, so a list of more files than the cache holds no longer drops every digest at once.
 _DIGESTS: OrderedDict[tuple[str, str], tuple[int, float, str, int]] = OrderedDict()
+
+
+def forget_file_digest(root: Path, ref: str) -> None:
+    """Drop a digest when a resource read finds different bytes under the same file metadata."""
+    with _LOCK:
+        _DIGESTS.pop((str(root), ref), None)
 
 
 def file_digest(root: Path, file: skill_files.FolderFile) -> tuple[str, int] | None:
@@ -221,7 +249,7 @@ def file_digest(root: Path, file: skill_files.FolderFile) -> tuple[str, int] | N
     if raw is None:
         return None
     data = served_bytes(raw)
-    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    digest = resource_digest(data)
     with _LOCK:
         _DIGESTS[key] = (file.size, file.modified, digest, len(data))
         _DIGESTS.move_to_end(key)
