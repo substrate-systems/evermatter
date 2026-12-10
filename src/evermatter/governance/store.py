@@ -48,8 +48,9 @@ _Read = TypeVar("_Read")
 class UnsupportedGovernanceSchema(RuntimeError):
     """The authoring core cannot safely interpret this sidecar version."""
 
-    def __init__(self, message: str, *, version: int | None = None) -> None:
-        super().__init__(message)
+    # Positional arguments stay as RuntimeError takes them: callers raise it bare or with a message.
+    def __init__(self, *args: object, version: int | None = None) -> None:
+        super().__init__(*args)
         self.version = version
 
 
