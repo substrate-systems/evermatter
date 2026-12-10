@@ -512,9 +512,10 @@ SENT_NOT_VALID = "Not sent: this upload was never valid here, or it was already 
 _READ_STATUS = 'diagnostics: read inspect_memory operation="uploads.status" with the status the save named'
 #: The personal line's own sentences, for the fetch it makes before any sender runs. A failed fetch whose
 #: curl got no HTTP answer is the sandbox's network (`_SENT_NETWORK`); an HTTP refusal or a page whose digest
-#: is not the sender's is Evermatter's, or the deployment's in front of it.
+#: is not the sender's is Evermatter's, or the deployment's in front of it. A changed sender (an upgrade or replicas
+#: out of step) is the likely cause, and its ticket is unspent, so the sentence asks for a fresh line.
 _SENT_NO_CURL = "Not sent: this sandbox has no curl. Nothing was kept."
-_LINE_REFUSED = "Not sent: Evermatter refused the upload. Nothing was kept."
+_LINE_REFUSED = "Not sent: Evermatter refused the upload. Nothing was kept; save it again."
 #: The gateway's own answers on the Cloud line, which carry no `outcome` of the cell's. A 429 and a 503 share
 #: one sentence that names no time: the gateway puts it in `Retry-After`, which only a curl from 7.84 on can
 #: print, and as a number of seconds or a date.

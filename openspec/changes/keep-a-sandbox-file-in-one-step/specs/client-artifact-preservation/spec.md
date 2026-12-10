@@ -54,7 +54,7 @@ A personal server SHALL serve the sender at `GET /upload/sessions/sender` with `
 #### Scenario: Evermatter refuses, or something else answers
 
 - **WHEN** the fetch is refused, or answers with a page whose SHA-256 is not the digest the line pins, even one that starts with the sender's marker
-- **THEN** the line runs nothing and prints "Not sent: Evermatter refused the upload. Nothing was kept."
+- **THEN** the line runs nothing and prints "Not sent: Evermatter refused the upload. Nothing was kept; save it again."
 
 #### Scenario: The sandbox has no hash tool
 

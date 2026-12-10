@@ -721,7 +721,7 @@ def _sender_app(status: int, text: str):
 
 
 NO_REACH = "Not sent: this sandbox could not reach Evermatter. Nothing was kept."
-REFUSED_START = "Not sent: Evermatter refused the upload. Nothing was kept."
+REFUSED_START = "Not sent: Evermatter refused the upload. Nothing was kept; save it again."
 
 
 @needs_shell
