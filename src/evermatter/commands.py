@@ -10346,15 +10346,11 @@ def op_capture_source(
                 vault_root, source_schema=source_schema, title=title, correction=correction, **source_fields,
             )
         else:
-            from .cli_ops import OpError
-
-            try:
+            with client_artifacts.batch_refusal(files):
                 captured = client_artifacts.capture_source_artifacts(
                     vault_root, source_schema=source_schema, title=title, files=files, adoption=adoption,
                     correction=plan, import_key=import_key, transcriptions=transcriptions, **source_fields,
                 )
-            except OpError as error:
-                raise client_artifacts.store_busy_refusal(error) from error
         _note_committed_artifact_targets(captured)
         out = captured
         # Stored/replayed are the successful outcomes fixed by the artifact receipt protocol.
@@ -10884,26 +10880,22 @@ def op_preserve_artifacts(
     """
     from . import client_artifacts
     from . import due_state as due_state_module
-    from .cli_ops import OpError
 
     # One invocation preserves N artifacts. The batch scope is what keeps that
     # one counters block rather than N: see `due_state.batch_scope`.
-    with due_state_module.batch_scope(vault_root):
-        try:
-            result = client_artifacts.preserve_artifacts(
-                vault_root,
-                scope=scope,
-                category=category,
-                files=files,
-                adoption=adoption,
-                transcriptions=transcriptions,
-                raw_protection=raw_protection,
-                archive=archive,
-                description=description,
-                sensitivity=sensitivity,
-            )
-        except OpError as error:
-            raise client_artifacts.store_busy_refusal(error) from error
+    with due_state_module.batch_scope(vault_root), client_artifacts.batch_refusal(files):
+        result = client_artifacts.preserve_artifacts(
+            vault_root,
+            scope=scope,
+            category=category,
+            files=files,
+            adoption=adoption,
+            transcriptions=transcriptions,
+            raw_protection=raw_protection,
+            archive=archive,
+            description=description,
+            sensitivity=sensitivity,
+        )
     _note_committed_artifact_targets(result)
     # No batch deltas: Evidence blobs author no predictions, questions,
     # experiments or supersession pointers, so this leaf's own writes never move

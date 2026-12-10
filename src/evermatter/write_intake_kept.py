@@ -848,7 +848,8 @@ def commit_answer(error: BaseException) -> bool | None:
     `True`: the save committed and only its reply was lost (`writer_lease._PostCommitOutcomeUncertain` carries
     `committed: true` at the top; a committed cleanup failure carries it in its outcome, and is not this). `False`:
     a coded refusal that proves nothing was written, raised as an `OpError` or as a "CODE: reason" error. `None`:
-    a fault, an unknown outcome or a committed failure.
+    a fault, an unknown outcome, a committed failure, or a commit that may have left parts unapplied (it carries
+    `unapplied`, even as null when no result said which).
     """
     from . import cli_ops
 
@@ -856,7 +857,7 @@ def commit_answer(error: BaseException) -> bool | None:
     if refusal is None or refusal.get("code") == OUTCOME_UNKNOWN:
         return None
     if refusal.get("committed") is True:
-        return True
+        return None if "unapplied" in refusal else True
     return False if _committed(refusal) is False else None
 
 

@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial, wraps
 from pathlib import Path, PurePosixPath
@@ -59,7 +59,12 @@ from .vault import (
     read_guarded_text,
     walk_vault_md,
 )
-from .writer_lease import active_manager, active_mutation_request_id, mark_active_mutation_committed
+from .writer_lease import (
+    active_manager,
+    active_mutation_request_id,
+    mark_active_mutation_committed,
+    parts_unconfirmed,
+)
 
 MAX_FILES = 8
 #: The per-file and per-call caps on a Cloud cell. The artifact broker's grants
@@ -822,6 +827,22 @@ def store_busy_refusal(error: OpError) -> OpError:
     resend = "Send the same files again; a file already kept comes back `already_stored`."
     return OpError(error.code, f"{error.message} — {resend}", details={**error.details, "committed": None},
                    remediation=" ".join(part for part in (error.remediation, resend) if part))
+
+
+@contextmanager
+def batch_refusal(files: object) -> Iterator[None]:
+    """Answer a refusal of a capture batch the way its command does, for `capture_source` and `preserve_artifacts`.
+
+    A store-busy refusal gets its resend answer (`store_busy_refusal`). Several files commit one by one, so one
+    that fails after a commit leaves which of them it stored unconfirmed (`writer_lease.parts_unconfirmed`). That
+    wrap stays outside the capture's own refusal, which the intake seam reads as its cause to keep the other files.
+    """
+    several = isinstance(files, list) and len(files) > 1
+    with parts_unconfirmed() if several else nullcontext():
+        try:
+            yield
+        except OpError as error:
+            raise store_busy_refusal(error) from error
 
 
 #: The three terminal states one preserved file can end in. `outcome` mirrors

@@ -39,6 +39,7 @@ from test_write_no_loss import _command, _mcp, _mcp_call
 from evermatter import (
     collection_refs,
     command_surface,
+    records,
     structured_collections,
     write_intake,
     write_intake_access,
@@ -989,6 +990,49 @@ def test_a_redeem_that_died_after_a_partial_save_ends_incomplete_naming_the_row_
     row = write_intake.read(vault, ref)["queued_write"]
     assert row["state"] == "failed" and row["error"]["code"] == "SAVE_INCOMPLETE"
     assert row["error"]["unapplied"] == {"count": 1, "positions": [1]}
+    assert row["arguments"]["rows"] == rows
+
+
+@pytest.mark.parametrize("lost", ["_persist_canonically_committed", "_persist_completed_from_canonical"])
+def test_a_partial_redeem_whose_result_was_lost_never_reads_as_saved_and_keeps_its_rows(
+    vault: Path, monkeypatch, lost: str,
+) -> None:
+    """Defect: a redeem that saved one row and skipped the other lost its result, then answered "Saved" and ended
+    applied with its rows cleared, so the skipped row could never be corrected and sent again."""
+    mcp, ref, rows = _kept_batch(vault, monkeypatch)
+    persist = getattr(writer_lease.IdempotencyStore, lost)
+
+    def lose_the_result_once(self, *args, **kwargs):
+        monkeypatch.setattr(writer_lease.IdempotencyStore, lost, persist)
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, lost, lose_the_result_once)
+
+    answer = _mcp_call(mcp, "manage_memory", _redeem(ref, {"why": "Record the batch"}))
+
+    assert "redeemed" not in answer and "error" in answer
+    row = write_intake.read(vault, ref)["queued_write"]
+    assert row["state"] != "applied"
+    assert row["arguments"]["rows"] == rows
+
+
+def test_a_partial_redeem_that_failed_after_its_commit_never_ends_applied(vault: Path, monkeypatch) -> None:
+    """Defect: a bulk upsert that skipped a row and then failed after its commit had no result to name the skipped
+    row, yet its redeem ended applied with its rows cleared."""
+    mcp, ref, rows = _kept_batch(vault, monkeypatch)
+    upsert = records.bulk_upsert_records
+
+    def commit_then_fail(*args, **kwargs):
+        upsert(*args, **kwargs)
+        raise OSError("the index refresh failed")
+
+    monkeypatch.setattr(records, "bulk_upsert_records", commit_then_fail)
+
+    answer = _mcp_call(mcp, "manage_memory", _redeem(ref, {"why": "Record the batch"}))
+
+    assert "redeemed" not in answer and "error" in answer
+    row = write_intake.read(vault, ref)["queued_write"]
+    assert row["state"] != "applied"
     assert row["arguments"]["rows"] == rows
 
 

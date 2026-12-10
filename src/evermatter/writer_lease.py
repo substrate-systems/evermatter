@@ -308,6 +308,12 @@ def _write_effect(result: Any) -> WriteEffect:
     return WriteEffect.UNKNOWN
 
 
+def _unapplied_of(result: Any) -> dict[str, Any] | None:
+    """The parts that a committed result names as not applied, read from a canonical terminal or a leaf's own result."""
+    leaf = result.get("leaf_result") if is_canonical_terminal(result) else result
+    return unapplied_projection(leaf.get("unapplied")) if isinstance(leaf, Mapping) else None
+
+
 @dataclass(slots=True)
 class _ResendCommit:
     # A store thread gets a copy of the request context. Both threads share this evidence.
@@ -1805,6 +1811,55 @@ class _CommittedResultLost(_PostCommitOutcomeUncertain):
     def __init__(self) -> None:
         super().__init__()
         self.remediation = "Do not send it again: it is saved, and only its reply was lost. Read the page to see it."
+
+
+class _PartialResultLost(_PostCommitOutcomeUncertain):
+    """A commit that may have left parts unapplied and whose result was lost: committed, yet no complete save.
+
+    Its `unapplied` names the parts its result left out, or is None when no result says which. That key keeps every
+    reader from taking it for a saved save (`write_intake_kept.commit_answer`), and its claim records no
+    `committed_uncertain` state, which reads as applied.
+    """
+
+    def __init__(self, unapplied: dict[str, Any] | None) -> None:
+        super().__init__()
+        if unapplied is None:
+            self.message = "the mutation committed, and its result, which names any part it did not apply, was lost"
+            self.remediation = "Do not send it again whole: read its target, then send only what it lacks."
+            fate = "Whether every part of the change was saved is not known."
+        else:
+            count, positions = unapplied["count"], ", ".join(str(at) for at in unapplied["positions"])
+            self.message = "the mutation committed only part of its work, and its exact result could not be persisted"
+            self.remediation = "Do not send it again whole: send again only the parts that were not saved."
+            fate = (f"Part of the change was saved; {count} of its parts {'was' if count == 1 else 'were'} not, "
+                    f"at {'position' if count == 1 else 'positions'} {positions} (counted from 0).")
+        # `fate` replaces the agent's "The change was saved." that a bare `committed: true` would read as.
+        self.details = {**self.details, "unapplied": unapplied, "fate": fate}
+
+
+def _lost_result_error(result: Any) -> _PostCommitOutcomeUncertain:
+    """The committed answer for a result that could not be recorded: one that names unapplied parts is no saved save."""
+    unapplied = _unapplied_of(result)
+    return _PostCommitOutcomeUncertain() if unapplied is None else _PartialResultLost(unapplied)
+
+
+@contextmanager
+def parts_unconfirmed() -> Iterator[None]:
+    """Run a leaf that can commit some of its parts and not others, such as a batch that skips rejected rows.
+
+    A failure after its commit loses the result that names the parts it left out, so it is raised as a commit whose
+    parts are unconfirmed (`_PartialResultLost`), never as a saved one.
+    """
+    try:
+        yield
+    except _PartialResultLost:
+        raise
+    except Exception as error:
+        if _ACTIVE_MUTATION_COMMITTED.get() and (
+            isinstance(error, _PostCommitOutcomeUncertain) or getattr(error, "committed", None) is not True
+        ):
+            raise _PartialResultLost(None) from error
+        raise
 
 
 def result_lost(error: BaseException) -> bool:
@@ -3351,12 +3406,12 @@ def _mutation_outcome_unknown_error() -> OpError:
     )
 
 
-def _lost_terminal_error(proven: bool) -> OpError:
+def _lost_terminal_error(proven: bool, result: Any) -> OpError:
     """The answer when the completed terminal of a result that the canonical row keeps could not be recorded.
 
-    Committed only on a proven commit.
+    Committed only on a proven commit, and saved only when the result names no part it left out.
     """
-    return _PostCommitOutcomeUncertain() if proven else _unobserved_commit_error(resumable=True)
+    return _lost_result_error(result) if proven else _unobserved_commit_error(resumable=True)
 
 
 def _unobserved_commit_error(*, resumable: bool = False) -> OpError:
@@ -4267,7 +4322,7 @@ class IdempotencyStore:
                     # through the execution path. This call ran no leaf, so only
                     # the resumed terminal itself can prove a commit.
                     raise _lost_terminal_error(
-                        self._commit_proven(None, None, digest, None, terminal_result)
+                        self._commit_proven(None, None, digest, None, terminal_result), terminal_result
                     ) from storage_error
                 self._notify_waiters()
                 self._after_terminal_persisted()
@@ -4305,7 +4360,8 @@ class IdempotencyStore:
                             # The error's own `committed` is no proof: some raisers fire before or without a commit.
                             if self._commit_proven(commit_observed, commit_evidence, digest, attempt):
                                 self._persist_committed_uncertain(
-                                    key, digest, attempt, commit_evidence, reconciled=reconcile_abandoned,
+                                    key, digest, attempt, commit_evidence, operation_error,
+                                    reconciled=reconcile_abandoned,
                                 )
                                 raise
                             raise _unobserved_commit_error() from operation_error
@@ -4353,10 +4409,11 @@ class IdempotencyStore:
                             result = canonical_result.result if committed_handoff else canonical_result
                     except Exception as storage_error:
                         if self._commit_proven(commit_observed, commit_evidence, digest, attempt, result):
+                            lost = _lost_result_error(result)
                             self._persist_committed_uncertain(
-                                key, digest, attempt, commit_evidence, reconciled=reconcile_abandoned,
+                                key, digest, attempt, commit_evidence, lost, reconciled=reconcile_abandoned,
                             )
-                            raise _PostCommitOutcomeUncertain() from storage_error
+                            raise lost from storage_error
                         # Nothing proves a commit, so the claim stays `executing` for the sweep's evidence check.
                         raise _unobserved_commit_error() from storage_error
                     canonical_persisted = True
@@ -4414,7 +4471,8 @@ class IdempotencyStore:
             except Exception as storage_error:
                 # The canonical row keeps the result, so a retry resumes it; only a proven commit answers committed.
                 raise _lost_terminal_error(
-                    self._commit_proven(commit_observed, commit_evidence, digest, attempt, terminal_result)
+                    self._commit_proven(commit_observed, commit_evidence, digest, attempt, terminal_result),
+                    terminal_result,
                 ) from storage_error
             self._notify_waiters()
             self._after_terminal_persisted()
@@ -5349,16 +5407,18 @@ class IdempotencyStore:
         _log_mutation_event("terminal", receipt=_receipt_tag(key))
 
     def _persist_committed_uncertain(
-        self, key: str, digest: str, attempt: _ExecutionAttempt, commit_evidence: Any, *, reconciled: bool = False,
+        self, key: str, digest: str, attempt: _ExecutionAttempt, commit_evidence: Any,
+        answer: _PostCommitOutcomeUncertain, *, reconciled: bool = False,
     ) -> None:
-        """Record that the leaf committed and then lost its result, so a retry or a sweep reads "committed".
+        """Record that the leaf committed and then lost its result, so a retry or a sweep reads it as saved.
 
-        Call it only after `_commit_proven`. Left `executing`, the claim read as outcome unknown once its owner was
-        gone. A claim whose exact commit receipt exists stays as it is: the retry path resumes it from that receipt,
-        with its result. So does the claim of a run whose retry reconciles it (`reconciled`): the retry runs it again
-        to finish, which this record would refuse. Never raises.
+        Call it only after `_commit_proven`, with the call's own `answer`. Left `executing`, the claim read as outcome
+        unknown once its owner was gone. A claim whose exact commit receipt exists stays as it is: the retry path
+        resumes it from that receipt, with its result. So does the claim of a run whose retry reconciles it
+        (`reconciled`): the retry runs it again to finish, which this record would refuse. So does a commit that may
+        have left parts unapplied (`_PartialResultLost`): this state keeps no result to name them. Never raises.
         """
-        if reconciled:
+        if reconciled or isinstance(answer, _PartialResultLost):
             return
         try:
             if self._exact_evidence(commit_evidence, digest, attempt):
@@ -7587,6 +7647,7 @@ class LeaseManager:
                 return carry_result(terminal, attach_vocabulary_evidence(terminal, context))
 
             gate_context = None
+            leaf_result: Any = None
             post_terminal_token = _ACTIVE_POST_TERMINAL_FANOUT.set(post_terminal_fanout)
             housekeeping_token = _ACTIVE_POST_TERMINAL_HOUSEKEEPING.set(
                 post_terminal_housekeeping
@@ -7684,7 +7745,8 @@ class LeaseManager:
                         "terminal is committed-uncertain (%s)",
                         _content_free_cause(error, stage="post_commit_leaf"),
                     )
-                    raise _PostCommitOutcomeUncertain() from error
+                    # A leaf that returned before this raise keeps naming the parts it left out.
+                    raise _lost_result_error(leaf_result) from error
                 raise
             finally:
                 commit_state["observed"] = _ACTIVE_MUTATION_COMMITTED.get()
@@ -7981,11 +8043,9 @@ class LeaseManager:
                 projection["result_sha256"] = _receipt_result_sha256(result)
                 if not projection:
                     projection = {"status": "committed", "mutated": True}
-                redeeming = write_intake._REDEEM.get()  # noqa: SLF001 - the intake owns the redeem claim
-                if (redeeming is not None and redeeming.claim == key and redeeming.vault_root == root
-                        and _write_effect(result) is WriteEffect.PARTIAL):
-                    # The portable receipt omits the unapplied parts. Its signed disposition
-                    # must not let recovery mistake a partial redeem for a completed save.
+                if _write_effect(result) is WriteEffect.PARTIAL:
+                    # The portable receipt omits the unapplied parts. Its signed disposition must not let
+                    # a retry or a recovery that resumes from it alone mistake a partial save for a complete one.
                     canonical_disposition = "committed_failure"
                 evidence = graph_sync.GraphCommitReceipt.create(
                     idempotency_key_digest=receipt_key_digest or "0" * 64,
@@ -8013,7 +8073,7 @@ class LeaseManager:
                     "committed-uncertain (%s)",
                     _content_free_cause(error, stage="graph_commit_evidence"),
                 )
-                raise _PostCommitOutcomeUncertain() from error
+                raise _lost_result_error(result) from error
 
         exact_commit_evidence = partial(
             self.exact_commit_evidence, receipt_vault_root, receipt_key_digest)

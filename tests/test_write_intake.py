@@ -2691,6 +2691,32 @@ def test_a_queued_batch_that_skips_a_refused_row_fails_naming_it_and_keeps_every
     assert write_intake.read(vault, ref=ref)["user_summary"].startswith("Partly saved: 1 of 2 rows was not saved.")
 
 
+def test_a_queued_batch_whose_result_was_lost_keeps_every_row_when_its_retry_resumes_from_the_receipt(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the batch skipped a row and then lost its result before the claim kept it. The drainer's retry resumed
+    from the commit receipt, which omits the skipped rows, so the batch settled as applied with its rows dropped."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    rows = [{"item": ledger_item(slug="kept-note", status="draft")},
+            {"item": ledger_item(slug="refused-note", status="resolved")}]
+    persist = writer_lease.IdempotencyStore._persist_canonically_committed  # noqa: SLF001
+    lost = []
+
+    def lose_the_replay_result(self, *args, **kwargs):
+        if not lost and write_intake._REPLAY.get() is not None:  # noqa: SLF001 - only the drainer's replay
+            lost.append(True)
+            raise sqlite3.OperationalError("disk I/O error")
+        return persist(self, *args, **kwargs)
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, "_persist_canonically_committed", lose_the_replay_result)
+
+    failed = _wait_for_state(vault, _queue_a_batch(vault, holder, collection, rows), "failed")
+
+    assert lost == [True]
+    assert failed["arguments"]["rows"] == rows
+
+
 def test_a_queued_batch_whose_reply_outgrows_the_receipt_still_names_its_refused_rows(
     vault: Path, managers, drainer,
 ) -> None:
