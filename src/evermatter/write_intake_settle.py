@@ -140,6 +140,10 @@ def require_confirmation_available(ref: str | None = None) -> None:
         )
 
 
+def settles_immediately(decision: Any, outcome: Any) -> bool:
+    return decision == SETTLE and outcome in (LANDED, SUPERSEDED)
+
+
 def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -> dict[str, Any]:
     """Settle landed or superseded now, or prepare another decision for the person to confirm.
 
@@ -151,7 +155,7 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
 
     intake_id = _intake_id(ref)
     _check_arguments(decision, outcome, why)
-    if decision == SETTLE and outcome in (LANDED, SUPERSEDED):
+    if settles_immediately(decision, outcome):
         return _settle_now(Path(vault_root), intake_id, outcome, why)
     require_confirmation_available(write_intake.ref_for(intake_id))
     principal = current_principal()
@@ -346,7 +350,8 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
     )
     from .governance.principal import current_principal
 
-    caller = write_intake_redeem.access(vault_root, current_principal())
+    principal = current_principal()
+    caller = write_intake_redeem.access(vault_root, principal)
     ref = write_intake.ref_for(intake_id)
     reason = why.strip()[:_WHY_CHARS]
     unresolved = write_intake_access.unresolved_effect_sql()
@@ -373,7 +378,7 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
             write_intake_kept._add_late_columns(conn)  # noqa: SLF001
             if not write_intake_redeem.reaches(conn, intake_id, caller):
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)
-            row = _row(conn, intake_id, applied=True)
+            row = _row(conn, intake_id, settled=True)
             if row is None:
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)
             # A claim or sweep may already have settled the receipt before the first read.
@@ -384,8 +389,13 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
                     conn, intake_id, caller, include_registration=False,
                 ):
                     raise write_intake.reference_unavailable(caller.started_at, lookup=False)
+                write_intake.require_receipt_release(principal)
                 return {"user_summary": "Already settled: the earlier save landed.",
                         "settled": {"ref": ref, "outcome": LANDED}}
+            if outcome == SUPERSEDED and row["state"] == write_intake_kept.KEPT and row["superseded_at"] is not None:
+                write_intake.require_receipt_release(principal)
+                return {"user_summary": "Already settled: the earlier save was superseded.",
+                        "settled": {"ref": ref, "outcome": SUPERSEDED}}
             _check_open(row, SETTLE)
             if not row["kept_custody"]:
                 current = write_intake_unknown.read_unknown_row(conn, intake_id)
@@ -425,6 +435,7 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
     else:
         summary = ("Settled as superseded: the earlier save leaves the open saves. Send the change once only if the "
                    "person asked for it again after you told them what the target holds.")
+    write_intake.require_receipt_release(principal)
     return {"user_summary": summary, "settled": {"ref": ref, "outcome": outcome}}
 
 
@@ -439,9 +450,9 @@ def _not_read_first(ref: str, title: Any) -> dict[str, Any]:
 # --------------------------------------------------------------------------- the row
 
 
-def _row(conn: Any, intake_id: str, *, preview: bool = False, queued: bool = True, applied: bool = False) -> Any:
-    """Read a kept row and any failed or applied queued row that the caller handles."""
-    from . import write_intake, write_intake_access
+def _row(conn: Any, intake_id: str, *, preview: bool = False, queued: bool = True, settled: bool = False) -> Any:
+    """Read a kept row and any failed or settled queued row that the caller handles."""
+    from . import write_intake, write_intake_access, write_intake_kept
 
     titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
     title = (
@@ -455,8 +466,9 @@ def _row(conn: Any, intake_id: str, *, preview: bool = False, queued: bool = Tru
         f"target_item IS NOT NULL AS targeted, {title} AS title, "
         f"{preview_columns}{write_intake_access.unresolved_effect_sql()} AS unresolved, "
         f"{_VERSION_COLUMNS} "
-        "FROM intake WHERE id = ? AND (kept_custody = 1 OR (? AND state = 'failed') OR (? AND state = 'applied'))",
-        (intake_id, queued, applied),
+        "FROM intake WHERE id = ? AND (kept_custody = 1 OR (? AND state = ?) "
+        "OR (? AND (state = ? OR (state = ? AND superseded_at IS NOT NULL))))",
+        (intake_id, queued, write_intake.FAILED, settled, write_intake.APPLIED, write_intake_kept.KEPT),
     ).fetchone()
 
 

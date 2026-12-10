@@ -198,7 +198,11 @@ The sweep's existing steps do not change, and the sweep never runs a save.
   - Redeem today refuses an unknown row only while it is `failed` (`write_intake_redeem.py:451-462`). It now refuses a row that carries the unknown error code in any state, so no redeem runs a superseded row. The settlement ends the read-first window (decision 3).
   - A row that is not read-first changes nothing. The reply gives decision 7's next step, with `KEPT_SAVE_NOT_READ_FIRST` in diagnostics and no retry. Such a save may simply be missing, so the read, then `landed` or the resend, is its honest next step.
 
-Decision 12 gives two reasons to keep the agent away from an unknown row: a wrong call duplicates a write, and a dismissal deletes content. Neither settlement applies or deletes the save. A `superseded` row is what decision 15 already leaves of a kept row that a later save supersedes. Both settlements reach the rows that a dismissal reaches (`write_intake_redeem.reaches`), a failed queued row included. Neither needs a confirmation link, so both run on a Cloud cell while its switch is off. A `not_landed` settlement and a dismissal still go to the person: the first makes a save redeemable, and the second deletes content.
+Decision 12 keeps the agent away from an unknown row because a wrong call duplicates a write and dismissal deletes content. Neither settlement applies or deletes the save. A `superseded` row is what decision 15 already leaves of a kept row that a later save supersedes. Both settlements reach the unresolved rows that a dismissal reaches (`write_intake_redeem.reaches`), including failed queued rows.
+
+A receipt that was already applied when settlement began uses ordinary exact receipt access. A caller who read an unresolved receipt during settlement can hear that the same attempt has landed. Both replies use the authoritative receipt check at transport release. Immediate settlements read the receipt again on each call. A generic cached reply would skip the receipt access check on a later sign-in.
+
+Neither settlement needs a confirmation link, so both run on a Cloud cell while its switch is off. A `not_landed` settlement and a dismissal still go to the person. The first makes a save redeemable, and the second deletes content.
 
 The service receives the reference, outcome, and reason. It records the reason and cannot see the conversation. The real-model proof (task 5.4) checks that the agent reads and tells first, then waits for the person's next instruction before it supersedes the earlier save.
 

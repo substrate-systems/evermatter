@@ -391,6 +391,9 @@ def test_superseded_closes_a_read_first_save_and_keeps_its_input_for_review(
     assert (row["state"], row["error_code"], row["holds"]) == (kept.KEPT, kept.OUTCOME_UNKNOWN, 1)
     assert row["superseded_at"] is not None and row["outcome"]["why"] == "the person changed it since"
     assert _notice_for(vault, sender) is None
+    with request_scope(sender):
+        again = write_intake_settle.prepare(vault, ref, "settle", "superseded", "Check the earlier decision.")
+    assert again["settled"] == settled["settled"]
     with request_scope(sender), pytest.raises(OpError):
         write_intake_redeem.redeem(vault, ref, None)
     assert _state(vault, ref) == row

@@ -5886,6 +5886,11 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
     capture_attempt_operation = capture_attempt_control or (
         command.name == "capture_source" and kwargs.get("capture_reservation") is not None
     )
+    settles_save = False
+    if command.name == "triage_memory":
+        from .write_intake_settle import settles_immediately
+
+        settles_save = settles_immediately(str(kwargs.get("action") or "").strip().lower(), kwargs.get("outcome"))
     return _ReplayRoute(
         kwargs=kwargs,
         response_detail=response_detail,
@@ -5893,9 +5898,9 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
         session_open_admission=session_open_admission,
         capture_attempt_control=capture_attempt_control,
         capture_attempt_operation=capture_attempt_operation,
-        # Erasure binds each operation_id to one target and reports fresh progress on every retry.
+        # Erasure reports current progress. Save settlement checks receipt access again on every call.
         bypass_generic_replay=(authorization_issuance or capture_attempt_operation
-                               or command.name == "erase_captured_source"),
+                               or command.name == "erase_captured_source" or settles_save),
     )
 
 

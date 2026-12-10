@@ -5189,8 +5189,14 @@ def _check_login(
     if principal is None:
         return
     _require_login(write_intake_access.release_state(principal, exact=exact), write=write)
+    if record_delivery:
+        require_receipt_release(principal)
+
+
+def require_receipt_release(principal: RequestPrincipal | None) -> None:
+    """Make the transport recheck authoritative login after a receipt reply is built."""
     delivery = _RECEIPT_DELIVERY.get()
-    if record_delivery and delivery is not None and write_intake_access.needs_authoritative_release(principal):
+    if delivery is not None and principal is not None and write_intake_access.needs_authoritative_release(principal):
         delivery.receipt = True
 
 

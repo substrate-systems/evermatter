@@ -6827,12 +6827,12 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
         async with app.router.lifespan_context(app), httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=issuer,
         ) as http:
-            async def call(arguments, *, tool="edit_note"):
+            async def call(arguments, *, tool="edit_note", credential=bearer):
                 nonlocal request_id
                 request_id += 1
                 name, wire = public_call(tool, arguments)
                 response = await http.post("/mcp", headers={
-                    "authorization": f"Bearer {bearer}", "accept": "application/json",
+                    "authorization": f"Bearer {credential}", "accept": "application/json",
                     "mcp-protocol-version": version, "mcp-method": "tools/call", "mcp-name": name,
                 }, json={"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
                          "params": {"name": name, "arguments": wire, "_meta": {
@@ -6987,6 +6987,29 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
             recalled = await call({"turn": "What changed in the rollout plan?"}, tool="activate_context")
             assert not recalled["isError"], recalled.get("content")
             assert [save["ref"] for save in recalled["structuredContent"]["unsettled_writes"]["saves"]] == [ref]
+
+            settle = {"review_item": ref, "decision": "settle", "outcome": "landed",
+                      "why": "An independent check found the save in the note."}
+            settled = await call(settle, tool="decide_review_item")
+            assert settled["structuredContent"]["settled"] == {"ref": ref, "outcome": "landed"}
+            released = await call(settle, tool="decide_review_item")
+            assert released["structuredContent"]["user_summary"].startswith("Already settled")
+
+            later_bearer, _ = await authority.issue(
+                client_id="fixture-client", scopes=["exomem:read", "exomem:write"],
+                identity=auth_sessions.SessionIdentity(42, "fixture-owner"),
+            )
+            hidden = await call(settle, tool="decide_review_item", credential=later_bearer)
+            assert hidden["structuredContent"]["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+
+            # At the final boundary a cached bearer still verifies, but the saved receipt needs a live issuer.
+            await auth_sessions._validation_cache_io(cache.get, bearer)
+            withhold_next = True
+            with monkeypatch.context() as issuer_outage:
+                issuer_outage.setattr(authority, "_validate_authoritatively", validate_without_grace)
+                blocked = await call(settle, tool="decide_review_item")
+            assert blocked["structuredContent"]["error"]["code"] == "AUTHORIZATION_CHANGED_BEFORE_RESULT"
+            assert ref not in str(blocked) and "Already settled" not in str(blocked)
 
     asyncio.run(run())
 
