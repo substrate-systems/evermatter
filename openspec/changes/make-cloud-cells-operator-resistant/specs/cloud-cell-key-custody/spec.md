@@ -293,7 +293,7 @@ A restore of a tenant-locked cell SHALL receive the backup password only on the 
 
 ### Requirement: Each derivation has its own label
 
-Every key that the client derives SHALL use HKDF with a label of its own: each wrap key, the password check key, the key-check value, each code's sign-in key pair, the ceremony key pair, the escrow identity and every content key. The info field SHALL hold the label, the cell ID and the key version. For a code's sign-in key pair, it SHALL hold the label, the account ID and the code-key version instead. No derivation SHALL take a TOTP seed or a TOTP code as input.
+Every key that the client or the node agent derives SHALL use HKDF with a label of its own. The node agent derives the content keys; the client derives every other key. The info field SHALL hold the label, the cell ID and the key version. For a code's sign-in key pair, it SHALL hold the label, the account ID and the code-key version instead. No derivation SHALL take a TOTP seed or a TOTP code as input.
 
 #### Scenario: Labels in the client build
 

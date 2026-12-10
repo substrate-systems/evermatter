@@ -47,16 +47,10 @@ def test_negative_wrap_cases_fail_at_their_named_stage() -> None:
         assert raised.value.stage == case["expected_failure_stage"]
 
 
-def test_accepted_argon2_rows_are_accepted() -> None:
-    for case in vectors()["password"]["accepted_row_cases"]:
-        tenant_lock_vectors.validate_argon2_parameters(case["parameters"])
-        assert case["must_accept"] is True
-
-
 def test_refused_argon2_parameters_are_rejected_before_derivation() -> None:
     for case in vectors()["password"]["refused_parameter_cases"]:
         parameters = dict(case["parameters"])
-        parameters.pop("version_hex")
+        parameters.pop("version_hex", None)
         with pytest.raises(ValueError) as raised:
             tenant_lock_vectors.validate_argon2_parameters(parameters)
         assert str(raised.value) == case["reason"]

@@ -341,7 +341,7 @@ This subsection sets the unlock methods, recovery and re-key of the tenant lock.
 
 **What the lock does not stop.** A serving cell holds plaintext and keys in memory. The operator issues the node agent's identity and serves Home, the control plane's web client, which sees every unwrap secret in the browser. A deliberate operator can therefore force a lock and capture the cell root key at the next unlock. The cell takes the owner's identity from gateway-signed proofs, so anyone who holds an owner session can read an unlocked cell through the gateway, and so can the operator. D7 discloses each of these.
 
-**Key derivations.** Every key that the client derives uses HKDF-SHA-256 with its own label. The info field holds the label, the cell ID and the key version, so no output serves two purposes or two cells. A code's sign-in key is the one exception: its info field holds the account ID and that code's own code-key version instead, and each code has its own key ID, because a code recovers the account, which can exist without a cell. Sign-in returns the account ID and the code-key version to the client only after the mailbox proof. No derivation takes a TOTP seed or a TOTP code as input.
+**Key derivations.** Every key that the client or the node agent derives uses HKDF-SHA-256 with its own label. The node agent derives the content keys from the cell root key; the client derives every other key. The info field holds the label, the cell ID and the key version, so no output serves two purposes or two cells. A code's sign-in key is the one exception: its info field holds the account ID and that code's own code-key version instead, and each code has its own key ID, because a code recovers the account, which can exist without a cell. Sign-in returns the account ID and the code-key version to the client only after the mailbox proof. No derivation takes a TOTP seed or a TOTP code as input.
 
 | Input | Label | Output | Platform stores |
 |---|---|---|---|
@@ -355,7 +355,7 @@ This subsection sets the unlock methods, recovery and re-key of the tenant lock.
 | Cell root key | `evermatter/lock/v1/kcv` | Key-check value: the first 16 bytes of the output | The value, once for each root, beside the root's wraps |
 | Cell root key | `evermatter/lock/v1/content/<purpose>` | The D1 content keys, such as the inner-layer key and the media key bundle's wrap key | Nothing |
 
-**Version 1 byte formats.** Two implementers, the browser and the node agent, must derive the same bytes, so the formats are fixed here. The HKDF salt, info layout, output length and big-endian version follow the encoding that the sign-in code key ships (`add-sign-in-passkeys` decision 6); the PRF input, the envelope, the additional data and the check record are new in this change.
+**Version 1 byte formats.** The browser and the node agent each implement part of these formats and must agree on the bytes where their parts meet, so the formats are fixed here. The HKDF salt, info layout, output length and big-endian version follow the encoding that the sign-in code key ships (`add-sign-in-passkeys` decision 6); the PRF input, the envelope, the additional data and the check record are new in this change.
 
 | Item | Bytes, in order |
 |---|---|
