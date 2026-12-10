@@ -98,7 +98,7 @@ def _page(page: str) -> Page | Withheld:
         bare = yaml.safe_dump(frontmatter, allow_unicode=True, sort_keys=False, width=sys.maxsize)
         long_key = _long_key(frontmatter)
     except vault.FrontmatterError as error:
-        if error.code == "SKILL_FRONTMATTER_LIMIT":
+        if error.code == "FRONTMATTER_WORK_LIMIT":
             return Withheld(FRONTMATTER_LIMIT)
         return Withheld(KEY_COLLISION if error.code == "DUPLICATE_FRONTMATTER_KEY" else NO_JSON)
     except _KeyCollision:

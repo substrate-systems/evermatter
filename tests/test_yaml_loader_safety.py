@@ -35,9 +35,9 @@ def test_scalar_rendering_keeps_uncodable_text_quoted():
 
 
 def test_hot_loader_is_a_safe_schema_loader() -> None:
-    safe = {yaml.SafeLoader, getattr(yaml, "CSafeLoader", yaml.SafeLoader)}
-    assert vault._YAML_SAFE_LOADER in safe, (
-        "vault._YAML_SAFE_LOADER must be SafeLoader or CSafeLoader — never a "
+    safe = (yaml.SafeLoader, getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    assert issubclass(vault._BoundedMergeSafeLoader, safe), (
+        "The frontmatter loader must extend SafeLoader or CSafeLoader, never a "
         "loader that constructs arbitrary Python objects"
     )
 
@@ -53,3 +53,14 @@ def test_python_object_tags_do_not_construct() -> None:
     # ConstructorError (a YAMLError) → parse_frontmatter's guard returns {}.
     assert fm == {}
     assert body.startswith("body")
+
+
+def test_an_over_budget_merge_cannot_certify_empty_frontmatter_for_admission(monkeypatch):
+    monkeypatch.setattr(vault, "_YAML_MERGE_PAIRS", 3)
+    page = (
+        "---\ndefaults: &defaults {mode: normal, label: example}\n"
+        "settings: {<<: *defaults, mark: checked}\n---\n\nBody\n"
+    )
+
+    with pytest.raises(vault.FrontmatterError, match="FRONTMATTER_WORK_LIMIT"):
+        vault.parse_frontmatter(page, reject_invalid_values=True)

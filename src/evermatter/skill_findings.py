@@ -129,11 +129,17 @@ def _page_findings(root: Path, paths: Iterable[str], behind: set[str]) -> dict[s
             behind.add(path)
             continue
         if not page.frontmatter_valid:
+            meta = {"class": INVALID_FRONTMATTER}
+            detail = "YAML cannot read this skill's front matter"
+            fix = "Correct the value YAML cannot read, such as a date that does not exist."
+            if page.frontmatter_limit_hit:
+                meta["reason"] = skill_serving.FRONTMATTER_LIMIT
+                detail, fix = _WITHHELD_TEXT[skill_serving.FRONTMATTER_LIMIT]
             found[INVALID_FRONTMATTER].append(AuditFinding(
                 category=CATEGORY, severity="warn", path=path,
-                detail="YAML cannot read this skill's front matter, so the client does not list the skill.",
-                proposed_fix="Correct the value YAML cannot read, such as a date that does not exist.",
-                meta={"class": INVALID_FRONTMATTER},
+                detail=f"{detail}, so the client does not list the skill.",
+                proposed_fix=fix,
+                meta=meta,
             ))
         elif vault_skills.recognise(path, page.frontmatter) is None:
             found[MISSING_FIELDS].append(AuditFinding(
@@ -334,7 +340,7 @@ _WITHHELD_TEXT = {
         "Make the file readable to the server, or move it out of the skill's folder.",
     ),
     skill_serving.FRONTMATTER_LIMIT: (
-        "The skill's front matter exceeds the size or nesting limit",
+        "The skill's front matter exceeds the size, nesting, or merge limit",
         "Shorten the front matter and simplify its aliases and nested values.",
     ),
 }

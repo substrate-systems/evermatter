@@ -9,7 +9,7 @@
 - [x] 3.3 Add `files` to the skill block from one listing function through the vault's file layer (also used for the extension's manifest): folder files by relative path and ref, at most 50, under egress, with the count left out, without a nested skill's files and with a file that is no text marked `binary`; check it in both storage modes.
 - [x] 3.4 Report a skill over a Claude client's lower limits — more than 100 live skills a server on every client, and on a scanned connector over 100 KB in a text file, 400 KB scanned a skill or a file type it refuses — as owner findings that name the limit, say recall and `read_page` still offer the skill and say what to change, on the walk the large-folder check already does, with the limits and the passing file types in one data file read through one loader.
 - [x] 3.5 Isolate front-matter construction failures to one page and report what to correct. Verify that inspection explains a skill withheld for front matter or an unreadable file and checks file prefixes within its budget. Verify that a file removed during a list gets a refreshed manifest and that a replacement with unchanged metadata gets a new digest.
-  - Check authored names in inspection. Bound skill front matter before constructing the values, and prove that lexical refresh continues after a YAML constructor recursion error.
+  - Check authored names in inspection. Bound YAML merges in the common reader and bound expansion before serving a skill. Verify that lexical refresh continues after either a merge limit or a YAML constructor recursion error.
 
 ## 4. Evidence and proof
 

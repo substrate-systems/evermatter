@@ -16,7 +16,6 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-
 from . import freshness, privacy_log, request_budget
 from .find_types import ParsedPage
 from .kbdir import managed_root, managed_split, outside_managed_root
@@ -1042,10 +1041,11 @@ def _parse_page_after_checkpoint(
 
     fm_match = FRONTMATTER_PATTERN.match(text)
     frontmatter_valid = True
+    frontmatter_limit_hit = False
     if fm_match:
         # Hot path: every page-cache miss parses here (warm-up walks the
         # whole vault through it). libyaml loader via the vault seam.
-        from .vault import FRONTMATTER_PARSE_ERRORS, yaml_safe_load
+        from .vault import FRONTMATTER_PARSE_ERRORS, FrontmatterWorkLimit, yaml_safe_load
 
         try:
             frontmatter = yaml_safe_load(fm_match.group(1)) or {}
@@ -1059,6 +1059,7 @@ def _parse_page_after_checkpoint(
                 log.warning("YAML parse error in %s: %s", path, e)
             frontmatter = {}
             frontmatter_valid = False
+            frontmatter_limit_hit = isinstance(e, FrontmatterWorkLimit)
         body = fm_match.group(2)
         # The FRONTMATTER_PATTERN consumes the closing `\n---\n` but not the
         # blank line that conventionally follows. Strip a single leading `\n`
@@ -1104,6 +1105,7 @@ def _parse_page_after_checkpoint(
         mtime=mtime,
         snapshot_hash=hashlib.sha256(content).hexdigest(),
         frontmatter_valid=frontmatter_valid,
+        frontmatter_limit_hit=frontmatter_limit_hit,
         vault_root=vault_root,
     )
 

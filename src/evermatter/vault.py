@@ -8746,13 +8746,54 @@ class _DuplicateYamlKey(yaml.YAMLError):
     pass
 
 
-class _SkillFrontmatterLimit(yaml.YAMLError):
-    """The skill header exceeds the work the extension can spend on its front matter."""
+class FrontmatterWorkLimit(yaml.YAMLError):
+    """The YAML header exceeds a limit on the work required to read it."""
 
 
 # One extension list sends up to 50 headers. Bound each header's input and expansion before constructing it.
 _SKILL_FRONTMATTER_BYTES = 64 * 1024
 _SKILL_FRONTMATTER_DEPTH = 64
+# PyYAML builds a list of pairs before it resolves overrides. Bound the total pairs copied by merges in one load.
+_YAML_MERGE_PAIRS = 64 * 1024
+_YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+def _merge_pairs(root: yaml.MappingNode, limit: int) -> int:
+    """Count the pairs of a merge without building its flattened list."""
+    active: set[yaml.MappingNode] = set()
+
+    @functools.cache
+    def count(node: yaml.MappingNode) -> int:
+        if node in active:
+            raise FrontmatterWorkLimit("frontmatter contains a cyclic YAML merge")
+        active.add(node)
+        pairs = len(node.value)
+        for key, value in node.value:
+            if key.tag != _YAML_MERGE_TAG:
+                continue
+            targets = value.value if isinstance(value, yaml.SequenceNode) else (value,)
+            for target in targets:
+                if isinstance(target, yaml.MappingNode):
+                    pairs += count(target)
+                if pairs > limit:
+                    raise FrontmatterWorkLimit("frontmatter exceeds its YAML merge limit")
+        active.remove(node)
+        return pairs
+
+    return count(root)
+
+
+class _BoundedMergeSafeLoader(_YAML_SAFE_LOADER):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self._merge_pairs_left = _YAML_MERGE_PAIRS
+
+    def flatten_mapping(self, node):
+        if any(key.tag == _YAML_MERGE_TAG for key, _value in node.value):
+            self._merge_pairs_left -= _merge_pairs(node, self._merge_pairs_left)
+            if self._merge_pairs_left < 0:
+                raise FrontmatterWorkLimit("frontmatter exceeds its YAML merge limit")
+        super().flatten_mapping(node)
 
 
 def _check_skill_yaml_tree(root: yaml.Node) -> None:
@@ -8762,7 +8803,7 @@ def _check_skill_yaml_tree(root: yaml.Node) -> None:
     @functools.cache
     def weight(node: yaml.Node) -> tuple[int, int]:
         if node in active or len(active) >= _SKILL_FRONTMATTER_DEPTH:
-            raise _SkillFrontmatterLimit()
+            raise FrontmatterWorkLimit("skill frontmatter exceeds its nesting limit or contains a cyclic alias")
         active.add(node)
         size, depth = 8, 1
         if isinstance(node, yaml.ScalarNode):
@@ -8778,16 +8819,16 @@ def _check_skill_yaml_tree(root: yaml.Node) -> None:
             size += child_size
             depth = max(depth, 1 + child_depth)
             if size > _SKILL_FRONTMATTER_BYTES or depth > _SKILL_FRONTMATTER_DEPTH:
-                raise _SkillFrontmatterLimit()
+                raise FrontmatterWorkLimit("skill frontmatter exceeds its size or nesting limit")
         if size > _SKILL_FRONTMATTER_BYTES:
-            raise _SkillFrontmatterLimit()
+            raise FrontmatterWorkLimit("skill frontmatter exceeds its size limit")
         active.remove(node)
         return size, depth
 
     weight(root)
 
 
-class _UniqueKeySafeLoader(_YAML_SAFE_LOADER):
+class _UniqueKeySafeLoader(_BoundedMergeSafeLoader):
     pass
 
 
@@ -8821,12 +8862,12 @@ _UniqueKeySafeLoader.add_constructor(
 )
 
 
-class _UniqueAuthoredKeySafeLoader(_YAML_SAFE_LOADER):
+class _UniqueAuthoredKeySafeLoader(_BoundedMergeSafeLoader):
     """Check a bounded skill header while keeping the YAML merge-key precedence."""
 
     def __init__(self, stream):
         if len(stream) > _SKILL_FRONTMATTER_BYTES or len(stream.encode("utf-8")) > _SKILL_FRONTMATTER_BYTES:
-            raise _SkillFrontmatterLimit()
+            raise FrontmatterWorkLimit("skill frontmatter exceeds its size limit")
         super().__init__(stream)
         self._checked_mappings: set[yaml.MappingNode] = set()
 
@@ -8843,7 +8884,7 @@ class _UniqueAuthoredKeySafeLoader(_YAML_SAFE_LOADER):
             self._checked_mappings.add(node)
             seen = set()
             for key_node, _ in node.value:
-                if key_node.tag == "tag:yaml.org,2002:merge":
+                if key_node.tag == _YAML_MERGE_TAG:
                     key = (key_node.tag,)
                     merged = True
                 elif key_node.tag == "tag:yaml.org,2002:value":
@@ -8884,11 +8925,11 @@ FRONTMATTER_PARSE_ERRORS = (yaml.YAMLError, *MALFORMED_FRONTMATTER_ERRORS, Index
 def yaml_safe_load(text: str):
     """`yaml.safe_load` via libyaml when available (hot-path frontmatter seam).
 
-    SAFETY: `_YAML_SAFE_LOADER` is CSafeLoader or SafeLoader — both the safe
+    SAFETY: `_BoundedMergeSafeLoader` extends CSafeLoader or SafeLoader, both the safe
     schema; `!!python/*` tags raise ConstructorError instead of constructing.
     Pinned by tests/test_yaml_loader_safety.py — do not widen the loader.
     """
-    return yaml.load(text, Loader=_YAML_SAFE_LOADER)  # noqa: S506 — safe schema, see above
+    return yaml.load(text, Loader=_BoundedMergeSafeLoader)  # noqa: S506 — safe schema, see above
 
 
 def yaml_safe_dump_for_parse(value: Any) -> str:
@@ -9002,8 +9043,10 @@ def parse_frontmatter(
             )
         else:
             fm = yaml_safe_load(fm_text)
-    except _SkillFrontmatterLimit as error:
-        raise FrontmatterError("SKILL_FRONTMATTER_LIMIT", "skill frontmatter exceeds its size or nesting limit") from error
+    except FrontmatterWorkLimit as error:
+        if strict or reject_invalid_values:
+            raise FrontmatterError("FRONTMATTER_WORK_LIMIT", str(error)) from error
+        fm = {}
     except _DuplicateYamlKey as error:
         if strict:
             raise FrontmatterError(

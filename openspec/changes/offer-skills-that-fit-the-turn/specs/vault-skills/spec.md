@@ -42,6 +42,10 @@ Inspection SHALL report a front-matter problem or a file it cannot open once per
 - **WHEN** a skill's front matter exceeds the serving reader's input, nesting, or expansion budget, or has a cyclic alias
 - **THEN** the reader stops before constructing the front matter, the extension still lists the other eligible skills, and inspection reports the affected skill's front matter limit
 
+#### Scenario: An ordinary catalogue parse exceeds the merge budget
+- **WHEN** a skill header's YAML merges exceed the common reader's merge budget
+- **THEN** catalogue and lexical refresh continue with the other pages, the extension still lists the other eligible skills, and inspection reports the affected skill's front matter limit
+
 #### Scenario: A skill with a file the server cannot read is withheld and reported
 - **WHEN** the vault's file layer refuses to read one file of a live skill's folder
 - **THEN** `skills/list` holds the owner's other skills but not that one, and inspection reports it once, naming the file

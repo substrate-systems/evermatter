@@ -376,7 +376,25 @@ def test_a_skill_with_frontmatter_past_its_expansion_budget_is_reported_and_with
     assert [finding.meta for finding in findings] == [
         {"class": skill_findings.WITHHELD, "reason": skill_serving.FRONTMATTER_LIMIT},
     ]
-    assert "size or nesting limit" in findings[0].detail
+    assert "size, nesting, or merge limit" in findings[0].detail
+    listed = _listed(skills_vault)
+    assert "bad" not in listed and "alpha" in listed
+
+
+def test_a_merge_over_the_parser_budget_gets_an_inspection_finding_after_catalogue_refresh(skills_vault, monkeypatch):
+    monkeypatch.setattr(vault, "_YAML_MERGE_PAIRS", 3)
+    _write(skills_vault, BAD, (
+        "---\nname: bad\ndescription: Check merged settings.\n"
+        "defaults: &defaults {mode: normal, label: example}\n"
+        "settings: {<<: *defaults, mark: checked}\n---\n\n# Check\n"
+    ))
+    _refresh(skills_vault)
+
+    findings, coverage, _ = skill_findings.check(skills_vault)
+    assert coverage == "complete"
+    assert [finding.meta for finding in findings if finding.path == BAD] == [
+        {"class": skill_findings.INVALID_FRONTMATTER, "reason": skill_serving.FRONTMATTER_LIMIT},
+    ]
     listed = _listed(skills_vault)
     assert "bad" not in listed and "alpha" in listed
 
