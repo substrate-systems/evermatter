@@ -3936,12 +3936,14 @@ def _init_main(argv: list[str]) -> int:
     from . import init as init_module
     from .cli_ops import OpError
     from .collection_store.connection import CollectionStoreError
+    from .governance.principal import library_scope
     from .vault_store import cli_fence
 
     vault = args.vault or os.environ.get("EVERMATTER_VAULT_PATH") or "."
     cli_fence.require("init", Path(vault))
     try:
-        report = init_module.init_vault(Path(vault), force=args.force, vault_layout=args.layout)
+        with library_scope():
+            report = init_module.init_vault(Path(vault), force=args.force, vault_layout=args.layout)
     except FileExistsError as e:
         print(f"evermatter init: {e}", file=sys.stderr)
         return 1

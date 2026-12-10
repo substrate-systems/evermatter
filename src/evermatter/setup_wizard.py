@@ -38,6 +38,7 @@ from . import knowledge_packs as knowledge_packs_module
 from . import overview as overview_module
 from . import personalize as personalize_module
 from .cli_ops import OpError
+from .collection_store.connection import CollectionStoreError
 from .env_compat import (
     canonical_settings,
     emitted_name,
@@ -49,6 +50,7 @@ from .governance.principal import library_scope
 from .kbdir import Layout, managed_root_label
 from .layout import LayoutError
 from .vault_store import cli_fence
+from .vault_store import mode as store_mode
 
 
 def _format_pack_suggestions(packs: list[dict], *, limit: int = 3) -> str:
@@ -827,15 +829,28 @@ def run_setup(
             suggested=packs,
             yes=yes,
         )
-        selection = knowledge_packs_module.write_selected_packs(
-            vault_path,
-            selected_ids,
-            source="setup",
-        )
+        if store_mode.store_mode_active(vault_path):
+            from .collection_store import admission
+
+            # A fresh init may already have activated store mode before setup saves these preferences.
+            selection = admission.store_mode_route(
+                vault_path, "setup pack selection",
+                lambda _session, _token, writer: knowledge_packs_module.write_selected_packs(
+                    vault_path, selected_ids, source="setup", writer=writer,
+                ),
+            )
+        else:
+            selection = knowledge_packs_module.write_selected_packs(vault_path, selected_ids, source="setup")
         print_fn(f"    Selected packs: {_format_selected_pack_names(selection)}")
         print_fn("    Pack selection is guidance only; no folders or notes were created.")
-        report("packs", f"[done] {', '.join(selection['selected_pack_ids'])}")
-    except knowledge_packs_module.PackSelectionError as e:
+        status = f"[done] {', '.join(selection['selected_pack_ids'])}"
+        if selection.get("lease") == "expires":
+            status += f". Writer lease hand-back is unconfirmed ({selection['lease_reason']})."
+        report("packs", status)
+    except OpError as error:
+        report("packs", f"[failed: {error.message} {error.remediation}]")
+        return finish()
+    except (knowledge_packs_module.PackSelectionError, CollectionStoreError) as e:
         report("packs", f"[failed: {e}]")
         return finish()
 
@@ -1230,15 +1245,16 @@ def setup_main(argv: list[str]) -> int:
         return migrate()
     if args.yes and not args.vault:
         parser.error("--yes requires --vault")
-    return run_setup(
-        vault=args.vault,
-        yes=args.yes,
-        profile=args.profile,
-        with_hooks=args.with_hooks,
-        skip_claude_register=args.skip_claude_register,
-        scope=args.scope,
-        mcp_url=args.mcp_url,
-        force_stdio=args.force_stdio,
-        replace_client_registration=args.replace_client_registration,
-        learning_instruction=args.learning_instruction,
-    )
+    with library_scope():
+        return run_setup(
+            vault=args.vault,
+            yes=args.yes,
+            profile=args.profile,
+            with_hooks=args.with_hooks,
+            skip_claude_register=args.skip_claude_register,
+            scope=args.scope,
+            mcp_url=args.mcp_url,
+            force_stdio=args.force_stdio,
+            replace_client_registration=args.replace_client_registration,
+            learning_instruction=args.learning_instruction,
+        )

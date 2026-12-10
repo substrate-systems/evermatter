@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+from contextvars import Context
 from pathlib import Path
 
 import pytest
@@ -49,11 +50,11 @@ from evermatter import (
 from evermatter import init as init_module
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import connection
+from evermatter.collection_store import capability, connection
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import most_restrictive_principal, request_scope
 from evermatter.kbdir import Layout
-from evermatter.vault_store import batch, importer, ownership, projector, read, write
+from evermatter.vault_store import batch, importer, mode, ownership, projector, read, write
 
 # The fixtures of the suites that build this vault, re-exported by assignment: a test that takes one
 # is then no redefinition of an import.
@@ -881,7 +882,7 @@ def test_init_force_requires_the_offline_owner_and_commits_missing_store_markers
     before = tree(stored)
 
     command = ["init", "--vault", str(stored), "--force"]
-    assert cli._dispatch_main(command) == 1
+    assert Context().run(cli._dispatch_main, command) == 1
     assert "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN" in capsys.readouterr().err
     assert tree(stored) == before
     marker = "Knowledge Base/_Schema/workflow-contract-migration.yaml"
@@ -910,7 +911,7 @@ def test_init_force_requires_the_offline_owner_and_commits_missing_store_markers
                               "Wait for the writer lease to expire.")
 
             shell.setattr(writer_lease.LeaseManager, "close", lost_handback)
-        assert cli._dispatch_main(command) == 0
+        assert Context().run(cli._dispatch_main, command) == 0
 
     if handback_fails:
         assert "WRITER_COORDINATOR_UNAVAILABLE" in capsys.readouterr().err
@@ -918,3 +919,21 @@ def test_init_force_requires_the_offline_owner_and_commits_missing_store_markers
     assert b"schema_version" in read.owned_bytes(stored, manifest)
     assert not (stored / marker).exists()
     assert not (stored / manifest).exists()
+
+
+def test_collections_rollback_disables_summary_with_the_vault_still_in_store_mode(stored, capsys, monkeypatch):
+    collections = "SELECT collection_id FROM collections ORDER BY collection_id"
+    before_collections = store_rows(stored, collections)
+    before_page = read.owned_bytes(stored, read_write.ALPHA)
+    assert before_collections and before_page is not None
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    capsys.readouterr()
+
+    assert Context().run(cli._dispatch_main, ["collections", "rollback", "--vault", str(stored)]) == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "disabled" and result["capability"] == capability.RECORDS_SUMMARY_V1
+    assert capability.records_summary_disabled(stored)
+    assert mode.store_mode_active(stored)
+    assert read.owned_bytes(stored, read_write.ALPHA) == before_page
+    assert store_rows(stored, collections) == before_collections

@@ -11,13 +11,20 @@ import os
 import stat
 import subprocess
 import sys
+from contextvars import Context
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import test_vault_store_default_migration as default_migration_tests
+from test_vault_store_default_migration import RELEASED, coordinator_url  # noqa: F401
 
-from evermatter import client_config, init, layout, prominence, setup_wizard
+from evermatter import client_config, init, knowledge_packs, layout, prominence, setup_wizard
 from evermatter.__main__ import main
+from evermatter.collection_store import capability
+from evermatter.vault_store import mode as store_mode
+
+vault_root = default_migration_tests.vault_root
 
 
 class Recorder:
@@ -80,6 +87,35 @@ def _setup(vault: Path, home: Path, recorder: Recorder, **overrides):
     kwargs.update(overrides)
     code = setup_wizard.run_setup(**kwargs)
     return code, "\n".join(lines)
+
+
+def test_fresh_setup_saves_packs_after_default_store_creation(vault_root, tmp_path, monkeypatch):
+    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+    run_setup = setup_wizard.run_setup
+    lines: list[str] = []
+
+    def isolated_setup(**options):
+        return run_setup(
+            **options,
+            input_fn=lambda prompt: pytest.fail(f"unexpected prompt: {prompt}"),
+            run_fn=Recorder(),
+            which_fn=lambda name: f"C:/fake/{name}.CMD",
+            home=tmp_path / "claude",
+            codex_home=tmp_path / "codex",
+            claude_config_path=tmp_path / ".claude.json",
+            project_dir=tmp_path,
+            environ={},
+            persist_profile_fn=lambda _profile: None,
+            print_fn=lines.append,
+        )
+
+    monkeypatch.setattr(setup_wizard, "run_setup", isolated_setup)
+    arguments = ["--vault", str(vault_root), "--yes", "--lean", "--stdio", "--no-hooks",
+                 "--skip-claude-register", "--no-learning-instruction"]
+    assert Context().run(setup_wizard.setup_main, arguments) == 0, "\n".join(lines)
+    assert store_mode.store_mode_active(vault_root)
+    layout.bind(vault_root)
+    assert knowledge_packs.selected_pack_state(vault_root)["source"] == "setup"
 
 
 def test_fresh_vault_happy_path(tmp_path: Path) -> None:
