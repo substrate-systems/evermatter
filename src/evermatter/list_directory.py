@@ -73,6 +73,8 @@ class ListDirectoryResult:
     truncated: bool = False
     #: Entries that the caller may see but that could not be opened. A listing with any is partial.
     skipped: list[SkippedEntry] = field(default_factory=list)
+    #: A selected entry passed release but its name could not be released after the read failed.
+    unnamed_failure: bool = False
     #: False when the caller deferred the owner's terminal egress pass (`release_pass=False`) and owes it on `entries`.
     released: bool = True
     resume_after: tuple[int, str, str] | None = None
@@ -84,14 +86,18 @@ class ListDirectoryResult:
         }
         if self.skipped:
             count = len(self.skipped)
+            rename = any(entry.code == "UNSAFE_NAME" for entry in self.skipped)
             payload = {
                 "outcome": (
                     f"This listing is partial: {count} {'entry' if count == 1 else 'entries'} "
                     f"could not be opened, so {'it is' if count == 1 else 'they are'} missing from it."
+                    + (" Rename files with unsafe names on disk before trying to open them." if rename else "")
                 ),
                 **payload,
                 "diagnostics": {"skipped_entries": [entry.as_dict() for entry in self.skipped]},
             }
+        elif self.unnamed_failure:
+            payload = {"outcome": "This listing is partial. Some entries could not be opened.", **payload}
         return payload
 
 
@@ -231,7 +237,10 @@ def _list_directory(
     def child_path(relative_path: str) -> str:
         return relative_path if not rel_path else f"{rel_path.rstrip('/')}/{relative_path}"
 
+    basis_for_unsafe_names: egress.ReleaseBasis | None = None
+
     def listed(relative_path: str, is_dir: bool) -> bool:
+        nonlocal basis_for_unsafe_names
         parts = relative_path.split("/")
         if not recursive and len(parts) != 1:
             return False
@@ -242,6 +251,15 @@ def _list_directory(
             return False
         if exclude is not None and exclude(child_rel):
             return False
+        if reserved_paths.classify_logical(child_rel).invalid_code == "UNSAFE_NAME":
+            if keep is not None:
+                return False
+            if basis_for_unsafe_names is None:
+                basis_for_unsafe_names = egress.release_basis(vault_root)
+            basis = basis_for_unsafe_names
+            # A spelling that cannot open has no content from which to prove a governed release.
+            return (not basis.withheld and egress.policy_empty_without_writer(vault_root, basis.policy)
+                    and not lifecycle.is_tombstoned_in(basis.tombstones, child_rel))
         return keep is None or not _withheld_target(
             vault_root, child_rel, keep, include_hidden, collapsed, is_dir=is_dir
         )
@@ -320,6 +338,7 @@ def _list_directory(
     ]
     entries.sort(key=lambda e: entry_sort_key(e.type, e.path))
 
+    unnamed_failure = False
     if keep is None and skipped:
         basis = egress.release_basis(vault_root)
         if basis.withheld:
@@ -331,6 +350,7 @@ def _list_directory(
             # Publish the count only after the terminal check of these paths.
             payload = egress.filter_withheld_entries(vault_root, {"entries": [{"path": entry.path} for entry in skipped]})
             allowed = {entry["path"] for entry in payload["entries"]}
+            unnamed_failure = limit is not None and release_pass and len(allowed) < len(skipped)
             skipped = [entry for entry in skipped if entry.path in allowed]
     skipped.sort(key=lambda entry: entry.path)
     resume_after = None
@@ -345,13 +365,15 @@ def _list_directory(
         if resume_after is None and selected and refill:
             # The entire cut lost release. Seek past it within this request, without publishing its path.
             relative, kind = selected[-1]
-            return _list_directory(
+            later = _list_directory(
                 vault_root, path=path, recursive=recursive, include_hidden=include_hidden, limit=limit,
                 after=entry_sort_key(kind, child_path(relative)), exclude=exclude, release_pass=release_pass,
                 refill=False,
             )
+            later.unnamed_failure |= unnamed_failure
+            return later
     return ListDirectoryResult(
-        path=rel_path, entries=entries, truncated=truncated, skipped=skipped,
+        path=rel_path, entries=entries, truncated=truncated, skipped=skipped, unnamed_failure=unnamed_failure,
         released=release_pass or keep is not None or limit is None, resume_after=resume_after,
     )
 

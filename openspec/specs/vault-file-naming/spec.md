@@ -253,6 +253,25 @@ Because `title` style preserves capitals, two titles can differ only by case, an
 - **THEN** the new note is written as `検索の失敗(再現)-2.md`
 - **AND** both notes stay readable by their paths, because no folder holds two names with one NFKC form
 
+### Requirement: Existing note paths keep their identity
+
+File reads, edits, and deletes SHALL resolve one NFKC filename match within the requested folder. They SHALL refuse ambiguous matches. An in-place rename SHALL fold the new filename and retain the existing folder's spelling.
+
+#### Scenario: An existing note in a compatibility-spelled folder is trashed
+
+- **GIVEN** two folders whose names have the same NFKC form
+- **WHEN** a caller trashes a note from one of those folders
+- **THEN** the note travels to the Trash path in the preview and receipt
+- **AND** recovery puts the note back at the original path
+- **AND** the other folder and its files stay intact
+
+#### Scenario: A filename gains a path separator when it folds
+
+- **WHEN** a permitted listing encounters a filename whose NFKC form adds a path separator
+- **THEN** the listing gives a partial outcome and reports the skipped name in `diagnostics.skipped_entries`
+- **AND** overview reports that such omissions made its counts partial
+- **AND** attempts to read or edit the name ask the caller to rename it on disk
+
 ### Requirement: A New Name Does Not Take A Live Page's Title
 
 A stem match beats a title match when a bare wikilink resolves. In `title` style,

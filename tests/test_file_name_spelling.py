@@ -3,8 +3,8 @@
 Full-width brackets and punctuation (`（RRF）`), and a decomposed (NFD) name copied from a Mac,
 stay in a file name as they were typed. Every door that opens a page by its path used to turn
 the name into its NFKC form first, so a note named that way read fine but could not take an
-edit or an observation, and one such file made its whole folder fail to list. Append, delete and
-replace still refuse such a name, as before.
+edit or an observation, and one such file made its whole folder fail to list. Trashing a note
+also follows its physical name, as reading it does.
 """
 
 from __future__ import annotations
@@ -12,11 +12,13 @@ from __future__ import annotations
 import os
 import shutil
 import unicodedata
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from evermatter import commands
+from evermatter import delete_file
 from evermatter import vault as vault_module
 from evermatter.governance import lifecycle
 from evermatter.governance.principal import library_scope
@@ -142,6 +144,21 @@ def test_moving_a_fullwidth_named_note_onto_its_own_path_renames_it_to_the_nfkc_
     assert FULLWIDTH_BRACKETS not in _names(vault / INSIGHTS)
 
 
+def test_renaming_a_note_within_its_folder_keeps_the_folders_spelling(vault: Path) -> None:
+    requested = f"{INSIGHTS}/Planning（draft）"
+    other = unicodedata.normalize("NFKC", requested)
+    (vault / requested).mkdir()
+    (vault / other).mkdir()
+    source = _copy_page_as(vault, requested, FULLWIDTH_BRACKETS)
+
+    moved = commands.op_move_file(vault, old_path=source, new_path=source)
+
+    name = unicodedata.normalize("NFKC", FULLWIDTH_BRACKETS)
+    assert moved["new_path"] == f"{requested}/{name}"
+    assert _names(vault / requested) == [name]
+    assert _names(vault / other) == []
+
+
 def test_a_move_does_not_create_an_ambiguous_spelling_of_another_page(vault: Path) -> None:
     target = _copy_page_as(vault, INSIGHTS, FULLWIDTH_BRACKETS)
     start = f"{INSIGHTS}/{SEED_PAGE}"
@@ -234,6 +251,68 @@ def test_a_note_open_uses_the_requested_folder_spelling(vault: Path) -> None:
     assert (vault / other_rel).read_text(encoding="utf-8") == body
 
 
+def test_delete_refuses_both_spellings_of_ambiguous_leaves(vault: Path) -> None:
+    requested = _copy_page_as(vault, INSIGHTS, FULLWIDTH_BRACKETS)
+    other = _copy_page_as(vault, INSIGHTS, unicodedata.normalize("NFKC", FULLWIDTH_BRACKETS))
+    before = {path: (vault / path).read_bytes() for path in (requested, other)}
+
+    for path in before:
+        with pytest.raises(ValueError, match="AMBIGUOUS_PATH"):
+            commands.op_delete(vault, path=path, confirm=True)
+
+    assert {path: (vault / path).read_bytes() for path in before} == before
+
+
+def test_delete_previews_and_trashes_the_file_in_the_requested_folder(vault: Path) -> None:
+    requested = f"{INSIGHTS}/Planning（draft）"
+    other = unicodedata.normalize("NFKC", requested)
+    (vault / requested).mkdir()
+    (vault / other).mkdir()
+    source = _copy_page_as(vault, requested, FULLWIDTH_BRACKETS)
+    twin = _copy_page_as(vault, other, unicodedata.normalize("NFKC", FULLWIDTH_BRACKETS))
+    (vault / twin).write_text("Leave this folder's page here.\n", encoding="utf-8")
+    kept_bytes = (vault / source).read_bytes()
+    now = datetime.fromisoformat("2026-01-02T03:04:05")
+
+    preview = delete_file.delete_file(vault, path=source, confirm=True, validate_only=True, now=now)
+    result = delete_file.delete_file(vault, path=source, confirm=True, expected_hash=preview.content_hash, now=now)
+
+    assert result.path == preview.result.path == source
+    assert result.trash_path == preview.result.trash_path
+    assert (vault / result.trash_path).read_bytes() == kept_bytes
+    assert (vault / twin).read_text(encoding="utf-8") == "Leave this folder's page here.\n"
+    assert not (vault / source).exists()
+
+    occupied = (vault / source).with_name(unicodedata.normalize("NFKC", FULLWIDTH_BRACKETS))
+    occupied.write_text("The original name is occupied.\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="DEST_EXISTS"):
+        commands.op_recover_from_trash(vault, trash_path=result.trash_path)
+    occupied.unlink()
+
+    restored = commands.op_recover_from_trash(vault, trash_path=result.trash_path)
+
+    assert restored["restored_path"] == source
+    assert (vault / source).read_bytes() == kept_bytes
+    assert (vault / twin).read_text(encoding="utf-8") == "Leave this folder's page here.\n"
+
+
+def test_delete_rollback_restores_the_original_spelling(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from evermatter import graph_sync
+
+    source = _copy_page_as(vault, INSIGHTS, FULLWIDTH_BRACKETS)
+    before = (vault / source).read_bytes()
+
+    def failed_checkpoint(_transition):
+        raise OSError("temporary checkpoint write failure")
+
+    monkeypatch.setattr(graph_sync.GraphLifecycleTransition, "publish_checkpoint", failed_checkpoint)
+    with pytest.raises(ValueError, match="GRAPH_SYNC_CHECKPOINT_FAILED"):
+        commands.op_delete(vault, path=source, confirm=True)
+
+    assert (vault / source).read_bytes() == before
+    assert not (vault / unicodedata.normalize("NFKC", source)).exists()
+
+
 @pytest.mark.parametrize("nested_file_exists", [False, True])
 def test_a_name_that_nfkc_turns_into_a_folder_path_is_not_addressable(vault: Path, nested_file_exists: bool) -> None:
     """A separator introduced by normalisation must never read or write another page."""
@@ -244,12 +323,12 @@ def test_a_name_that_nfkc_turns_into_a_folder_path_is_not_addressable(vault: Pat
         nested.parent.mkdir()
         nested.write_text("---\ntype: insight\n---\n\n## Observations\n\n- [note] A different note.\n", encoding="utf-8")
     nested_before = nested.read_bytes() if nested_file_exists else None
-    with pytest.raises(ValueError, match="NOT_FOUND"):
+    with pytest.raises(ValueError, match="UNSAFE_NAME.*Rename the file on disk"):
         commands.op_read_memory(vault, path=rel)
 
-    with pytest.raises(ValueError, match="NOT_FOUND"):
+    with pytest.raises(ValueError, match="UNSAFE_NAME.*Rename the file on disk"):
         commands.op_observe_memory(vault, path=rel, category="finding", content="A follow-up.")
-    with pytest.raises(ValueError, match="NOT_FOUND"):
+    with pytest.raises(ValueError, match="UNSAFE_NAME.*Rename the file on disk"):
         commands.op_edit_memory(
             vault,
             path=rel,
@@ -259,8 +338,17 @@ def test_a_name_that_nfkc_turns_into_a_folder_path_is_not_addressable(vault: Pat
 
     assert (vault / rel).read_bytes() == before
     assert (nested.read_bytes() if nested.exists() else None) == nested_before
-    names = {entry["name"] for entry in commands.op_list_directory(vault, path=INSIGHTS)["entries"]}
-    assert "Ａ／Ｂ.md" not in names and SEED_PAGE in names
+    with library_scope():
+        listed = commands.op_list_directory(vault, path=INSIGHTS)
+        names = {entry["name"] for entry in listed["entries"]}
+        assert "Ａ／Ｂ.md" not in names and SEED_PAGE in names
+        assert "partial" in listed["outcome"]
+        assert listed["diagnostics"]["skipped_entries"] == [{
+            "name": "Ａ／Ｂ.md", "path": rel, "code": "UNSAFE_NAME",
+        }]
+        assert "Some names must be renamed before Evermatter can read them. The overview is partial." in (
+            commands.op_browse_memory(vault, path=INSIGHTS)["warnings"]
+        )
 
 
 def test_a_filename_from_a_title_turns_fullwidth_punctuation_into_its_nfkc_form() -> None:

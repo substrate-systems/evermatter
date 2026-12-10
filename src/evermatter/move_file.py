@@ -240,9 +240,8 @@ def _held_rename(
         # `old_rel` is always a source this call's caller has already resolved
         # to an existing on-disk spelling (including a macOS-origin NFD name
         # on a byte-exact filesystem); `physical=True` opens exactly that
-        # spelling rather than re-normalizing it away. `new_rel` -- the
-        # destination -- is a name being written, so it always takes the
-        # ordinary NFKC spelling.
+        # spelling rather than re-normalizing it away. The plan has also
+        # chosen `new_rel`, including any spelling that a rollback must restore.
         reserved_paths.move_generic_path(
             vault_root,
             old_rel,
@@ -884,7 +883,7 @@ def _refuse_reserved_destination(
 def _refuse_taken_destination(vault_root: Path, new_rel: str, replacing: str) -> None:
     """Refuse a file-mode destination that a file, a folder or an original holds, or that is reserved."""
     try:
-        reserved_paths.inspect_generic_path(vault_root, new_rel)
+        reserved_paths.inspect_generic_path(vault_root, new_rel, physical=True)
     except reserved_paths.ReservedPathLeafError as error:
         if error.code in {
             "CAPABILITY_UNAVAILABLE",
@@ -1099,9 +1098,12 @@ def _move_file_local(
         new_abs, new_rel = resolve_under_vault(vault_root, new_path)
     except VaultPathError as e:
         raise MoveFileError(code=e.code, reason=e.reason) from e
+    destination = PurePosixPath(new_rel)
+    same_folder = destination.parent == PurePosixPath(old_rel).parent
+    keep_parent_spelling = False
     if not store_read.serves(vault_root, new_rel):
-        # The held rename writes the destination under its NFKC spelling (a closed Unicode rule). Name that
-        # path here, so a move onto a full-width page's own path guards the file it writes, not the source.
+        # Choose the written leaf before publication. A rename within the source's folder already
+        # has an exact parent, so folding that parent could send it to a different folder.
         folded = unicodedata.normalize("NFKC", new_rel)
         if reserved_paths.changes_path_boundaries(new_rel, folded):
             # A full-width solidus in a leaf would become a folder: refuse it rather than make one.
@@ -1109,11 +1111,15 @@ def _move_file_local(
                 code="INVALID_PATH",
                 reason=f"destination holds a character that Unicode compatibility turns into a path separator: {new_rel}",
             )
-        if PurePosixPath(folded).parent != PurePosixPath(new_rel).parent:
-            # The held rename would change the parent path too, which can address another folder.
-            raise MoveFileError("INVALID_PATH", "choose a destination folder whose spelling stays the same when normalised")
-        new_rel, new_abs = folded, vault_root / folded
-    respelled = respell_new_path(vault_root, new_rel, replacing=old_rel)
+        if PurePosixPath(folded).parent != destination.parent:
+            if not same_folder:
+                raise MoveFileError(
+                    "INVALID_PATH", "choose a destination folder whose spelling stays the same when normalised",
+                )
+            keep_parent_spelling = True
+        new_rel = destination.with_name(PurePosixPath(folded).name).as_posix()
+        new_abs = vault_root / new_rel
+    respelled = new_rel if keep_parent_spelling else respell_new_path(vault_root, new_rel, replacing=old_rel)
     if respelled == old_rel != new_rel:
         # Re-spelling led back to the file's own folder: only moving that
         # folder can change its spelling.

@@ -65,6 +65,7 @@ from .vault import (
     plan_log_entry,
     read_guarded_text,
     resolve_under_vault,
+    sibling_name_variants,
     unique_vault_path,
     write_log_entry,
 )
@@ -259,7 +260,8 @@ def _recover_from_trash_local(
             binding_scope.enter_context(media_bindings.operation(vault_root, binding_paths))
 
     try:
-        reserved_paths.inspect_generic_path(vault_root, restore_rel)
+        # A file manifest restores this exact parent. A similarly spelled folder does not hold this name.
+        reserved_paths.inspect_generic_path(vault_root, restore_rel, physical=trash_kind == "file")
     except reserved_paths.ReservedPathLeafError as error:
         if error.code == "MISSING":
             pass
@@ -279,6 +281,8 @@ def _recover_from_trash_local(
                 reason="restore destination could not be acquired safely",
             ) from None
     else:
+        raise _destination_exists(restore_rel)
+    if trash_kind == "file" and sibling_name_variants(restore_abs.parent, restore_abs.name):
         raise _destination_exists(restore_rel)
     if trash_kind == "file" and trash_rel.lower().endswith(".md"):
         from . import extraction_parts

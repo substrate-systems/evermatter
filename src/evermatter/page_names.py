@@ -100,6 +100,10 @@ def resolve_reference(root: Path, value: str, *, serve_stale: bool = False) -> s
     so the lookup answers from the identity projection even while the watcher publishes an outside
     edit, rather than scanning the vault.
     """
+    classification = reserved_paths.classify_logical(value)
+    if classification.invalid_code == "UNSAFE_NAME":
+        # A syntax refusal answers the caller's spelling without consulting whether a file exists.
+        raise ValueError(f"{classification.invalid_code}: {classification.reason}")
     try:
         resolved = egress.resolve_visible_identifier(root, value, serve_stale=serve_stale)
     except memory_refs.ReferenceError as exc:

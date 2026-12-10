@@ -512,6 +512,9 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str, bool]:
     # Shared with `replace._resolve_kb_path` and the hosted protected-tree
     # guard. See `kbdir.kb_relative_form` for why this must not be inlined.
     candidate, rel = kb_page_target(vault_root, path)
+    classification = reserved_paths.classify_logical(rel)
+    if classification.invalid_code == "UNSAFE_NAME":
+        raise EditError(code=classification.invalid_code, missing=["path"], reason=classification.reason)
     try:
         stored = resolve_stored_page_target(vault_root, rel)
         if stored is not None:

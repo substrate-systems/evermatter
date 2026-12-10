@@ -183,6 +183,7 @@ class PathClassification:
     descriptor_id: str | None = None
     canonical: str | None = None
     reason: str = ""
+    invalid_code: str | None = None
 
     @property
     def blocked(self) -> bool:
@@ -2472,13 +2473,14 @@ def inspect_generic_path(
     value: object,
     *,
     identities: IdentityCatalogue | None = None,
+    physical: bool = False,
 ) -> held_fs.StableIdentity:
     """Acquire and classify one generic file or directory without following aliases."""
 
     with _generic_identity_catalogue_scope(
         vault_root, value, identities=identities
     ) as current:
-        parent_path, leaf = _leaf_spelling(value)
+        parent_path, leaf = _leaf_spelling(value, physical=physical)
         acquired = held_fs.acquire(Path(vault_root))
         if not acquired.ok:
             raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE")
@@ -2501,10 +2503,7 @@ def inspect_generic_path(
                         _refuse_private_identity(file.identity, current)
                         return file.identity
 
-                assert isinstance(value, (str, os.PathLike))
-                relative = unicodedata.normalize(
-                    "NFKC", os.fspath(value)
-                ).replace("\\", "/")
+                relative = leaf if parent_path == "." else f"{parent_path}/{leaf}"
                 directory_result = filesystem.parent(relative)
                 if directory_result.ok:
                     with directory_result.require() as directory:
@@ -2821,11 +2820,9 @@ def move_generic_path(
 ) -> None:
     """Move one generic file or directory through retained source/destination handles.
 
-    `physical=True` opens the *source* exactly as given rather than its NFKC
-    form -- for a spelling already confirmed physical, typically via
-    `resolve_physical_relative` -- and never applies to `destination`: a move
-    target is a name being written, not looked up, so it always takes the
-    ordinary NFKC spelling.
+    `physical=True` takes exact paths. Its caller resolves the source and
+    chooses the destination before this call, including an inverse move that
+    restores the original spelling. Other moves use their NFKC path forms.
     """
 
     _refuse_stored_pages(
@@ -2861,7 +2858,7 @@ def _move_generic_path_held(
     from . import writer_lease
 
     source_parent_path, source_leaf = _leaf_spelling(source, physical=physical)
-    destination_parent_path, destination_leaf = _leaf_spelling(destination)
+    destination_parent_path, destination_leaf = _leaf_spelling(destination, physical=physical)
     destination_relative = (
         destination_leaf
         if destination_parent_path == "."
@@ -2871,8 +2868,7 @@ def _move_generic_path_held(
                Path(vault_root) / destination_parent_path / destination_leaf]
     if source_kind not in {"file", "directory"}:
         raise ReservedPathLeafError("UNSAFE_PATH")
-    assert isinstance(source, (str, os.PathLike))
-    source_relative = unicodedata.normalize("NFKC", os.fspath(source)).replace("\\", "/")
+    source_relative = source_leaf if source_parent_path == "." else f"{source_parent_path}/{source_leaf}"
     acquired = held_fs.acquire(Path(vault_root))
     if not acquired.ok:
         raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE")
@@ -3565,7 +3561,7 @@ def _iter_generic_tree_held(
                     )
                     raise ReservedPathLeafError(code)
                 records = enumerated.require()
-            candidates: list[tuple[held_fs.SagaRecord, str]] = []
+            candidates: list[tuple[held_fs.SagaRecord, str, str | None]] = []
             for record in foreground_priority.yielding_in_bulk(records):
                 if checkpoint is not None:
                     checkpoint()
@@ -3582,22 +3578,33 @@ def _iter_generic_tree_held(
                 )
                 child_classification = classify_logical(child)
                 descriptor_id = identities.descriptor_for(record.identity) if identities else None
-                if child_classification.blocked or descriptor_id is not None or (
+                if descriptor_id is not None or (
                     record.identity.kind == "file" and record.identity.link_count != 1
                 ):
                     if record.identity.kind == "directory":
                         hidden_prefixes.append(record.relative_path)
                     continue
-                candidates.append((record, child))
+                if child_classification.blocked:
+                    if record.identity.kind == "directory":
+                        hidden_prefixes.append(record.relative_path)
+                    if entry_failed is not None and child_classification.invalid_code == "UNSAFE_NAME":
+                        # The directory supplied an identity, but the path parser cannot open this name.
+                        candidates.append((record, child, child_classification.invalid_code))
+                    continue
+                candidates.append((record, child, None))
             chosen = None if select is None else frozenset(
-                select([(record.relative_path, record.identity.kind) for record, _ in candidates])
+                select([(record.relative_path, record.identity.kind) for record, _, _code in candidates])
             )
             selected_versions: dict[str, held_fs.FileVersion] = {}
             # Bulk readers yield before taking a file handle and parser reservation.
-            for record, child in foreground_priority.yielding_in_bulk(candidates):
+            for record, child, refusal in foreground_priority.yielding_in_bulk(candidates):
                 if checkpoint is not None:
                     checkpoint()
                 if chosen is not None and record.relative_path not in chosen:
+                    continue
+                if refusal is not None:
+                    assert entry_failed is not None
+                    entry_failed(record.relative_path, record.identity.kind, refusal)
                     continue
                 # The listing found `child` on disk: open that name, as NFKC would name another one.
                 parent_path, leaf = _leaf_spelling(child, physical=True)
@@ -3781,13 +3788,16 @@ def _iter_generic_tree_held(
             _require_current_generic_directory(filesystem, source_directory)
 
 
-def _invalid(reason: str) -> PathClassification:
-    return PathClassification(PathDisposition.INVALID, reason=reason)
+def _invalid(reason: str, *, code: str | None = None) -> PathClassification:
+    return PathClassification(PathDisposition.INVALID, reason=reason, invalid_code=code)
 
 
 def changes_path_boundaries(raw: str, normalized: str) -> bool:
     """Whether compatibility normalisation turns a filename character into a separator."""
     return any(raw.count(separator) != normalized.count(separator) for separator in "/\\")
+
+
+UNSAFE_NAME_REASON = "This name uses a character that becomes a path separator. Rename the file on disk and try again."
 
 
 def _classify_logical(value: object, *, allow_colon: bool = False) -> PathClassification:
@@ -3816,7 +3826,7 @@ def _classify_logical(value: object, *, allow_colon: bool = False) -> PathClassi
     classified = _classify_parts(tuple(_fold(part) for part in (parts if below is None else below)))
     # Compatibility aliases of protected paths stay reserved. An ordinary name cannot gain a folder boundary.
     if classified.disposition is PathDisposition.ORDINARY and raw != normal and changes_path_boundaries(raw, normal):
-        return _invalid("Unicode normalisation introduces a path separator")
+        return _invalid(UNSAFE_NAME_REASON, code="UNSAFE_NAME")
     return classified
 
 

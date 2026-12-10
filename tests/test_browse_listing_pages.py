@@ -67,6 +67,28 @@ def test_a_page_that_ends_at_the_last_entry_reports_no_further_page(vault: Path)
     assert page["next_cursor"] is None
 
 
+def test_an_unsafe_name_is_reported_once_among_paged_entries(vault: Path) -> None:
+    from evermatter.governance.principal import library_scope
+
+    _write_notes(vault, ["a／b", "z-note"])
+
+    with library_scope():
+        first = commands.op_browse_memory(vault, path=_BULK, mode="list", limit=1)
+        assert first["entries"] == []
+        assert first["diagnostics"]["skipped_entries"] == [{
+            "name": "a／b.md", "path": f"{_BULK}/a／b.md", "code": "UNSAFE_NAME",
+        }]
+        assert first["next_cursor"]
+        last = commands.op_browse_memory(vault, path=_BULK, mode="list", limit=1, cursor=first["next_cursor"])
+    assert _paths(last) == [f"{_BULK}/z-note.md"]
+    assert "diagnostics" not in last
+    assert last["next_cursor"] is None
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        restricted = commands.op_browse_memory(vault, path=_BULK, mode="list", limit=1)
+    assert restricted == last
+
+
 @pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="requires POSIX read permissions")
 @pytest.mark.parametrize("governed", [False, True])
 def test_an_unreadable_selected_entry_does_not_hide_the_next_page(
@@ -109,6 +131,7 @@ def test_an_unreadable_selected_entry_does_not_hide_the_next_page(
     if governed:
         assert _paths(first) == [f"{_BULK}/b-open.md"]
         assert "diagnostics" not in first
+        assert "partial" in first["outcome"]
         assert first["truncated"] is False
         assert first["next_cursor"] is None
         return

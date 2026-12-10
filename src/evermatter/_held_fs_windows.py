@@ -1176,6 +1176,7 @@ class WindowsHeldFilesystem(HeldFilesystem):
                 if name_filter is not None and not name_filter(name):
                     continue
                 try:
+                    # Listing needs the entry's identity even when a later content read will be refused.
                     handle = _open_relative(
                         _native(checked.descriptor),
                         name,

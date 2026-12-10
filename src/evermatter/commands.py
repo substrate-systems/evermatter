@@ -6692,7 +6692,7 @@ def _list_directory_payload(
             if result.resume_after is not None else None
         )
         if result.truncated and result.resume_after is None:
-            payload["outcome"] = "The folder changed while Evermatter read this page. Ask for the page again."
+            payload["outcome"] = "This listing is partial. Evermatter could not continue it. Ask for the page again."
     return payload
 
 
