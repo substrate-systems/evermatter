@@ -30,7 +30,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-from . import artifact_recovery, image_codecs, media_types, mode, request_budget, reserved_paths
+# `artifact_recovery` and `reserved_paths` are imported inside the parent-only functions below: the decode child
+# imports this module, and their import chain (the media store, governance) costs it hundreds of ms per decode.
+from . import image_codecs, media_types, mode, request_budget
 
 #: `max_side` value that keeps the original resolution.
 ORIGINAL = "original"
@@ -361,6 +363,8 @@ def _check_image_kind(copied, descriptor: dict, path: str) -> tuple[str, str, st
 
 def _read_original(vault_root: Path, path: str, who) -> tuple[str, str, str, bytes]:
     """The stored path, file name, suffix and verified bytes of one requested image."""
+    from . import artifact_recovery, reserved_paths
+
     # The recovery slot covers the verified read only; downloads share the two slots.
     with artifact_recovery.stage(vault_root, path, who) as (copied, descriptor):
         original_path, file_name, suffix = _check_image_kind(copied, descriptor, path)
@@ -377,7 +381,7 @@ def _spool_original(vault_root: Path, path: str, who):
     created under the disk-backed state root, because a memory-backed copy would charge
     the cell cgroup outside the child's VmData limit.
     """
-    from . import private_state
+    from . import artifact_recovery, private_state, reserved_paths
 
     with artifact_recovery.stage(vault_root, path, who) as (copied, descriptor):
         original_path, file_name, suffix = _check_image_kind(copied, descriptor, path)
@@ -437,6 +441,36 @@ def _undecodable(path: str) -> ImageViewError:
     return ImageViewError("IMAGE_UNDECODABLE", f"{path} could not be decoded as an image")
 
 
+def render_failure(error: Exception) -> dict | None:
+    """The refusal frame a failed `render_view` maps to, or None for an error that is not a decode failure.
+
+    The in-process read and the decode child both map through this one function; `_refusal` turns its
+    frame, or the child's, into the text the caller sees.
+    """
+    if isinstance(error, ImportError):
+        return {"error": "IMAGE_DEPS_MISSING", "reason": str(error)}
+    from PIL import Image
+
+    if isinstance(error, _TooLarge):
+        return {"error": "IMAGE_TOO_LARGE", "smaller_helps": error.smaller_helps}
+    if isinstance(error, (Image.DecompressionBombError, MemoryError)):
+        # A decoder out of memory names the same remedy as a declared size over the ceiling.
+        return {"error": "IMAGE_TOO_LARGE", "smaller_helps": False}
+    if isinstance(error, (OSError, ValueError)):
+        return {"error": "IMAGE_UNDECODABLE"}
+    return None
+
+
+def _refusal(path: str, frame: dict) -> ImageViewError:
+    """The refusal for a failure frame; an unknown code is an undecodable image."""
+    code = frame.get("error")
+    if code == "IMAGE_TOO_LARGE":
+        return ImageViewError("IMAGE_TOO_LARGE", _download_instead(path, smaller_helps=bool(frame.get("smaller_helps"))))
+    if code == "IMAGE_DEPS_MISSING":
+        return ImageViewError("IMAGE_DEPS_MISSING", str(frame.get("reason") or "the image codec is not installed"))
+    return _undecodable(path)
+
+
 def _read_frame(output, path: str, inline_bytes: int) -> tuple[tuple[int, int], tuple[int, int], str | None, bytes, bool]:
     """The child's bounded, validated answer; a malformed or oversized frame refuses."""
     raw = output.read(4)
@@ -451,15 +485,8 @@ def _read_frame(output, path: str, inline_bytes: int) -> tuple[tuple[int, int], 
         raise _undecodable(path) from None
     if not isinstance(meta, dict):
         raise _undecodable(path)
-    error = meta.get("error")
-    if error is not None:
-        if error == "IMAGE_TOO_LARGE":
-            raise ImageViewError(
-                "IMAGE_TOO_LARGE", _download_instead(path, smaller_helps=bool(meta.get("smaller_helps")))
-            )
-        if error == "IMAGE_DEPS_MISSING":
-            raise ImageViewError("IMAGE_DEPS_MISSING", str(meta.get("reason") or "the image codec is not installed"))
-        raise _undecodable(path)
+    if meta.get("error") is not None:
+        raise _refusal(path, meta)
     jpeg = output.read(inline_bytes + 1)
     if len(jpeg) > inline_bytes:
         # A frame past the byte bound is not the child's answer: refuse it whole rather
@@ -489,7 +516,7 @@ def _decode_in_child(
     The parent owns the deadline: a child that dies at or past it answers IMAGE_TIMEOUT
     whatever its own signal, and the child's own alarm is only the later backstop.
     """
-    from . import media_brakes, media_engines
+    from . import artifact_recovery, media_brakes, media_engines
 
     clock = time.monotonic if clock is None else clock
     start_process = subprocess.Popen if start_process is None else start_process
@@ -592,22 +619,15 @@ def _show_one(
 ) -> ShownImage:
     """The personal path: the serving process itself decodes the staged original."""
     original_path, file_name, suffix, data = _read_original(vault_root, path, who)
-    from PIL import Image
 
     try:
         with _DECODE:
             original, size, taken_at, jpeg, shrunk = _render(io.BytesIO(data), suffix, side, crop, inline_bytes, inline_side)
-    except ImportError as error:
-        raise ImageViewError("IMAGE_DEPS_MISSING", str(error)) from error
-    except _TooLarge as error:
-        raise ImageViewError(
-            "IMAGE_TOO_LARGE", _download_instead(path, smaller_helps=error.smaller_helps)
-        ) from error
-    except (Image.DecompressionBombError, MemoryError) as error:
-        # A decoder out of memory names the same remedy as a declared size over the ceiling.
-        raise ImageViewError("IMAGE_TOO_LARGE", _download_instead(path)) from error
-    except (OSError, ValueError) as error:
-        raise _undecodable(path) from error
+    except Exception as error:
+        frame = render_failure(error)
+        if frame is None:
+            raise
+        raise _refusal(path, frame) from error
     finally:
         del data
     return ShownImage(original_path, file_name, original, size, taken_at, jpeg, shrunk)
@@ -631,8 +651,9 @@ def show(
     inline_bytes = _setting(INLINE_BYTES_SETTING, DEFAULT_INLINE_BYTES)
     inline_side = _setting(INLINE_SIDE_SETTING, DEFAULT_INLINE_SIDE)
     call_bytes = _setting(CALL_BYTES_SETTING, DEFAULT_CALL_BYTES)
+    from . import artifact_recovery, cloud_cell
+
     who = artifact_recovery.delegated_principal()
-    from . import cloud_cell
 
     cloud = cloud_cell.cloud_mode_enabled()
     shown: list[ShownImage] = []

@@ -42,6 +42,7 @@ from . import (
     guards,
     multi_edit,
     record_page,
+    skills_extension,
 )
 from . import commands as commands_module
 from .access_log import AccessLogMiddleware, WorkerRequestTimingMiddleware
@@ -66,6 +67,7 @@ from .server_transfer import (
     register_cloud_download_route,
     register_cloud_import_recipient_route,
     register_cloud_upload_route,
+    register_cloud_upload_session_routes,
     register_transfer_routes,
 )
 from .server_transport import PrimeMcpSSEMiddleware
@@ -1305,6 +1307,8 @@ def build_server(
         if upload_bridge:
             register_cloud_upload_route(mcp, vault_root=runtime.vault_root)
             register_cloud_download_route(mcp, vault_root=runtime.vault_root)
+            if cloud_origin.upload_sessions_enabled():
+                register_cloud_upload_session_routes(mcp, vault_root=runtime.vault_root)
         if cloud_origin.verification_enabled():
             register_cloud_import_recipient_route(
                 mcp, vault_root=runtime.vault_root,
@@ -1473,6 +1477,7 @@ def build_server(
     discovery.public_tools = build_tools(product_commands)
 
     register_adoption_mcp(mcp, vault_root=runtime.vault_root, surface_descriptor=surface_descriptor)
+    skills_extension.register(mcp, vault_root=runtime.vault_root)
     _compact_published_input_schemas(mcp)
 
     # Keep the runtime (and the workers it holds) reachable for exactly as long

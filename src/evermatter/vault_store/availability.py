@@ -13,6 +13,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .. import state_migration
+from ..cli_ops import OpError
 from ..collection_store import capability, connection, schema
 from . import mode
 
@@ -31,6 +32,7 @@ FOLDER_UNSETTLED = "VAULT_STORE_FOLDER_UNSETTLED"
 PATH_UNOWNED = "VAULT_STORE_PATH_UNOWNED"
 KIND_CHANGE = "VAULT_STORE_KIND_CHANGE"
 GOVERNANCE_CATALOG = "VAULT_STORE_GOVERNANCE_CATALOG"
+GOVERNANCE_BUSY = "VAULT_STORE_GOVERNANCE_BUSY"
 
 ROLLBACK = "`evermatter store-mode rollback`"
 ROLLBACK_HELD = (
@@ -104,13 +106,39 @@ def require_no_governance_catalog(vault_root: Path) -> None:
     repairs a publication that fails or is killed there, so the catalog would stay behind the store:
     a restricted caller could still find a trashed or newly restricted page. The migration refuses a
     file-mode vault whose owner enrolled a catalog. The start also refuses a store-mode vault that a
-    build without this check migrated at v4; rollback returns it to files. Only a readable v4 store
-    refuses: an absent or unreadable one reads as None, and the governed reads fail closed on it.
+    build without this check migrated at v4; rollback returns it to files.
+
+    A store at a schema newer than this build reads refuses with the same code: the check fails closed
+    on a schema it cannot validate. A store that a lock keeps unreadable past the read's wait refuses
+    with its own retryable code, because a lock is the one unreadable state that ends while the
+    service runs, and nothing reads the store again after the start. No release writes above v4, and
+    governance writes never hold a lock that keeps readers out (the store is in WAL mode), so both
+    refusals are rare and cost a retry. An absent store passes, and so does one unreadable for another
+    reason: the governed reads fail closed on it.
     """
     from ..governance import schema_v4
     from ..governance import store as governance_store
 
-    version = governance_store.authorization_session_schema_version_if_readable(vault_root)
+    try:
+        version = governance_store.authorization_session_schema_version(vault_root)
+    except governance_store.GovernanceStoreNewerSchema:
+        raise connection.CollectionStoreError(
+            GOVERNANCE_CATALOG,
+            "this vault's governance store has a schema newer than this build reads, so it may hold an "
+            f"enrolled governance catalog that store mode cannot admit: start the build that wrote it, or "
+            f"keep the pages in files ({ROLLBACK} on a store-mode vault)") from None
+    except (governance_store.GovernanceStoreContended, OpError) as error:
+        # The identity guard's timeout counts as a lock here only: the shared reader lets it out as a
+        # retryable OpError, which its tolerant callers must not read as an absent store.
+        if isinstance(error, OpError) and error.code != "MUTATION_BUSY":
+            raise
+        raise connection.CollectionStoreError(
+            GOVERNANCE_BUSY,
+            "this vault's governance store stayed locked while Evermatter read its schema, so it cannot tell "
+            "whether store mode may serve this vault: run the same command again once the governance "
+            "command or migration that holds the store ends") from None
+    except governance_store.GovernanceStoreUnreadable:
+        version = None
     if version is not None and version >= schema_v4.SCHEMA_USER_VERSION:
         raise connection.CollectionStoreError(
             GOVERNANCE_CATALOG,

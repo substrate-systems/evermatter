@@ -15,7 +15,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import yaml
-from cellctl.manifests import BACKUP_PATHS, JOB_KIND_LABEL, JOB_KIND_RESTORE, namespace_name
+from cellctl.manifests import (
+    BACKUP_PATHS,
+    JOB_KIND_LABEL,
+    JOB_KIND_RESTORE,
+    RESTORE_HELPER_LABELS,
+    namespace_name,
+)
 
 from . import build, images
 from .custody import probe_source
@@ -425,10 +431,11 @@ async def run_abort(ctx: Context) -> None:
         evidence["new_write"] = _mcp(ctx, fresh, "write")
         evidence["new_recall"] = _mcp(ctx, fresh, "recall")
         scratch = f"exo-scratch-{ctx.a.cell_id}-{stack.run_id}"
+        helper_selector = ",".join(f"{key}={value}" for key, value in RESTORE_HELPER_LABELS.items())
         remaining = {
             "writer_jobs": ctx.kube_json("get", "jobs", "-n", namespace, "-l", f"{JOB_KIND_LABEL}={JOB_KIND_RESTORE}")["items"],
             "writer_pods": ctx.kube_json("get", "pods", "-n", namespace, "-l", f"{JOB_KIND_LABEL}={JOB_KIND_RESTORE}")["items"],
-            "helpers": ctx.kube_json("get", "pods", "-n", namespace, "-l", "app.kubernetes.io/name=cloud-restore-helper")["items"],
+            "helpers": ctx.kube_json("get", "pods", "-n", namespace, "-l", helper_selector)["items"],
             "scratch_namespaces": [n for n in ctx.kube_json("get", "namespaces")["items"] if n["metadata"]["name"] == scratch],
             "scratch_pvs": [p for p in ctx.kube_json("get", "pv")["items"] if p["spec"].get("claimRef", {}).get("namespace") == scratch],
         }

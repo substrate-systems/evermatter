@@ -19,7 +19,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from cellctl.manifests import namespace_name
+from cellctl.manifests import _pod_security_fields, namespace_name
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
@@ -96,6 +96,33 @@ def largest_archive_at_deadline(relayed_bytes: int, seconds: float, deadline_sec
     if relayed_bytes <= 0 or seconds <= 0 or deadline_seconds <= 0:
         return 0
     return int(math.floor((relayed_bytes / seconds) * deadline_seconds / block_bytes) * block_bytes)
+
+
+def record_measurement(evidence: dict[str, Any], measured: dict[str, Any], deadline_seconds: float) -> None:
+    """Fold the pod's line into the report evidence. `failed` is a line that carries an error or shows no byte
+    relayed: no rate was measured then, and a rate of 0 would read as a slow relay. `partial` is a clean read
+    that met the deadline before the archive. A failed read keeps what the pod read (bytes, seconds, ranges,
+    error) and drops the rate and projection, so no number in the report passes for a measurement."""
+    evidence.update(measured)
+    if measured.get("error") or not int(measured.get("relayed_bytes") or 0):
+        evidence["status"] = "failed"
+        for key in ("throughput_bytes_per_second", "throughput_mib_per_second",
+                    "largest_archive_bytes_at_deadline", "largest_archive_mib_at_deadline"):
+            evidence.pop(key, None)
+        return
+    evidence["status"] = "measured" if measured.get("completed") else "partial"
+    evidence["largest_archive_bytes_at_deadline"] = largest_archive_at_deadline(
+        int(measured["relayed_bytes"]), float(measured.get("seconds") or 0), deadline_seconds)
+    evidence["largest_archive_mib_at_deadline"] = round(evidence["largest_archive_bytes_at_deadline"] / 1048576, 1)
+
+
+def report_line(evidence: dict[str, Any]) -> str:
+    if evidence["status"] in ("measured", "partial"):
+        return ("[rehearsal] relay throughput: "
+                f"{evidence['throughput_mib_per_second']} MiB/s, largest at deadline "
+                f"{evidence['largest_archive_mib_at_deadline']} MiB ({evidence['status']}; reporting only)")
+    reason = evidence.get("error") or ("no byte was relayed" if evidence["status"] == "failed" else evidence["status"])
+    return f"[rehearsal] relay throughput: not measured ({reason})"
 
 
 def parse_measurement_log(log: str) -> dict[str, Any] | None:
@@ -218,9 +245,10 @@ def measurement_pod(namespace: str, pod_name: str, image: str, export_id: str, a
         "metadata": {"name": pod_name, "namespace": namespace,
                      "labels": {"exomem.io/relay-measurement": export_id, "exomem.io/cell-job": "export-pack"}},
         "spec": {
-            "restartPolicy": "Never", "serviceAccountName": WORKER_ACCOUNT, "automountServiceAccountToken": False,
-            "securityContext": {"runAsNonRoot": True, "runAsUser": 10001, "runAsGroup": 10001,
-                                 "seccompProfile": {"type": "RuntimeDefault"}},
+            "restartPolicy": "Never", "serviceAccountName": WORKER_ACCOUNT,
+            # cellctl's own pack Pod fields, not a copy: the measurement stays pack-shaped by construction. A copy
+            # that dropped fsGroup left the root-owned 0440 export-authority files unreadable to the runtime user.
+            **_pod_security_fields(),
             "containers": [{
                 "name": "export-pack", "image": image, "imagePullPolicy": "IfNotPresent",
                 "command": ["python", "/measurement/relay.py"], "env": env,
@@ -245,16 +273,38 @@ def measurement_pod(namespace: str, pod_name: str, image: str, export_id: str, a
     }
 
 
+# The seeded request and attempt stay open for this long: far past the measurement's own deadline.
+ATTEMPT_WINDOW = timedelta(hours=1)
+
+
+def seeded_export(*, export_id: uuid.UUID, cell_id: str, archive_bytes: int, digest: str,
+                  now: datetime) -> dict[str, Any]:
+    """The export row the measurement seeds, as the columns it sets.
+
+    It is `ready`, not left unobserved: this rehearsal's cellctl serves no protected exports, so it fails a
+    protected row it finds unobserved (exports.decide_export, PROTECTED_EXPORTS_DISABLED). The executor then
+    answers every call 409 EXPORT_ATTEMPT_ENDED, because a failed export is no longer wanted
+    (cloud_export_executor._wanted, _open_attempt). A `ready` row is one cellctl leaves alone until its
+    `expires_at` (exports.settle_step), and the executor still wants it while its attempt is unpublished."""
+    return {
+        "export_id": export_id, "cell_id": cell_id, "recipient": "age1" + "q" * 58,
+        "operation_grant": "rehearsal-measurement-grant", "observed_state": "ready",
+        "archive_bytes": archive_bytes, "archive_sha256": digest, "ready_at": now, "expires_at": now + ATTEMPT_WINDOW,
+    }
+
+
 async def seed_attempt(ctx: Context, *, cell_id: str, export_id: uuid.UUID, pod_uid: str, version_id: str,
                        archive_bytes: int, digest: str) -> None:
     binding_id = uuid.uuid4()
     now = datetime.now(UTC)
+    export = seeded_export(export_id=export_id, cell_id=cell_id, archive_bytes=archive_bytes, digest=digest, now=now)
     await ctx.execute(
         "UPDATE exomem_cloud_cells SET encrypted_exports_enrolled_at = COALESCE(encrypted_exports_enrolled_at, now())"
         " WHERE cell_id = $1", cell_id)
+    # The column names are this module's own constants, never a request's value.
     await ctx.execute(
-        "INSERT INTO exomem_cloud_exports(export_id,cell_id,recipient,operation_grant)"
-        " VALUES($1,$2,$3,$4)", export_id, cell_id, "age1" + "q" * 58, "rehearsal-measurement-grant")
+        f"INSERT INTO exomem_cloud_exports({', '.join(export)})"
+        f" VALUES({', '.join(f'${number}' for number in range(1, len(export) + 1))})", *export.values())
     await ctx.execute(
         "INSERT INTO exomem_cloud_storage_bindings(storage_binding_id,cell_id,provider,csi_volume_handle,"
         " namespace_uid,claim_uid,volume_uid) VALUES($1,$2,'hetzner',$3,$4,$5,$6)",
@@ -263,7 +313,7 @@ async def seed_attempt(ctx: Context, *, cell_id: str, export_id: uuid.UUID, pod_
         "INSERT INTO exomem_cloud_export_attempts(export_id,cell_id,source_binding_id,authority_until,"
         " pause_pod_uid,captured_at,upload_id,pack_pod_uid,sealed_bytes,sealed_sha256,sealed_parts,version_id,completed_at)"
         " VALUES($1,$2,$3,$4,$5,now(),$6,$7,$8,$9,$10,$11,now())",
-        export_id, cell_id, binding_id, now + timedelta(hours=1), uuid.uuid4(), "measurement-upload",
+        export_id, cell_id, binding_id, now + ATTEMPT_WINDOW, uuid.uuid4(), "measurement-upload",
         uuid.UUID(pod_uid), archive_bytes, digest, max(1, math.ceil(archive_bytes / BLOCK_BYTES)), version_id)
 
 
@@ -337,19 +387,9 @@ async def run_measurement(ctx: Context, image: str, *, archive_bytes: int = DEFA
         if measured is None:
             evidence.update({"status": "no_measurement_line", "pod_log_tail": log[-1200:]})
         else:
-            seconds = float(measured.get("seconds") or 0)
-            relayed = int(measured.get("relayed_bytes") or 0)
-            evidence.update(measured)
-            evidence["largest_archive_bytes_at_deadline"] = largest_archive_at_deadline(
-                relayed, seconds, deadline_seconds)
-            evidence["largest_archive_mib_at_deadline"] = round(
-                evidence["largest_archive_bytes_at_deadline"] / 1048576, 1)
-            evidence["status"] = "measured" if measured.get("completed") else "partial"
+            record_measurement(evidence, measured, deadline_seconds)
         evidence["harness_seconds"] = round(time.monotonic() - started, 2)
-        print("[rehearsal] relay throughput: "
-              f"{evidence.get('throughput_mib_per_second', 0)} MiB/s, largest at deadline "
-              f"{evidence.get('largest_archive_mib_at_deadline', 0)} MiB "
-              f"({evidence['status']}; reporting only)", flush=True)
+        print(report_line(evidence), flush=True)
         return evidence
     finally:
         ctx.report.stages.setdefault("relay_throughput", {})["evidence"] = evidence

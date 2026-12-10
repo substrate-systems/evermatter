@@ -806,7 +806,7 @@ def create_route(vault_root, manifest_path, manifest_text, *, why, request_id):
         fence_client=fence_client))
 
 
-def migrate_route(vault_root, *, step, deadline=None):
+def migrate_route(vault_root, *, step, deadline=None, create_empty=False):
     """The owner's route behind `exomem collections migrate` (P1b.3b, design §10 and A11).
 
     ``dry-run`` is the read-only preflight. ``prepare`` pre-imports and proves into private
@@ -825,7 +825,7 @@ def migrate_route(vault_root, *, step, deadline=None):
     if step == "dry-run":
         return migration.dry_run(root)
     if step == "prepare":
-        return migration.prepare(root)
+        return migration.prepare(root, create_empty=create_empty)
     # nosemgrep: ep-word-membership -- the closed steps of `collections migrate` and the managed migrator.
     if step in ("apply", "handoff"):
         if (step == "handoff") != (deadline is not None):
@@ -834,7 +834,8 @@ def migrate_route(vault_root, *, step, deadline=None):
         def work(session, manager, fence_client):
             # The final source proof can outlast one lease; the offline owner stops renewal after handoff.
             manager.start_renewer()
-            return migration.cutover(session, manager, fence_client, deadline=deadline)
+            return migration.cutover(session, manager, fence_client, deadline=deadline,
+                                     create_empty=create_empty)
 
         result = _offline_owner(root, "migrate", work)
         if result.get("status") == migration.RESTORED and "lease" not in result:
@@ -845,13 +846,15 @@ def migrate_route(vault_root, *, step, deadline=None):
     raise ValueError("migrate step must be dry-run, prepare, apply or handoff")
 
 
-def store_mode_route(vault_root, operation, step):
+def store_mode_route(vault_root, operation, step, *, operator=True):
     """The offline owner's route behind ``exomem store-mode migrate`` and ``rollback`` (OpenSpec make-vault-store-canonical).
 
     It runs ``step(session, token, writer)`` as the owner's offline step: with the service stopped, in its own
     producer session under the configured lease and the operator credential, inside the mutation boundary, with
     the admitted store's one writer. A store that cannot be admitted refuses with its own reason. The lease
     renews while the step runs, because a proof over a whole vault outlasts one lease.
+    ``operator=False`` is for a step that may not move a store fence, such as an export: its client
+    carries the writer credential and only reads the fence.
     """
     require_owner(vault_root, operation)
     root = Path(vault_root).resolve()
@@ -871,7 +874,7 @@ def store_mode_route(vault_root, operation, step):
                 with session.writer(token) as writer:
                     return step(session, token, writer)
 
-    return _offline_owner(root, operation, apply, committed=True)
+    return _offline_owner(root, operation, apply, operator=operator, committed=True)
 
 
 def export_route(vault_root, *, plan_id=None, why=None, retire_local=False, abandon=False):
@@ -953,6 +956,18 @@ ADOPTION_COMMAND = ("evermatter collections adopt-local --why REASON --dry-run, 
                     "instead of --dry-run, with the service stopped and EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set")
 
 
+def _owner_step(remedy):
+    """The owner's offline command, or on a Cloud cell its next upgrade hold: a tenant has no offline terminal.
+
+    cell-init runs in that hold with the operator credential and opens the store, as the owner's step would.
+    """
+    from .. import cloud_cell
+
+    if cloud_cell.cloud_mode_enabled():
+        return "this cell finishes it in cell-init at its next upgrade hold; no command of yours is needed"
+    return remedy
+
+
 def migration_pending(intent=None):
     """The refusal for a store an unfinished migration owns: only the owner's apply finishes it.
 
@@ -964,15 +979,17 @@ def migration_pending(intent=None):
         return CollectionStoreError(served_import.PENDING_IMPORT, served_import.FINISHING)
     return CollectionStoreError(
         "COLLECTION_STORE_LEASE_REQUIRED",
-        "an unfinished migration owns this store; finish it with `evermatter collections migrate --apply`")
+        "an unfinished migration owns this store; "
+        + _owner_step("finish it with `evermatter collections migrate --apply`"))
 
 
 def export_pending():
     """The refusal for a store an unfinished reverse export owns: only the owner's export finishes it."""
     return CollectionStoreError(
         takeover.EXPORTING,
-        "an unfinished export to files owns this store; finish it with `evermatter collections export --plan-id ID "
-        "--why REASON`, with the service stopped and EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set")
+        "an unfinished export to files owns this store; "
+        + _owner_step("finish it with `evermatter collections export --plan-id ID --why REASON`, with the service "
+                      "stopped and EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set"))
 
 
 def _require_no_pending_migration(root):
@@ -992,7 +1009,8 @@ def adoption_required():
     return CollectionStoreError(
         "COLLECTION_STORE_ADOPTION_REQUIRED",
         "this coordinator never enrolled this vault's collection store, as when the vault was copied or its "
-        f"coordinator replaced; continuing it is the owner's offline step: run {ADOPTION_COMMAND}")
+        "coordinator replaced; "
+        + _owner_step(f"continuing it is the owner's offline step: run {ADOPTION_COMMAND}"))
 
 
 def unenrolled(fence):
@@ -1041,7 +1059,8 @@ def enrollment_required():
         return coordination_required("enrolling this vault's collection store")
     return CollectionStoreError(
         "COLLECTION_STORE_ENROLLMENT_REQUIRED",
-        f"enrolling this vault's collection store is the owner's offline step: run {ENROLLMENT_COMMAND}")
+        "enrolling this vault's collection store: "
+        + _owner_step(f"it is the owner's offline step: run {ENROLLMENT_COMMAND}"))
 
 
 def require_owner(root, operation):

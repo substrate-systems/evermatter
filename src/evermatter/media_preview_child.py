@@ -81,10 +81,12 @@ def _view() -> int:
     Error codes travel in the frame: the parent composes the refusal text, which needs
     the serving surface's call spelling it cannot see here.
     """
+    from . import image_view
+
     try:
-        from PIL import Image
+        import PIL.Image  # noqa: F401  # imported before the limits below: a codec load must not count against them
     except ImportError as error:
-        return _answer({"error": "IMAGE_DEPS_MISSING", "reason": str(error)})
+        return _answer(image_view.render_failure(error))
     suffix, max_side, region, inline_bytes, inline_side, memory_limit, deadline = sys.argv[2:]
     remaining = float(deadline) - time.monotonic()
     if remaining <= 0:
@@ -93,8 +95,6 @@ def _view() -> int:
     signal.setitimer(signal.ITIMER_REAL, remaining)
     inline_limit = int(inline_bytes)
     import resource
-
-    from . import image_view
 
     _limit(resource.RLIMIT_DATA, int(memory_limit))
     _limit(resource.RLIMIT_AS, int(memory_limit))
@@ -109,14 +109,11 @@ def _view() -> int:
         original, size, taken_at, jpeg, shrunk = image_view.render_view(
             source, suffix, int(max_side) or None, crop, inline_limit, int(inline_side)
         )
-    except image_view._TooLarge as error:
-        return _answer({"error": "IMAGE_TOO_LARGE", "smaller_helps": error.smaller_helps})
-    except ImportError as error:
-        return _answer({"error": "IMAGE_DEPS_MISSING", "reason": str(error)})
-    except (Image.DecompressionBombError, MemoryError):
-        return _answer({"error": "IMAGE_TOO_LARGE", "smaller_helps": False})
-    except (OSError, ValueError):
-        return _answer({"error": "IMAGE_UNDECODABLE"})
+    except Exception as error:
+        frame = image_view.render_failure(error)
+        if frame is None:
+            raise
+        return _answer(frame)
     return _answer(
         {"original": list(original), "size": list(size), "taken_at": taken_at, "shrunk": shrunk},
         jpeg,

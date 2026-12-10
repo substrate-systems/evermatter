@@ -1424,7 +1424,7 @@
           },
           "maxItems": 3,
           "type": "array",
-          "description": "Pages this concerns, by their evermatter:// ref."
+          "description": "evermatter://memory/<id> page refs only; not project: anchors or map refs."
         },
         "client": {
           "type": "string"
@@ -1542,7 +1542,7 @@
     }
   },
   "save_source": {
-    "description": "Keep original material unchanged. Attach files in files; never retype them.",
+    "description": "Keep original material unchanged. Attach files in files; never retype them. To fetch a web page, document or audio file, send only title and its https url.",
     "inputSchema": {
       "properties": {
         "title": {

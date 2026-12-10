@@ -26,7 +26,7 @@ from typing import BinaryIO
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from . import cloud_containment, cloud_grant, cloud_job_failure, vault_portability
+from . import cell_lease, cloud_containment, cloud_grant, cloud_job_failure, vault_portability
 from .cloud_export_protocol import MAX_PARTS, VERIFY_BLOCK_BYTES
 from .cloud_import_job import _check_cell
 from .governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
@@ -162,7 +162,7 @@ def run_export(vault: Path, staging: Path, *, export_id: str, cell_id: str,
                                         issuer_family=f"cloud-cell:{cell_id}")):
         with MultipartSink(staging, part_urls, part_bytes) as sink:
             vault_portability.stream_quiesced_vault(vault, sink, context=context,
-                limits=vault_portability.PortabilityLimits(max_total_bytes=max_bytes))
+                limits=vault_portability.PortabilityLimits(max_total_bytes=max_bytes), scratch=staging)
             return sink.finish()
 
 
@@ -293,6 +293,7 @@ def main(argv: list[str] | None = None) -> int:
             result["version"] = args.archive_version_id
             args.termination_log.write_text(json.dumps(result), encoding="ascii")
             return 0
+        cell_lease.embed_in_store_mode("export", args.vault)
         cli_fence.require("cell-export", args.vault)
         usage = filesystem_use(args.vault.parent)
         _check_cell(args.vault.parent, cell_id)
@@ -338,6 +339,8 @@ def _run_phase(args: argparse.Namespace) -> int:
                 # The executor checks the pause's mounts before the hold copies anything.
                 executor.admit()
         if args.phase != steps.UPLOAD:  # the upload sends the packed spool and reads no vault
+            # The pause drains a store-mode vault under the export lease; the pack reads its staged copy.
+            cell_lease.embed_in_store_mode("export", args.vault)
             cli_fence.require("cell-export", args.vault)
         # The pause measures the cell volume. The pack and the upload measure their staging claim through
         # the spool, because the upload mounts only that directory of the claim.

@@ -10,7 +10,7 @@ exists before its image and attestation are published.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .attestation import BundleRefused, Claim, GhUnknown, ShareSpent, verify_bundle
 from .registry import Registry, RegistryError
@@ -30,7 +30,7 @@ class Settings:
 
     workflow: str
     family: str
-    predicate_type: str
+    predicate_types: tuple[str, ...]  # the family attestation's accepted predicate types; never empty
     gh: str
 
 
@@ -59,7 +59,7 @@ def verify_digest(
 ) -> Outcome:
     """Check that the signed proof of pair.repository@digest says the image is release `version`."""
     try:
-        bundles = registry.family_bundles(pair.repository, digest, settings.predicate_type, deadline)
+        bundles = registry.family_bundles(pair.repository, digest, settings.predicate_types, deadline)
     except RegistryError as error:
         return Pending(str(error))
     if not bundles:
@@ -72,12 +72,14 @@ def verify_digest(
         builder=pair.builder,
         workflow=settings.workflow,
         family=settings.family,
-        predicate_type=settings.predicate_type,
+        predicate_type="",  # set per bundle below, to the type that bundle carries
     )
     reasons = []
-    for bundle in bundles:
+    for predicate_type, bundle in bundles:
         try:
-            verify_bundle(settings.gh, claim, bundle, deadline)
+            # gh checks the signed statement's own type against the one passed here, so the registry
+            # annotation that picked the type is not trusted: a bundle signed as another type is refused.
+            verify_bundle(settings.gh, replace(claim, predicate_type=predicate_type), bundle, deadline)
         except (ShareSpent, GhUnknown) as error:
             # Timing and a gh that never answered are unknown, not a verdict on the proof.
             return Pending(str(error))

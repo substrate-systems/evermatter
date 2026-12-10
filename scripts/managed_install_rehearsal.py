@@ -921,7 +921,9 @@ def stop_unit(plan: Plan) -> list[str]:
     for command in (
         ["systemctl", "--user", "stop", unit],
         ["systemctl", "--user", "disable", "--runtime", unit],
+        # The unattended run's transient unit takes the installed-unit decision's name as its prefix.
         ["systemctl", "--user", "reset-failed", f"exomem-unattended-upgrade-{SERVICE_ID}.service"],
+        ["systemctl", "--user", "reset-failed", f"evermatter-unattended-upgrade-{SERVICE_ID}.service"],
         ["systemctl", "--user", "daemon-reload"],
     ):
         done = subprocess.run(

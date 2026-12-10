@@ -103,11 +103,17 @@ on Evermatter Cloud.
    from the file into a shell variable, such as
    `TOKEN=$(python3 -c 'import json; print(json.load(open("handoff.json"))["token"])')`.
    For a batch, that line sends every file: read `<token N>` from `tickets[N-1]` and put each file's path
-   at `<file N>`. Add no other field: the service refuses it. A refusal that says the upload still works
+   at `<file N>`. A batch with a file larger than one request has no batch line: each ticket carries its own steps. Add no other field: the service refuses it. A refusal that says the upload still works
    means nothing was kept and the ticket came back: fix the cause and send again, up to five sends. A
    refusal that says the upload is used, or any send after the file arrived, needs a new `upload_files`
    call.
-6. Check that each send reply says `held`, with the digest and size of the file. Then pass its `file`
+   A file larger than one request gets `open`, `send` and `check` steps instead, which send it in
+   parts: run their `shell` lines in order. Proof with `scope` and `category`, and a Source without
+   `hold`, is saved as its last part arrives: read the `status` step until it says `saved`, or
+   `check` until it says `committed`, and skip step 6. Otherwise the committed `receipt` stands for
+   the send reply, and the step 6 save of a large file can take a while.
+6. Check that each send reply says `held`, with the digest and size of the file, or that the committed
+   receipt carries the same digest and size. Then pass its `file`
    object unchanged, in the same session and within the hour:
    `save_source(title="<title>", source_kind="<kind>", files=[file], options={"expected_sha256": "<digest>"})`,
    or `save_evidence(scope="<scope>", category="<category>", files=[file])`, where `file` is that object.
@@ -126,6 +132,28 @@ image pasted inline does not. A local client with a local token can run
 
 A chat app often sends a re-encoded copy of a photo without its camera metadata. Send the original
 file when the capture time or place matters.
+
+## Save a page, document or audio file by its address
+
+`save_source(title, url)` with no `content`, `files` or `options` fetches a public address and files
+what it finds. Never retype what a link holds, and never fetch it yourself.
+
+1. Find the item's `https` address with your own web search first. Evermatter fetches an address; it
+   does not search. An address over 2048 characters is refused: remove its tracking parameters.
+2. Call `save_source(title="<title>", url="<address>")`. Add `source_kind` only to replace the
+   default kind.
+3. Repeat the reply's `user_summary` to the person, then follow its `outcome`.
+4. `saved`: the original is kept, and `text` is `ready`, `pending` (extraction runs later) or `none`.
+   Tell the person which.
+5. `saved_link_only`: only the link and the note are kept, for the reason in `reason`. Never say the
+   content was saved.
+6. `already_saved`: a Source already holds the content, and nothing was fetched.
+7. `still_working`: the fetch continues after the call ends. Call `read_page(page="<ref>")` later, once.
+   Never poll it in a loop.
+8. `refused`, `failed` or `unclassified`: nothing was saved. Follow `next_step`. A feed's reply lists up to
+   five `episodes`; save one with its `enclosure_url`.
+9. A page that needs the person's login is never fetched here. Save it with the person's own browser
+   (the next section), or save the text with `content` and keep `url`.
 
 ## Save the media behind a link
 
@@ -149,8 +177,8 @@ and never by you. A link that no provider row covers saves the link and the pers
 
 1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
 2. Give the person the reply's link. A personal server's link opens in any browser. On Evermatter
-   Cloud the link opens while the person is signed in: if it asks for sign-in, they sign in and
-   open it again.
+   Cloud the link opens while the person is signed in: if it asks for sign-in, they sign in, and
+   only if the download does not start do they open the link again.
 3. When the reply carries no link, run its `next_step` command (CLI only), which keeps the file
    only when its size and SHA-256 match.
 4. Before you say the file is back, compare its size and SHA-256 with the reply.

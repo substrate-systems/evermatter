@@ -39,13 +39,18 @@ import base64
 import http.client
 import json
 import os
-import re
 import sys
 import urllib.request
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, Protocol, TextIO
 
-# The same v4 as the key watcher: the v3 b2_list_keys hides most keys of a live account.
+# The cell id format comes from the key custodian package in the same release tree, never from a copy.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "key-custodian" / "src"))
+
+from keycustodian.cells import CELL_ID_RE  # noqa: E402
+
+# The same v4 as the key watcher: the v3 b2_list_keys can leave out keys that the v4 listing returns.
 API_VERSION = "v4"
 AUTHORIZE_URL = f"https://api.backblazeb2.com/b2api/{API_VERSION}/b2_authorize_account"
 TIMEOUT_SECONDS = 20
@@ -58,9 +63,8 @@ RESCUE_ACCOUNTS = ("cell-data", "media")
 # version, "hide" a hide marker, and "start" an upload that was never finished.
 UPLOAD, HIDE, START = "upload", "hide", "start"
 
-# An operator types this id. Its form is fixed by cellctl's namespace rule `(exo|evm)-cell-[a-z2-7]{16}`
-# (the key watcher keeps the same copy), so a regex over it checks a format, not a meaning.
-_CELL_ID = re.compile(r"[a-z2-7]{16}")
+# An operator types this id; the key custodian's format checks its shape, not a meaning.
+_CELL_ID = CELL_ID_RE
 
 
 class Opener(Protocol):

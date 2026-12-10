@@ -598,6 +598,7 @@ def test_a_cold_keyed_and_unkeyed_save_leave_the_corpus_build_to_startup(stored,
 @pytest.mark.parametrize(("release_route", "detail"), [
     ("snapshot", "compact"), ("open_timeout", "compact"),
     ("started_filter_busy", "compact"), ("started_filter_busy", "legacy"),
+    ("fallback_filter_busy", "compact"),
 ])
 def test_a_served_save_filters_only_once_after_the_store_leaf(
     stored, monkeypatch, release_route, detail
@@ -614,8 +615,15 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
     postfilter = egress.postfilter
     invocations = []
     filters = []
-    filter_busy = release_route == "started_filter_busy"
-    replay_cut = filter_busy and detail == "compact"
+    # The snapshot open fails in these routes, so the reply is filtered on the store thread.
+    fallback = release_route in ("open_timeout", "fallback_filter_busy")
+    filter_busy = release_route in ("started_filter_busy", "fallback_filter_busy")
+    replay_cut = release_route == "started_filter_busy" and detail == "compact"
+    # This test checks where the reply is filtered, not how fast the snapshot opens: a slow open or
+    # a replica publication landing on the save would send it to the store thread by design.
+    monkeypatch.setattr(runtime, "_TERMINAL_SNAPSHOT_OPEN_SECONDS", 1.0)
+    monkeypatch.setattr(runtime, "PUBLISH_SETTLE_SECONDS", 3600)
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 3600)
 
     def invoke(manager, command, injected, *args, **kwargs):
         if command.name == "remember":
@@ -630,7 +638,7 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
             assert read.page_exists(root, result["path"])
             filters.append(runtime.on_store_thread(root))
             if release_route == "snapshot":
-                time.sleep(0.12)
+                time.sleep(runtime._TERMINAL_SNAPSHOT_OPEN_SECONDS + 0.02)
                 # The connection's progress handler still has a reference to the open checkpoint.
                 assert writer.connection.execute(
                     "WITH RECURSIVE ticks(step) AS (VALUES(0) UNION ALL "
@@ -644,7 +652,7 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
     monkeypatch.setattr(egress, "postfilter", filter_reply)
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
-        if release_route == "open_timeout":
+        if fallback:
             server = runtime._SERVERS[stored.resolve()]
 
             def refuse_snapshot(*_args, **_kwargs):
@@ -654,7 +662,7 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
             monkeypatch.setattr(server, "read_beside", refuse_snapshot)
         key = {"idempotency_key": "quokka-cut-replay"} if replay_cut else {}
         reply = call(stored, "remember", **QUOKKA, **key, response_detail=detail)
-        if release_route == "started_filter_busy":
+        if filter_busy:
             with get_manager().idempotency._connect(read_only=True) as db:
                 assert db.execute("SELECT reason FROM terminal_withheld WHERE request_id = ?",
                                   (reply["request_id"],)).fetchone() == ("terminal_filter_failed",)
@@ -666,8 +674,8 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
             assert "sync" not in replay, "the leaf stored this save's advice; the replay marked it"
 
     assert invocations == ([True, True] if replay_cut else [True])
-    assert filters == ([False, False] if replay_cut else [release_route == "open_timeout"])
-    if release_route == "started_filter_busy":
+    assert filters == ([False, False] if replay_cut else [fallback])
+    if release_route in ("started_filter_busy", "fallback_filter_busy"):
         assert reply["committed"] is True
         assert reply["request_id"]
         assert reply["withheld"] == {"state": "unavailable", "reason": "terminal_filter_failed"}
@@ -796,8 +804,11 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
             cut = call(stored, "remember", **arguments)
         assert filter_entered.is_set() is taken
         reason = "terminal_read_not_finished" if taken else "terminal_read_not_taken"
+        # The live reply's diagnostics name why the snapshot open fell back; the mark and the stored outcome
+        # below keep the reason alone.
         assert cut == {"committed": True, "request_id": cut["request_id"],
-                       "withheld": {"state": "unavailable", "reason": reason}}
+                       "withheld": {"state": "unavailable", "reason": reason},
+                       "diagnostics": {"terminal_fallback": "snapshot_busy"}}
         with server.manager.idempotency._connect(read_only=True) as db:
             assert db.execute("SELECT request_id, reason FROM terminal_withheld").fetchall() == [
                 (cut["request_id"], reason),
@@ -812,6 +823,208 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
         assert replay["sync"] == {"state": "unavailable", "reason": reason}
     rows = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
     assert rows == [(replay["path"],)]
+
+
+def test_a_committed_save_releases_its_reply_beside_a_store_unit_that_keeps_the_interpreter_busy(
+    stored, monkeypatch
+):
+    """A store-thread unit that keeps the interpreter lock busy stretches the snapshot open behind
+    it, and the fallback would queue behind that same unit: the reply still opens beside it."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import call_spans, request_budget, semantic_contract
+    from evermatter.governance import egress
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
+    entered, release = threading.Event(), threading.Event()
+    worker = threading.current_thread()
+    filtered, spans = [], []
+    coordinator_reads = []
+    postfilter = egress.postfilter
+    real_read_json = writer_lease.LeaseCoordinatorClient._read_json
+    slug = "busy-store-reply"
+
+    def status_read(client, request):
+        if isinstance(request_budget.store_read_checkpoint(), runtime._TerminalSnapshotOpen):
+            coordinator_reads.append(request)
+        return real_read_json(client, request)
+
+    def busy_unit():
+        # Pure Python work, as a long derivation slice is: it gives up the interpreter lock only
+        # when the switch interval forces it.
+        entered.set()
+        give_up = time.monotonic() + 60  # a safety net; the reply's return ends the unit
+        while not release.is_set() and time.monotonic() < give_up:
+            sum(i * i for i in range(2000))
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "remember" and not result.get("replayed"):
+            filtered.append(
+                (threading.current_thread(), result["path"], read.page_exists(root, result["path"]))
+            )
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    monkeypatch.setattr(writer_lease.LeaseCoordinatorClient, "_read_json", status_read)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+        terminal = server.read_write_terminal
+
+        def after_leaf(work):
+            unit = threading.Thread(
+                target=lambda: server.call(busy_unit, read_only=True, wake_maintenance=False)
+            )
+            unit.start()
+            try:
+                assert entered.wait(10)
+                trace = call_spans.MCP_CALL_TOKEN.set(slug)
+                try:
+                    return terminal(work)
+                finally:
+                    spans.extend(call_spans.pop_call_spans(slug))
+                    call_spans.MCP_CALL_TOKEN.reset(trace)
+            finally:
+                release.set()
+                unit.join(10)
+
+        with monkeypatch.context() as busy:
+            busy.setattr(server, "read_write_terminal", after_leaf)
+            reply = call(stored, "remember", **{**QUOKKA, "slug": slug})
+
+    assert "withheld" not in reply and "sync" not in reply, reply
+    assert reply["path"].endswith(f"/{slug}.md")
+    # The filter ran beside the busy unit, on the caller's thread, over a snapshot holding the save.
+    assert filtered == [(worker, reply["path"], True)]
+    assert [span for span in spans if span["name"] == "store.terminal_fallback"] == []
+    assert coordinator_reads == []
+    rows = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
+    assert rows == [(reply["path"],)]
+
+
+def test_a_committed_save_releases_its_reply_when_its_leaf_returns_inside_the_delivery_reserve(
+    stored, monkeypatch
+):
+    """A leaf that returns inside the delivery reserve leaves the reply's acceptance deadline passed, so the
+    reply cannot queue: its open works to the request's deadline, and a reply whose open outlasts the 100 ms
+    allowance still releases."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import call_spans, request_budget, semantic_contract
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
+    spans = []
+    slug = "delivery-reserve-reply"
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+        real_open = server._read_beside
+        held = []
+
+        def slow_open(*args, **kwargs):
+            if not held and isinstance(request_budget.current_checkpoint(), runtime._TerminalSnapshotOpen):
+                # The open's own work outlasts its 100 ms allowance; only the request's deadline may end it.
+                held.append(entered := time.monotonic())
+                _until(lambda: time.monotonic() >= entered + 3 * runtime._TERMINAL_SNAPSHOT_OPEN_SECONDS, seconds=5)
+            return real_open(*args, **kwargs)
+
+        terminal = server.read_write_terminal
+
+        def after_leaf(work):
+            budget = request_budget.set_current(request_budget.RequestBudget(seconds=4.0))
+            trace = call_spans.MCP_CALL_TOKEN.set(slug)
+            try:
+                return terminal(work)
+            finally:
+                spans.extend(call_spans.pop_call_spans(slug))
+                call_spans.MCP_CALL_TOKEN.reset(trace)
+                request_budget.reset_current(budget)
+
+        with monkeypatch.context() as reserve:
+            reserve.setattr(server, "read_write_terminal", after_leaf)
+            reserve.setattr(server, "_read_beside", slow_open)
+            reply = call(stored, "remember", **{**QUOKKA, "slug": slug})
+
+    assert len(held) == 1
+    assert "withheld" not in reply and "sync" not in reply, reply
+    assert reply["path"].endswith(f"/{slug}.md")
+    assert [span for span in spans if span["name"] == "store.terminal_fallback"] == []
+    rows = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
+    assert rows == [(reply["path"],)]
+
+
+def test_a_committed_save_queues_its_reply_when_the_coordinator_status_read_outlasts_the_open(
+    stored, monkeypatch
+):
+    """A coordinator status read that outlasts the open's allowance answers WRITER_COORDINATOR_UNAVAILABLE;
+    the grant is not fresh, and before the snapshot opens, the reply queues for the store thread like any busy open."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import call_spans, request_budget, semantic_contract
+    from evermatter.governance import egress
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
+    gate = threading.Event()
+    gated = []
+    filtered, spans = [], []
+    postfilter = egress.postfilter
+    slug = "coordinator-outlasts-open"
+    real_read_json = writer_lease.LeaseCoordinatorClient._read_json
+
+    def held_read(client, request):
+        # The passive read runs on bounded_blocking_call's helper thread, inside checking(check),
+        # so the open's checkpoint is visible here.
+        if isinstance(request_budget.store_read_checkpoint(), runtime._TerminalSnapshotOpen):
+            gated.append(True)
+            assert gate.wait(30)
+        return real_read_json(client, request)
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "remember" and not result.get("replayed"):
+            filtered.append(threading.current_thread())
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    monkeypatch.setattr(writer_lease.LeaseCoordinatorClient, "_read_json", held_read)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+        assert server.runtime.manager is server.manager
+        terminal = server.read_write_terminal
+
+        def after_leaf(work):
+            try:
+                trace = call_spans.MCP_CALL_TOKEN.set(slug)
+                try:
+                    with monkeypatch.context() as stale:
+                        stale.setattr(server.manager, "_grant_fresh", lambda: False)
+                        return terminal(work)
+                finally:
+                    spans.extend(call_spans.pop_call_spans(slug))
+                    call_spans.MCP_CALL_TOKEN.reset(trace)
+            finally:
+                gate.set()
+
+        with monkeypatch.context() as held:
+            held.setattr(server, "read_write_terminal", after_leaf)
+            reply = call(stored, "remember", **{**QUOKKA, "slug": slug})
+
+    assert gated, "the coordinator status read never ran under the open's checkpoint"
+    assert "withheld" not in reply and "sync" not in reply, reply
+    assert reply["path"].endswith(f"/{slug}.md")
+    # The fallback ran the advice with the filter on the store thread.
+    assert filtered == [server.thread]
+    fallbacks = [span for span in spans if span["name"] == "store.terminal_fallback"]
+    assert len(fallbacks) == 1 and fallbacks[0]["count"] == 1
+    assert fallbacks[0]["fields"]["coordinator_unavailable"] == 1
+    rows = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
+    assert rows == [(reply["path"],)]
 
 
 @pytest.mark.parametrize(
@@ -1343,6 +1556,11 @@ def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
 
     monkeypatch.setattr(write_advice.Run, "inside", observed_inside)
     monkeypatch.setattr(due_state, "apply_observation_write_delta", observed_delta)
+    # This test checks where advice runs, not how fast the snapshot opens: a slow open or a replica
+    # publication after the collection's revise would send the save to the store thread by design.
+    monkeypatch.setattr(runtime, "_TERMINAL_SNAPSHOT_OPEN_SECONDS", 1.0)
+    monkeypatch.setattr(runtime, "PUBLISH_SETTLE_SECONDS", 3600)
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 3600)
     # The description names the census that the Work collection claims.
     arguments = {
         "scope": "fauna", "category": "counts", "filename": "census.txt",
@@ -1504,6 +1722,57 @@ def test_a_started_maintenance_job_answers_with_its_handle_when_the_terminal_rea
     assert [job["run_id"] for job in jobs if not job["preview"]] == [started["run_id"]]
 
 
+@pytest.mark.parametrize("failure", ["not_released", "not_released_in_budget", "filter_fault"])
+def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_released(stored, monkeypatch, failure):
+    """Defect: a save whose leaf wrote nothing (the same evidence kept again) answered
+    MUTATION_ACKNOWLEDGEMENT_PENDING "uncertain" when the store could not release its reply, as if
+    it might have committed. Nothing committed, so the caller is told a retry is safe. A filter
+    that fails on such a reply may carry page text in its error, so that reply stays content-free."""
+    from evermatter.cli_ops import OpError, error_dict
+    from evermatter.governance import egress
+
+    worker_writes(monkeypatch)
+    if failure == "not_released_in_budget":
+        # The answer budget (always on in Cloud) rebuilds the busy refusal as its own answer.
+        monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
+    evidence = {"scope": "northwind-hp7", "category": "notes", "filename": "visit.txt",
+                "content": "The technician replaced the fan on the second visit.\n"}
+    postfilter = egress.postfilter
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    def failing_filter(name, result, root, **kwargs):
+        if name == "preserve_evidence":
+            raise RuntimeError(f"private contents of {result['path']}")
+        return postfilter(name, result, root, **kwargs)
+
+    with store_thread(stored):
+        kept = call(stored, "preserve_evidence", **evidence)
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut, pytest.raises(OpError) as refused:
+            if failure != "filter_fault":
+                cut.setattr(server, "read_write_terminal", no_turn_left)
+            else:
+                cut.setattr(egress, "postfilter", failing_filter)
+            call(stored, "preserve_evidence", **evidence)
+        again = call(stored, "preserve_evidence", **evidence)
+
+    assert "duplicate_of" not in kept
+    assert again["duplicate_of"]["path"] == kept["path"]
+    if failure != "filter_fault":
+        assert refused.value.code == "COLLECTION_STORE_BUSY"
+        assert refused.value.details["committed"] is False
+        assert refused.value.details["status"] == "retryable"
+        assert refused.value.details["withheld"] == {"state": "unavailable", "reason": "terminal_read_not_taken"}
+        # Nothing is left to save, so the answer keeps no input that a resend could never settle.
+        assert "kept" not in error_dict(refused.value)
+    else:
+        assert refused.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
+        assert refused.value.details["withheld"] == {"state": "unavailable", "reason": "terminal_filter_failed"}
+        assert "private contents" not in json.dumps(error_dict(refused.value))
+
+
 def test_an_unreflected_observation_stays_pending_in_a_large_collection_after_rebuilds(stored, monkeypatch):
     """Defect: a second full rebuild leaves a recent observation as an unrouted signal. Once a
     Record write makes the rebuild's reflection proof stale, a reader settles that signal with a
@@ -1596,7 +1865,8 @@ def test_a_missing_projection_publishes_while_pages_keep_landing(stored, monkeyp
 
         def read_coverage():
             with request_scope(owner_principal(surface="mcp")):
-                return server.read_beside(coverage, initial=None, progress=False, queue=False)
+                # A foreground read: it waits for the writer's admission, which a fresh store lacks.
+                return server.read_beside(coverage, initial=None, progress=False)
 
         def read_due_state():
             with bound_writer(stored).read_snapshot():
@@ -1609,7 +1879,7 @@ def test_a_missing_projection_publishes_while_pages_keep_landing(stored, monkeyp
         while rebuilds < 3 and due_state.load(stored) is None:
             # The reader finds the projection missing and starts its rebuild in the background.
             with request_scope(owner_principal(surface="mcp")):
-                server.read_beside(read_due_state, initial=None, progress=False, queue=False)
+                server.read_beside(read_due_state, initial=None, progress=False)
             landed = rebuilding.get(timeout=60)
             rebuilds += 1
             # Another client's save commits while that rebuild is still running.
@@ -4415,12 +4685,14 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
     measurements."""
     intents = int(os.environ.get("EVERMATTER_SERVED_DRILL_INTENTS", "40"))
     holds: dict[str, list[float]] = {}
+    hold_cpu: list[float] = []
+    releases = [0]
     real = projector._holding_boundary
 
     @contextmanager
     def timed(root, operation):
         """From the take to the release of one hold; a busy miss is no hold."""
-        began, held = time.monotonic(), False
+        began, cpu, held = time.monotonic(), time.thread_time(), False
         try:
             with real(root, operation):
                 held = True
@@ -4428,6 +4700,8 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
         finally:
             if held:
                 holds.setdefault(operation, []).append(time.monotonic() - began)
+                hold_cpu.append(time.thread_time() - cpu)
+                releases[0] += 1
 
     monkeypatch.setattr(projector, "_holding_boundary", timed)
 
@@ -4447,13 +4721,14 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
 
     def waits():
         """What a foreground write waits for that the drain can hold: the vault boundary, taken as
-        a command takes it, and a store request's turn on the store thread."""
-        began = time.monotonic()
+        a command takes it, and a store request's turn on the store thread, and how many drain holds
+        ended during each wait."""
+        began, before = time.monotonic(), releases[0]
         with get_manager().mutation_guard(stored, operation="a_foreground_write"):
-            boundary = time.monotonic() - began
-        began = time.monotonic()
+            boundary, spanned = time.monotonic() - began, releases[0] - before
+        began, before = time.monotonic(), releases[0]
         server.call(lambda: None, wake_maintenance=False)
-        return boundary, time.monotonic() - began
+        return boundary, time.monotonic() - began, (spanned, releases[0] - before)
 
     drained_pages = [f"{NOTES}/Drained/Page {n:04d}.md" for n in range(intents)]
     commit(stored, puts=tuple(write.PagePut(rel, f"# {rel}\n".encode()) for rel in drained_pages))
@@ -4495,8 +4770,8 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
     def ms(values, how):
         return round(how(values) * 1000, 1)
 
-    b_idle, q_idle = zip(*baseline_waits, strict=True)
-    b_busy, q_busy = zip(*during_waits, strict=True)
+    b_idle, q_idle, _ = zip(*baseline_waits, strict=True)
+    b_busy, q_busy, spans = zip(*during_waits, strict=True)
     figures = {
         "intents": intents,
         "drain_seconds": round(drain_seconds, 1),
@@ -4523,10 +4798,15 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
         Path(report).write_text(json.dumps(figures, indent=1), encoding="utf-8")
     assert [r.getMessage() for r in caplog.records if r.name.startswith("evermatter.vault_store")] == []
     assert sorted(imported.imported) == sorted(batch)
-    # A hold is one record or one batch: far inside the timeout that a foreground writer waits.
+    # The wall figures above are a report: on a loaded host one fsync can stall a single hold or
+    # wait for a second, which says nothing about the drain. The checks use what load does not
+    # stretch. Holds are per record (asserted above); each one's own CPU stays far inside the
+    # timeout that a foreground writer waits; and each foreground wait, for the boundary and for
+    # the store thread's turn, outlasts the hold in progress and at most one that the drain took
+    # again before the waiter woke, never a run of the queue.
     timeout = get_manager()._mutation_timeout_seconds
-    assert max(max(times) for times in holds.values()) < timeout / 4
-    assert max(b_busy) < timeout / 4 and max(q_busy) < timeout / 4
+    assert max(hold_cpu) < timeout / 4, max(hold_cpu)
+    assert max(max(span) for span in spans) <= 2, spans
 
 
 def test_an_http_upload_commits_on_the_store_thread(stored, upload_env, monkeypatch):  # noqa: F811

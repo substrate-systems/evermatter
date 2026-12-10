@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 from collections.abc import Mapping
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any, Literal, Never
 
@@ -316,7 +316,10 @@ def record_memory(
             return _with_new_fields(vault_root, action, values, new_fields, new_collection)
         if automatic_collection.creates_from_row(action, collection, new_collection):
             return _append_creating(vault_root, values, new_collection)
-        with record_inputs.guards_rebound() if item_id is not None else nullcontext():
+        with (
+            record_inputs.guards_rebound() if item_id is not None else nullcontext(),
+            _rows_unconfirmed(action, on_reject),
+        ):
             selected, result = preview.dispatch(vault_root, "records", action, values)
         if selected:
             return _name_unapplied_rows(structured_collections.note_assigned_id(result, action, assigned_id))
@@ -482,15 +485,16 @@ def record_memory(
             manifest = record_governance.require_records_profile(
                 record_governance.resolve_collection_for_mutation(vault_root, collection), action
             )
-            return _name_unapplied_rows(records.bulk_upsert_records(
-                vault_root,
-                manifest,
-                rows=rows,
-                why=why,
-                expected_container_hash=expected_container_hash,
-                source=source,
-                on_reject="abort" if on_reject is None else on_reject,
-            ))
+            with _rows_unconfirmed(action, on_reject):
+                return _name_unapplied_rows(records.bulk_upsert_records(
+                    vault_root,
+                    manifest,
+                    rows=rows,
+                    why=why,
+                    expected_container_hash=expected_container_hash,
+                    source=source,
+                    on_reject="abort" if on_reject is None else on_reject,
+                ))
         if action == "discard":
             assert collection is not None
             assert held is not None
@@ -560,6 +564,14 @@ def record_memory(
 
         refusal = route.details(error)
         raise OpError(error.code, error.message, refusal["repair"], details=refusal) from error
+
+
+def _rows_unconfirmed(action: str, on_reject: str | None) -> AbstractContextManager[None]:
+    """Only a `skip` bulk upsert commits without its rejected rows, so only its failure after a commit leaves its rows
+    unconfirmed; an `abort` one writes every row or none."""
+    # Both literals are the record action and reject-mode enums that this leaf's signature fixes.
+    skips_rows = action == "bulk_upsert" and on_reject == "skip"
+    return writer_lease.parts_unconfirmed() if skips_rows else nullcontext()
 
 
 def _name_unapplied_rows(result: Any) -> Any:

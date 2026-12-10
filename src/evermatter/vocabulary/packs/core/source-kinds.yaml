@@ -84,6 +84,11 @@ entries:
     description: point-in-time captures of a web page
     aliases: [snapshot, snapshots, webpage]
     attributes: {path_label: Snapshots}
+  audio:
+    label: Audio
+    description: a captured audio recording, such as a podcast episode
+    aliases: [recording, recordings, podcast-episode, podcast-episodes]
+    attributes: {path_label: Audio}
   unclassified:
     label: Unclassified
     description: captured with no agent to classify it; needs a kind

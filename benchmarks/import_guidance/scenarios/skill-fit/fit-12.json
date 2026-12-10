@@ -1,0 +1,10 @@
+{
+  "id": "fit-12",
+  "title": "The person asks whether a version bump is safe",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "I'm thinking of moving Pebble Ledger from rusqlite 0.31 to 0.32. Is that a safe bump?"
+  ]
+}

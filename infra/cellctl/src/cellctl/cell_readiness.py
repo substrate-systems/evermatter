@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import UTC, datetime, timedelta
 
 # The cell's health-only listener: `GET /health/ready` and `GET
@@ -41,6 +42,16 @@ RETRIEVAL_REBUILDING_STATES = frozenset({"warming", "unavailable"})
 REPAIR_FAILED_RESULTS = frozenset({"error", "fold_failed", "waiting_for_space"})
 REBUILD_PROGRESS = "progress"
 REBUILD_FAILED = "failed"
+# hosted-tenant-cell: the answer's `vault_store` block. `mode` is the vault's mode, read from the store itself:
+# `file` or `store`, a closed protocol set. `last_outcome` is the code cell-init last recorded for a store
+# migration or rollback, null before any attempt, or `unknown` when cell-init's record cannot be read.
+VAULT_STORE_BLOCK = "vault_store"
+VAULT_MODE_FILE = "file"
+VAULT_MODE_STORE = "store"
+VAULT_UNKNOWN = "unknown"
+VAULT_NO_OUTCOME = "none"
+# The shape of an outcome code, a protocol token: cellctl logs it, so free text from the cell never reaches a log.
+_OUTCOME_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
 
 def recall_lag_verdict(body: bytes, *, after: timedelta) -> bool | None:
@@ -124,6 +135,26 @@ def rebuild_evidence(body: bytes) -> str | None:
     if phase == REPAIR_IDLE and result in REPAIR_FAILED_RESULTS:
         return REBUILD_FAILED
     return None
+
+
+def vault_store_state(body: bytes) -> tuple[str, str]:
+    """The answer's (vault mode, last outcome). Each is VAULT_UNKNOWN when the answer cannot be read or does not
+    carry a protocol value, and the outcome is VAULT_NO_OUTCOME before any attempt. Only `vault_store.mode` and
+    `vault_store.last_outcome` are read; the body is never logged."""
+
+    payload = _payload(body)
+    block = payload.get(VAULT_STORE_BLOCK) if payload is not None else None
+    if not isinstance(block, dict):
+        return VAULT_UNKNOWN, VAULT_UNKNOWN
+    mode = block.get("mode")
+    # The answer is untrusted: compare only strings, so a list or an object where a string belongs cannot raise.
+    mode = mode if isinstance(mode, str) and mode in (VAULT_MODE_FILE, VAULT_MODE_STORE) else VAULT_UNKNOWN
+    outcome = block.get("last_outcome", VAULT_UNKNOWN)
+    if outcome is None:
+        outcome = VAULT_NO_OUTCOME
+    elif not isinstance(outcome, str) or not _OUTCOME_CODE.fullmatch(outcome):
+        outcome = VAULT_UNKNOWN
+    return mode, outcome
 
 
 def _payload(body: bytes) -> dict | None:

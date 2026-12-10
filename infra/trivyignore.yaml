@@ -6,3 +6,9 @@ secrets:
     statement: >-
       The shared grant fixture holds JWTs signed by throwaway keys whose private halves were
       discarded, so its tokens grant nothing. Any other secret rule still scans this file.
+  - id: age-secret-key
+    paths:
+      - docs/contracts/tenant-lock-v1-vectors.json
+    statement: >-
+      The version 1 vectors file holds an age identity derived from the file's own public stand-in
+      root key, so it protects nothing. Any other secret rule still scans this file.

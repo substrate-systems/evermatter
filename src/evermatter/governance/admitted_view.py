@@ -20,8 +20,8 @@ subject, and `stale_level` decides the resulting scope set once for each distinc
 answering row and no named exception: it is absent, at level 0.
 
 A page cut (D9) outlives its request only in `_KEPT_CUTS`, whose key holds every input that the cut's statement
-reads: the store's rows at one stamp, the levels that the view decided from them, and what the stale route decides
-a stored subject from.
+reads: the store file and its rows at one stamp, the levels that the view decided from them, and what the stale
+route decides a stored subject from.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ import json
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
     import sqlite3
 
 
+@dataclass(frozen=True, slots=True)
 class PageCut:
     """The stored pages that one floor of a request's view admits, and a digest of their paths (D9).
 
@@ -50,11 +52,9 @@ class PageCut:
     reader keeps for it.
     """
 
-    __slots__ = ("paths", "_digest")
-
-    def __init__(self, paths: frozenset[str]) -> None:
-        self.paths = paths
-        self._digest: str | None = None
+    paths: frozenset[str]
+    # The digest sorts the whole set, so it stays lazy; only that private cache may change after construction.
+    _digest: str | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def digest(self) -> str:
@@ -63,11 +63,12 @@ class PageCut:
         digest = self._digest
         if digest is None:
             text = "\0".join(sorted(self.paths)).encode("utf-8", "surrogatepass")
-            digest = self._digest = hashlib.blake2b(text, digest_size=16).hexdigest()
+            digest = hashlib.blake2b(text, digest_size=16).hexdigest()
+            object.__setattr__(self, "_digest", digest)
         return digest
 
 
-#: Page cuts kept across requests: (vault, store stamp, epoch, fill, set levels, overrides, stale route's caller) ->
+#: Page cuts kept across requests: (vault, store file, store stamp, epoch, fill, set levels, overrides, stale route's caller) ->
 #: the cut of each floor. The cuts' statement reads the store's rows, the view's four values and, on the stale route,
 #: the policy that the epoch digests and the caller's terms of `egress.scope_set_level`. So a caller whose levels
 #: change, a commit and a scope-set pass batch each read cuts of their own. Each entry holds path sets the size of the

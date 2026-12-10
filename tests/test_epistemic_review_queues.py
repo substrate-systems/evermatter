@@ -312,7 +312,11 @@ def test_default_attention_union_is_pinned() -> None:
     `attention-queue` delta: a held view correction is the owner's own edit waiting
     on the owner, which neither expires nor is inferred.
 
-    `collection_import_gaps` follows it: held files that a store-mode vault's import of a
+    `outside_name_advice` follows it by the canonical vault store contract: a person's outside
+    edit keeps its own bytes, and this is the one place that names the registered spelling a
+    governed write would have used.
+
+    `collection_import_gaps` follows that: held files that a store-mode vault's import of a
     file collection did not take stay on disk until the owner acknowledges them.
 
     `pack_part_held` follows it by the add-domain-packs contract: a pack part that an install or
@@ -352,6 +356,7 @@ def test_default_attention_union_is_pinned() -> None:
         "artifact_role_promotion",
         "transient_state_review",
         "collection_view_corrections",
+        "outside_name_advice",
         "collection_import_gaps",
         "pack_part_held",
         "original_fixity",

@@ -28,7 +28,7 @@ from . import (
     trash_metadata,
     vault,
 )
-from .cli_ops import OpError
+from .cli_ops import OpError, target_unavailable
 from .kbdir import managed_join, managed_root, managed_root_parts, managed_split_parts
 from .memory_refs import new_id, normalize_id, read_identity
 from .vault_store import availability as store_availability
@@ -3035,7 +3035,7 @@ class _OpenReviewDirectory:
 
 def _require_artifact_admission(admission: Callable[[str], bool] | None, path: str) -> None:
     if admission is not None and not admission(path):
-        raise ValueError("WRITE_REFUSED: target is unavailable")
+        raise target_unavailable()
 
 
 def _capture_review_directory(

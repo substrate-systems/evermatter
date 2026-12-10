@@ -83,6 +83,9 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     # is authored work waiting on its author, so it is in the default union; a vault with
     # no store collection never sees it.
     "collection_view_corrections",
+    # A person's outside edit keeps its own bytes; this is the one place that says which
+    # registered spelling a governed write would have used, without changing the edit.
+    audit_module.OUTSIDE_NAME_ADVICE,
     # Held files that a store-mode vault's import of a file collection did not take. The
     # files stay on disk, and only the owner's acknowledgement closes the item; a vault whose
     # imports took every file never sees it.

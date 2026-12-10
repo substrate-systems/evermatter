@@ -734,6 +734,11 @@ _DECLARED_UNBOUNDED_JOINS = {
     ): "enclosed by asyncio.wait_for with the remaining migration/handoff deadline",
     (
         "service_manager.py",
+        "WorkerRuntime.migrate_store_default",
+        "self.child.wait",
+    ): "enclosed by asyncio.wait_for with the remaining default-migration deadline",
+    (
+        "service_manager.py",
         "WorkerRuntime.cleanup_cancellations",
         "self.child.wait",
     ): "enclosed by asyncio.wait_for with the remaining downgrade-cleanup deadline",
@@ -808,7 +813,7 @@ _DECLARED_UNBOUNDED_JOINS = {
         "write_intake_notice.py",
         "_Counter._refresh_loop",
         "self.wake.wait",
-    ): "the save notice's refresh thread is one background daemon per process that idles until a caller "
+    ): "the save notice's refresh thread is one background daemon per vault root that idles until a caller "
     "asks for counts; a caller waits on its own bounded ask, never on this loop",
 
 }

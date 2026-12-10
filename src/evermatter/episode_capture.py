@@ -47,6 +47,8 @@ MAX_ITEM_CHARS = 200
 MAX_SAID = 3
 MAX_SAID_CHARS = 300
 MAX_ABOUT = 3
+#: The most `about` entries read before the page refs are counted; the rest are refused unread.
+MAX_ABOUT_ENTRIES = MAX_ABOUT * 4
 #: The whole rendered recap, in UTF-8 bytes. Binding even when every field is
 #: inside its own cap: fifteen wide-script items fit their character caps and
 #: still add up to a transcript by another name.
@@ -97,6 +99,8 @@ class Recap:
     group: str
     stem: str
     about: tuple[str, ...] = ()
+    #: `about` entries that name no page; the recorder skips them with a warning.
+    about_refused: tuple[str, ...] = ()
     #: The validated Decided items, as written: `episode_coverage` matches them to the cited revisions.
     decided: tuple[str, ...] = ()
     client: str | None = None
@@ -281,19 +285,26 @@ def _lines(value: Any, name: str, *, count: int, maximum: int) -> tuple[str, ...
     return tuple(_line(item, name, maximum) for item in value)
 
 
-def _about(value: Any) -> tuple[str, ...]:
-    refs = _lines(value, "about", count=MAX_ABOUT * 4, maximum=2048)
+def _about(value: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The page refs in `value`, and the entries that are not page refs.
+
+    The links are optional and the recap is the durable record, so an entry that names no page
+    (a project anchor, a map ref, a path) is set aside for the caller's warning, not refused.
+    """
+    refs = _lines(value, "about", count=MAX_ABOUT_ENTRIES, maximum=2048)
     # Keyed by id: one page spelled in both schemes is one entry.
     by_id: dict[str, str] = {}
+    refused: list[str] = []
     for ref in refs:
         memory_id = memory_refs.canonical_id(ref)
         if memory_id is None:
-            raise _error("EPISODE_INVALID", "about takes canonical evermatter:// memory refs only")
+            refused.append(ref)
+            continue
         by_id.setdefault(memory_id, ref)
     unique = tuple(by_id.values())
     if len(unique) > MAX_ABOUT:
         raise _error("EPISODE_TOO_LARGE", f"about holds at most {MAX_ABOUT} refs")
-    return unique
+    return unique, tuple(refused)
 
 
 def _render(sections: dict[str, tuple[str, ...]], said: Sequence[str]) -> str:
@@ -395,7 +406,7 @@ def prepare(
         for name, _heading in _SECTIONS
     }
     statements = _lines(said, "said", count=MAX_SAID, maximum=MAX_SAID_CHARS)
-    refs = _about(about)
+    refs, refused = _about(about)
     # Scrubbed whatever its shape: a valid-looking label is written to the page.
     if isinstance(client, str) and scrubber.scrub_text(client)[1]:
         raise _error("EPISODE_CREDENTIAL", "a recap may not carry credential-shaped text")
@@ -448,6 +459,7 @@ def prepare(
         group=group,
         stem=subject_slug,
         about=refs,
+        about_refused=refused,
         decided=sections["decided"],
         client=label,
         frontmatter=frontmatter,

@@ -211,18 +211,21 @@ ACCESS: dict[str, Declaration] = {
     "cell-restore": _NONE,
     # The cloud client talks to the cloud service and reads no local vault.
     "cloud": _NONE,
-    # The cell jobs: imports into and exports from the vault, and creates it when absent.
-    "cell-import": _pages(),
-    "cell-export": _pages(),
-    "cell-init": _pages(),
+    # The cell jobs. An import replaces the vault with the archive's files and releases a proven store claim
+    # through the store; the vault stays in file mode until the cell's next admitted upgrade hold.
+    "cell-import": _STORE,
+    # An export drains the store's queued projections under the export lease, then copies the files.
+    "cell-export": _STORE_WITH_LEASE,
+    # Creates the vault when absent, and migrates or rolls back only on the upgrade hold's key.
+    "cell-init": _STORE,
     # Writes a store marker outside the vault and ledger rows beside it; it reads no page, projection or index.
     "media-replicas": _NONE,
-    # Reads the cell's media drain record, which the file-mode drain wrote.
-    "cell-media-census": _pages(),
-    # Reads the cell's media storage record, which the file-mode worker wrote.
-    "cell-media-storage": _pages(),
-    # Reads the vault's companions for the media references that they hold.
-    "cell-media-manifest": _pages(),
+    # Reads one machine-local record line, which the drain writes in either mode; it reads no page.
+    "cell-media-census": _NONE,
+    # Reads one machine-local record line, which the media worker writes in either mode; it reads no page.
+    "cell-media-storage": _NONE,
+    # Reads the companions' media references, from the store's pages in store mode, through the read-only opener.
+    "cell-media-manifest": _STORE,
     # Takes a snapshot and a manifest path, never a vault: it reads manifests and asks the media edge.
     "cell-media-collect": _NONE,
     # Writes one kept copy in the cell's machine-local state, from a backup snapshot; it mounts and reads no vault.

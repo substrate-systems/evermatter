@@ -1,0 +1,10 @@
+{
+  "id": "fit-41",
+  "title": "A substitution in a recipe",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "Can I use yellow split peas instead of red lentils in the weeknight curry?"
+  ]
+}

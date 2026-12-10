@@ -1682,6 +1682,45 @@ def settling(server, seconds):
         assert drained.result(timeout=seconds + 10) is False
 
 
+def test_a_stop_while_background_work_holds_the_vault_boundary_waits_and_hands_off(
+        service, monkeypatch):
+    """Defect: a service stopped while its store thread held the vault boundary for background
+    work, with the takeover still pending, tried to release the lease once without waiting and
+    failed the stop with COLLECTION_STORE_FLUSH_PENDING."""
+    server = runtime._server(service.root)
+    pending_takeover(server, monkeypatch)
+    held, retried = threading.Event(), threading.Event()
+    try_release, refusals = writer_lease.LeaseManager._try_release_unadmitted_store, []
+
+    def observed_release(self, *args, **kwargs):
+        released = try_release(self, *args, **kwargs)
+        if released is None and kwargs["closing"]:  # the stop's own try met the busy boundary
+            refusals.append(released)
+            if len(refusals) == 2:
+                retried.set()
+        return released
+
+    monkeypatch.setattr(writer_lease.LeaseManager, "_try_release_unadmitted_store", observed_release)
+
+    def background_work():
+        with server.manager._mutation_coordinator_for(service.root).hold(
+                operation="reconcile_views", holder_kind="background"):
+            held.set()
+            # Hold until the stop has tried again after a refusal: a stop that tries once never
+            # does, and fails while the hold stands. A timer could end first on a slow runner.
+            retried.wait(5)
+
+    worker = threading.Thread(target=background_work)
+    worker.start()
+    try:
+        assert held.wait(5)
+        service.stop()
+        assert retried.is_set()
+    finally:
+        retried.set()
+        worker.join(5)
+
+
 def test_a_settlement_whose_drain_outlasts_its_bound_waits_before_it_runs_again(
         service, monkeypatch):
     """Defect: once a takeover's settlement found the writer still borrowed at the end of its
@@ -2771,10 +2810,13 @@ def test_a_move_of_the_lease_during_a_read_that_lists_no_rows_answers_retryable_
         with manager._lock:
             manager._store_handoff = manager._store_lease_moving = True
 
-    monkeypatch.setattr(server.runtime, "_admit", admit_then_move)
     try:
-        with pytest.raises(OpError) as refused:
-            call(root, "record_memory", **arguments)
+        # Patched for this read only: the store thread admits on its own, and an unconditional move
+        # left in place after the flags clear would set them again before teardown's close.
+        with monkeypatch.context() as moving:
+            moving.setattr(server.runtime, "_admit", admit_then_move)
+            with pytest.raises(OpError) as refused:
+                call(root, "record_memory", **arguments)
     finally:
         with manager._lock:
             manager._store_handoff = manager._store_lease_moving = False

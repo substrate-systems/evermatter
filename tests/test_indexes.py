@@ -93,6 +93,20 @@ def test_entity_index_includes_extension_folders_and_rebuilds_on_registry_change
     assert "- Venues (1)" in second_index
 
 
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("By type", True),
+        ("By Type", True),
+        ("By type:", True),
+        ("By type of entity", True),
+        ("By typeface", False),
+    ],
+)
+def test_by_type_title_variants(title: str, expected: bool) -> None:
+    assert indexes._is_by_type_title(title) is expected
+
+
 def test_recent_captures_keeps_the_newest_entries_up_to_the_cap() -> None:
     """An import of thousands of Sources grew this list without limit.
 

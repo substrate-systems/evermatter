@@ -17,6 +17,9 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+#: The MCP client name the canary declares; activation logs record it as the turn's client.
+CANARY_CLIENT_NAME = "evermatter-recall-canary"
+
 
 def _digest(value: str | bytes) -> str:
     return hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
@@ -690,6 +693,9 @@ def run_cli(args) -> int:
         else:
             from fastmcp import Client
             from fastmcp.client.transports import StreamableHttpTransport
+            from mcp.types import Implementation
+
+            from . import __version__
 
             # This standalone observer emits only its content-free warning. SDK
             # logs can contain remote errors, endpoint URLs or server material.
@@ -709,7 +715,11 @@ def run_cli(args) -> int:
                 )
                 report = asyncio.run(
                     run_mcp_canary(
-                        client=Client(transport, timeout=args.timeout, init_timeout=args.timeout),
+                        client=Client(
+                            transport, timeout=args.timeout, init_timeout=args.timeout,
+                            # The canary names itself, so a usage or latency count can leave its probe turns out.
+                            client_info=Implementation(name=CANARY_CLIENT_NAME, version=__version__),
+                        ),
                         cases_file=args.cases,
                         samples=args.samples,
                         warm_up=args.warm_up,

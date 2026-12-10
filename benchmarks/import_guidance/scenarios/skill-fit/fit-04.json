@@ -1,0 +1,10 @@
+{
+  "id": "fit-04",
+  "title": "A historical claim the person wants to get to the bottom of",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "Is it true that the QWERTY layout was designed to slow typists down so the typebars wouldn't jam? I want to get to the bottom of this one, from the original patents and records if possible."
+  ]
+}

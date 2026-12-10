@@ -484,6 +484,17 @@ def pytest_runtest_makereport(item, call):  # noqa: ANN001, ANN201
     report.longrepr = (str(item.path), item.location[1] or 0, f"Skipped: {reason}")
 
 
+@pytest.fixture
+def restic_binary() -> str:
+    """The real restic. It fails where `EVERMATTER_REQUIRE_RESTIC` is set (the CI job that installs it) and skips elsewhere."""
+    found = shutil.which("restic")
+    if found is None:
+        if os.environ.get("EVERMATTER_REQUIRE_RESTIC"):
+            pytest.fail("restic is not on PATH: the core-tests job installs the pinned release with scripts/ci-install-restic.sh")
+        pytest.skip("restic is not on PATH; run scripts/ci-install-restic.sh or install restic >= 0.17.1")
+    return found
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _query_deadline_off_the_runner_clock():
     """A functional query test's answer must not depend on how loaded the runner is.
@@ -1634,6 +1645,10 @@ def warm_managed_cell(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setitem(readiness._events, "retrieval_catalog", threading.Event())
 
         file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
+        # A graph rebuild that the setup's writes started reads the live catalogue, and an open reader
+        # makes the swap below decline with wal_busy; join it rather than retry a whole build. Joined
+        # before the reseed instead, a warm request found the graph behind and walked the vault.
+        graph_sync_module.await_active_rebuild(vault)
         assert lexstore.get_store(vault).rebuild_atomic() is True
         proof_generation = readiness.retrieval_proof_generation()
         assert lexstore.runtime_retrieval_catalog_proof(vault, schedule_repair=False) is not None

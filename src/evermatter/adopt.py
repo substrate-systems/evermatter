@@ -877,7 +877,12 @@ def plan_import_items(
     # This path has no note rule, so the index is never read.
     notes = adoption_plan.NoteIndex(root)
     destinations = adoption_plan.Destinations(root)
-    ceiling = client_artifacts.fetch_budget().max_file_bytes
+    from .cloud_cell import cloud_mode_enabled
+
+    # A Cloud cell keeps the broker cap that held before its session switch raised the fetch budget: a selected
+    # file above 4 MiB is hashed whole inside this request before it is skipped as not text.
+    ceiling = (client_artifacts.MAX_FILE_BYTES if cloud_mode_enabled()
+               else client_artifacts.fetch_budget().max_file_bytes)
     planned: list[dict] = []
     texts: dict[str, str] = {}
     seen: dict[tuple[str, bool], dict] = {}
@@ -1009,7 +1014,7 @@ def _import_bookkeeping(
     else:
         warnings.append(f"{managed_join('Sources/index.md')} missing; skipped Sources index update")
 
-    # In backticks, so a restricted reader's listing decides each folder name (indexes._released_items).
+    # In backticks, so a restricted reader's listing finds the folder and leaves the entry out (indexes._released_item).
     where = ", ".join(f"`Sources/{folder}/`" for folder in folders)
     top_index = kb / "index.md"
     if store_read.holds_file(root, relative_posix(top_index, root)):

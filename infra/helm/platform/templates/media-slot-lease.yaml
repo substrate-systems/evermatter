@@ -40,13 +40,13 @@ spec:
               containerPort: 8768
               protocol: TCP
           env:
-            - name: EXOMEM_MEDIA_SLOT_POOL_MIB
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_SLOT_POOL_MIB
               value: {{ .Values.mediaSlotLease.poolMiB | quote }}
-            - name: EXOMEM_MEDIA_SLOT_QUEUE_SECONDS
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_SLOT_QUEUE_SECONDS
               value: {{ .Values.mediaSlotLease.queueSeconds | quote }}
-            - name: EXOMEM_MEDIA_SLOT_MAX_JOB_SECONDS
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_SLOT_MAX_JOB_SECONDS
               value: {{ .Values.mediaSlotLease.maxJobSeconds | quote }}
-            - name: EXOMEM_MEDIA_SLOT_MARGIN_SECONDS
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_SLOT_MARGIN_SECONDS
               value: {{ .Values.mediaSlotLease.leaseMarginSeconds | quote }}
             - name: TMPDIR
               value: /tmp

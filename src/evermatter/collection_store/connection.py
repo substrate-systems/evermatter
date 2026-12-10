@@ -390,6 +390,10 @@ class WriterConnection:
         self.view_census: Any = None
         # Read-only connections this tenure lends to any thread; closed first by ``close``.
         self.readers = ReaderPool(path)
+        from .governance import KeptProjections
+
+        # The projection decisions that its readers keep for each other; this handle's release cache drops them.
+        self.kept_projections = KeptProjections(path)
 
     def census(self, root):
         """This writer tenure's disposable view evidence; replacing the handle starts a fresh sweep."""
@@ -407,7 +411,7 @@ class WriterConnection:
         if self._release_cache is None:
             from .governance import ReleaseCache
 
-            self._release_cache = ReleaseCache(self.connection)
+            self._release_cache = ReleaseCache(self.connection, kept=self.kept_projections)
         return self._release_cache
 
     def require_owner_thread(self) -> None:
@@ -468,6 +472,7 @@ class WriterConnection:
             cache.prepare()
             if before_commit is not None:
                 before_commit()
+            cache.committing()
             self.core.commit()
             cache.finish(True)
         except BaseException as error:
@@ -536,6 +541,7 @@ class WriterConnection:
     def close(self) -> None:
         if not self._closed:
             self._release_cache = None
+            self.kept_projections.close()
             # Before the writer's own connection: an open reader keeps the last commits in the WAL.
             self.readers.close()
             for reader in self.import_readers.values():
@@ -843,6 +849,8 @@ class SnapshotHandle:
         self._owner_thread = threading.get_ident()
         self._closed = False
         self._release_cache = None
+        # Read before this reader's snapshot begins (`governance.KeptProjections.clock`).
+        self._kept, self._kept_clock = live.kept_projections, live.kept_projections.clock(conn)
         self._inspection_identity = object()
         # The live handle this snapshot reads beside: coverage evidence names it, so that a later pass on the store
         # thread, which holds the live handle and not this snapshot, still recognises the evidence as its own.
@@ -864,9 +872,10 @@ class SnapshotHandle:
     def release_cache(self):
         self.require_owner_thread()
         if self._release_cache is None:
-            from .governance import ReleaseCache
+            from .governance import KeptView, ReleaseCache
 
-            self._release_cache = ReleaseCache(self.connection)
+            shared = None if self._kept_clock is None else KeptView(self._kept, self.connection, self._kept_clock)
+            self._release_cache = ReleaseCache(self.connection, shared=shared)
         return self._release_cache
 
     def require_owner_thread(self) -> None:
@@ -1137,6 +1146,21 @@ def recorded_schema(path: Path) -> int | None:
         return None
 
 
+#: Set by ``vault_store.readonly.clone_reads`` in a process that reads a clone that nothing writes, such as the
+#: backup Job's read-only volume. The one place that decides ``immutable=1``: outside a clone, a store with no
+#: ``-shm`` may still gain a writer between that check and the read, so every other read-only open is ``mode=ro``.
+_CLONE_READS = False
+
+
+def no_live_wal(path: Path) -> bool:
+    """Whether the store at ``path`` has no WAL to read and no ``-shm`` that a live connection keeps."""
+    try:
+        wal = os.stat(f"{path}-wal").st_size
+    except FileNotFoundError:
+        wal = 0
+    return wal == 0 and not os.path.lexists(f"{path}-shm")
+
+
 def _open_read_only(
     path: Path, busy_timeout_ms: int, *, checkpoint=None, governed: bool = False, settled_busy_ms: int | None = None,
 ) -> tuple[sqlite3.Connection, int]:
@@ -1145,7 +1169,8 @@ def _open_read_only(
     A ``governed`` reader, one that serves store-mode page reads, gets the governed page views
     (``vault_store.governed_views``). They are created before ``query_only`` refuses DDL. Its authorizer
     (``vault_store.store_guard``) comes last, after the opening reads, and refuses a PRAGMA that writes: a reader
-    that keeps another busy timeout once open names it as ``settled_busy_ms``.
+    that keeps another busy timeout once open names it as ``settled_busy_ms``. Under ``_CLONE_READS`` a store with
+    no WAL to read opens ``immutable=1``, so a read-only volume needs no ``-shm`` (``vault_store.readonly``).
     """
     if type(busy_timeout_ms) is not int or busy_timeout_ms < 0:
         raise ValueError("busy_timeout_ms must be a non-negative integer")
@@ -1154,8 +1179,10 @@ def _open_read_only(
     target = Path(path)
     if not target.is_file():
         raise CollectionStoreError("COLLECTION_STORE_ABSENT", "the collection store does not exist")
+    immutable = _CLONE_READS and no_live_wal(target)
     conn = _connect(
-        f"{target.resolve().as_uri()}?mode=ro", uri=True, busy_timeout_ms=busy_timeout_ms
+        f"{target.resolve().as_uri()}?{'immutable=1' if immutable else 'mode=ro'}", uri=True,
+        busy_timeout_ms=busy_timeout_ms,
     )
     try:
         conn.execute("PRAGMA recursive_triggers=ON")
