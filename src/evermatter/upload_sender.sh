@@ -1,4 +1,5 @@
 #evermatter
+# shellcheck shell=sh
 # Evermatter's upload sender. The line a save's `upload` reply serves fetches this file from
 # GET /upload/sessions/sender and runs it as: T=<ticket> sh -c "$s" s <file>
 # The server fills each placeholder below from its own constants when it serves the file, so every

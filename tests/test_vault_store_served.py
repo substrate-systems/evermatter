@@ -4873,14 +4873,12 @@ def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_rea
             status = upload_handoff.read_status(root, reply["diagnostics"]["status"])
 
     assert arrived.status_code == 201, arrived.text
-    body = arrived.json()
-    assert body["outcome"] == "Saved Withheld reply recording.", body
-    assert body["diagnostics"]["receipt"] == "pending", body
-    save = body["diagnostics"]["save"]
-    assert save["state"] == "committed" and save["code"] == "REPLY_WITHHELD", body
-    assert save["diagnostics"]["withheld"]["reason"] == "terminal_read_not_taken", body
-    # The committed save spent its hold, so the answer carries no file handle to redeem.
-    assert "file" not in body["diagnostics"], body
+    # The saved answer names the status and, with the receipt pending, no page; the committed save spent its
+    # hold, so it carries no file handle to redeem.
+    assert arrived.json() == {
+        "outcome": "Saved Withheld reply recording.",
+        "diagnostics": {"status": reply["diagnostics"]["status"], "receipt": "pending"},
+    }, arrived.json()
     assert status["state"] == "saved", status
     assert status["receipt"]["hash"] == hashlib.sha256(LABEL).hexdigest(), status
 
@@ -4921,7 +4919,7 @@ def test_a_source_save_whose_withheld_reply_cannot_recover_by_digest_names_no_ot
             status = upload_handoff.read_status(root, second["diagnostics"]["status"])
 
     assert arrived_first.status_code == 201, arrived_first.text
-    first_page = arrived_first.json()["diagnostics"]["receipt"]["page"]
+    first_page = arrived_first.json()["diagnostics"]["page"]
     # Held bytes whose save was not known when the send answered.
     assert arrived.status_code == 202, arrived.text
     body = arrived.json()
