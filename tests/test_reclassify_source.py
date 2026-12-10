@@ -1188,7 +1188,7 @@ def test_served_preview_retries_when_its_planning_or_release_proof_fails(
             holder.join(2)
 
 
-@pytest.mark.parametrize("gap", ["external-pending", "new-seed", "handover"])
+@pytest.mark.parametrize("gap", ["external-pending", "new-seed", "busy-registry", "handover"])
 def test_a_live_watcher_recovers_preview_without_a_foreground_walk(
     vault, source_schema, monkeypatch, gap
 ):
@@ -1214,6 +1214,10 @@ def test_a_live_watcher_recovers_preview_without_a_foreground_walk(
         freshness.mark_external_pending(vault)
     elif gap == "new-seed":
         freshness.seed(vault, "vault", entries)
+    elif gap == "busy-registry":
+        # A cold index whose preview finds the registry lock busy, which proves nothing either way.
+        freshness.seed(vault, "vault", entries)
+        monkeypatch.setattr(freshness, "preview_reference_generation", lambda *args, **kwargs: None)
     else:
         lookup = vault_module.cached_inbound_wikilinks
 
@@ -1236,7 +1240,7 @@ def test_a_live_watcher_recovers_preview_without_a_foreground_walk(
         rc.propose(vault, source, source_kind="dataset-export")
     assert retry.value.code == "RECLASSIFICATION_PREVIEW_WARMING"
     assert find.await_recall_resolver_warm()
-    assert builds == (["exomem-inbound-index-warm"] if gap == "new-seed" else [])
+    assert builds == (["exomem-inbound-index-warm"] if gap in ("new-seed", "busy-registry") else [])
 
 
 # ---------------------------------------------------------------------------
@@ -2491,6 +2495,10 @@ def test_completed_paged_report_stores_held_evidence_only_privately(
         except OpError as error:
             assert error.code == "RECLASSIFICATION_PREVIEW_WARMING", error.code
             summary = {"state": "running"}
+        except request_budget.ReadBudgetExhausted:
+            # A poll that meets the job's own commit: MCP and REST answer it as warming,
+            # with retry_after.
+            summary = {"state": "running"}
         if summary.get("state") != "running":
             break
         assert time.monotonic() < deadline
@@ -2525,3 +2533,29 @@ def test_completed_paged_report_stores_held_evidence_only_privately(
         assert record.witness == rc._stat_witness(os.stat(vault / rel))
         assert record.sha256 not in wire
     assert evidence[held_rel].scopes == (frozenset({"01ARZ3NDEKTSV4RRFFQ69G5FAV"}),)
+
+
+@pytest.mark.parametrize("resident", ["cold", "uncertified"])
+def test_a_cold_preview_resolver_on_a_busy_registry_is_built_in_the_background(
+    vault, monkeypatch, resident,
+):
+    """Defect: a preview that found the freshness registry busy borrowed no resolver and scheduled
+    no build, so it answered warming while nothing restored a missing or uncertified resolver."""
+    from evermatter import find, freshness
+    from evermatter import vault as vault_module
+
+    monkeypatch.delenv("EVERMATTER_DISABLE_RESOLVER_WARM")
+    freshness.seed(vault, "vault", [
+        (str(path), freshness.stat_signature(path)) for path in vault_module.walk_vault_md(vault)
+    ])
+    if resident == "uncertified":
+        # A resolver built outside a checkpointed build, as a writer's shared build leaves one.
+        find.shared_resolver(vault)
+        find._RESOLVER_CHECKPOINTS.pop(vault, None)
+    with monkeypatch.context() as busy:
+        # A busy registry lock, which says nothing about whether anything changed.
+        busy.setattr(freshness, "preview_reference_generation", lambda *args, **kwargs: None)
+        assert find.borrow_preview_resolver(vault) is None
+    assert find.await_recall_resolver_warm()
+    # The background build certified a resolver that the next preview can borrow.
+    assert find.borrow_preview_resolver(vault) is not None

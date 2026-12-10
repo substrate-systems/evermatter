@@ -536,7 +536,7 @@ def test_a_replaced_original_cannot_stand_for_a_duplicate(
 def test_a_held_markdown_file_is_preserved_byte_for_byte(vault: Path, lease) -> None:
     from evermatter import held_uploads
 
-    original = "# Trip notes\n\nMeet at the north gate at nine.\n".encode("utf-8")
+    original = b"# Trip notes\n\nMeet at the north gate at nine.\n"
     with _local_session("session-home"):
         held = held_uploads.hold(
             vault,

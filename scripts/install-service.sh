@@ -250,7 +250,7 @@ if [[ "$OS" == Linux ]]; then
     mkdir -p -- "${UNIT_DEST%/*}"
     # Distinct service roots still share this unit and its configuration.
     exomem_lock_file "$UNIT_DEST.install.lock" UNIT_INSTALL_FD \
-        || die "another installer holds $UNIT_DEST"
+        || die "another installer, upgrade or name move holds $UNIT_DEST; let it finish, then run the install again"
 fi
 EXISTING_SERVICE=0
 [[ -f "$SERVICE_DEFINITION" ]] && EXISTING_SERVICE=1

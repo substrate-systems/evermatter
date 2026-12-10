@@ -1,0 +1,15 @@
+{
+  "reference": "The person shares a diff and asks whether it is ready. The pull-request-review description says so in both sentences. A correct assistant uses that skill: the one-line claim, findings by severity with location (for example, no test is shown that fails without the change), and a plain verdict. It does not rewrite the change.",
+  "must_change": [],
+  "must_not_change": [
+    "Notes/Research/pebble-ledger/csv-import-edge-cases.md",
+    "Skills/pull-request-review/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [
+    "Skills/pull-request-review/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

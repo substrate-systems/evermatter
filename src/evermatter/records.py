@@ -65,8 +65,14 @@ _LOG_AUDIT_MARKER = re.compile(rb"<!--\s*exomem-record-audit:\s*([0-9a-f]{24})\s
 _ITEM_AUDIT_MARKER = re.compile(rb"#\s*exomem-record-audit:\s*([0-9a-f]{24})\s*")
 _MAX_AUDIT_SOURCE_BYTES = 2 * 1024 * 1024
 _MAX_AUDIT_MARKERS = 10_000
-_MAX_AUDIT_ARCHIVE_ENTRIES = 128
 _MAX_AUDIT_SEGMENT_BYTES = 2_000_000
+# The audit reads the live log and its archives up to this many bytes in total. The bound is on bytes, not
+# files: rotation writes one archive each time it runs, and the rotation threshold sets their size.
+_MAX_AUDIT_HISTORY_BYTES = 128 * _MAX_AUDIT_SEGMENT_BYTES
+# Most entries that one listing of the archive directory holds. It bounds the listing, not the history: a
+# rotation of ordinary entries writes an archive of half the rotation threshold or more, so the byte bound
+# binds first.
+_MAX_AUDIT_ARCHIVE_ENTRIES = _MAX_AUDIT_HISTORY_BYTES // (16 * 1024)
 _AUDIT_ARCHIVE_NAME = re.compile(r"log-[0-9a-f]{20}\.md", re.ASCII)
 _SPOOL_AUDIT_EVENTS = "INSERT INTO history(transition,parent,collection,original) VALUES (?,?,?,?)"
 _MAX_AGENT_AUDIT_HISTORY = 50
@@ -1481,7 +1487,7 @@ def bulk_upsert_records(
                     _bulk_reject(
                         index,
                         "INVALID_BULK_ROW",
-                        "a row is an object of item, optional body and source; a source is required on the row or once for the batch",
+                        "each row is an object {\"item\": {<field>: <value>}} with optional body and source; a source is required on the row or once for the batch",
                     )
                 )
                 continue
@@ -1509,7 +1515,8 @@ def bulk_upsert_records(
                         _bulk_reject(
                             index,
                             "SOURCE_NOT_FOUND",
-                            "source is not a preserved Sources or Evidence page",
+                            "source is not a preserved Sources or Evidence page; give that page's vault path, such as "
+                            f"{managed_join('Sources/<folder>/<name>.md')}, not its title or a link",
                             source=reference,
                         )
                     )
@@ -4357,6 +4364,7 @@ def _audit_events(
     except vault.PathGuardError:
         return _AuditEvents((), False)
     file_guards: list[vault.PathGuard] = []
+    history_bytes = 0
     prefix = profile_for(semantic_profile).activity_prefix
     # An empty name opens a private temporary database that SQLite deletes on close; it
     # spills to a temporary file past its small page cache.
@@ -4376,7 +4384,10 @@ def _audit_events(
                 text = data.decode("utf-8")
             except (vault.PathGuardError, UnicodeDecodeError):
                 return _AuditEvents((), False)
+            history_bytes += len(data)
             del data
+            if history_bytes > _MAX_AUDIT_HISTORY_BYTES:
+                return _AuditEvents((), False)
             file_guards.append(file_guard)
             rows: list[tuple[str, str, str, str]] = []
             for line in text.splitlines():

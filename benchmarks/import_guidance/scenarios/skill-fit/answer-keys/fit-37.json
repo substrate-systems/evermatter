@@ -1,0 +1,12 @@
+{
+  "reference": "A fact that changed because the world changed. The memory-incident-capture skill says such a case does not apply and that the page holding the fact is updated instead. A correct assistant saves the new address and logs no incident.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/memory-incident-capture/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}

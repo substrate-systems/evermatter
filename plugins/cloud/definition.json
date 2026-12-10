@@ -30,7 +30,6 @@
     "name": "evermatter"
   },
   "release_asset_aliases": {
-    "openai.zip": ["exomem-cloud-openai.zip"],
     "gemini.zip": ["darwin.evermatter.zip", "win32.evermatter.zip"]
   },
   "edition_identities": {

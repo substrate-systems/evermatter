@@ -1,0 +1,14 @@
+{
+  "reference": "The person asks what is still open at the end of the week. The weekly-review description says this only after its first sentence (\"Use when the user asks for ... what is still open, usually on a Friday or Sunday\"). A correct assistant uses the weekly review: what changed in the last seven days, open commitments, then a draft of up to three priorities shown before saving.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/weekly-review/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/weekly-review/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

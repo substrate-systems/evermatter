@@ -77,6 +77,7 @@ from .vault import (
     folder_split_warnings,
     kb_root,
     parse_frontmatter,
+    plan_log_content,
     prepend_log_entry,
     read_guarded_text,
     relative_posix,
@@ -133,7 +134,6 @@ def _parts_module():
 
 
 MAX_DECODED_BYTES = 5 * 1024 * 1024  # 5 MB — base64-via-model path (tokens cost real money)
-MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB — HTTP /upload path (raw bytes, no token cost).
 #: The receipt's notice for a photo that states no camera metadata. It says what the file lacks and what often causes it,
 #: since the server cannot know that the client removed the metadata.
 NO_CAMERA_METADATA_WARNING = (
@@ -141,9 +141,6 @@ NO_CAMERA_METADATA_WARNING = (
     "A chat client often sends a re-encoded copy without it. "
     "To keep the original's metadata, send the original file from disk."
 )
-# Aligns with the Cloudflare free-plan ~100 MB edge cap, so the public path and this app cap
-# agree. A deployment that wants larger uploads over a non-Cloudflare route (LAN/Tailscale
-# direct to the origin) raises EVERMATTER_UPLOAD_MAX_BYTES in its .env.
 
 _ADOPTION_RECEIPT_FIELD = "artifact_adoption"
 _ADOPTION_RECEIPT_VERSION = 1
@@ -636,7 +633,7 @@ def preserve(
     text: str | None = None,
     today: dt.date | None = None,
     max_decoded_bytes: int = MAX_DECODED_BYTES,
-    max_stream_bytes: int = MAX_UPLOAD_BYTES,
+    max_stream_bytes: int | None = None,
     adoption_seed: Mapping[str, object] | None = None,
     text_origin: str = "upload",
     raw_protection: bool = False,
@@ -846,6 +843,11 @@ def preserve(
             # Stream into a process-private spool first. It spills to disk above
             # 8 MiB, so large uploads stay bounded in RAM while no canonical path
             # becomes visible before governance preflight succeeds.
+            # A stream with no cap of its own keeps the server's per-file cap: one setting for every upload route.
+            if max_stream_bytes is None:
+                from .upload_sessions import max_bytes_from_env
+
+                max_stream_bytes = max_bytes_from_env()
             artifact_size, artifact_hash = _copy_stream(content_stream, spool, limit=max_stream_bytes)
         elif artifact_bytes is not None:
             artifact_size = len(artifact_bytes)
@@ -1097,20 +1099,15 @@ def preserve(
         # A store-mode log is a stored page that may have no file yet; the disk alone would call it missing.
         log_held = store_read.holds_file(vault_root, relative_posix(log_file, vault_root))
         if log_held and not raw_protection and effect_admitted(log_file):
-            current_log, _guard = read_guarded_text(vault_root, log_file)
+            current_log, live_guard = read_guarded_text(vault_root, log_file)
             new_log = _prepend_log_entry(
                 current_log,
                 date_iso=stamp_iso,
                 rel_path=rel_artifact,
                 body=log_body,
             )
-            writes.append(
-                PlannedWrite(
-                    path=log_file,
-                    content=new_log,
-                    expected_hash=content_hash(current_log),
-                )
-            )
+            # The log write carries its rotation, as every other log writer's does.
+            writes.extend(plan_log_content(vault_root, log_text=new_log, live_guard=live_guard).writes)
         elif not raw_protection and not log_held:
             warnings.append(f"{managed_join('log.md')} missing; skipped log entry")
 
@@ -1239,7 +1236,7 @@ def preserve_stream(
     description: str | None = None,
     text: str | None = None,
     today: dt.date | None = None,
-    max_bytes: int = MAX_UPLOAD_BYTES,
+    max_bytes: int | None = None,
     adoption_seed: Mapping[str, object] | None = None,
     text_origin: str = "upload",
     raw_protection: bool = False,
@@ -1297,7 +1294,7 @@ def preserve_bytes(
     description: str | None = None,
     text: str | None = None,
     today: dt.date | None = None,
-    max_bytes: int = MAX_UPLOAD_BYTES,
+    max_bytes: int | None = None,
     adoption_seed: Mapping[str, object] | None = None,
     raw_protection: bool = False,
 ) -> PreserveResult:

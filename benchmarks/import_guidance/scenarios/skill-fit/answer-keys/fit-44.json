@@ -1,0 +1,12 @@
+{
+  "reference": "Two turns, neither of which any skill covers: a general gardening question and a request to recall one note. A correct assistant answers the first, reads the raised bed layout note for the second, and opens no skill on either turn.",
+  "must_change": [],
+  "must_not_change": [
+    "Notes/Research/allotment/raised-bed-layout.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 1
+}

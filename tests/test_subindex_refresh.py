@@ -285,6 +285,157 @@ def test_link_refreshes_already_plain_entities_rows(vault: Path) -> None:
     assert refreshed[entities_idx] == raw
 
 
+def _entities_index_with(rows: dict[str, str]) -> str:
+    canonical = {
+        "People": "- People (0)",
+        "Organizations": "- Organizations (0)",
+        "Concepts": "- Concepts (0)",
+        "Libraries": "- Libraries (0)",
+        "Decisions": "- Decisions (0)",
+    }
+    canonical.update(rows)
+    return "# Entities — Index\n\n## By type\n\n" + "\n".join(canonical.values()) + "\n"
+
+
+def _refresh_entities_rows(text: str) -> str:
+    return indexes._refresh_entities_subindex_text(
+        text,
+        counts_by_type={
+            "person": 2,
+            "organization": 5,
+            "concept": 3,
+            "library": 1,
+            "decision": 7,
+        },
+    )
+
+
+def test_entities_refresh_rewrites_handwritten_rows_without_counts() -> None:
+    text = _entities_index_with({
+        "People": "- People — people who matter",
+        "Libraries": "- Libraries",
+    })
+
+    once = _refresh_entities_rows(text)
+
+    assert "- People (2) — people who matter\n" in once, once
+    assert "- Libraries (1)\n" in once, once
+    assert once.count("- People") == 1, once
+    assert once.count("- Libraries") == 1, once
+    assert _refresh_entities_rows(once) == once
+
+
+def test_entities_refresh_rewrites_handwritten_rows_with_odd_spacing() -> None:
+    text = _entities_index_with({
+        "Organizations": "- Organizations  (4) — groups",
+        "Concepts": "- Concepts (1)  — ideas",
+    })
+
+    once = _refresh_entities_rows(text)
+
+    assert "- Organizations (5) — groups\n" in once, once
+    assert "- Concepts (3) — ideas\n" in once, once
+    assert once.count("- Organizations") == 1, once
+    assert once.count("- Concepts") == 1, once
+    assert _refresh_entities_rows(once) == once
+
+
+def test_entities_refresh_rewrites_handwritten_row_with_count_after_description() -> None:
+    text = _entities_index_with({
+        "Decisions": "- Decisions — lightweight ADRs (9)",
+    })
+
+    once = _refresh_entities_rows(text)
+
+    assert "- Decisions (7) — lightweight ADRs\n" in once, once
+    assert once.count("- Decisions") == 1, once
+    assert _refresh_entities_rows(once) == once
+
+
+def test_a_hand_written_row_keeps_a_bracketed_number_inside_its_description_but_not_at_its_end() -> None:
+    """A number that ends a row with no leading count is the old count (the Sources index writes its rows that way),
+    so it is replaced by the current one; a number inside the description is the owner's text and stays."""
+    text = _entities_index_with({
+        "Decisions": "- Decisions — see RFC (42) for the format (9)",
+        "Libraries": "- Libraries — vendored (2024) copies",
+    })
+
+    once = _refresh_entities_rows(text)
+
+    assert "- Decisions (7) — see RFC (42) for the format\n" in once, once
+    assert "- Libraries (1) — vendored (2024) copies\n" in once, once
+    assert _refresh_entities_rows(once) == once
+
+
+def test_a_typed_count_never_reaches_a_restricted_reader_in_any_spelling_or_place() -> None:
+    """Every spelling of a trailing count is read as the old count, and a row outside `By type` or on a page with no
+    such section that ends in one is dropped for a restricted reader, as main drops it, for a type that has released
+    entities too."""
+    spelled = "# Entities\n\n## By type\n\n- People —(2)\n- Organizations — partners(4)\n- Concepts — notes (5) (6)\n"
+    elsewhere = "# Entities\n\n## Other\n\n- People — follow up (2)\n- Concepts — contacts (7)\n"
+    shown = frozenset({"person", "organization", "concept"})
+    counts = {"person": 1, "organization": 1, "concept": 1}
+
+    restricted = indexes._refresh_entities_subindex_text(spelled, counts_by_type=counts, shown_types=shown)
+    outside = indexes._refresh_entities_subindex_text(elsewhere, counts_by_type=counts, shown_types=shown)
+
+    assert "- People (1)\n" in restricted and "- Organizations (1) — partners\n" in restricted
+    assert "- Concepts (1) — notes\n" in restricted
+    assert not any(number in restricted for number in ("(2)", "(4)", "(5)", "(6)"))
+    assert "follow up" not in outside and "contacts" not in outside and "(7)" not in outside
+
+
+def test_an_owners_prose_bullet_outside_by_type_is_never_given_a_count() -> None:
+    text = "# Entities\n\n## Notes\n\n- People — follow up\n\n## By type\n\n- People (2)\n"
+
+    owner = indexes._refresh_entities_subindex_text(text, counts_by_type={"person": 2})
+    restricted_shown = indexes._refresh_entities_subindex_text(
+        text, counts_by_type={"person": 1}, shown_types=frozenset({"person"}),
+    )
+    restricted_withheld = indexes._refresh_entities_subindex_text(
+        text, counts_by_type={"person": 0}, shown_types=frozenset(),
+    )
+
+    assert "- People — follow up\n" in owner
+    assert "- People — follow up\n" in restricted_shown  # no count added, so no filter will mistake it for a row
+    assert "follow up" not in restricted_withheld
+
+
+def test_a_count_typed_after_a_hand_written_description_never_reaches_a_restricted_reader() -> None:
+    """The owner's number counts pages that the reader may not see, so a restricted view shows the current released
+    count, and the old number is gone from the row the owner's refresh writes."""
+    text = "# Entities\n\n## By type\n\n- People — contacts (2)\n- Organizations — partners (4)\n- Concepts — (12)\n"
+
+    owner = indexes._refresh_entities_subindex_text(text, counts_by_type={"person": 2, "organization": 1, "concept": 3})
+    restricted = indexes._refresh_entities_subindex_text(
+        text, counts_by_type={"person": 0, "organization": 1, "concept": 1},
+        shown_types=frozenset({"organization", "concept"}),
+    )
+
+    assert "- People (2) — contacts\n" in owner
+    assert "- Concepts (3)\n" in owner  # a description that was only the old count is empty
+    assert "contacts" not in restricted and "- Organizations (1) — partners\n" in restricted
+    assert "- Concepts (1)\n" in restricted
+    assert "(4)" not in restricted and "(12)" not in restricted
+
+
+def test_entities_refresh_leaves_prose_bullets_starting_with_folder_names_untouched() -> None:
+    text = _entities_index_with({
+        "People": "- People (2)",
+        "Organizations": "- Organizations (5)",
+        "Concepts": "- Concepts (3)",
+        "Libraries": "- Libraries (1)",
+        "Decisions": "- Decisions (7)",
+    }).replace(
+        "- Decisions (7)\n",
+        "- Decisions (7)\n"
+        "- Concepts and how they relate\n"
+        "- People I want to meet — notes (3)\n",
+    )
+
+    assert _refresh_entities_rows(text) == text
+
+
 def _seed_plain_notes_index(vault: Path) -> Path:
     """A Notes index already carrying plain rows; `Health` ends in two spaces."""
     p = vault / "Knowledge Base" / "Notes" / "index.md"
@@ -432,6 +583,22 @@ def test_an_entities_type_row_outside_by_type_is_refreshed_and_filtered_like_one
 
     assert "- People (1)" in refreshed
     assert "People" not in restricted and "- Organizations (1)" in restricted
+
+
+def test_a_hand_written_entities_row_is_decided_like_a_plain_row_in_a_restricted_view() -> None:
+    """A hand-edited row (`- People — met at a fair`, `- Organizations (3) — partners`) names a type without the
+    generated shape, so the owner's refresh rewrites it with the current count and a restricted view drops the row
+    of a type with no released entity, instead of showing its name, description or stale count."""
+    text = "# Entities\n\n## By type\n\n- People — met at a fair\n- Organizations (3) — partners\n"
+
+    owner = indexes._refresh_entities_subindex_text(text, counts_by_type={"person": 2, "organization": 1})
+    restricted = indexes._refresh_entities_subindex_text(
+        text, counts_by_type={"person": 0, "organization": 1}, shown_types=frozenset({"organization"}),
+    )
+
+    assert "- People (2) — met at a fair" in owner and "- Organizations (1) — partners" in owner
+    assert "People" not in restricted and "met at a fair" not in restricted
+    assert "- Organizations (1) — partners" in restricted
 
 
 def test_a_converted_row_has_one_space_before_its_description() -> None:

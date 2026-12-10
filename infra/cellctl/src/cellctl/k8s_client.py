@@ -58,6 +58,7 @@ from .manifests import (
     CATALOGUE_BUILD_OUTCOME_ANNOTATION,
     CELL_CONTAINER_NAME,
     CLONE_CLAIM_NAME,
+    CLOUD_CELL_LABEL,
     GATEWAY_NAMESPACE,
     GROW_STORAGE_ANNOTATION,
     HOLD_ANNOTATION,
@@ -83,6 +84,8 @@ from .manifests import (
     RESTORED_SNAPSHOT_ANNOTATION,
     ROW_GENERATION_ANNOTATION,
     SNAPSHOT_NAME,
+    STORE_MIGRATION_ANNOTATION,
+    STORE_RESTORE_POINT_ANNOTATION,
     TARGET_APPLIED_ANNOTATION,
     UPGRADE_PHASE_ANNOTATION,
     UPGRADE_START_ANNOTATION_KEYS,
@@ -97,6 +100,7 @@ from .manifests import (
     snapshot_backup_name,
 )
 from .media_edge import ACTIVE_SET_NAME, EdgeEvidence, read_edge_evidence
+from .setting_alias import canonical_name
 from .state import (
     INIT_REFUSAL_CODES,
     NODE_CORE_ABSENT,
@@ -125,7 +129,6 @@ SNAPSHOT_GROUP = "snapshot.storage.k8s.io"
 # The pinned snapshotter uses these fixed annotations before DeleteSnapshot.
 DELETION_SECRET_NAME_ANNOTATION = "snapshot.storage.kubernetes.io/deletion-secret-name"
 DELETION_SECRET_NAMESPACE_ANNOTATION = "snapshot.storage.kubernetes.io/deletion-secret-namespace"
-CELL_LABEL = "exomem.io/cloud-cell"
 REVISION_LABEL = "controller-revision-hash"
 logger = logging.getLogger(__name__)
 
@@ -343,7 +346,7 @@ class ClusterClient:
             raise
         metadata = getattr(owner, "metadata", None)
         if (metadata is None or getattr(metadata, "name", None) != namespace
-                or (getattr(metadata, "labels", None) or {}).get(CELL_LABEL) != cell_id):
+                or (getattr(metadata, "labels", None) or {}).get(CLOUD_CELL_LABEL) != cell_id):
             return False
         try:
             self._core.delete_namespaced_secret(name, namespace)
@@ -891,8 +894,8 @@ class ClusterClient:
         """D4 orphan check: every namespace carrying the cell label, mapped
         to the cell id it names."""
 
-        namespaces = self._core.list_namespace(label_selector=CELL_LABEL).items
-        return {ns.metadata.name: (ns.metadata.labels or {}).get(CELL_LABEL, "") for ns in namespaces}
+        namespaces = self._core.list_namespace(label_selector=CLOUD_CELL_LABEL).items
+        return {ns.metadata.name: (ns.metadata.labels or {}).get(CLOUD_CELL_LABEL, "") for ns in namespaces}
 
     # -- observation (D4: pods/events/namespaces get+list only) --
 
@@ -1029,7 +1032,7 @@ class ClusterClient:
         node_custody: dict[str, NodeCustody] | None = None,
     ) -> ClusterObservation:
         namespace_labels = namespace_obj.metadata.labels or {}
-        namespace_cell_label = namespace_labels.get(CELL_LABEL)
+        namespace_cell_label = namespace_labels.get(CLOUD_CELL_LABEL)
         namespace_annotations = getattr(namespace_obj.metadata, "annotations", None) or {}
         namespace_volume_lost = namespace_annotations.get(VOLUME_LOST_ANNOTATION)
         namespace_move_volume = namespace_annotations.get(MOVE_VOLUME_ANNOTATION)
@@ -1086,6 +1089,7 @@ class ClusterClient:
         backup_retry_minutes = render_digest = render_digest_applied_at = row_generation = grow_storage_gib = None
         media_engines_rendered = None
         upgrade_target = upgrade_phase = upgrade_window = upgrade_window_at = candidate_since = None
+        store_migration = store_restore_point = None
         started_raw = None
         patched_hold: frozenset[str] = frozenset()
         if statefulset is not None:
@@ -1094,7 +1098,7 @@ class ClusterClient:
             statefulset_replicas = statefulset.spec.replicas
             env_entries = (getattr(containers[0], "env", None) or []) if containers else []
             media_engines_rendered = next(
-                (entry.value for entry in env_entries if entry.name == MEDIA_ENGINES_ENV), None
+                (entry.value for entry in env_entries if canonical_name(entry.name) == MEDIA_ENGINES_ENV), None
             )
             # D4: status.updateRevision is trusted only once the controller
             # has observed the current spec; until then it names the revision
@@ -1130,6 +1134,8 @@ class ClusterClient:
             row_generation = int(row_generation_raw) if row_generation_raw and row_generation_raw.isdigit() else None
             upgrade_target = annotations.get(UPGRADE_TARGET_ANNOTATION) or None
             upgrade_phase = annotations.get(UPGRADE_PHASE_ANNOTATION) or None
+            store_migration = annotations.get(STORE_MIGRATION_ANNOTATION) or None
+            store_restore_point = annotations.get(STORE_RESTORE_POINT_ANNOTATION) or None
             upgrade_window = annotations.get(UPGRADE_WINDOW_ANNOTATION) or None
             upgrade_window_at = annotations.get(UPGRADE_WINDOW_AT_ANNOTATION) or None
             candidate_since = _parse_timestamp(annotations.get(CANDIDATE_SINCE_ANNOTATION))
@@ -1269,6 +1275,8 @@ class ClusterClient:
             statefulset_row_generation=row_generation,
             statefulset_upgrade_target=upgrade_target,
             statefulset_upgrade_phase=upgrade_phase,
+            statefulset_store_migration=store_migration,
+            statefulset_store_restore_point=store_restore_point,
             statefulset_upgrade_window=upgrade_window,
             statefulset_upgrade_window_at=upgrade_window_at,
             statefulset_candidate_since=candidate_since,

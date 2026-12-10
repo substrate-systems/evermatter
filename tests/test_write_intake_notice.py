@@ -52,8 +52,12 @@ def _refuse_plan_item(mcp, item: str) -> dict:
 
 
 def _end_every_grace(vault: Path) -> None:
-    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+    conn = sqlite3.connect(write_intake.store_path(vault))
+    try:
         conn.execute("UPDATE intake SET told_at = told_at - ?", (kept.GRACE_SECONDS + 1,))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _search(mcp) -> dict:
@@ -235,6 +239,115 @@ def test_a_count_read_slower_than_the_reply_bound_reaches_a_later_reply(
     assert later == "1 save failed; see review."
 
 
+def test_a_short_store_lock_during_a_refresh_still_yields_the_counts(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: a store lock of a few milliseconds failed the background count read at once, so the reply
+    answered unknown and later replies backed off although the lock had already gone."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    lock_acquired, read_started = threading.Event(), threading.Event()
+    errors: list[BaseException] = []
+    stages: list[str] = []
+    limit_sqlite_work = write_intake._limit_sqlite_work  # noqa: SLF001
+
+    def marked_read_start(conn, deadline):
+        read_started.set()
+        return limit_sqlite_work(conn, deadline)
+
+    monkeypatch.setattr(write_intake, "_limit_sqlite_work", marked_read_start)
+
+    def hold_lock() -> None:
+        conn = sqlite3.connect(write_intake.store_path(vault), isolation_level=None)
+        try:
+            stages.append("connected")
+            conn.execute("PRAGMA journal_mode=DELETE")
+            stages.append("rollback-journal")
+            conn.execute("BEGIN EXCLUSIVE")
+            stages.append("writing")
+            conn.execute("UPDATE intake SET told_at = told_at WHERE 0")
+            stages.append("locked")
+            lock_acquired.set()
+            if read_started.wait(timeout=1):
+                time.sleep(0.05)
+            conn.commit()
+        except BaseException as error:  # noqa: BLE001 - the assertion reports whichever lock step failed
+            errors.append(error)
+            conn.rollback()
+        finally:
+            conn.close()
+
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    assert lock_acquired.wait(timeout=5), (stages, errors)
+    counter = write_intake_notice._counter(vault)  # noqa: SLF001
+    ask = write_intake_notice._Ask()  # noqa: SLF001
+    scopes = write_intake._unsettled_scopes(sender)  # noqa: SLF001
+
+    counter._refresh(scopes, ask)  # noqa: SLF001
+
+    holder.join(timeout=5)
+    assert not holder.is_alive()
+    assert errors == []
+    assert read_started.is_set()
+    assert ask.fresh and ask.read is not None
+    counts = ask.read.counts(time.time())
+    assert (counts.failed, counts.unconfirmed, counts.unknown) == (1, 0, False)
+
+
+def test_a_lock_held_past_the_refresh_deadline_ends_it_by_that_deadline(
+    vault: Path, monkeypatch,
+) -> None:
+    """A per-statement busy timeout must not restart the whole refresh deadline inside one refresh."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    monkeypatch.setattr(write_intake_notice, "_REFRESH_SECONDS", 0.4)
+    lock_acquired, read_started = threading.Event(), threading.Event()
+    errors: list[BaseException] = []
+    limit_sqlite_work = write_intake._limit_sqlite_work  # noqa: SLF001
+
+    def slow_read_start(conn, deadline):
+        read_started.set()
+        time.sleep(0.2)
+        return limit_sqlite_work(conn, deadline)
+
+    monkeypatch.setattr(write_intake, "_limit_sqlite_work", slow_read_start)
+
+    def hold_lock() -> None:
+        conn = sqlite3.connect(write_intake.store_path(vault), isolation_level=None)
+        try:
+            conn.execute("PRAGMA journal_mode=DELETE")
+            conn.execute("BEGIN EXCLUSIVE")
+            conn.execute("UPDATE intake SET told_at = told_at WHERE 0")
+            lock_acquired.set()
+            if read_started.wait(timeout=1):
+                time.sleep(0.8)
+            conn.commit()
+        except BaseException as error:  # noqa: BLE001 - the assertion reports whichever lock step failed
+            errors.append(error)
+            conn.rollback()
+        finally:
+            conn.close()
+
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    assert lock_acquired.wait(timeout=5), errors
+    counter = write_intake_notice._counter(vault)  # noqa: SLF001
+    ask = write_intake_notice._Ask()  # noqa: SLF001
+    scopes = write_intake._unsettled_scopes(sender)  # noqa: SLF001
+
+    started = time.monotonic()
+    counter._refresh(scopes, ask)  # noqa: SLF001
+    elapsed = time.monotonic() - started
+
+    holder.join(timeout=5)
+    assert not holder.is_alive()
+    assert errors == []
+    assert elapsed < 0.55
+    assert not ask.fresh
+
+
 @pytest.mark.parametrize("upgrade_step", ["receipt projection", "kept counts"])
 def test_an_incomplete_receipt_upgrade_cannot_publish_counts(
     vault, managers, drainer, monkeypatch, upgrade_step,
@@ -285,8 +398,9 @@ def _keep_as(vault: Path, who, title: str | None, *, unknown: bool = False) -> s
 
 
 def _notice_for(vault: Path, who) -> str | None:
-    """The notice once a count read succeeds. A read that a loaded runner's store lock fails answers the unknown
-    line by design and backs off; these tests check what a successful read names, so they read again past it."""
+    """The notice once a count read succeeds. A failed read answers unknown and backs off, so these tests read
+    again past it. The retry stays as a guard although a short lock now waits inside the refresh; 15 s covers
+    the counter's 1, 2 and 4 s backoff steps with room for the reads."""
     deadline = time.monotonic() + 15
     while (notice := write_intake_notice.save_notice(vault, who)) == write_intake_notice.UNKNOWN_LINE:
         if time.monotonic() > deadline:
@@ -490,13 +604,37 @@ def _failed_in_the_replay(vault: Path, who, call: dict, command: str = "remember
             "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
             "VALUES (?, ?, ?, 'failed', 1, 1, 1)",
             (intake_id, command, write_intake._json(write_intake.principal_record(who))))  # noqa: SLF001
-    kept.record_failed_call(vault, call, intake_id)
-    return intake_id
+    # `record_failed_call` swallows a busy store, so the fixture repeats it until the call is recorded.
+    deadline = time.monotonic() + 10
+    while True:
+        kept.record_failed_call(vault, command, call, intake_id)
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            if conn.execute("SELECT resend_digest FROM intake WHERE id = ?", (intake_id,)).fetchone()[0] is not None:
+                return intake_id
+        assert time.monotonic() < deadline, "the failed call was never recorded"
+        time.sleep(0.1)
 
 
 def _is_cleared(vault: Path, intake_id: str) -> bool:
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         return conn.execute("SELECT superseded_at IS NOT NULL FROM intake WHERE id = ?", (intake_id,)).fetchone()[0] == 1
+
+
+def _settle(vault: Path, command, call: dict) -> None:
+    """Settle a landed `call` as a client's committed save does, repeating it while the store answers busy.
+
+    A busy store settles nothing and rolls back, so the answer is a poll to repeat, as `_wait_for_state` treats a busy
+    read; the tests check what a settlement clears, not whether it met a busy window.
+    """
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            kept._settle_resend(vault, command, call, None)  # noqa: SLF001 - the public wrapper hides a busy store
+            return
+        except Exception as error:  # noqa: BLE001 - only store contention is repeated
+            if not write_intake._store_contention(error) or time.monotonic() >= deadline:  # noqa: SLF001
+                raise
+        time.sleep(0.1)
 
 
 def test_a_failure_is_cleared_by_the_same_call_from_a_later_sign_in_of_the_same_client_only(
@@ -510,18 +648,18 @@ def test_a_failure_is_cleared_by_the_same_call_from_a_later_sign_in_of_the_same_
     remember = test_write_intake._command("remember")
 
     with request_scope(_login("login-b")):
-        kept._settle_resend(vault, remember, {**call, "content": "# Field notes\n\nStatus fixed."}, None)  # noqa: SLF001
+        _settle(vault, remember, {**call, "content": "# Field notes\n\nStatus fixed."})
     assert not _is_cleared(vault, failed)
 
     with monkeypatch.context() as restricted, request_scope(_login("login-b")):
         restricted.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
             revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
         ))
-        kept._settle_resend(vault, remember, call, None)  # noqa: SLF001
+        _settle(vault, remember, call)
     assert not _is_cleared(vault, failed)
 
     with request_scope(_login("login-b")):
-        kept._settle_resend(vault, remember, call, None)  # noqa: SLF001
+        _settle(vault, remember, call)
     assert _is_cleared(vault, failed)
 
 
@@ -537,7 +675,7 @@ def test_a_run_of_matching_failures_of_other_registrations_cannot_hide_the_calle
     remember = test_write_intake._command("remember")
 
     with request_scope(_login("login-b")):
-        kept._settle_resend(vault, remember, call, None)  # noqa: SLF001
+        _settle(vault, remember, call)
 
     assert _is_cleared(vault, own)
     assert not any(_is_cleared(vault, intake_id) for intake_id in foreign)
@@ -554,20 +692,23 @@ def test_the_same_arguments_recorded_under_another_command_clear_nothing(
     remember = test_write_intake._command("remember")
 
     with request_scope(_login("login-b")):
-        kept._settle_resend(vault, remember, call, None)  # noqa: SLF001
+        _settle(vault, remember, call)
 
     assert _is_cleared(vault, own)
     assert not _is_cleared(vault, other_command)
 
 
 def _wait_for_recorded_call(vault: Path) -> None:
-    """The drainer records a failed save's call just after it publishes the failure; a resend that beats it would
-    queue behind the drainer's own count, not apply."""
+    """The drainer records a failed save's call just after it publishes the failure, and recounts its open saves
+    only after the whole apply returns; a resend before that recount would queue behind the stale count, not apply."""
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         with sqlite3.connect(write_intake.store_path(vault)) as conn:
-            if conn.execute("SELECT 1 FROM intake WHERE state = 'failed' AND resend_digest IS NOT NULL").fetchone():
-                return
+            recorded = conn.execute(
+                "SELECT 1 FROM intake WHERE state = 'failed' AND resend_digest IS NOT NULL").fetchone()
+        drainer = write_intake.drainer_for(vault)
+        if recorded and (drainer is None or not drainer.has_backlog()):
+            return
         time.sleep(0.05)
     raise AssertionError("the failed save never recorded its call")
 
@@ -797,6 +938,37 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
     assert not any(word in line for line in said.values() for word in ("SCHEMA_ENUM", "remember", refused, unconfirmed))
     for ref in (refused, unconfirmed):
         assert ref in notice[-1]
+
+
+def test_a_long_remediation_is_named_whole() -> None:
+    """Defect: the notice cut a remediation at 240 characters, so the agent read half an instruction."""
+    remediation = ("Read the note again and keep every heading it has. " * 6).strip()
+    refused = write_intake_notice.Named(
+        ref="evermatter://queued-write/example", seq=1, outcome=write_intake_notice.NOT_SAVED, command="remember",
+        label="Field notes", code="SCHEMA_ENUM", message="a refusal", remediation=remediation, held=None,
+        told_at=None,
+    )
+
+    said = write_intake_notice.lines(write_intake_notice.Counts(failed=1, named=(refused,)))
+
+    assert len(remediation) > 240
+    assert remediation in said[1]
+
+
+def test_a_remediation_past_the_notice_bound_is_not_quoted_at_all() -> None:
+    """Defect: a remediation that embeds registry values grows with the vault, and the notice that rides on every
+    reply quoted it whole; cutting it instead would hand the agent half an instruction."""
+    remediation = "Use one of: " + ", ".join(f"precision-{number}" for number in range(80)) + "."
+    refused = write_intake_notice.Named(
+        ref="evermatter://queued-write/example", seq=1, outcome=write_intake_notice.NOT_SAVED, command="remember",
+        label="Field notes", code="SCHEMA_ENUM", message="a refusal", remediation=remediation, held=None,
+        told_at=None,
+    )
+
+    said = write_intake_notice.lines(write_intake_notice.Counts(failed=1, named=(refused,)))
+
+    assert "precision-0" not in said[1]
+    assert "Evermatter refused it" in said[1]
 
 
 def test_the_notices_login_check_has_slots_that_an_exact_receipt_lookup_cannot_hold(

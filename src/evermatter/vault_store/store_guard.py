@@ -105,6 +105,9 @@ REGISTRY: dict[str, Mapped | Excluded] = {
                 "store_unit_aliases", "store_unit_anchor_requests"),
     **_excluded("holds path, hash and size and no text; trusted readers and the per-path chain decide it",
                 "store_binaries", "store_manifest"),
+    **_excluded("holds path, hash, size, format and custody and no text; the one plain reader (get's supersession "
+                "redirect) hands the original's path only to get, whose release gate withholds a page the caller "
+                "may not see", "store_canonicity"),
     **_excluded("holds the body of an outside edit; held-edit code reads it on trusted views", "store_held"),
     **_excluded("builder and writer bookkeeping that holds a path or operation and no text",
                 "store_audit", "store_projection_queue", "graph_dependency_pass", "catalogue_changes"),
@@ -116,7 +119,10 @@ REGISTRY: dict[str, Mapped | Excluded] = {
     **_excluded("a name walk's bookkeeping: name keys, spellings and Entity paths; the builder reads it, and a status "
                 "read looks a walk up by an Entity path or name the caller already holds",
                 "graph_name_mention_pass", "graph_name_mention_pass_entities"),
-    **_excluded("names no page", "graph_meta", "meta", "store_meta", "store_mode", "store_mode_objects"),
+    **_excluded("names no page", "graph_meta", "meta", "store_mode", "store_mode_objects"),
+    **_excluded("store settings and bookkeeping; its outside-name-advice rows name a page and a registered spelling, "
+                "and their one request-path reader, the audit's outside_name_advice check, serves the owner-only audit "
+                "and the attention queue, which drops a finding for a caller who may not see its page", "store_meta"),
     **_excluded("belongs to SQLite or to the schema migrations", "sqlite_schema", "sqlite_sequence", "alembic_version"),
     **_excluded(
         "a Records table: Records disclosure comes from the collection governance layer",

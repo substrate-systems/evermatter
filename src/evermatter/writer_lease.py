@@ -52,6 +52,7 @@ from . import (
     mutation_lock,
     request_budget,
     save_answer,
+    sidecar_store,
     write_advice,
 )
 from . import capabilities as capabilities_module
@@ -306,6 +307,12 @@ def _write_effect(result: Any) -> WriteEffect:
     if result.get("mutated") is False or result.get("committed") is False:
         return WriteEffect.NO_WRITE
     return WriteEffect.UNKNOWN
+
+
+def _unapplied_of(result: Any) -> dict[str, Any] | None:
+    """The parts that a committed result names as not applied, read from a canonical terminal or a leaf's own result."""
+    leaf = result.get("leaf_result") if is_canonical_terminal(result) else result
+    return unapplied_projection(leaf.get("unapplied")) if isinstance(leaf, Mapping) else None
 
 
 @dataclass(slots=True)
@@ -1796,6 +1803,71 @@ class _PostCommitOutcomeUncertain(OpError):
         )
 
 
+class _CommittedResultLost(_PostCommitOutcomeUncertain):
+    """A retry's answer for a claim that recorded its commit after its result was lost (`committed_uncertain`).
+
+    A retry cannot recover that result, so it is told the save is stored instead of to retry again.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.remediation = "Do not send it again: it is saved, and only its reply was lost. Read the page to see it."
+
+
+class _PartialResultLost(_PostCommitOutcomeUncertain):
+    """A commit that may have left parts unapplied and whose result was lost: committed, yet no complete save.
+
+    Its `unapplied` names the parts its result left out, or is None when no result says which. That key keeps every
+    reader from taking it for a saved save (`write_intake_kept.commit_answer`), and its claim records no
+    `committed_uncertain` state, which reads as applied.
+    """
+
+    def __init__(self, unapplied: dict[str, Any] | None) -> None:
+        super().__init__()
+        if unapplied is None:
+            self.message = "the mutation committed, and its result, which names any part it did not apply, was lost"
+            self.remediation = "Do not send it again whole: read its target, then send only what it lacks."
+            fate = "Whether every part of the change was saved is not known."
+        else:
+            count, positions = unapplied["count"], ", ".join(str(at) for at in unapplied["positions"])
+            self.message = "the mutation committed only part of its work, and its exact result could not be persisted"
+            self.remediation = "Do not send it again whole: send again only the parts that were not saved."
+            fate = (f"Part of the change was saved; {count} of its parts {'was' if count == 1 else 'were'} not, "
+                    f"at {'position' if count == 1 else 'positions'} {positions} (counted from 0).")
+        # `fate` replaces the agent's "The change was saved." that a bare `committed: true` would read as.
+        self.details = {**self.details, "unapplied": unapplied, "fate": fate}
+
+
+def _lost_result_error(result: Any) -> _PostCommitOutcomeUncertain:
+    """The committed answer for a result that could not be recorded: one that names unapplied parts is no saved save."""
+    unapplied = _unapplied_of(result)
+    return _PostCommitOutcomeUncertain() if unapplied is None else _PartialResultLost(unapplied)
+
+
+@contextmanager
+def parts_unconfirmed() -> Iterator[None]:
+    """Run a leaf that can commit some of its parts and not others, such as a batch that skips rejected rows.
+
+    A failure after its commit loses the result that names the parts it left out, so it is raised as a commit whose
+    parts are unconfirmed (`_PartialResultLost`), never as a saved one.
+    """
+    try:
+        yield
+    except _PartialResultLost:
+        raise
+    except Exception as error:
+        if _ACTIVE_MUTATION_COMMITTED.get() and (
+            isinstance(error, _PostCommitOutcomeUncertain) or getattr(error, "committed", None) is not True
+        ):
+            raise _PartialResultLost(None) from error
+        raise
+
+
+def result_lost(error: BaseException) -> bool:
+    """Whether `error` is a retry's answer for a save that committed and whose result no retry can recover."""
+    return isinstance(error, _CommittedResultLost)
+
+
 def post_leaf_refusal(error: BaseException) -> BaseException:
     """Report a refusal raised after a write-capable leaf returned as an unknown outcome.
 
@@ -2367,6 +2439,22 @@ class LeaseConfig:
                 "EVERMATTER_WRITER_LEASE_REPLICA_ID are required when coordination is enabled"
             )
         return config
+
+
+#: The variables that make a process a lease holder or an operator. A child process that must not hold the
+#: lease starts without them: with its parent's replica id it would share the parent's token (equal holders
+#: share one grant), so both would hold. The state directory is a placement, not authority, so it stays.
+_LEASE_AUTHORITY_PREFIXES = ("EVERMATTER_WRITER_LEASE_", "EVERMATTER_LEASE_COORDINATOR_")
+_LEASE_PLACEMENT = "EVERMATTER_WRITER_LEASE_STATE_DIR"
+
+
+def without_lease_authority(env: Mapping[str, str]) -> dict[str, str]:
+    """A copy of ``env`` that holds no writer-lease or coordinator credential, for a child process."""
+    return {
+        name: value
+        for name, value in env.items()
+        if name == _LEASE_PLACEMENT or not name.startswith(_LEASE_AUTHORITY_PREFIXES)
+    }
 
 
 def _positive_float(values: Mapping[str, str], name: str, default: float) -> float:
@@ -3191,6 +3279,7 @@ class LeaseCoordinatorClient:
             slots=_PASSIVE_COORDINATOR_READ, wait_for_slot=check.wait_for_coordinator_slot,
         )
 
+    @call_spans.timed("coordinator.request")
     def _request_json(
         self,
         method: str,
@@ -3332,6 +3421,28 @@ def _mutation_outcome_unknown_error() -> OpError:
         "Verify whether the mutation landed and reconcile before submitting any new mutation; "
         "retries with this identity will remain fail-closed.",
         details={"status": "uncertain", "committed": None, "abandoned": True},
+    )
+
+
+def _lost_terminal_error(proven: bool, result: Any) -> OpError:
+    """The answer when the completed terminal of a result that the canonical row keeps could not be recorded.
+
+    Committed only on a proven commit, and saved only when the result names no part it left out.
+    """
+    return _lost_result_error(result) if proven else _unobserved_commit_error(resumable=True)
+
+
+def _unobserved_commit_error(*, resumable: bool = False) -> OpError:
+    """A live call whose outcome could not be recorded and whose commit was not observed: unsure stays unsure.
+
+    `resumable`: the canonical row keeps the result, so a retry with the same identity returns it.
+    """
+    return OpError(
+        "MUTATION_OUTCOME_UNKNOWN",
+        "this mutation's outcome could not be recorded, and no commit of it was observed",
+        "Send it again with the same identity: that retry returns its recorded result. Do not use a new identity."
+        if resumable else None,
+        details={"status": "uncertain", "committed": None},
     )
 
 
@@ -4011,7 +4122,10 @@ class IdempotencyStore:
         if read_only:
             return sqlite3.connect(f"{self.path.absolute().as_uri()}?mode=ro", uri=True, timeout=timeout,
                                    factory=_ClosingConnection)
-        conn = sqlite3.connect(self.path, timeout=timeout, factory=_ClosingConnection)
+        # Each request opens and closes these connections, so closing one must not checkpoint the WAL.
+        conn = sidecar_store.skip_checkpoint_on_close(
+            sqlite3.connect(self.path, timeout=timeout, factory=_ClosingConnection), self.path,
+        )
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             if os.name == "nt":
@@ -4196,17 +4310,12 @@ class IdempotencyStore:
                     try:
                         self._persist_completed_from_canonical(key, digest, terminal_result)
                     except Exception as storage_error:
-                        raise _PostCommitOutcomeUncertain() from storage_error
+                        # The canonical row still holds this unknown terminal, so every retry answers it.
+                        raise _mutation_outcome_unknown_error() from storage_error
                     self._notify_waiters()
                     self._after_terminal_persisted()
                     raise _mutation_outcome_unknown_error()
                 if isinstance(terminal_result, _CanonicalCommittedFailure):
-                    try:
-                        self._persist_committed_failure(key, digest, terminal_result.payload)
-                    except Exception as storage_error:
-                        raise _PostCommitOutcomeUncertain() from storage_error
-                    self._notify_waiters()
-                    self._after_terminal_persisted()
                     # The persisted terminal must carry the proof. Resuming
                     # follow-up work cannot confirm an older requested write.
                     requested_commit = (
@@ -4214,6 +4323,15 @@ class IdempotencyStore:
                         and isinstance(stored.result, Mapping)
                         and stored.result.get("committed") is True
                     )
+                    try:
+                        self._persist_committed_failure(key, digest, terminal_result.payload)
+                    except Exception as storage_error:
+                        # The canonical row keeps this committed failure, so a retry answers it too.
+                        raise _CachedCommittedFailure(
+                            terminal_result.payload, requested_commit=requested_commit
+                        ) from storage_error
+                    self._notify_waiters()
+                    self._after_terminal_persisted()
                     raise _CachedCommittedFailure(terminal_result.payload, requested_commit=requested_commit)
                 try:
                     terminal_result = self._persist_completed_from_canonical(
@@ -4222,8 +4340,11 @@ class IdempotencyStore:
                 except Exception as storage_error:
                     # The canonical row remains the exact retry anchor. Never
                     # let a SQLite hiccup send an already committed leaf back
-                    # through the execution path.
-                    raise _PostCommitOutcomeUncertain() from storage_error
+                    # through the execution path. This call ran no leaf, so only
+                    # the resumed terminal itself can prove a commit.
+                    raise _lost_terminal_error(
+                        self._commit_proven(None, None, digest, None, terminal_result), terminal_result
+                    ) from storage_error
                 self._notify_waiters()
                 self._after_terminal_persisted()
                 # The leaf did not run in this call: the original call, or the one that died after
@@ -4257,7 +4378,14 @@ class IdempotencyStore:
                     except Exception as operation_error:
                         if isinstance(operation_error, _PostCommitOutcomeUncertain):
                             leaf_returned = True
-                            raise
+                            # The error's own `committed` is no proof: some raisers fire before or without a commit.
+                            if self._commit_proven(commit_observed, commit_evidence, digest, attempt):
+                                self._persist_committed_uncertain(
+                                    key, digest, attempt, commit_evidence, operation_error,
+                                    reconciled=reconcile_abandoned,
+                                )
+                                raise
+                            raise _unobserved_commit_error() from operation_error
                         committed_failure = _committed_failure_payload(operation_error)
                         if committed_failure is None:
                             raise
@@ -4301,9 +4429,14 @@ class IdempotencyStore:
                             canonical_result = published_result
                             result = canonical_result.result if committed_handoff else canonical_result
                     except Exception as storage_error:
-                        if self._exact_evidence(commit_evidence, digest, attempt):
-                            raise _PostCommitOutcomeUncertain() from storage_error
-                        raise _PostCommitOutcomeUncertain() from storage_error
+                        if self._commit_proven(commit_observed, commit_evidence, digest, attempt, result):
+                            lost = _lost_result_error(result)
+                            self._persist_committed_uncertain(
+                                key, digest, attempt, commit_evidence, lost, reconciled=reconcile_abandoned,
+                            )
+                            raise lost from storage_error
+                        # Nothing proves a commit, so the claim stays `executing` for the sweep's evidence check.
+                        raise _unobserved_commit_error() from storage_error
                     canonical_persisted = True
                     self._notify_waiters()
             # The attempt lock is released only after the canonical handoff;
@@ -4357,7 +4490,11 @@ class IdempotencyStore:
                     key, digest, terminal_result
                 )
             except Exception as storage_error:
-                raise _PostCommitOutcomeUncertain() from storage_error
+                # The canonical row keeps the result, so a retry resumes it; only a proven commit answers committed.
+                raise _lost_terminal_error(
+                    self._commit_proven(commit_observed, commit_evidence, digest, attempt, terminal_result),
+                    terminal_result,
+                ) from storage_error
             self._notify_waiters()
             self._after_terminal_persisted()
             if after_terminal_acknowledgement is None:
@@ -4555,15 +4692,17 @@ class IdempotencyStore:
             return False
         return not _probe_owner_liveness(self.state_dir, owner)
 
-    def dead_redeem_claim(self, key: str, commit_evidence: Any) -> str:
-        """How the claim `key` of a redeem whose process is gone stands, without running anything.
+    def dead_redeem_claim(self, key: str, commit_evidence: Any) -> tuple[str, Any]:
+        """How the claim `key` of a redeem whose process is gone stands, without running anything, and its evidence.
 
-        "missing" when no claim exists, "open" while its owner may still run it, "applied" after a
-        complete save, "uncommitted" after a known no-write, and "unknown" otherwise. An open claim
-        whose owner is gone first takes the retry path's transition (`_abandon_if_dead`).
+        "missing" when no claim exists, "open" while its owner may still run it, "applied" after a complete save
+        or a commit whose result was lost, "partial" after a save that left parts unapplied, "uncommitted" after a
+        known no-write, and "unknown" otherwise. The evidence is the stored public reply for "applied" and
+        "partial", the stored refusal for a refused "uncommitted", else `None`. An open claim whose owner is gone
+        first takes the retry path's transition (`_abandon_if_dead`).
         """
         if not self.path.exists():
-            return "missing"
+            return "missing", None
         now = self.clock()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -4575,26 +4714,32 @@ class IdempotencyStore:
             if row is not None:
                 row = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
         if row is None:
-            return "missing"
+            return "missing", None
         try:
             disposition, stored = self._decode_disposition(
                 row, row[0], commit_evidence=commit_evidence
             )
         except Exception:  # noqa: BLE001 - an unreadable terminal is an outcome nobody knows
-            return "unknown"
+            return "unknown", None
         if disposition == "pending":
-            return "open"
+            return "open", None
+        if disposition == "committed_uncertain":
+            return "applied", None
+        if disposition == "refused":
+            return "uncommitted", stored
         if disposition in {"completed", "canonical_resume"}:  # nosemgrep: ep-word-membership -- closed claim dispositions
             if isinstance(stored, _CanonicalResume):
                 if getattr(stored.evidence, "canonical_disposition", None) == "success":
-                    return "applied"
+                    return "applied", None
             else:
                 effect = _write_effect(stored)
                 if effect is WriteEffect.COMPLETE:
-                    return "applied"
+                    return "applied", project_terminal(stored)
+                if effect is WriteEffect.PARTIAL:
+                    return "partial", project_terminal(stored)
                 if effect is WriteEffect.NO_WRITE:
-                    return "uncommitted"
-        return "unknown"
+                    return "uncommitted", None
+        return "unknown", None
 
     def dead_claims_with_input(
         self, receipt_root: str, *, limit: int,
@@ -4954,7 +5099,7 @@ class IdempotencyStore:
         if state == "committed_uncertain":
             if row[2] is not None:
                 raise self._reconciliation_error("cached committed mutation state")
-            return "committed_uncertain", _PostCommitOutcomeUncertain()
+            return "committed_uncertain", _CommittedResultLost()
         if state == "graph_pending":
             # A migration race must never turn an unvalidated legacy row into
             # permission to deserialize and resume derived work.
@@ -5282,6 +5427,35 @@ class IdempotencyStore:
                 )
         _log_mutation_event("terminal", receipt=_receipt_tag(key))
 
+    def _persist_committed_uncertain(
+        self, key: str, digest: str, attempt: _ExecutionAttempt, commit_evidence: Any,
+        answer: _PostCommitOutcomeUncertain, *, reconciled: bool = False,
+    ) -> None:
+        """Record that the leaf committed and then lost its result, so a retry or a sweep reads it as saved.
+
+        Call it only after `_commit_proven`, with the call's own `answer`. Left `executing`, the claim read as outcome
+        unknown once its owner was gone. A claim whose exact commit receipt exists stays as it is: the retry path
+        resumes it from that receipt, with its result. So does the claim of a run whose retry reconciles it
+        (`reconciled`): the retry runs it again to finish, which this record would refuse. So does a commit that may
+        have left parts unapplied (`_PartialResultLost`): this state keeps no result to name them. Never raises.
+        """
+        if reconciled or isinstance(answer, _PartialResultLost):
+            return
+        try:
+            if self._exact_evidence(commit_evidence, digest, attempt):
+                return
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE mutations SET state = 'committed_uncertain', result = NULL, owner = NULL, "
+                    "arguments = NULL, receipt_root = NULL, updated_at = ? "
+                    "WHERE key = ? AND digest = ? AND state = 'executing' AND attempt_id = ?",
+                    (self.clock(), key, digest, attempt.attempt_id),
+                )
+        except Exception:  # noqa: BLE001 - the raise that follows still reports the commit
+            logger.warning("could not record a committed mutation whose result was lost", exc_info=True)
+            return
+        self._notify_waiters()
+
     @staticmethod
     def _keep_unsettled_refusal(hear: Callable[[Exception], None] | None, error: Exception) -> None:
         """Hand an uncommitted refusal to the keeper before its claim is deleted; the keeper never raises."""
@@ -5409,6 +5583,25 @@ class IdempotencyStore:
         self, commit_evidence: Any, digest: str, attempt: _ExecutionAttempt
     ) -> bool:
         return bool(self._read_exact_evidence(commit_evidence, digest, attempt))
+
+    def _commit_proven(
+        self, commit_observed: Callable[[], bool] | None, commit_evidence: Any, digest: str,
+        attempt: _ExecutionAttempt | None, result: Any = None,
+    ) -> bool:
+        """Whether a commit is proven: the call observed it, its exact receipt exists, or its terminal says it wrote.
+
+        A committed terminal is built only on an observed commit. A proof that cannot be read is no proof, so the
+        caller answers outcome unknown instead of an internal fault.
+        """
+        try:
+            if _write_effect(result) in (WriteEffect.COMPLETE, WriteEffect.PARTIAL):
+                return True
+            if commit_observed is not None and commit_observed():
+                return True
+            return attempt is not None and self._exact_evidence(commit_evidence, digest, attempt)
+        except Exception:  # noqa: BLE001 - see the docstring
+            logger.warning("could not read a mutation's commit proof", exc_info=True)
+            return False
 
     def _notify_waiters(self) -> None:
         with self._condition:
@@ -7475,6 +7668,7 @@ class LeaseManager:
                 return carry_result(terminal, attach_vocabulary_evidence(terminal, context))
 
             gate_context = None
+            leaf_result: Any = None
             post_terminal_token = _ACTIVE_POST_TERMINAL_FANOUT.set(post_terminal_fanout)
             housekeeping_token = _ACTIVE_POST_TERMINAL_HOUSEKEEPING.set(
                 post_terminal_housekeeping
@@ -7572,7 +7766,8 @@ class LeaseManager:
                         "terminal is committed-uncertain (%s)",
                         _content_free_cause(error, stage="post_commit_leaf"),
                     )
-                    raise _PostCommitOutcomeUncertain() from error
+                    # A leaf that returned before this raise keeps naming the parts it left out.
+                    raise _lost_result_error(leaf_result) from error
                 raise
             finally:
                 commit_state["observed"] = _ACTIVE_MUTATION_COMMITTED.get()
@@ -7869,11 +8064,9 @@ class LeaseManager:
                 projection["result_sha256"] = _receipt_result_sha256(result)
                 if not projection:
                     projection = {"status": "committed", "mutated": True}
-                redeeming = write_intake._REDEEM.get()  # noqa: SLF001 - the intake owns the redeem claim
-                if (redeeming is not None and redeeming.claim == key and redeeming.vault_root == root
-                        and _write_effect(result) is WriteEffect.PARTIAL):
-                    # The portable receipt omits the unapplied parts. Its signed disposition
-                    # must not let recovery mistake a partial redeem for a completed save.
+                if _write_effect(result) is WriteEffect.PARTIAL:
+                    # The portable receipt omits the unapplied parts. Its signed disposition must not let
+                    # a retry or a recovery that resumes from it alone mistake a partial save for a complete one.
                     canonical_disposition = "committed_failure"
                 evidence = graph_sync.GraphCommitReceipt.create(
                     idempotency_key_digest=receipt_key_digest or "0" * 64,
@@ -7901,7 +8094,7 @@ class LeaseManager:
                     "committed-uncertain (%s)",
                     _content_free_cause(error, stage="graph_commit_evidence"),
                 )
-                raise _PostCommitOutcomeUncertain() from error
+                raise _lost_result_error(result) from error
 
         exact_commit_evidence = partial(
             self.exact_commit_evidence, receipt_vault_root, receipt_key_digest)
@@ -8582,7 +8775,11 @@ class LeaseManager:
             redeeming.effect = effect
         if not worker_terminal:
             return present(result)
-        committed = effect in (WriteEffect.COMPLETE, WriteEffect.PARTIAL)
+        committed = (
+            True if effect in (WriteEffect.COMPLETE, WriteEffect.PARTIAL)
+            else False if effect is WriteEffect.NO_WRITE
+            else None
+        )
         canonical_request = result.get("request_id") if committed else None
         advice = write_advice.current(injected[0])
         deferred = None
@@ -9341,29 +9538,51 @@ class LeaseManager:
                 self._last_renew_monotonic = time.monotonic()
                 self._record_lease_op("renew", "granted")
 
-    def _release_unadmitted_store(self, token, *, closing):
+    def _release_unadmitted_store(self, token, *, closing, deadline=None, cancelled=None):
         """A token with no store commits to publish has no head to flush and must not hold the lease.
 
         Releasing without a head keeps the coordinator's recorded head, so the host
         that owns those commits can take the lease back for every write.
+        An idle handoff tries once, because its next tick retries. A close retries until its
+        deadline: the service's own store thread can be holding the boundary for a views tick
+        or a takeover step, and one try would leave the close pending.
         """
+        while True:
+            retry = closing and deadline is not None
+            wait = max(0, min(0.25, deadline - time.monotonic())) if retry else 0
+            # A refused try is expected while the store thread finishes; only the close's outcome
+            # is reported, so the retries do not log a busy refusal each.
+            with mutation_lock.absorbing_busy() if retry else nullcontext():
+                released = self._try_release_unadmitted_store(token, closing=closing, wait=wait)
+            if released is not None:
+                return released
+            if (not retry or time.monotonic() >= deadline
+                    or (cancelled is not None and cancelled())):
+                return False
+            with self._store_condition:
+                self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
+
+    def _try_release_unadmitted_store(self, token, *, closing, wait):
+        """Release once: True when released, False when the token moved on, None when busy."""
         runtime = self._collection_store
         with ExitStack() as boundary:
             try:
                 boundary.enter_context(self._mutation_coordinator_for(runtime.root).hold(
-                    timeout_seconds=0, operation="collection_store_release",
+                    timeout_seconds=wait, operation="collection_store_release",
                 ))
             except OpError as error:
                 if error.code != "MUTATION_BUSY":
                     raise
-                return False
+                return None
             if not boundary.enter_context(self._replica_grant_claim(exclusive=True)):
-                return False
+                return None
             boundary.enter_context(self._report_lock)
             with self._lock:
-                if (self._fencing_token != token or self._store_handoff or self._store_borrowers
-                        or self._active_mutations or not runtime._retire_handle()):
+                if self._fencing_token != token:
                     return False
+                if (self._store_handoff or self._store_borrowers
+                        or self._active_mutations or not runtime._retire_handle()):
+                    return None
                 self._fencing_token = None
                 self._expires_at = None
                 self._store_closed = closing
@@ -9382,7 +9601,8 @@ class LeaseManager:
         runtime = self._collection_store
         if not runtime.reporting_ready(token):
             if release and self.config.enabled and runtime.releases_without_head(token):
-                return self._release_unadmitted_store(token, closing=closing)
+                return self._release_unadmitted_store(token, closing=closing, deadline=deadline,
+                                                      cancelled=cancelled)
             return False
         started = time.monotonic()
         with self._store_condition:
@@ -10504,7 +10724,8 @@ class _DeferredAdvice:
 @dataclass(frozen=True)
 class _WorkerTerminal:
     present: Callable[[], Any]
-    committed: bool
+    #: True once a commit landed, False when the leaf wrote nothing, None when its result cannot tell.
+    committed: bool | None
     advisory_ref: str | None
     canonical_request_id: str
     advice: _DeferredAdvice | None = None
@@ -10832,14 +11053,24 @@ def _worker_write_reply(
     def unavailable_reason(failure):
         return failure.reason if isinstance(failure, TerminalReadUnavailable) else None
 
-    def withheld(failure, *, committed, advisory_ref=None, canonical_request_id=request_id):
+    def withheld(failure, *, committed, advisory_ref=None, canonical_request_id=request_id, nothing_to_keep=False):
         reason = (
             failure.reason
             if isinstance(failure, TerminalReadUnavailable)
             else "terminal_filter_failed"
         )
-        mark = {"state": "unavailable", "reason": reason}
-        details = {"request_id": request_id, "withheld": mark}
+        fallback = getattr(failure, "fallback", None) if isinstance(failure, TerminalReadUnavailable) else None
+        # The type name and error code only: an exception's message may carry page content. The code tells
+        # apart the causes that `terminal_filter_failed` gathers (a filter fault, a rollback after the open,
+        # an admission error).
+        logger.warning(
+            "write reply withheld: reason=%s fallback=%s error=%s code=%s",
+            reason, fallback or "none", type(failure).__name__, getattr(failure, "code", None) or "none",
+        )
+        details = {"request_id": request_id, "withheld": {"state": "unavailable", "reason": reason}}
+        if fallback:
+            # A diagnostic for the live reply only; the mark, the stored outcome and a replay keep the reason alone.
+            details["diagnostics"] = {"terminal_fallback": fallback}
         if committed is True:
             reply = {**details, "committed": True}
             try:
@@ -10848,7 +11079,7 @@ def _worker_write_reply(
                 logger.warning(
                     "committed terminal withheld record unavailable (%s)", type(error).__name__
                 )
-                reply["diagnostics"] = {"withheld_record": "unavailable"}
+                reply["diagnostics"] = {**reply.get("diagnostics", {}), "withheld_record": "unavailable"}
             if (
                 isinstance(advisory_ref, str)
                 and len(advisory_ref) <= 256
@@ -10859,8 +11090,12 @@ def _worker_write_reply(
             return reply
         if committed is False:
             # The store could not release the refusal and nothing committed: a retry is safe.
-            refusal = store_connection.busy("the store could not release this write's refusal")
+            refusal = store_connection.busy("the store could not release this write's reply; nothing was saved")
             refusal.details.update(details)
+            if nothing_to_keep:
+                # A leaf that wrote nothing leaves no input to save, and a resend of it writes nothing, so a kept
+                # row would never settle (`write_intake_kept._keep_exit`). Off the details, like `store_admission`.
+                refusal.nothing_to_keep = True
             raise refusal from None
         raise OpError(
             "MUTATION_ACKNOWLEDGEMENT_PENDING", "the store could not release this write's outcome",
@@ -10931,10 +11166,15 @@ def _worker_write_reply(
             advised = advice.merged(
                 with_due=False, mark=unavailable_reason(failure) or "terminal_filter_failed"
             )
-        if isinstance(terminal, _WorkerTerminal) and terminal.committed:
-            return withheld(failure, committed=True, advisory_ref=terminal.advisory_ref,
-                            canonical_request_id=terminal.canonical_request_id)
-        return withheld(failure, committed=None)
+        if not isinstance(terminal, _WorkerTerminal):
+            return withheld(failure, committed=None)
+        committed = terminal.committed
+        if committed is False and not isinstance(failure, TerminalReadUnavailable):
+            # Only a reply the store would not release says retry. A filter fault, a rollback after the open or a
+            # budget cut keeps the content-free pending answer: a raised fault may carry page text.
+            committed = None
+        return withheld(failure, committed=committed, advisory_ref=terminal.advisory_ref,
+                        canonical_request_id=terminal.canonical_request_id, nothing_to_keep=committed is False)
     finally:
         if deferred is not None and deferred.key is not None and advised is not None:
             # The outcome lives in the state directory, not in the store, so the attach needs no
@@ -11020,6 +11260,9 @@ def invoke_command(
         # future read representation.
         selector_error = error
         read_only = False
+    # A write that goes outside the writer (a redeemed save, a transfer cancel) is counted read-only here, but its
+    # reply must keep the unbounded census walk: a cut would hide a committed outcome behind the audit refusal.
+    census_walk_bounded = read_only and not invocation_writes_outside_writer(command, kwargs)
 
     active_surface = capabilities_module.current_active_surface()
     request_bound_surface = (
@@ -11244,7 +11487,7 @@ def invoke_command(
     # that touched withheld items before failing.
     from . import access, published_admission
     from .collection_store import preview as store_preview
-    from .governance import companions, lifecycle, policy
+    from .governance import artifact_census, companions, lifecycle, policy
     from .governance.authorization_request import (
         current_records_release,
         records_snapshot_principal,
@@ -11411,6 +11654,8 @@ def invoke_command(
                 # The terminal filter asks the store live rather than replaying the body's verdict.
                 with (
                     call_spans.span("command.terminal_filter"), published_admission.deciding(own=True),
+                    # A cold census walk stops at the deadline here, where the cut becomes the fixed refusal below.
+                    artifact_census.walks_within_request_budget() if census_walk_bounded else nullcontext(),
                     exact_report_paths(retained_report.exact_paths) if retained_report is not None else nullcontext(),
                     held_report_evidence(retained_report.held_evidence)
                     if retained_report is not None else nullcontext(),
@@ -11468,7 +11713,12 @@ def invoke_command(
                         try:
                             if error_checkpoint is not None:
                                 error_checkpoint()
-                            with call_spans.span("command.terminal_filter"):
+                            # A fatal signal runs with no checkpoint by design, so only an Exception may meet the cut.
+                            bounded = census_walk_bounded and isinstance(error, Exception)
+                            with (
+                                call_spans.span("command.terminal_filter"),
+                                artifact_census.walks_within_request_budget() if bounded else nullcontext(),
+                            ):
                                 postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
                             if error_checkpoint is not None:
                                 error_checkpoint()

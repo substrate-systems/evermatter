@@ -243,7 +243,7 @@ def test_upgrade_stages_immutable_release_before_sending_target(tmp_path: Path) 
     fake_uv.chmod(0o700)
     result = _operator(
         tmp_path,
-        "--package-version", "0.2.0", "--profile", "lean",
+        "--package-version", "0.2.0", "--profile", "lean", "--decline-store-migration",
         env={"FAKE_UV_TRACE": str(trace), "EVERMATTER_UV": str(fake_uv)},
     )
     thread.join(3)
@@ -255,6 +255,7 @@ def test_upgrade_stages_immutable_release_before_sending_target(tmp_path: Path) 
     # The staged target carries its state-migration declaration, so the
     # supervisor can skip the offline migrator when nothing changed.
     assert target["state_descriptors"] == ["claims-store"]
+    assert requests[1]["decline_store_migration"] is True
     assert json.loads(result.stdout)["active"] == {**target, "stop_reservation_protocol": 1}
     assert "pip install" in trace.read_text(encoding="utf-8")
     assert str(tmp_path / "launcher") not in trace.read_text(encoding="utf-8").splitlines()[-1]
@@ -297,6 +298,129 @@ def test_upgrade_result_carries_a_hook_refresh_report_without_failing(tmp_path: 
         "skipped_profiles": 0,
         "success": True,
     }
+
+
+def _fake_clock(monkeypatch: pytest.MonkeyPatch, module) -> list[float]:
+    """One clock for the operator's monotonic deadline and the record's wall time."""
+    now = [1_000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(module.time, "time", lambda: now[0])
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(module.time, "sleep", sleep)
+    return now
+
+
+def _migrating_status(transition: str, started_at: float, *, expected: float = 290.0, bound: float = 3600.0) -> dict:
+    return {
+        "ok": True,
+        "phase": "upgrading",
+        "pending": {
+            "transition": transition,
+            "phase": "migrating",
+            "store_migration": {
+                "expected_seconds": expected,
+                "bound_seconds": bound,
+                "started_at": started_at,
+            },
+        },
+    }
+
+
+def test_operator_waits_out_a_store_migration_within_its_stated_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from evermatter import service_upgrade
+
+    _fake_clock(monkeypatch, service_upgrade)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda: 10.0)
+    target = {"python": sys.executable, "version": "9.9.9"}
+    transition = "store-transition"
+    polls = 0
+
+    def control(_runtime_dir, _request):
+        nonlocal polls
+        polls += 1
+        if polls < 5:
+            return _migrating_status(transition, 1_000.0, bound=30.0)
+        return {
+            "ok": True,
+            "phase": "ready",
+            "active": dict(target),
+            "last_transition": {"transition": transition, "ok": True, "active": dict(target)},
+        }
+
+    monkeypatch.setattr(service_upgrade, "control", control)
+    result = service_upgrade._wait_for_target(
+        tmp_path, target, {"accepted": True, "transition": transition}, interval=5.0
+    )
+
+    assert result["active"] == target
+    assert polls == 5
+
+
+def test_operator_reports_store_migration_progress_on_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from evermatter import service_upgrade
+
+    _fake_clock(monkeypatch, service_upgrade)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda: 10.0)
+    target = {"python": sys.executable, "version": "9.9.9"}
+    transition = "store-transition"
+    polls = 0
+
+    def control(_runtime_dir, _request):
+        nonlocal polls
+        polls += 1
+        if polls < 3:
+            return _migrating_status(transition, 1_000.0, expected=290.0, bound=3600.0)
+        return {
+            "ok": True,
+            "phase": "ready",
+            "active": dict(target),
+            "last_transition": {"transition": transition, "ok": True, "active": dict(target)},
+        }
+
+    monkeypatch.setattr(service_upgrade, "control", control)
+    service_upgrade._wait_for_target(
+        tmp_path, target, {"accepted": True, "transition": transition}, interval=5.0, progress_interval=0.0
+    )
+
+    lines = capsys.readouterr().err.splitlines()
+    assert any(
+        "migrating the vault to store mode" in line
+        and "estimated 290" in line
+        and "upper bound 3600" in line
+        for line in lines
+    )
+
+
+def test_operator_timeout_after_the_store_migration_bound_names_status_and_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from evermatter import service_upgrade
+
+    _fake_clock(monkeypatch, service_upgrade)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda: 10.0)
+    monkeypatch.setattr("evermatter.service_manager.cold_start_window", lambda: 1.0)
+    target = {"python": sys.executable, "version": "9.9.9"}
+    transition = "store-transition"
+
+    monkeypatch.setattr(
+        service_upgrade, "control", lambda _runtime_dir, _request: _migrating_status(transition, 1_000.0, bound=12.0)
+    )
+    with pytest.raises(RuntimeError) as caught:
+        service_upgrade._wait_for_target(
+            tmp_path, target, {"accepted": True, "transition": transition}, interval=20.0
+        )
+
+    message = str(caught.value)
+    assert "store migration may still be running" in message
+    assert "--status" in message
+    assert "--resume" in message
 
 
 def test_unexpected_hook_refresh_failure_is_scrubbed_and_persisted(

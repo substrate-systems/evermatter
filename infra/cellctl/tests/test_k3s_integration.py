@@ -3942,6 +3942,8 @@ def cellctl_image(k3s: K3sCluster, tmp_path_factory: pytest.TempPathFactory) -> 
         *((CELLCTL_ROOT / name, staged / "cellctl" / name) for name in ("Dockerfile", "pyproject.toml", "uv.lock", "src/cellctl")),
         (REPO_ROOT / "LICENSE", staged / "repository" / "LICENSE"),
         (REPO_ROOT / "infra/key-custodian/src/keycustodian", staged / "repository" / "infra/key-custodian/src/keycustodian"),
+        (REPO_ROOT / "src/evermatter/vocabulary/packs/core/link-providers.yaml",
+         staged / "repository" / "src/evermatter/vocabulary/packs/core/link-providers.yaml"),
     ):
         target.parent.mkdir(parents=True, exist_ok=True)
         if source.is_dir():
@@ -4814,11 +4816,14 @@ def test_catalogue_build_admission_denies_placement_and_volume_forgery(k3s: K3sC
         assert denied.returncode != 0 and "exomem-cellctl-scope" in denied.stderr, (described, denied.stderr)
 
 
-def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sCluster) -> None:
-    """The native policy must admit each operation while refusing a changed pod shape."""
+# A cell on an unmapped image gets EXOMEM_ names; one on settings release S1 or later gets EVERMATTER_ names.
+@pytest.mark.parametrize("release", [None, "v0.206.0"])
+def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sCluster, release: str | None) -> None:
+    """The native policy must admit each operation while refusing a changed pod shape, under either prefix."""
     from cellctl.export_layout import MAX_PARTS
     from cellctl.imports import ImportRow
     from cellctl.manifests import (
+        STORE_MIGRATION_ENV,
         ResourceSettings,
         render_backup_job,
         render_catalogue_build_job,
@@ -4839,6 +4844,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     bucket = "cell-backups"
     staging_bucket = "cell-staging"
     cell_id, ordinary_cell_id, registration_cell_id = _cell_id(), _cell_id(), _cell_id()
+    session_cell_id = _cell_id()
     registration_url = (
         "https://exomem-protected-executor.exomem-protected-executor.svc:8770/internal/v1/import-recipient/register"
     )
@@ -4869,6 +4875,9 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         "--set-string", "cellctl.b2Endpoint=https://older-backup.example",
         "--set-string", "cellctl.b2BucketName=older-backups",
         "--set-json", _cell_repositories(STANDIN_REPOSITORY),
+        "--set-json", f"cloudGateway.uploadCellIds={json.dumps([session_cell_id])}",
+        "--set-json", f'cloudGateway.uploadSessions={{"cellIds":["{session_cell_id}"],"maxGiB":4}}',
+        "--set", "traefik.ports.websecure.transport.respondingTimeouts.readTimeout=900s",
     )
     documents = _render_platform("templates/cellctl.yaml", settings=settings)
     _apply_server_side(k3s.name, [doc for doc in documents if doc["kind"] != "Deployment"])
@@ -4880,6 +4889,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     image = STANDIN_REPOSITORY + "@sha256:" + "a" * 64
     spec = CellManifestSpec(
         cell_id, image, 0, False, hold_kind="backup", hold_started_at=now.isoformat(),
+        image_releases={image.rsplit("@", 1)[1]: release} if release else {},
         enforce_pod_templates=True, proof_public_key=proof_key, grant_public_key=grant_key,
         object_store_endpoint=endpoint, object_store_bucket=staging_bucket,
         faces_hosted=True, model_env=model_env,
@@ -4891,15 +4901,18 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     registration_spec = replace(ordinary_spec, cell_id=registration_cell_id,
                                 import_registration_url=registration_url,
                                 protected_executor_namespace=env["CELLCTL_PROTECTED_EXECUTOR_NAMESPACE"])
+    # The chart pins an upload cell's upload key to the proof key; the cap is maxGiB in bytes.
+    session_spec = replace(ordinary_spec, cell_id=session_cell_id, upload_public_key=proof_key,
+                           upload_session_max_bytes=4 * 2**30)
     registration_namespace = render_namespace(registration_spec)
     registration_namespace["metadata"]["labels"]["exomem.io/import-registration"] = "true"
     *registration_baseline, registration_egress = render_network_policies(registration_spec)
     _apply_server_side(k3s.name, [
-        render_namespace(spec), render_namespace(ordinary_spec), registration_namespace,
+        render_namespace(spec), render_namespace(ordinary_spec), registration_namespace, render_namespace(session_spec),
         {"apiVersion": "v1", "kind": "ServiceAccount",
          "metadata": {"name": "exomem-import-serving", "namespace": registration_spec.namespace},
          "automountServiceAccountToken": False},
-        *render_network_policies(spec), *render_network_policies(ordinary_spec),
+        *render_network_policies(spec), *render_network_policies(ordinary_spec), *render_network_policies(session_spec),
         *registration_baseline,
     ])
     controller = "--as=system:serviceaccount:exomem-cloud:cellctl"
@@ -4910,6 +4923,9 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
 
     backup = render_backup_job(spec, bucket_name=bucket, endpoint=endpoint, retention="none",
                                backup_endpoint=endpoint, backup_bucket=bucket)
+    # hosted-tenant-cell: a store migration's tagged pre-upgrade backup.
+    restore_point = render_backup_job(spec, bucket_name=bucket, endpoint=endpoint, retention="restore-point",
+                                      backup_endpoint=endpoint, backup_bucket=bucket)
     restore = render_restore_job(spec, bucket_name=bucket, endpoint=endpoint, snapshot_id="a" * 64,
                                  backup_endpoint=endpoint, backup_bucket=bucket)
     clone = hold_job_name("cell-clone", now.isoformat())
@@ -4921,9 +4937,12 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     export_item = ExportRow(str(uuid.uuid4()), cell_id, "requested", now,
                             archive_bytes=64, archive_sha256="a" * 64, archive_version_id="example-version")
     registration_workload = render_statefulset(registration_spec)
+    session_workload = render_statefulset(session_spec)
     operations = [render_statefulset(spec), render_statefulset(ordinary_spec), registration_workload, registration_egress,
+                  session_workload,
                   render_prepare_job(spec, node=k3s.name, image=image),
-                  render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore, clone_restore,
+                  render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore_point, restore,
+                  clone_restore,
                   render_restic_verify_job(spec, bucket_name=bucket, endpoint=endpoint, **verification),
                   render_restic_verify_job(replace(spec, b2_key_id="older-key"), bucket_name="older-backups",
                                            endpoint="https://older-backup.example", **verification)]
@@ -4950,6 +4969,19 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     for operation in operations:
         result = dry_run(operation)
         assert result.returncode == 0, (operation["metadata"]["name"], result.stderr)
+
+    # Only a listed session cell may carry the session settings, only at the chart's cap, and never the switch alone:
+    # without the cap the cell serves its built-in default, which can exceed the chart's.
+    switch_only = copy.deepcopy(session_workload)
+    serving_env = switch_only["spec"]["template"]["spec"]["containers"][0]["env"]
+    serving_env[:] = [entry for entry in serving_env if not entry["name"].endswith("UPLOAD_SESSION_MAX_BYTES")]
+    for described, workload in (
+        ("a raised cap", render_statefulset(replace(session_spec, upload_session_max_bytes=8 * 2**30))),
+        ("sessions on an unlisted cell", render_statefulset(replace(ordinary_spec, upload_session_max_bytes=4 * 2**30))),
+        ("the switch without the cap", switch_only),
+    ):
+        denied = dry_run(workload)
+        assert denied.returncode != 0 and "only the serving and init environment" in denied.stderr, (described, denied.stderr)
 
     serving_manifest = copy.deepcopy(registration_workload)
     serving_manifest["spec"]["replicas"] = 1
@@ -4985,7 +5017,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
                           if mount["name"] == "import-recipient").update(subPath="token"),
          "mount overrides"),
         (lambda pod: next(entry for entry in pod["containers"][0]["env"]
-                          if entry["name"] == "EXOMEM_CLOUD_IMPORT_REGISTRATION_URL").update(
+                          if entry["name"] == spec.env_name("EXOMEM_CLOUD_IMPORT_REGISTRATION_URL")).update(
              value="https://elsewhere.invalid/internal/v1/import-recipient/register"),
          "model settings supplied by the platform"),
     ):
@@ -4993,6 +5025,32 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         edit(changed["spec"]["template"]["spec"])
         result = dry_run(changed)
         assert result.returncode != 0 and message in result.stderr, (message, result.stderr)
+
+    # hosted-tenant-cell: every rendered StatefulSet above gives cell-init the store migration key. No other
+    # container may hold it, and cell-init may take it only from its own Secret field, never as a literal.
+    key_name = spec.env_name(STORE_MIGRATION_ENV)
+    key_reference = {"name": key_name, "valueFrom": {
+        "secretKeyRef": {"name": "cell-credentials", "key": "store-migration", "optional": True}}}
+    literal_key = {"name": key_name, "value": "migrate:" + "a" * 64}
+    borrowed_key = {"name": key_name, "valueFrom": {
+        "secretKeyRef": {"name": "cell-credentials", "key": "cell-token"}}}
+    # The image reads the key under either prefix, so the prefix the pod does not use gets no Secret field either.
+    other_prefix_key = {**key_reference, "name": ("EXOMEM_" if key_name.startswith("EVERMATTER_")
+                                                  else "EVERMATTER_") + "CLOUD_STORE_MIGRATION"}
+    for containers, entry in (("containers", key_reference), ("initContainers", literal_key),
+                              ("initContainers", borrowed_key), ("initContainers", other_prefix_key)):
+        changed = copy.deepcopy(operations[1])
+        env = changed["spec"]["template"]["spec"][containers][0]["env"]
+        env[:] = [item for item in env if item["name"] != key_name] + [entry]
+        result = dry_run(changed)
+        assert result.returncode != 0 and "named Secret fields" in result.stderr, (containers, entry, result.stderr)
+    for job in (operations[-1], render_import_job(spec, import_item, PHASES[0], deadline_seconds=60,
+                                                  url="https://backup.example/import")):
+        changed = copy.deepcopy(job)
+        changed["spec"]["template"]["spec"]["containers"][0]["env"].append(key_reference)
+        result = dry_run(changed)
+        assert result.returncode != 0 and ("named Secret fields" in result.stderr
+                                           or "declared environment" in result.stderr), result.stderr
 
     premature = render_statefulset(replace(ordinary_spec, import_registration_url=registration_url))
     result = dry_run(premature)
@@ -5043,7 +5101,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     statefulset = render_statefulset(spec)
     environment = statefulset["spec"]["template"]["spec"]["containers"][0]["env"]
     uid = {
-        "name": "EXOMEM_CLOUD_SERVING_POD_UID",
+        "name": spec.env_name("EXOMEM_CLOUD_SERVING_POD_UID"),
         "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}},
     }
     environment.append(uid)
@@ -5059,13 +5117,13 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
 
     statefulset = render_statefulset(spec)
     environment = statefulset["spec"]["template"]["spec"]["containers"][0]["env"]
-    next(entry for entry in environment if entry["name"] == "EXOMEM_CLOUD_CELL")["value"] = "0"
+    next(entry for entry in environment if entry["name"] == spec.env_name("EXOMEM_CLOUD_CELL"))["value"] = "0"
     result = dry_run(statefulset)
     assert result.returncode != 0 and "must keep Cloud mode" in result.stderr, result.stderr
 
     statefulset = render_statefulset(ordinary_spec)
     environment = statefulset["spec"]["template"]["spec"]["containers"][0]["env"]
-    environment.append({"name": "EXOMEM_FACES_HOSTED", "value": "1"})
+    environment.append({"name": spec.env_name("EXOMEM_FACES_HOSTED"), "value": "1"})
     result = dry_run(statefulset)
     assert result.returncode != 0 and "model settings supplied by the platform" in result.stderr, result.stderr
 
@@ -5085,6 +5143,9 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     result = dry_run(export_pack)
     assert result.returncode == 0, result.stderr
     arbitrary_code = {"exec": {"command": ["sh", "-c", "echo arbitrary-code"]}}
+    # A reader takes a setting under either prefix, so a name under the prefix the pod does not use is no harmless extra.
+    other_cloud_cell = {"name": ("EXOMEM_" if spec.env_name("EXOMEM_CLOUD_CELL").startswith("EVERMATTER_")
+                                 else "EVERMATTER_") + "CLOUD_CELL", "value": "0"}
 
     # Every change starts from an admitted manifest and alters one independently enforced field.
     # contain-cloud-controller-compromise D3: the closed template refuses each field that runs code, adds a
@@ -5138,18 +5199,25 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         ("CA bundle on an export", export_upload,
          lambda pod, c: c["env"].append({"name": "AWS_CA_BUNDLE", "value": "/tmp/ca.pem"}),
          "declared environment and credential fields"),
+        # Cloud mode switched off under the other prefix, once per kind of pod.
+        ("other-prefix setting on the serving container", serving, lambda pod, c: c["env"].append(other_cloud_cell),
+         "serving and init environment"),
+        ("other-prefix setting on a restic Job", backup, lambda pod, c: c["env"].append(other_cloud_cell),
+         "declared environment"),
+        ("other-prefix setting on an import Job", import_job, lambda pod, c: c["env"].append(other_cloud_cell),
+         "declared environment and credential fields"),
         # Trust anchors and the cell's own identity.
         ("proof key swap", serving,
-         lambda pod, c: named(c["env"], "EXOMEM_CLOUD_PROOF_PUBLIC_KEY").update(value=_public_key_pem()),
+         lambda pod, c: named(c["env"], spec.env_name("EXOMEM_CLOUD_PROOF_PUBLIC_KEY")).update(value=_public_key_pem()),
          "operator-pinned keys"),
         ("grant key swap", import_job,
-         lambda pod, c: named(c["env"], "EXOMEM_CLOUD_GRANT_PUBLIC_KEY").update(value=_public_key_pem()),
+         lambda pod, c: named(c["env"], spec.env_name("EXOMEM_CLOUD_GRANT_PUBLIC_KEY")).update(value=_public_key_pem()),
          "operator-pinned keys"),
         ("backup anchor swap", backup,
-         lambda pod, c: named(c["env"], "EXOMEM_CLOUD_BACKUP_ENDPOINT").update(value="https://attacker.example"),
+         lambda pod, c: named(c["env"], spec.env_name("EXOMEM_CLOUD_BACKUP_ENDPOINT")).update(value="https://attacker.example"),
          "locked-store coordinates"),
         ("cell ID of another namespace", backup,
-         lambda pod, c: named(c["env"], "EXOMEM_CLOUD_CELL_ID").update(value=_cell_id()),
+         lambda pod, c: named(c["env"], spec.env_name("EXOMEM_CLOUD_CELL_ID")).update(value=_cell_id()),
          "cell ID must match its namespace"),
         # The command's one free token, then the sources behind each volume name.
         ("retention token", backup, lambda pod, c: c.update(command=[*c["command"][:7], "weekly", *c["command"][8:]]),
@@ -5720,7 +5788,7 @@ def _protected_executor(
         env = ProtectedExecutor(
             k3s=k3s, storage=import_storage, database=database, substrate_state=state,
             grant_public_key=grant_public_key, grant_signer=grant_signer, executor_ca=executor_ca,
-            executor_url=executor_env["EXOMEM_EXECUTOR_URL"],
+            executor_url=executor_env["EVERMATTER_EXECUTOR_URL"],
             cellctl_namespace=cellctl_namespace, created_namespaces=[], created_volumes=[],
             # Expected only where admission confines it: a rendered grant without rule 11 is the defect. The rule is
             # found by the API field it constrains, so rewording its message does not break the scenario.

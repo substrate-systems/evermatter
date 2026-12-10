@@ -218,7 +218,12 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
         step for step in job["steps"] if step.get("name") == "Upload refreshed test durations"
     )
     assert durations_step["uses"] == "actions/upload-artifact@v4"
-    assert durations_step["if"] == "needs.scope.outputs.full == 'true'"
+    assert durations_step["if"] == "${{ !cancelled() && needs.scope.outputs.full == 'true' }}"
+    # A shard that never finished its session still holds the baseline copy; uploading it would
+    # put cached values back as measured ones.
+    drop_step = job["steps"][job["steps"].index(durations_step) - 1]
+    assert drop_step["if"] == durations_step["if"]
+    assert 'cmp -s .test_durations.json "$EXOMEM_DURATIONS_PATH"' in drop_step["run"]
     assert durations_step["with"]["name"] == (
         f"test-durations-{tier}-py${{{{ matrix.python-version }}}}"
         "-shard-${{ matrix.shard }}"
@@ -828,10 +833,12 @@ def test_change_scope_runs_the_pull_requests_own_test_modules_in_measured_groups
 
     assert decision["docs_only"] == "false"
     assert decision["changed_tests"] == "tests/store/test_added.py tests/test_changed.py"
-    # 1400 measured seconds need two groups; the unchanged module's time does not count.
+    # 1400 measured seconds need two groups and the unmeasured added module a third; the unchanged
+    # module's time does not count.
     assert json.loads(decision["core_matrix"]) == [
-        {"python-version": "3.11", "shard": 1, "splits": 2, "selection": "changed tests 1/2"},
-        {"python-version": "3.11", "shard": 2, "splits": 2, "selection": "changed tests 2/2"},
+        {"python-version": "3.11", "shard": 1, "splits": 3, "selection": "changed tests 1/3"},
+        {"python-version": "3.11", "shard": 2, "splits": 3, "selection": "changed tests 2/3"},
+        {"python-version": "3.11", "shard": 3, "splits": 3, "selection": "changed tests 3/3"},
     ]
     assert json.loads(decision["harness_matrix"]) == []
 
@@ -972,6 +979,19 @@ def test_change_scope_builds_each_events_test_matrices(
         for entry in shards:
             # A split count above the runtime's shard count leaves groups that no job runs.
             assert entry["splits"] == sum(other["python-version"] == entry["python-version"] for other in shards)
+
+
+def test_an_unmeasured_changed_module_gets_a_group_of_its_own() -> None:
+    """Catches a new module with no recorded durations counted as free, so a slow one shares one group
+    with every other changed module and overruns the session timeout."""
+    scope = _load_change_scope()
+    durations = {"tests/test_known.py::test_a": 10.0}
+
+    measured = scope.changed_test_groups(["tests/test_known.py"], "3.11", durations, 24)
+    with_new = scope.changed_test_groups(["tests/test_known.py", "tests/test_new.py"], "3.11", durations, 24)
+
+    assert len(measured) == 1
+    assert len(with_new) == 2
 
 
 @pytest.mark.timeout(300)
@@ -1488,3 +1508,19 @@ def test_full_package_receipt_contract_has_the_required_generator_checks() -> No
         "tests/test_plugin_sync.py::test_manifest_matches_apart_from_the_version",
         "tests/test_plugin_sync.py::test_plugin_version_matches_the_selected_release",
     } <= selectors
+
+
+def test_a_pull_request_builds_arm64_for_every_image_trigger_except_python_sources() -> None:
+    """The arm64 selector keeps its own copy of the trigger paths; this keeps the two in step.
+
+    A build input added to the trigger list but not to ARM64_PATHS would skip the arm64
+    build on exactly the pull requests that can break it.
+    """
+    workflow = yaml.safe_load((ROOT / ".github/workflows/cloud-images.yml").read_text(encoding="utf-8"))
+    triggers = _triggers(workflow)["pull_request"]["paths"]
+    pick = next(step for step in workflow["jobs"]["architectures"]["steps"] if step.get("id") == "pick")
+    arm64_paths = re.compile(pick["env"]["ARM64_PATHS"])
+    for glob in triggers:
+        sample = glob.replace("**", "example/file.py")
+        is_python_source = glob == "src/**" or glob.endswith("/src/**")
+        assert bool(arm64_paths.search(sample)) is not is_python_source, glob
