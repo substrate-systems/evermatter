@@ -17,6 +17,7 @@ import binascii
 import hashlib
 import json
 import mimetypes
+import re
 import threading
 import time
 from collections import Counter, OrderedDict
@@ -257,16 +258,27 @@ def _trailer(root: Path, offer: _Offer, skill: _Skill, body: str) -> str:
     return "\n\n" + "\n".join(lines) + "\n"
 
 
+#: The characters YAML does not take raw or reads as a line break (YAML 1.2.2, sections 5.1 and 5.4; YAML 1.1 adds
+#: U+0085): a closed set the specification fixes. JSON leaves them raw, so they are escaped inside its strings.
+_YAML_UNSAFE = re.compile("[\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]")
+
+
+def _yaml_json(value: Any) -> str:
+    """A value as JSON that every YAML reader reads back unchanged. Escaping all non-ASCII would split a character
+    past U+FFFF into a surrogate pair, which libyaml refuses, so only the unsafe set is escaped."""
+    return _YAML_UNSAFE.sub(lambda match: f"\\u{ord(match.group()):04x}", json.dumps(value, ensure_ascii=False, allow_nan=False))
+
+
 def _served_frontmatter(frontmatter: dict[str, Any]) -> str:
     """The served page's frontmatter, written from the listed values, each as JSON.
 
     The client reads the served `SKILL.md` and compares its frontmatter with the list field by field, and YAML readers
     differ: a YAML 1.1 reader takes an unquoted `2026-03-14T08:30:00Z` as a date and `yes` as true, the 1.2 core
     schema takes both as text. A JSON value reads the same in all of them, so the check holds whatever the client's
-    reader. A NaN or infinite float has no JSON spelling, so it raises `ValueError`.
+    reader.
     """
-    # Keys too, and ASCII escapes: a bare `on` is a boolean to YAML 1.1, and a raw U+0085 is a line break to it.
-    lines = [f"{json.dumps(key)}: {json.dumps(value, allow_nan=False)}" for key, value in frontmatter.items()]
+    # Keys too: a bare `on` is a boolean to YAML 1.1.
+    lines = [f"{_yaml_json(key)}: {_yaml_json(value)}" for key, value in frontmatter.items()]
     return "---\n" + "\n".join(lines) + "\n---\n"
 
 
@@ -298,13 +310,14 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
         return None
     page = scrubber.scrub_text(page)[0]
     parsed, body, _ = vault.parse_frontmatter(page)
-    frontmatter = _json_safe(parsed)
-    if frontmatter.get("name") != skill.name or not isinstance(frontmatter.get("description"), str):
-        return None
     try:
+        frontmatter = _json_safe(parsed)
         head = _served_frontmatter(frontmatter)
-    except ValueError:
-        # A NaN or infinite float has no JSON spelling; this skill drops out alone, not the whole page.
+    except (ValueError, RecursionError):
+        # A NaN or infinite float has no JSON spelling, and an anchor that refers to itself never ends: this skill
+        # drops out alone, not the whole page.
+        return None
+    if frontmatter.get("name") != skill.name or not isinstance(frontmatter.get("description"), str):
         return None
     data = (head + "\n" + body + _trailer(root, offer, skill, body)).encode("utf-8")
     resources = [{"uri": uri(skill.name), "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "size": len(data)}]

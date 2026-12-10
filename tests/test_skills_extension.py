@@ -90,7 +90,7 @@ def test_the_served_frontmatter_reads_as_the_listed_values_whatever_the_clients_
     # YAML 1.1 reads an unquoted timestamp as a date and `yes` as true, YAML 1.2's core schema reads both as text; the
     # client refused a skill when its reading of the served page differed from the list.
     _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\nlicense: MIT\n"
-           "updated: 2026-03-14T08:30:00Z\nshared: yes\n---\n\n# Plan a trip\n\n1. Pack.\n")
+           "updated: 2026-03-14T08:30:00Z\nshared: yes\ntagline: Pack light \U0001F680\n---\n\n# Plan a trip\n\n1. Pack.\n")
     _refresh(trip_vault)
 
     entry = _entry(trip_vault, "plan-a-trip")
@@ -99,8 +99,10 @@ def test_the_served_frontmatter_reads_as_the_listed_values_whatever_the_clients_
     head = page.split("---\n")[1]
     assert entry["frontmatter"] == {
         "name": "plan-a-trip", "description": DESCRIPTION, "license": "MIT", "updated": "2026-03-14T08:30:00+00:00", "shared": True,
+        "tagline": "Pack light \U0001F680",
     }
     assert yaml.safe_load(head) == entry["frontmatter"]  # a YAML 1.1 reader
+    assert yaml.load(head, Loader=yaml.CSafeLoader) == entry["frontmatter"]  # libyaml refuses an escaped surrogate pair
     assert yaml.load(head, Loader=yaml.BaseLoader) == {  # a reader that resolves nothing, as strict as the 1.2 core schema
         key: value if isinstance(value, str) else json.dumps(value) for key, value in entry["frontmatter"].items()
     }
