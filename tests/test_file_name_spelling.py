@@ -192,9 +192,13 @@ def test_a_note_open_uses_the_requested_folder_spelling(vault: Path) -> None:
     (vault / other).mkdir()
     rel = _copy_page_as(vault, requested, "summary.md")
     other_rel = _copy_page_as(vault, other, "summary.md")
+    _copy_page_as(vault, requested, "local（draft）.md")
+    _copy_page_as(vault, other, "other.md")
     body = (vault / other_rel).read_text(encoding="utf-8") + "\nOther folder's draft.\n"
     (vault / other_rel).write_text(body, encoding="utf-8")
 
+    names = {entry["name"] for entry in commands.op_list_directory(vault, path=requested)["entries"]}
+    assert names == {"summary.md", "local（draft）.md"}
     read = commands.op_read_memory(vault, path=rel)
     assert "Other folder's draft." not in read["body"]
     commands.op_observe_memory(vault, path=rel, category="finding", content="Checked the requested draft.")

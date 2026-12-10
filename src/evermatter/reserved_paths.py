@@ -3490,7 +3490,7 @@ def list_generic_names(
 
 
 def _tree_folder(value: object) -> str:
-    """The folder of a tree listing in its normal form ("." for the vault root), or the refusal that
+    """The folder spelling of a tree listing ("." for the vault root), or the refusal that
     a reserved or unsafe spelling gets.
     """
     if value == ".":
@@ -3501,7 +3501,8 @@ def _tree_folder(value: object) -> str:
     if classified.disposition is PathDisposition.INVALID:
         raise ReservedPathLeafError("UNSAFE_PATH")
     assert isinstance(value, (str, os.PathLike))
-    return unicodedata.normalize("NFKC", os.fspath(value)).replace("\\", "/")
+    # Classification folds protected aliases. Opening the folder must keep its spelling like a page lookup.
+    return os.fspath(value).replace("\\", "/")
 
 
 def _iter_generic_tree_held(
