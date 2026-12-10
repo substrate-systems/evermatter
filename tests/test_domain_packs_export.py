@@ -455,6 +455,20 @@ def test_an_unverified_short_link_never_scans_reference_owners(vault, monkeypatc
     exported = export(vault, collections=[])
 
     assert not exported["written"] and any(item["kind"] == "link_outside" for item in exported["refused"])
+    with pytest.raises(PackError, match="no skill page"):
+        export(vault, collections=[], skills=[short_id])
+
+
+def test_an_unverified_file_collection_identity_does_not_discover_collections(vault, monkeypatch):
+    identity = "00000000-0000-4000-8000-000000000001"
+
+    def unexpected_discovery(*_args, **_kwargs):
+        pytest.fail("export walked the vault to resolve a collection identity")
+
+    monkeypatch.setattr(structured_collections, "discover_collections", unexpected_discovery)
+
+    with pytest.raises(PackError, match="exact vault path"):
+        export(vault, collections=[identity], skills=[])
 
 
 def test_the_existing_file_download_serves_the_export_zip(vault, monkeypatch):
@@ -478,7 +492,10 @@ READING_SKILL = "Knowledge Base/Skills/reading-list/SKILL.md"
 READING_ZIP = "Knowledge Base/_Packs/exports/reading-copy-1.0.0.zip"
 
 
-def test_a_collection_that_references_another_and_a_vault_relation_exports_only_with_both_selected(service, tmp_path):  # noqa: F811
+def test_a_collection_that_references_another_and_a_vault_relation_exports_only_with_both_selected(service, tmp_path, monkeypatch):  # noqa: F811
+    from evermatter import memory_refs
+    from evermatter.domain_packs import record
+
     source = write_folder(tmp_path, files_of("v1"))
     in_store(service, lambda: pack_install.install(service.root, source, None, pack_plan.preview(service.root, source, None, surface="local")["plan_id"], surface="local"))
     reading = {"pack_id": "reading-copy", "version": "1.0.0", "title": "Reading list", "description": "Track the books you read.", "surface": "local"}
@@ -507,3 +524,28 @@ def test_a_collection_that_references_another_and_a_vault_relation_exports_only_
     # The importer's own comparison finds the exported key identical to the one the vault holds, whatever the registry derived.
     plan = in_store(service, lambda: pack_plan.preview(service.root, {"zip": READING_ZIP}, None, surface="local"))
     assert next(item for item in plan["parts"] if item["part"] == "relations")["action"] == "present"
+
+    collection = record.read(service.root).packs["reading-list"].parts["books"].target
+    collection_ref = memory_refs.memory_ref(collection)
+    skill = service.root / READING_SKILL
+    skill.write_text(skill.read_text() + f"\nSee [[{collection_ref}]].\n")
+    read_projected_owner = memory_refs.read_reference_owner
+    read_indexed_owners = memory_refs.owners_without_walk
+
+    def missing_projection(root, path):
+        return None if path == service.root / READING_PAGES["books"] else read_projected_owner(root, path)
+
+    def published_owner(root, ref):
+        return (READING_PAGES["books"],) if ref == collection_ref else read_indexed_owners(root, ref)
+
+    monkeypatch.setattr(memory_refs, "read_reference_owner", missing_projection)
+    monkeypatch.setattr(memory_refs, "owners_without_walk", published_owner)
+    selection = {"collections": [{"ref": page, "id": part} for part, page in READING_PAGES.items()],
+                 "skills": [{"ref": READING_SKILL, "id": "reading"}], "vocabulary": {"relations": ["vault.reading_note"]}}
+    linked = run(**selection)
+    assert not linked["refused"], linked["refused"]
+    if not linked["written"]:
+        linked = run(**selection, accept=[item["id"] for item in linked["listed"]])
+
+    assert linked["written"], linked
+    assert "See [[@books]]." in exported_pack(service.root, READING_ZIP).part("reading").body

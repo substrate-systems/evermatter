@@ -16,10 +16,8 @@ from typing import Any
 import yaml
 
 from .. import (
-    capture_method,
     memory_refs,
     page_names,
-    record_memory,
     relation_registry,
     reserved_paths,
     structured_collections,
@@ -31,7 +29,7 @@ from .. import vocabulary as vocabularies
 from ..cli_ops import OpError
 from ..vault_store import read
 from ..vocabulary import registry
-from . import build, export_checks, source, symbols
+from . import build, collisions, export_checks, source, symbols
 from . import format as pack_format
 from . import record as record_mod
 from .errors import PackError
@@ -129,13 +127,14 @@ def _selection(item: str | Mapping[str, str]) -> tuple[str, str]:
 
 def _collections(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Part]:
     found = []
+    inventory = collisions.Inventory(root)
     for item in selected:
         reference, part_id = _selection(item)
         try:
-            manifest, text = record_memory.collection_manifest(root, reference)
+            manifest, text = inventory.resolve(reference)
         except (structured_collections.CollectionError, OpError) as error:
             raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{reference} is no collection of this vault.",
-                            "Select a collection by its identity or the path of its manifest.", selected=reference) from error
+                            "Use the exact vault path of the collection manifest.", selected=reference) from error
         front, body, _block = vault.parse_frontmatter(text, strict=False)
         found.append(_Part(part_id, pack_format.KIND_COLLECTION, manifest.title, dict(front), body, manifest.path, manifest.collection_id, schema=manifest.schema))
     return found
@@ -145,13 +144,17 @@ def _skills(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Pa
     found = []
     for item in selected:
         reference, part_id = _selection(item)
-        page = capture_method.locate(root, reference)
+        page = _exact_page(root, reference)
         if page is None or not vault_skills.is_skill_file(page):
             raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{reference} is no skill page of this vault.",
                             "Select a skill by the path of its SKILL.md page.", selected=reference)
         text, _guard = vault.read_guarded_text(root, root / page)
         front, body, _block = vault.parse_frontmatter(text, strict=False)
         identity = next((memory_refs.normalize_id(front[key]) for key in memory_refs.IDENTITY_KEYS if key in front), None)
+        ref_identity = memory_refs.parse_memory_ref(vault.split_wikilink_target(reference)[0])
+        if ref_identity is not None and ref_identity != identity:
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{reference} no longer identifies that skill.",
+                            "Select the skill by the exact vault path of its SKILL.md page.", selected=reference)
         found.append(_Part(part_id, pack_format.KIND_SKILL, str(front.get("name") or ""), dict(front), body, page, identity))
     return found
 
@@ -213,27 +216,30 @@ def _check_capabilities(capabilities: Sequence[Mapping[str, Any]], parts: list[_
 # --- symbols and text ------------------------------------------------------------------------------------------------
 
 
+def _exact_page(root: Path, reference: str) -> str | None:
+    """Find one current path without walking pages. Callers verify full refs against the selected bytes."""
+    page, _anchor = vault.split_wikilink_target(reference)
+    try:
+        if memory_refs.parse_memory_ref(page):
+            return memory_refs.owner_without_walk(root, page)
+        resolved = memory_refs.resolve_identifier_read_only(root, page)
+        return next((path for path in page_names.path_spellings(resolved)
+                     if not reserved_paths.classify_logical(path).blocked and read.holds_file(root, path)), None)
+    except (OSError, ValueError, OpError, memory_refs.ReferenceError):
+        return None
+
+
 def _symbolise(root: Path, parts: list[_Part]) -> list[Finding]:
     """Write each part's text with symbols for the selected parts; the findings are what names a part outside the selection."""
     by_identity = {part.identity: part.id for part in parts if part.identity}
-    pages = {part.page: part.id for part in parts if part.page}
+    pages = {part.page: part for part in parts if part.page}
+
     def part_of(page: str) -> str | None:
         # A selected name is no proof of a link's owner. Only exact paths and verified full refs can travel.
-        try:
-            if identity := memory_refs.parse_memory_ref(page):
-                owners = memory_refs.owners_without_walk(root, page)
-                if owners is None or len(owners) != 1:
-                    return None
-                target = owners[0]
-                if target not in pages or memory_refs.read_reference_owner(root, root / target) != identity:
-                    return None
-            else:
-                resolved = memory_refs.resolve_identifier_read_only(root, page)
-                target = next((path for path in page_names.path_spellings(resolved)
-                               if not reserved_paths.classify_logical(path).blocked and read.holds_file(root, path)), None)
-        except (OSError, ValueError, OpError, memory_refs.ReferenceError):
-            return None
-        return pages.get(target) if target is not None else None
+        target = _exact_page(root, page)
+        selected = pages.get(target) if target is not None else None
+        identity = memory_refs.parse_memory_ref(page)
+        return selected.id if selected is not None and (identity is None or identity == selected.identity) else None
 
     def identity_of(value: str) -> str | None:
         return by_identity.get(memory_refs.parse_memory_ref(value) or memory_refs.normalize_id(value) or "")

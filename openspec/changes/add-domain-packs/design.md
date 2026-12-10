@@ -256,7 +256,7 @@ It builds the pack as follows:
 2. Replace verified links to selected parts with their symbols.
 3. It writes `pack.yaml`.
 
-Export checks exact paths or full memory references with a unique, verified owner in the published index. It asks for an exact path when it cannot verify a link without a vault walk.
+Export selects parts and resolves links by exact path or a uniquely indexed identity. It checks a full reference against the selected content. When that check cannot finish without a vault walk, export asks for an exact path.
 
 It then checks every text it would write:
 
