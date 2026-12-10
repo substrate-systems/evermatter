@@ -46,8 +46,8 @@ MY_NOTES_MANIFEST = (
 )
 
 
-def install(vault_root: Path, tmp_path: Path, resolutions: dict | None = None) -> dict:
-    source = write_folder(tmp_path, NOTES_PACK)
+def install(vault_root: Path, tmp_path: Path, resolutions: dict | None = None, files: dict | None = None) -> dict:
+    source = write_folder(tmp_path, files or NOTES_PACK)
     plan = pack_plan.preview(vault_root, source, resolutions, surface="local")
     return pack_install.install(vault_root, source, resolutions, plan["plan_id"], surface="local")
 
@@ -108,6 +108,32 @@ def test_enable_with_a_held_part_clears_the_mark_and_keeps_the_skill_off(vault, 
     assert record_of(vault).state == "installed" and enabled["held"] == ["notes"]
     assert status_of(vault) == lifecycle_statuses.pack_status_for_class("retired")
     assert enabled["outcome"].startswith("Note pack is enabled, but its skills stay off")
+
+
+def skill_without_status(status_line: bytes) -> dict:
+    return {**NOTES_PACK, "skills/keeper/SKILL.md": NOTES_PACK["skills/keeper/SKILL.md"].replace(b"status: active\n", status_line)}
+
+
+def test_enable_leaves_no_status_key_on_a_skill_whose_pack_file_declares_none(vault, tmp_path):
+    install(vault, tmp_path, files=skill_without_status(b""))
+    pack_disable.disable(vault, "note-pack")
+
+    pack_disable.enable(vault, "note-pack")
+
+    assert "status" not in vault_front(vault) and record_of(vault).parts["keeper"].written_status is None
+
+
+def test_enable_keeps_the_empty_status_key_that_the_pack_file_itself_carries(vault, tmp_path):
+    install(vault, tmp_path, files=skill_without_status(b"status:\n"))
+    pack_disable.disable(vault, "note-pack")
+
+    pack_disable.enable(vault, "note-pack")
+
+    assert "status" in vault_front(vault) and status_of(vault) is None
+
+
+def vault_front(vault_root: Path) -> dict:
+    return vault.parse_frontmatter((vault_root / SKILL_PAGE).read_text(), strict=False)[0]
 
 
 def test_a_status_the_user_set_by_hand_is_left_alone_and_reported(vault, tmp_path):

@@ -134,8 +134,9 @@ def set_frontmatter_field(
     relation_review_hash: str | None = None,
     relation_review_reason: str | None = None,
     _validate_frontmatter: Callable[[str, str], None] | None = None,
+    drop: bool = False,
 ) -> SetFrontmatterResult | SetFrontmatterValidation:
-    """Set one frontmatter field."""
+    """Set one frontmatter field, or with ``drop`` remove the key so no empty key stays on the page."""
     _require_settable(field, why)
 
     try:
@@ -238,8 +239,8 @@ def set_frontmatter_field(
 
     old_value = _read_yaml_field(fm_text, field)
     fm_text = _remove_yaml_key(fm_text, field)
-    new_line = _format_yaml_line(field, value)
-    fm_text = fm_text.rstrip() + "\n" + new_line
+    if not drop:
+        fm_text = fm_text.rstrip() + "\n" + _format_yaml_line(field, value)
 
     # Always bump updated:
     fm_text = _remove_yaml_key(fm_text, "updated")

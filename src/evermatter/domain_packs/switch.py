@@ -15,7 +15,7 @@ from .. import lifecycle_statuses, record_memory, vault
 from ..cli_ops import OpError
 from ..set_frontmatter_field import set_frontmatter_field
 from ..structured_collections import CollectionError
-from . import mapped
+from . import canonical, mapped
 from . import record as record_mod
 from .format import KIND_COLLECTION, KIND_SKILL, Pack, read_zip
 
@@ -81,7 +81,9 @@ def apply(root: Path, entry: record_mod.PackRecord, pack: Pack, *, why: str) -> 
         if current == wanted:
             part_record.written_status = wanted
         elif current == part_record.written_status:
-            set_frontmatter_field(root, path=part_record.target, field="status", value=wanted, why=why)
+            # No status to restore: remove the key the placeholder added, unless the pack's own file carries an empty one.
+            drop = wanted is None and canonical.STATUS_KEY not in pack.part(part_record.id).frontmatter
+            set_frontmatter_field(root, path=part_record.target, field="status", value=wanted, why=why, drop=drop)
             part_record.written_status = wanted
             written.append({"part": part_record.id, "path": part_record.target, "status": wanted})
         else:
