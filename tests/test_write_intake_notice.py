@@ -699,18 +699,26 @@ def test_the_same_arguments_recorded_under_another_command_clear_nothing(
 
 
 def _wait_for_recorded_call(vault: Path) -> None:
-    """The drainer records a failed save's call just after it publishes the failure, and recounts its open saves
-    only after the whole apply returns; a resend before that recount would queue behind the stale count, not apply."""
+    """The drainer records a failed save's call just after it publishes the failure."""
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         with sqlite3.connect(write_intake.store_path(vault)) as conn:
-            recorded = conn.execute(
-                "SELECT 1 FROM intake WHERE state = 'failed' AND resend_digest IS NOT NULL").fetchone()
-        drainer = write_intake.drainer_for(vault)
-        if recorded and (drainer is None or not drainer.has_backlog()):
-            return
+            if conn.execute("SELECT 1 FROM intake WHERE state = 'failed' AND resend_digest IS NOT NULL").fetchone():
+                return _wait_for_drainer_recount(vault, deadline)
         time.sleep(0.05)
     raise AssertionError("the failed save never recorded its call")
+
+
+def _wait_for_drainer_recount(vault: Path, deadline: float | None = None) -> None:
+    """The drainer recounts its open saves only after the whole apply returns; a save sent before that recount
+    queues behind the stale count instead of applying."""
+    deadline = time.monotonic() + 10 if deadline is None else deadline
+    while time.monotonic() < deadline:
+        drainer = write_intake.drainer_for(vault)
+        if drainer is None or not drainer.has_backlog():
+            return
+        time.sleep(0.05)
+    raise AssertionError("the drainer still counted an open save after the failed one settled")
 
 
 def _queue_a_save_that_fails_in_the_replay(vault: Path, holder, monkeypatch, command, call, sender):

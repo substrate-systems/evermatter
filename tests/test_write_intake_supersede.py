@@ -28,7 +28,7 @@ from test_write_intake import (
 )
 from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
-from test_write_intake_notice import _notice_for, _wait_for_recorded_call
+from test_write_intake_notice import _notice_for, _wait_for_drainer_recount, _wait_for_recorded_call
 from test_write_intake_redeem import _kept_record, _prepare_record_intake
 from test_write_intake_settle import _unknown_remember
 from test_write_no_loss import _command, _mcp_call
@@ -511,6 +511,8 @@ def _queued_remember_that_failed(vault: Path, holder, monkeypatch, fail, number:
     )
     ref = receipt["queued_write"]["ref"]
     _wait_for_state(vault, ref, "failed")
+    # An outcome-unknown failure records no call, so wait for the recount itself, not for a recorded call.
+    _wait_for_drainer_recount(vault)
     return sent, ref
 
 
