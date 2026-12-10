@@ -544,7 +544,7 @@ def render_vectors() -> dict[str, object]:
         compatibility_output, "evermatter/lock/v1/check/password"
     )
     upper_bound_output = argon2id_derive(
-        password_composed.encode("utf-8"),
+        normalised_password.encode("utf-8"),
         ARGON2_UPPER_BOUND["memory_cost_kib"],
         ARGON2_UPPER_BOUND["iterations"],
         ARGON2_UPPER_BOUND["lanes"],
@@ -769,6 +769,11 @@ def render_vectors() -> dict[str, object]:
     lanes_reason = ARGON2_LANES_REASON
     refused_parameter_specs = [
         ("memory_below_floor", {"memory_cost_kib": 8192}, memory_reason),
+        (
+            "memory_one_below_floor",
+            {"memory_cost_kib": ARGON2_BOUNDS["memory_cost_kib"][0] - 1},
+            memory_reason,
+        ),
         (
             "memory_above_cap",
             {"memory_cost_kib": ARGON2_UPPER_BOUND["memory_cost_kib"] + 1},
