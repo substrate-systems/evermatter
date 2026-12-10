@@ -350,6 +350,70 @@ def test_store_path_matches_a_full_sweep_for_every_audience_across_edits(
         assert again["pages_reextracted"] == 0, f"{name}: a repeat sweep re-extracted {again}"
 
 
+def _three_notes_link(vault: Path, target: str) -> None:
+    for index in (1, 2, 3):
+        _write(
+            vault, f"{NOTES}/harbour-{index}.md", _page(f"Harbour {index}", f"See [[{target}]].")
+        )
+
+
+@pytest.mark.parametrize("trust_ctime", [True, False], ids=["stat-identity", "hash-every-row"])
+def test_a_folder_that_gains_a_page_changes_a_stored_slashed_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trust_ctime: bool
+) -> None:
+    # While `Harbour/` holds no page, `[[Harbour/Quill Works]]` is a title; once it holds one, a path.
+    monkeypatch.setattr(vault_module, "STAT_GENERATION_TRUSTED", trust_ctime)
+    monkeypatch.setattr(entity_evidence, "RACY_WINDOW_NS", 0)
+    vault = _build(tmp_path)
+    (vault / KB / "Harbour").mkdir()
+    _three_notes_link(vault, "Harbour/Quill Works")
+    before = _full_sweep(vault, None)
+    assert '"candidate": "Harbour/Quill Works"' in before
+    assert _stored_sweep(vault, None)[0] == before
+
+    _write(vault, f"{KB}/Harbour/plan.md", _page("Plan", "The harbour plan."))
+    after = _full_sweep(vault, None)
+    assert '"candidate": "Quill Works"' in after
+    stored, _ = _stored_sweep(vault, None)
+    assert stored == after, "the store kept what the links named while the folder was empty"
+    _, again = _stored_sweep(vault, None)
+    assert again["pages_reextracted"] == 0, f"a repeat sweep re-extracted {again}"
+
+
+@pytest.mark.parametrize("trust_ctime", [True, False], ids=["stat-identity", "hash-every-row"])
+def test_a_restricted_sweep_never_reads_a_slashed_link_as_the_owner_did(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trust_ctime: bool
+) -> None:
+    # The owner sees `Harbourworks/plan.md`, so `[[Harbourworks/Quill Works]]` is a path to it; the
+    # external audience does not, so to it the link is a title, and a stored path would reveal the page.
+    monkeypatch.setattr(vault_module, "STAT_GENERATION_TRUSTED", trust_ctime)
+    monkeypatch.setattr(entity_evidence, "RACY_WINDOW_NS", 0)
+    vault = _build(tmp_path)
+    scope_id, rule_id = "01ARZ3NDEKTSV4RRFFQ69G5FB1", "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+    _write(
+        vault,
+        f"{KB}/_Governance/scopes/harbourworks.yaml",
+        f'governance_version: 1\nid: {scope_id}\nname: Harbourworks\npaths: ["Harbourworks/**"]\n',
+    )
+    _write(
+        vault,
+        f"{KB}/_Governance/rules/harbourworks.yaml",
+        f'governance_version: 1\nid: {rule_id}\nscope_ids: ["{scope_id}"]\n'
+        f"audience: external\nceiling: {egress.LEVEL_NONE}\n",
+    )
+    _write(vault, f"{KB}/Harbourworks/plan.md", _page("Plan", "The harbourworks plan."))
+    _three_notes_link(vault, "Harbourworks/Quill Works")
+    restricted_full = _full_sweep(vault, RESTRICTED)
+    assert '"candidate": "Harbourworks/Quill Works"' in restricted_full
+    assert '"candidate": "Quill Works"' in _full_sweep(vault, None)
+    _stored_sweep(vault, None)
+    after_the_owner, _ = _stored_sweep(vault, RESTRICTED)
+    entity_evidence.reset(vault)
+    on_an_empty_store, _ = _stored_sweep(vault, RESTRICTED)
+    assert on_an_empty_store == restricted_full
+    assert after_the_owner == on_an_empty_store, "the restricted sweep reused the owner's reading"
+
+
 def test_a_warm_sweep_of_a_large_vault_extracts_no_page_and_stays_cheap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
