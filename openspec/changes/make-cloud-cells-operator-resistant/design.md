@@ -355,7 +355,7 @@ This subsection sets the unlock methods, recovery and re-key of the tenant lock.
 | Cell root key | `evermatter/lock/v1/kcv` | Key-check value: the first 16 bytes of the output | The value, once for each root, beside the root's wraps |
 | Cell root key | `evermatter/lock/v1/content/<purpose>` | The D1 content keys, such as the inner-layer key and the media key bundle's wrap key | Nothing |
 
-**Version 1 byte formats.** The browser and the node agent each implement part of these formats and must agree on the bytes where their parts meet, so the formats are fixed here. The HKDF salt, info layout, output length and big-endian version follow the encoding that the sign-in code key ships (`add-sign-in-passkeys` decision 6); the PRF input, the envelope, the additional data and the check record are new in this change.
+**Version 1 byte formats.** The browser, the node agent and the platform each implement part of these formats, so the formats are fixed here. The browser and the node agent meet only in the unlock channel's envelope, whose byte format task 5.2 adds. The platform rebuilds the password check message to verify a signature. The HKDF salt, info layout, output length and big-endian version follow the encoding that the sign-in code key ships (`add-sign-in-passkeys` decision 6); the PRF input, the envelope, the additional data and the check record are new in this change.
 
 | Item | Bytes, in order |
 |---|---|
