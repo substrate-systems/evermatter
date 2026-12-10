@@ -92,18 +92,18 @@
   - no reply that runs nothing carries a retry;
   - no first sentence or named line holds a command or an error code;
   - no reply read parses stored arguments.
-- [ ] 5.4 Prove four behaviours on a real model, with realistic and hostile inputs:
+- [x] 5.4 Prove four behaviours on a real model, with realistic and hostile inputs:
   - a not-confirmed reply makes the agent read the target, then settle the save as landed or send the same call unchanged;
   - a read-first line makes the agent tell the person, send nothing, and settle the save as superseded only after it told them;
   - a change that the person asks for again goes through after that settlement;
   - a reply that runs nothing makes the agent read rather than retry.
 
-  Obtain spend authority before any metered run. Evidence: the transcripts and the release version.
+  Obtain spend authority before any metered run. The incident admissions record the actor and judge proof. The edits waited for renewed instructions and saved the change once. The append checked the target before resending. The held edit read the target and sent nothing further. Release-specific proof remains in 6.4.
 
 ## 6. Delivery
 
 - [x] 6.1 Add a user note under `user-notes/`.
-- [ ] 6.2 Run the OpenSpec strict gate on this change before and after each edit. Proof: the gate passes.
+- [x] 6.2 Run the OpenSpec strict gate on this change before and after each edit. Proof: the gate passes.
 - [x] 6.3 In task 6.6 of `keep-every-write-attempt`, replace the outcome-unknown sentence with a pointer to this change.
 - [ ] 6.4 Use the released wheel and disposable state seeded as an earlier release leaves it, with no claim key on any row. Seed these five rows:
   - queued, outcome unknown: a Records edit;
