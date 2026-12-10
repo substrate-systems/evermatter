@@ -2,7 +2,7 @@
 
 ### Requirement: An identical call runs again once a save's unknown outcome is recorded
 
-Once an intake row records that a save's effect is unknown, an identical call SHALL NOT be held for that save. The call SHALL run as a new save and lead with its own outcome, unless a later save marked the earlier one or the earlier save's claim still runs. When the call applies, it SHALL close the earlier save. When the earlier save adds content, the reply SHALL tell the agent once to tell the person if the target now holds it twice.
+Once an intake row records that a save's effect is unknown, an identical call SHALL NOT be held for that save. The call SHALL run as a new save and lead with its own outcome, unless the earlier save is read-first or a claim of it may still commit. When the call applies, it SHALL close the earlier save. When the earlier save adds content, the reply SHALL tell the agent once to tell the person if the target now holds it twice.
 
 #### Scenario: An agent that finds a save missing sends it again at once
 
@@ -14,7 +14,7 @@ Once an intake row records that a save's effect is unknown, an identical call SH
 
 #### Scenario: An explicit-key save runs again within its retry window
 
-- **WHEN** a save sent with an idempotency key ends with an unknown effect
+- **WHEN** a save sent with an idempotency key ends with an unknown effect, and it is not read-first
 - **AND** the same key and arguments arrive 2 hours later
 - **THEN** the call runs as a new save
 
@@ -34,7 +34,7 @@ Once an intake row records that a save's effect is unknown, an identical call SH
 
 ### Requirement: The idempotency claim of an unknown save ends only where a row records it
 
-An identical call SHALL end the unknown idempotency claim of its own identity only when an intake row that names the claim records the outcome. A row that is still unknown SHALL let the call run. A row that ended applied SHALL answer it as saved. Without such a row, as when keeping failed, the claim SHALL stay fail-closed. A dismissal SHALL end the claim that its row names. No background expiry SHALL remove an unknown claim.
+An identical call SHALL end the unknown idempotency claim of its own identity only when an intake row records the outcome: a row that names the claim, or else a kept row of the same call within the caller's reach. A row still unknown SHALL let the call run. A row that ended applied SHALL answer it as saved for the call's retry window from that settlement. Without such a row the claim SHALL stay fail-closed. A dismissal SHALL end the claim that its row names.
 
 #### Scenario: A kept save whose outcome is unknown runs again
 
@@ -49,6 +49,13 @@ An identical call SHALL end the unknown idempotency claim of its own identity on
 - **AND** the same call arrives
 - **THEN** the call commits once
 
+#### Scenario: An earlier release's kept save runs again
+
+- **WHEN** an upgraded store holds a kept observation that an earlier release left with an unknown outcome, and no row names its claim
+- **AND** the same login sends the same call
+- **THEN** the call commits once
+- **AND** the kept row leaves the notice
+
 #### Scenario: A save that could not be kept stays fail-closed
 
 - **WHEN** a covered save ends `MUTATION_OUTCOME_UNKNOWN` and the intake could not write its row
@@ -59,8 +66,14 @@ An identical call SHALL end the unknown idempotency claim of its own identity on
 #### Scenario: A save settled as landed answers as saved
 
 - **WHEN** the agent settled a kept save whose outcome was unknown as `landed`
-- **AND** the same call arrives
+- **AND** the same call arrives within the call's retry window from that settlement
 - **THEN** no write runs and the reply says that it is saved
+
+#### Scenario: A save settled as landed runs again after the window
+
+- **WHEN** the agent settled a kept save whose outcome was unknown as `landed`
+- **AND** the same call arrives after the call's retry window from that settlement
+- **THEN** the call runs as a new save
 
 #### Scenario: A dismissal ends the claim
 
@@ -74,18 +87,37 @@ An identical call SHALL end the unknown idempotency claim of its own identity on
 - **AND** the same call arrives
 - **THEN** the reply is `MUTATION_OUTCOME_UNKNOWN` and no write runs
 
-### Requirement: A later save to an unknown save's target stops its resend
+### Requirement: A save whose target may have changed is not sent again
 
-When a later save of the same scope applies to the target of a save whose effect is unknown, the intake SHALL mark the earlier save. A marked save SHALL NOT be sent again: an identical call SHALL run nothing, and the save's line SHALL tell the agent to read the target and to tell the person what it holds now. An append names no target, so it takes no mark.
+A save whose effect is unknown SHALL be read-first when a later save of any scope applied to its target, or when it is an update whose call states no exact version or that an earlier release left. Its line SHALL tell the agent to read the target and tell the person what it holds now, never to send it again. For the call's retry window, counted from the later save, the outcome or the upgrade, an identical call SHALL run nothing.
 
 #### Scenario: A later value is not overwritten
 
 - **WHEN** a queued save that sets a record's status to done ends with an unknown effect
-- **AND** a later save of the same login sets that record's status to blocked and applies
-- **AND** the same done call arrives
+- **AND** a later save of another login sets that record's status to blocked and applies
+- **AND** the same done call arrives within its retry window
 - **THEN** no write runs and the status stays blocked
 - **AND** the reply tells the agent to read the record and to tell the person what it holds now
 - **AND** the save notice names the done save without a step that sends it again
+
+#### Scenario: An edit that states no version is not sent again
+
+- **WHEN** an observation edit that names its unit by a reference, with no fingerprint, revision or page id, ends with an unknown effect
+- **THEN** its line tells the agent to read the note and to tell the person what it holds now
+- **AND** it does not say to send the edit again
+- **AND** an identical call within its retry window runs nothing
+
+#### Scenario: An earlier release's unknown edit is read-first
+
+- **WHEN** an upgraded store holds a queued or kept edit that an earlier release left with an unknown effect
+- **THEN** its line tells the agent to read the target and to tell the person what it holds now
+- **AND** it does not say to send the edit again
+
+#### Scenario: A read-first save runs again after its window
+
+- **WHEN** a save became read-first longer ago than the call's retry window
+- **AND** the same call arrives
+- **THEN** the call runs as a new save
 
 ### Requirement: An identical call from another sign-in is answered by the earlier save's state
 
@@ -115,7 +147,7 @@ When the newest retained save under a call's original identity belongs to anothe
 
 ### Requirement: An identical call from another sign-in runs when the earlier save did not land
 
-A refusal with `committed: false`, a save that gave up with its effect proved, an unmarked save whose effect is unknown, and a queued save whose login has ended SHALL let an identical call from another sign-in run as a new save under the caller's own login. A queued save whose login has ended and whose commit was never reached SHALL first end refused, as its replay would end it.
+A refusal with `committed: false`, a save that gave up with its effect proved, an unknown save that is not read-first or whose read-first window has ended, and a queued save whose login has ended SHALL let an identical call from another sign-in run as a new save under the caller's own login. A queued save whose login has ended and whose commit was never reached SHALL first end refused, as its replay would end it.
 
 #### Scenario: An earlier sign-in's save was refused
 
@@ -134,14 +166,14 @@ A refusal with `committed: false`, a save that gave up with its effect proved, a
 
 #### Scenario: An earlier sign-in's save is not confirmed
 
-- **WHEN** a save of one sign-in ended with an unknown effect and no later save marked it
+- **WHEN** a queued observation of one sign-in ended with an unknown effect
 - **AND** a later sign-in of the same client that may read stored details sends the same call
 - **THEN** the call runs and applies under the later sign-in
 - **AND** the earlier save leaves the notice
 
 ### Requirement: Evidence settles an unresolved effect before it is named
 
-A queued save whose replay ends with an unresolved effect SHALL first take the target check of its effect kind, as a kept save does. A match SHALL end it applied and marked inferred. A save that settles through an earlier claim SHALL be settled from that claim once the claim records a definite outcome, as the replay would settle it. A matching resend SHALL read that claim first. The sweep SHALL read such claims, at most 64 in one pass, and SHALL never run a save.
+A queued save whose replay ends with an unresolved effect SHALL first take the target check of its effect kind, as a kept save does. A match SHALL end it applied and marked inferred. A claim that may still commit, the earlier claim that the save settles through or its own last replay, SHALL settle the save once it records a definite outcome, as the replay would. A matching resend SHALL read it first. The sweep SHALL read such claims, at most 64 in one pass, and SHALL never run a save.
 
 #### Scenario: A queued update whose fields match ends applied
 
@@ -157,10 +189,18 @@ A queued save whose replay ends with an unresolved effect SHALL first take the t
 - **THEN** the next sweep pass ends the save applied, or `SAVE_INCOMPLETE` naming the parts that it left out
 - **AND** a matching resend before that pass gets the applied answer
 
+#### Scenario: A give-up whose request still commits settles the save
+
+- **WHEN** a queued save gives up at the end of the head wait while its replay's request still runs
+- **AND** that request then commits
+- **THEN** the next sweep pass ends the save applied
+- **AND** a matching resend before that pass runs no second write
+
 #### Scenario: A claim that stays unknown changes nothing
 
 - **WHEN** the claim of such a save holds an unknown outcome
 - **THEN** the sweep leaves the save as it is and runs nothing
+- **AND** the sweep does not read that claim again
 
 ### Requirement: Unknown saves that an earlier release left get the same evidence
 
@@ -209,13 +249,13 @@ A reply to a call that runs nothing because of an earlier identical save, and th
 
 #### Scenario: An answer that runs nothing carries no retry
 
-- **WHEN** a call runs nothing because an identical save is queued or a later save marked it
+- **WHEN** a call runs nothing because an identical save is queued or is read-first
 - **THEN** the reply carries no `retry_after_ms` and no retry call
 - **AND** its first sentence names no command and no error code
 
 #### Scenario: The first unknown reply gives one check
 
-- **WHEN** a covered save ends `MUTATION_OUTCOME_UNKNOWN` and its row is kept
+- **WHEN** a covered save ends `MUTATION_OUTCOME_UNKNOWN`, its row is kept, and it is not read-first
 - **THEN** the reply says to read the target once, to settle the save as `landed` if it is there, and to send the same call again if it is not
 - **AND** it carries no retry call
 - **AND** it does not say that every identical retry fails
@@ -323,15 +363,15 @@ On a matching resend, the intake SHALL keep the claim of an open save and of a c
 #### Scenario: A resend after an unresolved effect keeps the same failure receipt
 
 - **WHEN** a queued save fails with `MUTATION_OUTCOME_UNKNOWN`
-- **AND** a later save of the same login wrote its target
-- **AND** after restart the originating login resends the same call
-- **THEN** the reply names the original receipt and says that the save is not confirmed and that a later save changed its target
+- **AND** a later save wrote its target
+- **AND** after restart the originating login resends the same call within its retry window
+- **THEN** the reply names the original receipt and says that the save is not confirmed and that its target may have changed
 - **AND** the service does not execute a new write
 
 #### Scenario: A resend after an unresolved effect runs once
 
-- **WHEN** a queued save fails with `MUTATION_OUTCOME_UNKNOWN`
-- **AND** no later save wrote its target
+- **WHEN** a queued observation fails with `MUTATION_OUTCOME_UNKNOWN`
+- **AND** no claim of it may still commit
 - **AND** after restart the originating login resends the same call
 - **THEN** the call runs as a new save, and its reply leads with that save's own outcome
 - **AND** the earlier receipt closes when the new save applies
@@ -358,7 +398,7 @@ The resend rule: the sender's resend SHALL queue a failed save again only when i
 - **AND** the caller sends the same save again, even after its retry window has passed
 - **THEN** the resend returns the same reference as queued
 - **AND** the save is applied once the dependency is available again
-- **AND** a resend of a gave-up save whose commit is unknown runs as a new save, as "An identical call runs again once a save's unknown outcome is recorded" says
+- **AND** a resend of a gave-up save whose commit is unknown runs as a new save once no claim of it may still commit, as "An identical call runs again once a save's unknown outcome is recorded" says
 - **AND** a resend of a save that was refused returns its failed receipt and runs no write within its retry window
 
 #### Scenario: A resent give-up queues behind later saves
@@ -449,7 +489,7 @@ A queued failure SHALL leave the notice when its own call runs again, applies, a
 
 ### Requirement: A named line says only what the agent can do with that save
 
-The first sentence of a named line SHALL be what the agent tells the person. What follows SHALL address the agent and may name a tool. The public remediation SHALL be quoted as written. No error code or raw refusal text SHALL appear. When a later save wrote the same target, the line SHALL carry the read-and-check step instead of "correct it and send it again". A not-confirmed save's line SHALL give one read of its target, then a `landed` settlement or the same call, and no resend once marked.
+The first sentence of a named line SHALL be what the agent tells the person. What follows SHALL address the agent and may name a tool. The public remediation SHALL be quoted as written. No error code or raw refusal text SHALL appear. When a later save wrote the same target, the line SHALL carry the read-and-check step instead of "correct it and send it again". A not-confirmed line SHALL give one read of the target, then a `landed` settlement or the same call; a read-first one, no resend.
 
 #### Scenario: A failed save says to correct it and how it is dismissed
 
@@ -470,16 +510,16 @@ The first sentence of a named line SHALL be what the agent tells the person. Wha
 
 #### Scenario: A not-confirmed save names one check
 
-- **WHEN** a queued or kept save is not confirmed and no later save marked it
+- **WHEN** a queued or kept save is not confirmed and is not read-first
 - **THEN** its line says to read its target once, to settle it as `landed` when the target holds it, and to send the same call again, unchanged, when it does not
 - **AND** it names no command
 - **AND** a prepared dismissal still says that the outcome is not known, not that the save did not save
 
-#### Scenario: A marked not-confirmed save names no resend
+#### Scenario: A read-first save names no resend
 
-- **WHEN** a later save marked a not-confirmed save
+- **WHEN** a not-confirmed save is read-first
 - **THEN** its line says not to send it again and to tell the person what the target holds now
-- **AND** it says that the agent can settle it as `landed` if the target holds it, or prepare its dismissal for the person to confirm
+- **AND** it says that the agent can settle it as `landed` if the target holds it
 
 #### Scenario: An untitled save is named by its file name
 
@@ -557,9 +597,9 @@ No MCP tool, REST command or bearer credential SHALL complete a decision, except
 - **THEN** the row is `failed` with `committed: false`
 - **AND** `review.redeem_save` on its reference runs the save
 
-#### Scenario: The person confirms that the save landed
+#### Scenario: The owner settles a save as landed on the local install
 
-- **WHEN** the person confirms `landed`
+- **WHEN** the owner runs `evermatter intake settle <ref> --landed` for a row marked outcome unknown
 - **THEN** the row closes as applied and holds no arguments
 
 #### Scenario: The person confirms a dismissal
@@ -631,7 +671,7 @@ A Cloud cell SHALL keep refused saves, redeem them through their reference and s
 
 #### Scenario: An outcome-unknown Cloud row asks for one check
 
-- **WHEN** the Cloud switch is off and a Cloud save ends outcome unknown
+- **WHEN** the Cloud switch is off and a Cloud save ends outcome unknown, and it is not read-first
 - **THEN** the reply tells the agent to read the target once, to settle the save as `landed` if it is there, and to send the same call again if it is not
 - **AND** it names no review in Cloud Home and no local command
 - **AND** the row leaves `unsettled_writes` when it is settled as `landed` or its own call lands
@@ -666,13 +706,13 @@ Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `faile
 
 #### Scenario: A row with an unknown outcome names one check
 
-- **WHEN** a login's save is marked outcome unknown and no later save marked it
+- **WHEN** a login's save is marked outcome unknown and is not read-first
 - **THEN** that login's replies tell the agent to read the target once, then to settle it as `landed` or send the same call again
 - **AND** they name no `review.redeem_save` call for it
 
-#### Scenario: A row that a later save marked names no resend
+#### Scenario: A read-first row names no resend
 
-- **WHEN** a later save marked a login's save whose outcome is unknown
+- **WHEN** a login's save whose outcome is unknown is read-first
 - **THEN** that login's replies tell the agent not to send it again and to tell the person what the target holds now
 
 #### Scenario: A Cloud login is sent to redeem, not to a local command
@@ -684,5 +724,5 @@ Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `faile
 #### Scenario: A Cloud row with an unknown outcome names the same check
 
 - **WHEN** the Cloud switch is off and a Cloud login's save is marked outcome unknown
-- **THEN** its replies list the save as not confirmed and give the same check
+- **THEN** its replies list the save as not confirmed and give the same check, or the read-first line
 - **AND** they name no local command and no review in Cloud Home
