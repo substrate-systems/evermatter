@@ -570,9 +570,8 @@ canary_hits() {
     done <<<"$statuses"
   done
 }
-# canary_file_hits REGEX: the kubelet's files under the pod directories
-# (<namespace>_<pod>_<uid>) whose namespace matches this extended regex, the
-# same pattern the namespace listing uses. As root.
+# canary_file_hits REGEX: this node's kubelet files under the pod directories
+# (<namespace>_<pod>_<uid>) whose namespace matches this extended regex. As root.
 canary_file_hits() {
   local root=${CANARY_POD_LOGS:-/var/log/pods} pattern=$1 dir namespace file count
   for dir in "$root"/*/; do
@@ -597,9 +596,11 @@ canary_file_hits() {
 ```
 
 Scan every pod in every cell and scratch namespace, cellctl and the gateway,
-then the kubelet's files for those namespaces. The scan passes only with at
-least one cell, at least one cellctl pod and one gateway pod, every stream
-readable, some kubelet files read, and no hit anywhere. It runs in a subshell,
+then the kubelet's files for those namespaces. The kubelet files are this
+node's alone, so the scan also checks that every one of those pods runs here.
+The scan passes only with at least one cell, at least one cellctl pod and one
+gateway pod, every stream readable, some kubelet files read, no pod on another
+node, and no hit anywhere. It runs in a subshell,
 so a failed check does not end your shell:
 
 <!-- rehearsed: canary-scan -->
@@ -639,6 +640,18 @@ canary_hits exomem-cloud app.kubernetes.io/name=exomem-cloud-gateway
 gateway=$((CANARY_PODS - before))
 canary_file_hits "$GUARDED_NAMESPACES"
 canary_file_hits '^exomem-cloud$'
+# A scanned pod whose kubelet directory is not on this node runs on another
+# node, whose rotated logs the file pass above did not read.
+elsewhere=0
+while read -r namespace pod uid node; do
+  [[ "$namespace" =~ $GUARDED_NAMESPACES || "$namespace" = exomem-cloud ]] || continue
+  # A pod not yet scheduled has written no logs.
+  [ -n "$node" ] || continue
+  if [ ! -d "${CANARY_POD_LOGS:-/var/log/pods}/${namespace}_${pod}_${uid}" ]; then
+    elsewhere=$((elsewhere + 1))
+    printf '%s/%s runs on node %s, whose kubelet files this scan did not read\n' "$namespace" "$pod" "$node"
+  fi
+done < <(op get pods --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" "}{.metadata.uid}{" "}{.spec.nodeName}{"\n"}{end}')
 # Jobs are deleted with their pods 300 s after they finish, so the cluster
 # cannot list the ones whose logs are gone. The audit log records every Job
 # create at Metadata level; list those in cell and scratch namespaces since
@@ -673,12 +686,13 @@ while read -r namespace job created; do
   jobs_after=$((jobs_after + 1))
   echo "job created after the write, logs searched only while its pod exists: $namespace/$job at $created"
 done <<< "$jobs_listing"
-echo "cells=$cells cellctl=$cellctl gateway=$gateway pods=$CANARY_PODS streams=$CANARY_STREAMS unreadable=$CANARY_UNREADABLE hits=$CANARY_HITS files=$CANARY_FILES file_hits=$CANARY_FILE_HITS jobs_after_write=$jobs_after"
+echo "cells=$cells cellctl=$cellctl gateway=$gateway pods=$CANARY_PODS streams=$CANARY_STREAMS unreadable=$CANARY_UNREADABLE hits=$CANARY_HITS files=$CANARY_FILES file_hits=$CANARY_FILE_HITS elsewhere=$elsewhere jobs_after_write=$jobs_after"
 test "$cells" -gt 0
 test "$cellctl" -ge 1
 test "$gateway" -ge 1
 test "$CANARY_UNREADABLE" -eq 0
 test "$CANARY_FILES" -gt 0
+test "$elsewhere" -eq 0
 test "$CANARY_HITS" -eq 0
 test "$CANARY_FILE_HITS" -eq 0
 )
