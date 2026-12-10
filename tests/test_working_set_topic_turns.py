@@ -25,7 +25,7 @@ import pytest
 from test_governance_egress import SCOPE_ID, _external, _gov_dir, _reset_caches, write_rule
 from test_working_set_carry import seed_ordinary_notes
 
-from exomem import (
+from evermatter import (
     capture_carrier,
     commands,
     lexstore,
@@ -33,7 +33,7 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem.governance.principal import request_scope
+from evermatter.governance.principal import request_scope
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")
@@ -357,14 +357,14 @@ def _guest_over_mcp(vault: Path, monkeypatch: pytest.MonkeyPatch, turn: str) -> 
     """One external caller's `activate_context` through the built MCP server,
     its terminal egress pass included, without the field that differs between
     any two calls (the token's random thread)."""
-    from exomem import recall_summary, server as server_module
+    from evermatter import recall_summary, server as server_module
 
     _refresh(vault)
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
     for name in (
-        "EXOMEM_DISABLE_EMBEDDINGS",
-        "EXOMEM_DISABLE_RELEVANCE_CHECK",
-        "EXOMEM_DISABLE_FILE_WATCHER",
+        "EVERMATTER_DISABLE_EMBEDDINGS",
+        "EVERMATTER_DISABLE_RELEVANCE_CHECK",
+        "EVERMATTER_DISABLE_FILE_WATCHER",
     ):
         monkeypatch.setenv(name, "1")
     mcp = server_module.build_server(require_auth=False)

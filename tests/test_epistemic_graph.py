@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
-from exomem import (
+from evermatter import (
     corpus_aware,
     deferred_index,
     epistemic_graph,
@@ -498,7 +498,7 @@ def test_similarity_suggestions_are_neutral_evidenced_and_read_only(
 
 
 def test_command_leaves_return_graph_context_and_suggestions(tmp_path: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     vault = _seed_graph_vault(tmp_path)
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
@@ -513,7 +513,7 @@ def test_command_leaves_return_graph_context_and_suggestions(tmp_path: Path) -> 
 
 
 def test_graph_context_unavailable_soft_fails(tmp_path: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     vault = _seed_graph_vault(tmp_path)
     context = commands.op_graph_context(vault, path=CURRENT)
@@ -715,7 +715,7 @@ def test_unified_context_matches_quality_golden_and_is_markdown_read_only(
 ) -> None:
     import yaml
 
-    from exomem import commands
+    from evermatter import commands
 
     vault = _seed_graph_vault(tmp_path)
     _write(
@@ -776,7 +776,7 @@ def test_unified_context_matches_quality_golden_and_is_markdown_read_only(
 def test_unified_context_reports_cross_seed_merge_truncation(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from exomem import memory_context
+    from evermatter import memory_context
 
     calls = {"count": 0}
 
@@ -816,7 +816,7 @@ def test_unified_context_reports_cross_seed_merge_truncation(
 
 
 def test_graph_commands_are_registry_exposed_on_all_surfaces() -> None:
-    from exomem import commands
+    from evermatter import commands
 
     by_name = {cmd.name: cmd for cmd in commands.COMMANDS}
     for name in ("graph_context", "suggest_relations"):

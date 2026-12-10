@@ -24,8 +24,8 @@ import httpx
 import pytest
 from fastmcp import FastMCP
 
-from exomem import deploy_provenance, readiness, server_assets, service_standby
-from exomem import runtime_readiness as runtime_readiness_module
+from evermatter import deploy_provenance, readiness, server_assets, service_standby
+from evermatter import runtime_readiness as runtime_readiness_module
 
 
 @pytest.fixture(autouse=True)

@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 from test_planning_mutation import _manifest
 
-from exomem import planning
-from exomem.structured_collections import CollectionError
+from evermatter import planning
+from evermatter.structured_collections import CollectionError
 
 REF_A = "exomem://memory/5c252e6f-2639-4ee4-819a-fc9099200e1a"
 REF_B = "exomem://memory/7a6d9f2e-2b3d-4a6b-8a3e-9a1e2f3b4c5d"
@@ -33,7 +33,7 @@ def _seed_collection_with(tmp_path: Path, manifest_text: str) -> str:
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
     manifest_path = "Knowledge Base/Planning/Work/_collection.md"
-    from exomem.planning import create_collection
+    from evermatter.planning import create_collection
 
     create_collection(tmp_path, manifest_path, manifest_text, why="create planning collection")
     return manifest_path
@@ -43,7 +43,7 @@ def _seed_collection(tmp_path: Path) -> str:
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
     manifest_path = "Knowledge Base/Planning/Work/_collection.md"
-    from exomem.planning import create_collection
+    from evermatter.planning import create_collection
 
     create_collection(
         tmp_path, manifest_path, _manifest_with_motivation(), why="create planning collection"
@@ -55,7 +55,7 @@ def _seed_collection(tmp_path: Path) -> str:
 
 
 def test_normalize_item_accepts_a_valid_motivation_list() -> None:
-    from exomem.planning import normalize_item
+    from evermatter.planning import normalize_item
 
     values = normalize_item(
         {"title": "Ship the migration", "motivation": [REF_A, REF_B]}, vault_root=None
@@ -65,7 +65,7 @@ def test_normalize_item_accepts_a_valid_motivation_list() -> None:
 
 
 def test_normalize_item_refuses_more_than_sixteen_motivation_entries() -> None:
-    from exomem.planning import normalize_item
+    from evermatter.planning import normalize_item
 
     refs = [f"exomem://memory/00000000-0000-4000-8000-{index:012d}" for index in range(17)]
 
@@ -74,7 +74,7 @@ def test_normalize_item_refuses_more_than_sixteen_motivation_entries() -> None:
 
 
 def test_normalize_item_accepts_exactly_sixteen_motivation_entries() -> None:
-    from exomem.planning import normalize_item
+    from evermatter.planning import normalize_item
 
     refs = [f"exomem://memory/00000000-0000-4000-8000-{index:012d}" for index in range(16)]
 
@@ -84,14 +84,14 @@ def test_normalize_item_accepts_exactly_sixteen_motivation_entries() -> None:
 
 
 def test_normalize_item_refuses_a_malformed_motivation_reference() -> None:
-    from exomem.planning import normalize_item
+    from evermatter.planning import normalize_item
 
     with pytest.raises(CollectionError, match="^INVALID_PLAN:"):
         normalize_item({"title": "Bad ref", "motivation": ["not-a-memory-ref"]}, vault_root=None)
 
 
 def test_normalize_item_refuses_a_non_list_motivation() -> None:
-    from exomem.planning import normalize_item
+    from evermatter.planning import normalize_item
 
     with pytest.raises(CollectionError, match="^INVALID_PLAN:"):
         normalize_item({"title": "Not a list", "motivation": REF_A}, vault_root=None)
@@ -99,7 +99,7 @@ def test_normalize_item_refuses_a_non_list_motivation() -> None:
 
 def test_normalize_item_refuses_a_plan_reference_as_motivation() -> None:
     """Non-goal: motivation cites knowledge, never another plan."""
-    from exomem.planning import normalize_item
+    from evermatter.planning import normalize_item
 
     plan_ref = "exomem://plan/2db90f18-70df-4e41-986e-2d7d7db1caca/991acdd4-16b9-4396-8220-2cb37b7e8516"
 
@@ -109,7 +109,7 @@ def test_normalize_item_refuses_a_plan_reference_as_motivation() -> None:
 
 def test_normalize_item_omits_motivation_when_absent() -> None:
     """Absence must behave exactly as today: no key is defaulted in."""
-    from exomem.planning import normalize_item
+    from evermatter.planning import normalize_item
 
     values = normalize_item({"title": "Keep this for later"}, vault_root=None)
 
@@ -130,8 +130,8 @@ def test_normalize_item_omits_motivation_when_absent() -> None:
 
 
 def test_markdown_item_renderer_round_trips_motivation_refs(tmp_path: Path) -> None:
-    from exomem import record_formats, vault
-    from exomem.structured_collections import load_manifest
+    from evermatter import record_formats, vault
+    from evermatter.structured_collections import load_manifest
 
     directory = tmp_path / "Knowledge Base" / "Planning" / "Work"
     directory.mkdir(parents=True)
@@ -152,7 +152,7 @@ def test_markdown_item_renderer_round_trips_motivation_refs(tmp_path: Path) -> N
 
 
 def test_planning_add_and_query_round_trip_motivation(tmp_path: Path) -> None:
-    from exomem.planning import add, query
+    from evermatter.planning import add, query
 
     manifest_path = _seed_collection(tmp_path)
 
@@ -170,7 +170,7 @@ def test_planning_add_and_query_round_trip_motivation(tmp_path: Path) -> None:
 
 
 def test_planning_add_refuses_more_than_sixteen_motivation_entries(tmp_path: Path) -> None:
-    from exomem.planning import add
+    from evermatter.planning import add
 
     manifest_path = _seed_collection(tmp_path)
     refs = [f"exomem://memory/00000000-0000-4000-8000-{index:012d}" for index in range(17)]
@@ -180,7 +180,7 @@ def test_planning_add_refuses_more_than_sixteen_motivation_entries(tmp_path: Pat
 
 
 def test_planning_add_refuses_a_malformed_motivation_reference(tmp_path: Path) -> None:
-    from exomem.planning import add
+    from evermatter.planning import add
 
     manifest_path = _seed_collection(tmp_path)
 
@@ -194,7 +194,7 @@ def test_planning_add_refuses_a_malformed_motivation_reference(tmp_path: Path) -
 
 
 def test_planning_add_refuses_a_non_list_motivation(tmp_path: Path) -> None:
-    from exomem.planning import add
+    from evermatter.planning import add
 
     manifest_path = _seed_collection(tmp_path)
 
@@ -203,7 +203,7 @@ def test_planning_add_refuses_a_non_list_motivation(tmp_path: Path) -> None:
 
 
 def test_planning_add_without_motivation_behaves_exactly_as_today(tmp_path: Path) -> None:
-    from exomem.planning import add, query
+    from evermatter.planning import add, query
 
     manifest_path = _seed_collection(tmp_path)
 
@@ -214,7 +214,7 @@ def test_planning_add_without_motivation_behaves_exactly_as_today(tmp_path: Path
 
 
 def test_motivation_query_filter_selects_the_referencing_item(tmp_path: Path) -> None:
-    from exomem.planning import add, query
+    from evermatter.planning import add, query
 
     manifest_path = _seed_collection(tmp_path)
     motivated = add(
@@ -243,7 +243,7 @@ def test_motivation_query_filter_selects_the_referencing_item(tmp_path: Path) ->
 
 def test_motivation_does_not_satisfy_the_required_parent_relation(tmp_path: Path) -> None:
     """Non-goal: motivation never stands in for the plan graph."""
-    from exomem.planning import add
+    from evermatter.planning import add
 
     manifest_path = _seed_collection(tmp_path)
 
@@ -264,7 +264,7 @@ def test_motivation_does_not_satisfy_the_required_parent_relation(tmp_path: Path
 
 
 def test_motivation_update_can_be_deleted_like_other_optional_fields(tmp_path: Path) -> None:
-    from exomem.planning import add, update
+    from evermatter.planning import add, update
 
     manifest_path = _seed_collection(tmp_path)
     added = add(

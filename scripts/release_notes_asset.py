@@ -1,7 +1,7 @@
 """What each release publishes of its user notes: the `release-notes.json` asset and the start of its page.
 
 The notes come from the same two definitions as the cell image's notes file: `scripts/user_notes.py`
-gives each note to the first release that contains it, and `src/exomem/release_notes_format.py` is the
+gives each note to the first release that contains it, and `src/evermatter/release_notes_format.py` is the
 file format. This script adds no second assignment and no second serialiser. Three subcommands:
 
   missing  Prints the tags of the releases that have no `release-notes.json`, one per line, at most 40 a run:

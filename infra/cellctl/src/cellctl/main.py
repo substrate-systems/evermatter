@@ -89,9 +89,13 @@ def build_reconcile_config() -> ReconcileConfig:
     # vault's catalogue can answer "warming" for many minutes, and a deadline missed
     # restores the cell and pauses the rollout, so a guessed value would do harm. The
     # chart owns the number and its bounds; cellctl refuses to start without it.
-    kwargs: dict[str, object] = {
-        "upgrade_ready_deadline": timedelta(minutes=_positive_integer_env("CELLCTL_UPGRADE_READY_DEADLINE_MINUTES"))
-    }
+    ready_deadline = timedelta(minutes=_positive_integer_env("CELLCTL_UPGRADE_READY_DEADLINE_MINUTES"))
+    # automate-cloud-releases D10: the cap on a wait that a catalogue rebuild extends, from the chart too. A cap
+    # below the readiness deadline would end every attempt at the cap and never extend one.
+    rebuild_deadline = timedelta(minutes=_positive_integer_env("CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES"))
+    if rebuild_deadline < ready_deadline:
+        raise SystemExit("cellctl: CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES is below CELLCTL_UPGRADE_READY_DEADLINE_MINUTES")
+    kwargs: dict[str, object] = {"upgrade_ready_deadline": ready_deadline, "upgrade_rebuild_deadline": rebuild_deadline}
     # D3: the init deadline stays a 10-minute default (not pinned exactly by the
     # design), but is configurable per the coordinator's ruling rather than hardcoded.
     minutes_raw = os.environ.get("CELLCTL_INIT_DEADLINE_MINUTES")
@@ -104,11 +108,16 @@ def build_reconcile_config() -> ReconcileConfig:
     if concurrency_raw is not None:
         kwargs["backup_concurrency"] = int(concurrency_raw)
     for field, variable in (("export_pause_copy_floor_mib", "CELLCTL_EXPORT_PAUSE_COPY_FLOOR_MIB"),
+                            ("export_readback_floor_mib", "CELLCTL_EXPORT_READBACK_FLOOR_MIB"),
                             ("export_concurrency_per_node", "CELLCTL_EXPORT_CONCURRENCY_PER_NODE")):
-        if variable in os.environ:
-            kwargs[field] = int(os.environ[variable])
-            if kwargs[field] <= 0:
-                raise ValueError(f"{variable} must be positive")
+        raw = os.environ.get(variable)
+        if raw is None:
+            continue
+        # Digits only, as `_positive_integer_env`: Helm prints a large number from JSON as 1.073741824e+09,
+        # which must not pass as a guess.
+        if not (raw.isascii() and raw.isdecimal()) or int(raw) <= 0:
+            raise ValueError(f"{variable} must be a positive whole number, not {raw!r}")
+        kwargs[field] = int(raw)
     for field, variable, unit in (
         ("import_deadline", "CELLCTL_IMPORT_DEADLINE_MINUTES", "minutes"),
         ("import_growth_deadline", "CELLCTL_IMPORT_GROWTH_DEADLINE_MINUTES", "minutes"),
@@ -241,7 +250,7 @@ def build_alert_thresholds() -> AlertThresholds:
     observability contract (`alerts.pending_operation_warn_seconds`,
     `alerts.pvc_reserved_free_bytes`, `alerts.recall_lag_warn_seconds`,
     `alerts.rollout_held_warn_seconds`, `alerts.rollout_stalled_warn_seconds`,
-    `alerts.canary_wait_warn_seconds`). A missing or invalid value fails cellctl at
+    `alerts.canary_wait_warn_seconds`, `alerts.etcd_snapshot_warn_age_seconds`). A missing or invalid value fails cellctl at
     startup: with no default in code, the contract is the only place each number
     lives, and a guessed one would alert wrongly."""
 
@@ -253,6 +262,7 @@ def build_alert_thresholds() -> AlertThresholds:
         rollout_held_after=timedelta(seconds=_positive_integer_env("CELLCTL_ROLLOUT_HELD_WARN_SECONDS")),
         rollout_stalled_after=timedelta(seconds=_positive_integer_env("CELLCTL_ROLLOUT_STALLED_WARN_SECONDS")),
         canary_wait_after=timedelta(seconds=_positive_integer_env("CELLCTL_CANARY_WAIT_WARN_SECONDS")),
+        etcd_snapshot_stale_after=timedelta(seconds=_positive_integer_env("CELLCTL_ETCD_SNAPSHOT_WARN_AGE_SECONDS")),
     )
 
 
@@ -373,6 +383,10 @@ def build_cluster_config() -> ClusterConfig:
     media_default_raw = json.loads(os.environ.get("CELLCTL_MEDIA_ENGINE_FLEET_DEFAULT", "[]"))
     if not isinstance(media_default_raw, list):
         raise ValueError("media engine fleet default must be a JSON array of engine names")
+    link_default = json.loads(os.environ.get("CELLCTL_LINK_ACQUISITION_FLEET_DEFAULT", "{}"))
+    link_cells = json.loads(os.environ.get("CELLCTL_LINK_ACQUISITION_CELL_SETTINGS", "{}"))
+    if not isinstance(link_default, dict) or not isinstance(link_cells, dict):
+        raise ValueError("link acquisition settings must be JSON objects")
     erasure_raw = json.loads(os.environ.get("CELLCTL_SOURCE_ERASURE_CELL_IDS", "{}"))
     if not isinstance(erasure_raw, dict) or not all(isinstance(ids, list) for ids in erasure_raw.values()):
         raise ValueError("Source erasure cell IDs must be a JSON object of identity system to cell ID array")
@@ -437,9 +451,13 @@ def build_cluster_config() -> ClusterConfig:
         enforce_pod_templates=os.environ.get("CELLCTL_ENFORCE_POD_TEMPLATES") == "true",
         require_qualified_images=os.environ.get("CELLCTL_REQUIRE_QUALIFIED_IMAGES") == "true",
         import_registration_url=os.environ.get("CELLCTL_IMPORT_REGISTRATION_URL", ""),
+        export_executor_url=os.environ.get("CELLCTL_EXPORT_EXECUTOR_URL", ""),
         protected_executor_namespace=os.environ.get("CELLCTL_PROTECTED_EXECUTOR_NAMESPACE", ""),
         media_engine_cell_ids=media_engine_cell_ids,
         media_engine_fleet_default=tuple(media_default_raw),
+        artifact_broker_metrics_namespace=os.environ.get("CELLCTL_ARTIFACT_BROKER_METRICS_NAMESPACE", ""),
+        link_acquisition_fleet_default=link_default,
+        link_acquisition_cell_settings=link_cells,
         source_erasure_cell_ids={system: tuple(ids) for system, ids in erasure_raw.items()},
         faces_hosted_cell_ids=tuple(faces_raw),
         job_egress_except=tuple(job_egress_except_raw.split(",")) if job_egress_except_raw else (),

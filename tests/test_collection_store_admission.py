@@ -16,22 +16,22 @@ from test_collection_store_runtime import runtime as runtime
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 
-from exomem import records
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import admission, authority, chain, connection
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.writer import CollectionWriter
+from evermatter import records
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import admission, authority, chain, connection
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.writer import CollectionWriter
 
 
 @pytest.fixture
 def producer(tmp_path, monkeypatch):
     from starlette.testclient import TestClient
 
-    from exomem.lease_coordinator import create_app
-    from exomem.writer_lease import LeaseConfig, LeaseCoordinatorClient, LeaseManager
+    from evermatter.lease_coordinator import create_app
+    from evermatter.writer_lease import LeaseConfig, LeaseCoordinatorClient, LeaseManager
 
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     app = create_app(database=tmp_path / "coordinator.sqlite", bearer_token="lease", operator_token="isolated")
     with closing(TestClient(app)) as transport:
         def urlopen(request, timeout):
@@ -55,8 +55,8 @@ def producer(tmp_path, monkeypatch):
 
 def test_real_producer_creates_replica_marker_and_exact_receipt(producer):
     # A canonical commit alone is not success: durable routing and replica must admit that same receipt.
-    from exomem import state_migration
-    from exomem.collection_store import replica
+    from evermatter import state_migration
+    from evermatter.collection_store import replica
 
     session, manager, operator = producer
     result = admission.create_new(session, manager, manifest_path(), manifest_text(),
@@ -84,7 +84,7 @@ def create(producer, **changes):
 @pytest.mark.parametrize("concurrent", [False, True])
 def test_completed_admission_keeps_its_published_intent_and_file_authority(producer, concurrent):
     """Clearing a completed intent cannot force another snapshot during the final handoff."""
-    from exomem.collection_store import replica, schema
+    from evermatter.collection_store import replica, schema
 
     session, manager, _ = producer
     assert create(producer)["status"] == "marker_admitted"
@@ -125,7 +125,7 @@ def test_file_authority_follows_the_published_lease_epoch(producer, published):
 
     Without the first, a follower whose store producer stays closed never regains the writer lease.
     """
-    from exomem.collection_store import replica, schema
+    from evermatter.collection_store import replica, schema
 
     session, manager, _ = producer
     assert create(producer)["status"] == "marker_admitted"
@@ -146,7 +146,7 @@ def test_file_authority_follows_the_published_lease_epoch(producer, published):
 
 def test_new_intent_during_completed_intent_verification_does_not_borrow_its_proof(producer, monkeypatch):
     """A concurrent export remains pending even when the installed copy holds a completed create."""
-    from exomem.collection_store import replica
+    from evermatter.collection_store import replica
 
     session, manager, _ = producer
     assert create(producer)["status"] == "marker_admitted"
@@ -191,7 +191,7 @@ def test_exact_retry_and_second_create_keep_current_head_and_fence(producer):
     # A second create cannot reset the holder or replay the first creation's older head.
     from test_collection_store_writer import KEY
 
-    from exomem.collection_store import replica
+    from evermatter.collection_store import replica
 
     session, manager, operator = producer
     first = create(producer)
@@ -222,7 +222,7 @@ def test_exact_retry_and_second_create_keep_current_head_and_fence(producer):
 
 def test_clean_retry_does_not_admit_a_foreign_acquisition(producer):
     # A stored receipt is not authority to overwrite a newly acquired foreign store head.
-    from exomem.writer_lease import CollectionStoreHead
+    from evermatter.writer_lease import CollectionStoreHead
 
     session, manager, operator = producer
     create(producer)
@@ -251,7 +251,7 @@ def test_clean_retry_with_new_token_publishes_current_head_and_epoch(producer, m
     # A fresh token must recover an unpublished tail, including old-epoch scratch, before reporting it.
     from test_collection_store_writer import KEY
 
-    from exomem.collection_store import replica, schema
+    from evermatter.collection_store import replica, schema
 
     session, manager, operator = producer
     first = create(producer)
@@ -313,8 +313,8 @@ def test_clean_retry_with_new_token_publishes_current_head_and_epoch(producer, m
 @pytest.mark.parametrize("phase", ["before_cas", "enrolled"])
 def test_resume_rechecks_write_permission_before_cutover(producer, monkeypatch, phase):
     # Revoking mutation permission must preserve routing, intent and replica even before the first CAS.
-    from exomem import state_migration
-    from exomem.collection_store import replica
+    from evermatter import state_migration
+    from evermatter.collection_store import replica
 
     session, manager, operator = producer
     enroll = state_migration.record_collection_store_compatibility
@@ -348,8 +348,8 @@ def test_resume_rechecks_write_permission_before_cutover(producer, monkeypatch, 
 
 def test_rollback_refuses_pending_first_enrollment(producer, monkeypatch):
     """Narrowing cannot grant custody to an unfinished first enrollment."""
-    from exomem.collection_store import capability
-    from exomem.governance.principal import library_scope
+    from evermatter.collection_store import capability
+    from evermatter.governance.principal import library_scope
 
     session, manager, operator = producer
     with monkeypatch.context() as interrupted:
@@ -404,7 +404,7 @@ def test_redundant_resume_keeps_existing_store_admitted(producer):
 
 def test_resume_rejects_delegating_session_before_cas(producer, monkeypatch):
     # The existing exact-session restriction must apply before any coordinator transition.
-    from exomem import state_migration
+    from evermatter import state_migration
 
     session, manager, operator = producer
 
@@ -428,9 +428,9 @@ def test_resume_rejects_delegating_session_before_cas(producer, monkeypatch):
 def _restart_child(session, config, operator_config, database, phase, sender):
     from starlette.testclient import TestClient
 
-    from exomem import state_migration, writer_lease
-    from exomem.collection_store import replica
-    from exomem.lease_coordinator import create_app
+    from evermatter import state_migration, writer_lease
+    from evermatter.collection_store import replica
+    from evermatter.lease_coordinator import create_app
 
     manager = writer_lease.LeaseManager(config)
     operator = writer_lease.LeaseCoordinatorClient(operator_config)
@@ -518,7 +518,7 @@ def test_surviving_supervisor_restarts_crashed_producer(producer, phase, tmp_pat
                 assert authority.pending_create(reader) is not None
                 assert not (session.root / manifest_path()).exists()
                 if checkpoint == "scratch":
-                    from exomem.collection_store import schema
+                    from evermatter.collection_store import schema
                     pending = json.loads(reader.execute(
                         "SELECT value FROM store_meta WHERE key=?", (schema.META_PENDING_REPLICA_PUBLICATION,),
                     ).fetchone()[0])
@@ -534,7 +534,7 @@ def test_surviving_supervisor_restarts_crashed_producer(producer, phase, tmp_pat
 
 def test_lost_namespace_custody_preserves_routing_and_pending_create(producer, monkeypatch):
     # Private replica staging cannot authorize overwriting a replaced marker namespace.
-    from exomem.collection_store import replica
+    from evermatter.collection_store import replica
 
     session, manager, operator = producer
     create(producer)
@@ -565,7 +565,7 @@ def test_lost_namespace_custody_preserves_routing_and_pending_create(producer, m
 
 def test_initial_marker_install_never_clobbers_an_arriving_name(producer, monkeypatch):
     # An absent preimage is not a reservation: the final install must remain no-clobber.
-    from exomem import held_fs
+    from evermatter import held_fs
 
     session, manager, _ = producer
     rename = session.fs.rename
@@ -588,7 +588,7 @@ def test_initial_marker_install_never_clobbers_an_arriving_name(producer, monkey
 
 def test_token_loss_stops_current_create_and_separate_resume_reacquires(producer, monkeypatch):
     # Once the admitted token is revoked, this operation cannot quietly acquire another.
-    from exomem import state_migration
+    from evermatter import state_migration
 
     session, manager, operator = producer
     enroll = state_migration.record_collection_store_compatibility
@@ -617,8 +617,8 @@ def test_token_loss_stops_current_create_and_separate_resume_reacquires(producer
 
 def test_bootstrap_keeps_acquisition_head_and_blocks_release(producer, monkeypatch):
     # During enrollment renewal must be headless and normal checkout/release must stay closed.
-    from exomem import state_migration
-    from exomem.collection_store import replica
+    from evermatter import state_migration
+    from evermatter.collection_store import replica
 
     session, manager, operator = producer
     enroll = state_migration.record_collection_store_compatibility
@@ -671,8 +671,8 @@ def test_producer_rollback_keeps_legacy_files_and_has_no_c_cutover(producer, mon
 
 def test_resume_refuses_foreign_acquired_head_without_replacing_it(producer, monkeypatch):
     # Same store ID is insufficient when the real acquisition reports a head outside this chain.
-    from exomem import state_migration
-    from exomem.writer_lease import CollectionStoreHead
+    from evermatter import state_migration
+    from evermatter.writer_lease import CollectionStoreHead
 
     session, manager, operator = producer
     enroll = state_migration.record_collection_store_compatibility
@@ -921,7 +921,7 @@ def test_preparation_and_recovery_keep_lease_and_governance_guards(mixed, monkey
     # A durable receipt must not grant access after writer authority or collection release is lost.
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     store, target, _ = mixed
     with monkeypatch.context() as lost_lease:

@@ -2,10 +2,10 @@
 resolve into a wheel install's site-packages/venv tree.
 
 Root cause: `Path(__file__).resolve().parents[2] / "logs"` assumes a
-src-layout source checkout (`<repo>/src/exomem/logging_config.py` ->
+src-layout source checkout (`<repo>/src/evermatter/logging_config.py` ->
 `parents[2]` == `<repo>`). In a wheel install `__file__` is
-`<venv>/Lib/site-packages/exomem/logging_config.py` (Windows) or
-`<venv>/lib/pythonX.Y/site-packages/exomem/logging_config.py` (POSIX), so
+`<venv>/Lib/site-packages/evermatter/logging_config.py` (Windows) or
+`<venv>/lib/pythonX.Y/site-packages/evermatter/logging_config.py` (POSIX), so
 `parents[2]` lands inside the venv (`<venv>/Lib` / `<venv>/lib/pythonX.Y`) --
 exactly the production incident: the live service's logs land at
 `exomem-service-ha/.venv/Lib/logs/` instead of a real log location.
@@ -18,11 +18,11 @@ from pathlib import Path
 
 import pytest
 
-from exomem import logging_config
+from evermatter import logging_config
 
 
 def _fake_wheel_module_file(tmp_path: Path) -> Path:
-    """A `.venv/Lib/site-packages/exomem/logging_config.py`-shaped path --
+    """A `.venv/Lib/site-packages/evermatter/logging_config.py`-shaped path --
     a real wheel install layout, with no `pyproject.toml` anywhere near it."""
     site_packages = tmp_path / "exomem-service-ha" / ".venv" / "Lib" / "site-packages"
     package_dir = site_packages / "exomem"
@@ -31,10 +31,10 @@ def _fake_wheel_module_file(tmp_path: Path) -> Path:
 
 
 def _fake_checkout_module_file(tmp_path: Path, *, name: str = "exomem") -> Path:
-    """A `<repo>/src/exomem/logging_config.py`-shaped path with a real
+    """A `<repo>/src/evermatter/logging_config.py`-shaped path with a real
     `pyproject.toml` at the repo root -- a genuine source checkout."""
     repo_root = tmp_path / name
-    package_dir = repo_root / "src" / "exomem"
+    package_dir = repo_root / "src" / "evermatter"
     package_dir.mkdir(parents=True)
     (repo_root / "pyproject.toml").write_text(
         '[project]\nname = "exomem"\n', encoding="utf-8"
@@ -46,7 +46,7 @@ def _fake_src_named_dir_without_pyproject(tmp_path: Path) -> Path:
     """A directory that happens to be named `src` two hops up from the
     package, but is NOT a real checkout (no `pyproject.toml` at the root).
     Must not false-positive as a source checkout."""
-    package_dir = tmp_path / "somewhere" / "src" / "exomem"
+    package_dir = tmp_path / "somewhere" / "src" / "evermatter"
     package_dir.mkdir(parents=True)
     return package_dir / "logging_config.py"
 
@@ -57,7 +57,7 @@ def _fake_src_named_dir_without_pyproject(tmp_path: Path) -> Path:
 def test_wheel_install_fallback_does_not_land_in_site_packages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_DIR", raising=False)
     fake_file = _fake_wheel_module_file(tmp_path)
     monkeypatch.setattr(logging_config, "__file__", str(fake_file))
 
@@ -76,7 +76,7 @@ def test_wheel_install_fallback_avoids_a_src_named_dir_with_no_pyproject(
     """A directory literally named `src` two hops up is not, by itself,
     evidence of a real checkout -- the `pyproject.toml` marker must also be
     required, so this can't false-positive inside an unrelated tree."""
-    monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_DIR", raising=False)
     fake_file = _fake_src_named_dir_without_pyproject(tmp_path)
     monkeypatch.setattr(logging_config, "__file__", str(fake_file))
 
@@ -92,7 +92,7 @@ def test_wheel_install_fallback_avoids_a_src_named_dir_with_no_pyproject(
 def test_source_checkout_fallback_still_resolves_repo_logs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_DIR", raising=False)
     fake_file = _fake_checkout_module_file(tmp_path)
     monkeypatch.setattr(logging_config, "__file__", str(fake_file))
 
@@ -101,14 +101,14 @@ def test_source_checkout_fallback_still_resolves_repo_logs(
     assert result == fake_file.resolve().parents[2] / "logs"
 
 
-# --- contract: EXOMEM_LOG_DIR and an explicit default still win first ------
+# --- contract: EVERMATTER_LOG_DIR and an explicit default still win first ------
 
 
 def test_env_override_still_wins_over_a_simulated_wheel_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     override = tmp_path / "custom-logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(override))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(override))
     fake_file = _fake_wheel_module_file(tmp_path)
     monkeypatch.setattr(logging_config, "__file__", str(fake_file))
 
@@ -118,7 +118,7 @@ def test_env_override_still_wins_over_a_simulated_wheel_install(
 def test_explicit_default_still_wins_over_a_simulated_wheel_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_DIR", raising=False)
     fake_file = _fake_wheel_module_file(tmp_path)
     monkeypatch.setattr(logging_config, "__file__", str(fake_file))
     explicit_default = tmp_path / "explicit-default-logs"
@@ -132,7 +132,10 @@ def test_explicit_default_still_wins_over_a_simulated_wheel_install(
 def test_wheel_install_fallback_lands_in_a_per_platform_location(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_DIR", raising=False)
+    # A machine with no product folder yet: Linux starts on the new product name.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
     fake_file = _fake_wheel_module_file(tmp_path)
     monkeypatch.setattr(logging_config, "__file__", str(fake_file))
 
@@ -156,12 +159,12 @@ def test_wheel_install_fallback_lands_in_a_per_platform_location(
             or _os.environ.get("ALLUSERSPROFILE")
             or "C:" + r"\ProgramData"
         )
-        assert result == Path(program_data) / "exomem" / "logs"
+        assert result == Path(program_data) / "evermatter" / "logs"
     elif sys.platform == "darwin":
         assert result == Path.home() / "Library" / "Logs" / "Exomem"
     else:
         assert result.name == "logs"
-        assert result.parent.name == "exomem"
+        assert result.parent.name == "evermatter"
 
 
 # --- win32 branch, exercised via a monkeypatched sys.platform so it runs on
@@ -177,7 +180,7 @@ def test_win32_fallback_uses_programdata_when_set(monkeypatch: pytest.MonkeyPatc
 
     result = logging_config._user_log_dir()
 
-    assert result == Path("C:" + r"\CustomProgramData") / "exomem" / "logs"
+    assert result == Path("C:" + r"\CustomProgramData") / "evermatter" / "logs"
 
 
 def test_win32_fallback_uses_alluserprofile_when_programdata_unset(
@@ -189,7 +192,7 @@ def test_win32_fallback_uses_alluserprofile_when_programdata_unset(
 
     result = logging_config._user_log_dir()
 
-    assert result == Path("C:" + r"\Users\All Users") / "exomem" / "logs"
+    assert result == Path("C:" + r"\Users\All Users") / "evermatter" / "logs"
 
 
 def test_win32_fallback_uses_hardcoded_programdata_when_both_env_vars_unset(
@@ -201,7 +204,7 @@ def test_win32_fallback_uses_hardcoded_programdata_when_both_env_vars_unset(
 
     result = logging_config._user_log_dir()
 
-    assert result == Path("C:" + "\\ProgramData") / "exomem" / "logs"
+    assert result == Path("C:" + "\\ProgramData") / "evermatter" / "logs"
 
 
 def test_win32_fallback_never_touches_the_user_profile(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -223,20 +226,19 @@ def test_win32_fallback_never_touches_the_user_profile(monkeypatch: pytest.Monke
     result = logging_config._user_log_dir()
 
     assert "systemprofile" not in str(result)
-    assert result == Path("C:" + r"\ProgramData") / "exomem" / "logs"
+    assert result == Path("C:" + r"\ProgramData") / "evermatter" / "logs"
 
 
 def test_win32_fallback_directory_name_matches_mode_config_path_lowercase(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Matches `mode.config_path()`'s `%PROGRAMDATA%/exomem/config.json`
-    convention exactly -- lowercase `exomem`, not `Exomem`."""
+    """Matches `mode.config_path()`'s machine-wide folder decision exactly; a fresh machine takes `evermatter`."""
     monkeypatch.setattr(logging_config.sys, "platform", "win32")
     monkeypatch.setenv("PROGRAMDATA", "C:" + r"\ProgramData")
 
     result = logging_config._user_log_dir()
 
-    assert result.parent.name == "exomem"
+    assert result.parent.name == "evermatter"
     assert result.name == "logs"
 
 
@@ -253,13 +255,14 @@ def test_darwin_fallback_uses_home_library_logs(monkeypatch: pytest.MonkeyPatch)
     assert result == fake_home / "Library" / "Logs" / "Exomem"
 
 
-def test_linux_fallback_uses_xdg_state_home_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_linux_fallback_uses_xdg_state_home_when_set(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(logging_config.sys, "platform", "linux")
+    monkeypatch.setenv("HOME", str(tmp_path))  # no old product folder that would keep the old name
     monkeypatch.setenv("XDG_STATE_HOME", "/custom/state")
 
     result = logging_config._user_log_dir()
 
-    assert result == Path("/custom/state") / "exomem" / "logs"
+    assert result == Path("/custom/state") / "evermatter" / "logs"
 
 
 def test_linux_fallback_uses_home_local_state_when_xdg_unset(
@@ -272,7 +275,7 @@ def test_linux_fallback_uses_home_local_state_when_xdg_unset(
 
     result = logging_config._user_log_dir()
 
-    assert result == fake_home / ".local" / "state" / "exomem" / "logs"
+    assert result == fake_home / ".local" / "state" / "evermatter" / "logs"
 
 
 # --- resolve_log_dir() must never raise, even when Path.home() itself can't
@@ -307,11 +310,11 @@ def test_linux_fallback_survives_an_unresolvable_home(monkeypatch: pytest.Monkey
 def test_resolve_log_dir_end_to_end_survives_an_unresolvable_home_on_a_wheel_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The full call chain a wheel install with EXOMEM_LOG_DIR unset would
+    """The full call chain a wheel install with EVERMATTER_LOG_DIR unset would
     actually take, on a homeless POSIX host, must not raise out of an
     early-startup logging bootstrap that none of server.py/__main__.py/
     media_worker_child.py guard against."""
-    monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_DIR", raising=False)
     fake_file = _fake_wheel_module_file(tmp_path)
     monkeypatch.setattr(logging_config, "__file__", str(fake_file))
     monkeypatch.setattr(logging_config.sys, "platform", "linux")

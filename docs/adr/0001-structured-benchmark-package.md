@@ -20,11 +20,11 @@ package.
 
 Constraints that decided it:
 
-- `tests/test_scaffold_no_leak.py` bans competitor tokens under `src/exomem/`
+- `tests/test_scaffold_no_leak.py` bans competitor tokens under `src/evermatter/`
   and `scripts/validate-public-artifacts.py --repository` privacy-scans every
-  tracked or non-ignored file. Benchmark code must live outside `src/exomem/`
+  tracked or non-ignored file. Benchmark code must live outside `src/evermatter/`
   but *inside* the scanned tree so synthetic corpora inherit the privacy gate.
-- The wheel ships only `src/exomem` + `src/kb_mcp` and the sdist is an
+- The wheel ships only `src/evermatter` + `src/kb_mcp` and the sdist is an
   explicit allowlist, so a top-level `benchmarks/` directory is excluded from
   every shipped artifact with zero packaging changes.
 - The repository's evaluation precedent is a single `scripts/*.py` file per
@@ -42,7 +42,7 @@ Create a top-level `benchmarks/` directory owning everything benchmark-shaped:
 - `benchmarks/membench/` — a neutral, importable Python package (schema,
   oracle, generator, templates, artifact + native renderers, adapters,
   scoring, judge, runner, reporting, CLI). The name carries no product token;
-  competitor names appear only here and in docs, never under `src/exomem/`.
+  competitor names appear only here and in docs, never under `src/evermatter/`.
 - `benchmarks/corpus/schema/` (committed JSON-Schemas) and
   `benchmarks/corpus/releases/` (committed text manifests with per-artifact
   hashes). `benchmarks/corpus/generated/` and `benchmarks/runs/` are

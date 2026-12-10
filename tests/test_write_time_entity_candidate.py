@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import capture_sweep, commands, graph_sync, mutation_terminal, writer_lease
+from evermatter import capture_sweep, commands, graph_sync, mutation_terminal, writer_lease
 
 NAME = "Harbour Studio"
 
@@ -255,7 +255,7 @@ def test_ask_memory_and_find_are_unaffected_by_a_pending_candidate(
     that finds the two notes returns the same hits whether or not the OTHER
     command's response happened to carry a candidate.
     """
-    from exomem import find
+    from evermatter import find
 
     first = _remember(
         tmp_path, content=_content("First meeting."), title="First meeting", slug="first-meeting"
@@ -300,13 +300,13 @@ def test_the_crossing_write_stays_inside_the_existing_commit_budget(
     import logging
     import re
 
-    caplog.set_level(logging.INFO, logger="exomem.note")
+    caplog.set_level(logging.INFO, logger="evermatter.note")
 
     def _commit_ms() -> float:
         records = [
             record
             for record in caplog.records
-            if record.name == "exomem.note" and "note write timings" in record.getMessage()
+            if record.name == "evermatter.note" and "note write timings" in record.getMessage()
         ]
         assert len(records) == 1, records
         match = re.search(r"commit_ms=([\d.]+)", records[0].getMessage())

@@ -14,10 +14,21 @@ from test_agent_upload_handoff import _post, _prepare
 from test_agent_upload_handoff import upload_env as upload_env
 from test_upload_endpoint import _client
 
-from exomem import (held_uploads, media_capacity, multipart_upload, original_pool, originals, preserve,
-                    server_transfer, upload_handoff, upload_sessions, upload_stage, vault as vault_files)
-from exomem.cli_ops import OpError
-from exomem.governance.principal import library_scope
+from evermatter import (
+    held_uploads,
+    media_capacity,
+    multipart_upload,
+    original_pool,
+    originals,
+    preserve,
+    server_transfer,
+    upload_handoff,
+    upload_sessions,
+    upload_stage,
+)
+from evermatter import vault as vault_files
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import library_scope
 
 
 @pytest.fixture
@@ -52,7 +63,7 @@ def observed_spools(tmp_path, monkeypatch):
 @pytest.mark.parametrize("can_roll", [False, True], ids=["refuse-rollover", "refuse-append"])
 def test_upload_refuses_before_a_spool_write_crosses_the_floor(vault, monkeypatch, request, route, can_roll, observed_spools):
     monkeypatch.delenv(originals.CONFIG_ENV, raising=False)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     config = originals.local_configuration_path(vault)
     config.parent.mkdir(parents=True, exist_ok=True)
     floor = 1024**2
@@ -72,7 +83,7 @@ def test_upload_refuses_before_a_spool_write_crosses_the_floor(vault, monkeypatc
         env = request.getfixturevalue("upload_env")
         response = _post(env, _prepare(env, data), io.BytesIO(data), filename="recording.bin")
     else:
-        client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+        client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
         response = client.post(
             "/upload", headers={"Authorization": "Bearer sekret"}, data={"scope": "test", "category": "samples"},
             files={"file": ("recording.bin", io.BytesIO(data), "application/octet-stream")},
@@ -80,9 +91,10 @@ def test_upload_refuses_before_a_spool_write_crosses_the_floor(vault, monkeypatc
 
     assert response.status_code == 503, response.text
     assert response.json()["code"] == "MEDIA_SPACE_BUSY"
-    assert "Retry after eviction frees space" in response.json()["reason"]
+    assert "byte floor" in response.json()["reason"]
     if route == "ticket":
-        assert upload_handoff.SPENT_REMEDY in response.json()["reason"]
+        # The refusal came before any byte was kept, so the ticket is back.
+        assert upload_handoff.RETRY_REMEDY in response.json()["reason"]
     assert disk_writes == ([rollover + chunk] if can_roll else [])
     assert len(spools) == 1 and spools[0].closed
     assert not list(vault.rglob("recording.bin"))
@@ -98,7 +110,7 @@ def test_direct_original_checks_the_floor_at_final_install(vault, monkeypatch):
     assert not original_pool.enabled(vault)
     unit = media_capacity._allocation_unit(vault)
     free = [floor + 8 * unit]
-    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(total=64 * 1024**3, free=free[0]))
     before = vault_files._before_batch_destination_published
 
     def load_from_another_process(final, *, restoring):
@@ -126,7 +138,7 @@ def test_complete_container_keeps_its_part_until_its_payloads_fit(vault, tmp_pat
     data = container_bytes([("receipt.pdf", payload)])
     unit = media_capacity._allocation_unit(vault)
     free = [floor + 64 * unit]
-    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(total=64 * 1024**3, free=free[0]))
     target = {"lane": "evidence", "scope": "test", "category": "samples", "filename": "bundle.asice"}
     session, secret = upload_sessions.create(
         vault, binding="owner", length=len(data), sha256=hashlib.sha256(data).hexdigest(),

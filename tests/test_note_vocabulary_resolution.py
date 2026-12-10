@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, mutation_terminal, note, semantic_writes, vocabulary_resolution
-from exomem import vault as vault_module
+from evermatter import commands, mutation_terminal, note, semantic_writes, vocabulary_resolution
+from evermatter import vault as vault_module
 
 
 def test_experiment_validation_reuses_canonical_domain_projection(vault: Path) -> None:

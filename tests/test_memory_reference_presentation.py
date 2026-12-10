@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCAFFOLD_ROOT = REPO_ROOT / "src/exomem/_scaffold/_Schema"
+SCAFFOLD_ROOT = REPO_ROOT / "src/evermatter/_scaffold/_Schema"
 
 
 def _section(relative: str, heading: str) -> str:

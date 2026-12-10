@@ -65,6 +65,20 @@ def _fetch(target: str, timeout_seconds: int) -> _Response:
     return opener.open(request, timeout=timeout_seconds)  # noqa: S310
 
 
+def _freshness_value(headers: Any, name: str) -> str | None:
+    """The freshness header under either spelling; a conflicting pair reads empty."""
+    # Mirrors src/evermatter/wire_headers.read for this one header family. The probe runs
+    # from a bare checkout and must not depend on the package's layout, which the
+    # package rename moves; delete this copy when writers flip and only x-evermatter-
+    # names are read.
+    legacy = name.lower()
+    renamed = "x-evermatter-" + legacy[len("x-exomem-"):] if legacy.startswith("x-exomem-") else None
+    values = {value for value in (headers.get(legacy), headers.get(renamed) if renamed else None) if value is not None}
+    if not values:
+        return None
+    return values.pop() if len(values) == 1 else ""
+
+
 def _exact_https_target(target: str) -> bool:
     parsed = urlsplit(target)
     return bool(
@@ -100,18 +114,25 @@ def observe(
             ok = status == 200
             reason = "ok" if ok else "unexpected-status"
         if ok and maximum_age_header is not None:
-            raw_age = response.headers.get(maximum_age_header)
-            try:
-                age = int(raw_age)
-            except (TypeError, ValueError):
+            raw_age = _freshness_value(response.headers, maximum_age_header)
+            if raw_age is None:
                 ok = False
                 reason = "freshness-signal-invalid"
             else:
-                if maximum_age_seconds is None or age < 0 or age > maximum_age_seconds:
+                try:
+                    age = int(raw_age)
+                except ValueError:
                     ok = False
-                    reason = "freshness-threshold-exceeded"
+                    reason = "freshness-signal-invalid"
+                else:
+                    if maximum_age_seconds is None or age < 0 or age > maximum_age_seconds:
+                        ok = False
+                        reason = "freshness-threshold-exceeded"
     except (OSError, TimeoutError, urllib.error.URLError, ValueError):
-        pass
+        # A failure after the status check must never leave the observation healthy.
+        if ok:
+            ok = False
+            reason = "freshness-signal-invalid" if maximum_age_header is not None else "transport-failed"
     duration_ms = max(0, round((time.monotonic() - started) * 1000))
     return Observation(name=name, ok=ok, status_code=status, duration_ms=duration_ms, reason=reason)
 

@@ -1,6 +1,6 @@
 """`exomem setup --remote` — the guided remote-connector wizard.
 
-Pure-logic coverage (JWT generation, .env patch/merge, EXOMEM_BASE_URL
+Pure-logic coverage (JWT generation, .env patch/merge, EVERMATTER_BASE_URL
 validation, OAuth-field rendering) plus orchestration wiring driven entirely
 through injected seams (doctor_fn / load_env_fn / env_path / input_fn /
 print_fn) — no test writes a real `.env` or touches the network.
@@ -18,9 +18,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import env_compat
-from exomem import remote_setup_wizard as rsw
-from exomem.__main__ import main
+from evermatter import env_compat
+from evermatter import remote_setup_wizard as rsw
+from evermatter.__main__ import main
 
 
 def _read_settings(env_path: Path) -> dict[str, str]:
@@ -100,8 +100,8 @@ def test_connector_and_callback_urls() -> None:
 
 
 def test_parse_env_ignores_comments_blanks_and_bad_lines() -> None:
-    text = "# comment\n\nEXOMEM_BASE_URL=https://kb.example.com\nBARE_LINE\nA=1\n"
-    assert rsw.parse_env(text) == {"EXOMEM_BASE_URL": "https://kb.example.com", "A": "1"}
+    text = "# comment\n\nEVERMATTER_BASE_URL=https://kb.example.com\nBARE_LINE\nA=1\n"
+    assert rsw.parse_env(text) == {"EVERMATTER_BASE_URL": "https://kb.example.com", "A": "1"}
 
 
 def test_parse_env_last_write_wins() -> None:
@@ -115,7 +115,7 @@ def test_parse_env_last_write_wins() -> None:
 
 def test_patch_env_updates_existing_in_place_and_preserves_others() -> None:
     existing = "OTHER=keep\nEXOMEM_VAULT_PATH=/old\nTAIL=z\n"
-    out = rsw.patch_env(existing, {"EXOMEM_VAULT_PATH": "/new"})
+    out = rsw.patch_env(existing, {"EVERMATTER_VAULT_PATH": "/new"})
     lines = out.splitlines()
     # order preserved, only the targeted line changed
     assert lines == ["OTHER=keep", "EVERMATTER_VAULT_PATH=/new", "TAIL=z"]
@@ -135,7 +135,7 @@ def test_patch_env_preserves_comments_and_blank_lines() -> None:
 def test_patch_env_does_not_touch_commented_key_of_same_name() -> None:
     # a commented-out KEY line must not be treated as the live key
     existing = "# EXOMEM_BASE_URL=https://old\n"
-    out = rsw.patch_env(existing, {"EXOMEM_BASE_URL": "https://new"})
+    out = rsw.patch_env(existing, {"EVERMATTER_BASE_URL": "https://new"})
     assert out.splitlines() == [
         "# EXOMEM_BASE_URL=https://old",
         "EVERMATTER_BASE_URL=https://new",
@@ -151,7 +151,7 @@ def test_patch_env_writes_the_public_name_and_removes_the_other_spellings() -> N
     existing = "A=1\nKB_MCP_VAULT_PATH=/older\nEXOMEM_VAULT_PATH=/old\nEVERMATTER_BASE_URL=https://old\n"
     out = rsw.patch_env(
         existing,
-        {"EXOMEM_VAULT_PATH": "/new", "EXOMEM_BASE_URL": "https://new", "EXOMEM_PORT": "9000"},
+        {"EVERMATTER_VAULT_PATH": "/new", "EVERMATTER_BASE_URL": "https://new", "EVERMATTER_PORT": "9000"},
     )
     # The first line of a setting is rewritten in place; its other spellings go; a new key is appended.
     assert out.splitlines() == [
@@ -160,7 +160,7 @@ def test_patch_env_writes_the_public_name_and_removes_the_other_spellings() -> N
         "EVERMATTER_BASE_URL=https://new",
         "EVERMATTER_PORT=9000",
     ]
-    assert rsw.patch_env(existing, {"EXOMEM_VAULT_PATH": None}) == (
+    assert rsw.patch_env(existing, {"EVERMATTER_VAULT_PATH": None}) == (
         "A=1\nEVERMATTER_BASE_URL=https://old\n"
     )
 
@@ -230,13 +230,13 @@ def test_happy_path_writes_env_and_prints_connector(tmp_path: Path) -> None:
     assert code == 0
 
     written = _read_settings(env_path)
-    assert written["EXOMEM_VAULT_PATH"] == str(Path("/vault").expanduser())
-    assert written["EXOMEM_BASE_URL"] == "https://kb.example.com"
+    assert written["EVERMATTER_VAULT_PATH"] == str(Path("/vault").expanduser())
+    assert written["EVERMATTER_BASE_URL"] == "https://kb.example.com"
     assert written["GITHUB_CLIENT_ID"] == "Iv1.abc"
     assert written["GITHUB_CLIENT_SECRET"] == "secret-xyz"
-    assert written["EXOMEM_GITHUB_USERNAME"] == "octocat"
-    assert written["EXOMEM_GITHUB_USER_ID"] == "1234"
-    assert len(written["EXOMEM_JWT_SIGNING_KEY"]) >= 64  # freshly generated
+    assert written["EVERMATTER_GITHUB_USERNAME"] == "octocat"
+    assert written["EVERMATTER_GITHUB_USER_ID"] == "1234"
+    assert len(written["EVERMATTER_JWT_SIGNING_KEY"]) >= 64  # freshly generated
 
     # doctor ran as the remote gate, with the live probe on
     assert doctor_calls == [{"vault": str(Path("/vault").expanduser()), "profile": "remote", "probe": True}]
@@ -250,7 +250,7 @@ def test_happy_path_writes_env_and_prints_connector(tmp_path: Path) -> None:
 
 # ============================================================================
 # run_remote_setup — refuses to write secrets into a vault (server-side
-# parity: `exomem.dotenv_guard`, the same guard `server_runtime` applies)
+# parity: `evermatter.dotenv_guard`, the same guard `server_runtime` applies)
 # ============================================================================
 
 
@@ -342,7 +342,7 @@ def test_does_not_write_secrets_when_refused_even_if_a_file_already_existed(
     """A refusal must not fall back to silently patching whatever is already
     there -- the wizard writes nothing at all."""
     env_path = vault / ".env"
-    original = "EXOMEM_BASE_URL=https://pre-existing.example.com\n"
+    original = "EVERMATTER_BASE_URL=https://pre-existing.example.com\n"
     env_path.write_text(original, encoding="utf-8")
 
     code, _, _ = _run(env_path)
@@ -354,12 +354,12 @@ def test_does_not_write_secrets_when_refused_even_if_a_file_already_existed(
 def test_existing_signing_key_is_preserved(tmp_path: Path) -> None:
     env_path = tmp_path / ".env"
     env_path.write_text(
-        "EXOMEM_JWT_SIGNING_KEY=keep-this-stable-key\nUNRELATED=x\n", encoding="utf-8"
+        "EVERMATTER_JWT_SIGNING_KEY=keep-this-stable-key\nUNRELATED=x\n", encoding="utf-8"
     )
     code, out, _ = _run(env_path)
     assert code == 0
     written = _read_settings(env_path)
-    assert written["EXOMEM_JWT_SIGNING_KEY"] == "keep-this-stable-key"
+    assert written["EVERMATTER_JWT_SIGNING_KEY"] == "keep-this-stable-key"
     assert written["UNRELATED"] == "x"  # unrelated key preserved
     assert "[skipped: already set" in out
 
@@ -392,13 +392,13 @@ def test_an_evermatter_signing_key_is_preserved_not_rotated(tmp_path: Path) -> N
     code, out, _ = _run(env_path)
     assert code == 0
     written = _read_settings(env_path)
-    assert written["EXOMEM_JWT_SIGNING_KEY"] == "keep-this-stable-key"
+    assert written["EVERMATTER_JWT_SIGNING_KEY"] == "keep-this-stable-key"
     assert "[skipped: already set" in out
 
 
 def test_existing_github_user_id_is_preserved_without_network(tmp_path: Path) -> None:
     env_path = tmp_path / ".env"
-    env_path.write_text("EXOMEM_GITHUB_USER_ID=1234\n", encoding="utf-8")
+    env_path.write_text("EVERMATTER_GITHUB_USER_ID=1234\n", encoding="utf-8")
 
     calls: list[str] = []
 
@@ -414,14 +414,14 @@ def test_existing_github_user_id_is_preserved_without_network(tmp_path: Path) ->
 
     assert code == 0
     assert calls == ["octocat"]
-    assert _read_settings(env_path)["EXOMEM_GITHUB_USER_ID"] == "1234"
+    assert _read_settings(env_path)["EVERMATTER_GITHUB_USER_ID"] == "1234"
 
 
 def test_existing_id_rejects_changed_login_resolving_to_another_account(
     tmp_path: Path,
 ) -> None:
     env_path = tmp_path / ".env"
-    original = "EXOMEM_GITHUB_USERNAME=old-login\nEXOMEM_GITHUB_USER_ID=1234\n"
+    original = "EVERMATTER_GITHUB_USERNAME=old-login\nEVERMATTER_GITHUB_USER_ID=1234\n"
     env_path.write_text(original, encoding="utf-8")
 
     code, output, doctor_calls = _run(
@@ -439,7 +439,7 @@ def test_existing_id_rejects_changed_login_resolving_to_another_account(
 
 def test_existing_id_accepts_online_resolution_of_same_account(tmp_path: Path) -> None:
     env_path = tmp_path / ".env"
-    env_path.write_text("EXOMEM_GITHUB_USER_ID=1234\n", encoding="utf-8")
+    env_path.write_text("EVERMATTER_GITHUB_USER_ID=1234\n", encoding="utf-8")
 
     code, _, _ = _run(
         env_path,
@@ -449,8 +449,8 @@ def test_existing_id_accepts_online_resolution_of_same_account(tmp_path: Path) -
 
     assert code == 0
     values = _read_settings(env_path)
-    assert values["EXOMEM_GITHUB_USER_ID"] == "1234"
-    assert values["EXOMEM_GITHUB_USERNAME"] == "octocat"
+    assert values["EVERMATTER_GITHUB_USER_ID"] == "1234"
+    assert values["EVERMATTER_GITHUB_USERNAME"] == "octocat"
 
 
 def test_setup_resolves_numeric_id_and_requires_normalized_login_match(tmp_path: Path) -> None:
@@ -469,7 +469,7 @@ def test_setup_resolves_numeric_id_and_requires_normalized_login_match(tmp_path:
 
     assert code == 0
     assert calls == ["octocat"]
-    assert _read_settings(env_path)["EXOMEM_GITHUB_USER_ID"] == "1234"
+    assert _read_settings(env_path)["EVERMATTER_GITHUB_USER_ID"] == "1234"
 
 
 @pytest.mark.parametrize(
@@ -499,9 +499,9 @@ def test_invalid_or_mismatched_github_identity_fails_before_write(
 @pytest.mark.parametrize(
     ("existing", "expected"),
     [
-        ("EXOMEM_WRITER_LEASE_TOKEN=writer-only\nEXOMEM_WRITER_LEASE_URL=https://c\nEXOMEM_WRITER_LEASE_VAULT_ID=main\nEXOMEM_WRITER_LEASE_REPLICA_ID=replica-a\nEXOMEM_OAUTH_STORAGE_URL=https://c\nEXOMEM_OAUTH_STORAGE_NAMESPACE=main\n", "writer-only"),
-        ("EXOMEM_OAUTH_STORAGE_TOKEN=oauth-only\nEXOMEM_OAUTH_STORAGE_URL=https://c\nEXOMEM_WRITER_LEASE_URL=https://c\nEXOMEM_WRITER_LEASE_VAULT_ID=main\nEXOMEM_WRITER_LEASE_REPLICA_ID=replica-a\nEXOMEM_OAUTH_STORAGE_NAMESPACE=main\n", "oauth-only"),
-        ("EXOMEM_WRITER_LEASE_URL=https://c\nEXOMEM_WRITER_LEASE_VAULT_ID=main\nEXOMEM_WRITER_LEASE_REPLICA_ID=replica-a\nEXOMEM_OAUTH_STORAGE_URL=https://c\nEXOMEM_OAUTH_STORAGE_NAMESPACE=main\n", None),
+        ("EVERMATTER_WRITER_LEASE_TOKEN=writer-only\nEVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_WRITER_LEASE_VAULT_ID=main\nEVERMATTER_WRITER_LEASE_REPLICA_ID=replica-a\nEVERMATTER_OAUTH_STORAGE_URL=https://c\nEVERMATTER_OAUTH_STORAGE_NAMESPACE=main\n", "writer-only"),
+        ("EVERMATTER_OAUTH_STORAGE_TOKEN=oauth-only\nEVERMATTER_OAUTH_STORAGE_URL=https://c\nEVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_WRITER_LEASE_VAULT_ID=main\nEVERMATTER_WRITER_LEASE_REPLICA_ID=replica-a\nEVERMATTER_OAUTH_STORAGE_NAMESPACE=main\n", "oauth-only"),
+        ("EVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_WRITER_LEASE_VAULT_ID=main\nEVERMATTER_WRITER_LEASE_REPLICA_ID=replica-a\nEVERMATTER_OAUTH_STORAGE_URL=https://c\nEVERMATTER_OAUTH_STORAGE_NAMESPACE=main\n", None),
     ],
 )
 def test_ha_setup_preserves_or_generates_one_matching_storage_credential(
@@ -514,24 +514,24 @@ def test_ha_setup_preserves_or_generates_one_matching_storage_credential(
 
     assert code == 0
     values = _read_settings(env_path)
-    assert values["EXOMEM_WRITER_LEASE_TOKEN"]
-    assert values["EXOMEM_WRITER_LEASE_TOKEN"] == values["EXOMEM_OAUTH_STORAGE_TOKEN"]
-    assert values["EXOMEM_WRITER_LEASE_TOKEN"] == values["EXOMEM_LEASE_COORDINATOR_TOKEN"]
+    assert values["EVERMATTER_WRITER_LEASE_TOKEN"]
+    assert values["EVERMATTER_WRITER_LEASE_TOKEN"] == values["EVERMATTER_OAUTH_STORAGE_TOKEN"]
+    assert values["EVERMATTER_WRITER_LEASE_TOKEN"] == values["EVERMATTER_LEASE_COORDINATOR_TOKEN"]
     if expected is not None:
-        assert values["EXOMEM_WRITER_LEASE_TOKEN"] == expected
-    assert values["EXOMEM_WRITER_LEASE_TOKEN"] not in output
+        assert values["EVERMATTER_WRITER_LEASE_TOKEN"] == expected
+    assert values["EVERMATTER_WRITER_LEASE_TOKEN"] not in output
 
 
 def test_ha_setup_conflicting_credentials_fail_before_any_write(tmp_path: Path) -> None:
     env_path = tmp_path / ".env"
     original = (
-        "EXOMEM_WRITER_LEASE_URL=https://c\n"
-        "EXOMEM_WRITER_LEASE_VAULT_ID=main\n"
-        "EXOMEM_WRITER_LEASE_REPLICA_ID=replica-a\n"
-        "EXOMEM_OAUTH_STORAGE_URL=https://c\n"
-        "EXOMEM_OAUTH_STORAGE_NAMESPACE=main\n"
-        "EXOMEM_WRITER_LEASE_TOKEN=one\n"
-        "EXOMEM_OAUTH_STORAGE_TOKEN=two\n"
+        "EVERMATTER_WRITER_LEASE_URL=https://c\n"
+        "EVERMATTER_WRITER_LEASE_VAULT_ID=main\n"
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID=replica-a\n"
+        "EVERMATTER_OAUTH_STORAGE_URL=https://c\n"
+        "EVERMATTER_OAUTH_STORAGE_NAMESPACE=main\n"
+        "EVERMATTER_WRITER_LEASE_TOKEN=one\n"
+        "EVERMATTER_OAUTH_STORAGE_TOKEN=two\n"
     )
     env_path.write_text(original, encoding="utf-8")
 
@@ -546,8 +546,8 @@ def test_ha_setup_conflicting_credentials_fail_before_any_write(tmp_path: Path) 
 @pytest.mark.parametrize(
     "existing",
     [
-        "EXOMEM_WRITER_LEASE_URL=https://c\nEXOMEM_WRITER_LEASE_VAULT_ID=main\n",
-        "EXOMEM_WRITER_LEASE_URL=https://c\nEXOMEM_OAUTH_STORAGE_URL=https://c\n",
+        "EVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_WRITER_LEASE_VAULT_ID=main\n",
+        "EVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_OAUTH_STORAGE_URL=https://c\n",
     ],
 )
 def test_ha_setup_requires_shared_session_url_and_namespace_before_write(
@@ -568,14 +568,14 @@ def test_ha_setup_requires_shared_session_url_and_namespace_before_write(
     "existing",
     [
         (
-            "EXOMEM_WRITER_LEASE_URL=https://c\n"
-            "EXOMEM_OAUTH_STORAGE_URL=https://c\n"
-            "EXOMEM_OAUTH_STORAGE_NAMESPACE=main\n"
+            "EVERMATTER_WRITER_LEASE_URL=https://c\n"
+            "EVERMATTER_OAUTH_STORAGE_URL=https://c\n"
+            "EVERMATTER_OAUTH_STORAGE_NAMESPACE=main\n"
         ),
         (
-            "EXOMEM_WRITER_LEASE_URL=https://c\n"
-            "EXOMEM_WRITER_LEASE_VAULT_ID=main\n"
-            "EXOMEM_OAUTH_STORAGE_URL=https://c\n"
+            "EVERMATTER_WRITER_LEASE_URL=https://c\n"
+            "EVERMATTER_WRITER_LEASE_VAULT_ID=main\n"
+            "EVERMATTER_OAUTH_STORAGE_URL=https://c\n"
         ),
     ],
 )
@@ -597,12 +597,12 @@ def test_ha_setup_requires_complete_writer_topology_before_write(
 @pytest.mark.parametrize(
     "existing",
     [
-        "EXOMEM_WRITER_LEASE_TOKEN=token-only\n",
-        "EXOMEM_LEASE_COORDINATOR_TOKEN=token-only\n",
-        "EXOMEM_OAUTH_STORAGE_TOKEN=token-only\n",
-        "EXOMEM_OAUTH_STORAGE_NAMESPACE=namespace-only\n",
-        "EXOMEM_WRITER_LEASE_VAULT_ID=vault-only\n",
-        "EXOMEM_HA_REPLICA_URLS=https://replica.example\n",
+        "EVERMATTER_WRITER_LEASE_TOKEN=token-only\n",
+        "EVERMATTER_LEASE_COORDINATOR_TOKEN=token-only\n",
+        "EVERMATTER_OAUTH_STORAGE_TOKEN=token-only\n",
+        "EVERMATTER_OAUTH_STORAGE_NAMESPACE=namespace-only\n",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID=vault-only\n",
+        "EVERMATTER_HA_REPLICA_URLS=https://replica.example\n",
     ],
 )
 def test_partial_ha_signal_fails_before_writing_env(
@@ -712,14 +712,14 @@ def test_setup_remote_yes_without_required_flags_is_usage_error() -> None:
 
 
 # ============================================================================
-# the remote owner binding (EXOMEM_OWNER_OAUTH_SUBJECT)
+# the remote owner binding (EVERMATTER_OWNER_OAUTH_SUBJECT)
 # ============================================================================
 
-OWNER_KEY = "EXOMEM_OWNER_OAUTH_SUBJECT"
+OWNER_KEY = "EVERMATTER_OWNER_OAUTH_SUBJECT"
 
 
 def test_patch_env_none_removes_a_key_and_keeps_the_rest() -> None:
-    text = "A=1\n# note\nEXOMEM_OWNER_OAUTH_SUBJECT=github:1234\nB=2\n"
+    text = "A=1\n# note\nEVERMATTER_OWNER_OAUTH_SUBJECT=github:1234\nB=2\n"
     assert rsw.patch_env(text, {OWNER_KEY: None}) == "A=1\n# note\nB=2\n"
     assert rsw.patch_env("A=1\n", {OWNER_KEY: None}) == "A=1\n"
 
@@ -861,7 +861,7 @@ def test_the_doctor_gate_does_not_see_a_removed_binding(
 ) -> None:
     """A binding inherited from the shell or service must not outlive its
     removal from the file when the wizard's own doctor gate runs."""
-    from exomem.governance.principal import remote_owner_binding_state
+    from evermatter.governance.principal import remote_owner_binding_state
 
     env_path = tmp_path / ".env"
     env_path.write_text(f"{OWNER_KEY}=github:1234\n", encoding="utf-8")
@@ -886,7 +886,7 @@ def test_the_doctor_gate_does_not_see_a_removed_binding(
 @pytest.mark.parametrize(
     ("script", "argv", "key"),
     [
-        ("set-env.py", ["EXOMEM_DIARIZE", "1"], "DIARIZE"),
+        ("set-env.py", ["EVERMATTER_DIARIZE", "1"], "DIARIZE"),
         ("set-rest-key.py", ["--force"], "REST_API_KEY"),
         ("set-upload-token.py", ["--force"], "UPLOAD_TOKEN"),
     ],
@@ -902,7 +902,7 @@ def test_the_env_helper_scripts_rewrite_an_old_line_as_one_evermatter_line(
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
     env_path = tmp_path / ".env"
-    env_path.write_text(f"OTHER=kept\nEXOMEM_{key}=old\nKB_MCP_{key}=older\n", encoding="utf-8")
+    env_path.write_text(f"OTHER=kept\nEVERMATTER_{key}=old\nKB_MCP_{key}=older\n", encoding="utf-8")
     monkeypatch.setattr(helper, "ENV", env_path)
     monkeypatch.setattr("sys.argv", [script, *argv])
 

@@ -16,28 +16,28 @@ from types import SimpleNamespace
 import pytest
 from conftest import initialize_vault_state_offline
 
-from exomem import media_processing, readiness, server_runtime
-from exomem.collection_store.connection import CollectionStoreError
-from exomem.governance import projection_runtime
+from evermatter import media_processing, readiness, server_runtime
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.governance import projection_runtime
 
 
 def test_managed_start_keeps_launch_placement_and_reads_other_dotenv_settings(tmp_path, monkeypatch):
-    from exomem import env_compat, managed_stop
+    from evermatter import env_compat, managed_stop
 
     intended, elsewhere = tmp_path / "intended", tmp_path / "elsewhere"
     dotenv = tmp_path / ".env"
-    dotenv.write_text(f"EXOMEM_VAULT_PATH={elsewhere}\nOTHER_SETTING=loaded\n")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(intended))
-    monkeypatch.setattr(server_runtime, "resolve_vault", lambda: Path(os.environ["EXOMEM_VAULT_PATH"]))
+    dotenv.write_text(f"EVERMATTER_VAULT_PATH={elsewhere}\nOTHER_SETTING=loaded\n")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(intended))
+    monkeypatch.setattr(server_runtime, "resolve_vault", lambda: Path(os.environ["EVERMATTER_VAULT_PATH"]))
     monkeypatch.setattr(server_runtime, "working_directory_dotenv", lambda: dotenv)
 
     class Registered(Exception):
         pass
 
     def register(_socket, vault, *, placement):
-        assert vault == intended.resolve() and os.environ["EXOMEM_VAULT_PATH"] == str(vault)
+        assert vault == intended.resolve() and os.environ["EVERMATTER_VAULT_PATH"] == str(vault)
         assert os.environ["OTHER_SETTING"] == "loaded"
-        assert placement == managed_stop.worker_placement(vault, Path(os.environ["EXOMEM_STATE_ROOT"]))
+        assert placement == managed_stop.worker_placement(vault, Path(os.environ["EVERMATTER_STATE_ROOT"]))
         raise Registered
 
     monkeypatch.setattr(managed_stop, "configure_worker", register)
@@ -48,7 +48,7 @@ def test_managed_start_keeps_launch_placement_and_reads_other_dotenv_settings(tm
 @pytest.mark.skipif(sys.platform != "linux", reason="managed launcher recovery is a systemd operation")
 @pytest.mark.parametrize("drifts", ["vault", "state"])
 def test_launcher_recovery_refuses_drift_before_the_worker_opens_state(tmp_path, monkeypatch, drifts):
-    from exomem import env_compat, managed_runtime, managed_stop
+    from evermatter import env_compat, managed_runtime, managed_stop
 
     intended_vault = tmp_path / "vault"
     intended_state = tmp_path / "state"
@@ -59,9 +59,9 @@ def test_launcher_recovery_refuses_drift_before_the_worker_opens_state(tmp_path,
         "state_root": str(intended_state),
     }), encoding="utf-8")
     receipt.chmod(0o600)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path / "replacement" if drifts == "vault" else intended_vault))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "replacement" if drifts == "state" else intended_state))
-    monkeypatch.setattr(server_runtime, "resolve_vault", lambda: Path(os.environ["EXOMEM_VAULT_PATH"]))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path / "replacement" if drifts == "vault" else intended_vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "replacement" if drifts == "state" else intended_state))
+    monkeypatch.setattr(server_runtime, "resolve_vault", lambda: Path(os.environ["EVERMATTER_VAULT_PATH"]))
 
     def started(*args, **kwargs):
         pytest.fail("the worker registered before checking the captured placement")
@@ -81,7 +81,7 @@ def test_owned_model_callbacks_finish_before_a_clean_subprocess_exit(tmp_path, c
         import threading
         from pathlib import Path
         from types import SimpleNamespace
-        from exomem import recall_migration, server_runtime, warmup, working_set_index, working_set_runtime
+        from evermatter import recall_migration, server_runtime, warmup, working_set_index, working_set_runtime
 
         root = Path(sys.argv[1])
         cancel_shutdown = sys.argv[2] == "1"
@@ -151,7 +151,7 @@ def test_owned_model_callbacks_finish_before_a_clean_subprocess_exit(tmp_path, c
 
 def test_final_join_recovers_a_timed_semantic_stop(tmp_path, monkeypatch):
     """A timed stop is temporary when the final join proves the forward completed."""
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
     activation = server_runtime.LocalRuntimeActivation(tmp_path, deferred=True)
     owner = semantic_drain.SemanticDrain(tmp_path)
@@ -192,7 +192,7 @@ def test_final_join_recovers_a_timed_semantic_stop(tmp_path, monkeypatch):
 
 def test_stopped_warmup_finishes_its_forward_without_loading_the_next_model(tmp_path, monkeypatch):
     """An owned warmup must leave the native callback before it acknowledges cancellation."""
-    from exomem import embeddings, recall_migration, semantic_contract, warmup
+    from evermatter import embeddings, recall_migration, semantic_contract, warmup
 
     entered = threading.Event()
     release = threading.Event()
@@ -206,8 +206,8 @@ def test_stopped_warmup_finishes_its_forward_without_loading_the_next_model(tmp_
             assert release.wait(5)
             finished.set()
 
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(warmup, "model_preload_allowed", lambda *_args: True)
     monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda _root: True)
     monkeypatch.setattr(warmup, "warm_graph_handoff", lambda _root: {})
@@ -237,10 +237,10 @@ def test_stopped_warmup_finishes_its_forward_without_loading_the_next_model(tmp_
 
 def test_concurrent_warmup_cannot_replace_an_activations_owned_worker(tmp_path, monkeypatch):
     """A later compute failure must retain this activation's warm, even if another one starts."""
-    from exomem import auto_quiet, mode, warmup
+    from evermatter import auto_quiet, mode, warmup
 
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.delenv("EXOMEM_EAGER_BOOT", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_EAGER_BOOT", raising=False)
     first = server_runtime.LocalRuntimeActivation(tmp_path / "first", deferred=True)
     second = server_runtime.LocalRuntimeActivation(tmp_path / "second", deferred=True)
     entered = threading.Event()
@@ -304,12 +304,12 @@ def test_concurrent_warmup_cannot_replace_an_activations_owned_worker(tmp_path, 
 def test_unavailable_projection_startup_keeps_owner_governance_reachable_and_content_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands, writer_lease
-    from exomem.governance import authorization_custody, principal
-    from exomem.init import init_vault
+    from evermatter import commands, writer_lease
+    from evermatter.governance import authorization_custody, principal
+    from evermatter.init import init_vault
 
     vault = tmp_path / "vault"
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     vault.mkdir()
     init_vault(vault)
     monkeypatch.setenv(authorization_custody.KEYRING_FILE_ENV, str(tmp_path / "missing-keyring"))
@@ -353,7 +353,6 @@ def test_initialize_runtime_loads_dotenv_from_service_working_directory(
         "load_source_schema",
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
-    monkeypatch.setattr(server_runtime.project_keys, "keys_hint", lambda _vault: "")
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _vault, **_kwargs: None)
     monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _vault: None)
@@ -374,51 +373,49 @@ def test_initialize_runtime_disables_usage_boost_and_relevance_check_in_cloud_mo
     vault = tmp_path / "vault"
     vault.mkdir()
     initialize_vault_state_offline(vault, source="server runtime cloud fixture")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_USAGE_BOOST", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_RELEVANCE_CHECK", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_USAGE_BOOST", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", raising=False)
     monkeypatch.setattr(server_runtime, "resolve_vault", lambda: vault)
     monkeypatch.setattr(
         server_runtime.schema,
         "load_source_schema",
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
-    monkeypatch.setattr(server_runtime.project_keys, "keys_hint", lambda _vault: "")
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _vault, **_kwargs: None)
     monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _vault: None)
 
     server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
 
-    assert os.environ["EXOMEM_DISABLE_USAGE_BOOST"] == "1"
-    assert os.environ["EXOMEM_DISABLE_RELEVANCE_CHECK"] == "1"
+    assert os.environ["EVERMATTER_DISABLE_USAGE_BOOST"] == "1"
+    assert os.environ["EVERMATTER_DISABLE_RELEVANCE_CHECK"] == "1"
 
 
-def test_a_cloud_cell_keeps_a_forced_setting_against_an_evermatter_value(
+def test_a_cloud_cell_keeps_a_forced_setting_against_an_exomem_value(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The cell forces EXOMEM_DISABLE_RELEVANCE_CHECK; an EVERMATTER_ value in the
+    """The cell forces EVERMATTER_DISABLE_RELEVANCE_CHECK; an EXOMEM_ value in the
     pod environment must not undo it."""
     vault = tmp_path / "vault"
     vault.mkdir()
     initialize_vault_state_offline(vault, source="server runtime evermatter prefix fixture")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_RELEVANCE_CHECK", raising=False)
-    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", raising=False)
+    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "")
     monkeypatch.setattr(server_runtime, "resolve_vault", lambda: vault)
     monkeypatch.setattr(
         server_runtime.schema,
         "load_source_schema",
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
-    monkeypatch.setattr(server_runtime.project_keys, "keys_hint", lambda _vault: "")
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _vault, **_kwargs: None)
     monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _vault: None)
 
     server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
 
-    assert os.environ["EXOMEM_DISABLE_RELEVANCE_CHECK"] == "1"
+    assert os.environ["EVERMATTER_DISABLE_RELEVANCE_CHECK"] == "1"
 
 
 def test_initialize_runtime_does_not_start_workers_before_transport(
@@ -435,7 +432,6 @@ def test_initialize_runtime_does_not_start_workers_before_transport(
         "load_source_schema",
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
-    monkeypatch.setattr(server_runtime.project_keys, "keys_hint", lambda _vault: "")
     monkeypatch.setattr(server_runtime, "_start_metrics_persistence", lambda: None)
     monkeypatch.setattr(
         projection_runtime,
@@ -471,7 +467,7 @@ def test_initialize_runtime_does_not_start_workers_before_transport(
 def test_initialize_runtime_requires_ready_state_before_any_state_consumer(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -492,11 +488,6 @@ def test_initialize_runtime_requires_ready_state_before_any_state_consumer(
         )[1],
     )
     monkeypatch.setattr(
-        server_runtime.project_keys,
-        "keys_hint",
-        lambda root: (events.append(f"keys:{root}"), "")[1],
-    )
-    monkeypatch.setattr(
         projection_runtime,
         "preactivate_projection_runtime",
         lambda root: events.append(f"projection:{root}"),
@@ -508,7 +499,6 @@ def test_initialize_runtime_requires_ready_state_before_any_state_consumer(
     assert events == [
         f"ready:{vault}",
         f"schema:{vault}",
-        f"keys:{vault}",
         f"projection:{vault}",
     ]
 
@@ -516,7 +506,7 @@ def test_initialize_runtime_requires_ready_state_before_any_state_consumer(
 def test_local_runtime_activation_waits_for_liveness_and_starts_once(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     vault = tmp_path / "vault"
     vault.mkdir()
     calls: list[str] = []
@@ -618,7 +608,7 @@ def test_local_runtime_activation_bounds_failed_seed_wait_before_compute(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     readiness.reset()
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     calls: list[str] = []
     observed_timeouts: list[float | None] = []
     managed_at_compute: list[bool] = []
@@ -687,10 +677,10 @@ def test_a_seed_still_running_when_the_wait_expires_keeps_the_watcher_and_its_re
     Activation then retired the watcher and the registry for the life of the
     process, and retrieval never converged again under ordinary writes.
     """
-    from exomem import freshness, warmup
+    from evermatter import freshness, warmup
 
     readiness.reset()
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     seed_done = threading.Event()
     calls: list[str] = []
     invalidated: list[object] = []
@@ -757,10 +747,10 @@ def test_a_seed_that_fails_after_the_wait_expired_retires_the_watcher_and_its_re
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The registry stays live only while a running watcher maintains it."""
-    from exomem import freshness, warmup
+    from evermatter import freshness, warmup
 
     readiness.reset()
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     seed_failed = threading.Event()
     calls: list[str] = []
     invalidated: list[object] = []
@@ -816,10 +806,10 @@ def test_a_stop_during_a_slow_seed_returns_without_waiting_for_the_seed(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A service stop must hand its lease back even while a seed is still running."""
-    from exomem import freshness
+    from evermatter import freshness
 
     readiness.reset()
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     invalidated: list[object] = []
 
     class StuckSeedWatcher:
@@ -864,7 +854,7 @@ def test_store_mode_activation_keeps_its_importer_when_the_first_sweep_outlasts_
 ) -> None:
     """A large vault's first sweep must not stop the watcher that imports its edited files."""
     readiness.reset()
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     calls: list[str] = []
     managed_at_compute: list[bool] = []
 
@@ -888,7 +878,7 @@ def test_store_mode_activation_keeps_its_importer_when_the_first_sweep_outlasts_
         raise CollectionStoreError("COLLECTION_STORE_BUSY", "the store is busy")
 
     # The wait asks the watcher, not the store, so a store that cannot be read ends nothing here.
-    monkeypatch.setattr("exomem.vault_store.mode.store_mode_active", unreadable_store)
+    monkeypatch.setattr("evermatter.vault_store.mode.store_mode_active", unreadable_store)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _root: Watcher())
     monkeypatch.setattr(
         server_runtime,
@@ -916,7 +906,7 @@ def test_local_runtime_activation_downgrades_when_watcher_is_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     readiness.reset()
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     managed_at_compute: list[bool] = []
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _root: None)
     monkeypatch.setattr(
@@ -941,7 +931,7 @@ def test_local_runtime_activation_downgrades_when_watcher_is_unavailable(
 def test_local_runtime_activation_waits_for_terminal_warm_after_catalog_failure(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     vault = tmp_path / "vault"
     vault.mkdir()
     compute_started = threading.Event()
@@ -991,7 +981,7 @@ def test_disable_warmup_preserves_unverified_lazy_runtime_admission(
     # Start before any warm-up; earlier tests in the same shard may leave
     # process-global readiness from a different scenario behind.
     readiness.reset()
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
     vault = tmp_path / "vault"
     vault.mkdir()
 
@@ -1011,9 +1001,9 @@ def test_a_server_commits_to_the_re_embed_job_before_it_admits_a_request(
 ) -> None:
     # The job starts last of the workers: recall on a vault no build covered
     # must be marked from construction, not from the job's thread.
-    from exomem import recall_migration
+    from evermatter import recall_migration
 
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
     serving, standby = tmp_path / "serving", tmp_path / "standby"
     serving.mkdir()
     standby.mkdir()
@@ -1031,7 +1021,7 @@ def test_a_server_commits_to_the_re_embed_job_before_it_admits_a_request(
 def test_terminal_semantic_warm_failure_does_not_strand_startup_recovery(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     vault = tmp_path / "vault"
     vault.mkdir()
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=60.0)
@@ -1086,8 +1076,8 @@ def test_stdio_transport_activates_when_the_pipe_opens_not_on_the_fallback_timer
     # fallback timer land their CPU burst inside the client's first queries.
     import io
 
-    from exomem import server
-    from exomem.governance import authorization_transport
+    from evermatter import server
+    from evermatter.governance import authorization_transport
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1128,7 +1118,7 @@ def test_stdio_transport_activates_when_the_pipe_opens_not_on_the_fallback_timer
 def test_local_runtime_lifespan_waits_for_inflight_activation_before_teardown(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
     vault = tmp_path / "vault"
     vault.mkdir()
     entered = threading.Event()
@@ -1172,7 +1162,7 @@ def test_local_runtime_lifespan_waits_for_inflight_activation_before_teardown(
 
 def test_local_runtime_lifespan_refuses_to_finish_with_live_semantic_worker(tmp_path, monkeypatch) -> None:
     """Shutdown must not report completion while an uncancelled encode still runs."""
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
     activation = server_runtime.LocalRuntimeActivation(tmp_path, deferred=True)
 
     def still_running():
@@ -1190,7 +1180,7 @@ def test_local_runtime_lifespan_refuses_to_finish_with_live_semantic_worker(tmp_
 
 def test_local_runtime_shutdown_rechecks_a_worker_assigned_after_first_stop(tmp_path, monkeypatch) -> None:
     """Joining activation is insufficient when its late worker cannot stop."""
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
     activation = server_runtime.LocalRuntimeActivation(tmp_path, deferred=True)
     stopped = threading.Event()
     release = threading.Event()
@@ -1230,7 +1220,7 @@ def test_local_runtime_shutdown_rechecks_a_worker_assigned_after_first_stop(tmp_
 def test_local_runtime_lifespan_interrupts_a_stuck_admission_wait(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     vault = tmp_path / "vault"
     vault.mkdir()
     compute_started = threading.Event()
@@ -1374,7 +1364,7 @@ def test_media_startup_reconciliation_uses_writer_authority(
 ) -> None:
     from contextlib import contextmanager
 
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base").mkdir(parents=True)
@@ -1418,7 +1408,7 @@ def test_media_startup_reconciliation_uses_writer_authority(
 def test_media_startup_hashing_yields_foreground_guard_then_commits_guarded(
     tmp_path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     vault = tmp_path / "vault"
     binary = vault / "Knowledge Base" / "Evidence" / "Audio" / "startup-large.m4a"
@@ -1499,13 +1489,13 @@ def test_media_startup_hashing_yields_foreground_guard_then_commits_guarded(
 def test_disabled_media_runtime_persists_actionable_blocked_state(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     vault = tmp_path / "vault"
     binary = vault / "Knowledge Base" / "Evidence" / "Audio" / "disabled.m4a"
     binary.parent.mkdir(parents=True)
     binary.write_bytes(b"audio")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
 
     assert server_runtime._start_media_worker(vault) is None
 
@@ -1516,20 +1506,20 @@ def test_disabled_media_runtime_persists_actionable_blocked_state(
     assert job["next_action"].endswith("restart the service")
     frontmatter = (binary.with_name(binary.name + ".md")).read_text(encoding="utf-8")
     assert "processing_state: blocked" in frontmatter
-    assert "EXOMEM_DISABLE_MEDIA_EXTRACTION" in frontmatter
+    assert "EVERMATTER_DISABLE_MEDIA_EXTRACTION" in frontmatter
     assert "then retry" not in frontmatter
 
 
 def test_failed_media_runtime_start_persists_actionable_blocked_state(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     vault = tmp_path / "vault"
     binary = vault / "Knowledge Base" / "Evidence" / "Audio" / "failed-start.m4a"
     binary.parent.mkdir(parents=True)
     binary.write_bytes(b"audio")
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
 
     class Worker:
         def start(self):
@@ -1552,11 +1542,11 @@ def test_failed_media_runtime_start_persists_actionable_blocked_state(
 def test_later_drop_is_immediately_blocked_after_runtime_start_failure(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base").mkdir(parents=True)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
 
     class Worker:
         def start(self):
@@ -1618,7 +1608,7 @@ def test_a_save_during_a_long_startup_wait_finds_the_write_intake_running(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Defect: the drainer started after required admission, so after an upgrade a busy save was refused for minutes."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1648,13 +1638,13 @@ def test_a_save_during_a_long_startup_wait_finds_the_write_intake_running(
 
 def test_stdio_shutdown_preserves_the_http_drainer(tmp_path, monkeypatch):
     """Exiting a stdio session must leave the HTTP service able to accept and replay writes."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease"))
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     http = server_runtime.LocalRuntimeActivation(vault, deferred=True)
     http.serves_upload_sessions = True
     stdio = server_runtime.LocalRuntimeActivation(vault, deferred=True)
@@ -1678,7 +1668,7 @@ def test_the_import_filer_runs_in_the_http_serving_runtime_only_and_stops_with_i
     tmp_path, monkeypatch: pytest.MonkeyPatch, serves_upload_sessions: bool, runs: bool
 ) -> None:
     """Defect: a stdio session also filing a stage its agent drives, or a filer left running after shutdown."""
-    from exomem import import_filing
+    from evermatter import import_filing
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1701,13 +1691,13 @@ def test_original_fixity_runs_its_own_pass_where_media_extraction_is_off(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Defect: fixity rides on the media worker, so a host with extraction off never verifies an original."""
-    from exomem import original_fixity
+    from evermatter import original_fixity
 
     vault = tmp_path / "vault"
     vault.mkdir()
     _quiet_starters(monkeypatch, [])
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_ORIGINAL_FIXITY", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", raising=False)
     activation = server_runtime.LocalRuntimeActivation(vault)
     try:
         activation.start()
@@ -1725,7 +1715,7 @@ def test_original_fixity_runs_its_own_pass_where_media_extraction_is_off(
 def test_dreamer_starts_last_and_only_when_enabled(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import dreamer
+    from evermatter import dreamer
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1745,7 +1735,7 @@ def test_dreamer_starts_last_and_only_when_enabled(
         assert not dreamer.running()
 
         calls.clear()
-        monkeypatch.setenv("EXOMEM_DREAMER", "on")
+        monkeypatch.setenv("EVERMATTER_DREAMER", "on")
         enabled = server_runtime.LocalRuntimeActivation(vault)
         enabled.start()
         enabled._thread.join(5)
@@ -1760,13 +1750,13 @@ def test_dreamer_starts_last_and_only_when_enabled(
 def test_a_cloud_cell_starts_the_dreamer_when_its_setting_is_on(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import dreamer, dreamer_store, state_paths
+    from evermatter import dreamer, dreamer_store, state_paths
 
     vault = tmp_path / "vault"
     vault.mkdir()
     _quiet_starters(monkeypatch, [])
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     try:
         activation = server_runtime.LocalRuntimeActivation(vault)
         activation.start()
@@ -1793,11 +1783,11 @@ def test_a_service_started_with_the_dreamer_off_starts_it_when_switched_on(
 
     import dreamer_fixture as fx
 
-    from exomem import dreamer, dreamer_policy, dreamer_store, freshness, mode
+    from evermatter import dreamer, dreamer_policy, dreamer_store, freshness, mode
 
     vault = fx.build(tmp_path)
-    monkeypatch.delenv("EXOMEM_DREAMER", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_MODE_WATCH", raising=False)
+    monkeypatch.delenv("EVERMATTER_DREAMER", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MODE_WATCH", raising=False)
     monkeypatch.setattr(dreamer_policy, "IDLE_SECONDS", 0.0)
     monkeypatch.setattr(dreamer_policy, "settle_seconds", lambda _last: 0.0)
     _quiet_starters(monkeypatch, [])
@@ -1841,13 +1831,13 @@ def test_a_service_started_with_the_dreamer_off_starts_it_when_switched_on(
 def test_standby_defers_the_dreamer_until_release(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import dreamer
+    from evermatter import dreamer
 
     vault = tmp_path / "vault"
     vault.mkdir()
     calls: list[str] = []
     _quiet_starters(monkeypatch, calls)
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     try:
         activation = server_runtime.LocalRuntimeActivation(vault, deferred=True)
         activation.start()
@@ -1864,13 +1854,13 @@ def test_standby_defers_the_dreamer_until_release(
 
 
 def test_shutdown_stops_the_dreamer(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import dreamer
+    from evermatter import dreamer
 
     vault = tmp_path / "vault"
     vault.mkdir()
     calls: list[str] = []
     _quiet_starters(monkeypatch, calls)
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=60.0)
 
     async def exercise() -> None:
@@ -1890,7 +1880,7 @@ def test_shutdown_stops_the_dreamer(tmp_path, monkeypatch: pytest.MonkeyPatch) -
 
 def test_shutdown_reports_a_live_owned_graph_producer(tmp_path, monkeypatch):
     """Actual activation must not report cleanup while its producer still runs."""
-    from exomem import graph_drain
+    from evermatter import graph_drain
 
     _quiet_starters(monkeypatch, [])
     entered = threading.Event()
@@ -1900,7 +1890,7 @@ def test_shutdown_reports_a_live_owned_graph_producer(tmp_path, monkeypatch):
         entered.set()
         release.wait(10)
 
-    monkeypatch.delenv("EXOMEM_DISABLE_GRAPH_DRAIN", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_DRAIN", raising=False)
     monkeypatch.setattr(graph_drain, "_run", work)
     monkeypatch.setattr(server_runtime, "_start_graph_drain", graph_drain.start)
     activation = server_runtime.LocalRuntimeActivation(tmp_path, fallback_seconds=60)
@@ -1923,7 +1913,7 @@ def test_shutdown_reports_a_live_owned_graph_producer(tmp_path, monkeypatch):
 
 def test_shutdown_reports_a_write_intake_replay_that_outlived_its_stop(tmp_path, monkeypatch):
     """Defect: a replay still running after the stop's join had the writer lease handed back under it."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     _quiet_starters(monkeypatch, [])
     entered = threading.Event()
@@ -1990,7 +1980,7 @@ def test_stopping_background_workers_joins_the_vocabulary_watcher(
 ) -> None:
     """The recovery watcher is a background worker like any other: it stops
     and is joined with the rest, not left running until the process exits."""
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
     for starter in (
         "_start_derived_drain",
         "_start_file_watcher",

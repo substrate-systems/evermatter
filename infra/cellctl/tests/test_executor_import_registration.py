@@ -22,15 +22,15 @@ import httpx
 import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from exomem.cloud_binding_store import StorageBindingJournal
-from exomem.cloud_import_registration import (
+from evermatter.cloud_binding_store import StorageBindingJournal
+from evermatter.cloud_import_registration import (
     REGISTRATION_PATH,
     SERVING_SERVICE_ACCOUNT,
     protected_import_registration_route,
     registration_request,
 )
-from exomem.cloud_serving_registration import ServingRegistrations
-from exomem.cloud_storage_binding import StorageBindings
+from evermatter.cloud_serving_registration import ServingRegistrations
+from evermatter.cloud_storage_binding import StorageBindings
 from starlette.applications import Starlette
 
 from .conftest import CellDatabase, insert_tenant
@@ -45,6 +45,8 @@ class Kubernetes:
 
     def __init__(self, cell: str) -> None:
         self.cell, self.namespace = cell, f"exo-cell-{cell}"
+        self.new_namespace = f"evm-cell-{cell}"
+        self.namespaces = (self.namespace, self.new_namespace)
         self.pod_path = f"/api/v1/namespaces/{self.namespace}/pods/cell-0"
         self.documents: dict[str, dict] = {
             f"/api/v1/namespaces/{self.namespace}": {
@@ -54,6 +56,10 @@ class Kubernetes:
         # The journal binds a provider volume to one cell only, so each cell gets a volume of its own.
         self.add_volume(claim="cell-data", volume="volume-1", handle=str(uuid4().int % 10**9 + 1))
         self.reads: list[str] = []
+
+    def add_twin_namespace(self) -> None:
+        """The cell's other name exists too; its labels do not matter to the stop."""
+        self.documents[f"/api/v1/namespaces/{self.new_namespace}"] = {"metadata": {"uid": str(uuid4()), "labels": {}}}
 
     def add_volume(self, *, claim: str, volume: str, handle: str) -> None:
         claim_uid = uuid4()
@@ -161,7 +167,7 @@ async def _world(cell_db: CellDatabase, *, enrolled: bool = True, store: type[Se
     finally:
         await owner.close()
     async with asyncpg.create_pool(cell_db.dsn(role="exomem_executor"), min_size=1, max_size=6) as pool, kube.client() as api:
-        binding = await StorageBindings(StorageBindingJournal(pool), api, lambda _cell: kube.namespace).bind(cell)
+        binding = await StorageBindings(StorageBindingJournal(pool), api, lambda _cell: kube.namespaces).bind(cell)
         if enrolled:
             # The executor alone enrols a cell: the permanent legacy fence, then its retirement, then the binding.
             for column, value in (("legacy_imports_fenced_at", "now()"), ("legacy_import_retirement_evidence_id", "gen_random_uuid()")):
@@ -171,7 +177,7 @@ async def _world(cell_db: CellDatabase, *, enrolled: bool = True, store: type[Se
                 cell, binding.storage_binding_id,
             )
         route = protected_import_registration_route(
-            api=api, audience=AUDIENCE, cell_namespace=lambda _cell: kube.namespace, store=store(pool),
+            api=api, audience=AUDIENCE, cell_namespaces=lambda _cell: kube.namespaces, store=store(pool),
             concurrency=concurrency, observe=lambda _outcome, _seconds: None,
         )
         yield World(cell, binding.storage_binding_id, kube, pool, owner_dsn, Starlette(routes=[route]))
@@ -206,7 +212,10 @@ async def test_a_new_serving_pod_on_its_bound_storage_registers_and_renews_one_g
         assert row["import_serving_registration_id"] == generation
         assert row["import_serving_reply_until"] > first_expiry
         # The storage chain is walked when a generation installs; a renewal confirms only that the Pod is still live.
-        assert world.kube.reads == [world.kube.pod_path]
+        assert world.kube.reads == [
+            f"/api/v1/namespaces/{world.kube.namespace}", f"/api/v1/namespaces/{world.kube.new_namespace}",
+            world.kube.pod_path,
+        ]
 
         # A late renewal that carries an older token never shortens the registration.
         longest = row["import_serving_reply_until"]
@@ -287,6 +296,30 @@ async def test_a_replacement_pod_withdraws_the_old_registration_and_the_old_pod_
             }
         finally:
             await owner.close()
+
+
+async def test_a_twin_namespace_refuses_registration_install_and_renewal(cell_db) -> None:
+    pod, key = uuid4(), Ed25519PrivateKey.generate()
+
+    async with _world(cell_db) as install_world:
+        install_world.kube.run_pod(pod, ip="10.42.0.7")
+        install_world.kube.add_twin_namespace()
+
+        refused = await install_world.register(pod, key)
+
+        assert refused.status_code == 403 and refused.json() == {"code": "IMPORT_REGISTRATION_STORAGE_REFUSED"}
+        assert (await install_world.row())["import_serving_pod_uid"] is None
+
+    async with _world(cell_db) as renewal_world:
+        renewal_world.kube.run_pod(pod, ip="10.42.0.7")
+        assert (await renewal_world.register(pod, key)).status_code == 200
+        registered = await renewal_world.row()
+        renewal_world.kube.add_twin_namespace()
+
+        refused = await renewal_world.register(pod, key)
+
+        assert refused.status_code == 403 and refused.json() == {"code": "IMPORT_REGISTRATION_STORAGE_REFUSED"}
+        assert await renewal_world.row() == registered
 
 
 async def test_a_second_key_for_the_same_pod_is_refused(cell_db) -> None:

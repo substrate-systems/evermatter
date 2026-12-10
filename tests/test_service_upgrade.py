@@ -19,8 +19,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import managed_runtime
-from exomem.install_info import DISTRIBUTION_NAMES
+from evermatter import managed_runtime
+from evermatter.install_info import DISTRIBUTION_NAMES
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="managed service operator is Linux-only")
 
@@ -40,12 +40,14 @@ def _wheel(
     dist_info = f"{name.replace('-', '_')}-{version}.dist-info"
     path.parent.mkdir(parents=True, exist_ok=True)
     members = {
-        "exomem/__init__.py": b"",
+        "evermatter/__init__.py": b"",
         f"{dist_info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n".encode(),
         f"{dist_info}/WHEEL": b"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
     }
     if compatibility:
         # Conditional future adapter declaration, exercised from its installed wheel.
+        # Release boundary: the staged-wheel probe imports `exomem.state_migration`; the D5 removal review flips it.
+        members["exomem/__init__.py"] = b""
         members["exomem/state_migration.py"] = (
             b"def declared_descriptor_ids(): return ('claims-store',)\n"
             b"def supported_state_compatibility_ids(): return ('collections-store-v1',)\n"
@@ -67,7 +69,7 @@ def _wheel(
 def _operator(tmp_path: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     variables = os.environ.copy()
     variables["PYTHONPATH"] = str(ROOT / "src")
-    variables["EXOMEM_STATE_ROOT"] = str(tmp_path / "state")
+    variables["EVERMATTER_STATE_ROOT"] = str(tmp_path / "state")
     if not env or "HOME" not in env:
         operator_home = tmp_path / "operator-home"
         operator_home.mkdir(exist_ok=True)
@@ -75,7 +77,7 @@ def _operator(tmp_path: Path, *args: str, env: dict[str, str] | None = None) -> 
     if env:
         variables.update(env)
     return subprocess.run(
-        [sys.executable, "-m", "exomem.service_upgrade", "--runtime-dir", str(tmp_path / "managed"), *args],
+        [sys.executable, "-m", "evermatter.service_upgrade", "--runtime-dir", str(tmp_path / "managed"), *args],
         cwd=ROOT,
         env=variables,
         text=True,
@@ -241,8 +243,8 @@ def test_upgrade_stages_immutable_release_before_sending_target(tmp_path: Path) 
     fake_uv.chmod(0o700)
     result = _operator(
         tmp_path,
-        "--package-version", "0.2.0", "--profile", "lean",
-        env={"FAKE_UV_TRACE": str(trace), "EXOMEM_UV": str(fake_uv)},
+        "--package-version", "0.2.0", "--profile", "lean", "--decline-store-migration",
+        env={"FAKE_UV_TRACE": str(trace), "EVERMATTER_UV": str(fake_uv)},
     )
     thread.join(3)
     assert result.returncode == 0, result.stderr
@@ -253,6 +255,7 @@ def test_upgrade_stages_immutable_release_before_sending_target(tmp_path: Path) 
     # The staged target carries its state-migration declaration, so the
     # supervisor can skip the offline migrator when nothing changed.
     assert target["state_descriptors"] == ["claims-store"]
+    assert requests[1]["decline_store_migration"] is True
     assert json.loads(result.stdout)["active"] == {**target, "stop_reservation_protocol": 1}
     assert "pip install" in trace.read_text(encoding="utf-8")
     assert str(tmp_path / "launcher") not in trace.read_text(encoding="utf-8").splitlines()[-1]
@@ -282,7 +285,7 @@ def test_upgrade_result_carries_a_hook_refresh_report_without_failing(tmp_path: 
     result = _operator(
         tmp_path,
         "--package-version", "0.2.0", "--profile", "lean",
-        env={"EXOMEM_UV": str(fake_uv), "HOME": str(empty_home)},
+        env={"EVERMATTER_UV": str(fake_uv), "HOME": str(empty_home)},
     )
     thread.join(3)
     assert result.returncode == 0, result.stderr
@@ -297,10 +300,133 @@ def test_upgrade_result_carries_a_hook_refresh_report_without_failing(tmp_path: 
     }
 
 
+def _fake_clock(monkeypatch: pytest.MonkeyPatch, module) -> list[float]:
+    """One clock for the operator's monotonic deadline and the record's wall time."""
+    now = [1_000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(module.time, "time", lambda: now[0])
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(module.time, "sleep", sleep)
+    return now
+
+
+def _migrating_status(transition: str, started_at: float, *, expected: float = 290.0, bound: float = 3600.0) -> dict:
+    return {
+        "ok": True,
+        "phase": "upgrading",
+        "pending": {
+            "transition": transition,
+            "phase": "migrating",
+            "store_migration": {
+                "expected_seconds": expected,
+                "bound_seconds": bound,
+                "started_at": started_at,
+            },
+        },
+    }
+
+
+def test_operator_waits_out_a_store_migration_within_its_stated_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from evermatter import service_upgrade
+
+    _fake_clock(monkeypatch, service_upgrade)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda: 10.0)
+    target = {"python": sys.executable, "version": "9.9.9"}
+    transition = "store-transition"
+    polls = 0
+
+    def control(_runtime_dir, _request):
+        nonlocal polls
+        polls += 1
+        if polls < 5:
+            return _migrating_status(transition, 1_000.0, bound=30.0)
+        return {
+            "ok": True,
+            "phase": "ready",
+            "active": dict(target),
+            "last_transition": {"transition": transition, "ok": True, "active": dict(target)},
+        }
+
+    monkeypatch.setattr(service_upgrade, "control", control)
+    result = service_upgrade._wait_for_target(
+        tmp_path, target, {"accepted": True, "transition": transition}, interval=5.0
+    )
+
+    assert result["active"] == target
+    assert polls == 5
+
+
+def test_operator_reports_store_migration_progress_on_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from evermatter import service_upgrade
+
+    _fake_clock(monkeypatch, service_upgrade)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda: 10.0)
+    target = {"python": sys.executable, "version": "9.9.9"}
+    transition = "store-transition"
+    polls = 0
+
+    def control(_runtime_dir, _request):
+        nonlocal polls
+        polls += 1
+        if polls < 3:
+            return _migrating_status(transition, 1_000.0, expected=290.0, bound=3600.0)
+        return {
+            "ok": True,
+            "phase": "ready",
+            "active": dict(target),
+            "last_transition": {"transition": transition, "ok": True, "active": dict(target)},
+        }
+
+    monkeypatch.setattr(service_upgrade, "control", control)
+    service_upgrade._wait_for_target(
+        tmp_path, target, {"accepted": True, "transition": transition}, interval=5.0, progress_interval=0.0
+    )
+
+    lines = capsys.readouterr().err.splitlines()
+    assert any(
+        "migrating the vault to store mode" in line
+        and "estimated 290" in line
+        and "upper bound 3600" in line
+        for line in lines
+    )
+
+
+def test_operator_timeout_after_the_store_migration_bound_names_status_and_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from evermatter import service_upgrade
+
+    _fake_clock(monkeypatch, service_upgrade)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda: 10.0)
+    monkeypatch.setattr("evermatter.service_manager.cold_start_window", lambda: 1.0)
+    target = {"python": sys.executable, "version": "9.9.9"}
+    transition = "store-transition"
+
+    monkeypatch.setattr(
+        service_upgrade, "control", lambda _runtime_dir, _request: _migrating_status(transition, 1_000.0, bound=12.0)
+    )
+    with pytest.raises(RuntimeError) as caught:
+        service_upgrade._wait_for_target(
+            tmp_path, target, {"accepted": True, "transition": transition}, interval=20.0
+        )
+
+    message = str(caught.value)
+    assert "store migration may still be running" in message
+    assert "--status" in message
+    assert "--resume" in message
+
+
 def test_unexpected_hook_refresh_failure_is_scrubbed_and_persisted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import install_hook, service_upgrade
+    from evermatter import install_hook, service_upgrade
 
     home = tmp_path / "home"
     monkeypatch.setattr(Path, "home", lambda: home)
@@ -326,7 +452,7 @@ def test_staging_failure_never_requests_handoff(tmp_path: Path) -> None:
     fake_uv = tmp_path / "uv"
     fake_uv.write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
     fake_uv.chmod(0o700)
-    result = _operator(tmp_path, "--package-version", "0.2.0", env={"EXOMEM_UV": str(fake_uv)})
+    result = _operator(tmp_path, "--package-version", "0.2.0", env={"EVERMATTER_UV": str(fake_uv)})
     thread.join(3)
     assert result.returncode != 0
     assert requests == [{"command": "status"}]
@@ -387,7 +513,7 @@ def test_verified_promotion_keeps_only_serving_rollback_and_recorded_releases(tm
 
     result = _operator(
         tmp_path, "--package-version", "0.2.0", "--profile", "lean",
-        env={"EXOMEM_UV": str(_staging_uv(tmp_path))},
+        env={"EVERMATTER_UV": str(_staging_uv(tmp_path))},
     )
     thread.join(3)
 
@@ -404,7 +530,7 @@ def test_failed_staging_leaves_no_release_directory(tmp_path: Path) -> None:
     requests, thread = _control(tmp_path, count=1)
     result = _operator(
         tmp_path, "--package-version", "0.2.0", "--profile", "lean",
-        env={"EXOMEM_UV": str(_staging_uv(tmp_path, install_exit=2))},
+        env={"EVERMATTER_UV": str(_staging_uv(tmp_path, install_exit=2))},
     )
     thread.join(3)
 
@@ -417,7 +543,7 @@ def test_a_supervisor_that_reports_an_upgrade_blocker_stops_the_upgrade_before_s
     requests, thread = _control(tmp_path, count=1, upgrade_blocker=blocker)
     result = _operator(
         tmp_path, "--package-version", "0.2.0", "--profile", "lean",
-        env={"EXOMEM_UV": str(_staging_uv(tmp_path))},
+        env={"EVERMATTER_UV": str(_staging_uv(tmp_path))},
     )
     thread.join(3)
 
@@ -441,7 +567,7 @@ def test_retention_keeps_symlinked_and_unrecognized_entries(tmp_path: Path) -> N
 
     result = _operator(
         tmp_path, "--package-version", "0.2.0", "--profile", "lean",
-        env={"EXOMEM_UV": str(_staging_uv(tmp_path))},
+        env={"EVERMATTER_UV": str(_staging_uv(tmp_path))},
     )
     thread.join(3)
 
@@ -463,7 +589,7 @@ def test_retention_removes_nothing_while_a_manager_record_is_unreadable(tmp_path
 
     result = _operator(
         tmp_path, "--package-version", "0.2.0", "--profile", "lean",
-        env={"EXOMEM_UV": str(_staging_uv(tmp_path))},
+        env={"EVERMATTER_UV": str(_staging_uv(tmp_path))},
     )
     thread.join(3)
 
@@ -482,7 +608,7 @@ def test_retention_failure_is_reported_without_failing_the_upgrade(tmp_path: Pat
     try:
         result = _operator(
             tmp_path, "--package-version", "0.2.0", "--profile", "lean",
-            env={"EXOMEM_UV": str(_staging_uv(tmp_path))},
+            env={"EVERMATTER_UV": str(_staging_uv(tmp_path))},
         )
         thread.join(3)
     finally:
@@ -499,7 +625,7 @@ def test_retention_failure_is_reported_without_failing_the_upgrade(tmp_path: Pat
 def test_interrupted_retention_still_reports_what_it_removed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     runtime = tmp_path / "managed"
     runtime.mkdir(mode=0o700)
@@ -557,7 +683,7 @@ def test_stage_failure_surfaces_diagnostic_tail_but_scrubs_credentials(tmp_path:
         encoding="utf-8",
     )
     fake_uv.chmod(0o700)
-    result = _operator(tmp_path, env={"EXOMEM_UV": str(fake_uv)})
+    result = _operator(tmp_path, env={"EVERMATTER_UV": str(fake_uv)})
     thread.join(3)
     assert result.returncode != 0
     assert requests == [{"command": "status"}]
@@ -567,7 +693,7 @@ def test_stage_failure_surfaces_diagnostic_tail_but_scrubs_credentials(tmp_path:
 
 
 def test_stage_failure_truncates_large_uv_stderr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     fake_uv = tmp_path / "uv"
     fake_uv.write_text(
@@ -575,7 +701,7 @@ def test_stage_failure_truncates_large_uv_stderr(tmp_path: Path, monkeypatch: py
         encoding="utf-8",
     )
     fake_uv.chmod(0o700)
-    monkeypatch.setenv("EXOMEM_UV", str(fake_uv))
+    monkeypatch.setenv("EVERMATTER_UV", str(fake_uv))
     with pytest.raises(RuntimeError) as excinfo:
         service_upgrade.stage(tmp_path / "managed", sys.executable, "lean", "0.2.0")
     message = str(excinfo.value)
@@ -584,7 +710,7 @@ def test_stage_failure_truncates_large_uv_stderr(tmp_path: Path, monkeypatch: py
 
 
 def test_stage_failure_scrubs_url_userinfo_credential(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     fake_uv = tmp_path / "uv"
     fake_uv.write_text(
@@ -594,7 +720,7 @@ def test_stage_failure_scrubs_url_userinfo_credential(tmp_path: Path, monkeypatc
         encoding="utf-8",
     )
     fake_uv.chmod(0o700)
-    monkeypatch.setenv("EXOMEM_UV", str(fake_uv))
+    monkeypatch.setenv("EVERMATTER_UV", str(fake_uv))
     with pytest.raises(RuntimeError) as excinfo:
         service_upgrade.stage(tmp_path / "managed", sys.executable, "lean", "0.2.0")
     message = str(excinfo.value)
@@ -606,7 +732,7 @@ def test_stage_failure_scrubs_url_userinfo_credential(tmp_path: Path, monkeypatc
 def test_stage_failure_surfaces_uv_stderr_tail_from_fake_uv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     fake_uv = tmp_path / "uv"
     fake_uv.write_text(
@@ -614,7 +740,7 @@ def test_stage_failure_surfaces_uv_stderr_tail_from_fake_uv(
         encoding="utf-8",
     )
     fake_uv.chmod(0o700)
-    monkeypatch.setenv("EXOMEM_UV", str(fake_uv))
+    monkeypatch.setenv("EVERMATTER_UV", str(fake_uv))
     with pytest.raises(RuntimeError, match="stale package index"):
         service_upgrade.stage(tmp_path / "managed", sys.executable, "lean", "0.2.0")
 
@@ -622,7 +748,7 @@ def test_stage_failure_surfaces_uv_stderr_tail_from_fake_uv(
 def test_stage_success_is_unchanged_when_uv_writes_to_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     fake_uv = tmp_path / "uv"
     fake_uv.write_text(
@@ -639,7 +765,7 @@ def test_stage_success_is_unchanged_when_uv_writes_to_stderr(
         encoding="utf-8",
     )
     fake_uv.chmod(0o700)
-    monkeypatch.setenv("EXOMEM_UV", str(fake_uv))
+    monkeypatch.setenv("EVERMATTER_UV", str(fake_uv))
     target = service_upgrade.stage(tmp_path / "managed", sys.executable, "lean", "0.2.0")
     assert target["version"] == "0.2.0"
 
@@ -647,7 +773,7 @@ def test_stage_success_is_unchanged_when_uv_writes_to_stderr(
 def test_uv_stderr_tail_never_leaks_a_password_split_by_the_byte_clip() -> None:
     """A clip landing inside `https://user:` must not strip the scheme the
     userinfo scrub depends on and then emit the password."""
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     url = b"https://deploy:S3cr3tTok3n9876@pypi.example.com/simple/ "
     for offset in range(0, len(url)):
@@ -658,7 +784,7 @@ def test_uv_stderr_tail_never_leaks_a_password_split_by_the_byte_clip() -> None:
 
 
 def test_uv_stderr_tail_drops_a_leading_partial_line_from_the_read_window() -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     # The credential line straddles the start of the bounded read window, so
     # only its `ploy:S3cr3t…@host` remainder is inside it.
@@ -674,7 +800,7 @@ def test_uv_stderr_tail_drops_a_leading_partial_line_from_the_read_window() -> N
 
 
 def test_uv_stderr_tail_stays_within_its_byte_bound_after_scrubbing() -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     for data in (
         b"https://u:p@h " * 400,
@@ -686,7 +812,7 @@ def test_uv_stderr_tail_stays_within_its_byte_bound_after_scrubbing() -> None:
 
 
 def test_uv_stderr_tail_scrubs_token_only_url_userinfo() -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     tail = service_upgrade._uv_stderr_tail(b"error: https://hunter2hunter2@pypi.example.com/simple/")
     assert "hunter2hunter2" not in tail
@@ -694,7 +820,7 @@ def test_uv_stderr_tail_scrubs_token_only_url_userinfo() -> None:
 
 
 def test_uv_stderr_tail_scrubs_labelled_password_assignments() -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     tail = service_upgrade._uv_stderr_tail(b"UV_INDEX_PASSWORD=S3cr3tTok3n9876 failed")
     assert "S3cr3tTok3n9876" not in tail
@@ -712,7 +838,7 @@ def test_uv_stderr_tail_scrubs_labelled_password_assignments() -> None:
     ],
 )
 def test_uv_stderr_tail_scrubs_common_low_entropy_credentials(diagnostic: bytes) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     tail = service_upgrade._uv_stderr_tail(b"error: package index refused " + diagnostic + b"; retry later")
     assert "hunter2hunter2" not in tail
@@ -724,7 +850,7 @@ def test_uv_stderr_tail_scrubs_common_low_entropy_credentials(diagnostic: bytes)
 
 @pytest.mark.parametrize("label", [b"UV_INDEX_PASSWORD", b"api_key"])
 def test_uv_stderr_tail_scrubs_semicolon_inside_credential(label: bytes) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     tail = service_upgrade._uv_stderr_tail(
         b"error: package index refused " + label + b"=hunter;2hunter2\nretry later"
@@ -762,13 +888,13 @@ def test_a_release_without_the_descriptor_probe_still_stages(tmp_path: Path) -> 
     import subprocess
     import sys
 
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     legacy = tmp_path / "legacy"
-    (legacy / "exomem").mkdir(parents=True)
-    (legacy / "exomem" / "__init__.py").write_text("", encoding="utf-8")
+    (legacy / "evermatter").mkdir(parents=True)
+    (legacy / "evermatter" / "__init__.py").write_text("", encoding="utf-8")
     # The pre-change module: no `declared_descriptor_ids` to import.
-    (legacy / "exomem" / "state_migration.py").write_text("", encoding="utf-8")
+    (legacy / "evermatter" / "state_migration.py").write_text("", encoding="utf-8")
 
     interpreter = tmp_path / "legacy-python"
     interpreter.write_text(
@@ -818,7 +944,7 @@ def test_wheel_and_published_version_are_mutually_exclusive(tmp_path: Path) -> N
 
 
 def test_wheel_package_mismatch_refuses_staging(tmp_path: Path) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     wheel = _wheel(tmp_path / "exomem-9.9.9-py3-none-any.whl", name="not-exomem")
     with pytest.raises(RuntimeError, match="not an evermatter or exomem wheel"):
@@ -827,7 +953,7 @@ def test_wheel_package_mismatch_refuses_staging(tmp_path: Path) -> None:
 
 
 def test_wheel_source_mutation_refuses_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     wheel = _wheel(tmp_path / "exomem-9.9.9-py3-none-any.whl")
     release = tmp_path / "release"
@@ -855,7 +981,7 @@ def test_wheel_source_mutation_refuses_snapshot(tmp_path: Path, monkeypatch: pyt
 def test_wheel_staging_snapshots_provenance_before_handoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     wheel = _wheel(tmp_path / "wheel source" / f"{name}-9.9.9-py3-none-any.whl", name=name, compatibility=True)
     original_mode = wheel.stat().st_mode
@@ -874,7 +1000,7 @@ def test_wheel_staging_snapshots_provenance_before_handoff(
     staged_release = Path(target["python"]).parents[2]
     assert set(target) == {"python", "version", "state_descriptors"}
     assert service_upgrade._staged_identity(Path(target["python"]))["supported_state_compatibility"] == ["collections-store-v1"]
-    from exomem.service_manager import WorkerRuntime
+    from evermatter.service_manager import WorkerRuntime
 
     runtime = WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=8765)
     assert asyncio.run(runtime.inspect(target)) == target
@@ -905,7 +1031,7 @@ def test_a_local_version_wheel_stages(tmp_path: Path, monkeypatch: pytest.Monkey
     (`9.9.9+local.1`) after its full install, with a misleading "did not record
     its wheel source".
     """
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     wheel = _wheel(tmp_path / "exomem-9.9.9+local.1-py3-none-any.whl", version="9.9.9+local.1")
     monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
@@ -918,7 +1044,7 @@ def test_a_local_version_wheel_stages(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 def test_wheel_install_refuses_a_different_recorded_wheel_path(tmp_path: Path) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     wheel = _wheel(tmp_path / "exomem-9.9.9-py3-none-any.whl")
     digest = service_upgrade._sha256_file(wheel)
@@ -939,7 +1065,7 @@ def test_wheel_install_refuses_a_different_recorded_wheel_path(tmp_path: Path) -
 def test_wheel_snapshot_mutation_after_install_refuses_provenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     artifact = _wheel(tmp_path / "exomem-9.9.9-py3-none-any.whl")
     preinstall_digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
@@ -954,7 +1080,7 @@ def test_wheel_snapshot_mutation_after_install_refuses_provenance(
         encoding="utf-8",
     )
     fake_uv.chmod(0o700)
-    monkeypatch.setenv("EXOMEM_UV", str(fake_uv))
+    monkeypatch.setenv("EVERMATTER_UV", str(fake_uv))
 
     def mutate_snapshot(target_python: Path, *, wheel: bool) -> dict[str, object]:
         assert wheel
@@ -978,7 +1104,7 @@ def test_wheel_snapshot_mutation_after_install_refuses_provenance(
 
 
 def test_wheel_install_accepts_current_pep_610_hashes(tmp_path: Path) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     wheel = _wheel(tmp_path / "exomem-9.9.9-py3-none-any.whl")
     digest = service_upgrade._sha256_file(wheel)
@@ -999,12 +1125,12 @@ def test_wheel_install_accepts_current_pep_610_hashes(tmp_path: Path) -> None:
 
 
 def test_wheel_install_refuses_mismatched_installed_file_hashes(tmp_path: Path) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     wheel = _wheel(tmp_path / "exomem-9.9.9-py3-none-any.whl")
     digest = service_upgrade._sha256_file(wheel)
     record_hashes = service_upgrade._wheel_record_hashes(wheel)
-    record_hashes["exomem/__init__.py"] = "mismatch"
+    record_hashes["evermatter/__init__.py"] = "mismatch"
     identity = {
         "version": "9.9.9",
         "name": "exomem",
@@ -1022,7 +1148,7 @@ def test_wheel_install_refuses_mismatched_installed_file_hashes(tmp_path: Path) 
 def test_published_identity_probe_does_not_hash_installed_records(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     commands: list[list[str]] = []
 
@@ -1043,7 +1169,7 @@ def test_published_identity_probe_does_not_hash_installed_records(
 def test_wheel_source_replacement_after_metadata_refuses_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     wheel = _wheel(tmp_path / "exomem-9.9.9-py3-none-any.whl")
     replacement = _wheel(tmp_path / "replacement.whl")
@@ -1066,7 +1192,7 @@ def test_wheel_source_replacement_after_metadata_refuses_snapshot(
 def test_wheel_staging_accepts_secure_record_hash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hash_algorithm: str
 ) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     wheel = _wheel(tmp_path / "exomem-9.9.9-py3-none-any.whl", hash_algorithm=hash_algorithm)
     monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
@@ -1079,11 +1205,11 @@ def test_wheel_staging_accepts_secure_record_hash(
 
 
 def test_wheel_record_signatures_do_not_break_content_proof(tmp_path: Path) -> None:
-    from exomem import service_upgrade
+    from evermatter import service_upgrade
 
     wheel = _wheel(tmp_path / "exomem-9.9.9-py3-none-any.whl", signature=True)
 
-    assert "exomem/__init__.py" in service_upgrade._wheel_record_hashes(wheel)
+    assert "evermatter/__init__.py" in service_upgrade._wheel_record_hashes(wheel)
 
 
 @pytest.mark.parametrize("compatibility", [False, True])
@@ -1118,13 +1244,13 @@ def test_the_backup_command_meets_newer_state_with_one_line_naming_the_worker_in
 ) -> None:
     """Run under the launcher, the backup command cannot read state a newer worker recorded.
     It must say which interpreter can, in one line, instead of the generic offline-migration refusal."""
-    from exomem import state_migration, state_paths, vault_backup_cli
-    from exomem.service_manager import ReleaseRecords, private_directory
+    from evermatter import state_migration, state_paths, vault_backup_cli
+    from evermatter.service_manager import ReleaseRecords, private_directory
 
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     state_migration.require_vault_state_ready(vault)
     manifest = state_migration._manifest_path(state_paths.vault_state_dir(vault))
     payload = json.loads(manifest.read_text(encoding="utf-8"))
@@ -1140,7 +1266,7 @@ def test_the_backup_command_meets_newer_state_with_one_line_naming_the_worker_in
         unit = config / "systemd" / "user" / "exomem.service"
         unit.parent.mkdir(parents=True)
         unit.write_text(
-            f'ExecStart="/launcher/bin/python" -m exomem.service_manager serve --runtime-dir "{runtime}" --port 8765\n',
+            f'ExecStart="/launcher/bin/python" -m evermatter.service_manager serve --runtime-dir "{runtime}" --port 8765\n',
             encoding="utf-8",
         )
 

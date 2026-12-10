@@ -19,13 +19,17 @@ import json
 import math
 import os
 import queue
+import secrets
 import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,6 +47,10 @@ from epistemic.journeys.f27_replay import (
 from epistemic.journeys.f33_referent_replay import _lines as stream_events
 from epistemic.journeys.f33_referent_replay import tool_calls
 from membench.outcome.billing import credit_launcher_argv
+from membench.outcome.incidents.server import _await_ready as await_ready
+from membench.outcome.incidents.server import _stop as stop_server
+from membench.outcome.incidents.server import free_port
+from membench.outcome.incidents.store import store_unit
 from membench.skills_client import (
     CLIENT_TOOLS,
     INSTRUCTIONLESS_SERVER,
@@ -52,7 +60,7 @@ from membench.skills_client import (
 )
 from membench.trackc.witness_join import parse_stream_json_transcript
 
-from exomem import (
+from evermatter import (
     activation_result,
     context_fit,
     memory_refs,
@@ -64,7 +72,7 @@ from exomem import (
 from . import checks
 from .recording import Arm, checkout_sha, worker_env
 from .scripted_replies import SCENARIO_DIR
-from .session_seed import READY_SECONDS
+from .session_seed import OPERATOR_ENV, READY_SECONDS, store_manifests
 
 SUITE = "session-close"
 # Client modes are a closed harness protocol, not vault vocabulary. The skills-only modes are
@@ -234,15 +242,15 @@ def pinned_env(arm: Arm, work: Path, case: Case, activation_packet: str | None =
     """The arm's interpreter path and a state tree under `work`: a real vault or service state is never reachable."""
     state = work / "state"
     return worker_env(arm, work / "scratch", activation_packet) | {
-        "EXOMEM_VAULT_PATH": str(work / "vault"),
-        "EXOMEM_STATE_ROOT": str(state),
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(state / "lease"),
-        "EXOMEM_CONFIG_PATH": str(work / "exomem-config.json"),
-        "EXOMEM_LOG_DIR": str(work / "logs"),
-        "EXOMEM_PROMINENCE": case.engagement,
-        "EXOMEM_DISABLE_EMBEDDINGS": "1",
-        "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-        "EXOMEM_DISABLE_QUERY_LOG": "1",
+        "EVERMATTER_VAULT_PATH": str(work / "vault"),
+        "EVERMATTER_STATE_ROOT": str(state),
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state / "lease"),
+        "EVERMATTER_CONFIG_PATH": str(work / "exomem-config.json"),
+        "EVERMATTER_LOG_DIR": str(work / "logs"),
+        "EVERMATTER_PROMINENCE": case.engagement,
+        "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+        "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+        "EVERMATTER_DISABLE_QUERY_LOG": "1",
     } | ({context_fit.METHOD_FIT_ENV: str(arm.placement)} if arm.placement else {})
 
 
@@ -263,8 +271,25 @@ def seed_vault(case: Case, arm: Arm, work: Path, env: dict[str, str], ready_grap
     return json.loads(done.stdout.strip().splitlines()[-1]) if ready_graph else None
 
 
+@contextmanager
+def collection_store(case: Case, arm: Arm, work: Path, env: dict[str, str]) -> Iterator[tuple[dict[str, str], dict[str, str]]]:
+    """Run the lease coordinator that a seed with store collections needs, and stop it when the block ends.
+
+    Yields the environment of every process that serves or reads the vault, with the lease settings added, and the seed
+    worker's, which adds the operator credential that enrols the store (`session_seed.py` says how). A seed that keeps
+    no row in the store gets `env` twice and no coordinator. Without the store every Records and plan call on a sqlite
+    collection is refused with `COLLECTION_STORE_REQUIRED`, which no actor can repair.
+    """
+    if not store_manifests(case.seed):
+        yield env, env
+        return
+    with store_unit(work / "store", arm.root, env) as unit:
+        served = unit.environment(env)
+        yield served, served | {OPERATOR_ENV: unit.operator}
+
+
 def knowledge_base(vault: Path) -> Path:
-    from exomem.kbdir import kb_dirname
+    from evermatter.kbdir import kb_dirname
 
     return vault / kb_dirname()
 
@@ -286,7 +311,7 @@ def snapshot(vault: Path) -> dict[str, dict]:
 
 
 def page_title(text: str) -> str:
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     _meta, body, _raw = parse_frontmatter(text)
     for line in body.splitlines():
@@ -298,8 +323,8 @@ def page_title(text: str) -> str:
 def resolve_link(target: str, pages: dict[str, dict]) -> list[str]:
     """The pages a wikilink target names: by path, then file name, then title, comparing case-folded strings.
     One page is a resolved link, none is a dangling one, several is ambiguous."""
-    from exomem.kbdir import kb_prefix
-    from exomem.vault import split_wikilink_target
+    from evermatter.kbdir import kb_prefix
+    from evermatter.vault import split_wikilink_target
 
     page, _anchor = split_wikilink_target(target)
     wanted = page.removeprefix(kb_prefix()).removesuffix(".md").casefold()
@@ -349,7 +374,7 @@ def diff_vault(before: dict[str, dict], after: dict[str, dict]) -> dict:
 def changed_page(text: str, after: dict[str, dict], recaps: dict) -> dict:
     """Whether a changed seeded page is of a compiled note type, and which written recaps its `sources:` claim names.
     A claim names a recap by memory ref, or by path, file name or title as a wikilink does."""
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     meta, _body, _raw = parse_frontmatter(text)
     # The shipped pack alone: the seeds use shipped types only, and an arm adds no type of its own.
@@ -398,45 +423,143 @@ def hook_env(work: Path, engagement: str, inject: str = DEFAULT_HOOK_INJECT) -> 
     under `work`, so a hook never reaches a real vault or service. `working_set` has no REST server to reach here, so
     it also turns on the hook's CLI rung, the one transport the isolated actor home may use."""
     return {
-        "EXOMEM_PROMINENCE": engagement,
-        "EXOMEM_HOOK_HOME": str(work / "hook-home"),
-        "EXOMEM_HOOK_CLIENT": "claude",
-        "EXOMEM_RETRIEVE_INJECT": inject,
-        "EXOMEM_CONFIG_PATH": str(work / "exomem-config.json"),
+        "EVERMATTER_PROMINENCE": engagement,
+        "EVERMATTER_HOOK_HOME": str(work / "hook-home"),
+        "EVERMATTER_HOOK_CLIENT": "claude",
+        "EVERMATTER_RETRIEVE_INJECT": inject,
+        "EVERMATTER_CONFIG_PATH": str(work / "exomem-config.json"),
         # Both modes fetch over REST (native mode for its session context), and the REST rung reads the user's
         # `service.env` for a key and port; a file that does not exist keeps a live service out of the run.
-        "EXOMEM_SERVICE_ENV": str(work / "no-service.env"),
+        "EVERMATTER_SERVICE_ENV": str(work / "no-service.env"),
     } | (
         # With no REST rung, the CLI rung, run against the pinned vault, is working-set mode's only transport.
         # The length, control-prompt and cooldown gates run before any fetch and drop a short follow-up; mcp mode
         # zeroes the first two, so `working_set` does the same and the arms differ in the mode alone.
         {
-            "EXOMEM_RETRIEVE_INJECT_CLI": "1",
-            "EXOMEM_RETRIEVE_NUDGE_MIN_CHARS": "0",
-            "EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS": "0",
-            "EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC": "0",
+            "EVERMATTER_RETRIEVE_INJECT_CLI": "1",
+            "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS": "0",
+            "EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS": "0",
+            "EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC": "0",
         }
         if inject == "working_set"
         else {}
     )
 
 
-def stage_agent_files(arm: Arm, work: Path, env: dict[str, str], client_mode: str = DEFAULT_CLIENT_MODE) -> dict[str, Path]:
-    """Stage the same real MCP server, with plugin guidance or an explicit request to disable hooks."""
+@dataclass(frozen=True)
+class HookService:
+    """The arm's own server on a loopback port, for a plugin run with `--hook-service`.
+
+    Native activation fetches its session context only over REST, so without a service the hook reaches nothing and
+    renders its static text alone. The actor connects to the same server, so one process holds the vault. The key is
+    a fresh random value per server; it never enters a run row.
+    """
+
+    port: int
+    key: str
+
+    @classmethod
+    def plan(cls) -> HookService:
+        return cls(free_port(), secrets.token_urlsafe(24))
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def hook_env(self) -> dict[str, str]:
+        """What the hook's REST lane reads: the key, the port and a loopback host (`exomem_local_credentials.py`)."""
+        return {"EVERMATTER_REST_API_KEY": self.key, "EVERMATTER_REST_PORT": str(self.port), "EVERMATTER_HOST": "127.0.0.1"}
+
+
+def hook_service_error(client_mode: str, hook_service: bool) -> str | None:
+    return "--hook-service requires --client-mode plugin" if hook_service and client_mode != DEFAULT_CLIENT_MODE else None
+
+
+@contextmanager
+def serving(service: HookService | None, env: dict[str, str], log: Path) -> Iterator[None]:
+    """Run the arm's HTTP server for the block, warmed as a live service is, then stop it; no service, no server.
+
+    The server takes the loopback-only mode the product documents for a local REST key: loopback bind, the key set and
+    no `EVERMATTER_BASE_URL`. Before the block, one empty-turn `recall_context` per poll waits until the catalogue stops
+    warming, because the hook gives its session call 0.8 s and a cold first call would spend it.
+    """
+    if service is None:
+        yield
+        return
+    served = {k: v for k, v in env.items() if k != "EVERMATTER_BASE_URL"} | {"EVERMATTER_REST_API_KEY": service.key, "EVERMATTER_HOST": "127.0.0.1"}
+    with log.open("w") as sink:
+        process = subprocess.Popen(  # noqa: S603 - fixed argv; the interpreter and arm are the runner's own
+            [sys.executable, "-m", "evermatter", "--transport", "http", "--host", "127.0.0.1", "--port", str(service.port)],
+            env=served, cwd=log.parent, stdout=sink, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        try:
+            await_ready(service.url, process, log)
+            warm_session_context(service)
+            yield
+        finally:
+            stop_server(process)
+
+
+def warm_session_context(service: HookService) -> None:
+    deadline = time.monotonic() + READY_SECONDS
+    while True:
+        request = urllib.request.Request(  # noqa: S310 - literal loopback http
+            service.url + "/api/recall_context", data=json.dumps({"turn": ""}).encode("utf-8"), method="POST",
+            headers={"Authorization": f"Bearer {service.key}", "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as reply:  # noqa: S310 - literal loopback http
+                packet = (json.loads(reply.read()).get("data") or {})
+        except (urllib.error.URLError, OSError, ValueError):
+            packet = {}
+        if packet and (packet.get("abstention") or {}).get("reason") != WARMING_REASON:
+            return
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"the hook service still warmed after {READY_SECONDS:.0f} s")
+        time.sleep(2)
+
+
+def hook_service_probe(arm: Arm, work: Path, case: Case, env: dict[str, str], inject: str, service: HookService) -> str | None:
+    """Run the arm's own UserPromptSubmit hook once against the running service, as Claude Code would. Returns why
+    its session call did not reach the service, or None when it did. Proof is a seeded skill's name in the hook's
+    output: only the service's catalogue carries it. A seed with no skill cannot show it, which is a problem too."""
+    from evermatter.vault import parse_frontmatter
+
+    names = {str(name) for page in case.seed.rglob("SKILL.md")
+             if (name := parse_frontmatter(page.read_text(encoding="utf-8"))[0].get("name"))}
+    if not names:
+        return "the seed has no skill, so the probe cannot show the hook reached the service"
+    [entry] = plugin_hooks(arm.root, ("UserPromptSubmit",))["UserPromptSubmit"]
+    payload = {"session_id": "hook-service-probe", "hook_event_name": "UserPromptSubmit", "prompt": case.turns[0],
+               "cwd": str(work / "cwd"), "transcript_path": ""}
+    (work / "cwd").mkdir(exist_ok=True)
+    done = subprocess.run(  # noqa: S603 - the arm's own declared hook command, run as Claude Code runs it
+        ["bash", "-c", entry["hooks"][0]["command"]], input=json.dumps(payload), capture_output=True, text=True,
+        env=agent_env(work, case, inject, env, service), cwd=work / "cwd", timeout=60,
+    )
+    if not any(name in done.stdout for name in names):
+        return f"the hook's output names no seeded skill, so its session call did not reach the service: {done.stdout[-300:]!r}"
+    return None
+
+
+def stage_agent_files(arm: Arm, work: Path, env: dict[str, str], client_mode: str = DEFAULT_CLIENT_MODE, service: HookService | None = None) -> dict[str, Path]:
+    """Stage the same real MCP server, with plugin guidance or an explicit request to disable hooks. With a hook
+    service the actor connects to that running server instead of starting its own."""
     mcp = work / "mcp.json"
-    server = ["-c", INSTRUCTIONLESS_SERVER] if client_mode in SKILL_CLIENT_MODES else ["-m", "exomem"]
+    server = ["-c", INSTRUCTIONLESS_SERVER] if client_mode in SKILL_CLIENT_MODES else ["-m", "evermatter"]
     # A skills-only mode stands in for claude.ai, so the server serves that surface, not the claude-code actor.
-    served = env | {"EXOMEM_SURFACE": "claude-ai"} if client_mode in SKILL_CLIENT_MODES else env
-    mcp.write_text(json.dumps({"mcpServers": {checks.SERVER: {
+    served = env | {"EVERMATTER_SURFACE": "claude-ai"} if client_mode in SKILL_CLIENT_MODES else env
+    entry = {"type": "http", "url": service.url + "/mcp", "headers": {"Authorization": f"Bearer {service.key}"}} if service else {
         "command": sys.executable, "args": [*server, "--transport", "stdio"], "env": served,
-    }}}), encoding="utf-8")
+    }
+    mcp.write_text(json.dumps({"mcpServers": {checks.SERVER: entry}}), encoding="utf-8")
     files = {"mcp": mcp, "settings": work / "settings.json"}
     settings = {"disableAllHooks": True}
     if client_mode in SKILL_CLIENT_MODES:
         files["project_skill"] = stage_skills(client_mode, arm.root, work / "cwd")
         settings = {"disableAllHooks": True, "env": {"ENABLE_TOOL_SEARCH": "true"}}
     if client_mode == DEFAULT_CLIENT_MODE:
-        schema = arm.root / "src" / "exomem" / "_scaffold" / "_Schema"
+        schema = arm.root / "src" / "evermatter" / "_scaffold" / "_Schema"
         files["skill"] = work / "skill.md"
         files["skill"].write_text("\n\n".join((schema / name).read_text(encoding="utf-8") for name in SKILL_FILES), encoding="utf-8")
         settings = {"hooks": plugin_hooks(arm.root)}
@@ -465,15 +588,16 @@ def agent_argv(executable: Path, files: dict[str, Path], model: str, credits: Cr
             *shared, "--model", model, "--no-session-persistence"]
 
 
-def agent_env(work: Path, case: Case, inject: str = DEFAULT_HOOK_INJECT, pinned: dict[str, str] | None = None) -> dict[str, str]:
-    """The f27 floor (HOME kept for the login) without the parent's `EXOMEM_*`, then the pins the hooks read: they
+def agent_env(work: Path, case: Case, inject: str = DEFAULT_HOOK_INJECT, pinned: dict[str, str] | None = None, service: HookService | None = None) -> dict[str, str]:
+    """The f27 floor (HOME kept for the login) without the parent's `EVERMATTER_*`, then the pins the hooks read: they
     keep their state under `work` and never reach a real vault or service. In `working_set` mode the hook runs the
     `exomem` CLI itself, so it also gets the arm's vault pins and source path from `pinned` (`pinned_env`); without
-    them the CLI finds no vault, the rung fails and the hook injects nothing."""
+    them the CLI finds no vault, the rung fails and the hook injects nothing. A hook service adds the run's own REST
+    key and port, so the hook's REST lane reaches that server and no other."""
     floor, _removed = environment_floor(os.environ)
-    floor = {k: v for k, v in floor.items() if not k.startswith("EXOMEM_")}
-    cli = {k: v for k, v in (pinned or {}).items() if k.startswith("EXOMEM_") or k == "PYTHONPATH"} if inject == "working_set" else {}
-    return floor | cli | hook_env(work, case.engagement, inject)
+    floor = {k: v for k, v in floor.items() if not k.startswith("EVERMATTER_")}
+    cli = {k: v for k, v in (pinned or {}).items() if k.startswith("EVERMATTER_") or k == "PYTHONPATH"} if inject == "working_set" else {}
+    return floor | cli | hook_env(work, case.engagement, inject) | (service.hook_env() if service else {})
 
 
 def user_message(text: str, images: Sequence[Path] = ()) -> str:
@@ -629,7 +753,7 @@ def drive_session(
 def hook_ask(arm: Arm, session_id: str) -> str:
     """The arm's own episode ask for this session, read from the arm's hook script: the Stop hook sends it in live
     closes, so no copy lives here. The key is the one the hook derives from the client and the session id."""
-    path = arm.root / "src" / "exomem" / "_hooks" / "exomem_capture_nudge.py"
+    path = arm.root / "src" / "evermatter" / "_hooks" / "exomem_capture_nudge.py"
     spec = importlib.util.spec_from_file_location(f"episode_ask_{arm.label}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -779,8 +903,9 @@ def session_result(done: SimpleNamespace, expected_turns: int, client_mode: str 
     return result
 
 
-def fresh_recall(case: Case, arm: Arm, work: Path, *, model: str, executable: Path, env: dict[str, str], client_mode: str = DEFAULT_CLIENT_MODE, credits: CreditsRun | None = None, hook_inject: str = DEFAULT_HOOK_INJECT) -> dict:
+def fresh_recall(case: Case, arm: Arm, work: Path, *, model: str, executable: Path, env: dict[str, str], client_mode: str = DEFAULT_CLIENT_MODE, credits: CreditsRun | None = None, hook_inject: str = DEFAULT_HOOK_INJECT, hook_service: bool = False) -> dict:
     """A new actor and server on capture's state, with only the independently supplied question."""
+    service = HookService.plan() if hook_service else None
     fresh = work / "fresh"
     stream = fresh / "stream.jsonl"
     row = {
@@ -804,15 +929,16 @@ def fresh_recall(case: Case, arm: Arm, work: Path, *, model: str, executable: Pa
         for name in ("cwd", "hook-home"):
             (fresh / name).mkdir(parents=True)
         row["before"] = snapshot(work / "vault")
-        files = stage_agent_files(arm, fresh, env, client_mode)
+        files = stage_agent_files(arm, fresh, env, client_mode, service)
         row.update(argv=agent_argv(executable, files, model, credits, client_mode), settings=json.loads(files["settings"].read_text(encoding="utf-8")))
-        done = drive_session(
-            row["argv"],
-            fresh / "cwd",
-            agent_env(fresh, case, hook_inject, env) | {"EXOMEM_CONFIG_PATH": env["EXOMEM_CONFIG_PATH"]},
-            (case.recall_turn,),
-            stream,
-        )
+        with serving(service, env, fresh / "hook-service.log"):
+            done = drive_session(
+                row["argv"],
+                fresh / "cwd",
+                agent_env(fresh, case, hook_inject, env, service) | {"EVERMATTER_CONFIG_PATH": env["EVERMATTER_CONFIG_PATH"]},
+                (case.recall_turn,),
+                stream,
+            )
         row.update(session_result(done, 1, client_mode))
         row["answer"] = row["replies"][-1] if row["replies"] else None
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
@@ -841,71 +967,78 @@ def run_session(
     ready_graph: bool = False,
     hook_inject: str = DEFAULT_HOOK_INJECT,
     activation_packet: str | None = None,
+    hook_service: bool = False,
 ) -> dict:
     if hooked and client_mode in HOOKLESS_MODES:
         raise ValueError("--hook-turn requires --client-mode plugin")
+    if (error := hook_service_error(client_mode, hook_service)) is not None:
+        raise ValueError(error)
+    service = HookService.plan() if hook_service else None
     work = out / "work" / client_mode / model / arm.label / f"{case.id}-{repeat}"
     shutil.rmtree(work, ignore_errors=True)
     for name in ("cwd", "hook-home", "logs", "scratch"):
         (work / name).mkdir(parents=True)
     env = pinned_env(arm, work, case, activation_packet)
-    files = stage_agent_files(arm, work, env, client_mode)
-    argv = agent_argv(executable, files, model, credits, client_mode)
-    row: dict = {
-        "scenario": case.id,
-        "repeat": repeat,
-        "model": model,
-        "arm": arm.label,
-        "client_mode": client_mode,
-        "hook_inject": hook_inject,
-        **({"activation_packet": activation_packet} if activation_packet is not None else {}),
-        **transport_metadata(credits),
-        "argv": argv,
-        "settings": json.loads(files["settings"].read_text(encoding="utf-8")),
-        "hook_invocations": None,
-        "hook_starts": None,
-        "product_sha": stamp["product_shas"][arm.label],
-        "skill_sha256": hashlib.sha256(skill.read_bytes()).hexdigest() if (skill := files.get("skill") or files.get("project_skill")) else None,
-        "engagement": case.engagement,
-        "turns": list(case.turns),
-        # Which turns carried images, as file names; left out when none did, so the row of a text-only case keeps its shape.
-        **({"turn_images": [[path.name for path in images] for images in case.turn_images]} if case.turn_images else {}),
-        "hooked": hooked,
-        "stream": str(work / "stream.jsonl"),
-        "recall_enabled": case.recall_turn is not None,
-        #: The graph state the seeding saw; None when the run did not ask for the graph to be built.
-        "ready": None,
-        "fresh": None,
-        "error": None,
-        **{k: v for k, v in stamp.items() if k != "product_shas"},
-    }
-    try:
-        row["ready"] = seed_vault(case, arm, work, env, ready_graph)
-        before = snapshot(work / "vault")
-        done = drive_session(
-            argv,
-            work / "cwd",
-            agent_env(work, case, hook_inject, env),
-            case.turns,
-            work / "stream.jsonl",
-            hook_turn=(lambda session_id: hook_ask(arm, session_id)) if hooked else None,
-            **({"turn_images": case.turn_images} if case.turn_images else {}),
-        )
-        after = snapshot(work / "vault")
-        row.update(session_result(done, len(case.turns) + hooked, client_mode))
-        row.update(
-            hook_turn=done.hook_turn,
-            capture_before=before,
-            capture_after=after,
-            observed=diff_vault(before, after),
-        )
-        if case.recall_turn is not None:
-            row["fresh"] = fresh_recall(case, arm, work, model=model, executable=executable, env=env, client_mode=client_mode, credits=credits, hook_inject=hook_inject)
-            if row["fresh"].get("session_id") == row.get("session_id") and row.get("session_id"):
-                row["fresh"]["error"] = "the fresh actor reused the capture session identity"
-    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-        row["error"] = f"{type(error).__name__}: {error}"
-    return row
+    with collection_store(case, arm, work, env) as (env, seed_env):
+        files = stage_agent_files(arm, work, env, client_mode, service)
+        argv = agent_argv(executable, files, model, credits, client_mode)
+        row: dict = {
+            "scenario": case.id,
+            "repeat": repeat,
+            "model": model,
+            "arm": arm.label,
+            "client_mode": client_mode,
+            "hook_inject": hook_inject,
+            "hook_service": hook_service,
+            **({"activation_packet": activation_packet} if activation_packet is not None else {}),
+            **transport_metadata(credits),
+            "argv": argv,
+            "settings": json.loads(files["settings"].read_text(encoding="utf-8")),
+            "hook_invocations": None,
+            "hook_starts": None,
+            "product_sha": stamp["product_shas"][arm.label],
+            "skill_sha256": hashlib.sha256(skill.read_bytes()).hexdigest() if (skill := files.get("skill") or files.get("project_skill")) else None,
+            "engagement": case.engagement,
+            "turns": list(case.turns),
+            # Which turns carried images, as file names; left out when none did, so the row of a text-only case keeps its shape.
+            **({"turn_images": [[path.name for path in images] for images in case.turn_images]} if case.turn_images else {}),
+            "hooked": hooked,
+            "stream": str(work / "stream.jsonl"),
+            "recall_enabled": case.recall_turn is not None,
+            #: The graph state the seeding saw; None when the run did not ask for the graph to be built.
+            "ready": None,
+            "fresh": None,
+            "error": None,
+            **{k: v for k, v in stamp.items() if k != "product_shas"},
+        }
+        try:
+            row["ready"] = seed_vault(case, arm, work, seed_env, ready_graph)
+            before = snapshot(work / "vault")
+            with serving(service, env, work / "logs" / "hook-service.log"):
+                done = drive_session(
+                    argv,
+                    work / "cwd",
+                    agent_env(work, case, hook_inject, env, service),
+                    case.turns,
+                    work / "stream.jsonl",
+                    hook_turn=(lambda session_id: hook_ask(arm, session_id)) if hooked else None,
+                    **({"turn_images": case.turn_images} if case.turn_images else {}),
+                )
+            after = snapshot(work / "vault")
+            row.update(session_result(done, len(case.turns) + hooked, client_mode))
+            row.update(
+                hook_turn=done.hook_turn,
+                capture_before=before,
+                capture_after=after,
+                observed=diff_vault(before, after),
+            )
+            if case.recall_turn is not None:
+                row["fresh"] = fresh_recall(case, arm, work, model=model, executable=executable, env=env, client_mode=client_mode, credits=credits, hook_inject=hook_inject, hook_service=hook_service)
+                if row["fresh"].get("session_id") == row.get("session_id") and row.get("session_id"):
+                    row["fresh"]["error"] = "the fresh actor reused the capture session identity"
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            row["error"] = f"{type(error).__name__}: {error}"
+        return row
 
 
 def init_field(stdout: str, name: str) -> object:
@@ -938,10 +1071,13 @@ def run_all(
     ready_graph: bool = False,
     hook_inject: str = DEFAULT_HOOK_INJECT,
     activation_packet: str | None = None,
+    hook_service: bool = False,
 ) -> list[dict]:
     """Every case `repeats` times, the arms one after the other inside each repeat, so a slow hour falls on both."""
     if hooked and client_mode in HOOKLESS_MODES:
         raise ValueError("--hook-turn requires --client-mode plugin")
+    if (error := hook_service_error(client_mode, hook_service)) is not None:
+        raise ValueError(error)
     if (error := hook_inject_error(hook_inject)) is not None:
         raise ValueError(error)
     out = refuse_unsafe_out_dir(out)
@@ -978,6 +1114,7 @@ def run_all(
                         ready_graph=ready_graph,
                         hook_inject=hook_inject,
                         activation_packet=activation_packet,
+                        hook_service=hook_service,
                     )
                     sink.write(json.dumps(row) + "\n")
                     sink.flush()
@@ -1001,12 +1138,18 @@ def dry_run(
     client_mode: str = DEFAULT_CLIENT_MODE,
     ready_graph: bool = False,
     activation_packet: str | None = None,
+    hook_inject: str = DEFAULT_HOOK_INJECT,
+    hook_service: bool = False,
 ) -> list[str]:
     """No model. The case file loads, and on this arm the seed lays down, the snapshot finds the seeded pages, and the
-    server, skill and hook files stage; with `hooked`, the arm's episode ask reads from its hook script. Returns the
-    problems found."""
+    server, skill and hook files stage; with `hooked`, the arm's episode ask reads from its hook script. With
+    `hook_service`, the arm's server starts and the arm's own hook runs once against it (`hook_service_probe`).
+    Returns the problems found."""
     if hooked and client_mode in HOOKLESS_MODES:
         raise ValueError("--hook-turn requires --client-mode plugin")
+    if (error := hook_service_error(client_mode, hook_service)) is not None:
+        raise ValueError(error)
+    service = HookService.plan() if hook_service else None
     problems: list[str] = []
     work = scratch / client_mode / f"{arm.label}-{case.id}"
     shutil.rmtree(work, ignore_errors=True)
@@ -1014,10 +1157,15 @@ def dry_run(
         (work / name).mkdir(parents=True)
     env = pinned_env(arm, work, case, activation_packet)
     try:
-        seed_vault(case, arm, work, env, ready_graph)
-        stage_agent_files(arm, work, env, client_mode)
-        if hooked:
-            hook_ask(arm, "dry-run")
+        with collection_store(case, arm, work, env) as (env, seed_env):
+            seed_vault(case, arm, work, seed_env, ready_graph)
+            stage_agent_files(arm, work, env, client_mode, service)
+            if hooked:
+                hook_ask(arm, "dry-run")
+            if service is not None:
+                with serving(service, env, work / "logs" / "hook-service.log"):
+                    if (problem := hook_service_probe(arm, work, case, env, hook_inject, service)) is not None:
+                        problems.append(problem)
     except (OSError, RuntimeError, KeyError, AttributeError, subprocess.TimeoutExpired) as error:
         return [f"{type(error).__name__}: {error}"]
     seeded = snapshot(work / "vault")

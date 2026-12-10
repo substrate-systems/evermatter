@@ -19,10 +19,10 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored  # noqa: F401
 from test_vault_store_served import NOTES, commit, derived, store_thread
 
-from exomem import metrics, writer_lease
-from exomem.collection_store import connection, runtime
-from exomem.vault_store import mode as store_mode
-from exomem.vault_store import read, write
+from evermatter import metrics, writer_lease
+from evermatter.collection_store import connection, runtime
+from evermatter.vault_store import mode as store_mode
+from evermatter.vault_store import read, write
 
 LIMIT = 12  # frames, so that a dozen small commits pass it
 PAGE_BYTES = 4096
@@ -160,7 +160,7 @@ def test_a_writer_retired_during_the_store_threads_wal_check_stays_open_for_its_
 ):
     # An export, an admission or a stop's flush retires the writer from another thread. A close that
     # lands while the store thread reads that writer's connection can crash the whole process.
-    from exomem.vault_store import wal_record
+    from evermatter.vault_store import wal_record
 
     real, test_thread = wal_record.read, threading.get_ident()
     reading, resume, outcome = threading.Event(), threading.Event(), {}

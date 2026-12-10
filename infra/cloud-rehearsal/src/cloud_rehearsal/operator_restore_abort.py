@@ -15,9 +15,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import yaml
-from cellctl.manifests import BACKUP_PATHS, JOB_KIND_LABEL, JOB_KIND_RESTORE, namespace_name
+from cellctl.manifests import (
+    BACKUP_PATHS,
+    JOB_KIND_LABEL,
+    JOB_KIND_RESTORE,
+    RESTORE_HELPER_LABELS,
+    namespace_name,
+)
 
 from . import build, images
+from .custody import probe_source
 from .infra import Stack, docker_labels
 from .mcp_client import ToolResult
 from .platform import CLOUD_NAMESPACE, wait_rollout
@@ -114,14 +121,15 @@ if action == "seed":
     sentinel.write_text(run_id)
     sentinel.chmod(0o600)
 roots = [Path(p) for p in @roots@]
+@custody_probe@
 print(json.dumps({"roots": {str(p): {"uid": p.stat().st_uid, "mode": stat.S_IMODE(p.stat().st_mode)} for p in roots},
     "sentinel_preserved": sentinel.is_file() and sentinel.read_text() == run_id,
     "sentinel_uid": sentinel.stat().st_uid if sentinel.exists() else None,
     "sentinel_mode": stat.S_IMODE(sentinel.stat().st_mode) if sentinel.exists() else None,
     "partial_absent": all(not (p / ("restore-abort-" + run_id + ".partial")).exists() for p in roots),
     "prior_absent": not Path("/data/.restore-prior-" + run_id).exists(),
-    "custody_root_present": Path("/data/host/.local/state/exomem/standalone-host-control-v1").exists()}))
-'''.replace("@roots@", repr(list(BACKUP_PATHS)))
+    "custody_root_present": Path(custody_root).exists()}))
+'''.replace("@roots@", repr(list(BACKUP_PATHS))).replace("@custody_probe@", probe_source())
 
 
 def _labels(stack: Stack, *, image: bool = False) -> list[str]:
@@ -423,10 +431,11 @@ async def run_abort(ctx: Context) -> None:
         evidence["new_write"] = _mcp(ctx, fresh, "write")
         evidence["new_recall"] = _mcp(ctx, fresh, "recall")
         scratch = f"exo-scratch-{ctx.a.cell_id}-{stack.run_id}"
+        helper_selector = ",".join(f"{key}={value}" for key, value in RESTORE_HELPER_LABELS.items())
         remaining = {
             "writer_jobs": ctx.kube_json("get", "jobs", "-n", namespace, "-l", f"{JOB_KIND_LABEL}={JOB_KIND_RESTORE}")["items"],
             "writer_pods": ctx.kube_json("get", "pods", "-n", namespace, "-l", f"{JOB_KIND_LABEL}={JOB_KIND_RESTORE}")["items"],
-            "helpers": ctx.kube_json("get", "pods", "-n", namespace, "-l", "app.kubernetes.io/name=cloud-restore-helper")["items"],
+            "helpers": ctx.kube_json("get", "pods", "-n", namespace, "-l", helper_selector)["items"],
             "scratch_namespaces": [n for n in ctx.kube_json("get", "namespaces")["items"] if n["metadata"]["name"] == scratch],
             "scratch_pvs": [p for p in ctx.kube_json("get", "pv")["items"] if p["spec"].get("claimRef", {}).get("namespace") == scratch],
         }

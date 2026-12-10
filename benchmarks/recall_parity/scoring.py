@@ -3,7 +3,7 @@
 Judgements are graded relevance 0, 1 or 2 per pair id. The arm key maps pair
 ids back to a (case, document), so each arm's ranking is read from its own
 capture and graded from the pooled judgements for that case. nDCG uses the
-product's existing ``exomem.eval_metrics.ndcg_at_k`` (exponential gain,
+product's existing ``evermatter.eval_metrics.ndcg_at_k`` (exponential gain,
 ``2**grade - 1``); its ideal ranking is the best of the whole judged pool.
 
 What is excluded, and what is not, is reported and never absorbed:
@@ -28,7 +28,7 @@ from typing import Any
 
 import numpy as np
 
-from exomem.eval_metrics import ndcg_at_k
+from evermatter.eval_metrics import ndcg_at_k
 
 from . import private
 from .capture import capture_path

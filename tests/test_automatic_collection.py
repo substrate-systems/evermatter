@@ -1,7 +1,7 @@
 """An agent-initiated Records collection creation is bounded by the server.
 
 `change_records` `create` takes `automatic: true`. The flag is honoured only inside the bounds of
-`exomem.automatic_collection`; a refusal creates nothing and a create without the flag is unchanged.
+`evermatter.automatic_collection`; a refusal creates nothing and a create without the flag is unchanged.
 Cases drive the dispatcher that MCP, REST and the CLI share, on a real temporary store.
 """
 
@@ -24,13 +24,13 @@ from test_collection_store_writer import store as store  # noqa: F401 - the fixt
 from test_single_purpose_tools_mcp import _call, _session
 from test_single_purpose_tools_mcp import build as build  # noqa: F401 - the fixture, by name
 
-from exomem import automatic_collection, commands, envelope, prominence
-from exomem.cli_ops import OpError
-from exomem.collection_store import runtime
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.structured_collections import CollectionError
-from exomem.writer_lease import invoke_command
+from evermatter import automatic_collection, commands, envelope, prominence
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import runtime
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.structured_collections import CollectionError
+from evermatter.writer_lease import invoke_command
 
 OWNER = owner_principal(surface="mcp")
 WHY = "capture recurring work"
@@ -39,9 +39,9 @@ WHY = "capture recurring work"
 @pytest.fixture(autouse=True)
 def silent_capture(tmp_path, monkeypatch):
     """The owner's setting at balanced prominence: proactive_capture is silent, on a config of its own."""
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
-    monkeypatch.delenv("EXOMEM_PROMINENCE", raising=False)
-    monkeypatch.delenv("EXOMEM_SURFACE", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
     prominence.write_prominence("balanced")
     assert envelope.active()["proactive_capture"] == "silent"
     with request_scope(OWNER):

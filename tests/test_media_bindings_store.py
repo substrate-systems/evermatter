@@ -9,8 +9,8 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 
-from exomem import media_bindings, media_jobs
-from exomem.vault_store import write
+from evermatter import media_bindings, media_jobs
+from evermatter.vault_store import write
 
 
 def test_unprojected_companions_are_included_and_audit_replay_retires_moved_paths(stored, writer):  # noqa: F811

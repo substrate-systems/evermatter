@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from _nag_governance_helpers import overdue_prediction, scratch_page
 
-from exomem import commands, review_state
+from evermatter import commands, review_state
 
 FAMILY_REF = "exomem://review/family/prediction_window"
 

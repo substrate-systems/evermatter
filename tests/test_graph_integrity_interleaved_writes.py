@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     cli_ops,
     commands,
     deferred_index,
@@ -29,7 +29,7 @@ from exomem import (
     media_processing,
     writer_lease,
 )
-from exomem.epistemic_graph import EpistemicGraphIndex
+from evermatter.epistemic_graph import EpistemicGraphIndex
 
 _OBSERVE_SECONDS = 15.0
 _MEDIA = [f"Knowledge Base/Evidence/Audio/interleave-clip-{index}.m4a" for index in range(5)]

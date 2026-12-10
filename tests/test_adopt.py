@@ -12,9 +12,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import adopt as adopt_module
-from exomem import commands, knowledge_packs, semantic_census
-from exomem.__main__ import main
+from evermatter import adopt as adopt_module
+from evermatter import commands, knowledge_packs, semantic_census
+from evermatter.__main__ import main
 
 
 def _snapshot(root: Path, *, exclude_kb: bool = False) -> dict[str, tuple[int, float]]:
@@ -1141,7 +1141,7 @@ def test_selected_pack_manifest_roundtrip(tmp_path: Path) -> None:
 
 
 def test_builtin_packs_are_declarative_files() -> None:
-    base = resources.files("exomem").joinpath("packs")
+    base = resources.files("evermatter").joinpath("packs")
     names = sorted(entry.name for entry in base.iterdir() if entry.name.endswith(".json"))
 
     assert names == [
@@ -1154,7 +1154,7 @@ def test_builtin_packs_are_declarative_files() -> None:
     ]
     raw = json.loads(base.joinpath("legal-warranty.json").read_text(encoding="utf-8"))
     assert knowledge_packs.validate_pack_dict(raw).id == "legal-warranty"
-    assert knowledge_packs.pack_schema()["directory"] == "src/exomem/packs/"
+    assert knowledge_packs.pack_schema()["directory"] == "src/evermatter/packs/"
 
 
 def test_records_packs_route_observed_state_through_record_memory() -> None:
@@ -1212,7 +1212,7 @@ def test_selected_pack_state_exposes_entity_capture_priorities(tmp_path: Path) -
 
 
 def test_adopt_registry_exposure_survives_tier2_optout() -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     for surface in ("mcp", "cli", "rest"):
         commands = {c.name: c for c in product_commands_for(surface, expose_tier2=False)}
@@ -1236,7 +1236,7 @@ def test_product_cli_scan_only_adoption_allows_pre_init_vault(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     vault = _legacy_vault(tmp_path, kb=False)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
 
     code = main(["adopt_vault", ".", "--mode", "scan-only", "--json"])
     out = capsys.readouterr().out
@@ -1252,7 +1252,7 @@ def test_product_cli_browse_memory_allows_pre_init_vault(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     vault = _legacy_vault(tmp_path, kb=False)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
 
     code = main(["browse_memory", ".", "--mode", "overview", "--json"])
     out = capsys.readouterr().out
@@ -1268,7 +1268,7 @@ def test_product_cli_write_adoption_still_requires_initialized_vault(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     vault = _legacy_vault(tmp_path, kb=False)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
 
     code = main(["adopt_vault", ".", "--mode", "copy-as-sources", "--json"])
     out = capsys.readouterr().out
@@ -1369,7 +1369,7 @@ def test_run_manifest_body_carries_counts_and_the_run_reference_only(
 
 def test_an_activated_vault_imports_several_legacy_files_as_sources(activated_vault):
     """Catches an import refused because the index and log update its pages share is classified as authored edges."""
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     vault = activated_vault
     legacy = {"Legacy/brief.md": b"# Brief\n\nShort.\n", "Legacy/notes.md": b"# Notes\n\nPlain.\n"}

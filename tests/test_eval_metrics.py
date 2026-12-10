@@ -6,7 +6,7 @@ import math
 
 import pytest
 
-from exomem import eval_metrics as m
+from evermatter import eval_metrics as m
 
 
 def test_dcg_known_values() -> None:

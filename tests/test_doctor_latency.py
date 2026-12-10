@@ -10,17 +10,17 @@ from pathlib import Path
 
 import pytest
 
-from exomem import call_ledger, doctor, latency_watch
+from evermatter import call_ledger, doctor, latency_watch
 
 
 @pytest.fixture
 def ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     directory = tmp_path / "logs"
     directory.mkdir()
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(directory))
-    monkeypatch.delenv("EXOMEM_DISABLE_CALL_LEDGER", raising=False)
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(directory))
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
     call_ledger.reset_chain_cache()
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(directory))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(directory))
     monkeypatch.setattr(latency_watch, "_WATCH", latency_watch.Watch())
     monkeypatch.setattr(latency_watch, "_HOLDS", latency_watch.Watch())
     yield directory
@@ -90,7 +90,7 @@ def test_a_slow_client_is_diagnosed_not_just_measured(ledger: Path) -> None:
 def test_slow_governed_write_holds_are_a_warning_that_names_the_operation(
     ledger: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.vault_store import mode
+    from evermatter.vault_store import mode
 
     monkeypatch.setattr(mode, "store_mode_for_reads", lambda _root: True)
     monkeypatch.setattr(latency_watch, "_HOLDS", latency_watch.Watch(started_at=time.time() - 1200))
@@ -191,7 +191,7 @@ def test_the_check_is_registered(
 ) -> None:
     vault = tmp_path / "vault"
     (vault / "Knowledge Base").mkdir(parents=True)
-    monkeypatch.setenv("EXOMEM_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_DIR", str(tmp_path / "state"))
     report = doctor.doctor(vault=str(vault), probe=False)
     assert "latency" in {check.id for check in report.checks}
 

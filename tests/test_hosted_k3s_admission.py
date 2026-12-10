@@ -775,10 +775,11 @@ def _floor_jobs(cellctl: Any, tool: Any, image: str, stored_key_id: str) -> dict
         spec(), **store, attempt_id="attempt", part=1, total=10, download_kib_per_second=1024,
         deadline_seconds=300, start_before=4102444800, statefulset_uid="uid")
     jobs["tool-restore"] = tool.in_place_job(
-        cell_id=CELLCTL_CELL_ID, statefulset=statefulset, snapshot=snapshot, settings=settings,
-        started_at=FLOOR_HOLD_STARTED_AT, stored_key_id=stored_key_id)
+        cell_id=CELLCTL_CELL_ID, namespace=f"exo-cell-{CELLCTL_CELL_ID}", statefulset=statefulset, snapshot=snapshot,
+        settings=settings, started_at=FLOOR_HOLD_STARTED_AT, stored_key_id=stored_key_id)
     jobs["tool-offer"] = tool.original_offer_documents(
-        cell_id=CELLCTL_CELL_ID, statefulset=statefulset, settings=settings, stored_key_id=stored_key_id,
+        cell_id=CELLCTL_CELL_ID, namespace=f"exo-cell-{CELLCTL_CELL_ID}", statefulset=statefulset, settings=settings,
+        stored_key_id=stored_key_id,
         request={"snapshot": snapshot, "path": "Vault/photo.bin", "kind": "file", "sha256": "f" * 64})[-1]
     if stored_key_id:
         scratch = tool.scratch_documents(
@@ -1126,6 +1127,69 @@ def test_the_floor_raise_refuses_a_needed_image_and_confirms_enforcement_after_t
                        "--ignore-not-found"], check=False)
         _kubectl(k3s, ["delete", "cellimagequalification/current", "-n", RELEASE_POLICY, "--ignore-not-found"], check=False)
         _kubectl(k3s, ["delete", "namespace", managed, scratch, "exomem-cloud", "--wait=false", "--ignore-not-found"], check=False)
+
+
+@pytest.mark.timeout(120)
+def test_a_cell_workload_with_evermatter_names_needs_a_release_that_reads_them(k3s: str) -> None:
+    """The failure: cellctl names a cell's settings EVERMATTER_ for an image whose release reads only EXOMEM_, and the
+    cell starts outside Cloud mode. The release that the verifier recorded for the image decides, not cellctl."""
+    namespace = "settings-release-cell"
+    _kubectl(k3s, ["create", "namespace", namespace])
+    _kubectl(k3s, ["label", "namespace", namespace, "exomem.io/cloud-cell=fixture"])
+    apply = _apply_admission_manifest(k3s)
+    apply("qualification-record.yaml")
+    _kubectl(k3s, ["wait", "--for=condition=Established", "crd/cellimagequalifications.release.exomem.io"])
+    older, reader = (f"ghcr.io/fixture/cell@sha256:{mark * 64}" for mark in "56")
+    record = {
+        "apiVersion": "release.exomem.io/v1alpha1", "kind": "CellImageQualification",
+        "metadata": {"name": "current", "namespace": RELEASE_POLICY},
+        "spec": {"floor": "0.205.0", "images": {older: "0.205.9", reader: "0.206.0"}},
+    }
+    _wait_for_admission_policy(k3s, RECORD_POLICY, ["create", "-f", "-"], documents=[
+        {**record, "spec": {"floor": "0.205.0", "images": {older: "0.204.0"}}}])
+    # Another case may have left the record. A cluster-admin's delete is the break-glass that the runbook names.
+    _kubectl(k3s, ["delete", "cellimagequalification/current", "-n", RELEASE_POLICY, "--ignore-not-found"])
+    _kubectl(k3s, ["create", "-f", "-"], documents=[record])
+    apply("workload-qualification.yaml")
+    apply("workload-qualification-bindings.yaml")
+
+    def workload(kind: str, image: str, cell_id_name: str, init_image: str | None = None) -> dict[str, Any]:
+        spec: dict[str, Any] = {
+            "containers": [{"name": "cell", "image": image, "env": [{"name": cell_id_name, "value": "fixture"}]}]}
+        if init_image:
+            spec["initContainers"] = [{"name": "cell-init", "image": init_image,
+                                       "env": [{"name": cell_id_name, "value": "fixture"}]}]
+        metadata = {"name": "settings-fixture", "namespace": namespace}
+        if kind == "Pod":
+            return {"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": spec}
+        return {"apiVersion": "batch/v1", "kind": "Job", "metadata": metadata,
+                "spec": {"template": {"spec": {**spec, "restartPolicy": "Never"}}}}
+
+    def create(resource: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+        return _kubectl(k3s, ["create", "-f", "-", "--dry-run=server"], documents=[resource], check=False)
+
+    refusal = "A cell workload that names its settings EVERMATTER_ needs an image qualified at release 0.206.0 or later."
+    try:
+        unlisted = f"ghcr.io/fixture/cell@sha256:{'7' * 64}"
+        _wait_for_admission_policy(k3s, IMAGE_POLICY, ["create", "-f", "-"],
+                                   documents=[workload("Pod", unlisted, "EXOMEM_CLOUD_CELL_ID")])
+        for kind in ("Pod", "Job"):
+            result = create(workload(kind, older, "EVERMATTER_CLOUD_CELL_ID"))
+            assert _denied_by(IMAGE_POLICY, refusal, binding=IMAGE_POLICY)(result), _errors(result)
+            # An older cell-init beside a reader serving container would start outside Cloud mode the same way.
+            result = create(workload(kind, reader, "EVERMATTER_CLOUD_CELL_ID", init_image=older))
+            assert _denied_by(IMAGE_POLICY, refusal, binding=IMAGE_POLICY)(result), _errors(result)
+            result = create(workload(kind, reader, "EVERMATTER_CLOUD_CELL_ID", init_image=reader))
+            assert result.returncode == 0, _errors(result)
+            for image, cell_id_name in ((older, "EXOMEM_CLOUD_CELL_ID"), (reader, "EVERMATTER_CLOUD_CELL_ID"),
+                                        (reader, "EXOMEM_CLOUD_CELL_ID")):
+                result = create(workload(kind, image, cell_id_name))
+                assert result.returncode == 0, _errors(result)
+    finally:
+        _kubectl(k3s, ["delete", "validatingadmissionpolicybinding", IMAGE_POLICY, "exomem-qualify-scratch-cell-images",
+                       "--ignore-not-found"], check=False)
+        _kubectl(k3s, ["delete", "cellimagequalification/current", "-n", RELEASE_POLICY, "--ignore-not-found"], check=False)
+        _kubectl(k3s, ["delete", "namespace", namespace, "--wait=false", "--ignore-not-found"], check=False)
 
 
 # Task 4.10: the deploy tier on a cluster of its own, with a verifier that reaches real registries.
@@ -2090,7 +2154,7 @@ from releaseverifier.verify import Refused, Settings, Verified, verify_digest
 
 args = build_parser().parse_args(sys.argv[1:])
 pair = args.pairs[0]
-settings = Settings(args.workflow, args.family, args.predicate_type, args.gh)
+settings = Settings(args.workflow, args.family, tuple(args.predicate_types), args.gh)
 version = os.environ["CLAIMED_VERSION"]
 with new_client() as client:
     commit = discover_releases(client, pair.builder)[version]

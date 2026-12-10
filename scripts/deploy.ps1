@@ -1,3 +1,4 @@
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
 # Deploy a released exomem version to the local NSSM service.
 #
 # The service interpreter is the source of truth, NOT the checkout you happen to
@@ -14,7 +15,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Version,
 
-    [string]$ServiceName = "exomem",
+    [string]$ServiceName = "",
     [string]$Profile = "hybrid",
     [string]$Extras = "embeddings,media",
     [string]$HealthUrl = "http://127.0.0.1:8765/health",
@@ -88,6 +89,12 @@ trap {
 # --- 1. Resolve the real target from the service manager ----------------------
 # Never infer this from cwd. The AppDirectory can point at a checkout the
 # service does not actually run from.
+$resolvedService = Resolve-ExomemServiceName -ServiceName $ServiceName
+if (-not $resolvedService) {
+    $lookedFor = if ($ServiceName) { $ServiceName } else { $script:ExomemServiceNames -join ", " }
+    Fail "no exomem service is registered (looked for: $lookedFor)."
+}
+$ServiceName = $resolvedService
 $nssm = if ($NssmPath) { $NssmPath } else { (Get-Command nssm -ErrorAction SilentlyContinue).Source }
 if (-not $nssm -or -not (Test-Path $nssm)) {
     Fail "nssm not found. Put it on PATH or pass -NssmPath <path to nssm.exe>."
@@ -106,8 +113,8 @@ $serviceAppDirectory = Get-ExomemServiceAppDirectory -ServiceName $ServiceName
 if (-not $serviceAppDirectory) {
     Fail "could not resolve the service AppDirectory; the shared dotenv state-root authority is unavailable."
 }
-$resolvedVault = if ($Vault) { $Vault } else { Get-ExomemDotenvValue -RepoRoot $serviceAppDirectory -Name "EXOMEM_VAULT_PATH" }
-if (-not $resolvedVault) { $resolvedVault = Get-ExomemProcessSetting -Name "EXOMEM_VAULT_PATH" }
+$resolvedVault = if ($Vault) { $Vault } else { Get-ExomemDotenvValue -RepoRoot $serviceAppDirectory -Name "EVERMATTER_VAULT_PATH" }
+if (-not $resolvedVault) { $resolvedVault = Get-ExomemProcessSetting -Name "EVERMATTER_VAULT_PATH" }
 if (-not $resolvedVault) {
     Fail "no vault resolved (-Vault, .env, or EVERMATTER_VAULT_PATH); offline state migration needs an explicit vault."
 }
@@ -233,7 +240,7 @@ Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "stopped"
 $managedStateRoot = Ensure-ExomemDotenvStateRootBinding `
     -AppDirectory $serviceAppDirectory `
     -ExpectedStateRoot $transitionReceipt.state_root
-Set-ExomemProcessSetting -Name "EXOMEM_STATE_ROOT" -Value $managedStateRoot
+Set-ExomemProcessSetting -Name "EVERMATTER_STATE_ROOT" -Value $managedStateRoot
 Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "bound"
 
 # --- 3. Upgrade that environment while the service remains stopped ------------

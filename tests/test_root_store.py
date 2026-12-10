@@ -13,21 +13,21 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit, commands, layout, state_migration
-from exomem import schema as schema_module
-from exomem import vault as vault_module
-from exomem.collection_store import connection, preview
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope
-from exomem.vault_store import migrate, ownership, rederive, write
-from exomem.vault_store import read as store_read
+from evermatter import audit, commands, layout, state_migration
+from evermatter import schema as schema_module
+from evermatter import vault as vault_module
+from evermatter.collection_store import connection, preview
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
+from evermatter.vault_store import migrate, ownership, rederive, write
+from evermatter.vault_store import read as store_read
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"
 NOTES = "Notes"
 AT = "2026-11-08T00:00:00Z"
 UNIT = "## Observations\n\n- [finding] The runbook lists the restart order.\n"
-LEASE_ENV = ("EXOMEM_WRITER_LEASE_URL", "EXOMEM_WRITER_LEASE_TOPOLOGY", "EXOMEM_CLOUD_CELL")
+LEASE_ENV = ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY", "EVERMATTER_CLOUD_CELL")
 
 
 @pytest.fixture
@@ -143,7 +143,7 @@ def test_index_counts_come_from_the_store_in_a_root_vault(stored_root: Path) -> 
     with store_read.snapshot(stored_root) as view:
         sources_index = view.page("Sources/index.md").body.decode()
         top_index = view.page("index.md").body.decode()
-    assert "|Articles]] — captured web/PDF content (4)" in sources_index
+    assert "\n- Articles — captured web/PDF content (4)" in sources_index
     assert "- Sources: 6 (articles: 4, books: 1, sessions: 1)" in top_index
 
 
@@ -274,3 +274,45 @@ def test_the_machinery_folders_pages_are_listed_once_and_then_follow_the_store_s
     assert restored == page
     assert vault_module._machinery_stored(stored_root) == []
     assert _folder_listings(listings) == 0
+
+
+def test_restricted_generated_listings_omit_withheld_pages_and_count_only_visible_pages(
+    stored_root: Path,
+) -> None:
+    """A root-layout store-mode index is content too: its rows and folder counts cannot name a withheld page."""
+    schema = schema_module.load_source_schema(stored_root)
+    with library_scope():
+        visible = commands.op_capture_source(
+            stored_root, schema, title="Visible capture", content="Visible capture body.",
+            source_kind="article", url="https://example.com/visible-capture",
+        )["source"]["path"]
+        hidden = commands.op_capture_source(
+            stored_root, schema, title="Hidden capture", content="Hidden capture body.",
+            source_kind="article", url="https://example.com/hidden-capture",
+        )["source"]["path"]
+        unrestricted = commands.op_get(stored_root, "Sources/index.md")["body"]
+
+    governance = stored_root / "_Governance"
+    (governance / "scopes").mkdir(parents=True, exist_ok=True)
+    (governance / "rules").mkdir(exist_ok=True)
+    (governance / "scopes" / "hidden.yaml").write_text(
+        f'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Hidden\npaths: ["{hidden}"]\n',
+        encoding="utf-8",
+    )
+    (governance / "rules" / "hidden-external.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n"
+        'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\naudience: external\nceiling: 0\n',
+        encoding="utf-8",
+    )
+    external = RequestPrincipal(audience_id="external", surface="mcp")
+
+    with request_scope(external):
+        restricted = commands.op_get(stored_root, "Sources/index.md")["body"]
+
+    visible_stem = Path(visible).stem
+    hidden_stem = Path(hidden).stem
+    assert visible_stem in unrestricted and hidden_stem in unrestricted
+    assert visible_stem in restricted
+    assert hidden_stem not in restricted and hidden not in restricted
+    assert "(4)" in unrestricted
+    assert "(3)" in restricted and "(4)" not in restricted

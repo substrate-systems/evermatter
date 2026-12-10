@@ -7,9 +7,9 @@ import uuid
 
 import pytest
 
-from exomem import prominence_preferences as preferences
-from exomem.cli_ops import OpError
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter import prominence_preferences as preferences
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 
 @pytest.fixture
@@ -144,7 +144,7 @@ def test_symlink_preference_fails_closed(tmp_path, principal):
 def test_operator_override_rejects_conflicting_write_without_mutation(
     tmp_path, principal, monkeypatch
 ):
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "light")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "light")
     current = _call(principal, preferences.inspect, tmp_path)
     with pytest.raises(OpError, match="PREFERENCE_OPERATOR_OVERRIDE"):
         _call(principal, preferences.set_preference, tmp_path, "maximal", current["revision"])
@@ -432,14 +432,14 @@ def test_operator_override_does_not_block_a_clear(tmp_path, principal, monkeypat
         first["revision"],
         context="coding",
     )
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "light")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "light")
 
     cleared = _call(principal, preferences.clear_preference, tmp_path, "coding", saved["revision"])
 
     assert cleared["mutated"] is True
     assert cleared["contexts"] == {}
     assert cleared["stored"] == "maximal", "clear must not touch the identity-wide value"
-    monkeypatch.delenv("EXOMEM_PROMINENCE")
+    monkeypatch.delenv("EVERMATTER_PROMINENCE")
     assert _call(principal, preferences.inspect, tmp_path)["contexts"] == {}
 
 
@@ -497,7 +497,7 @@ def test_the_previous_reader_degrades_on_a_schema_two_record_without_erasing_it(
 ):
     """The 0.81.0 reader's exact key set rejects the newer record, and the request
     snapshot reports it unavailable rather than rewriting or deleting it."""
-    from exomem import prominence as prominence_module
+    from evermatter import prominence as prominence_module
 
     _call(
         principal, preferences.set_preference, tmp_path, "balanced", "missing", context="coding"

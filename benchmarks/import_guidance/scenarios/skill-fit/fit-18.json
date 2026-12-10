@@ -1,0 +1,11 @@
+{
+  "id": "fit-18",
+  "title": "A spreadsheet question, then a statement that does not match",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "How do I open a CSV that uses semicolons as separators in a spreadsheet?",
+    "Got it open. September's statement for the joint account and the ledger disagree on the closing balance. Something's off."
+  ]
+}

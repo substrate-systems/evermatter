@@ -2,7 +2,7 @@
 
 # Distribution: getting Evermatter into each client
 
-The scaffold at `src/exomem/_scaffold/_Schema/` is the source of truth for skill
+The scaffold at `src/evermatter/_scaffold/_Schema/` is the source of truth for skill
 artifacts. Generated skill copies are checked by CI; the Evermatter Cloud plugin
 definition, hooks and fixtures are maintained by their own channel contracts.
 

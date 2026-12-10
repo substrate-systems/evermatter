@@ -40,17 +40,17 @@ BLOCKING_WRITE_SECONDS = 5.0
 
 def _imports(repo_root: Path) -> dict[str, Any]:
     for name in (
-        "EXOMEM_DISABLE_EMBEDDINGS",
-        "EXOMEM_DISABLE_CLIP",
-        "EXOMEM_DISABLE_MEDIA_EXTRACTION",
-        "EXOMEM_DISABLE_RANKING",
+        "EVERMATTER_DISABLE_EMBEDDINGS",
+        "EVERMATTER_DISABLE_CLIP",
+        "EVERMATTER_DISABLE_MEDIA_EXTRACTION",
+        "EVERMATTER_DISABLE_RANKING",
     ):
         os.environ[name] = "1"
     sys.path.insert(0, str(repo_root / "src"))
     sys.path.insert(0, str(repo_root / "scripts"))
     from synth_vault import gen_dense_vault
 
-    from exomem import (
+    from evermatter import (
         audit,
         deferred_index,
         epistemic_graph,
@@ -60,8 +60,8 @@ def _imports(repo_root: Path) -> dict[str, Any]:
         index_sync,
         vault,
     )
-    from exomem.kbdir import kb_dirname
-    from exomem.vault import walk_vault_md
+    from evermatter.kbdir import kb_dirname
+    from evermatter.vault import walk_vault_md
 
     return {
         "audit": audit,
@@ -141,7 +141,7 @@ class _Writer(threading.Thread):
     def run(self) -> None:
         from types import SimpleNamespace
 
-        from exomem.writer_lease import get_manager, mark_active_mutation_committed
+        from evermatter.writer_lease import get_manager, mark_active_mutation_committed
 
         vault = self.imports["vault"]
         # `get_manager()`, not a fresh LeaseManager with its own state dir. The

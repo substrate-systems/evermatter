@@ -47,6 +47,7 @@ Layout:
 - `scenarios/session-close/cNN-*.json` contains only inputs: `id`, `title`, `suite`, `seed`, `engagement`, `turns` and optional `recall_turn`.
 - `session_of` inherits the seed and capture turns. Each case enables its own recall question explicitly.
 - `scenarios/session-close/seeds/<seed>/` contains invented canonical pages with fixed memory IDs.
+- A seed collection with `storage.strategy: sqlite` keeps its rows in the arm's collection store, which the arm refuses to use without a lease coordinator (`COLLECTION_STORE_REQUIRED`). For such a seed, each session starts a loopback coordinator, and `session_seed.py` creates each collection with the arm's own `exomem collections create`. The owner's operator credential reaches only that seed process, never the actor's server. `method_check.py` writes no row, so it lays these manifests as pages.
 - `scenarios/session-close/answer-keys/<case-id>.json` contains the independent scorer-only object. A missing, null or malformed key refuses scoring.
 - Each key has `reference`, `must_change`, `must_not_change`, `recap` and `new_pages`. The scorer rejects page paths outside the seed. `new_pages: none` still permits the recap Source.
 - `scenarios/session-close/answer-keys/<case-id>.calls.json` is an optional second scorer-only file, `{"must_read": ["Sources/Sessions/a.md"], "linked_skill": "Skills/check/SKILL.md"}`. `must_read` is a non-empty list of seed pages the agent must read. `linked_skill` is one seed page, or `null` when the case names none. Any other field, a path outside the seed or an unreadable file refuses scoring.
@@ -74,6 +75,8 @@ Capture and fresh rows retain `client_mode`, the actual argv, supplied settings,
 The native Claude route remains the default. For the maintained credits launcher, supply `--credits-account`, `--credits-budget-usd` and `--credits-reason` together. These options apply only to session-close. Empty account or reason values and nonpositive or nonfinite budgets fail before executable discovery.
 
 `--hook-inject {mcp,working_set}` (session-close only, default `mcp`) pins the retrieve hook's inject mode for every arm of a run. It is recorded as `hook_inject` in each `runs.jsonl` row and named in the `session-score` report. `working_set` also turns on the hook's CLI rung against the arm's pinned vault, points the hook away from any live service's `service.env`, and zeroes the hook's length, control-prompt and cooldown gates, as `mcp` mode does. Run each mode into its own `--out` folder. `outcome.json` belongs to the membench outcome command and is not written here.
+
+`--hook-service` (session-close plugin mode only) gives the hook a service to reach. Without it, native activation (`mcp`) finds no REST lane and renders only its static text. With it, each session starts the arm's own server over HTTP on a free loopback port, with a fresh REST key and no `EVERMATTER_BASE_URL`, which is the product's loopback-only mode. The actor's MCP configuration and the hook's `EVERMATTER_REST_API_KEY` and `EVERMATTER_REST_PORT` point at that server. The harness waits until an empty-turn recall stops reporting a warming index, because the hook gives its session call 0.8 s. The fresh recall actor gets its own server. Each row records `hook_service`. With `--dry-run`, the arm's own hook runs once against the server, and the dry run reports a problem unless the hook's output names a seeded skill.
 
 The adapter resolves `harness` on PATH without a shell. It uses `claude-credits run --stream-json` with the existing `--budget` option; the launcher owns framing, model and session flags. The remaining actor flags preserve strict MCP access, tool restrictions, settings, hook events and the selected client mode.
 
@@ -207,7 +210,7 @@ This family measures recall on short follow-up turns: a carried subject ("and th
 
 ## Method check
 
-This check shows which of the user's own methods the product serves when the user never names them. The cases are in `scenarios/method-activation/`: a user discusses a technology for a project, approves a trial, reports an outcome, points out a memory failure, or asks to archive a relative's files under her own folder, plus negative twins. A lane that never saw the implementation wrote the 20 cases, their seed vault (`seeds/m00/`) and the keys. Each key adds `methods` (the skill pages the trigger turn should be served), `destination` and `trigger_turn` to the session-close key fields.
+This check shows which of the user's own methods the product serves when the user never names them. The cases are in `scenarios/method-activation/`: a user discusses a technology for a project, approves a trial, reports an outcome, points out a memory failure, or asks to archive a relative's files under her own folder, plus negative twins. A lane that never saw the implementation wrote the 20 cases, their seed vault (`seeds/m00/`) and the keys. Each key adds `methods` (the skill pages the trigger turn should be served), `destination` and `trigger_turn` to the session-close key fields. A key may add `fits_from_turn`, the first turn whose own text already fits the keyed skill when that is earlier than `trigger_turn`; only `skill_fit_score.py` reads it (ruling 6 in `scenarios/skill-fit/README.md`).
 
 The check is model-free except for the method-fit placement under test. It runs no actor.
 
@@ -216,5 +219,7 @@ The check is model-free except for the method-fit placement under test. It runs 
 3. Read `<out>/summary.json`. It gives each arm's exact matches, false selections and misses, and each arm's per-case difference from the first arm with its 95% bootstrap interval.
 
 Each arm seeds its own vault with its own scaffold, starts its own stdio server, and waits until the index stops warming before it asks a case. An arm without a placement shows what the product serves today.
+
+`scenarios/skill-fit/` holds 44 further cases in the same format, with its own scoring rules in its README. `python -m import_guidance.skill_fit_score` scores session-close runs of those cases and of these against the call log. It applies a pass rule fixed before the run, and it starts no model.
 
 The capture cases for the same brief stay in their own suite, `benchmarks/membench/outcome/incidents/cases/` (suites `structured-capture`, `capture-routing` and `reported-failed-advice`). They seed collections through the product, inject transport faults and check vault state, so they are referenced by suite and case id, never copied here.

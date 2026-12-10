@@ -343,16 +343,16 @@ def context_activation_turn_argv(
         # allowed_tools="" -- no Exomem tool surface at all -- so both must
         # have Exomem truly *absent*, not merely denied via the tool
         # allowlist over an otherwise-normal isolated environment.
-        # `arm_environment` unconditionally injects `EXOMEM_VAULT_PATH` /
-        # `EXOMEM_CONFIG_PATH` / etc. for every arm (even one with no
+        # `arm_environment` unconditionally injects `EVERMATTER_VAULT_PATH` /
+        # `EVERMATTER_CONFIG_PATH` / etc. for every arm (even one with no
         # allowed tools) so that a hooked plugin arm's child processes never
         # see a stray real-vault variable; A1/A5 carry no plugin and no
-        # allowed tools at all, so they get the floor with every `EXOMEM_*`
+        # allowed tools at all, so they get the floor with every `EVERMATTER_*`
         # key stripped and nothing re-added -- the same shape a session with
         # no Exomem installed would present. Without this, A5's oracle
         # ceiling could also search memory, contaminating it as an
         # independent ceiling estimate.
-        env = {key: value for key, value in floor.items() if not key.startswith("EXOMEM_")}
+        env = {key: value for key, value in floor.items() if not key.startswith("EVERMATTER_")}
     else:
         env = arm_environment(floor, arm=arm, workdir=workdir, vault=workdir / "vault")
 

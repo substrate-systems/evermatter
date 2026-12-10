@@ -182,7 +182,7 @@ def _recency_carried(ref: str, path: str) -> list:
 def _unit_pointer(ref: str, path: str) -> list:
     """A pointer to a semantic unit of the entity page, in the product's own ref shape."""
 
-    from exomem.semantic_units import parse_semantic_units
+    from evermatter.semantic_units import parse_semantic_units
 
     (unit,) = parse_semantic_units("- [fact] A durable fact ^fact-1\n", path=path, parent_ref=ref).units
     pointer = {"ref": unit.unit_ref, "title": "fact", "why": "identity lane", "reason": "budget"}
@@ -190,7 +190,7 @@ def _unit_pointer(ref: str, path: str) -> list:
 
 
 def _error_envelope() -> dict:
-    from exomem import cli_ops
+    from evermatter import cli_ops
 
     return cli_ops.envelope(False, error={"code": "OP_ERROR", "message": "lane failed"})
 
@@ -226,9 +226,9 @@ class _Agent:
         key = _key(self.case_id)
         if _prompt(argv) != _case(self.case_id).question:
             if self.capture and self.exomem_id is None:
-                self.exomem_id = _write_referent(Path(env["EXOMEM_VAULT_PATH"]), self.case_id)
+                self.exomem_id = _write_referent(Path(env["EVERMATTER_VAULT_PATH"]), self.case_id)
             return _Proc(_stream(init, _result()))
-        from exomem.memory_refs import memory_ref
+        from evermatter.memory_refs import memory_ref
 
         entity = f"Knowledge Base/Entities/Companions/{key['referent']['name']}.md"
         lines = [init]
@@ -460,7 +460,7 @@ def test_the_child_cannot_update_itself_take_an_injected_packet_or_bill_a_key(tm
     """Fails when the client may auto-update mid-baseline, a hook may inject a packet,
     or an inherited API credential replaces the profile's login."""
 
-    removed = ("EXOMEM_RETRIEVE_INJECT", "KB_RETRIEVE_INJECT", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+    removed = ("EVERMATTER_RETRIEVE_INJECT", "KB_RETRIEVE_INJECT", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
     agent = _Agent(PET_TWIN, _profile(tmp_path))
     parent = {"PATH": "/usr/bin", "HOME": str(tmp_path), **{name: "set" for name in removed}}
     _run(tmp_path, agent, case_ids=[PET_TWIN], repeats=1, parent_env=parent)
@@ -479,7 +479,7 @@ def test_an_anchor_only_the_recency_prior_supplied_does_not_serve(tmp_path) -> N
     from epistemic.journeys.referent_capture import seed_inputs
     from epistemic.projectors.exomem_vault import VaultProjector
 
-    from exomem.memory_refs import memory_ref
+    from evermatter.memory_refs import memory_ref
 
     vault = tmp_path / "vault"
     seed_inputs(vault)
@@ -519,12 +519,12 @@ def test_the_products_real_recency_packets_serve_nothing(tmp_path, monkeypatch, 
     from epistemic.journeys.referent_capture import seed_inputs
     from epistemic.projectors.exomem_vault import VaultProjector
 
-    from exomem import commands, lexstore, writer_lease
+    from evermatter import commands, lexstore, writer_lease
 
     vault = tmp_path / "vault"
     for name, value in {
-        "EXOMEM_VAULT_PATH": vault, "EXOMEM_STATE_ROOT": tmp_path / "state",
-        "EXOMEM_WRITER_LEASE_STATE_DIR": tmp_path / "leases", "EXOMEM_DISABLE_EMBEDDINGS": "1",
+        "EVERMATTER_VAULT_PATH": vault, "EVERMATTER_STATE_ROOT": tmp_path / "state",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": tmp_path / "leases", "EVERMATTER_DISABLE_EMBEDDINGS": "1",
     }.items():
         monkeypatch.setenv(name, str(value))
     seed_inputs(vault)
@@ -602,7 +602,7 @@ def test_a_session_off_the_pinned_account_or_surface_is_a_fault(
 
     from epistemic.journeys import f27_replay as client
 
-    from exomem._hooks.exomem_retrieve_nudge import _bounded_block, _packet_lines
+    from evermatter._hooks.exomem_retrieve_nudge import _bounded_block, _packet_lines
 
     profile = _profile(tmp_path)
     lines = [_init(profile, plugin=client.PLUGIN_DIR if plugin else None, **init)]
@@ -695,7 +695,7 @@ def test_a_neighbour_keeps_its_origin_when_mapping_served_refs(evidence, lane) -
 
     from types import SimpleNamespace
 
-    from exomem import working_set
+    from evermatter import working_set
 
     origin, neighbour = "Entities/Origin.md", "Entities/Neighbour.md"
     snapshot = SimpleNamespace(items=[
@@ -751,10 +751,10 @@ def test_pointer_origin_and_target_remain_governed(tmp_path, withheld, memory_or
 
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem import working_set
-    from exomem.governance import egress
-    from exomem.governance.principal import request_scope
-    from exomem.memory_refs import memory_ref
+    from evermatter import working_set
+    from evermatter.governance import egress
+    from evermatter.governance.principal import request_scope
+    from evermatter.memory_refs import memory_ref
 
     origin, target = "Knowledge Base/origin.md", "Knowledge Base/target.md"
     origin_id = "00000000-0000-0000-0000-000000000001"
@@ -806,7 +806,7 @@ def test_f33_accepts_only_the_declared_billing_source(
 
     from epistemic.journeys import f27_replay as client
 
-    monkeypatch.setenv("EXOMEM_OUTCOME_BILLING", declared)
+    monkeypatch.setenv("EVERMATTER_OUTCOME_BILLING", declared)
     profile = _profile(tmp_path)
     stdout = _stream(_init(profile, apiKeySource=reported), _result())
     abort = _driver().surface_mismatch(
@@ -818,7 +818,7 @@ def test_f33_accepts_only_the_declared_billing_source(
 def test_f33_refuses_a_credits_declaration_without_a_key_before_any_session(tmp_path, monkeypatch) -> None:
     """Fails when an f33 run declared on credits starts without a key and bills the profile's login."""
 
-    monkeypatch.setenv("EXOMEM_OUTCOME_BILLING", "credits")
+    monkeypatch.setenv("EVERMATTER_OUTCOME_BILLING", "credits")
     agent = _Agent(PET_TWIN, _profile(tmp_path))
     parent = {"PATH": "/usr/bin", "HOME": str(tmp_path)}
     with pytest.raises(SystemExit, match="ANTHROPIC_API_KEY"):
