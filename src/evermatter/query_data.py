@@ -208,21 +208,21 @@ def _infer_columns(
     cols: list[str] = []
     seen: set[str] = set()
     leading = [r for r in rows[:INFERENCE_ROWS] if isinstance(r, dict)]
-    primed_to, batch = 0, 1
+    rest_primed = False
     for index, r in enumerate(leading):
         candidates = r
         if project_values is not None:
-            if index == primed_to:
-                # Prime the next rows' unseen keys in batches that double. The first rows usually show every
-                # column, so priming every leading row up front decided the links of a whole collection for
-                # one page; a single batch per row would decide a column that no row shows one row at a time.
-                prime_rows(project_values, [{k: v for k, v in row.items() if k not in seen}
-                                            for row in leading[primed_to:primed_to + batch]])
-                primed_to, batch = primed_to + batch, batch * 2
             # A key that projection withholds is never seen, so each later row that holds it is projected again.
             candidates = {k: v for k, v in r.items() if k not in seen}
             if not candidates:
                 continue
+            if index == 0 or not rest_primed:
+                # Two decisions at most: the first row alone, which usually shows every column, then every
+                # later row's unseen keys in one call. Priming every leading row up front decided a whole
+                # collection's links for one page; smaller later batches would each cost their own lookups.
+                prime_rows(project_values, [candidates] if index == 0 else
+                           [{k: v for k, v in row.items() if k not in seen} for row in leading[index:]])
+                rest_primed = index > 0
             candidates = project_values(candidates)
         for k in candidates:
             if k not in seen:

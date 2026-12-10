@@ -271,17 +271,18 @@ def test_a_planning_query_looks_up_the_rows_its_results_name_together(world, spe
     withhold_row(world, row_ref)
     missing = [spell(collections.record_ref(LOG, f"00000000-0000-4000-8000-0000000000d{n}"))
                for n in range(3)]
-    added = {KEY: plan_item(world, results=[row_ref, missing[0]])}
-    for key in (OTHER, THIRD):
-        added[key] = world.append_record(PLAN, item={"title": f"Ship {key[:2]}", "kind": "outcome"}, item_key=key,
-                                         why="plan")
-    one = statements_of_a_planning_query(world, _external())
-    for key, ref in zip((OTHER, THIRD), missing[1:], strict=True):
-        guards = world.inspect_collection(PLAN)["lifecycle_guards"]
-        world.update_record(PLAN, item_key=key, changes={"results": [row_ref, ref]},
-                            expected_item_version=added[key]["after_item_hash"],
-                            expected_container_hash=guards["expected_container_hash"], why="link")
-    assert statements_of_a_planning_query(world, _external()) == one
+    plan_item(world, results=[row_ref, missing[0]])
+    # Two rows name refs before the first count: inference decides the first row's links alone, then every
+    # later row's together, so a third row that names refs must cost no further lookup.
+    world.append_record(PLAN, item={"title": "Ship ot", "kind": "outcome", "results": [row_ref, missing[1]]},
+                        item_key=OTHER, why="plan")
+    third = world.append_record(PLAN, item={"title": "Ship th", "kind": "outcome"}, item_key=THIRD, why="plan")
+    two = statements_of_a_planning_query(world, _external())
+    guards = world.inspect_collection(PLAN)["lifecycle_guards"]
+    world.update_record(PLAN, item_key=THIRD, changes={"results": [row_ref, missing[2]]},
+                        expected_item_version=third["after_item_hash"],
+                        expected_container_hash=guards["expected_container_hash"], why="link")
+    assert statements_of_a_planning_query(world, _external()) == two
 
 
 def ancestors_of_a_child(store, who, **parent):
