@@ -5873,6 +5873,8 @@ def test_stalled_exact_issuer_checks_do_not_take_other_logins_or_clients_receipt
 def test_a_stalled_retry_cannot_take_its_logins_exact_receipt_slot(monkeypatch, caplog):
     from evermatter.command_surface import mcp_request_correlation
 
+    # A previous test's timed-out issuer can still own its slot until the worker exits.
+    monkeypatch.setattr(write_intake_access, "_ACTIVE_RELEASE_LOGINS", {})
     first = replace(local_owner_principal(surface="mcp"),
                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
