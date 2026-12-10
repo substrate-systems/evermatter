@@ -972,6 +972,24 @@ print(json.dumps({
 """
 
 #: Every stored page and the hash of its stored bytes, to compare with the files after rollback.
+#: Merges each folder spelled two ways that differ only by case into its canonical spelling, with
+#: the product's own merge; prints the counts.
+_PATH_VARIANTS_CHILD = """
+import json, sys
+from pathlib import Path
+from evermatter import path_variants
+root = Path(sys.argv[1])
+preview = path_variants.preview(root)
+merged = {"outcome": "unchanged"}
+if preview.get("apply"):
+    merged = path_variants.apply(
+        root, plan_id=preview["plan_id"], why="merge case-variant folders on a rehearsal copy")
+left = path_variants.preview(root)
+print(json.dumps({key: merged.get(key) for key in ("outcome", "moved_count", "skipped_count")}
+                 | {"splits_before": preview["split_count"], "splits_left": left["split_count"]}))
+"""
+
+
 _PAGES_CHILD = """
 import json, sqlite3, sys
 from pathlib import Path
@@ -1386,6 +1404,7 @@ class Rehearsal:
                 "file_watcher": not args.no_file_watcher,
                 "enrol": not args.skip_enrol and not args.adopt_replica,
                 "adopt_replica": args.adopt_replica,
+                "merge_path_variants": args.merge_path_variants,
                 "canary_cases": len(self.cases),
                 "queries": len(self.queries),
             },
@@ -1802,6 +1821,15 @@ class Rehearsal:
                     wait_for_lease=True,
                 )
                 entry["detail"] = done.get("status")
+        if args.merge_path_variants:
+            # The migration refuses a vault with folders spelled two ways (CASE_COLLISION), and
+            # names this merge as the remedy; a copy of such a vault cannot rehearse without it.
+            with self.step("merge case-variant folders: path-variants", fatal=True) as entry:
+                merged = await asyncio.to_thread(rig.child, _PATH_VARIANTS_CHILD)
+                entry["detail"] = merged
+                # An emptied spelling the merge could not remove is no split; a split left is.
+                if merged["splits_left"]:
+                    raise RuntimeError(f"the merge left folders spelled two ways: {merged}")
         with self.step("build the sidecars: exomem maintain --reconcile", fatal=True):
             rig.cli_json(
                 "maintain --reconcile",
@@ -2366,6 +2394,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="with --adopt-replica: the copy's replica names a store-mode claim whose holder is "
         "not this run (a copy of a vault in store mode, or an earlier run that stopped after "
         "its migrate); release it with `store-mode release` before the file-mode baseline",
+    )
+    run.add_argument(
+        "--merge-path-variants",
+        action="store_true",
+        help="before the sidecars, merge each folder spelled two ways that differ only by case, as "
+        "the migration's CASE_COLLISION refusal asks; a copy of such a vault refuses to migrate",
     )
     run.set_defaults(handler=run_command)
 
