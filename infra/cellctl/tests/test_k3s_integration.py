@@ -4821,6 +4821,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     from cellctl.export_layout import MAX_PARTS
     from cellctl.imports import ImportRow
     from cellctl.manifests import (
+        STORE_MIGRATION_ENV,
         ResourceSettings,
         render_backup_job,
         render_catalogue_build_job,
@@ -5003,16 +5004,20 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
 
     # hosted-tenant-cell: every rendered StatefulSet above gives cell-init the store migration key. No other
     # container may hold it, and cell-init may take it only from its own Secret field, never as a literal.
-    key_reference = {"name": "EXOMEM_CLOUD_STORE_MIGRATION", "valueFrom": {
+    key_name = spec.env_name(STORE_MIGRATION_ENV)
+    key_reference = {"name": key_name, "valueFrom": {
         "secretKeyRef": {"name": "cell-credentials", "key": "store-migration", "optional": True}}}
-    literal_key = {"name": "EXOMEM_CLOUD_STORE_MIGRATION", "value": "migrate:" + "a" * 64}
-    borrowed_key = {"name": "EXOMEM_CLOUD_STORE_MIGRATION", "valueFrom": {
+    literal_key = {"name": key_name, "value": "migrate:" + "a" * 64}
+    borrowed_key = {"name": key_name, "valueFrom": {
         "secretKeyRef": {"name": "cell-credentials", "key": "cell-token"}}}
+    # The image reads the key under either prefix, so the prefix the pod does not use gets no Secret field either.
+    other_prefix_key = {**key_reference, "name": ("EXOMEM_" if key_name.startswith("EVERMATTER_")
+                                                  else "EVERMATTER_") + "CLOUD_STORE_MIGRATION"}
     for containers, entry in (("containers", key_reference), ("initContainers", literal_key),
-                              ("initContainers", borrowed_key)):
+                              ("initContainers", borrowed_key), ("initContainers", other_prefix_key)):
         changed = copy.deepcopy(operations[1])
         env = changed["spec"]["template"]["spec"][containers][0]["env"]
-        env[:] = [item for item in env if item["name"] != "EXOMEM_CLOUD_STORE_MIGRATION"] + [entry]
+        env[:] = [item for item in env if item["name"] != key_name] + [entry]
         result = dry_run(changed)
         assert result.returncode != 0 and "named Secret fields" in result.stderr, (containers, entry, result.stderr)
     for job in (operations[-1], render_import_job(spec, import_item, PHASES[0], deadline_seconds=60,
