@@ -30,6 +30,7 @@ from evermatter import context_refs, server
 from evermatter._hooks import evermatter_retrieve_nudge as hook
 
 SESSION = "native-session"
+_ISOLATION_ENV = frozenset({"EVERMATTER_STATE_ROOT", "EVERMATTER_WRITER_LEASE_STATE_DIR"})
 SUBJECT = "Check the adapter decisions we made about the depot schedule"
 MAP = {
     "ref": "exomem://map",
@@ -53,7 +54,9 @@ SKILLS = {
 @pytest.fixture(autouse=True)
 def _native_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for name in tuple(os.environ):
-        if name.startswith(("EVERMATTER_", "KB_", "CODEX_", "CLAUDE_")):
+        # The conftest isolation (`_isolate_state_root`) injected these two; stripping them sent
+        # `served_vault` and the checkpoint subprocess to the real platform state root.
+        if name.startswith(("EVERMATTER_", "KB_", "CODEX_", "CLAUDE_")) and name not in _ISOLATION_ENV:
             monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
@@ -363,7 +366,7 @@ def test_a_compaction_ends_the_pause(
     _prompt(monkeypatch, capsys, "And what about the two schedule for the depot")
     event = {"hook_event_name": "PreCompact", "session_id": SESSION, "trigger": "auto", "cwd": str(tmp_path),
              "transcript_path": str(tmp_path / "transcript.jsonl")}
-    checkpoint = Path(hook.__file__).with_name("exomem_continuation_checkpoint.py")
+    checkpoint = Path(hook.__file__).with_name("evermatter_continuation_checkpoint.py")
     subprocess.run([sys.executable, str(checkpoint), "--client", "claude"], input=json.dumps(event), text=True,
                    capture_output=True, timeout=60, check=False)
 
