@@ -1072,39 +1072,55 @@ def compile_context(
             full_cost=projection_cost, ceiling=guard_ceiling,
         )
         completion_holds.enter_context(request_budget.leaving(completion_reserve))
-        if len(candidates) > 1 and full_source_access(root, caller):
-            working_set_runtime.prefer_named_task_notes(root, turn, candidates, routed, current)
-        with find_types.timing_span(timings, "working_set.method_fit"):
-            selected, block["method_fit"] = _selected_methods(
-                root, caller=caller, catalogue=catalogue, turn=turn, conversation=conversation, sources=sources,
-                contract_chars=contract_chars, index_token=index_token, block=block,
+        try:
+            if len(candidates) > 1 and full_source_access(root, caller):
+                working_set_runtime.prefer_named_task_notes(root, turn, candidates, routed, current)
+            unfinished = ["method_fit", "interpretation"]
+            with find_types.timing_span(timings, "working_set.method_fit"):
+                selected, block["method_fit"] = _selected_methods(
+                    root, caller=caller, catalogue=catalogue, turn=turn, conversation=conversation, sources=sources,
+                    contract_chars=contract_chars, index_token=index_token, block=block,
+                )
+            unfinished.remove("method_fit")
+            selected_paths = {method["source_ref"] for method in selected}
+            declared_by_lead, cut_short, resolver_cold = _declared_methods(
+                root, caller, candidates, sources, methods_by_source,
             )
-        selected_paths = {method["source_ref"] for method in selected}
-        declared_by_lead, cut_short, resolver_cold = _declared_methods(root, caller, candidates, sources, methods_by_source)
-        declared_reserve = _guard_reserve(
-            root, caller, {item["source_ref"] for item in candidates} | set(methods_by_source), set(methods_by_source),
-            full_cost=projection_cost, ceiling=guard_ceiling,
-        )
-        if declared_reserve > completion_reserve:
-            completion_holds.enter_context(request_budget.leaving(declared_reserve - completion_reserve))
-        if cut_short:
-            _add_missing(block, "budget")
-        if resolver_cold:
-            # The miss comes before any page is looked up, so it says nothing of a page the caller may not read.
-            _add_missing(block, "lane_failed")
-        from . import context_fit
+            declared_reserve = _guard_reserve(
+                root, caller, {item["source_ref"] for item in candidates} | set(methods_by_source),
+                set(methods_by_source), full_cost=projection_cost, ceiling=guard_ceiling,
+            )
+            if declared_reserve > completion_reserve:
+                completion_holds.enter_context(request_budget.leaving(declared_reserve - completion_reserve))
+            if cut_short:
+                _add_missing(block, "budget")
+            if resolver_cold:
+                # The miss comes before any page is looked up, so it says nothing of a page the caller may not read.
+                _add_missing(block, "lane_failed")
+            from . import context_fit
 
-        with find_types.timing_span(timings, "working_set.context_fit"):
-            candidates, block["interpretation"] = context_fit.interpret(
-                root, caller=caller, candidates=candidates, turn=turn, conversation=conversation, sources=sources,
-            )
-        with find_types.timing_span(timings, "working_set.approvals"):
-            kept = {item["source_ref"] for item in candidates}
-            declared = {declared_by_lead[path] for path in kept if path in declared_by_lead}
-            kept |= declared
-            verdicts, checked = approvals(
-                root, {path: sources[path] for path in methods_by_source if path in kept},
-            )
+            with find_types.timing_span(timings, "working_set.context_fit"):
+                interpreted, block["interpretation"] = context_fit.interpret(
+                    root, caller=caller, candidates=candidates, turn=turn, conversation=conversation, sources=sources,
+                )
+            unfinished.remove("interpretation")
+            candidates = interpreted
+            with find_types.timing_span(timings, "working_set.approvals"):
+                kept = {item["source_ref"] for item in candidates}
+                declared = {declared_by_lead[path] for path in kept if path in declared_by_lead}
+                kept |= declared
+                verdicts, checked = approvals(
+                    root, {path: sources[path] for path in methods_by_source if path in kept},
+                )
+        except (TaskDeadline, working_set.BudgetExhausted, working_set_index.ManifestReadBudgetExhausted):
+            # Each lead is already projected in full and the guard's time is held for it, so a deadline here costs
+            # only what these stages add: selected, declared and approved methods, and the interpretation. Without an
+            # approval no method is served (the filter below), and the held methods stay held for the next call.
+            _add_missing(block, "budget")
+            for stage in unfinished:
+                block[stage] = {"state": "unavailable"}
+            selected, selected_paths, declared_by_lead, declared = [], set(), {}, set()
+            verdicts, checked = {}, True
         if not checked:
             _add_missing(block, "lane_failed")
         for path, methods in methods_by_source.items():
