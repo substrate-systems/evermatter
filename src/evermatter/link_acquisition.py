@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import tempfile
 import threading
 import time
@@ -1143,10 +1144,13 @@ class _Job:
         from .governance import principal as principal_module
 
         staged = fetched.staged
-        with principal_module.request_scope(principal), staged.path.open("rb") as stream:
-            handle = held_uploads.hold(
-                self.vault_root, stream, lane="source", filename=staged.filename, content_type=staged.content_type,
-                max_bytes=fetched.row.max_bytes, expected_sha256=staged.sha256)
+        # The fetch hashed the staged file as it wrote it, and the job's scratch directory removes it after the
+        # save without rewriting it, so the hold may link it instead of copying it a second time.
+        with principal_module.request_scope(principal):
+            handle = held_uploads.hold_verified_file(
+                self.vault_root, staged.path, sha256=staged.sha256, lane="source", filename=staged.filename,
+                content_type=staged.content_type, max_bytes=fetched.row.max_bytes,
+                secret=secrets.token_urlsafe(32))
         filing = {"supplied": supplied, "text": text_state, "row": fetched.row.key, "kind": fetched.row.source_kind,
                   "reservation": _reservation_record(fetched.reservation)}
         self._note(phase="filing", handle=handle, filing=filing)
