@@ -3252,6 +3252,7 @@ def list_generic_tree(
     checkpoint: request_budget.ReadCheckpoint | None = None,
     stored: bool = True,
     entry_failed: Callable[[str, str, str], None] | None = None,
+    on_unsafe_file: Callable[[str], None] | None = None,
 ) -> tuple[GenericTreeEntry, ...]:
     """Enumerate an ordinary tree while structurally removing private state.
 
@@ -3273,12 +3274,12 @@ def list_generic_tree(
     if listing is not None:
         return _list_stored_tree(
             vault_root, value, listing, recursive=recursive, identities=identities,
-            select=select, checkpoint=checkpoint, entry_failed=entry_failed,
+            select=select, checkpoint=checkpoint, entry_failed=entry_failed, on_unsafe_file=on_unsafe_file,
         )
     with open_generic_tree(
         vault_root, value, recursive=recursive, identities=identities,
         select=select, require_complete=require_complete, checkpoint=checkpoint,
-        entry_failed=entry_failed,
+        entry_failed=entry_failed, on_unsafe_file=on_unsafe_file,
     ) as entries:
         return tuple(entries)
 
@@ -3304,6 +3305,7 @@ def _list_stored_tree(
     select: Callable[[list[tuple[str, str]]], Iterable[str]] | None,
     checkpoint: request_budget.ReadCheckpoint | None,
     entry_failed: Callable[[str, str, str], None] | None = None,
+    on_unsafe_file: Callable[[str], None] | None = None,
 ) -> tuple[GenericTreeEntry, ...]:
     """`list_generic_tree` for a store-mode vault: the disk's entries that the store does not own,
     then the store's pages and folders, offered to ``select`` together.
@@ -3318,6 +3320,10 @@ def _list_stored_tree(
 
     def under(name: str) -> str:
         return f"{folder}/{name}" if folder else name
+
+    def unsafe_disk_file(name: str) -> None:
+        if on_unsafe_file is not None and _disk_entry_listed(root, under(name), "file", False):
+            on_unsafe_file(name)
 
     on_disk: set[str] = set()
     only_stored: list[str] = []
@@ -3348,6 +3354,7 @@ def _list_stored_tree(
         with open_generic_tree(
             root, value, recursive=recursive, identities=identities, select=offered,
             checkpoint=checkpoint, leave_out=pages.__contains__, entry_failed=entry_failed,
+            on_unsafe_file=unsafe_disk_file if on_unsafe_file is not None else None,
         ) as walked:
             entries = list(walked)
     except ReservedPathLeafError as error:
@@ -3430,6 +3437,7 @@ def open_generic_tree(
     checkpoint: request_budget.ReadCheckpoint | None = None,
     leave_out: Callable[[str], bool] | None = None,
     entry_failed: Callable[[str, str, str], None] | None = None,
+    on_unsafe_file: Callable[[str], None] | None = None,
 ):
     """Yield entries under one held walk; exhaust it before publishing a census.
 
@@ -3462,7 +3470,7 @@ def open_generic_tree(
             select=select, require_complete=require_complete, descend=descend,
             markdown_header_limit=markdown_header_limit, markdown_header_failed=markdown_header_failed,
             entry_changed=entry_changed, checkpoint=checkpoint, leave_out=leave_out,
-            entry_failed=entry_failed,
+            entry_failed=entry_failed, on_unsafe_file=on_unsafe_file,
         )
         try:
             yield entries
@@ -3475,10 +3483,12 @@ def list_generic_names(
     value: object,
     *,
     recursive: bool = True,
+    on_unsafe_file: Callable[[str], None] | None = None,
 ) -> tuple[tuple[str, str], ...]:
     """The releasable `(relative_path, kind)` pairs of a tree, reading no file's bytes.
 
     A store-mode vault lists as `list_generic_tree` does: its stored pages stand in for their files.
+    `on_unsafe_file` observes an ordinary physical file name before the walk drops it as unaddressable.
     """
     names: list[tuple[str, str]] = []
 
@@ -3486,7 +3496,7 @@ def list_generic_names(
         names.extend(candidates)
         return ()
 
-    list_generic_tree(vault_root, value, recursive=recursive, select=record)
+    list_generic_tree(vault_root, value, recursive=recursive, select=record, on_unsafe_file=on_unsafe_file)
     return tuple(names)
 
 
@@ -3521,6 +3531,7 @@ def _iter_generic_tree_held(
     checkpoint: request_budget.ReadCheckpoint | None = None,
     leave_out: Callable[[str], bool] | None = None,
     entry_failed: Callable[[str, str, str], None] | None = None,
+    on_unsafe_file: Callable[[str], None] | None = None,
 ) -> Iterator[GenericTreeEntry]:
 
     if checkpoint is not None:
@@ -3588,6 +3599,9 @@ def _iter_generic_tree_held(
                 if child_classification.blocked:
                     if record.identity.kind == "directory":
                         hidden_prefixes.append(record.relative_path)
+                    if (on_unsafe_file is not None and record.identity.kind == "file"
+                            and child_classification.invalid_code == "UNSAFE_NAME"):
+                        on_unsafe_file(record.relative_path)
                     if entry_failed is not None and child_classification.invalid_code == "UNSAFE_NAME":
                         # The directory supplied an identity, but the path parser cannot open this name.
                         candidates.append((record, child, child_classification.invalid_code))

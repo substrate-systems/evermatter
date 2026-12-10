@@ -228,10 +228,10 @@ def _list_directory(
     keep = egress.cut_release_filter(vault_root, egress.restricted_release_filter(
         vault_root, on_path_unavailable=unavailable_before_release.add,
     ))
-    folder_concealed = egress.browse_folder_concealment(vault_root)
+    path_concealed = egress.browse_path_concealment(vault_root)
     if rel_path:
         if keep is not None and _withheld_target(
-            vault_root, rel_path, keep, include_hidden, collapsed, folder_concealed=folder_concealed,
+            vault_root, rel_path, keep, include_hidden, collapsed, path_concealed=path_concealed,
         ):
             raise ListDirectoryError(
                 code="NOT_FOUND", reason=f"path does not exist: {rel_path}"
@@ -280,7 +280,7 @@ def _list_directory(
             return name_allowed
         allowed = keep is None or not _withheld_target(
             vault_root, child_rel, keep, include_hidden, collapsed, is_dir=is_dir,
-            folder_concealed=folder_concealed,
+            path_concealed=path_concealed,
         )
         if not allowed and child_rel in unavailable_before_release:
             remember_omission(relative_path, "directory" if is_dir else "file")
@@ -451,7 +451,7 @@ def _withheld_target(
     include_hidden: bool,
     collapsed: dict[str, bool],
     *,
-    folder_concealed: Callable[[str], bool],
+    path_concealed: Callable[[str, bool], bool],
     is_dir: bool | None = None,
 ) -> bool:
     """True when the caller may not see this file, or anything in this folder.
@@ -472,26 +472,38 @@ def _withheld_target(
     if cached is not None:
         return cached
     withheld_seen = False
-    result = False
+
+    def listable_file(relative_path: str) -> str | None:
+        if not _listable(relative_path.split("/"), include_hidden):
+            return None
+        child = f"{rel_path.rstrip('/')}/{relative_path}" if rel_path else relative_path
+        return None if access.refuse_if_excluded(vault_root, child) else child
+
+    def observe_unsafe_file(relative_path: str) -> None:
+        nonlocal withheld_seen
+        if not withheld_seen and (child := listable_file(relative_path)) is not None:
+            withheld_seen = path_concealed(child, False)
+
     try:
         # Names and kinds decide this; no file in the subtree is opened.
-        held = reserved_paths.list_generic_names(vault_root, rel_path or ".", recursive=True)
+        held = reserved_paths.list_generic_names(
+            vault_root, rel_path or ".", recursive=True, on_unsafe_file=observe_unsafe_file,
+        )
     except reserved_paths.ReservedPathLeafError:
         held = ()
+        withheld_seen = False
+    result = False
     for relative_path, kind in held:
         if kind == "directory":
             continue
-        parts = relative_path.split("/")
-        if not _listable(parts, include_hidden):
-            continue
-        child_rel = f"{rel_path.rstrip('/')}/{relative_path}" if rel_path else relative_path
-        if access.refuse_if_excluded(vault_root, child_rel):
+        child_rel = listable_file(relative_path)
+        if child_rel is None:
             continue
         if keep(child_rel):
             break
         withheld_seen = True
     else:
-        result = withheld_seen or folder_concealed(rel_path)
+        result = withheld_seen or path_concealed(rel_path, True)
     collapsed[rel_path] = result
     return result
 

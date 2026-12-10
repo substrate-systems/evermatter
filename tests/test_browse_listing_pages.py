@@ -169,11 +169,15 @@ def test_governed_owner_browse_reports_unsafe_names_without_disclosing_them(
     pytest.param(commands.op_browse_memory, {"mode": "list"}, id="paged-list"),
     pytest.param(commands.op_browse_memory, {}, id="overview"),
 ])
+@pytest.mark.parametrize("selector", [
+    pytest.param('paths: ["Notes/Bulk", "Notes/Bulk/**"]', id="folder-scope"),
+    pytest.param('paths: ["Notes/Bulk/**"]', id="descendant-scope"),
+])
 def test_an_external_caller_cannot_distinguish_a_concealed_folder_from_a_missing_one(
-    vault: Path, browse, options: dict,
+    vault: Path, browse, options: dict, selector: str,
 ) -> None:
     _write_notes(vault, ["a／b"])
-    _govern_browse(vault, "external", 'paths: ["Notes/Bulk", "Notes/Bulk/**"]')
+    _govern_browse(vault, "external", selector)
 
     with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
         parent = commands.op_browse_memory(vault, path="Knowledge Base/Notes", mode="list")

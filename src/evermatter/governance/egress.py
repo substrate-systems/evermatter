@@ -9702,20 +9702,26 @@ def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBas
     )
 
 
-def browse_folder_concealment(vault_root: Path) -> Callable[[str], bool]:
-    """Whether the caller's policy explicitly withholds a folder by its own path."""
+def browse_path_concealment(vault_root: Path) -> Callable[[str, bool], bool]:
+    """Whether path evidence alone proves a folder or an unaddressable file is withheld."""
     basis: ReleaseBasis | None = None
 
-    def concealed(path: str) -> bool:
+    def concealed(path: str, directory: bool) -> bool:
         nonlocal basis
         if basis is None:
             basis = release_basis(vault_root)
         if basis.withheld or basis.policy.empty:
             return False
         try:
-            scopes = membership_module.evaluate_path_selectors(
-                vault_root, path, basis.policy, known_directory=True,
-            )
+            if directory:
+                scopes = membership_module.evaluate_path_selectors(
+                    vault_root, path, basis.policy, known_directory=True,
+                )
+            else:
+                # Only a proven scope can conceal a folder through an unreadable child.
+                scopes = membership_module.evaluate_path_only(
+                    vault_root, path, basis.policy, resolve_bytes=False,
+                ).scope_ids
         except membership_module.MembershipUnresolved:
             return False
         return bool(basis.denied.intersection(scopes)) or decide(
