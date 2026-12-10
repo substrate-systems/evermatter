@@ -57,9 +57,10 @@ AUTOMATIC_COLLECTION_IDS = (
 #: only its own prefix, so an older release skips the line.
 CREATE_LINE_PREFIX = "Records automatic-create-v1 "
 _STAMP = "%Y-%m-%dT%H:%M:%SZ"
-#: Most rotated log archives (about 2 MB each) that one inventory reads: its cost stays flat as history grows,
-#: and a file collection it cannot place reports unknown rather than "not automatic".
-INVENTORY_ARCHIVES = 4
+#: Most bytes of rotated log archives that one inventory reads, newest first: its cost stays flat as history
+#: grows, and a file collection it cannot place reports unknown rather than "not automatic". The bound is on
+#: bytes, not files, because the rotation threshold sets each archive's size.
+INVENTORY_ARCHIVE_BYTES = 8 * 1024 * 1024
 
 _CREATE_ACT = "create it without `automatic`"
 _FIELD_ACT = "add it with a confirmed `revise` of the collection"
@@ -307,7 +308,7 @@ def create_line(collection_id: str) -> str:
 
 
 def _file_creates(
-    vault_root: Path, *, since: dt.datetime | None = None, max_archives: int | None = None
+    vault_root: Path, *, since: dt.datetime | None = None, max_archive_bytes: int | None = None
 ) -> tuple[list[dict[str, str]], bool]:
     """The automatic creates that the activity log records, and whether the read covered the whole log.
 
@@ -316,7 +317,7 @@ def _file_creates(
     """
     lines, complete = vault.operation_log_lines(
         vault_root, CREATE_LINE_PREFIX, rotated_since=None if since is None else since.timestamp(),
-        max_archives=max_archives,
+        max_archive_bytes=max_archive_bytes,
     )
     creates = []
     for line in lines:
@@ -330,11 +331,11 @@ def _file_creates(
 def file_created_ids(vault_root: Path) -> tuple[frozenset[str], bool] | None:
     """The collections whose file create was automatic, and whether the read covered the whole log.
 
-    None is a log that cannot be read. The inventory runs on every discovery, so its read stops after
-    `INVENTORY_ARCHIVES` archives rather than growing with the vault's whole history.
+    None is a log that cannot be read. The inventory runs on every discovery, so its archive budget
+    bounds both bytes and file opens.
     """
     try:
-        creates, complete = _file_creates(vault_root, max_archives=INVENTORY_ARCHIVES)
+        creates, complete = _file_creates(vault_root, max_archive_bytes=INVENTORY_ARCHIVE_BYTES)
     except (vault.PathGuardError, OSError, ValueError):
         return None
     return frozenset(event["collection_id"] for event in creates), complete
