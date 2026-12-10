@@ -42,16 +42,6 @@ NOTE_PATH = "Knowledge Base/Notes/tidal-gauge.md"
 
 
 @pytest.fixture
-def restic_binary() -> str:
-    found = shutil.which("restic")
-    if found is None:
-        if os.environ.get("EVERMATTER_REQUIRE_RESTIC"):
-            pytest.fail("restic is not on PATH: the core-tests job installs the pinned release with scripts/ci-install-restic.sh")
-        pytest.skip("restic is not on PATH; run scripts/ci-install-restic.sh or install restic >= 0.17.1")
-    return found
-
-
-@pytest.fixture
 def configured(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A function that writes the owner's config for the vault with the given overrides; returns the repository."""
     repository = tmp_path / "repository"

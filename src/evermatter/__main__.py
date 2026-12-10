@@ -3877,10 +3877,19 @@ def _cell_init_main(argv: list[str]) -> int:
         # has a recorded backup; the init container reads it optionally.
         backed_up = os.environ.get("EVERMATTER_CLOUD_CELL_BACKED_UP") == "true"
         result = cell_init.run_cell_init(vault, host_root=host_root, backed_up=backed_up)
+        store = None
+        if host_root is not None:
+            from . import cell_store
+
+            # The upgrade hold's key, once per restore point id; every refusal keeps the mode with a named code.
+            store = cell_store.run_in_cell(vault, host_root=host_root, key=os.environ.get(cell_store.KEY_ENV))
     except cell_init.CellInitError as error:
         if error.code == cell_init.EMPTY_VOLUME_REFUSED:
             cell_init.report_refusal(error.code)
         _cell_init_failure_line(error.code, error.step)
+        return 1
+    except cli_fence.StoreFenceRefusal as refused:
+        _cell_init_failure_line(refused.code, "vault_store")
         return 1
     except Exception:  # noqa: BLE001 - fail closed: no traceback, no absolute paths
         _cell_init_failure_line("CELL_INIT_FAILED", "unknown")
@@ -3889,6 +3898,8 @@ def _cell_init_main(argv: list[str]) -> int:
     report = {
         "vault_created": result.vault_created,
     }
+    if store is not None:
+        report["vault_store"] = store
     if as_json:
         print(json.dumps(report))
     else:

@@ -46,6 +46,7 @@ from . import (
     platform,
     raw_import,
     release_rollout,
+    store_measure,
     substrate,
     tls,
 )
@@ -200,6 +201,7 @@ def _parser() -> argparse.ArgumentParser:
     link_parser.add_argument("--keep", action="store_true", help="leave the cluster running for inspection")
     link_parser.add_argument("--label", default=None, help="a key=value label for every container, network and volume it creates")
     link_parser.add_argument("--image-label", default=None, help="a key=value label for the image it builds")
+    store_measure.add_parser(sub)
     return parser
 
 
@@ -265,6 +267,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(drill.run_drill(args))
     if args.command == "k3s-link":
         return asyncio.run(k3s_link.run_link(args))
+    if args.command == "store-mode-measure":
+        return store_measure.main(args)
     return asyncio.run(_run(args))
 
 

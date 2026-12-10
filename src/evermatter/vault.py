@@ -656,10 +656,12 @@ def _is_vault(path: Path) -> bool:
         return True
     # A store-mode vault keeps the legacy sentinel page in its store, and its file may be absent.
     from . import state_migration
-    from .vault_store import read
+    from .vault_store import mode, readonly
 
     try:
-        return read.page_exists(path, managed_join(f"_Schema/{_SCHEMA_SENTINEL}", layout=Layout.NESTED))
+        # Through the read-only opener, so a backup Job's read-only clone is a vault, or its store is unknown.
+        return mode.store_mode_active(path) and readonly.holds_page(
+            path, managed_join(f"_Schema/{_SCHEMA_SENTINEL}", layout=Layout.NESTED))
     except (ValueError, OSError, state_migration.StateMigrationManifestError):
         # Callers probe every ancestor of a path. One that holds its own state root (the filesystem
         # root, say) is refused placement, and a broken state root cannot prove a vault: both mean
