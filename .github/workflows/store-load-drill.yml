@@ -46,17 +46,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  store-load-drill:
-    name: store-mode load drill
+  repeats:
+    # One check before every drill job, so a dispatch with too few repeats starts no drill.
+    name: check the dispatch's repeats
     runs-on: ubuntu-24.04
-    # Hosted runners end a job at 360 minutes, so each of the two drill runs gets 170 and the rest
-    # covers setup, the base worktree, judging and uploads.
-    timeout-minutes: 360
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-        with:
-          # The store suites compare against the schema that a tagged release created.
-          fetch-depth: 0
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -80,6 +76,24 @@ jobs:
                   "every budgeted cell insufficient, so nothing would be judged"
               )
           EOF
+
+  store-load-drill:
+    name: store-mode load drill
+    needs: repeats
+    runs-on: ubuntu-24.04
+    # Hosted runners end a job at 360 minutes, so each of the two drill runs gets 170 and the rest
+    # covers setup, the base worktree, judging and uploads.
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The store suites compare against the schema that a tagged release created.
+          fetch-depth: 0
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          prune-cache: true
       - name: Run the drill on this ref
         timeout-minutes: 170
         env:
@@ -154,6 +168,7 @@ jobs:
 
   records-contention-drill:
     name: Records contention drill
+    needs: repeats
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -190,6 +205,7 @@ jobs:
 
   served-write-load:
     name: served save load drill
+    needs: repeats
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
