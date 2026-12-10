@@ -294,7 +294,7 @@ The log SHALL state that its received entries list what the record received.
 - **THEN** that cell's access log shows the gap as a gap, not as an access
 ### Requirement: The log lists control-database entries apart from the record
 
-A database trigger SHALL write an entry into an append-only control-database table for each owner export, each operation grant signed for an import and each deletion of a cell, whatever role wrote the row. The log SHALL list these apart from the received entries, with their source and the limit that they catch mistakes, not a compromised control plane. Each entry SHALL give its kind, time and whether its grant was signed, SHALL say whether it came through the application, was written directly, or is unknown, and SHALL NOT hold a grant.
+A database trigger SHALL write an append-only control-database entry for each owner export, each operation grant signed for an import and each deletion of a cell, whatever role wrote the row. The log SHALL list them apart from the received entries and state that they catch mistakes, not a compromised control plane. Each entry SHALL give its kind, time and signed state, and whether it came through the application, was written directly or is unknown. It SHALL NOT hold a grant.
 
 #### Scenario: Control-plane issuance
 
