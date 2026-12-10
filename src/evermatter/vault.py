@@ -12325,7 +12325,7 @@ def _find_log_separator(log_text: str) -> tuple[int, str]:
     file leaves CRLF behind, and the separator then carries a CR before each
     LF. Both callers degrade silently when the lookup misses: `prepend_log_entry`
     appends the entry at the bottom instead of below the header, and
-    `_plan_log_content` stops rotating and lets the log grow unbounded, which
+    `plan_log_content` stops rotating and lets the log grow unbounded, which
     puts every write back to O(log size). Return the separator that actually
     matched so callers keep the file's own newlines.
     """
@@ -12384,8 +12384,12 @@ def prepend_log_entry(
 
 # ---- log.md rotation (scale-proper activity log) ---------------------------
 
-LOG_ROTATE_BYTES_DEFAULT = 2_000_000  # rotate when the live log exceeds ~2MB
-LOG_ROTATE_KEEP_ENTRIES = 200  # newest entries kept live (>= index.md's cap-50)
+# Rotate when the live log exceeds 128 KiB. Every write rewrites the whole live log, and a save that arrives
+# meanwhile waits for that rewrite, so the live log stays small.
+LOG_ROTATE_BYTES_DEFAULT = 128 * 1024
+# A rotation keeps the newest entries that fit in a quarter of the threshold, and at least this many, which
+# index.md's recent-activity list reads, while they fit in half the threshold.
+LOG_ROTATE_KEEP_ENTRIES = 50
 
 _LOG_ENTRY_START_RE = re.compile(r"^## \[", re.MULTILINE)
 
@@ -12411,40 +12415,77 @@ def _log_rotate_bytes() -> int:
     return LOG_ROTATE_BYTES_DEFAULT
 
 
-def _plan_log_content(
+def plan_log_content(
     vault_root: Path,
     *,
     log_text: str,
     live_guard: PathGuard,
-    operation_token: str,
+    operation_token: str | None = None,
+    required: bool = False,
 ) -> LogWritePlan:
-    """Plan deterministic rotation for already-final live-log bytes."""
+    """Plan writing already-final live-log bytes, with the deterministic rotation that their size calls for.
+
+    A writer of the live log plans through here, so its write rotates a log that has passed the threshold.
+    Without `operation_token` the final text names the archive, so a retry of the same write plans the same
+    archive. For a required audit, the publication gate checks every target, including the archive.
+    """
+    from .governance import connector_boundary
+
     root = Path(vault_root)
     log_file = kb_root(root) / "log.md"
-    token_hash = hashlib.sha256(operation_token.encode("utf-8")).hexdigest()
-    archive_path = kb_root(root) / "_archive" / "logs" / f"log-{token_hash[:20]}.md"
-    archive_rel = archive_path.relative_to(root).as_posix()
-    try:
-        current_archive, archive_guard = read_guarded_text(root, archive_path)
-        existing_archive = True
-    except FileNotFoundError:
-        current_archive = None
-        archive_guard = PathGuard.capture(root, archive_rel, leaf_policy="absent")
-        existing_archive = False
+    live_write = PlannedWrite(log_file, log_text, guard=live_guard)
+    live_plan = LogWritePlan((live_write,))
 
-    rotate = len(log_text.encode("utf-8")) > _log_rotate_bytes()
-    sep_idx, separator = _find_log_separator(log_text)
+    threshold = _log_rotate_bytes()
+    log_bytes = log_text.encode("utf-8")
+    sep_idx, separator = _find_log_separator(log_text) if len(log_bytes) > threshold else (-1, "")
+    keep = 0
     starts: list[int] = []
-    if rotate and sep_idx != -1:
-        head_end = sep_idx + len(separator)
-        starts = [match.start() for match in _LOG_ENTRY_START_RE.finditer(log_text[head_end:])]
-    if rotate and sep_idx != -1 and len(starts) > LOG_ROTATE_KEEP_ENTRIES:
+    if sep_idx != -1:
         head_end = sep_idx + len(separator)
         entries_text = log_text[head_end:]
-        cut = starts[LOG_ROTATE_KEEP_ENTRIES]
+        starts = [match.start() for match in _LOG_ENTRY_START_RE.finditer(entries_text)]
+        fit_quarter = fit_half = 0
+        if starts:
+            kept_bytes = len(log_text[: head_end + starts[0]].encode("utf-8"))
+            for start, end in zip(starts, [*starts[1:], len(entries_text)], strict=True):
+                kept_bytes += len(entries_text[start:end].encode("utf-8"))
+                if kept_bytes > threshold // 2:
+                    break
+                fit_half += 1
+                fit_quarter += kept_bytes <= threshold // 4
+        # The entry floor stops at half the threshold, so every rotation moves at least half of it.
+        keep = max(fit_quarter, min(LOG_ROTATE_KEEP_ENTRIES, fit_half))
+    rotate = len(starts) > keep
+    if operation_token is None:
+        if not rotate:
+            return live_plan
+        operation_token = "log-content:" + hashlib.sha256(log_bytes).hexdigest()
+    token_hash = hashlib.sha256(operation_token.encode("utf-8")).hexdigest()
+    archive_path = log_file.parent / "_archive" / "logs" / f"log-{token_hash[:20]}.md"
+    if not required and not connector_boundary.effect_admission(root)(archive_path):
+        # A writer can have permission to append the live log without permission to rotate it.
+        return live_plan
+    archive_rel = archive_path.relative_to(root).as_posix()
+    try:
+        try:
+            current_archive, archive_guard = read_guarded_text(root, archive_path)
+        except FileNotFoundError:
+            if not rotate:
+                return live_plan
+            current_archive = None
+            archive_guard = PathGuard.capture(root, archive_rel, leaf_policy="absent")
+    except (OSError, PathGuardError):
+        if required:
+            raise
+        # If the archive cannot be planned safely, keep the full log and its new entry.
+        return live_plan
+
+    if rotate:
+        cut = starts[keep]
         live_text = log_text[:head_end] + entries_text[:cut]
         tail = entries_text[cut:]
-        moved = len(starts) - LOG_ROTATE_KEEP_ENTRIES
+        moved = len(starts) - keep
         newline = document_newline(log_text)
         archive_text = (
             f"# log.md archive segment ({token_hash}){newline}{newline}"
@@ -12458,7 +12499,7 @@ def _plan_log_content(
                 PlannedWrite(
                     archive_path,
                     archive_text,
-                    create_only=not existing_archive,
+                    create_only=current_archive is None,
                     guard=archive_guard,
                 ),
                 PlannedWrite(log_file, live_text, guard=live_guard),
@@ -12469,11 +12510,8 @@ def _plan_log_content(
     # A completed partial semantic batch may already have rotated the live log.
     # Include its exact deterministic archive again so the auxiliary target set
     # and digest remain identical on retry.
-    writes: list[PlannedWrite] = []
-    if current_archive is not None:
-        writes.append(PlannedWrite(archive_path, current_archive, guard=archive_guard))
-    writes.append(PlannedWrite(log_file, log_text, guard=live_guard))
-    return LogWritePlan(tuple(writes))
+    assert current_archive is not None
+    return LogWritePlan((PlannedWrite(archive_path, current_archive, guard=archive_guard), live_write))
 
 
 @dataclass(frozen=True, slots=True)
@@ -12540,11 +12578,12 @@ def plan_log_entries(
             provenance=provenance,
             machine_generated=machine_generated,
         )
-    return _plan_log_content(
+    return plan_log_content(
         vault_root,
         log_text=updated,
         live_guard=live_guard,
         operation_token=operation_token,
+        required=required,
     )
 
 
@@ -12692,15 +12731,15 @@ def latest_operation_id(vault_root: Path, path: str) -> str | None:
 
 
 def operation_log_lines(
-    vault_root: Path, prefix: str, *, rotated_since: float | None = None, max_archives: int | None = None
+    vault_root: Path, prefix: str, *, rotated_since: float | None = None, max_archive_bytes: int | None = None
 ) -> tuple[list[str], bool]:
     """Every line that starts with `prefix` in the live log and its rotated archives, and whether that is all of them.
 
     Archives are read newest first by modification time. With `rotated_since` (a Unix time) an archive last
     written before it is skipped without losing a line: rotation writes an archive after every entry it holds,
-    so it holds nothing newer than that time. With `max_archives` the read stops after that many, and the second
-    value is False when older archives went unread. A store-held archive has no file time and counts as newest.
-    A log that is absent holds no line; one that cannot be read raises, so a count never reads part as the whole.
+    so it holds nothing newer than that time. `max_archive_bytes` bounds body reads and charges at least
+    half the default rotation size per attempted archive. The second value is False when archives went
+    unread. A store-held archive has no file time and counts as newest. An absent log holds no line.
     """
     live, *archives = _operation_log_paths(vault_root)
 
@@ -12711,22 +12750,36 @@ def operation_log_lines(
             return float("inf")
 
     chosen: list[Path] = []
-    complete = True
     for at, path in sorted(((rotated_at(path), path) for path in archives), key=lambda pair: pair[0], reverse=True):
         if rotated_since is not None and at < rotated_since:
             break
-        if max_archives is not None and len(chosen) >= max_archives:
-            complete = False
-            break
         chosen.append(path)
     lines: list[str] = []
-    for log_path in (live, *chosen):
+    archive_bytes = 0
+    min_archive_cost = LOG_ROTATE_BYTES_DEFAULT // 2
+    for index, log_path in enumerate((live, *chosen)):
         try:
-            text, _guard = read_guarded_text(vault_root, log_path)
+            if index and max_archive_bytes is not None:
+                remaining = max_archive_bytes - archive_bytes
+                if remaining <= 0:
+                    return lines, False
+                # Tiny segments still cost a file open. Charge the minimum that default rotation moves.
+                archive_bytes += min_archive_cost
+                data, _guard = read_bounded_guarded_bytes(
+                    vault_root, relative_posix(log_path, vault_root), limit=remaining,
+                )
+                archive_bytes += max(len(data) - min_archive_cost, 0)
+                text = data.decode("utf-8")
+            else:
+                text, _guard = read_guarded_text(vault_root, log_path)
         except FileNotFoundError:
             continue
+        except PathGuardError as error:
+            if index and max_archive_bytes is not None and error.code == PATH_GUARD_UNSAFE:
+                return lines, False
+            raise
         lines.extend(line for line in text.splitlines() if line.startswith(prefix))
-    return lines, complete
+    return lines, True
 
 
 def plan_log_writes_many(
@@ -12755,14 +12808,14 @@ def rotate_log_if_needed(vault_root: Path) -> str | None:
 
     Every write op reads + rewrites log.md WHOLE (append-only feed, newest
     first), so an unbounded log makes every write O(log size). Past
-    `EVERMATTER_LOG_ROTATE_BYTES` (default 2MB) the tail beyond the newest
-    `LOG_ROTATE_KEEP_ENTRIES` entries moves — byte-exact — to
-    `<managed root>/_archive/logs/log-<utc-stamp>.md`. `_archive/` is excluded
+    `EVERMATTER_LOG_ROTATE_BYTES` (default `LOG_ROTATE_BYTES_DEFAULT`) every entry older than the
+    newest ones that fit in a quarter of the threshold moves — byte-exact — to
+    `<managed root>/_archive/logs/log-<token-hash>.md`. `_archive/` is excluded
     from find/index walks AND from every incremental index path (the
     exclusion-parity guard), so archives are inert; nothing is ever deleted.
-    Keeping the newest 200 entries preserves index.md's cap-50
-    Recent-activity derivation and recent `get(include_history)` reads; older
-    history lives on in the archive files.
+    At least `LOG_ROTATE_KEEP_ENTRIES` stay while they fit in half the threshold; they
+    preserve index.md's cap-50 Recent-activity derivation and
+    recent `get(include_history)` reads; older history lives on in the archive files.
 
     Returns a one-line note when rotation ran (callers may surface it), None
     otherwise. Best-effort by contract: any failure logs and leaves log.md
@@ -12773,13 +12826,7 @@ def rotate_log_if_needed(vault_root: Path) -> str | None:
         if not log_file.exists() or log_file.stat().st_size <= _log_rotate_bytes():
             return None
         text, live_guard = read_guarded_text(vault_root, log_file)
-        plan = _plan_log_content(
-            vault_root,
-            log_text=text,
-            live_guard=live_guard,
-            operation_token="standalone-rotation:"
-            + hashlib.sha256(text.encode("utf-8")).hexdigest(),
-        )
+        plan = plan_log_content(vault_root, log_text=text, live_guard=live_guard)
         if plan.rotation_note is None:
             return None
         batch_atomic_write(plan.writes, vault_root=vault_root)

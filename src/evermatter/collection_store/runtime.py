@@ -1997,6 +1997,7 @@ class _Call:
         self.collection = None  # the collection selector that a client write names, if any
         self.thread = threading.get_ident()  # the caller, which keeps any boundary it holds while it waits here
         self.taken = False
+        self.queued_at = None  # when the store queue took it in, for ``store.behind@<site>``
         self.done = threading.Event()
         self.result = self.error = None
         #: The open receipt that settles this request after its caller left (`write_intake.OpenReceipt`).
@@ -2326,6 +2327,7 @@ class StoreServer:
                 if refusal is None:
                     if record_request:
                         self._record_requests.add(request)
+                    request.queued_at = time.monotonic()
                     self._requests.append(request)
                     self._condition.notify_all()
         if refusal is not None:
@@ -3809,11 +3811,33 @@ class StoreServer:
     def _competing_maintenance(self, site, *, deriving=False):
         self._maintenance_running = True
         self._deriving = deriving
+        started = time.monotonic()
         try:
             with _store_thread_occupancy("tick", site):
                 yield
         finally:
             self._maintenance_running = self._deriving = False
+            self._charge_waiting(f"store.behind@{site}", started)
+
+    def _charge_waiting(self, name, started):
+        """Record on each queued request's call the part of one maintenance turn it waited behind.
+
+        A turn runs in no call, so a request queued behind it showed only ``store.queue_wait``. The
+        span names the turn (``derive``, ``checkpoint`` or a tick), so a slow call's ledger row says
+        what held the store thread. The record runs in the request's own context, which carries its
+        call token; the cost is one in-memory record per queued request.
+        """
+        ended = time.monotonic()
+        with self._condition:
+            for request in self._requests:
+                waited_ms = (ended - max(started, request.queued_at or started)) * 1000
+                if waited_ms > 0:
+                    try:
+                        request.context.run(call_spans.record_span, name, waited_ms)
+                    except RuntimeError:
+                        # A context entered on another thread refuses a second entry. The span is only a
+                        # measurement, so it never fails the store thread's turn.
+                        pass
 
     @contextmanager
     def _maintaining(self, name):
