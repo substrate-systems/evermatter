@@ -915,7 +915,7 @@ def _note(
                 if created:
                     # The old base can know a name that this walk did not see.
                     # Keep an acknowledged recreation across the pending swap.
-                    if not feed.rebuilding and relative in known.get(relative.casefold(), ()):
+                    if not feed.rebuilding and relative in known.get(held_fs.vault_name_key(relative), ()):
                         continue
                     if relative not in feed.added:
                         feed.version += 1

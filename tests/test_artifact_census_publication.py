@@ -198,6 +198,19 @@ def test_a_partial_wikilink_cannot_miss_a_withheld_page_with_an_equivalent_unico
     assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
 
 
+def test_rewriting_published_unicode_paths_does_not_spend_the_overlay(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = [_write(vault, f"{RELEASED_DIR}/Cafe\u0301-{label}.md") for label in ("one", "two")]
+    _publish(vault)
+    monkeypatch.setattr(artifact_census, "_OVERLAY_LIMIT", 1)
+
+    watcher = FileWatcher(vault)
+    for path in paths:
+        path.write_text("# Updated\n", encoding="utf-8")
+        watcher._record(path, deleted=False)
+
+    assert artifact_census.published_view(vault) is not None
+
+
 def test_a_path_shaped_reference_that_names_no_file_or_leaves_the_vault_passes_unchanged(
     vault: Path,
 ) -> None:

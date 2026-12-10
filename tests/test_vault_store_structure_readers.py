@@ -940,6 +940,7 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
         "- [[Papers/Release 1.2]]\n"
         "- [[Papers/Guide.md.md]]\n"
         "- [[Papers/Shared notes]]\n"
+        "- 2026-01-02 — `Sources/Papers/Guide.md`\n"
     )
     bound = preview._BOUND.get()[1]
     write.commit(bound, write.StoreChange(
@@ -948,6 +949,7 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
             write.PagePut("Sources/Papers/Open study.md", b"# Open study\n"),
             write.PagePut("Sources/Books/Open study.md", b"# Open study\n"),
             write.PagePut("Sources/Papers/Release 1.2.md", b"# Release 1.2\n"),
+            write.PagePut("Sources/Papers/Guide.md", b"# Guide original\n"),
             write.PagePut("Sources/Papers/Guide.md.md", b"# Guide companion\n"),
             write.PagePut("Sources/First/Papers/Shared notes.md", b"# Shared notes\n"),
             write.PagePut("Sources/Second/Papers/Shared notes.md", b"# Shared notes\n"),
@@ -964,6 +966,7 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
     assert "- [[Sources/Papers/Release 1.2]]\n" in external
     assert "- [[Sources/Papers/Guide.md.md]]\n" in external
     assert "Shared notes" not in external
+    assert "- 2026-01-02 — `Sources/Papers/Guide`\n" in external
 
 
 def test_a_restricted_listing_names_the_page_a_managed_relative_item_names_exactly(stored, writer):  # noqa: F811

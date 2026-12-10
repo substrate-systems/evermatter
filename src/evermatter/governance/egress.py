@@ -9023,7 +9023,9 @@ class _ArtifactReferenceGate:
         token = token.split("#", 1)[0].strip().strip("\"'").rstrip(".,;:!?")
         return token, wikilink
 
-    def resolve(self, value: str, *, directory: str | None = None) -> tuple[str, ...] | None:
+    def resolve(
+        self, value: str, *, directory: str | None = None, single_trailing_match: bool = False,
+    ) -> tuple[str, ...] | None:
         self._ensure_index()
         token, wikilink = self._unwrap(value)
         if lifecycle.is_tombstoned_in(self.tombstones, token):
@@ -9090,7 +9092,11 @@ class _ArtifactReferenceGate:
                 if self.census.published and not token.lower().endswith(suffix):
                     if named := self._directly_named(token + suffix):
                         return tuple(sorted(named))
-                return self._with_filings(self._link_paths.resolve(token).paths, self._link_filings.resolve(token).paths)
+                trailing = self._with_filings(self._link_paths.resolve(token).paths, self._link_filings.resolve(token).paths)
+                # A listing needs one link target. General redaction can keep the token if all targets are released.
+                if single_trailing_match and trailing is not None and len(trailing) > 1:
+                    return None
+                return trailing
         return ()
 
     def _permits(self, rel_path: str) -> bool:
@@ -9259,11 +9265,10 @@ def release_generated_listing(
         # The page that a listing's name answers to, when the caller may read every page it could mean. A listing keeps
         # the name of a page after it moved or went; with no page to decide, the name is withheld (None).
         # `None` withholds the name at the first spelling that returns it; only `()` (no page) tries the next one.
-        found = next((paths for form in forms if (paths := gate.resolve(form)) != ()), ())
-        # A listing cannot rebuild a link when its source does not identify a single page.
-        if not found or len(found) != 1 or not gate._permits(found[0]):
+        found = next((paths for form in forms if (paths := gate.resolve(form, single_trailing_match=True)) != ()), ())
+        if not found or not all(gate._permits(path) for path in found):
             return None
-        return found[0]
+        return min(found)
 
     return indexes.released_listing(
         Path(vault_root), rel_path, text, keep=keep,
