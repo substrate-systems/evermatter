@@ -292,7 +292,7 @@ One rule sets the status of each skill that a pack created. The skill is on when
 4. Run `pack.export` again with `accept`. Export writes `<managed root>/_Packs/exports/<id>-<version>.zip` and names the path.
 5. Read the exported text before you share the zip. The check does not read code, HTML, image text or headings, a name that two entities share, or any personal detail that matches no page of the vault.
 
-On a self-hosted vault, `/download?path=` serves the zip. The CLI also takes `--to <path>` to write the zip to a local path. A Cloud cell refuses the export and names a self-hosted vault.
+On a self-hosted vault, `/download?path=` serves the zip. The CLI also takes `--to <path>` to write the zip to a local path. A Cloud cell refuses export. The self-hosted vault must hold the parts you want to export.
 
 ## The record of installed packs
 

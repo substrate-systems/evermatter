@@ -256,7 +256,7 @@ The name findings reuse `name_mentions.py`. Export runs it over prose and over e
 
 A refused finding writes nothing and names the part, the field or line, and the fix. A listed finding has an id, and export writes only when the caller accepts every listed id. Every result states what the check does not cover: code, HTML, image text and headings; a name that two entities share, which the matcher matches for neither; the names of pages marked `name_mentions: skip`; and any personal detail that matches no page of the vault. Links are covered by their own findings. The agent reads the exported text before the user shares the pack.
 
-Export writes one zip at `<managed root>/_Packs/exports/<id>-<version>.zip`, apart from the kept sources, and names its path. The user takes it with the existing file download. The CLI also writes to a local path.
+On a self-hosted vault, export writes one zip at `<managed root>/_Packs/exports/<id>-<version>.zip` and names its path. The file download serves it, and the CLI can also write it to a local path. Cloud download and `transfer_artifact` serve only recorded originals. A Cloud cell refuses `pack.export` before writing and names the supported route for parts held in a self-hosted vault.
 
 ### D12. Where a pack comes from
 
@@ -326,7 +326,3 @@ The change is additive. `_Packs/installed-packs.json` and `_Packs/sources/` are 
 - Kept sources add one zip per installed version, bounded at 4 MiB each.
 - A pack's install paths are the author's choice. A vault that keeps collections elsewhere moves them after install, or maps.
 - A pack that declares references installs only where a collection store is enrolled, which excludes Cloud cells for now.
-
-## Open questions
-
-- A Cloud cell does not serve the export zip: its download and `transfer_artifact` serve only recorded originals, so `pack.export` refuses there and names a self-hosted vault. Serving the zip from a Cloud cell is a later change.

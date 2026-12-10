@@ -448,11 +448,15 @@ Export SHALL run the existing name-mention matcher over prose and over every str
 
 ### Requirement: Export states its limit and writes one zip
 
-Every export result SHALL say what the check does not cover: code, HTML, image text and headings; a name that two entities share; the names of pages marked `name_mentions: skip`; and personal details that match no page of the vault. Export SHALL write one zip at `<managed root>/_Packs/exports/<id>-<version>.zip` and name its path.
+Every export check result SHALL name its limits. They are code, HTML, image text and headings, names shared by two entities, names of pages marked `name_mentions: skip`, and personal details that match no vault page. A successful export SHALL write one zip at `<managed root>/_Packs/exports/<id>-<version>.zip` and name its path. A Cloud cell SHALL refuse export before writing and say that the selected parts must be in a self-hosted vault to export them.
 
 #### Scenario: A clean export names its zip and its limit
-- **WHEN** an export finds nothing to refuse and the caller accepts every listed id
+- **WHEN** an export on a self-hosted vault finds nothing to refuse and the caller accepts every listed id
 - **THEN** the result names the zip's path and each case that the check did not cover
+
+#### Scenario: A Cloud cell refuses an export
+- **WHEN** the owner asks a Cloud cell to export a pack
+- **THEN** the cell writes no zip and says to export from a self-hosted vault that holds the selected parts
 
 ### Requirement: Packs come from a vault zip or the CLI
 

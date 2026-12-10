@@ -93,7 +93,7 @@ def _export(root: Path, surface: str, pack: str | None, selection: Mapping[str, 
 
     if cloud_cell.cloud_mode_enabled():
         raise PackError("PACK_EXPORT_SELF_HOSTED_ONLY", "pack export is not available on a Cloud vault, so nothing was exported.",
-                        "Run pack.export on a self-hosted vault, then share the zip it writes.")
+                        "Run pack.export on a self-hosted vault that holds the parts you want to export.")
     if not isinstance(pack, str) or not pack.strip() or not isinstance(selection, Mapping):
         raise PackError("PACK_EXPORT_SELECTION_INVALID", "pack.export needs pack, the id of the new pack, and selection, what to export.",
                         "Pass pack as text and selection as {version, title, description, collections, skills, vocabulary}; the last three may be left out.")
