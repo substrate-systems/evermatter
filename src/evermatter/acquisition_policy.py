@@ -63,10 +63,11 @@ class Setting:
     hosts: Mapping[str, str]
 
 
-def default_column() -> str:
+def default_column(cloud: bool = False) -> str:
+    """This deployment's own column; `cloud` names a Cloud cell regardless of this process's env (the broker is not one)."""
     from .cloud_cell import cloud_mode_enabled
 
-    return "hosted" if cloud_mode_enabled() else "personal"
+    return "hosted" if cloud or cloud_mode_enabled() else "personal"
 
 
 def load_setting(environ: Mapping[str, str] | None = None) -> Setting:
@@ -74,29 +75,36 @@ def load_setting(environ: Mapping[str, str] | None = None) -> Setting:
 
     Read at each fetch, so an operator's change takes effect without a release (cellctl renders the same value per cell).
     """
+    from .cloud_cell import cloud_mode_enabled
+
     raw = (environ if environ is not None else os.environ).get(SETTING_ENV, "").strip()
     if not raw:
-        return Setting(default_column(), {}, {})
+        return setting_from(None, cloud=cloud_mode_enabled())
     try:
         document = json.loads(raw)
     except ValueError as error:
         raise SettingError(f"{SETTING_ENV} is not JSON: set it to an object such as {{\"column\": \"hosted\"}}") from error
-    return setting_from(document)
+    return setting_from(document, cloud=cloud_mode_enabled())
 
 
-def setting_from(document: object) -> Setting:
+def setting_from(document: object, *, cloud: bool = False) -> Setting:
     """The setting one parsed document gives: the same shape `load_setting` checks. None or `{}` gives the own column.
 
     The Cloud broker builds the cell's setting from the request body with this, so a request
-    and an environment value mean the same thing to every verdict.
+    and an environment value mean the same thing to every verdict. `cloud` is the cell's own mode:
+    a column whose reservation action is `record` belongs only to a personal install.
     """
     if document is None:
-        return Setting(default_column(), {}, {})
+        document = {}
     if not isinstance(document, dict) or set(document) - {"column", "routes", "hosts"}:
         raise SettingError(f"{SETTING_ENV} takes only the keys column, routes and hosts")
-    column = document.get("column", default_column())
+    column = document.get("column", default_column(cloud))
     if column not in link_providers.COLUMNS:
         raise SettingError(f"{SETTING_ENV} column must be one of {', '.join(link_providers.COLUMNS)}")
+    if cloud and link_providers.reservation_action(column) == "record":
+        raise SettingError(
+            f"{SETTING_ENV} column records a site's reservation, which a Cloud cell may not do; "
+            "set the column to one whose reservation is link-only")
     return Setting(column, _overrides(document, "routes", lambda name: name in link_providers.ROUTES),
                    _overrides(document, "hosts", link_providers.is_host_suffix))
 
@@ -304,6 +312,12 @@ def tdm_header(headers: Mapping[str, str]) -> Reservation | None:
     return None
 
 
+# The protocol tokens `_Markup` recognizes. The raw-byte precheck reads these same constants, so the
+# cheap scan and the parser can never drift into two copies of the marker vocabulary.
+TDM_META_NAME = "tdm-reservation"
+JSON_LD_SCRIPT_TYPE = "application/ld+json"
+
+
 class _Markup(HTMLParser):
     """Reads the two machine-readable parts of a page: its `tdm-reservation` meta tag and its JSON-LD blocks."""
 
@@ -315,9 +329,9 @@ class _Markup(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = {name: (value or "") for name, value in attrs}
-        if tag == "meta" and values.get("name", "").lower() == "tdm-reservation" and _reserved(values.get("content", "").strip()):
+        if tag == "meta" and values.get("name", "").lower() == TDM_META_NAME and _reserved(values.get("content", "").strip()):
             self.tdm = self.tdm or Reservation("page", None, None)
-        elif tag == "script" and values.get("type", "").split(";")[0].strip().lower() == "application/ld+json":
+        elif tag == "script" and values.get("type", "").split(";")[0].strip().lower() == JSON_LD_SCRIPT_TYPE:
             self._capture = []
 
     def handle_data(self, data: str) -> None:
@@ -337,8 +351,10 @@ def read_markup(html: bytes) -> _Markup:
     or reserved page must never be stored whole, and the row's cap bounds the parse, which the job thread runs.
     """
     parser = _Markup()
-    parser.feed(html.decode("utf-8", errors="replace"))
-    parser.close()
+    raw = html.lower()
+    if TDM_META_NAME.encode("ascii") in raw or JSON_LD_SCRIPT_TYPE.encode("ascii") in raw:
+        parser.feed(html.decode("utf-8", errors="replace"))
+        parser.close()
     return parser
 
 

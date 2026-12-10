@@ -222,14 +222,16 @@ _SOURCE_DESCRIBED_EXTERNAL_CANONICAL_FAMILIES = {
     "collection-archive",
     "collection-store",
     "procedure-approval-key",
+    "writer-lease-coordinator",
 }
 
 
 def _external_canonical_constructor_map():
-    from evermatter import procedure_approval
+    from evermatter import cell_lease, procedure_approval
     from evermatter.collection_store import connection, conversion
 
     return {
+        "writer-lease-coordinator": (cell_lease.database_path,),
         "collection-archive": (lambda vault: conversion.archive_folder(vault, "c" * 32, 1),),
         "collection-store": (connection.store_path,),
         "procedure-approval-key": (procedure_approval.key_path,),
@@ -385,6 +387,7 @@ def test_the_vault_backup_stages_exactly_the_families_declared_not_rebuildable()
         "write-intake-store",
         "face-people",
         "face-deletion",
+        "writer-lease-coordinator",
     }
     assert {d.id for d in reserved_paths.external_canonical_descriptors()} <= declared
 

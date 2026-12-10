@@ -2302,6 +2302,40 @@ def test_media_fanout_never_runs_inside_the_guard_or_before_the_terminal(
     assert [row for row in watch.fanouts if row["paths"] == ["proof.png.md"]] == sidecar_only
 
 
+def test_a_batch_whose_later_file_fails_after_its_commit_never_reads_as_saved(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the second file committed and then failed, so no result named which files were stored, yet the
+    call answered committed as a whole, which a queued save reads as "Saved" and settles without its files."""
+    from evermatter import client_artifacts, write_intake_kept, writer_lease
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact",
+                        lambda file, _budget, **_kwargs: _staged(tmp_path, file["file_id"], "proof.bin", b"ok"))
+    stored = []
+
+    class Stored:
+        def as_dict(self) -> dict:
+            stored.append(True)
+            if len(stored) > 1:
+                raise RuntimeError("the second file's result could not be read")
+            return {"path": "Knowledge Base/Evidence/case/raw/proof.bin", "warnings": []}
+
+    monkeypatch.setattr(client_artifacts, "preserve_stream", lambda *_args, **_kwargs: Stored())
+    manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
+    monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
+
+    with pytest.raises(writer_lease.OpError) as failed:
+        writer_lease.invoke_command(
+            _command("preserve_artifacts"), vault, scope="case", category="raw",
+            files=[{"download_url": "https://files.example/one", "file_id": "file-one"},
+                   {"download_url": "https://files.example/two", "file_id": "file-two"}],
+            idempotency_key="two-files-second-failed",
+        )
+
+    assert stored == [True, True]
+    assert write_intake_kept.commit_answer(failed.value) is None
+
+
 @pytest.mark.parametrize("adoption", [None, _ADOPTION], ids=["batch", "adoption"])
 def test_terminal_persistence_failure_does_not_run_media_fanout(
     vault: Path,

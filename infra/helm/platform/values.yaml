@@ -200,6 +200,15 @@ cellctl:
   # Faces stay unavailable in every other cell, whatever its owner chooses. A change
   # restarts only the cells it names.
   facesHostedCellIds: []
+  # Store migration admission (hosted-tenant-cell). Each upgrade hold pins it at its start: an admitted cell
+  # whose readiness reports file mode migrates in that hold's cell-init, behind a tagged restore point.
+  # None of these values restarts a cell. The canary cells, e.g. ["<cell id>"]:
+  storeMigrationCellIds: []
+  # true admits every cell, including a cell created later. cellctl refuses true until
+  # make-vault-store-canonical task 7.5 stops re-admitting a cell whose last attempt failed.
+  storeMigrationFleetDefault: false
+  # Cells to roll back to file mode in their next upgrade hold. A listed cell never migrates while listed.
+  storeMigrationRollbackCellIds: []
   # Qualified values are operator supplied only after shared-worker acceptance.
   sharedWorker:
     mode: "off"
@@ -544,8 +553,8 @@ artifactBroker:
     smallSlots: 8
     largeSlots: 4
     usedGrants: 16384
-    # slotsPerCell backs the cell's own in-flight bound (one small and one large fetch per vault): a
-    # cell over it answers busy rather than holding the fleet's slots.
+    # slotsPerCell backs the cell's own in-flight bound of two broker calls of any kind per vault:
+    # a cell over it answers busy rather than holding the fleet's slots.
     slotsPerCell: 2
     scratchMiB: 1792
   resources:

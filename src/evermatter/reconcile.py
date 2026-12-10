@@ -381,6 +381,33 @@ def _unheld_steps(phase: str, items: Sequence[Any], step: Callable[[Any], bool])
     maintenance_jobs.checkpoint(phase, done=done, total=len(items))
 
 
+def _settle_reference_sidecar(vault_root: Path) -> int:
+    """Rebuild an unavailable reference sidecar before the holds that refresh its rows.
+
+    Each hold that writes a page refreshes that page's identity row, and a sidecar that is absent or at
+    another schema version first rebuilds from every page: a whole-corpus read under the vault boundary,
+    which kept a waiting save out for as long as the read ran. The read runs here on the job's thread
+    with no boundary held, with a check for a stop and a turn for any waiting request before each page read, and one short hold publishes
+    it unless a writer rebuilt the sidecar since. Returns the number of sidecars it rebuilt, which the
+    report counts as references refreshed, as the drift check of phase 3 would have.
+    """
+    from . import foreground_priority, memory_refs
+
+    def between() -> None:
+        maintenance_jobs.raise_if_stopped()
+        # The read holds no boundary, but it still competes for the interpreter with a request.
+        foreground_priority.yield_to_foreground()
+
+    index = memory_refs.ReferenceIndex(vault_root)
+    rows = index.scan_if_unavailable(between=between)
+    if rows is None:
+        return 0
+    published = _phase_hold(
+        vault_root, "reconcile_references", lambda: index.publish_if_unavailable(rows), dry_run=False
+    )
+    return int(published)
+
+
 def _current_hash(vault_root: Path, rel: str) -> str | None:
     """The content hash of a path's bytes now, as the corpus hashes a page, or None with no file there."""
     try:
@@ -907,6 +934,7 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     suppressed_paths, missing_clip_orphans = _phase_hold(vault_root, "reconcile_purging", purge, dry_run=dry_run)
 
     maintenance_jobs.checkpoint("units")
+    references_settled = 0 if dry_run else _settle_reference_sidecar(vault_root)
     from .vault_store import mode as store_mode
 
     # A store-mode vault's commits write its lexical and graph rows with each page (design D9), so
@@ -1404,8 +1432,8 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
             lambda: memory_refs.ReferenceIndex(vault_root).rebuild_all(),
             dry_run=dry_run,
         )
-    report.references_refreshed = len(reference_drift)
-    report.references_status = "refreshed" if reference_drift else "current"
+    report.references_refreshed = references_settled + len(reference_drift)
+    report.references_status = "refreshed" if report.references_refreshed else "current"
 
     remaining_unit_drift = semantic_index.audit_semantic_unit_sidecars(
         vault_root,

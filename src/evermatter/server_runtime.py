@@ -180,7 +180,14 @@ def initialize_runtime(
 
     state_migration.require_vault_state_ready(vault_root)
     _migrate_file_mode_at_first_start(vault_root)
+    if cloud_cell.cloud_mode_enabled():
+        from . import cell_lease
+
+        cell_lease.embed_in_store_mode("serve", vault_root)
     availability.require_servable(vault_root)
+    from . import runtime_readiness
+
+    runtime_readiness.measure_vault_store_at_start(vault_root)
     source_schema = schema.load_source_schema(vault_root)
     log.info("vault=%s source_types=%s", vault_root, source_schema.source_types)
 

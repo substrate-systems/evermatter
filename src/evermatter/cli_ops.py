@@ -86,6 +86,7 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
         "accepted params."
     ),
     "MISSING_ARGUMENT": "Provide the required argument; run the subcommand with --help.",
+    "WRITE_REFUSED": "Read the page again and resend; if it still refuses, this connection cannot edit it.",
     "BAD_INT": "Pass an integer.",
     "BAD_BOOL": "Pass a boolean (true/false).",
     "BAD_JSON": "Pass valid JSON for this field.",
@@ -294,6 +295,24 @@ _CONFLICT_CODES = frozenset(
 )
 
 
+#: Public codes that writers raise only while admitting a write, before any byte lands, so the reply says
+#: nothing was saved. A closed set of this protocol's own codes; it lives at the reply boundary so every
+#: raiser of one code answers alike and a refusal never tells a withheld target from an absent one.
+_BEFORE_ANY_WRITE = frozenset({"WRITE_REFUSED"})
+
+
+def target_unavailable() -> ValueError:
+    """The refusal of a target that this caller cannot use."""
+    # One message whether the target is withheld, absent or read-only, so a refusal never tells which.
+    return ValueError("WRITE_REFUSED: target is unavailable")
+
+
+def _with_commit_state(payload: dict[str, Any]) -> dict[str, Any]:
+    if payload.get("code") in _BEFORE_ANY_WRITE and "committed" not in payload:
+        return {**payload, "committed": False}
+    return payload
+
+
 def remediation_for(code: str) -> str | None:
     """The one-line remediation for a stable error code, or None."""
     entry = _REMEDIATION.get(code)
@@ -460,7 +479,7 @@ def error_dict(exc: Exception) -> dict:
     `OpError` carries its fields directly; a leaf-contract `ValueError`
     ("CODE: reason") is parsed into {code, message}; anything else is `INTERNAL`.
     """
-    return _with_kept(_error_dict(exc), exc)
+    return _with_kept(_with_commit_state(_error_dict(exc)), exc)
 
 
 def _error_dict(exc: Exception) -> dict:
@@ -588,7 +607,7 @@ def public_refusal(exc: Exception) -> dict[str, Any] | None:
     An exception without a code is a fault and returns `None`.
     """
     if isinstance(exc, OpError):
-        return _with_kept(exc.as_public_dict(), exc)
+        return _with_kept(_with_commit_state(exc.as_public_dict()), exc)
     if semantic_validation_error_dict(exc) is None and leaf_contract_code(exc) is None:
         return None
     return error_dict(exc)

@@ -1096,6 +1096,16 @@ _REGISTRY = (
         rebuildable=False,
     ),
     InternalStateDescriptor(
+        "writer-lease-coordinator",
+        "cell_lease",
+        StatePlacement.EXTERNAL_CANONICAL,
+        # A Cloud cell's embedded writer-lease coordinator. Its store fence must survive with the
+        # store it guards: a fresh database lets only a generation-1 marker cut a fence, so a
+        # backup that dropped it would refuse every store at generation 2 or later.
+        exact=_sqlite_family("writer-leases.sqlite"),
+        rebuildable=False,
+    ),
+    InternalStateDescriptor(
         "collection-archive",
         "collection_store.conversion",
         StatePlacement.EXTERNAL_CANONICAL,

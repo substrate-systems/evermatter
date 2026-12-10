@@ -2722,7 +2722,9 @@ class MediaWorker:
         if self._leased_anon_bytes is not None:
             args += ["--leased-anon-bytes", str(self._leased_anon_bytes)]
         log.info("media worker: starting disposable child")
-        env = self._guard_gpu(asr_runtime.cuda_runtime_child_env(os.environ))
+        from . import cell_lease
+
+        env = self._guard_gpu(asr_runtime.cuda_runtime_child_env(cell_lease.child_environment(os.environ)))
         if media_brakes.enabled():
             # OpenBLAS reserves data segment for one thread per host CPU when numpy
             # loads (about 40 MiB each), so the child's VmData limit would follow the

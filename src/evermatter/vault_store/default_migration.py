@@ -92,7 +92,7 @@ def new_vault_admitted() -> bool:
     return True
 
 
-def _migrate_store_contents(root: Path, *, why: str, plan: dict) -> dict:
+def _migrate_store_contents(root: Path, *, why: str, plan: dict, cell_admitted: bool = False) -> dict:
     """Migrate collections and pages after the caller has satisfied this use's backup rule."""
     store_exists = connection.store_path(root).exists()
     collections_result = None
@@ -107,7 +107,7 @@ def _migrate_store_contents(root: Path, *, why: str, plan: dict) -> dict:
         rows, _pending, store_ids = preflight.candidates(root)
         collections_result = {**preflight.report(rows, store_ids), "step": "skipped"}
 
-    migration = vault_migrate.apply_route(root, why=why)
+    migration = vault_migrate.apply_route(root, why=why, cell_admitted=cell_admitted)
     return {
         **{key: value for key, value in plan.items() if key != "collection_store"},
         "status": "migrated",
@@ -157,6 +157,20 @@ def migrate_new_vault(vault_root: Path, *, why: str) -> dict:
         if mode.store_mode_active(root):
             return _already_store(root)
         return _migrate_store_contents(root, why=why, plan=migration_plan(root))
+
+
+def migrate_on_cell(vault_root: Path, *, why: str) -> dict:
+    """Migrate a Cloud cell's vault in cell-init, on its upgrade hold's migrate key.
+
+    The hold's restore point is the safety copy: cellctl renders the key only after a tagged off-node backup of
+    the stopped cell succeeded, so no product backup runs here. File collections and an absent collection store
+    are handled as the default migration handles them.
+    """
+    root = Path(vault_root).resolve()
+    with _migration_owner(root):
+        if mode.store_mode_active(root):
+            return _already_store(root)
+        return _migrate_store_contents(root, why=why, plan=migration_plan(root), cell_admitted=True)
 
 
 def migrate_by_default(vault_root: Path, *, why: str) -> dict:

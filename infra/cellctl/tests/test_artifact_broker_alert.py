@@ -65,7 +65,7 @@ async def test_a_saturated_broker_fires_once_and_resolves_once_and_an_unreadable
     await read_at(210)
 
     assert delivered == [(alerts.ACQUIRE_SATURATED_ALERT, True), (alerts.ACQUIRE_SATURATED_ALERT, False)]
-    assert {(namespace, port) for namespace, _selector, port in cluster.scrapes} == {("exomem-cloud", 8767)}
+    assert {(namespace, port) for namespace, _selector, port in cluster.scrapes} == {("exomem-cloud", 8771)}
 
 
 async def test_with_no_broker_namespace_nothing_is_scraped_or_sent(monkeypatch: pytest.MonkeyPatch) -> None:

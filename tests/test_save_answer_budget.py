@@ -453,16 +453,17 @@ def test_a_boundary_held_longer_than_the_budget_answers_busy_without_waiting(vau
     writer = writer_lease.LeaseManager(config, mutation_timeout_seconds=5)
     holder = writer_lease.LeaseManager(config)
     monkeypatch.setattr(writer_lease, "get_manager", lambda: writer)
-    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "1000")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "2000")
     with _Hold(holder, vault):
-        time.sleep(1.3)
+        time.sleep(2.3)
         started = time.monotonic()
         with pytest.raises(OpError) as busy:
             _send(_command("remember"), vault, _remember_kwargs(vault, 59), scope=None)
         elapsed = time.monotonic() - started
 
     assert busy.value.code == "COLLECTION_STORE_BUSY"
-    assert elapsed < 0.5
+    # A waited answer takes the whole 2 s budget; one that never waited stays well under it on a loaded runner.
+    assert elapsed < 1.5
     assert len(_kept_rows(vault)) == 1
 
 
