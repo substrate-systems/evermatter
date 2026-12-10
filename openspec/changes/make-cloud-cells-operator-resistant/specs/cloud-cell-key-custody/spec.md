@@ -620,6 +620,12 @@ Turning the lock on for any cell SHALL need, in the request for the first tenant
 - **WHEN** the account has a confirmed authenticator app and the request carries no app code, a wrong one, or arrives while the app is locked after failed codes
 - **THEN** the lock stays off
 
+#### Scenario: A sign-in reset waits when the lock turns on
+
+- **WHEN** a sign-in reset is waiting when the lock turns on
+- **THEN** the reset cannot finish while the lock is on, and Home says so
+- **AND** an attempt to finish it cancels it, and Home names the tenant lock as the reason
+
 #### Scenario: Notice of a new lock
 
 - **WHEN** the lock turns on for an existing standard cell
@@ -627,48 +633,86 @@ Turning the lock on for any cell SHALL need, in the request for the first tenant
 
 ### Requirement: An owner with no secret left waits for notice
 
-A re-key, owner export or deletion requested without any secret SHALL run only after a configured wait: 7 days by default, never under 3 days. The wait SHALL start only with a fresh emailed code and a passkey or authenticator-app check when the account holds either. The platform SHALL notify the owner at the start, the end and the use, by email, in Home and in the cell's replies. An unwrap ceremony SHALL cancel the request until it is used.
+A re-key, owner export or deletion of a locked cell without any secret SHALL run only after a wait: 7 days by default, never under 3 days. Starting the wait and using it SHALL each need a fresh emailed code, and a passkey or authenticator-app check when the account holds either. A matured wait SHALL lapse once matured as long as it was waiting. Any unwrap ceremony SHALL cancel a live wait. The platform SHALL notify the owner by email, in Home and in the cell's replies.
 
 #### Scenario: Re-key without a secret after the wait
 
-- **WHEN** the owner of an unlocked cell who lost every unlock method and code requests a re-key, and the wait passes with no unwrap ceremony
+- **WHEN** the owner of an unlocked cell who lost every unlock method and code requests a re-key, and the wait matures with no unwrap ceremony
 - **THEN** the running cell provides the export, the owner's client mints a new root and new codes, and the vault moves to the new cell
 
-#### Scenario: Notice during the wait
+#### Scenario: Notice of a live wait
 
 - **WHEN** a request without a secret starts the wait
-- **THEN** the owner receives an email and a notice in Home at the start and again at the end of the wait
-- **AND** the cell's replies to assistants carry the notice on every request while the wait runs
+- **THEN** the owner receives an email and a notice in Home when the wait starts and again when it matures
+- **AND** the cell's replies to assistants carry the notice on every request while the wait is live
+
+#### Scenario: The notices name the operation
+
+- **WHEN** the platform sends a wait's email, Home notice or reply notice
+- **THEN** the notice names the operation that the wait is for: export, deletion or re-key
 
 #### Scenario: The real owner cancels
 
-- **WHEN** a passkey, password or code unwrap ceremony completes during the wait
-- **THEN** the pending request is cancelled, and the cell keeps its root, wraps and data
+- **WHEN** a passkey, password or code unwrap ceremony completes while the wait is waiting
+- **THEN** the wait is cancelled, and the cell keeps its root, wraps and data
+
+#### Scenario: A cancel needs only the ceremony proof
+
+- **WHEN** the owner of an account with a confirmed authenticator app cancels a live wait with an unwrap ceremony and no app code
+- **THEN** the platform cancels the wait, because a cancel can only stop an operation, never run one
 
 #### Scenario: The reply notice outlasts the use
 
 - **WHEN** an owner's matured wait is used for an export
 - **THEN** the cell's replies carry the notice on every request for the configured hours after the use, 72 by default
 
+#### Scenario: A use before the sweep
+
+- **WHEN** an owner uses a wait after its due time, before the platform's sweep has marked it matured
+- **THEN** the owner receives the use notice only, not a separate matured notice
+
 #### Scenario: A session cookie cannot use a matured wait
 
 - **WHEN** a thief who holds only an owner session cookie tries to use a matured wait to export the vault
 - **THEN** the platform refuses, because using a matured wait needs the start checks again
 
-#### Scenario: A matured wait is used once and lapses
+#### Scenario: A matured wait is used once
 
-- **WHEN** an owner has used a matured wait for one export, or the matured wait has lasted as long as the wait did
+- **WHEN** an owner has used a matured wait for one export
 - **THEN** a further export, deletion or re-key without a secret needs a new wait
+
+#### Scenario: A matured wait lapses after as long as it waited
+
+- **WHEN** a wait that was waiting for 7 days has been matured for 7 more days without a use
+- **THEN** the wait lapses, and an export, deletion or re-key without a secret needs a new wait
 
 #### Scenario: The real owner cancels after maturity
 
 - **WHEN** a passkey, password or code unwrap ceremony completes after the wait has matured and before it is used
-- **THEN** the request is cancelled
+- **THEN** the wait is cancelled
 
-#### Scenario: The cell locks during the wait
+#### Scenario: The cell locks while the wait is live
 
 - **WHEN** the cell locks before the export of a re-key without a secret completes
-- **THEN** the request ends, and the vault cannot be recovered
+- **THEN** the wait ends, and the vault cannot be recovered
+
+#### Scenario: The cell of a live wait is deleted
+
+- **WHEN** the cell of a live wait is deleted
+- **THEN** the wait ends
+- **AND** the owner can start a new wait for a later locked cell
+
+#### Scenario: No live locked cell
+
+- **WHEN** the tenant has no live locked cell, for example after its locked cell was deleted or while it runs a standard cell
+- **THEN** an owner export or deletion needs neither an unwrap ceremony nor a wait, and subscription state does not block either
+- **AND** the platform answers a request to start a wait that no wait is needed
+
+#### Scenario: An owner whose only sign-in factor was a lost passkey
+
+- **WHEN** an owner with no secret left also lost the passkey that was the account's only sign-in factor
+- **THEN** that owner cannot start the wait, because starting it needs a session and a passkey or app check
+- **AND** that owner cannot recover sign-in first, because account recovery needs a code and the sign-in reset cannot start while the lock is on, so the vault is lost
 
 ### Requirement: A locked cell refuses saves and tells the owner
 
