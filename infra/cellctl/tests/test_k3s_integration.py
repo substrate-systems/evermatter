@@ -3942,6 +3942,8 @@ def cellctl_image(k3s: K3sCluster, tmp_path_factory: pytest.TempPathFactory) -> 
         *((CELLCTL_ROOT / name, staged / "cellctl" / name) for name in ("Dockerfile", "pyproject.toml", "uv.lock", "src/cellctl")),
         (REPO_ROOT / "LICENSE", staged / "repository" / "LICENSE"),
         (REPO_ROOT / "infra/key-custodian/src/keycustodian", staged / "repository" / "infra/key-custodian/src/keycustodian"),
+        (REPO_ROOT / "src/evermatter/vocabulary/packs/core/link-providers.yaml",
+         staged / "repository" / "src/evermatter/vocabulary/packs/core/link-providers.yaml"),
     ):
         target.parent.mkdir(parents=True, exist_ok=True)
         if source.is_dir():
