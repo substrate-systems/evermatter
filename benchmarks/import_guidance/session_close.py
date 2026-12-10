@@ -753,7 +753,7 @@ def drive_session(
 def hook_ask(arm: Arm, session_id: str) -> str:
     """The arm's own episode ask for this session, read from the arm's hook script: the Stop hook sends it in live
     closes, so no copy lives here. The key is the one the hook derives from the client and the session id."""
-    path = arm.root / "src" / "evermatter" / "_hooks" / "exomem_capture_nudge.py"
+    path = arm.root / "src" / "evermatter" / "_hooks" / "evermatter_capture_nudge.py"
     spec = importlib.util.spec_from_file_location(f"episode_ask_{arm.label}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

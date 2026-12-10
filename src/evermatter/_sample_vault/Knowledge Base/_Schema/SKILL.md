@@ -1,6 +1,6 @@
 ---
-name: exomem
-description: Minimal public sample schema for exomem smoke tests.
+name: evermatter
+description: Minimal public sample schema for Evermatter smoke tests.
 version: 0.1.1
 ---
 
@@ -8,7 +8,7 @@ version: 0.1.1
 
 This is a deliberately tiny schema stub for the public sample vault. The full
 starter schema ships in `src/evermatter/_scaffold/_Schema/` and is installed by
-`exomem init`.
+`evermatter init`.
 
 The sample vault demonstrates the product layers in miniature:
 

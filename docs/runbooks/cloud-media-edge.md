@@ -18,7 +18,7 @@ canary has served real traffic.
 
 ## Before you start
 
-- The runtime image carries `python -m exomem.media_edge`. The edge runs
+- The runtime image carries `python -m evermatter.media_edge`. The edge runs
   `artifactBroker.image`, so set that value to the reviewed digest. A tag is refused.
 - The control database has Substrate migration `0081_exomem_cloud_media_keys`. It adds
   `media_key_wrapped` and `media_key_version` to `exomem_cloud_cells`, and the grants

@@ -6,10 +6,15 @@ import pytest
 from starlette.testclient import TestClient
 
 from evermatter import server, server_rest, writer_lease
+from evermatter.governance import authorization_request
 
 BEARER = (
     "as1.AQEBAQEBAQEBAQEBAQEBAQ."
     "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI"
+)
+SECOND_BEARER = (
+    "as1.AwMDAwMDAwMDAwMDAwMDAw."
+    "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
 )
 
 
@@ -68,6 +73,68 @@ def test_invalid_header_wins_before_rest_coercion(
         },
     }
     assert "not-a-bearer" not in response.text
+
+
+def test_new_and_legacy_header_names_are_both_read_and_never_both_accepted(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    verified_credentials: list[object] = []
+    real_verify = authorization_request.verify_authorization_context
+
+    def record_verify(*args, **kwargs):
+        verified_credentials.append(kwargs["credential"])
+        return real_verify(*args, **kwargs)
+
+    monkeypatch.setattr(
+        authorization_request, "verify_authorization_context", record_verify
+    )
+    client = _client(vault, monkeypatch)
+
+    # Each name alone delivers its bearer to verification: the server reads both.
+    for header in (
+        "X-Evermatter-Authorization-Session",
+        "X-Exomem-Authorization-Session",
+    ):
+        verified_credentials.clear()
+        response = client.post(
+            "/api/ask_memory",
+            json={"limit": 1},
+            headers={**_headers(), header: "not-a-bearer"},
+        )
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "AUTHORIZATION_SESSION_UNAVAILABLE"
+        assert "not-a-bearer" not in response.text
+
+        verified_credentials.clear()
+        response = client.post(
+            "/api/ask_memory",
+            json={"limit": 1},
+            headers={**_headers(), header: BEARER},
+        )
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "AUTHORIZATION_SESSION_UNAVAILABLE"
+        assert verified_credentials == [BEARER]
+        assert BEARER not in response.text
+
+    # The two names feed one carrier that holds at most one credential, so a
+    # request presenting both is refused before verification, never picked
+    # between — whether the two values differ or carry the same credential.
+    for legacy_value in (SECOND_BEARER, BEARER):
+        verified_credentials.clear()
+        response = client.post(
+            "/api/ask_memory",
+            json={"limit": 1},
+            headers={
+                **_headers(),
+                "X-Evermatter-Authorization-Session": BEARER,
+                "X-Exomem-Authorization-Session": legacy_value,
+            },
+        )
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "AUTHORIZATION_SESSION_UNAVAILABLE"
+        assert verified_credentials == []
+        assert BEARER not in response.text
+        assert SECOND_BEARER not in response.text
 
 
 def test_invalid_header_wins_before_rest_json_parsing(
@@ -164,7 +231,7 @@ def test_rest_openapi_advertises_only_the_protected_header_carrier(
         operation = path["post"]
         assert operation["parameters"] == [
             {
-                "name": "X-Exomem-Authorization-Session",
+                "name": "X-Evermatter-Authorization-Session",
                 "in": "header",
                 "required": False,
                 "description": (

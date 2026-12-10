@@ -13,7 +13,7 @@ The public ingress is a **Cloudflare Tunnel** (`exomem.substratesystems.io`, clo
 Windows service; migrated FROM Tailscale Funnel 2026-06-21 — the funnel throttled
 connector bursts, KB note `kb-mcp-ingress-migrated-to-cloudflare-tunnel-…`). Known
 connection-side patterns: (1) a long-lived claude.ai session's **first MCP call
-after an exomem service restart** can stall minutes in the gateway's MCP-session
+after an Evermatter service restart** can stall minutes in the gateway's MCP-session
 re-establishment while fresh sessions connect instantly — the server log shows
 `Created new transport with session ID` when the delayed call finally lands, and
 the request then executes in normal time; (2) Cloudflare's edge caps a single
@@ -38,10 +38,10 @@ dump only reads state. Signal the worker pid itself: `systemctl kill -s USR1` al
   Note: `evermatter maintain --reconcile` does NOT drain the deferred queue;
   `evermatter index` does.
 - **Test kill-switch env INSIDE the venv python, never in the shell.** Unowned
-  site-packages `.pth` files inject `EXOMEM_*` flags at interpreter startup, so
+  site-packages `.pth` files inject `EVERMATTER_*` flags at interpreter startup, so
   shell/user/machine/NSSM scopes all show them unset while every venv process
   has them. The 5-second test:
-  `<venv>\Scripts\python.exe -c "import os; print(os.environ.get('EXOMEM_DISABLE_GRAPH_SCHEDULING'))"`.
+  `<venv>\Scripts\python.exe -c "import os; print(os.environ.get('EVERMATTER_DISABLE_GRAPH_SCHEDULING'))"`.
   A cell whose graph work is disabled while a durable recovery checkpoint
   exists can never converge, and every write mints a full-index receipt.
 - **Chained builds + "index upsert incomplete" warnings while `graph_sync` is
@@ -53,7 +53,7 @@ dump only reads state. Signal the worker pid itself: `systemctl kill -s USR1` al
 - **Machine-local state lives OUTSIDE the vault** (openspec change
   `relocate-machine-local-state`): the index stores, `.graph-sync*.json`,
   receipts, deferred queue, and due/review projections resolve under
-  `EXOMEM_STATE_ROOT`, else `%LOCALAPPDATA%\exomem\state\<vault-key>` on
+  `EVERMATTER_STATE_ROOT`, else `%LOCALAPPDATA%\exomem\state\<vault-key>` on
   Windows. When inspecting a live cell, read them there — a `.sqlite` or
   `.graph-sync*.json` found under `Knowledge Base/` on a migrated cell is a
   dual-state leftover the doctor `state.placement` section will FAIL on
