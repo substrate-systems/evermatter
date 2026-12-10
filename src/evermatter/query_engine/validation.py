@@ -835,6 +835,67 @@ def normalize_query(
         return ValidationResult(None, (error.finding,))
 
 
+#: The SQL mode's query object (OpenSpec add-governed-sql-queries): ``sql`` holds one statement, or
+#: ``describe`` asks what the statement can read. The statement names its own relations, columns and order,
+#: so every other key of the query object conflicts with it.
+SQL_KEYS = frozenset({"version", "sql", "describe", "mode", "execution_profile"})
+#: What a describe request may name: one relation, or where the previous page of relations ended.
+SQL_DESCRIBE_KEYS = frozenset({"relation", "after"})
+SQL_CONFLICT_REPAIR = "Remove {}: the statement names its own relations, columns and order."
+
+
+@dataclass(frozen=True, slots=True)
+class SqlRequest:
+    statement: str | None
+    #: ``{"relation": name}``, ``{"after": continuation}`` or ``{}``; None for a statement.
+    describe: Mapping[str, str] | None
+    mode: str
+    profile: str
+
+
+def sql_requested(query: Any) -> bool:
+    """Whether a query object asks for the SQL mode: it holds ``sql`` or ``describe``."""
+    return isinstance(query, dict) and ("sql" in query or "describe" in query)
+
+
+def normalize_sql(query: Any) -> SqlRequest | Finding:
+    """The SQL mode's request, or the finding that refuses it; reads no catalogue and no value."""
+    try:
+        _bounded_json(query, "query")
+        if isinstance(query, dict):
+            shaping = sorted(set(query) & (_KEYS - SQL_KEYS))
+            if shaping:
+                _fail("QUERY_ARGUMENT_CONFLICT", shaping[0], "a statement that names its own relations", shaping,
+                      repair=SQL_CONFLICT_REPAIR.format(", ".join(shaping)))
+        raw = _object(query, "", SQL_KEYS, {"version"})
+        if type(raw["version"]) is not int or raw["version"] != 1:
+            _fail("QUERY_VERSION_UNSUPPORTED", "version", "query version 1", {"1"})
+        if "describe" in raw:
+            describe = _object(raw["describe"], "describe", SQL_DESCRIBE_KEYS)
+            allowed = {"version", "describe"}
+            if "relation" in describe:
+                allowed.add("execution_profile")
+            extra = sorted(set(raw) - allowed)
+            if extra:
+                _fail("QUERY_ARGUMENT_CONFLICT", extra[0], "describe alone", extra,
+                      repair=f"Remove {', '.join(extra)} when asking for describe.")
+            if len(describe) > 1:
+                _fail("QUERY_ARGUMENT_CONFLICT", "describe", "one of relation or after", SQL_DESCRIBE_KEYS,
+                      repair="Ask for one relation, or for the next page of relations.")
+            for key, value in describe.items():
+                if not isinstance(value, str) or not value:
+                    _fail("QUERY_VALUE_INVALID", f"describe.{key}", "nonempty text")
+            profile = _choice(raw.get("execution_profile", "interactive"), "execution_profile", PROFILES)
+            return SqlRequest(None, dict(describe), "execute", profile)
+        statement = raw["sql"]
+        if not isinstance(statement, str) or not statement.strip():
+            _fail("QUERY_VALUE_INVALID", "sql", "one SQLite SELECT statement")
+        return SqlRequest(statement, None, _choice(raw.get("mode", "execute"), "mode", MODES),
+                          _choice(raw.get("execution_profile", "interactive"), "execution_profile", PROFILES))
+    except _Invalid as error:
+        return error.finding
+
+
 def normalize_traversal(
     payload: Any,
     *,
