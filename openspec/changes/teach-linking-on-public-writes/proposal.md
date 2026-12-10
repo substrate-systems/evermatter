@@ -25,4 +25,4 @@ This reverses one decision of the archived `capture-identities-at-write-time` ch
 
 - `src/evermatter/semantic_authoring.py` (the shared sentence), `src/evermatter/public_tools.py` (two descriptions), `src/evermatter/capture_sweep.py` (the block's guidance), `_scaffold/_Schema/references/mutation-results.md` and its packaged copies.
 - The listed schema grows by about 390 bytes in total; the schema budget test records it. The block grows by one sentence, only on writes that carry it.
-- Proof: a development round on real models, labelled as a proxy for a hookless chat client (tasks 4.1 and 4.2).
+- Proof: a development round on real models, labelled as a proxy for a hookless chat client (tasks 4.1 and 4.2, and the rerun on the revised wording, task 4.3, before merge).

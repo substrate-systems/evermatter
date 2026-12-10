@@ -143,7 +143,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # save_episode's `about` names the page-ref shape and the refs it refuses, 26 B on 2026-12-09: agents had passed
 # project anchors and map refs there. The total rounds the merged wire up to 10.
 # `create_note.content` and `add_observation.text` carry the one sentence that tells a client with no skill to wikilink
-# each identity a text names and to create the Entity of the one it is about, 194 B each (teach-linking-on-public-writes);
+# each identity a text names and to create the Entity of the one it is about, 191 B each (teach-linking-on-public-writes);
 # the total and the `create_note` and `add_observation` ceilings round the measured wire up to 10.
 TOTAL_BUDGET = 37_630
 
