@@ -31,6 +31,8 @@ if TYPE_CHECKING:
 
 #: The columns that identify and describe a stored page; no view exposes the body.
 META_COLUMNS = "path, revision, sha256, size, mtime_ns, frontmatter_json"
+#: A pinned trusted reader can use the address to open a bounded read of the same page body.
+_TRUSTED_META_COLUMNS = f"{META_COLUMNS}, rowid AS store_rowid"
 #: The covering index that serves them without reading the body.
 META_INDEX = "store_pages_meta"
 #: The floors a page cut is read at (D9), each with the level its view starts at: `find` admission and its ranking
@@ -94,7 +96,7 @@ PUBLIC_VIEWS = frozenset((*_PUBLIC, *_DERIVED))
 #: index that metadata reads use, so they never touch a body.
 TRUSTED_SOURCES = {
     "store_pages": "SELECT * FROM store_pages WHERE path = path",
-    "store_pages_meta": f"SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX} WHERE path = path",
+    "store_pages_meta": f"SELECT {_TRUSTED_META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX} WHERE path = path",
     "page_admission": "SELECT * FROM page_admission WHERE path = path",
     # The id index orders equal ids by rowid. The alias lets a keyed reader resume there.
     "identities": "SELECT *, rowid AS identity_rowid FROM identities WHERE path = path",
@@ -169,7 +171,7 @@ TRUSTED_SOURCES = {
 #: What a trusted name reads on a connection with no views, where a FROM clause names the table itself. A subquery
 #: keeps the index hint and still takes an alias, which SQLite refuses after `INDEXED BY`.
 UNGUARDED_SOURCES = {
-    "store_pages_meta": f"(SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX})",
+    "store_pages_meta": f"(SELECT {_TRUSTED_META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX})",
     # A trusted name that is no table: whole node rows are the table's own columns.
     "graph_node_rows": "graph_nodes",
     "graph_unit_links_by_target": "(SELECT * FROM graph_unit_links INDEXED BY idx_graph_unit_links_target)",

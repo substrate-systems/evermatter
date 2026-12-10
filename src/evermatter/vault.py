@@ -8917,7 +8917,7 @@ class FrontmatterError(ValueError):
 
 
 # PyYAML's safe constructors raise these errors for bad values such as `2026-02-30` or `!!bool maybe`.
-MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError)
+MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError, OverflowError)
 # Catch the loader's index error for an empty tagged integer or recursion error for deeply nested construction here.
 FRONTMATTER_PARSE_ERRORS = (yaml.YAMLError, *MALFORMED_FRONTMATTER_ERRORS, IndexError, RecursionError)
 
@@ -9056,7 +9056,7 @@ def parse_frontmatter(
             ) from error
         fm = {}
     except yaml.YAMLError as error:
-        if strict:
+        if strict or reject_invalid_values:
             raise FrontmatterError(
                 "INVALID_FRONTMATTER", "frontmatter is not valid safe YAML"
             ) from error

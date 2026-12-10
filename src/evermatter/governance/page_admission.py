@@ -65,6 +65,8 @@ def scope_reading(path: str, raw: bytes, page: ParsedPage | None) -> tuple[tuple
 
     if page is None:
         return None, "not_markdown"
+    if not page.frontmatter_valid:
+        return None, "unreadable_frontmatter"
     try:
         # Indexing can recover from invalid values. Admission still needs proof that the raw metadata can be read.
         frontmatter, _, _ = vault.parse_frontmatter(raw.decode("utf-8"), reject_invalid_values=True)

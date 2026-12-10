@@ -412,12 +412,13 @@ def test_normalized_subject_has_a_versioned_stable_format(tmp_path):
     }
 
 
-def test_an_unconstructable_yaml_value_does_not_supply_simple_page_facts(tmp_path):
+@pytest.mark.parametrize("header", ["updated: 2026-02-30", "items: ["], ids=["constructor", "syntax"])
+def test_invalid_yaml_does_not_supply_simple_page_facts(tmp_path, header):
     from evermatter import find_corpus
     from evermatter.governance import page_admission
 
     path = "Knowledge Base/Notes/Example.md"
-    body = b"---\ntitle: An example\nupdated: 2026-02-30\n---\n\nExample.\n"
+    body = f"---\ntitle: An example\n{header}\n---\n\nExample.\n".encode()
     page = find_corpus.parse_page(tmp_path / path, 0, tmp_path, content=body, resolved_relative=path)
 
     assert page is not None and not page.frontmatter_valid
