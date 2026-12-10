@@ -14715,7 +14715,16 @@ def _record_full_marker_dispatch(result: GraphDispatchResult) -> GraphDispatchRe
 
 
 def converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
-    """Converge one observed full marker through a full rebuild."""
+    """Converge one observed full marker through a full rebuild.
+
+    A store-mode vault runs no rebuild (design D9), whichever drain or caller asks: its graph rows live
+    in the store, so the pass could not publish, kept the marker and ran again on each worker start.
+    """
+    from .vault_store import mode
+
+    if mode.store_mode_active(vault_root):
+        # The marker stays: a rollback to file mode needs this rebuild to bring the sidecar current.
+        return _record_full_marker_dispatch(GraphDispatchResult("not_required", "graph_rows_in_store"))
     return _record_full_marker_dispatch(_converge_full_graph_marker(vault_root))
 
 

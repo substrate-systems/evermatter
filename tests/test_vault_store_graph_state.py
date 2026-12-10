@@ -20,7 +20,9 @@ from evermatter import __main__ as cli
 from evermatter import (
     deferred_index,
     doctor,
+    epistemic_graph,
     graph_sync,
+    index_sync,
     lexstore,
     reconcile,
     resource_status,
@@ -208,3 +210,16 @@ def test_a_store_mode_reconcile_plan_names_no_file_mode_graph_lineage(stored):
     assert graph_sync.classify_epoch(stored).kind == "unavailable"
 
     assert reconcile.reconcile(stored, dry_run=True, rebuild_graph=True).plan_id == before
+
+
+def test_the_deferred_index_drain_leaves_a_store_mode_vaults_full_rebuild_marker_for_a_rollback(stored):
+    """Defect (seen 2026-12-10): each worker start of a store-mode vault ran the whole-vault graph rebuild from
+    the deferred-index drain. The rebuild could not publish, so it kept the marker, and the next start ran it
+    again. The marker stays, because a rollback to file mode needs that rebuild."""
+    deferred_index.mark_graph_full_rebuild(stored, generation=1)
+
+    with epistemic_graph.observe_full_marker_dispatches() as dispatches:
+        index_sync.drain_deferred_work(stored)
+
+    assert not any(dispatch.whole_vault_attempted for dispatch in dispatches)
+    assert deferred_index.graph_full_rebuild_pending(stored) == 1
