@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 import time
+import traceback
 import warnings
 
 import pytest
@@ -261,6 +262,9 @@ def test_a_killed_serving_process_leaves_no_spool_file(vault, cloud_images, monk
             monkeypatch.setattr(image_view, "_decode_in_child", decode_with_paused_child)
             _read(vault, path=path, max_side=256)
             code = 0
+        except BaseException:  # noqa: BLE001 - the fork must end through os._exit whatever it raised
+            # The parent sees only the exit status, so a failed read must say why before the fork ends.
+            traceback.print_exc()
         finally:
             os._exit(code)
 

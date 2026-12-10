@@ -971,6 +971,24 @@ print(json.dumps({
 }))
 """
 
+#: Merges each folder spelled two ways that differ only by case into its canonical spelling, with
+#: the product's own merge; prints the counts.
+_PATH_VARIANTS_CHILD = """
+import json, sys
+from pathlib import Path
+from evermatter import path_variants
+root = Path(sys.argv[1])
+preview = path_variants.preview(root)
+merged = {"outcome": "unchanged"}
+if preview.get("apply"):
+    merged = path_variants.apply(
+        root, plan_id=preview["plan_id"], why="merge case-variant folders on a rehearsal copy")
+left = path_variants.preview(root)
+print(json.dumps({key: merged.get(key) for key in ("outcome", "moved_count", "skipped_count")}
+                 | {"splits_before": preview["split_count"], "splits_left": left["split_count"]}))
+"""
+
+
 #: Every stored page and the hash of its stored bytes, to compare with the files after rollback.
 _PAGES_CHILD = """
 import json, sqlite3, sys
@@ -1029,15 +1047,48 @@ async def run_canary(client: Any, cases: Sequence[Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def field_diff(first: Any, second: Any, path: str = "", limit: int = 6) -> list[dict[str, str]]:
+#: How long a phase may wait for its lanes to finish warming. A lane that is still warming then is
+#: recorded in the report rather than waited on: a lane that never settles must not hold the run.
+LANES_WARM_SECONDS = 900.0
+
+
+async def await_lanes_warm(client: Any, cases: Sequence[Any], bound: float) -> dict[str, Any]:
+    """Repeat the search cases until no reply reports a lane still warming, within ``bound`` seconds.
+
+    Some lanes fill their index only while searches run (the dataset-value lane builds a few datasets
+    per request), so a phase measured on a fresh start answers from a partial index. Each phase is
+    measured warm, so that two phases differ only by mode.
+    """
+    searches = [case for case in cases if case.tool == "search_memory"]
+    started, passes = time.monotonic(), 0
+    while searches:
+        passes += 1
+        warming = []
+        for case in searches:
+            # A caller that asks for timings keeps the reply's own `warming` block, which names each lane.
+            # The tool takes the flag only inside `options`, beside the case's own options (its mode).
+            options = {**(case.arguments.get("options") or {}), "include_timings": True}
+            data = await call(client, case.tool, {**case.arguments, "options": options})
+            lanes = ((data or {}).get("warming") or {}).get("components") if isinstance(data, dict) else None
+            if lanes:
+                warming.append({"case": case.id, "lanes": sorted(lanes)})
+        if not warming:
+            break
+        if time.monotonic() - started > bound:
+            return {"passes": passes, "seconds": round(time.monotonic() - started, 1), "still_warming": warming}
+        await asyncio.sleep(1.0)
+    return {"passes": passes, "seconds": round(time.monotonic() - started, 1), "still_warming": []}
+
+
+def field_diff(first: Any, second: Any, path: str = "") -> list[dict[str, str]]:
     """The fields at which two answers differ, with short values."""
     found: list[dict[str, str]] = []
     if isinstance(first, dict) and isinstance(second, dict):
         for key in sorted(set(first) | set(second)):
-            found += field_diff(first.get(key), second.get(key), f"{path}.{key}".lstrip("."), limit)
+            found += field_diff(first.get(key), second.get(key), f"{path}.{key}".lstrip("."))
     elif isinstance(first, list) and isinstance(second, list) and len(first) == len(second):
         for index, (one, two) in enumerate(zip(first, second, strict=True)):
-            found += field_diff(one, two, f"{path}[{index}]", limit)
+            found += field_diff(one, two, f"{path}[{index}]")
     elif isinstance(first, str) and isinstance(second, str):
         if first != second:
             at = next(
@@ -1055,7 +1106,7 @@ def field_diff(first: Any, second: Any, path: str = "", limit: int = 6) -> list[
             )
     elif first != second:
         found.append({"field": path, "first": str(first)[:120], "second": str(second)[:120]})
-    return found[:limit]
+    return found
 
 
 def slim(answers: dict[str, Any]) -> dict[str, Any]:
@@ -1070,17 +1121,25 @@ def slim(answers: dict[str, Any]) -> dict[str, Any]:
 
 
 def compare_canary(first: Sequence[dict[str, Any]], second: Sequence[dict[str, Any]]) -> list[dict]:
-    """Every case whose verdict or answer differs between two runs, with the fields that differ."""
-    return [
-        {
+    """Every case whose verdict or answer differs between two runs, with every field that differs.
+
+    The reply's `notice` (results that may be incomplete) comes first: sorted keys put it after the
+    hits, and the report keeps no answer bodies to read it from later.
+    """
+    found = []
+    for a, b in zip(first, second, strict=True):
+        if {k: v for k, v in a.items() if k != "ms"} == {k: v for k, v in b.items() if k != "ms"}:
+            continue
+        fields = field_diff(a["answer"], b["answer"])
+        fields.sort(key=lambda field: field["field"] != "notice")
+        found.append({
             "case": a["case"],
             "first_outcome": a["outcome"],
             "second_outcome": b["outcome"],
-            "fields": field_diff(a["answer"], b["answer"]),
-        }
-        for a, b in zip(first, second, strict=True)
-        if {k: v for k, v in a.items() if k != "ms"} != {k: v for k, v in b.items() if k != "ms"}
-    ]
+            "differing_fields": len(fields),
+            "fields": fields,
+        })
+    return found
 
 
 def compare_queries(
@@ -1386,6 +1445,7 @@ class Rehearsal:
                 "file_watcher": not args.no_file_watcher,
                 "enrol": not args.skip_enrol and not args.adopt_replica,
                 "adopt_replica": args.adopt_replica,
+                "merge_path_variants": args.merge_path_variants,
                 "canary_cases": len(self.cases),
                 "queries": len(self.queries),
             },
@@ -1422,6 +1482,7 @@ class Rehearsal:
         """The canary cases through a served process, then the query cases (graph on and off)."""
         async with Served(self.rig, label) as served:
             warm = await await_warm(served.client)
+            lanes = await await_lanes_warm(served.client, self.cases, LANES_WARM_SECONDS)
             canary = await run_canary(served.client, self.cases)
             # The same cases again after a pause: an answer that differs only on the first pass
             # after a start belongs to a service that is not yet settled, not to the mode.
@@ -1439,6 +1500,7 @@ class Rehearsal:
         return {
             "start_seconds": served.start_seconds,
             "warm_seconds": warm,
+            "lanes_warm": lanes,
             "served_listening_ports": served.listening,
             "stop": stop,
             "canary": canary,
@@ -1802,6 +1864,20 @@ class Rehearsal:
                     wait_for_lease=True,
                 )
                 entry["detail"] = done.get("status")
+        if args.merge_path_variants:
+            # The migration refuses a vault with folders spelled two ways (CASE_COLLISION), and
+            # names this merge as the remedy; a copy of such a vault cannot rehearse without it.
+            with self.step("merge case-variant folders: path-variants", fatal=True) as entry:
+                # Each move commits on its own, so a vault with thousands of files in its variant
+                # spellings needs the long-step bound, not the helper's default.
+                merged = await asyncio.to_thread(
+                    rig.child, _PATH_VARIANTS_CHILD, None, args.long_step_seconds
+                )
+                entry["detail"] = merged
+                # An emptied spelling the merge could not remove is no split. Any split left fails
+                # this step, though the migration refuses only the pairs that differ by case alone.
+                if merged["splits_left"]:
+                    raise RuntimeError(f"the merge left case splits it could not merge: {merged}")
         with self.step("build the sidecars: exomem maintain --reconcile", fatal=True):
             rig.cli_json(
                 "maintain --reconcile",
@@ -1965,6 +2041,13 @@ class Rehearsal:
             for kind in ("canary", "canary_settled", "queries")
         ]
         failed = [s["step"] for s in self.steps if s["ok"] is False]
+        # A phase measured while a search lane was still warming can differ by warmth, not by mode.
+        # Read from the report itself, so a phase added later cannot be left out of the verdict.
+        warming = [
+            name
+            for name, value in self.report.items()
+            if isinstance(value, dict) and (value.get("lanes_warm") or {}).get("still_warming")
+        ]
         totals = {
             "steps": len(self.steps),
             "steps_failed": len(failed),
@@ -1974,6 +2057,7 @@ class Rehearsal:
             "kills_that_left_work": sum(bool(t["left_work_for_a_person"]) for t in trials),
             "kills_with_a_wrong_state": sum(bool(t["wrong_after_recovery"]) for t in trials),
             "answer_differences": sum(differences),
+            "phases_still_warming": warming,
             **self.coverage(),
             "registry_settled": self.report.get("registry", {}).get("settled"),
         }
@@ -1983,6 +2067,7 @@ class Rehearsal:
             and not totals["kills_that_left_work"]
             and not totals["kills_with_a_wrong_state"]
             and not totals["answer_differences"]
+            and not warming
             and totals["queries_with_hits"]  # equal empty answers prove nothing
             and totals["registry_settled"]
             and totals["kills_run"] == self.args.kills
@@ -2020,6 +2105,7 @@ def summary_markdown(report: dict[str, Any], totals: dict[str, Any]) -> str:
         f"- Kills that left work for a person: {totals['kills_that_left_work']}",
         f"- Kills that left a state that is still wrong: {totals['kills_with_a_wrong_state']}",
         f"- Answer differences between modes on the same bytes: {totals['answer_differences']}",
+        f"- Phases measured while a search lane was still warming: {len(totals['phases_still_warming'])}",
         f"- Answers compared: {totals['canary_cases']} canary cases (read twice; "
         f"{totals['canary_cases_meeting_their_expectation_in_file_mode']} meet their own "
         f"expectation in file mode) and {totals['query_runs']} query runs "
@@ -2367,6 +2453,12 @@ def build_parser() -> argparse.ArgumentParser:
         "not this run (a copy of a vault in store mode, or an earlier run that stopped after "
         "its migrate); release it with `store-mode release` before the file-mode baseline",
     )
+    run.add_argument(
+        "--merge-path-variants",
+        action="store_true",
+        help="before the sidecars, merge each folder spelled two ways that differ only by case, as "
+        "the migration's CASE_COLLISION refusal asks; a copy of such a vault refuses to migrate",
+    )
     run.set_defaults(handler=run_command)
 
     synth = sub.add_parser("synth", help="write a vault of invented pages and case files")
@@ -2392,6 +2484,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         require_linux()
+        # Every directory the run and its children create holds a state root or tokens, and the
+        # product refuses a group- or world-writable runtime state root, so a caller's umask of
+        # 0002 made the sidecar build fail with GRAPH_SYNC_REBUILD_LOCK_UNAVAILABLE.
+        os.umask(0o077)
         return int(args.handler(args))
     except Refusal as refusal:
         print(f"refused: {refusal}", file=sys.stderr)

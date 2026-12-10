@@ -598,6 +598,7 @@ def test_a_cold_keyed_and_unkeyed_save_leave_the_corpus_build_to_startup(stored,
 @pytest.mark.parametrize(("release_route", "detail"), [
     ("snapshot", "compact"), ("open_timeout", "compact"),
     ("started_filter_busy", "compact"), ("started_filter_busy", "legacy"),
+    ("fallback_filter_busy", "compact"),
 ])
 def test_a_served_save_filters_only_once_after_the_store_leaf(
     stored, monkeypatch, release_route, detail
@@ -614,8 +615,10 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
     postfilter = egress.postfilter
     invocations = []
     filters = []
-    filter_busy = release_route == "started_filter_busy"
-    replay_cut = filter_busy and detail == "compact"
+    # The snapshot open fails in these routes, so the reply is filtered on the store thread.
+    fallback = release_route in ("open_timeout", "fallback_filter_busy")
+    filter_busy = release_route in ("started_filter_busy", "fallback_filter_busy")
+    replay_cut = release_route == "started_filter_busy" and detail == "compact"
     # This test checks where the reply is filtered, not how fast the snapshot opens: a slow open or
     # a replica publication landing on the save would send it to the store thread by design.
     monkeypatch.setattr(runtime, "_TERMINAL_SNAPSHOT_OPEN_SECONDS", 1.0)
@@ -649,7 +652,7 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
     monkeypatch.setattr(egress, "postfilter", filter_reply)
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
-        if release_route == "open_timeout":
+        if fallback:
             server = runtime._SERVERS[stored.resolve()]
 
             def refuse_snapshot(*_args, **_kwargs):
@@ -659,7 +662,7 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
             monkeypatch.setattr(server, "read_beside", refuse_snapshot)
         key = {"idempotency_key": "quokka-cut-replay"} if replay_cut else {}
         reply = call(stored, "remember", **QUOKKA, **key, response_detail=detail)
-        if release_route == "started_filter_busy":
+        if filter_busy:
             with get_manager().idempotency._connect(read_only=True) as db:
                 assert db.execute("SELECT reason FROM terminal_withheld WHERE request_id = ?",
                                   (reply["request_id"],)).fetchone() == ("terminal_filter_failed",)
@@ -671,8 +674,8 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
             assert "sync" not in replay, "the leaf stored this save's advice; the replay marked it"
 
     assert invocations == ([True, True] if replay_cut else [True])
-    assert filters == ([False, False] if replay_cut else [release_route == "open_timeout"])
-    if release_route == "started_filter_busy":
+    assert filters == ([False, False] if replay_cut else [fallback])
+    if release_route in ("started_filter_busy", "fallback_filter_busy"):
         assert reply["committed"] is True
         assert reply["request_id"]
         assert reply["withheld"] == {"state": "unavailable", "reason": "terminal_filter_failed"}
@@ -733,7 +736,7 @@ def test_a_restricted_keyed_save_replays_through_the_worker_filter(stored, tmp_p
 
 @pytest.mark.parametrize("taken", [False, True])
 def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
-    stored, monkeypatch, caplog, taken
+    stored, monkeypatch, taken
 ):
     from test_collection_store_s1_gate import _until
 
@@ -796,7 +799,7 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
                 if blocker is not None:
                     blocker.join(5)
 
-        with monkeypatch.context() as queued_terminal, caplog.at_level("WARNING"):
+        with monkeypatch.context() as queued_terminal:
             queued_terminal.setattr(server, "read_write_terminal", after_leaf)
             cut = call(stored, "remember", **arguments)
         assert filter_entered.is_set() is taken
@@ -1717,6 +1720,59 @@ def test_a_started_maintenance_job_answers_with_its_handle_when_the_terminal_rea
         "args": {"mode": maintenance_jobs.MODE_STATUS, "run_id": started["run_id"]},
     }
     assert [job["run_id"] for job in jobs if not job["preview"]] == [started["run_id"]]
+
+
+@pytest.mark.parametrize("failure", ["not_released", "not_released_in_budget", "filter_fault"])
+def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_released(stored, monkeypatch, failure):
+    """Defect: a save whose leaf wrote nothing (the same evidence kept again) answered
+    MUTATION_ACKNOWLEDGEMENT_PENDING "uncertain" when the store could not release its reply, as if
+    it might have committed. Nothing committed, so the caller is told a retry is safe. A filter
+    that fails on such a reply may carry page text in its error, so that reply stays content-free."""
+    from evermatter import save_answer
+    from evermatter.cli_ops import OpError, error_dict
+    from evermatter.governance import egress
+
+    worker_writes(monkeypatch)
+    evidence = {"scope": "northwind-hp7", "category": "notes", "filename": "visit.txt",
+                "content": "The technician replaced the fan on the second visit.\n"}
+    postfilter = egress.postfilter
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    def failing_filter(name, result, root, **kwargs):
+        if name == "preserve_evidence":
+            raise RuntimeError(f"private contents of {result['path']}")
+        return postfilter(name, result, root, **kwargs)
+
+    with store_thread(stored):
+        kept = call(stored, "preserve_evidence", **evidence)
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut, pytest.raises(OpError) as refused:
+            if failure == "not_released_in_budget":
+                # Exercise the injected cutoff even if a loaded host delays ordinary processing.
+                cut.setenv(save_answer.SWITCH, "1")
+                cut.setenv(save_answer.BUDGET_ENV, "15000")
+            if failure != "filter_fault":
+                cut.setattr(server, "read_write_terminal", no_turn_left)
+            else:
+                cut.setattr(egress, "postfilter", failing_filter)
+            call(stored, "preserve_evidence", **evidence)
+        again = call(stored, "preserve_evidence", **evidence)
+
+    assert "duplicate_of" not in kept
+    assert again["duplicate_of"]["path"] == kept["path"]
+    if failure != "filter_fault":
+        assert refused.value.code == "COLLECTION_STORE_BUSY"
+        assert refused.value.details["committed"] is False
+        assert refused.value.details["status"] == "retryable"
+        assert refused.value.details["withheld"] == {"state": "unavailable", "reason": "terminal_read_not_taken"}
+        # Nothing is left to save, so the answer keeps no input that a resend could never settle.
+        assert "kept" not in error_dict(refused.value)
+    else:
+        assert refused.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
+        assert refused.value.details["withheld"] == {"state": "unavailable", "reason": "terminal_filter_failed"}
+        assert "private contents" not in json.dumps(error_dict(refused.value))
 
 
 def test_an_unreflected_observation_stays_pending_in_a_large_collection_after_rebuilds(stored, monkeypatch):

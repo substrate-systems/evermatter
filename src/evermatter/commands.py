@@ -7759,7 +7759,7 @@ def op_activate_context(
     # What the final guard kept of the task context compile found, read for the activation log below.
     from . import context_task as context_task_module
 
-    guard_counts: dict[str, int] = {}
+    guard_counts: dict[str, object] = {}
     activation_scope.callback(context_task_module.GUARD_COUNTS.reset, context_task_module.GUARD_COUNTS.set(guard_counts))
     try:
         from .collection_store import ownership
@@ -11877,9 +11877,17 @@ def op_read_media(
         from . import cloud_cell
 
         if cloud_cell.cloud_mode_enabled() and not _cloud_images_selected():
+            asked = ([path] if path else []) + list(paths or [])
+            # One asked path of shell-safe characters gives the command to run as is. Any other path stays
+            # out of the command, because no quoting parses the same in a POSIX shell and in PowerShell.
+            # The character set is a format check on the path, not a reading of its meaning.
+            single = asked[0] if len(asked) == 1 else None
+            safe = single is not None and re.fullmatch(r"[A-Za-z0-9._/-]+", single) is not None
+            shown = single if safe else "<path>"
+            named = f" (replace `<path>` with `{single}`)" if single is not None and not safe else ""
             raise ValueError(
                 "IMAGE_VIEW_UNAVAILABLE: images are not shown here yet. Download the original with "
-                "`evermatter cloud download -- <path>`, or ask the operator to turn images on."
+                f"`evermatter cloud download -- {shown}`{named}, or ask the operator to turn images on."
             )
         return _show_images(vault_root, path=path, paths=paths, max_side=max_side, region=region)
     if path is None or paths is not None:

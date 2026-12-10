@@ -54,7 +54,9 @@ continuity token (one request to the first credentialed lane, never retried, wit
 credential discovery and the answer both inside `SESSION_CONTEXT_BUDGET_SECONDS`)
 serves the turn-independent map, stance and skills, and only the blocks the session
 does not hold render, under the working set's data header. A timeout, a transport failure, an unusable answer or no lane
-leaves the activation text alone. This mode
+leaves the activation text alone. After two timeouts in a row the fetch pauses (`session=skipped` in the log)
+for one minute, then tries once; each further timeout doubles the pause, up to ten minutes, and any answer
+inside the budget ends the run. This mode
 includes short substantive follow-ups and resumes without the default length
 floor or reminder cooldowns; explicit length overrides, disable, prominence and
 task-control silence still apply. Working-set transport failure
@@ -170,8 +172,13 @@ _WORKING_SET_MODE = "working_set"
 _MCP_MODE = "mcp"
 # What native activation logs about its session-context fetch. `none` is no usable answer inside the budget
 # (no lane, a transport failure, a non-JSON answer or a service that abstained); `timeout` is no answer at
-# all by the deadline, discovery included. The fetcher does not tell the first three apart.
-_SESSION_READY, _SESSION_UNCHANGED, _SESSION_TIMEOUT, _SESSION_NONE = "ready", "unchanged", "timeout", "none"
+# all by the deadline, discovery included. The fetcher does not tell the first three apart. `skipped` is no
+# request at all, because the session's last fetches timed out (`_session_fetch_held_off`).
+_SESSION_READY = "ready"
+_SESSION_UNCHANGED = "unchanged"
+_SESSION_TIMEOUT = "timeout"
+_SESSION_NONE = "none"
+_SESSION_SKIPPED = "skipped"
 _MCP_ACTIVATION_HEAD = (
     "[Evermatter activation] Use the Evermatter context you already hold or that was injected; do not recall again for a subject it covers. If you lack Evermatter's current rules, call read_instructions. When this turn raises a subject from the user's life or work that your context does not cover, call recall_context through Evermatter's own tools in this app before answering, with turn set to the user's request on the first call, then use what it returns. Advice on the user's own case needs that recall; a general question does not. If no Evermatter tools are offered, only an authenticate tool is, or a call fails authorization, Evermatter is disconnected: tell the user nothing is saved and to reconnect it in the app's connector settings."
 )
@@ -311,9 +318,16 @@ CLI_TIMEOUT_SECONDS = 5.0
 INJECT_BUDGET_SECONDS = 8.0
 _MIN_RUNG_SECONDS = 0.5
 # Native activation's session-context fetch runs before every prompt, so it gets a wall budget of its
-# own: far under the packet's, above `_MIN_RUNG_SECONDS`, and enough for a cold empty-turn call
-# (measured 360 ms cold, 50 ms warm on the installed service).
+# own: far under the packet's and above `_MIN_RUNG_SECONDS`. A service whose empty-turn answer takes longer
+# never delivers session context; the back-off below stops each prompt waiting for it.
 SESSION_CONTEXT_BUDGET_SECONDS = 0.8
+# A service that cannot answer inside that budget made every prompt wait it out and get nothing, so a session
+# that timed out twice in a row pauses the fetch, then tries once. The pause starts short and doubles: a service
+# that is only briefly slow (a cold start) reaches the session within a minute or two, while one that stays slow
+# costs one wait per ten minutes once the pause reaches its ceiling.
+SESSION_TIMEOUTS_BEFORE_BACKOFF = 2
+SESSION_FIRST_PAUSE_SECONDS = 60.0
+SESSION_BACKOFF_SECONDS = 600.0
 
 # Local mirror of extract.py::_env_flag's truthy-parse convention. This script
 # deliberately never imports exomem (see module docstring), so the helper is
@@ -2211,6 +2225,50 @@ def _activation_vocabulary_shown_path(session_id: str) -> Path:
     return activation_token_path(_hook_home(), _hook_client(), session_id).with_suffix(
         _state_core().ACTIVATION_VOCABULARY_SHOWN_SUFFIX
     )
+
+
+def _session_timeouts_path(session_id: str) -> Path | None:
+    """Where this session's run of fetch timeouts is kept; `None` beside a checkpoint hook that predates it."""
+    try:
+        return activation_token_path(_hook_home(), _hook_client(), session_id).with_suffix(
+            _state_core().ACTIVATION_SESSION_TIMEOUTS_SUFFIX
+        )
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _read_session_timeouts(path: Path | None) -> tuple[int, float]:
+    """The run of session-context timeouts as (count, epoch second of the last), or (0, 0.0) with none recorded."""
+    if path is None:
+        return 0, 0.0
+    try:
+        count, last = _read_activation_value(path).split()
+        return max(0, int(count)), float(last)
+    except ValueError:
+        return 0, 0.0
+
+
+def _session_fetch_held_off(timeouts: tuple[int, float]) -> bool:
+    """Whether the run holds the fetch back. A last timeout dated in the future (a clock set back) holds nothing."""
+    count, last = timeouts
+    if count < SESSION_TIMEOUTS_BEFORE_BACKOFF:
+        return False
+    doublings = min(count - SESSION_TIMEOUTS_BEFORE_BACKOFF, 8)  # bounds the power; the ceiling applies long before
+    pause = min(SESSION_FIRST_PAUSE_SECONDS * 2**doublings, SESSION_BACKOFF_SECONDS)
+    return 0 <= time.time() - last < pause
+
+
+def _record_session_fetch(path: Path | None, timeouts: tuple[int, float], *, timed_out: bool) -> None:
+    """Extend the run by a timeout, or end it on any other outcome. Never raises."""
+    if path is None:
+        return
+    try:
+        if timed_out:
+            _write_activation_value(path, f"{timeouts[0] + 1} {int(time.time())}")
+        elif timeouts[0]:
+            _state_core().unlink_nudge_file(path)
+    except (AttributeError, OSError, ValueError):
+        pass
 
 
 def _read_map_request_max_chars(session_id: str) -> int | None:
@@ -4657,7 +4715,10 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
     and serves only the turn-independent map, stance and skills, so just the blocks the caller does not hold
     render. That fetch, from credential discovery to the answer, runs on one worker that this function joins
     against `SESSION_CONTEXT_BUDGET_SECONDS`, measured from the start of this call (`_session_context_packet`).
-    A missing lane, a timeout or an unusable answer render nothing.
+    A missing lane, a timeout or an unusable answer render nothing. After `SESSION_TIMEOUTS_BEFORE_BACKOFF`
+    timeouts in a row the call sends no request for `SESSION_FIRST_PAUSE_SECONDS` after the last one, then tries
+    once; each further timeout doubles the pause up to `SESSION_BACKOFF_SECONDS`, and any outcome inside the
+    budget ends the run.
 
     Every state write happens here, on the prompt's thread, from a packet that arrived inside the budget. Both
     modes persist the generations they rendered and the returned continuity token, so the next prompt is served
@@ -4666,6 +4727,12 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
     started = time.monotonic()
     policy_text = ""
     try:
+        timeouts_path, timeouts = None, (0, 0.0)
+        if session_only:
+            timeouts_path = _session_timeouts_path(session_id)
+            timeouts = _read_session_timeouts(timeouts_path)
+            if _session_fetch_held_off(timeouts):
+                return _ContextFetch(False, "none", 0, "", "", False, _SESSION_SKIPPED)
         continuity = _read_activation_token(session_id)
         try:
             generation_path = _activation_map_path(session_id)
@@ -4685,6 +4752,12 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
             deadline = started + SESSION_CONTEXT_BUDGET_SECONDS
             request = (session_id, str(data.get("cwd") or ""), continuity, max_chars, deadline)
             gathered = _bounded(lambda: _session_context_packet(*request), deadline - time.monotonic())
+            # The request's own socket timeout is the budget that remains, so a silent service can end the worker
+            # at the deadline before the join gives up: no packet at or after the deadline is a timeout too.
+            if gathered is not None and gathered[0] is None and time.monotonic() >= deadline:
+                gathered = None
+            # Written here, on the prompt's thread: the worker may still run past the deadline and writes nothing.
+            _record_session_fetch(timeouts_path, timeouts, timed_out=gathered is None)
             packet, lane = gathered if gathered is not None else (None, "none")
         else:
             packet, lane = _gather_packet_with_lane(
