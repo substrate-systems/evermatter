@@ -2441,7 +2441,7 @@ async def reconcile_once(
     observations = _with_lost_nodes(observations, memory, now)
     await _backup_age_alert(cluster, cluster_config, rows, observations, now, memory)
     await _growth_alert(cluster, cluster_config, rows, observations, now, memory)
-    await _cell_health_alerts(cluster, cluster_config, rows, observations, now, memory)
+    readiness_answers = await _cell_health_alerts(cluster, cluster_config, rows, observations, now, memory)
     await _host_alerts(cluster, cluster_config, now, memory)
     await _broker_alerts(cluster, cluster_config, now, memory)
     local_capacity = None
@@ -2664,7 +2664,7 @@ async def reconcile_once(
     await _read_waiting_targets(cluster, observations)
     store_migrations = await _store_migration_pins(cluster, cluster_config, observations, upgrade_candidates)
     if not fleet_unobserved:
-        await _vault_store_census(cluster, non_deleted_rows, observations, now, memory)
+        await _vault_store_census(cluster, non_deleted_rows, observations, now, memory, answers=readiness_answers)
     for row in rows:
         try:
             fast |= await _reconcile_row(
@@ -3158,18 +3158,18 @@ async def _cell_health_alerts(
     observations: dict[str, ClusterObservation],
     now: datetime,
     memory: LoopMemory,
-) -> None:
+) -> dict[str, bytes] | None:
     """Three platform alerts with the observability contract's thresholds: a
     serving cell that stayed unready for pending_operation_warn_seconds
     (cell-unavailable), one whose volume has less than
     pvc_reserved_free_bytes free (cell-disk-low), and one whose recall has
     served an unchanged, lagging catalogue for recall_lag_warn_seconds
     (cell-recall-lagging). The cells go to the log, by id, because the email
-    names none."""
+    names none. Returns the serving cells' readiness answers when the recall read ran this pass, else None."""
 
     thresholds = cluster_config.alert_thresholds
     if thresholds is None:
-        return
+        return None
     _note_cell_health(memory, rows, observations, now)
 
     unavailable = alerts.unavailable_cells(memory.unready_since, now, after=thresholds.unavailable_after)
@@ -3198,7 +3198,8 @@ async def _cell_health_alerts(
     if firing is not None:
         await _deliver_alert(cluster, cluster_config, memory, alerts.DISK_LOW_ALERT, firing, now)
 
-    await _readiness_alerts(cluster, cluster_config, rows, observations, now, memory, after=thresholds.recall_lag_after)
+    return await _readiness_alerts(cluster, cluster_config, rows, observations, now, memory,
+                                   after=thresholds.recall_lag_after)
 
 
 def _readiness_verdicts(
@@ -3235,7 +3236,7 @@ async def _readiness_alerts(
     memory: LoopMemory,
     *,
     after: timedelta,
-) -> None:
+) -> dict[str, bytes] | None:
     """cell-recall-lagging and cell-originals-damaged, from each serving
     cell's readiness answer, read from its health-only port at most once a
     RECALL_LAG_INTERVAL.
@@ -3246,10 +3247,12 @@ async def _readiness_alerts(
     stored originals. An answer that cannot be judged (none, a lag too young,
     or no fixity pass yet) keeps the cell's last definite verdict: it says
     nothing new, and a stalled cell's last verdict is the stall. A cell that
-    leaves service forgets its verdicts. Nothing is read with no receiver to tell."""
+    leaves service forgets its verdicts. Nothing is read with no receiver to tell. Returns this pass's answers,
+    or None when this pass read none."""
 
     if cluster_config.alert_delivery_secret is None:
-        return
+        return None
+    read: dict[str, bytes] | None = None
     if memory.recall_read_at is None or now - memory.recall_read_at >= RECALL_LAG_INTERVAL:
         memory.recall_read_at = now
         serving = {row.cell_id for row in rows if row.desired_state in alerts.SERVING_STATES}
@@ -3268,6 +3271,7 @@ async def _readiness_alerts(
             except Exception as error:  # noqa: BLE001 - every cell then reads as unjudged
                 logger.error("cellctl: %s: no cell readiness could be read: %s", alerts.RECALL_LAG_ALERT,
                              _describe_error(error))
+        read = answers
         verdicts, latest = _readiness_verdicts(
             memory.recall_verdicts, serving, addresses, answers,
             lambda body: cell_readiness.recall_lag_verdict(body, after=after), alerts.RECALL_LAG_ALERT)
@@ -3304,6 +3308,7 @@ async def _readiness_alerts(
     firing = alerts.any_flagged(rows, memory.originals_verdicts)
     if firing is not None:
         await _deliver_alert(cluster, cluster_config, memory, alerts.ORIGINALS_DAMAGED_ALERT, firing, now)
+    return read
 
 
 def _note_cell_health(
@@ -3650,23 +3655,28 @@ VAULT_STORE_READ_INTERVAL = timedelta(minutes=10)
 
 async def _vault_store_census(
     cluster: ClusterGateway, rows: list[CellRow], observations: dict[str, ClusterObservation], now: datetime,
-    memory: LoopMemory,
+    memory: LoopMemory, *, answers: dict[str, bytes] | None = None,
 ) -> None:
     """hosted-tenant-cell: read each serving cell's vault mode and cell-init's last outcome, log each cell whose
     pair changed, and log the count of cells by mode and by outcome whenever it changes. A cell with no ready pod
-    or no answer counts as unread and keeps its last logged pair."""
+    or no answer counts as unread and keeps its last logged pair.
 
-    if memory.vault_store_read_at is not None and now - memory.vault_store_read_at < VAULT_STORE_READ_INTERVAL:
+    ``answers`` are the readiness answers that the recall read took this pass: the census counts them and sends no
+    request of its own. Without them, the census reads the fleet itself at most once a VAULT_STORE_READ_INTERVAL."""
+
+    if answers is None and (memory.vault_store_read_at is not None
+                            and now - memory.vault_store_read_at < VAULT_STORE_READ_INTERVAL):
         return
     memory.vault_store_read_at = now
     serving = [row.cell_id for row in rows if _serving(row)]
     addresses = {cell_id: ip for cell_id in serving if (ip := observations[cell_id].ready_pod_ip)}
-    answers: dict[str, bytes] = {}
-    if addresses:
-        try:
-            answers = await asyncio.to_thread(cluster.read_cell_readiness, addresses)
-        except Exception as error:  # noqa: BLE001 - every cell then counts as unread
-            logger.error("cellctl: no vault store block could be read: %s", _describe_error(error))
+    if answers is None:
+        answers = {}
+        if addresses:
+            try:
+                answers = await asyncio.to_thread(cluster.read_cell_readiness, addresses)
+            except Exception as error:  # noqa: BLE001 - every cell then counts as unread
+                logger.error("cellctl: no vault store block could be read: %s", _describe_error(error))
     read = {cell_id: cell_readiness.vault_store_state(answers[cell_id]) for cell_id in addresses if cell_id in answers}
     for cell_id, state in sorted(read.items()):
         before = memory.vault_store_states.get(cell_id)

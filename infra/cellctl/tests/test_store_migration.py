@@ -165,6 +165,23 @@ async def test_the_census_counts_serving_cells_by_mode_and_last_outcome(caplog: 
     assert caplog.records == []
 
 
+async def test_the_census_counts_the_recall_reads_answers_and_sends_no_request_of_its_own() -> None:
+    """Defect: the census reads every serving cell's readiness a second time in a pass whose recall read already
+    holds the answers."""
+    cluster = FakeClusterGateway()
+    requests: list[dict[str, str]] = []
+    cluster.read_cell_readiness = lambda addresses: requests.append(addresses) or {}
+    rows = [CellRow(cell_id=CELL, tenant_id="00000000-0000-0000-0000-000000000001", storage_gib=10,
+                    rollout_priority=1, desired_state="running", desired_image=None, generation=1)]
+    observations = {CELL: ClusterObservation(ready_pod_ip="10.42.0.9")}
+    memory = reconcile.LoopMemory()
+
+    await reconcile._vault_store_census(cluster, rows, observations, NOW, memory, answers={CELL: readiness("store")})
+
+    assert memory.vault_store_states == {CELL: ("store", "none")}
+    assert requests == []
+
+
 # --- The key -------------------------------------------------------------------------------------------------
 
 
