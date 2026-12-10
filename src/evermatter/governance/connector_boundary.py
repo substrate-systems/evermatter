@@ -9,7 +9,7 @@ import stat
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from .. import activation_manifest, find_corpus, reserved_paths, state_migration, state_paths
@@ -372,7 +372,7 @@ def decide_scopes(root: Path, who: RequestPrincipal, scope_ids, *, compiled: pol
         scope_ids = frozenset(scope_ids)
         current = snapshot(root, compiled)
         denied = current.denied_scopes(who) if current is not None else frozenset()
-        if mutation and (ceiling_refuses(root, who, scope_ids) or capture_refuses(scope_ids, capture)):
+        if mutation and (ceiling_refuses(root, who, scope_ids) or capture_refuses(scope_ids, capture, compiled=compiled)):
             return Decision(policy.DISCLOSURE_MIN)
         return Decision(policy.DISCLOSURE_MIN if denied.intersection(scope_ids) else policy.DISCLOSURE_MAX)
     except UNDECIDED:
@@ -388,12 +388,13 @@ def ceiling_refuses(root: Path, who: RequestPrincipal, scope_ids) -> bool:
     return ceiling is not None and not _writable(ceiling, frozenset(scope_ids))
 
 
-def capture_refuses(scope_ids, capture: frozenset[str] | None) -> bool:
+def capture_refuses(scope_ids, capture: frozenset[str] | None, *, compiled: policy.Policy) -> bool:
     """Whether a capture folder refuses a write to a subject in ``scope_ids``; ``capture`` is its ``capture_membership``.
 
-    A capture page keeps exactly the membership its path gives, whoever writes it.
+    A capture page keeps the placement membership its path gives. Class membership follows the item and can
+    still restrict its disclosure.
     """
-    return capture is not None and frozenset(scope_ids) != capture
+    return capture is not None and frozenset(scope_ids) - compiled.class_scope_ids != capture
 
 
 def capture_membership(root: Path, path: str, compiled: policy.Policy) -> frozenset[str] | None:
@@ -514,7 +515,8 @@ def _permits_denied(root: Path, path: str, denied: frozenset[str], who: RequestP
 def _membership_sets(root: Path, path: str, compiled: policy.Policy,
                      *, content: bytes | None = None, who: RequestPrincipal | None = None,
                      proposed_companion: companions.BoundCompanion | None = None,
-                     artifact_copy: reserved_paths.GenericFileCopy | None = None) -> tuple[frozenset[str], ...]:
+                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
+                     authored: bool = False) -> tuple[frozenset[str], ...]:
     """The scope set of each subject that `path` names; raises when membership cannot be decided."""
     from ..collection_store.preview import bound_writer
 
@@ -540,7 +542,9 @@ def _membership_sets(root: Path, path: str, compiled: policy.Policy,
         page = find_corpus.parse_page(root / path, 0, root, content=raw)
         if page is None:
             raise BoundaryUnavailable()
-        return (membership.evaluate_snapshot(page, compiled, content_hash=hashlib.sha256(raw).hexdigest()),)
+        return (membership.evaluate_snapshot(
+            page, compiled, content_hash=hashlib.sha256(raw).hexdigest(), authored=authored,
+        ),)
     return (membership.evaluate_path_only(root, path, compiled, proposed_companion=proposed_companion,
                                           artifact_copy=artifact_copy).require_classified(),)
 
@@ -628,7 +632,12 @@ def write_ceiling(root: Path, who: RequestPrincipal) -> WriteCeiling | None:
 def _writable(ceiling: WriteCeiling, scopes: frozenset[str]) -> bool:
     """A scope set that is non-empty, inside the writable scopes, and read in full by the writer."""
     who = ceiling.who
-    return (bool(scopes) and scopes <= ceiling.writable and who.resolved and not ceiling.compiled.blocked
+    # Class scopes can restrict the current target's read. Placement comes from the other scopes.
+    classes = scopes & ceiling.compiled.class_scope_ids
+    if classes and ceiling.current is not None and not permits_scopes(ceiling.current.denied_scopes(who), classes):
+        return False
+    placement = scopes - classes
+    return (bool(placement) and placement <= ceiling.writable and who.resolved and not ceiling.compiled.blocked
             and decide(scopes, audience=who.audience_id, purpose=ceiling.purpose,
                        policy=ceiling.compiled).level >= policy.DISCLOSURE_MAX)
 
@@ -648,13 +657,13 @@ def _in_inbox(root: Path, path: str, ceiling: WriteCeiling, *, directory: bool =
         return False
 
 
-def _is_writable_page(root: Path, path: str, ceiling: WriteCeiling) -> bool:
+def _is_writable_page(root: Path, path: str, ceiling: WriteCeiling, *, missing_allowed: bool = False) -> bool:
     """Whether `path` is an existing page that the writer reads in full inside its writable scopes."""
     from ..vault_store import read
 
     try:
         if not read.page_exists(root, path):
-            return False
+            return missing_allowed
         sets = _membership_sets(Path(root), path, ceiling.compiled, who=ceiling.who)
     except _ADMISSION_REFUSALS:
         return False
@@ -664,7 +673,11 @@ def _is_writable_page(root: Path, path: str, ceiling: WriteCeiling) -> bool:
 def _target_admitted(root: Path, path: str, ceiling: WriteCeiling, *, existing: bool, directory: bool = False) -> bool:
     if Path(root) / path == activation_manifest.manifest_path(root) or policy.is_governance_path(path):
         return False
-    return _in_inbox(root, path, ceiling, directory=directory) or (existing and _is_writable_page(root, path, ceiling))
+    inbox = _in_inbox(root, path, ceiling, directory=directory)
+    if inbox and (not existing or directory or not ceiling.compiled.class_scope_ids):
+        return True
+    # An existing inbox page can inherit classes after capture. Recheck them before changing the page.
+    return existing and _is_writable_page(root, path, ceiling, missing_allowed=inbox)
 
 
 def _require_target(
@@ -792,8 +805,8 @@ def _keeps_path_membership(root: Path, path: str, compiled: policy.Policy, **evi
     """Whether the item at `path` has exactly the membership its path alone gives."""
     try:
         sets = _membership_sets(Path(root), path, compiled, **evidence)
-        return bool(sets) and all(
-            scopes == membership.evaluate_path_selectors(Path(root), path, compiled) for scopes in sets)
+        placement = membership.evaluate_path_selectors(Path(root), path, compiled)
+        return bool(sets) and not any(capture_refuses(scopes, placement, compiled=compiled) for scopes in sets)
     except _ADMISSION_REFUSALS:
         return False
 
@@ -807,6 +820,11 @@ def verify_capture_namespaces(root: Path, current: Snapshot) -> None:
 
         instances.verify_legacy_assignment(root, current.vocabulary)
     compiled = policy.load(root)
+    if compiled.class_scope_ids:
+        # A stopped host can prove placement from files even when their stored class lineage is pending.
+        compiled = replace(compiled, fingerprint=f"{compiled.fingerprint}:placement", scopes={
+            key: scope for key, scope in compiled.scopes.items() if not scope.sensitivity
+        })
     for folder in current.capture_paths:
         parent = Path(root)
         for part in PurePosixPath(folder).parts:
@@ -890,15 +908,18 @@ def require_write(
     if ceiling is not None and not scope_exempt and not _target_admitted(root, path, ceiling, existing=True):
         raise refused
     compiled = ceiling.compiled if ceiling is not None else policy.load(root)
+    if content is not None and compiled.class_scope_ids and path.lower().endswith(".md"):
+        _require_owner_removal(root, path, content)
 
-    def admitted(target: str, **evidence) -> bool:
+    def admitted(target: str, *, authored: bool = False, **evidence) -> bool:
         try:
-            sets = _membership_sets(Path(root), target, compiled, who=who, **evidence)
+            sets = _membership_sets(Path(root), target, compiled, who=who, authored=authored, **evidence)
         except _ADMISSION_REFUSALS:
             return False
-        if folder is not None and not all(
-                scopes == membership.evaluate_path_selectors(Path(root), target, compiled) for scopes in sets):
-            return False
+        if folder is not None:
+            placement = membership.evaluate_path_selectors(Path(root), target, compiled)
+            if any(capture_refuses(scopes, placement, compiled=compiled) for scopes in sets):
+                return False
         return bool(sets) and (ceiling is None or scope_exempt or all(_writable(ceiling, scopes) for scopes in sets))
 
     proposed = proposed or {}
@@ -923,8 +944,32 @@ def require_write(
                     raise companions.CompanionClassificationError("descriptor_invalid")
     except (companions.CompanionClassificationError, reserved_paths.ReservedPathLeafError, OSError):
         raise refused from None
-    if not admitted(path, content=content, proposed_companion=companion):
+    if not admitted(path, content=content, proposed_companion=companion,
+                    authored=content is not None and bool(compiled.class_scope_ids)):
         raise refused
+
+
+def _labels(raw: bytes) -> tuple[str, ...]:
+    from .. import sensitivity_classes, vault
+
+    try:
+        frontmatter, _, _ = vault.parse_frontmatter(raw.decode("utf-8"))
+    except (UnicodeDecodeError, vault.FrontmatterError):
+        return ()  # labels that cannot be read cannot be compared; the lineage reads them as unknown
+    return sensitivity_classes.classes_of(frontmatter) if isinstance(frontmatter, dict) else ()
+
+
+def _require_owner_removal(root: Path, path: str, content: bytes) -> None:
+    """Refuse a page write that drops a class label of the stored page, unless the owner writes it."""
+    from .. import sensitivity_classes
+    from ..vault_store import read
+
+    try:
+        stored = read.owned_bytes(Path(root), path)
+    except FileNotFoundError:
+        return  # A new path has no stored labels to remove.
+    if stored is not None:
+        sensitivity_classes.require_owner_removal(root, _labels(stored), _labels(content), item=path)
 
 
 def requirement_relative_path() -> str:

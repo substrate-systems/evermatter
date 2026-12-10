@@ -78,6 +78,8 @@ RELATION_BEHAVIOURS = frozenset(
         "names_assessed_claim",
         "earlier_than_target",
         "later_than_target",
+        # A citing item inherits the cited item's classes (vault_store.sensitivity_lineage).
+        "inherits_sensitivity",
         # The weakest relation for its pages: a menu ranks it after every other option, however
         # often the vault writes it (`relation_options.ranked_options`).
         "fallback",

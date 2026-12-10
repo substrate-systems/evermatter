@@ -410,10 +410,12 @@ def primary_admission(
             projects=tuple(value.lower() for value in find_corpus.all_projects(page.frontmatter)),
             tags=tuple(page.tags), types=(page.page_type.lower(),) if page.page_type is not None else (),
             classes=tuple(str(value).lower() for value in classes) if isinstance(classes, list) else (),
+            sensitivity=(),  # Proposed bytes have no stored lineage. The current primary is bound below.
         ))
+    before_hash = _hash(current_source)
     proposed_hash = _hash(proposed_source)
 
-    def check_primary() -> tuple[policy.Policy, frozenset[str]]:
+    def check_primary() -> tuple[policy.Policy, frozenset[str], tuple[membership.MetadataSubject, ...]]:
         if effective_principal() != who:
             raise target_unavailable()
         # Current and proposed admission must precede a content-staleness result.
@@ -423,8 +425,19 @@ def primary_admission(
         compiled = policy.load(root)
         boundary = connector_boundary.snapshot(root, compiled)
         denied = boundary.denied_scopes(who) if boundary is not None else frozenset()
-        if any(denied.intersection(membership.evaluate_metadata(subject, compiled)) for subject in subjects):
-            raise target_unavailable()
+        admitted_subjects = tuple(subjects)
+        if denied & compiled.class_scope_ids:
+            classes = membership.effective_classes(root, primary_path, compiled, before_hash)
+            admitted_subjects = replace(subjects[0], sensitivity=classes), subjects[1]
+        # With no denied scope, unproven classes cannot affect the primary's admission.
+        if denied:
+            try:
+                blocked = any(denied.intersection(membership.evaluate_metadata(subject, compiled))
+                              for subject in admitted_subjects)
+            except membership.ClassesUnproven:
+                blocked = True
+            if blocked:
+                raise target_unavailable()
         current, _ = vault.read_guarded_text(root, root / primary_path)
         current_hash = _hash(current)
         if current_hash == primary_guard.expected_content_hash:
@@ -432,12 +445,12 @@ def primary_admission(
         elif current_hash != proposed_hash:
             primary_guard.recheck(root)
             raise target_unavailable()
-        return compiled, denied
+        return compiled, denied, admitted_subjects
 
     def prepare() -> Callable[[str], bool]:
         # A census reuses one live Access decision and one primary proof for all its children.
         with state_paths.resolution_scope():
-            compiled, denied = check_primary()
+            compiled, denied, admitted_subjects = check_primary()
             _, indexable = access.indexable_filter(root)
 
         def admit(path: str) -> bool:
@@ -446,7 +459,7 @@ def primary_admission(
                 (indexable is None or indexable(path))
                 and (not denied or all(
                     not denied.intersection(membership.evaluate_metadata_selectors(replace(subject, path=path), compiled))
-                    for subject in subjects
+                    for subject in admitted_subjects
                 ))
             )
 

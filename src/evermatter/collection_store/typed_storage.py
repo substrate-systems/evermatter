@@ -38,7 +38,7 @@ import json
 import math
 import sqlite3
 import struct
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
@@ -602,6 +602,46 @@ def version_values(conn, row_id: int, row_version: int) -> tuple[dict[str, Any],
     if row is None:
         raise TypedStorageError("typed version payload is absent")
     return decode_row(layout, row[1:], connection=conn), row[0]
+
+
+def version_values_batch(
+    conn, versions: Iterable[tuple[int, int]],
+) -> dict[tuple[int, int], dict[str, Any]]:
+    """Read immutable version values once per retained layout, without loading their bodies."""
+    wanted = set(versions)
+    if not wanted:
+        return {}
+    found = {}
+    typed = {}
+    match = "v.row_id = json_extract(w.value, '$[0]') AND v.row_version = json_extract(w.value, '$[1]')"
+    for row_id, version, encoding, cid, generation, raw in conn.execute(
+        "SELECT v.row_id, v.row_version, v.encoding, r.collection_id, v.payload_generation, j.values_json "
+        f"FROM json_each(?) w CROSS JOIN version_identity v ON {match} "
+        "JOIN item_rows r ON r.row_id = v.row_id LEFT JOIN item_versions j "
+        "ON v.encoding = ? AND j.row_id = v.row_id AND j.row_version = v.row_version",
+        (json.dumps(sorted(wanted)), JSON_V1),
+    ):
+        key = (row_id, version)
+        if encoding == JSON_V1:
+            values = json.loads(raw) if raw is not None else None
+            if not isinstance(values, dict):
+                raise TypedStorageError("JSON version values are unavailable")
+            found[key] = values
+        else:
+            typed.setdefault((cid, generation), []).append(key)
+    for (cid, generation), keys in typed.items():
+        layout = version_layout(conn, cid, generation)
+        metadata = shared_metadata(conn, layout)
+        columns = ", ".join(f"v.{column}" for column in (*layout.value_columns, "r"))
+        for row_id, version, *values in conn.execute(
+            f"SELECT v.row_id, v.row_version, {columns} FROM json_each(?) w "  # noqa: S608 - layout fixes identifiers
+            f"CROSS JOIN {layout.version_table} v ON {match}",
+            (json.dumps(keys),),
+        ):
+            found[row_id, version] = decode_row(layout, values, connection=conn, metadata=metadata)
+    if found.keys() != wanted:
+        raise TypedStorageError("immutable version values are incomplete")
+    return found
 
 
 # --- writes -----------------------------------------------------------------

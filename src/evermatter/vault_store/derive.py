@@ -55,6 +55,7 @@ from . import (
     referrer_review,
     relationships,
     resident_catalogue,
+    sensitivity_lineage,
     unit_anchors,
 )
 
@@ -417,6 +418,7 @@ class _Derivation:
         self.scope_sets = self.admission and set(scope_sets.TABLES) <= self.projections
         self._scope_basis: scope_sets.Basis | None = None
         self._scope_basis_read = False
+        self._scope_rows: list[tuple[str, bytes | None, ParsedPage | None]] = []
         # Likewise the prior-path index: the registry pass creates it and derives every page's rows.
         self.priors = tx.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prior_paths'"
@@ -431,10 +433,30 @@ class _Derivation:
         self.fragment_landing = _FragmentLanding(tx, root, self.page_bytes, indexed_names=self.unit_names)
 
     def _replace_scope_set(self, rel: str, raw: bytes | None, page: ParsedPage | None) -> None:
-        """Replace the page's stored scope set, reading the policy and the epoch once for this derivation."""
-        if raw is not None and not self._scope_basis_read:
+        """Hold the page's scope-set row until the lineage step has derived the classes the row reads."""
+        self._scope_rows.append((rel, raw, page))
+
+    def _write_scope_sets(self) -> None:
+        """Replace each held page's stored scope set, reading the policy and the epoch once for this derivation."""
+        rows, self._scope_rows = self._scope_rows, []
+        if any(raw is not None for _, raw, _ in rows) and not self._scope_basis_read:
             self._scope_basis, self._scope_basis_read = scope_sets.current_basis(self.root), True
-        scope_sets.replace_row(self.tx, self.root, rel, raw, page, self._scope_basis)
+        # The row reads the page's effective classes as this transaction has just derived them.
+        with sensitivity_lineage.reading(self.tx):
+            for rel, raw, page in rows:
+                scope_sets.replace_row(self.tx, self.root, rel, raw, page, self._scope_basis)
+
+    def _write_lineage(self) -> None:
+        """The page step: each page's lineage, after the graph rows whose relations it reads."""
+        paths = [*self.written, *self.refreshed, *self.removed]
+        if not paths:
+            return
+
+        def source(rel: str) -> bytes | None:
+            found = self.source(rel)
+            return None if found is None else found[0]
+
+        sensitivity_lineage.derive_pages(self.tx, self.root, paths, source)
 
     def relayout(self) -> object:
         """The relayout record as this transaction sees it, read once per commit."""
@@ -560,6 +582,8 @@ class _Derivation:
         self._write_graph_batch(dependents, graph, charge=linking, require_live=True)
         if self.stamp_unit_links:
             epistemic_graph.stamp_unit_links_generation(self.tx)
+        self._write_lineage()
+        self._write_scope_sets()
         return replace(delta, pending_dependencies=frozenset(self.pending_dependencies),
                        name_lookup_work=self.name_lookup_work)
 

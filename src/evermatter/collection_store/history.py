@@ -388,8 +388,7 @@ def agent_history(writer, manifest):
                                         (row_id, manifest.collection_id)).fetchone()
         if item is None:
             return False
-        subject = next(iter(governance.iter_subjects(writer.connection, manifest.collection_id,
-            writer._operation.logical_vault_id, row_key=item[0], retained=True)), None)
+        subject = next(writer._operation.iter_subjects(manifest.collection_id, row_key=item[0], retained=True), None)
         return subject is not None and writer._operation.decision(subject).level >= 6
 
     for txn in transactions(writer.connection, manifest.collection_id):
@@ -490,10 +489,7 @@ def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None
     manifest = writer._collection_manifest(writer._collection_row(manifest))[0]
     if natural_key is not None:
         item_key = _natural_key_item(writer, manifest, natural_key)
-    from . import governance
-
-    subject = next(iter(governance.iter_subjects(
-        conn, cid, writer._operation.logical_vault_id, row_key=item_key, retained=True)), None)
+    subject = next(writer._operation.iter_subjects(cid, row_key=item_key, retained=True), None)
     if not writer._operation.reads_whole_row(cid, subject):
         raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
     # A retracted row keeps its history, so this lookup reads the table of every row.
@@ -632,7 +628,8 @@ def page_subject(path):
     """Generated history has this canonical metadata, independent of editable file bytes."""
     from ..governance.membership import MetadataSubject
 
-    return MetadataSubject(path, (path,), (), (), (), ())
+    # The page cites nothing of its own: each event it lists is decided by its row's classes (`PageContext._allows`).
+    return MetadataSubject(path, (path,), (), (), (), (), sensitivity=())
 
 
 @dataclass(frozen=True, slots=True)
@@ -694,6 +691,7 @@ class PageContext:
 
     def __init__(self, conn, root, manifest, *, cache=None, through=None):
         from ..governance import membership
+        from ..vault_store import sensitivity_lineage
         from . import governance
 
         self.conn, self.root, self.manifest, self.cache = conn, root, manifest, cache
@@ -711,8 +709,23 @@ class PageContext:
          self.make, raw, version, digest) = governance.subject_factory(conn, manifest.collection_id, "unbound")
         self.manifest_subject = self.make(self.path, None, self.path, "collection", raw, version, digest, "manifest")
         basis = self.manifest_subject.basis
+        # An event shows a row's earlier versions, so it reads the classes they held too (the history companion).
+        self.history_classes = "NULL"
+        self.lineage = None
+        self.lineage_epoch = None
+        # A window keeps decisions that a row's inherited classes made, which move without a row write.
+        if self.policy.class_scope_ids and sensitivity_lineage.owner_tables_present(conn):
+            self.history_classes = sensitivity_lineage.row_classes_sql("i.row_id", "i.row_version", history=True)
+            rows_stamp = sensitivity_lineage.stamp(conn, sensitivity_lineage.ROWS_STAMP + manifest.collection_id)
+            overlay = sensitivity_lineage.overlay(conn, root)
+            # The page is shared by its admitted readers, including when the owner renders it.
+            self.lineage = sensitivity_lineage.Gate(True, overlay)
+            row_keys = tuple(sorted(key for key in overlay.withheld
+                                    if key.startswith((sensitivity_lineage.ROW_KEY, sensitivity_lineage.HISTORY_KEY))))
+            self.lineage_epoch = rows_stamp, overlay.unsettled, row_keys
         self.epoch = (self.path, self.source, self.layout, self.view_mode, version, digest,
-                      basis.type_name, basis.type_version, basis.declaration_hash, basis.default_audience, found.key)
+                      basis.type_name, basis.type_version, basis.declaration_hash, basis.default_audience, found.key,
+                      self.lineage_epoch)
         self.subjects, self.windows, self.reader_sets = OrderedDict(), OrderedDict(), OrderedDict()
         self.unresolved = False
         if cache is not None:
@@ -737,9 +750,10 @@ class PageContext:
         return readers
 
     def _subject(self, row):
+        from ..vault_store import sensitivity_lineage
         from . import governance
 
-        row_id, key, version, digest, view_path, raw = row
+        row_id, key, version, digest, view_path, raw, classes = row
         if row_id in self.subjects:
             self.subjects.move_to_end(row_id)
             return self.subjects[row_id]
@@ -748,7 +762,8 @@ class PageContext:
             raise ValueError("canonical row project differs from its manifest")
         path = self.path if self.view_mode == "summary" else self.source if self.layout == "markdown-log" else view_path
         subject = self.make(governance.row_prefix(self.declared.item_type, self.manifest.collection_id) + key,
-                            row_id, path, self.declared.item_type, raw, version, digest, "row")
+                            row_id, path, self.declared.item_type, raw, version, digest, "row",
+                            classes=sensitivity_lineage.decoded(classes), history=True)
         self.subjects[row_id] = subject
         while len(self.subjects) > 128:
             self.subjects.popitem(last=False)
@@ -760,13 +775,25 @@ class PageContext:
 
         if subject.basis.quarantined:
             return False
+        if self.lineage is not None and subject.basis.domain == "row":
+            if not self.lineage.serves_row(subject.row_id, history=subject.history):
+                self.unresolved = True
+                return False
         metadata = subject.basis.subject
         if historical is not None:
             metadata = replace(metadata, path=historical)
         if not governance.content_available(metadata.path, subject.basis.identity,
                                             self.access, self.access_blocked, self.tombstones):
             return False
-        scopes = self.membership.evaluate_metadata(metadata, self.policy)
+        try:
+            scopes = self.membership.evaluate_metadata(metadata, self.policy)
+        except self.membership.ClassesUnproven:
+            # The page serves every reader, so a row whose classes a class scope cannot place leaves it. A row the
+            # tick has not derived yet marks the window unresolved, so the next row write decides it again; an
+            # unknown class is proven, and a stamp moves when its source changes.
+            if metadata.sensitivity is None:
+                self.unresolved = True
+            return False
         scopes, effective = governance.subject_policy(subject.basis, scopes, self.policy)
         return all(decide(scopes, audience=audience, purpose=purpose, policy=effective,
                           active_grants=self.policy.grants).level >= 6 for audience, purpose in readers)
@@ -794,8 +821,10 @@ class PageContext:
             original = json.loads(txn["legacy_event_json"])
             key = original.get("item_key")
             if key is not None:
-                row = self.conn.execute("SELECT row_id,item_key,row_version,payload_hash,view_path,governance_json "
-                    "FROM item_rows WHERE collection_id=? AND item_key=?", (self.manifest.collection_id, key)).fetchone()
+                row = self.conn.execute(
+                    "SELECT i.row_id,i.item_key,i.row_version,i.payload_hash,i.view_path,i.governance_json,"
+                    f"{self.history_classes} FROM item_rows i WHERE i.collection_id=? AND i.item_key=?",
+                    (self.manifest.collection_id, key)).fetchone()
                 if row is None:
                     self.unresolved = True
                     return None
@@ -825,7 +854,8 @@ class PageContext:
         while batch := list(islice(iterator, 64)):
             effects = {}
             for row in self.conn.execute(
-                "SELECT e.txn_id,i.row_id,i.item_key,i.row_version,i.payload_hash,i.view_path,i.governance_json "
+                "SELECT e.txn_id,i.row_id,i.item_key,i.row_version,i.payload_hash,i.view_path,i.governance_json,"
+                f"{self.history_classes} "
                 "FROM audit_effects e LEFT JOIN item_rows i ON i.row_id=e.row_id "
                 "WHERE e.txn_id IN (SELECT value FROM json_each(?)) ORDER BY e.txn_id,e.ordinal",
                 (json.dumps([txn["txn_id"] for txn in batch]),),

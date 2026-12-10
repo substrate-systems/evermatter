@@ -103,12 +103,22 @@ def replace_row(
     conn.execute("DELETE FROM page_admission WHERE path = ?", (path,))
     if raw is None or ownership.classify(path) is not ownership.Ownership.PAGE:
         return
-    subject = None if page is None else asdict(membership.markdown_subject(page))
+    subject = None if page is None else stored_subject(page)
     conn.execute(
         "INSERT INTO page_admission(path, sha256, facts_version, simple, subject) VALUES (?, ?, ?, ?, ?)",
         (path, hashlib.sha256(raw).hexdigest(), FACTS_VERSION, simple_page(path, raw, page),
          json.dumps(subject, sort_keys=True, separators=(",", ":"))),
     )
+
+
+def stored_subject(page: ParsedPage) -> dict:
+    """The page's own selector facts as the row stores them.
+
+    The classes are derived lineage, which a page's bytes alone do not decide, so a reader adds them.
+    """
+    subject = asdict(membership.markdown_subject(page))
+    del subject["sensitivity"]
+    return subject
 
 
 def derive_files(root: Path, conn: sqlite3.Connection) -> None:
@@ -126,17 +136,17 @@ def derive_files(root: Path, conn: sqlite3.Connection) -> None:
 
 
 #: The subject's fields and which of them hold a flag, read once: a request decodes one subject per page.
-_SUBJECT_FIELDS = frozenset(field.name for field in fields(membership.MarkdownSubject))
+_SUBJECT_FIELDS = frozenset(field.name for field in fields(membership.MarkdownSubject)) - {"sensitivity"}
 _SUBJECT_FLAGS = frozenset(field.name for field in fields(membership.MarkdownSubject) if field.type == "bool")
 
 
-def _subject(raw: str, path: str) -> membership.MarkdownSubject:
+def _subject(raw: str, path: str, classes: tuple[str, ...] | None = None) -> membership.MarkdownSubject:
     value = json.loads(raw)
     if not isinstance(value, dict) or value.keys() != _SUBJECT_FIELDS:
         raise ValueError("incomplete selector facts")
     subject = membership.MarkdownSubject(**{
         key: tuple(item) if isinstance(item, list) else item for key, item in value.items()
-    })
+    }, sensitivity=classes)
     if subject.path != path or not isinstance(subject.path, str):
         raise ValueError("selector facts name another page")
     for name in _SUBJECT_FIELDS - {"path"}:
@@ -149,9 +159,20 @@ def _subject(raw: str, path: str) -> membership.MarkdownSubject:
     return subject
 
 
-def decode_subject(text: str, path: str) -> membership.MarkdownSubject:
-    """The selector facts that a `page_admission` row holds for `path`; `ValueError` or `TypeError` when malformed."""
-    return _subject(text, path)
+def decode_subject(text: str, path: str, classes: tuple[str, ...] | None = None) -> membership.MarkdownSubject:
+    """The selector facts that a `page_admission` row holds for `path`; `ValueError` or `TypeError` when malformed.
+
+    `classes` are the page's effective classes, which the row does not hold; None leaves them unproven.
+    """
+    return _subject(text, path, classes)
+
+
+def _memo_text(text: str, classes: tuple[str, ...] | None) -> str:
+    """The process map's key for one stored subject read with the page's classes; None stands for unproven classes.
+
+    The subject text is compact JSON and holds no newline, so the newline separates the classes unambiguously.
+    """
+    return text if classes == () else f"{text}\n{json.dumps(classes)}"
 
 
 #: Entries kept for each vault's scope sets. The bound sits above the 50,000-page case, so the load target never evicts.
@@ -241,14 +262,20 @@ def _resolve(
     # No lock for the reads: one lookup is atomic, and a map under another header is never read.
     known = held.entries if held is not None and held.header == header else {}
     touched, fresh = [], {}
+    membership.prefetch_classes(root, pending, policy)
     for path, (sha256, text, _size) in pending.items():
-        entry = known.get(text)
+        classes = membership.effective_classes(root, path, policy, sha256)
+        if classes is None:
+            scopes[(path, sha256)] = None  # Classes the store cannot prove withhold the page; nothing is kept.
+            continue
+        key = _memo_text(text, classes)
+        entry = known.get(key)
         if entry is not None and entry[0] == path:  # a row that names another page is no hit
             scopes[(path, sha256)] = entry[1]
-            touched.append(text)
+            touched.append(key)
             continue
         try:
-            subject = _subject(text, path)
+            subject = _subject(text, path, classes)
         except (TypeError, ValueError):
             facts[path] = None  # Malformed derived state cannot supply a visibility proof.
             continue
@@ -257,7 +284,7 @@ def _resolve(
         except membership.MembershipUnresolved:
             found = None  # Unresolved stays unresolved: an empty set would release the page as unscoped.
         scopes[(path, sha256)] = found
-        fresh[text] = (path, found)
+        fresh[key] = (path, found)
     if touched or fresh:
         _remember(root, header, touched, fresh)
 
@@ -266,39 +293,45 @@ def _resolve(
 UNKNOWN = object()
 
 
-def kept_scopes(root: Path, header: tuple, path: str, text: str) -> frozenset[str] | None | object:
+def kept_scopes(
+    root: Path, header: tuple, path: str, text: str, *, classes: tuple[str, ...] | None,
+) -> frozenset[str] | None | object:
     """The scope set that the process map holds for one stored subject under `header`, or `UNKNOWN`.
 
     It evaluates nothing and reads no lookup, so a caller that answers many pages takes each hit at the cost of one
-    dictionary read and pays a lookup scope only for a miss (`subject_scopes`).
+    dictionary read and pays a lookup scope only for a miss (`subject_scopes`). `classes` are the page's proven
+    effective classes, which a class policy reads; None when
+    the store cannot prove them, so a class policy leaves the page unresolved.
     """
     held = _SCOPE_MEMOS.get(str(root))
     if held is not None and held.header == header:
-        entry = held.entries.get(text)
+        entry = held.entries.get(_memo_text(text, classes))
         if entry is not None and entry[0] == path:  # a row that names another page is no hit
             return entry[1]
     return UNKNOWN
 
 
-def subject_scopes(root: Path, policy: Policy, header: tuple, path: str, text: str) -> frozenset[str] | None:
+def subject_scopes(
+    root: Path, policy: Policy, header: tuple, path: str, text: str, *, classes: tuple[str, ...] | None,
+) -> frozenset[str] | None:
     """The scope set of one stored subject, from the process map under `header` or evaluated and kept on a miss.
 
     It reads no request memo, so a worker thread of a request takes it as the request's own thread does.
     None when the subject text is malformed or its membership is unresolved: the caller treats the page as
-    one that no scope set describes.
+    one that no scope set describes. `classes` are the page's proven effective classes.
     """
-    kept = kept_scopes(root, header, path, text)
+    kept = kept_scopes(root, header, path, text, classes=classes)
     if kept is not UNKNOWN:
         return kept  # type: ignore[return-value] - `UNKNOWN` is the only other answer
     try:
-        subject = _subject(text, path)
+        subject = _subject(text, path, classes)
     except (TypeError, ValueError):
         return None
     try:
         found = membership.evaluate_subject(root, subject, policy)
     except membership.MembershipUnresolved:
         found = None  # Unresolved stays unresolved: an empty set would release the page as unscoped.
-    _remember(root, header, [], {text: (path, found)})
+    _remember(root, header, [], {_memo_text(text, classes): (path, found)})
     return found
 
 

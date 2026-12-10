@@ -283,7 +283,13 @@ def committed(writer: CollectionWriter, before: tuple, after: tuple, paths: tupl
         from ..collection_store import runtime
 
         if runtime.on_store_thread(root):
-            return
+            from ..governance import egress, policy
+
+            if not egress.caller_restricted(root) or not policy.load(root).class_scope_ids:
+                return
+            # A filtered reply needs the stored classes for the bytes it just committed. Give its rows one
+            # derivation slice outside the mutation boundary, before egress decides whether it may name them.
+            own = _Own(after[1])
 
     def follow() -> list[object]:
         try:
@@ -506,20 +512,24 @@ def caught_up(still_held_back: Callable[[], bool], seconds: float, *, may_progre
             pause = min(pause * 2, _LOOK_MOST_SECONDS)
 
 
+def over_cap(conn: Connection) -> bool:
+    """Whether more pages wait for derivation than one check of every pending page reads (``UNDERIVED_CAP``)."""
+    waiting = _queue_rows(
+        conn,
+        "SELECT path FROM store_derivation_queue WHERE operation = ? AND attempts < ? LIMIT ?",
+        (DERIVE, ATTEMPTS, UNDERIVED_CAP + 1),
+    )
+    return waiting is not None and len(waiting) > UNDERIVED_CAP
+
+
 def _pending_paths(conn: Connection, paths: Iterable[str] | None, *, failed_only: bool) -> dict[str, int]:
     """The ``derive`` intents that ``underived_parsed`` reads, each path with its ``attempts``, or
     the refusal that it makes."""
     wanted = None if paths is None else list(dict.fromkeys(paths))
     failed = " AND failed_code IS NOT NULL" if failed_only else ""
     if wanted is None or len(wanted) > UNDERIVED_CAP:
-        if not failed_only:
-            waiting = _queue_rows(
-                conn,
-                "SELECT path FROM store_derivation_queue WHERE operation = ? AND attempts < ? LIMIT ?",
-                (DERIVE, ATTEMPTS, UNDERIVED_CAP + 1),
-            )
-            if waiting is not None and len(waiting) > UNDERIVED_CAP:
-                raise read.backlog_too_large()
+        if not failed_only and over_cap(conn):
+            raise read.backlog_too_large()
         rows = _queue_rows(
             conn, f"SELECT path, attempts FROM store_derivation_queue WHERE operation = ?{failed}", (DERIVE,)
         )

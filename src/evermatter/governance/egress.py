@@ -2426,9 +2426,10 @@ def content_admission(vault_root: Path, who: RequestPrincipal) -> AdmittedPredic
     """`content_permits` for one caller, offered to the catalogue for publication.
 
     The verdict of a markdown page that is not RAW-marked is a function of the
-    policy, the connector boundary and the page, so `Admission` names exactly
-    those and the catalogue reuses it until the page row, the policy or the
-    boundary changes.
+    policy, the connector boundary, the page and, under a class policy, the
+    classes the page inherits, so `Admission` names exactly those and the
+    catalogue reuses it until the page row, the policy, the boundary or the
+    lineage stamp changes.
     """
     root = Path(vault_root)
     compiled = policy_module.load(root)
@@ -2440,7 +2441,9 @@ def content_admission(vault_root: Path, who: RequestPrincipal) -> AdmittedPredic
             boundary = connector_boundary.admission_identity(root, who)
         except connector_boundary.BoundaryUnavailable:
             return None
-        return ("content-floor", str(root), compiled.fingerprint, boundary)
+        if (lineage := _lineage_identity(root, compiled)) is None:
+            return None
+        return ("content-floor", str(root), compiled.fingerprint, boundary, *lineage)
 
     def decide(rel_path: str, publish: bool) -> tuple[bool, bool]:
         allowed = content_permits(root, rel_path, who)
@@ -2856,6 +2859,10 @@ def _decide_path(
             scope_ids = membership_module.evaluate_path_only(
                 vault_root, rel_path, policy, artifact_copy=artifact_copy
             ).require_classified()
+        except membership_module.ClassesUnproven:
+            scope_ids = _unproven_classes_scopes(vault_root, who)
+            if scope_ids is None:
+                return None
         except membership_module.MembershipUnresolved:
             return None
     else:
@@ -2873,6 +2880,10 @@ def _decide_path(
                     # Undecodable Markdown retains the ordinary read refusal.
                     return None
                 scope_ids = found
+            except membership_module.ClassesUnproven:
+                scope_ids = _unproven_classes_scopes(vault_root, who)
+                if scope_ids is None:
+                    return None
             except membership_module.MembershipUnresolved:
                 # Same fail-closed signal as the stat failure above: no decision,
                 # so every consumer withholds. Reached on a TOCTOU race — the page
@@ -4431,8 +4442,29 @@ def _release_admission_identity(
         boundary = connector_boundary.admission_identity(root, who)
     except connector_boundary.BoundaryUnavailable:
         return None
+    if (lineage := _lineage_identity(root, policy)) is None:
+        return None
     return ("release", str(root), policy.fingerprint, grants_hash, who.audience_id,
-            purpose, boundary, tombstones)
+            purpose, boundary, tombstones, *lineage)
+
+
+def _lineage_identity(root: Path, policy: Policy) -> tuple | None:
+    """What a published page verdict under `policy` read of inherited classes, for its identity.
+
+    A verdict under a class policy names the pages stamp because classes can spread without a page edit.
+    Until affected pending changes settle, decide paths at the current snapshot before keeping another verdict.
+    """
+    if not policy.class_scope_ids:
+        return ()
+    from ..vault_store import sensitivity_lineage
+
+    stamp = sensitivity_lineage.pages_stamp(root)
+    if stamp is None:
+        return None
+    overlay = sensitivity_lineage.request_gate(root).overlay
+    if overlay.unsettled is not None or overlay.withheld or overlay.linked:
+        return None
+    return (stamp,)
 
 
 def _freeze_identity_value(value: Any) -> Any:
@@ -9770,6 +9802,16 @@ def scope_set_level(basis: ReleaseBasis, scopes: frozenset[str]) -> int:
     ).level
 
 
+def _unproven_classes_scopes(vault_root: Path, who: RequestPrincipal) -> frozenset[str] | None:
+    """The scopes that decide an item whose sensitivity classes the store cannot prove yet, or None to withhold it.
+
+    A caller from whom nothing is withheld reads the item in no scope, as in file mode, where it gets no filter at
+    all; a bound store decides the owner's pages too. Any other caller gets no decision, so every consumer withholds
+    the item.
+    """
+    return None if caller_restricted(vault_root, principal=who) else frozenset()
+
+
 def path_levels(vault_root: Path, basis: ReleaseBasis, rel_paths: Iterable[str]) -> dict[str, int]:
     """The per-path chain's release level of each page for the basis's caller, as `release_walk_filter` decides it.
 
@@ -9778,8 +9820,11 @@ def path_levels(vault_root: Path, basis: ReleaseBasis, rel_paths: Iterable[str])
     """
     root = Path(vault_root)
     levels: dict[str, int] = {}
+    paths = list(rel_paths)
     with release_decision_context(root):
-        for rel_path in rel_paths:
+        # One lineage read for the set; each page's decision then finds its classes in the request memo.
+        membership_module.prefetch_classes(root, paths, basis.policy)
+        for rel_path in paths:
             decision = _decide_path(
                 root, rel_path, policy=basis.policy, principal=basis.who, audience=basis.who.audience_id,
                 purpose=basis.purpose, grants_hash=basis.grants_hash,

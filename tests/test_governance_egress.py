@@ -79,6 +79,18 @@ def write_scope(
     )
 
 
+def write_neutral_class_scope(vault: Path) -> None:
+    scope_id = "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+    target = _gov_dir(vault) / "scopes" / "classification.yaml"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        f"governance_version: 1\nid: {scope_id}\nname: Classification\n"
+        "sensitivity: [health]\ndefault_deny: false\n",
+        encoding="utf-8",
+    )
+    assert scope_id in policy.load(vault).class_scope_ids
+
+
 def write_rule(
     vault: Path,
     *,

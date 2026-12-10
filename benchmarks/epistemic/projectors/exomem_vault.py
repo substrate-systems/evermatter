@@ -80,19 +80,19 @@ TYPE_TO_KIND: Mapping[str, str] = {
 #: fairness evidence, not an extension point for a scenario or provider run.
 KIND_MAPPING_EVIDENCE: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
-        "source": ("src/evermatter/_scaffold/_Schema/references/page-types.md:117",),
-        "research-note": ("src/evermatter/_scaffold/_Schema/references/page-types.md:159",),
-        "insight": ("src/evermatter/_scaffold/_Schema/references/page-types.md:203",),
-        "pattern": ("src/evermatter/_scaffold/_Schema/references/page-types.md:279",),
-        "failure": ("src/evermatter/_scaffold/_Schema/references/page-types.md:241",),
-        "experiment": ("src/evermatter/_scaffold/_Schema/references/page-types.md:375",),
-        "production-log": ("src/evermatter/_scaffold/_Schema/references/page-types.md:510",),
-        "entity": ("src/evermatter/_scaffold/_Schema/references/page-types.md:569",),
+        "source": ("src/evermatter/_scaffold/_Schema/references/page-types.md:124",),
+        "research-note": ("src/evermatter/_scaffold/_Schema/references/page-types.md:166",),
+        "insight": ("src/evermatter/_scaffold/_Schema/references/page-types.md:210",),
+        "pattern": ("src/evermatter/_scaffold/_Schema/references/page-types.md:286",),
+        "failure": ("src/evermatter/_scaffold/_Schema/references/page-types.md:248",),
+        "experiment": ("src/evermatter/_scaffold/_Schema/references/page-types.md:382",),
+        "production-log": ("src/evermatter/_scaffold/_Schema/references/page-types.md:517",),
+        "entity": ("src/evermatter/_scaffold/_Schema/references/page-types.md:576",),
         "entity:decision": (
-            "src/evermatter/_scaffold/_Schema/references/page-types.md:569",
-            "src/evermatter/_scaffold/_Schema/references/page-types.md:639",
+            "src/evermatter/_scaffold/_Schema/references/page-types.md:576",
+            "src/evermatter/_scaffold/_Schema/references/page-types.md:646",
         ),
-        "sources_fallback": ("src/evermatter/_scaffold/_Schema/references/page-types.md:119",),
+        "sources_fallback": ("src/evermatter/_scaffold/_Schema/references/page-types.md:126",),
     }
 )
 
@@ -180,7 +180,7 @@ FIELD_DECLARATIONS: tuple[FieldDeclaration, ...] = (
     FieldDeclaration(
         field="authored_by",
         status="declared",
-        evidence="src/evermatter/_scaffold/_Schema/references/page-types.md:130",
+        evidence="src/evermatter/_scaffold/_Schema/references/page-types.md:137",
     ),
     FieldDeclaration(
         field="locator",
@@ -190,7 +190,7 @@ FIELD_DECLARATIONS: tuple[FieldDeclaration, ...] = (
     FieldDeclaration(
         field="open_question",
         status="declared",
-        evidence="src/evermatter/_scaffold/_Schema/references/page-types.md:192",
+        evidence="src/evermatter/_scaffold/_Schema/references/page-types.md:199",
     ),
     FieldDeclaration(
         field="uncertainty",

@@ -629,8 +629,7 @@ class ReadSession:
     def _manifest(self, collection_id, *, visit_rows=True):
         operation = self._authorization
         try:
-            with closing(governance.iter_subjects(self.connection, collection_id,
-                         operation.logical_vault_id, include_held=False, query_order=True,
+            with closing(operation.iter_subjects(collection_id, include_held=False, query_order=True,
                          batch_size=min(self.limits.fetch_size, 16))) as subjects:
                 subject = next(subjects)
                 operation._load_grants()

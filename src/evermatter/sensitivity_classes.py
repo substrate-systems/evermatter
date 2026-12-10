@@ -24,6 +24,12 @@ PACK = "sensitivity-classes.yaml"
 #: The `sensitivity` frontmatter field, which the `page-fields` pack declares a classify-only pointer.
 FIELD = "sensitivity"
 UNKNOWN_CODE = "SENSITIVITY_CLASS_UNKNOWN"
+#: The refusal of a write by a caller other than the owner that removes a class label under a class policy.
+REMOVAL_CODE = "SENSITIVITY_REMOVAL_OWNER_ONLY"
+#: The class that stands for "this item's classes cannot be read": its own `sensitivity` field does not
+#: parse, holds no list of strings or names an unregistered key. No registry token can equal it, because a
+#: token holds only lowercase letters, digits and hyphens (`registry.token`).
+UNKNOWN = "?unknown"
 #: How a result says where a page's classes came from.
 # nosemgrep: ep-word-set -- The closed `basis` values of the capture result schema, not vocabulary.
 BASIS_DECLARED, BASIS_KIND_DEFAULT, BASIS_COLLECTION_FLOOR, BASIS_NONE = (
@@ -71,6 +77,20 @@ def active_keys(vault_root: Path | None) -> tuple[str, ...]:
 def held_keys(vault_root: Path | None) -> tuple[str, ...]:
     """Every key the registry holds, active or deprecated: the classes a page or row may still carry."""
     return tuple(registry.load(SPEC, vault_root).entries)
+
+
+def policy_keys(vault_root: Path) -> tuple[str, ...]:
+    """The public instance's class keys as an input to compiling its vault policy."""
+    from .collection_store import preview
+    from .governance.principal import owner_local_producer
+    from .vocabulary import instances
+
+    # Registry delivery uses the compiled policy. Read its owned definition as a compiler input instead.
+    with preview.unbound(), owner_local_producer(vault_root, "compile_sensitivity_scopes"):
+        selected = instances.select(vault_root, SPEC)
+        compiled = registry._load_selected(selected, vault_root)
+        instances.recheck_binding(vault_root, selected)
+        return tuple(compiled.entries)
 
 
 def validated(
@@ -162,23 +182,32 @@ def report(vault_root: Path, classification: Classification, *, rel_path: str | 
 def disclosure(vault_root: Path, rel_path: str | None) -> dict[str, Any]:
     """What governs who reads a page now, read from the live governance state.
 
-    Nothing in governance reads a page's class yet, so this never claims a restriction: with no
-    policy every client signed in as the owner reads the page, and with a policy the caller's own
-    ceiling for the page is the policy's answer, whatever the class.
+    With no policy every client signed in as the owner reads the page. With a policy the caller's own ceiling
+    for the page is the policy's answer; a class restricts a page only when a policy scope selects by class.
+    The statement names no scope: scope ids are policy structure, which only the owner inspects.
     """
     from .governance import egress, policy
 
-    if policy.load(Path(vault_root)).empty:
+    loaded = policy.load(Path(vault_root))
+    if loaded.empty:
         return {
             "governance": "off",
             "statement": "Governance is off, so every client signed in as the owner reads this page.",
         }
     level = None if rel_path is None else egress.release_level_for(Path(vault_root), rel_path, record=False)
+    restricts = bool(loaded.class_scope_ids)
     return {
         "governance": "on",
         "your_ceiling": "unknown" if level is None else level,
-        "statement": "Governance is on. The ceiling is yours alone, from the current policy; "
-                     "no rule reads a sensitivity class yet, so the class restricts nothing by itself.",
+        "classes_restrict": restricts,
+        "statement": (
+            "Governance is on. The ceiling is yours alone, from the current policy. The policy selects pages by "
+            "sensitivity class: a page that holds a selected class, or cites a page or record that holds one, "
+            "is withheld from every caller that the policy restricts."
+            if restricts else
+            "Governance is on. The ceiling is yours alone, from the current policy; no policy scope selects "
+            "pages by sensitivity class, so the class restricts nothing by itself."
+        ),
     }
 
 
@@ -203,3 +232,30 @@ def stored_report(
             return None
     classes = classes_of(frontmatter)
     return report(vault_root, Classification(classes, BASIS_DECLARED if classes else BASIS_NONE), rel_path=rel_path)
+
+
+def require_owner_removal(
+    vault_root: Path, before: Iterable[object], after: Iterable[object], *, item: str,
+) -> None:
+    """Refuse a write that removes a class label, under a class policy, by any caller but the owner (question 2).
+
+    `before` holds the classes that the stored item names itself and `after` those that the write proposes. A
+    removal lifts a restriction from the item and its citers, so only the owner principal may make it; any
+    caller may still add a label. With no class scope in the policy, any writer may remove one.
+    """
+    from .governance import policy, raw_protection
+    from .governance.principal import effective_principal
+
+    removed = sorted(
+        {registry.token(key) for key in before if isinstance(key, str)}
+        - {registry.token(key) for key in after if isinstance(key, str)} - {""}
+    )
+    if not removed or not policy.load(Path(vault_root)).class_scope_ids:
+        return
+    if raw_protection.is_owner(effective_principal()):
+        return
+    raise SensitivityError(
+        REMOVAL_CODE,
+        f"this write removes the sensitivity class {', '.join(removed)} from {item}. Under the current policy only "
+        "the vault owner may remove a class label; keep the label, or ask the owner to remove it",
+    )

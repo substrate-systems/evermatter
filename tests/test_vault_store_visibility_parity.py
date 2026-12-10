@@ -23,7 +23,14 @@ from types import SimpleNamespace
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_vault_store_graph_readers import CLAIM, LAMP, SECRET, TIDE, write_pages
+from test_vault_store_graph_readers import (
+    CLAIM,
+    LAMP,
+    SECRET,
+    TIDE,
+    record_store_reads,
+    write_pages,
+)
 from test_vault_store_migration import (  # noqa: F401
     ALPHA,
     BETA,
@@ -39,6 +46,7 @@ from test_vault_store_read_surface import (
     clear_reader_caches,
     comparable,
     prepare_sample,
+    store_read_violations,
     validation_clock,  # noqa: F401
 )
 from test_vault_store_readers import EXTERNAL
@@ -53,7 +61,7 @@ from evermatter.governance import (
     raw_protection,
 )
 from evermatter.governance.principal import request_scope
-from evermatter.vault_store import derivation, read, rederive, write
+from evermatter.vault_store import derivation, ownership, read, rederive, sensitivity_lineage, write
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -66,6 +74,112 @@ DIFFERENCES: dict[str, tuple[tuple[tuple[str, ...], ...], str]] = {
     "coordination_status": ((("vault_store", "revision"),), COMMIT_COUNTER),
     "viewer_map": ((("snapshot", "generation"),), COMMIT_COUNTER),
 }
+
+
+#: The lineage layout's reads that refuse the external caller, by the code of the refusal or unavailability that
+#: they answer: an owner-only read, a write, or a sample that names nothing the read can find. Such a read holds no
+#: released answer, so its parity proves only that the refusal names no withheld page. A read that starts or stops
+#: refusing fails here.
+LINEAGE_REFUSALS: dict[str, str] = {
+    # This harness binds no store runtime, so a Records read decides the collection's manifest path as a page. That
+    # path is no store page and holds no lineage, so a class policy withholds it. A request that the service routes
+    # binds the runtime and decides through the collection's governance instead (`test_sensitivity_lineage`).
+    **dict.fromkeys((
+        "maintain_memory:structured-files", "plan_memory:history", "plan_memory:query", "plan_memory:validate",
+        "record_memory:history", "record_memory:import:preview", "record_memory:import:status",
+        "record_memory:inspect", "record_memory:query", "record_memory:validate",
+    ), "COLLECTION_NOT_FOUND"),
+    **dict.fromkeys(("adoption_studio:status", "adoption_studio:work-item"), "RUN_NOT_FOUND"),
+    **dict.fromkeys((
+        "audit", "connect_memory:suggest-relations", "maintain_memory:audit", "maintain_memory:backfill-ids",
+        "maintain_memory:fix", "maintain_memory:path-variants", "maintain_memory:reconcile",
+        "maintain_memory:rewrite-identity", "maintain_memory:rollback-identity", "review_memory:audit",
+        "review_memory:relation-queue", "schema_memory:census", "schema_memory:diff", "schema_memory:infer", "schema_memory:preview-binding", "suggest_relations",
+    ), "audience_restricted"),
+    **dict.fromkeys((
+        "edit_memory", "manage_memory_file:append", "manage_memory_file:classify", "manage_memory_file:create",
+        "manage_memory_file:move", "manage_memory_file:propose-reclassification", "observe_memory:assess",
+        "observe_memory:supersede", "observe_memory:validate", "remember", "replace_memory",
+    ), "WRITE_REFUSED"),
+    **dict.fromkeys((
+        "episode_memory:candidates", "episode_memory:coverage", "episode_memory:inspect", "episode_memory:material",
+    ), "EPISODE_NOT_FOUND"),
+    **dict.fromkeys(("get_video_frames", "read_media"), "NOT_A_VIDEO"),
+    **dict.fromkeys(("govern_memory:vocabulary-request", "govern_memory:vocabulary-status"),
+                    "VOCABULARY_AUTHORITY_UNAVAILABLE"),
+    **dict.fromkeys(("inspect_capture_erasure_policy", "inspect_captured_sources"), "SOURCE_IDENTITY_FORBIDDEN"),
+    **dict.fromkeys((
+        "maintain_memory:capture-metadata", "maintain_memory:convert-originals", "maintain_memory:maintenance-job",
+        "maintain_memory:markdown-originals",
+    ), "MAINTENANCE_OWNER_REQUIRED"),
+    **dict.fromkeys((
+        "maintain_memory:collections-cutover", "maintain_memory:collections-store",
+        "maintain_memory:collections-store-adopt-local", "maintain_memory:collections-store-export",
+    ), "COLLECTION_STORE_OWNER_REQUIRED"),
+    **dict.fromkeys(("maintain_memory:curation:preview", "maintain_memory:curation:status"), "CURATION_RUN_NOT_FOUND"),
+    "manage_faces:status": "FACES_OWNER_ONLY",
+    "observe_transfer": "CLOUD_GATEWAY_REQUIRED",
+    "review_memory:procedure_approvals": "APPROVE_PROCEDURE_OWNER_ONLY",
+    "review_memory:queued-write": "QUEUED_WRITE_OWNER_ONLY",
+    "served_context": "owner_required",
+}
+
+#: The lineage layout's reads whose answer to the external caller holds content that names no page, by what that
+#: content is. Every read in neither table must name a released page.
+LINEAGE_NO_PAGE: dict[str, str] = {
+    "bootstrap": "the caller's capabilities and protocol",
+    "browse_memory": "the folders at the top of the browsed tree",
+    "configure_memory:inspect": "the configuration of the coding context",
+    "connect_memory:resolve-entity": "no match: the sample vault holds no entity page",
+    "connect_memory:suggest-links": "no suggestion: the sample's page links nothing that a suggestion could add",
+    "coordination_status": "the coordinator's state",
+    "evolution": "no timeline: the sample vault holds no dated revisions",
+    "govern_memory:explain": "the ceiling of one released path, which the answer does not repeat",
+    "govern_memory:list": "the caller's empty view of the governance documents",
+    "govern_memory:simulate": "the counts of the simulated paths",
+    "inspect_source_url": "the state of a URL that no Source holds",
+    "list_trash": "the trash, which holds nothing",
+    "manage_memory_file:trash-list": "the trash, which holds nothing",
+    "memory_settings": "the settings",
+    "plan_memory:inspect": "the planning inventory",
+    "process_media:status": "the media workers' status",
+    "query_data": "the rows of a CSV dataset",
+    "query_dataset": "the rows of a CSV dataset",
+    "record_memory:describe": "the Records contract",
+    "record_memory:find_title": "that the collection has no exact-title lookup",
+    "review_memory:adoption": "no adoption run",
+    "review_memory:dispositions": "the review dispositions",
+    "review_memory:evolution": "no timeline: the sample vault holds no dated revisions",
+    "review_memory:held": "that nothing is held",
+    "review_memory:plan-progress": "the progress of no bound plan",
+    "review_memory:stale": "no stale item",
+    "review_memory:upkeep": "that the upkeep worker is off",
+    "review_memory:vocabulary": "no vocabulary work item",
+    "review_memory:write-advisory-result": "a pending advisory",
+    "schema_memory:history": "the version history of a schema subject",
+    "schema_memory:inspect": "a schema subject",
+    "schema_memory:inventory": "the workflow contracts, of which there are none",
+    "schema_memory:preview": "a proposed workflow contract",
+    "schema_memory:propose": "the findings of a proposed registry",
+    "schema_memory:propose-relation": "a proposed relation",
+    "schema_memory:resolve": "the resolution protocol",
+    "schema_memory:resolve-entity-type": "the core entity vocabulary",
+    "schema_memory:validate": "the findings of a registry",
+    "suggest_links": "no suggestion: the sample's page links nothing that a suggestion could add",
+    "transfer_artifact:download": "a binary artifact's error",
+    "transfer_artifact:status": "that the transfer was not found",
+}
+
+
+def refusal_code(answer):
+    """The code of a refusal (`answer` caught an exception) or of an unavailability; None for content."""
+    if not isinstance(answer, dict):
+        return None
+    if "refusal" in answer:
+        reason = answer["reason"]
+        # An `OpError` carries its envelope as JSON; every other refusal reads `CODE: message`.
+        return json.loads(reason)["code"] if reason.startswith("{") else reason.partition(":")[0]
+    return answer.get("reason") if answer.get("available") is False else None
 
 
 def without(answer, fields):
@@ -301,12 +415,55 @@ def test_raw_duplicate_owners_share_authority_without_sharing_a_verdict(tmp_path
     ]
 
 
+#: The lineage layout: a page labelled with a class that the policy selects, and notes that cite it one, two and
+#: three hops away through inheriting relations. None of them carries a tag or a path that a scope selects, so
+#: only lineage withholds the citers.
+LINEAGE_PAGES = {
+    "Knowledge Base/Notes/Clinic Visit.md": (
+        "---\ntitle: Clinic Visit\ntype: note\nsensitivity: [Health]\n---\n\nThe lighthouse lantern keeper's visit.\n"
+    ),
+    "Knowledge Base/Notes/Visit Summary.md": (
+        '---\ntitle: Visit Summary\ntype: note\nsources: ["[[Clinic Visit]]"]\n---\n\n'
+        "The lighthouse lantern keeper rested, as [[Lantern Claim]] describes.\n"
+    ),
+    "Knowledge Base/Notes/Visit Digest.md": (
+        "---\ntitle: Visit Digest\ntype: note\n---\n\nThe lighthouse lantern keeper's digest.\n\n"
+        "## Relations\n\n- refines [[Notes/Visit Summary]]\n"
+    ),
+    "Knowledge Base/Notes/Visit Review.md": (
+        '---\ntitle: Visit Review\ntype: note\nevidence: ["[[Visit Digest]]"]\n---\n\nA lighthouse lantern review.\n'
+    ),
+}
+
+
+def settle_lineage(root):
+    """Run the store thread's lineage ticks until nothing is due. A Records row's classes stay unproven until a tick
+    derives them, so a restricted Records read refuses the whole collection before then."""
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+        bound = CollectionWriter(root, handle)
+        for _ in range(60):
+            if sensitivity_lineage.settle(root, bound) != rederive.ADVANCED:
+                return
+    raise AssertionError("lineage still had work due after 60 ticks")
+
+
+def select_by_class(root):
+    """Replace the sample's scope selector with one that selects the `health` class, once the vault is in store
+    mode: a class selector compiles only there."""
+    scope = root / "Knowledge Base" / "_Governance" / "scopes" / "secret.yaml"
+    scope.write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Secret\nsensitivity: [\"health\"]\n"
+    )
+
+
 @pytest.mark.parametrize("sample", sorted(READ_INVOCATIONS))
-@pytest.mark.parametrize("layout", ["homonym", "most-withheld"])
+@pytest.mark.parametrize("layout", ["homonym", "most-withheld", "lineage"])
 def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault, monkeypatch, request, sample, layout):  # noqa: F811
     """A withheld page reaches a filtering caller by name, title, count, rank or link resolution."""
     assert sample in SAMPLES, f"registered read invocation {sample} has no sample"
     hidden = {}
+    if layout == "lineage":
+        write_pages(vault, LINEAGE_PAGES)
     if layout == "most-withheld":
         # prepare_sample's path and tag policies both withhold these matches from the same caller.
         hidden = {
@@ -322,12 +479,21 @@ def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault
         # A depth cap still counts the visible child folders it omits.
         arguments["max_depth"] = 0
     assert migrate_apply(vault) == 0
+    if layout == "lineage":
+        select_by_class(vault)
+        settle_lineage(vault)
+        with closing(connection.open_reader(connection.store_path(vault), governed=False)) as reader:
+            assert sensitivity_lineage.unsettled(reader, None) is None, "an empty answer must not pass for a settled one"
     titles, named = page_titles(vault)
     withheld = {path: title for path, title in titles.items() if path not in named}
     homonym = "Knowledge Base/Notes/Hidden/Tide.md"
-    assert {SECRET, homonym, *hidden} <= withheld.keys()
+    if layout == "lineage":
+        assert set(LINEAGE_PAGES) <= withheld.keys()
+        assert SECRET in named, "only lineage withholds a page in this layout"
+    else:
+        assert {SECRET, homonym, *hidden} <= withheld.keys()
+        assert titles[homonym] == titles[TIDE]
     assert {ALPHA, BETA, CLAIM, LAMP, SOURCE, TIDE} <= named
-    assert titles[homonym] == titles[TIDE]
 
     # Keep overlay inputs intact so deletion cannot change the policy or schema that each reader uses.
     eligible = {path for path in titles if not rederive.is_overlay_source(vault, path)}
@@ -335,12 +501,29 @@ def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault
     assert (len(content) > len(eligible) / 2) is (layout == "most-withheld")
     names = canaries(withheld, {titles[path] for path in named if titles[path]})
 
-    full = external_answer(command, vault, arguments, source_schema)
+    if layout == "lineage":
+        # Use the same read-surface instrument on the lineage answer and the equality run.
+        clear_reader_caches(vault)
+        page_paths = {path for path in titles if ownership.classify(path) is ownership.Ownership.PAGE}
+        with request_scope(EXTERNAL), record_store_reads(vault, monkeypatch, page_paths=page_paths) as events:
+            full = comparable(answer(command, vault, arguments, source_schema, store=True))
+        assert not store_read_violations(events), events
+    else:
+        full = external_answer(command, vault, arguments, source_schema)
     assert not isinstance(full, dict) or "exception" not in full, full
     text = json.dumps(full, sort_keys=True)
     assert not sorted(name for name in names if name in text), f"the answer names a withheld page: {text}"
+    if layout == "lineage":
+        # An answer that names no released page would equal itself with the withheld pages removed, and prove nothing.
+        released = {name for path in named for name in (path, path.removeprefix("Knowledge Base/"), titles[path])
+                    if name}
+        assert refusal_code(full) == LINEAGE_REFUSALS.get(sample), full
+        if sample not in LINEAGE_REFUSALS and sample not in LINEAGE_NO_PAGE:
+            assert sorted(name for name in released if name in text), f"the answer names no released page: {text}"
 
     delete_pages(vault, content)
+    if layout == "lineage":
+        settle_lineage(vault)
     with closing(connection.open_reader(connection.store_path(vault), governed=False)) as reader:
         assert not reader.execute(
             f"SELECT 1 FROM store_pages WHERE path IN ({','.join('?' for _ in content)})", sorted(content),

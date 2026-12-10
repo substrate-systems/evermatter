@@ -31,7 +31,7 @@ from sqlite3 import Connection
 from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
 from ..governance import scope_sets
 from ..kbdir import managed_join
-from . import block_names, derive, mode, name_mention_pass, referrer_review
+from . import block_names, derive, mode, name_mention_pass, referrer_review, sensitivity_lineage
 
 _log = logging.getLogger(__name__)
 
@@ -75,7 +75,8 @@ BLOCK_CONFLICTS_OWNER_VERSION = 10
 SCOPE_SETS_OWNER_VERSION = 11
 NAME_MENTIONS_OWNER_VERSION = 12
 CANONICITY_OWNER_VERSION = 13
-OWNER_SCHEMA_VERSION = CANONICITY_OWNER_VERSION
+SENSITIVITY_LINEAGE_OWNER_VERSION = 14
+OWNER_SCHEMA_VERSION = SENSITIVITY_LINEAGE_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (
@@ -420,12 +421,18 @@ def settle(root: Path, writer) -> str:
             if overlay is not None and _revision(overlay[0]) is None:
                 # Every page reflects the overlay at ``target``, so it replaces the damaged record.
                 _set(tx, OVERLAY_REVISION, str(target))
+                overlay = (str(target),)
+            caught_up = overlay is None or (_revision(overlay[0]) or 0) <= target
             if registry.owner_schema_behind:
                 # The pass has derived every page under this generation, so the lexical stamp may say so.
                 lexstore.stamp_catalogue_schema(tx)
                 _set(tx, OWNER_SCHEMA, str(OWNER_SCHEMA_VERSION))
                 epistemic_graph.stamp_unit_links_generation(tx)
             _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
+            if caught_up:
+                # Every page derived its lineage under today's registry, so lineage is settled for its claim rules.
+                # A change that arrived during the pass leaves early pages on older rules, and the next pass settles it.
+                sensitivity_lineage.mark_ready(tx, sensitivity_lineage.claim_rules(root).digest())
             tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
             return DONE
         _set(tx, PASS, json.dumps({"target": target, "after": paths[-1], **_generation()}))
@@ -451,9 +458,14 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     if created.keys() & {
         "page_admission", "prior_paths", "graph_unit_links", canonicity.TABLE,
         block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, *scope_sets.TABLES,
+        *sensitivity_lineage.TABLES,
     }:
         # Earlier batches wrote no rows for a new table, so the cursor cannot skip those pages.
         tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
+    if "sensitivity_items" in created:
+        # The page pass derives page lineage. The following store-thread ticks derive binaries and Records rows.
+        sensitivity_lineage.owe_every_binary(tx)
+        sensitivity_lineage.owe_every_row(tx)
     if "inbound_links" in created:
         held = frozenset(row[0] for row in tx.execute("SELECT path FROM store_pages"))
         vault.derive_inbound_rows(root, tx, include=lambda rel: rel not in held)

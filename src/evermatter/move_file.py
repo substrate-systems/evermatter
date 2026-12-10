@@ -667,7 +667,7 @@ def iter_inbound_rewrites(
         and pointer_write.identity_at(vault_root, old_rel) is not None
     )
     # The moved page's readers are decided by the frontmatter it will have, not the one it has.
-    withholds = _name_withholder(vault_root, old_rel, new_rel, moved_text) if pages else None
+    withholds = _name_withholder(vault_root, old_rel, new_rel, moved_text, pages) if pages else None
     for rel in pages:
         if check is not None:
             check()
@@ -758,7 +758,7 @@ def iter_inbound_rewrites(
 
 
 def _name_withholder(
-    vault_root: Path, old_rel: str, new_rel: str, moved_text: str | None
+    vault_root: Path, old_rel: str, new_rel: str, moved_text: str | None, linking: list[str],
 ) -> Callable[[str, str], bool] | None:
     """Which linking pages keep their old link, so the moved page's new name reaches no reader that may not
     read the moved page at its new path (`name_disclosure.withholder`)."""
@@ -772,7 +772,8 @@ def _name_withholder(
             # Unreadable frontmatter may hide the selectors that withhold the page; judge it unknown.
             with suppress(FrontmatterError):
                 frontmatter = parse_frontmatter(moved_text, strict=True)[0]
-    return name_disclosure.withholder(vault_root, new_rel, frontmatter)
+    # The moved item keeps its stored classes, which the store holds under its old path until the move derives.
+    return name_disclosure.withholder(vault_root, new_rel, frontmatter, classes_at=old_rel, linking=linking)
 
 
 def move_file(

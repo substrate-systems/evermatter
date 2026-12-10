@@ -189,12 +189,20 @@ class CollectionWriter:
     def _precommit(self, manifest):
         if self._publication is not None:
             self._publication.precommits[manifest.collection_id] = manifest
-        self._operation.require_collection(manifest.collection_id, refresh=True)
+        self._recheck_publication(manifest.collection_id)
+
+    def _recheck_publication(self, cid):
+        from ..governance import egress
+        from ..vault_store import sensitivity_lineage
+
+        if self._operation.policy.class_scope_ids and egress.caller_restricted(self.root, principal=self._operation.who):
+            sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
+        self._operation.require_collection(cid, refresh=True)
 
     def _publication_refused(self, cid):
         """Whether the write authorization refuses this collection: the check ``_precommit`` ends a publication on."""
         try:
-            self._operation.require_collection(cid, refresh=True)
+            self._recheck_publication(cid)
         except collections.CollectionError as error:
             if error.code != "COLLECTION_NOT_FOUND":
                 raise
@@ -429,8 +437,7 @@ class CollectionWriter:
         Only a reader of the whole row gets the body, as only such a reader got the item file. Call
         it inside ``read_collection``, after the row itself was released.
         """
-        subject = next(iter(governance.iter_subjects(
-            self.connection, cid, self._operation.logical_vault_id, row_key=key)), None)
+        subject = next(self._operation.iter_subjects(cid, row_key=key), None)
         row = self.connection.execute(
             "SELECT body FROM items WHERE collection_id = ? AND item_key = ?", (cid, key)).fetchone()
         if row is None or not self._operation.reads_whole_row(cid, subject):
@@ -582,8 +589,7 @@ class CollectionWriter:
             if manifest.view_mode == summary.SUMMARY:
                 return frozenset(
                     subject.basis.identity.removeprefix(prefix)
-                    for subject in governance.iter_subjects(self.connection, manifest.collection_id,
-                                                            self._operation.logical_vault_id, item_keys=keys)
+                    for subject in self._operation.iter_subjects(manifest.collection_id, item_keys=keys)
                     if self._operation.decision(subject).level >= 6
                 )
             wanted = {prefix + key for key in keys}
@@ -612,11 +618,8 @@ class CollectionWriter:
             own_ref = collections._profile_item_ref(manifest.semantic_profile, cid, key)  # noqa: SLF001
             if row[0] != path and context_refs.stored(own_ref) != context_refs.stored(path):
                 return None
-            manifest = next(governance.iter_subjects(
-                self.connection, cid, self._operation.logical_vault_id,
-                identity=manifest_path, include_held=False), None)
-            item = next(governance.iter_subjects(
-                self.connection, cid, self._operation.logical_vault_id, row_key=key, include_held=False), None)
+            manifest = next(self._operation.iter_subjects(cid, identity=manifest_path, include_held=False), None)
+            item = next(self._operation.iter_subjects(cid, row_key=key, include_held=False), None)
             if manifest is None or item is None or any(
                     self._operation.decision(subject).level < 6 for subject in (manifest, item)):
                 return None
@@ -1059,9 +1062,7 @@ class CollectionWriter:
         """
         self._publication.business_started = True
         seq, previous = chain.recorded_head(self.connection)
-        txn_id = self.connection.execute(
-            "SELECT COALESCE(MAX(txn_id), 0) + 1 FROM txns"
-        ).fetchone()[0]
+        txn_id = self.connection.execute(schema.NEXT_TXN_ID_SQL).fetchone()[0]
         generation = 0 if row is None else row["generation"]
         before_manifest = None if row is None else row["manifest_version"]
         after_manifest = 1 if row is None else before_manifest + (operation == "revise")
@@ -1181,6 +1182,10 @@ class CollectionWriter:
                 "SELECT item_key,row_id FROM item_rows WHERE collection_id=? "
                 "AND item_key IN (SELECT value FROM json_each(?))", (txn["collection_id"], _json(keys))))
             version_sources.persist(self, bindings, txn_id=txn["txn_id"], row_ids=row_ids)
+        if txn["manifest_version_before"] != txn["manifest_version_after"]:
+            from ..vault_store import sensitivity_lineage
+
+            sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
         from . import history
 
         through = history.verify(self.connection, txn["collection_id"],
@@ -1493,7 +1498,7 @@ class CollectionWriter:
 
     def _require_detached_path(self, manifest, path, item=None):
         """Check the proposed path against canonical metadata, never detached frontmatter."""
-        subjects = governance.iter_subjects(self.connection, manifest.collection_id, "unbound",
+        subjects = self._operation.iter_subjects(manifest.collection_id,
             **({"identity": manifest.path} if item is None else {"row_key": item["item_key"]}))
         try:
             subject = next(subjects)
