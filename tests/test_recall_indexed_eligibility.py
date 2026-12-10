@@ -35,10 +35,10 @@ from typing import Any
 
 import pytest
 
-from exomem import commands, derived_receipts, freshness, lexstore, readiness, structured_filters
-from exomem import find as find_module
-from exomem.derived_receipts import DerivedBatchPath, DerivedComponent
-from exomem.kbdir import kb_dirname
+from evermatter import commands, derived_receipts, freshness, lexstore, readiness, structured_filters
+from evermatter import find as find_module
+from evermatter.derived_receipts import DerivedBatchPath, DerivedComponent
+from evermatter.kbdir import kb_dirname
 
 pytestmark = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="SQLite build lacks FTS5"
@@ -475,7 +475,7 @@ def test_index_result_equals_the_oracle_for_every_seeded_field(
 
     # The oracle withdrawal above only catches directory traversal. Metadata
     # evaluation must also survive an empty page cache without opening pages.
-    from exomem import find_corpus
+    from evermatter import find_corpus
 
     find_module.reset_page_and_result_caches()
     monkeypatch.setattr(find_corpus, "read_page_snapshot", forbid_page_read)
@@ -529,7 +529,7 @@ def test_index_result_equals_the_oracle_for_every_seeded_field(
 
 
 def test_metadata_encoding_preserves_filter_results_for_recursive_yaml_lists() -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     recursive: list[Any] = ["retrieval"]
     recursive.append(recursive)
@@ -571,7 +571,7 @@ def test_eligibility_reads_no_page_or_unit_sources(
     corpus = find_module.FreshnessSnapshot(vault).for_scope("kb")[0]
     assert corpus > 60, corpus
 
-    from exomem import semantic_index
+    from evermatter import semantic_index
 
     shapes = (
         ("narrowing $in", _plan(None, projects=("bulk-1",))),
@@ -896,7 +896,7 @@ def test_pending_write_is_filtered_against_its_committed_page(
     (vault / rel).write_text(after, encoding="utf-8")
     proof = derived_receipts.prove_committed(vault, receipt, current_generation=generation)
     assert proof.outcome == "ready", proof.outcome
-    from exomem import pending_recall
+    from evermatter import pending_recall
 
     pending_recall.reset()
     assert derived_receipts.publish_pending_visibility(
@@ -945,7 +945,7 @@ def test_pending_custody_outside_the_kb_stays_out_of_a_kb_scoped_recall(
     )
     warm_managed_cell(vault)
 
-    from exomem import find_corpus, pending_recall
+    from evermatter import find_corpus, pending_recall
 
     rel = "Reference/outside-pending.md"
     page = find_corpus.parse_page(outside, outside.stat().st_mtime, vault)

@@ -19,8 +19,8 @@ import recall_latency_gate as gate  # noqa: E402, I001
 
 @pytest.fixture(params=[False, True], ids=["lexical", "canonical"])
 def reference_corpus(tmp_path, monkeypatch, request):
-    from exomem import lexstore
-    from exomem.vault_store import mode, read
+    from evermatter import lexstore
+    from evermatter.vault_store import mode, read
 
     root = tmp_path / "reference"
     root.mkdir()

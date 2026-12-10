@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from exomem import (
+from evermatter import (
     deferred_index,
     epistemic_graph,
     foreground_priority,
@@ -23,10 +23,10 @@ from exomem import (
     graph_sync,
     index_sync,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.epistemic_graph import EpistemicGraphIndex
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.epistemic_graph import EpistemicGraphIndex
 
 
 @pytest.fixture(autouse=True)
@@ -72,7 +72,7 @@ def test_stopping_drain_refuses_replacement_until_owned_work_exits(tmp_path, mon
         entered.set()
         release.wait(5)
 
-    monkeypatch.delenv("EXOMEM_DISABLE_GRAPH_DRAIN", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_DRAIN", raising=False)
     monkeypatch.setattr(graph_drain, "_run", work)
     thread = graph_drain.start(tmp_path)
     assert entered.wait(5)
@@ -663,7 +663,7 @@ def test_start_is_idempotent_and_stop_ends_the_thread(tmp_path: Path) -> None:
 def test_the_kill_switch_declines_to_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_DRAIN", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_DRAIN", "1")
 
     assert graph_drain.disabled() is True
     assert graph_drain.start(tmp_path) is None
@@ -698,7 +698,7 @@ def test_a_stopped_rebuild_is_re_armed_without_the_watcher(
     another. The only lane that would have retried is the watcher's 300s
     reconcile, which that run disables outright.
     """
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     barrier = threading.Event()
     barrier.set()
@@ -738,7 +738,7 @@ def test_a_rebuild_that_cannot_publish_backs_off_like_a_queue_that_cannot_drain(
     far more than the queue thrash the backoff was written for, so a barrier
     that will not clear has to be as bounded as a queue that will not drain.
     """
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     monkeypatch.setattr(graph_drain, "DEBOUNCE_SECONDS", 0.0)
     monkeypatch.setattr(graph_drain, "RETRY_SECONDS", 0.01)
@@ -766,7 +766,7 @@ def test_a_raising_recovery_never_kills_the_daemon(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The barrier is persisted, so it survives to be retried -- the thread must too."""
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     monkeypatch.setattr(graph_drain, "DEBOUNCE_SECONDS", 0.0)
     monkeypatch.setattr(graph_drain, "RETRY_SECONDS", 0.01)
@@ -794,7 +794,7 @@ def test_the_queue_is_drained_before_a_barrier_is_repaired(
     Draining queued paths can publish the incremental marker the barrier was
     waiting on, which is cheaper than the whole-vault rebuild recovery runs.
     """
-    from exomem import epistemic_graph, index_sync
+    from evermatter import epistemic_graph, index_sync
 
     order: list[str] = []
     queued = threading.Event()
@@ -1071,7 +1071,7 @@ def test_a_barrier_behind_queued_repair_that_cannot_drain_recovers_at_once(
     freshness.invalidate(vault)
     assert not freshness.recall_is_live(vault, "vault"), "the restart shape needs a cold registry"
 
-    with caplog.at_level("INFO", logger="exomem.epistemic_graph"):
+    with caplog.at_level("INFO", logger="evermatter.epistemic_graph"):
         graph_drain._work_once(vault)
         graph_drain._work_once(vault)
 
@@ -1526,7 +1526,7 @@ def test_recovery_eviction_prevents_an_inflight_recall_build_from_republishing_s
     release_old = threading.Event()
     failures: list[BaseException] = []
 
-    monkeypatch.setenv("EXOMEM_DISABLE_RESOLVER_WARM", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RESOLVER_WARM", "1")
     find_module.evict_resolver_caches(vault)
 
     def paused_from_entries(root: Path, entries):  # noqa: ANN001, ANN202
@@ -1643,7 +1643,7 @@ def test_unloading_resolver_caches_revokes_an_inflight_recall_build(
     building = threading.Event()
     release = threading.Event()
 
-    monkeypatch.setenv("EXOMEM_DISABLE_RESOLVER_WARM", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RESOLVER_WARM", "1")
     find_module.evict_resolver_caches(vault)
 
     def paused_from_entries(root: Path, entries):  # noqa: ANN001, ANN202

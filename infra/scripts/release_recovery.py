@@ -933,21 +933,6 @@ def family_assertion(
     }
 
 
-def qualified_cell_image(
-    bundle: Path | None, tag: str, commit: str, images: dict, directory: Path, *,
-    repository: str, builder: str,
-) -> dict:
-    """Render a qualification entry only from verified Cloud release evidence."""
-    # The admission record accepts the stable part of the SemVer release protocol.
-    if not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag):
-        raise ValueError("the cell image qualification requires a stable release tag")
-    assertion = family_assertion(bundle, tag, commit, images, "cloud", directory=directory)
-    if assertion["repository"] != repository or assertion["predicate"]["source"]["repository"] != builder:
-        raise ValueError("the release does not match the configured cell image repository and builder")
-    reference = f"{repository}@{assertion['digest']}"
-    return {"spec": {"images": {reference: tag.removeprefix("v")}}}
-
-
 def image_evidence(tag: str, commit: str, directory: Path) -> None:
     # These prefixes identify the release contract's image Sigstore receipts.
     names = [
@@ -1157,7 +1142,6 @@ def main() -> None:
             "finish-images",
             "join-image",
             "image-family",
-            "qualify-cell-image",
             "builder",
             "build-cache",
         ),
@@ -1178,8 +1162,6 @@ def main() -> None:
         "--bundle", type=Path, help="Original image provenance bundle for family verification"
     )
     parser.add_argument("--name", help="Build cache artifact that build-cache looks for")
-    parser.add_argument("--image-repository", help="Platform-configured repository for cell images")
-    parser.add_argument("--image-builder", help="Platform-configured builder for that repository")
     args = parser.parse_args()
     if args.command == "build-cache":
         if not args.name:
@@ -1188,15 +1170,6 @@ def main() -> None:
         return
     if args.command == "builder":
         print(release_builder(args.tag))
-        return
-    if args.command == "qualify-cell-image":
-        if args.dry_run or not (args.image_repository and args.image_builder):
-            parser.error("qualify-cell-image requires --image-repository and --image-builder")
-        print(json.dumps(qualified_cell_image(
-            args.bundle, args.tag, run("git", "rev-parse", "--verify", f"refs/tags/{args.tag}^{{commit}}"),
-            json.loads(os.environ["IMAGES"]), args.directory,
-            repository=args.image_repository, builder=args.image_builder,
-        )))
         return
     args.directory.mkdir(parents=True, exist_ok=True)
     if args.command == "qualify-python":

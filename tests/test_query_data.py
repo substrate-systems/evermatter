@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import query_data as qd
+from evermatter import query_data as qd
 
 CSV = (
     "date,analyte,value,unit,ref_range\n"
@@ -474,9 +474,9 @@ def test_a_restricted_caller_gets_the_missing_text_for_every_spelling_of_a_withh
     """
     from test_restricted_refusal_floor import EXTERNAL, _restrict_external
 
-    from exomem import commands
-    from exomem.governance import egress
-    from exomem.governance.principal import request_scope
+    from evermatter import commands
+    from evermatter.governance import egress
+    from evermatter.governance.principal import request_scope
 
     _write(vault, "Knowledge Base/Notes/Hidden/withheld.csv", CSV)
     _write(vault, "Knowledge Base/Notes/Hidden/withheld.txt", "not data\n")
@@ -496,9 +496,9 @@ def test_a_refused_missing_dataset_leaves_no_release_in_the_receipt(vault: Path)
     """
     from test_restricted_refusal_floor import EXTERNAL, _restrict_external
 
-    from exomem import commands, writer_lease
-    from exomem.governance import egress, receipts
-    from exomem.governance.principal import request_scope
+    from evermatter import commands, writer_lease
+    from evermatter.governance import egress, receipts
+    from evermatter.governance.principal import request_scope
 
     _restrict_external(vault, folder="Hidden", ceiling=egress.LEVEL_NONE)
     command = next(item for item in commands.PRODUCT_COMMANDS if item.name == "query_dataset")
@@ -601,7 +601,7 @@ def test_query_data_profile_aggregate_returns_card(vault: Path) -> None:
 def test_raw_data_files_are_never_embeddable() -> None:
     # The never-embed-rows invariant: CSV/JSON are NOT part of the embedding
     # corpus (only the markdown dataset card is). Locks the noise concern.
-    from exomem import embeddings
+    from evermatter import embeddings
 
     assert embeddings._is_embeddable_path(Path("Knowledge Base/Finance/x.csv")) is False
     assert embeddings._is_embeddable_path(Path("Knowledge Base/Finance/x.json")) is False

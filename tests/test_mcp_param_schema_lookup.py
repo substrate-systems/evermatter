@@ -18,8 +18,8 @@ from fastmcp.server.middleware.middleware import Middleware
 from mcp_types import HEADER_MISMATCH
 from pydantic import Field
 
-from exomem import call_ledger, writer_lease
-from exomem import server as server_module
+from evermatter import call_ledger, writer_lease
+from evermatter import server as server_module
 
 MODERN_VERSION = "2026-07-28"
 ENVELOPE = {
@@ -156,12 +156,12 @@ async def test_header_validation_accepts_and_rejects_the_same_calls_on_either_pa
 def shipped_server(vault, monkeypatch, tmp_path):
     """The shipped server over the test vault, built as the service builds it."""
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
-    monkeypatch.delenv("EXOMEM_MCP_TOOL_SHAPE", raising=False)
-    monkeypatch.delenv("EXOMEM_MCP_LEGACY_COMPAT", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
+    monkeypatch.delenv("EVERMATTER_MCP_TOOL_SHAPE", raising=False)
+    monkeypatch.delenv("EVERMATTER_MCP_LEGACY_COMPAT", raising=False)
     call_ledger.reset_chain_cache()
     yield server_module.build_server(require_auth=False)
     writer_lease.reset_managers_for_tests()

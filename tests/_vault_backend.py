@@ -10,11 +10,11 @@ from conftest import initialize_vault_state_offline
 from test_managed_collections_migration import coordinator_url as coordinator_url
 from test_vault_store_migration import _lease_environment
 
-from exomem import epistemic_graph, lexstore, memory_refs, state_migration
-from exomem.collection_store import connection, preview
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope
-from exomem.vault_store import migrate, mode, read, rederive, write
+from evermatter import epistemic_graph, lexstore, memory_refs, state_migration
+from evermatter.collection_store import connection, preview
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import migrate, mode, read, rederive, write
 
 _BACKEND = ContextVar("test_vault_backend", default="file")
 
@@ -48,7 +48,7 @@ def prepare_vault(root):
     with library_scope():
         # Migration needs SQL rows even when the case exercises the Python reader.
         with pytest.MonkeyPatch.context() as construction:
-            construction.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+            construction.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
             assert lexstore.get_store(root).rebuild_atomic()
         if not epistemic_graph.sidecar_path(root).exists():
             epistemic_graph.EpistemicGraphIndex(root).rebuild_all()

@@ -75,7 +75,7 @@ competitor ahead is a valid output of the programme.
   is preserved — self-certified fairness stays dead.
 - All comparative machinery is additive under `benchmarks/`, `docs/`,
   `openspec/`, `tests/`; product runtime untouched; guarded paths untouched;
-  competitor names never appear under `src/exomem/`.
+  competitor names never appear under `src/evermatter/`.
 - Historical run artifacts stay `historical-untrusted`; the new report
   renderer refuses them.
 - Failure economics change: a broken competitor environment is a harness

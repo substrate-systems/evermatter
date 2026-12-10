@@ -94,7 +94,7 @@ DISMISSAL_WHY = "settled outside the vault by the journey"
 def _prominence_levels() -> tuple[str, ...]:
     """The product's own declared level range, or the two ends if it moves.
 
-    Read from `exomem.prominence.CANON` rather than restated, so a level added
+    Read from `evermatter.prominence.CANON` rather than restated, so a level added
     to the product is swept without anyone remembering to update the bench. The
     fallback is deliberate and narrow: this module is importable without the
     product installed (the registry imports it to enumerate journeys), and a
@@ -102,7 +102,7 @@ def _prominence_levels() -> tuple[str, ...]:
     journey.
     """
     try:
-        from exomem.prominence import CANON
+        from evermatter.prominence import CANON
     except Exception:  # noqa: BLE001 — the bench runs without the product installed
         return ("off", "maximal")
     return tuple(str(level) for level in CANON)
@@ -385,7 +385,7 @@ def run_journey(
             vault,
             ("review", "--limit", "50", "--json"),
             name=name,
-            extra_env={"EXOMEM_PROMINENCE": level},
+            extra_env={"EVERMATTER_PROMINENCE": level},
         )
 
     # The baseline, taken IMMEDIATELY before the bulk batch. Its position is

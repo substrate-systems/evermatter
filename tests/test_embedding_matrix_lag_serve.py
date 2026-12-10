@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import call_spans, embedding_index, embeddings, recall_policy, recall_space
+from evermatter import call_spans, embedding_index, embeddings, recall_policy, recall_space
 
 
 @pytest.fixture(autouse=True)

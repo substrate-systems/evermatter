@@ -18,15 +18,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import embedding_backend, extract, media_models, ocr_models, ocr_second_reader
-from exomem.cloud_cell import CLOUD_MODE_ENV
-from exomem.ocr_facts import (
+from evermatter import embedding_backend, extract, media_models, ocr_models, ocr_second_reader
+from evermatter.cloud_cell import CLOUD_MODE_ENV
+from evermatter.ocr_facts import (
     MAX_EXTRACTION_ENGINE_BYTES,
     OcrFacts,
     engine_with_ocr_text,
     ocr_text_available,
 )
-from exomem.ocr_models import OcrReading, OcrWord
+from evermatter.ocr_models import OcrReading, OcrWord
 
 # Speaks the reader process's protocol: one configuration line, then one reply per request. Each start and
 # each read is logged, so a test counts model loads and reads. `behaviour_file` says what the next read does.
@@ -226,7 +226,7 @@ def test_a_scanned_pdf_page_never_starts_the_reader_process(reader: Harness, tmp
 
     monkeypatch.setattr(extract, "_render_pdf_page", render)
     monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True: POOR)
-    monkeypatch.setenv("EXOMEM_TESSERACT_CMD", "tesseract")
+    monkeypatch.setenv("EVERMATTER_TESSERACT_CMD", "tesseract")
 
     assert extract._ocr_pdf_page(SimpleNamespace(close=lambda: None)) == POOR.text
     assert reader.starts() == 0
@@ -305,7 +305,7 @@ def _picture_ocr(reader: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     picture = tmp_path / "label.png"
     Image.new("RGB", (60, 20), "white").save(picture)
     monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True: reading)
-    monkeypatch.setenv("EXOMEM_TESSERACT_CMD", "tesseract")
+    monkeypatch.setenv("EVERMATTER_TESSERACT_CMD", "tesseract")
     return extract._ocr_image(picture, scene_frame=scene_frame)
 
 
@@ -341,7 +341,7 @@ def test_a_scene_frame_keeps_the_label_tesseract(reader: Harness, tmp_path, monk
 
 
 def test_the_worker_tells_image_ocr_which_pictures_are_scene_frames(vault: Path, monkeypatch) -> None:
-    from exomem import media_worker, preserve
+    from evermatter import media_worker, preserve
 
     seen: list[dict] = []
 
@@ -350,7 +350,7 @@ def test_the_worker_tells_image_ocr_which_pictures_are_scene_frames(vault: Path,
         return extract.ExtractResult("", "image", "tesseract")
 
     monkeypatch.setattr(extract, "extract_text", extract_text)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     for name, scene in (("photo.png", False), ("frame.png", True)):
         stub = preserve.preserve_bytes(vault, scope="Rental", category="image", filename=name, data=b"png-" + name.encode())
         sidecar = vault / stub.sidecar_path
@@ -365,7 +365,7 @@ def test_the_worker_tells_image_ocr_which_pictures_are_scene_frames(vault: Path,
 
 def _stored_picture(vault: Path, name: str, *, scene_frame: bool) -> tuple[Path, Path]:
     """A picture in the Evidence folder with its sidecar, as a video's scene frame when `scene_frame`."""
-    from exomem import preserve
+    from evermatter import preserve
 
     Image = pytest.importorskip("PIL.Image")
     picture = vault / "Knowledge Base" / "Evidence" / "Old" / "photos" / name
@@ -382,11 +382,11 @@ def _stored_picture(vault: Path, name: str, *, scene_frame: bool) -> tuple[Path,
 
 def _backfill_ready(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True: POOR)
-    monkeypatch.setenv("EXOMEM_TESSERACT_CMD", "tesseract")
+    monkeypatch.setenv("EVERMATTER_TESSERACT_CMD", "tesseract")
 
 
 def test_a_backfilled_picture_is_read_again_and_a_backfilled_scene_frame_is_not(reader: Harness, vault: Path, monkeypatch) -> None:
-    from exomem import backfill
+    from evermatter import backfill
 
     _backfill_ready(monkeypatch)
     photo, photo_sidecar = _stored_picture(vault, "photo.png", scene_frame=False)
@@ -401,7 +401,7 @@ def test_a_backfilled_picture_is_read_again_and_a_backfilled_scene_frame_is_not(
 
 
 def test_a_scene_frame_that_backfill_has_just_written_is_not_read_again(reader: Harness, vault: Path, monkeypatch) -> None:
-    from exomem import backfill
+    from evermatter import backfill
 
     _backfill_ready(monkeypatch)
     frame, frame_sidecar = _stored_picture(vault, "frame.png", scene_frame=True)
@@ -510,11 +510,11 @@ def _process_picture(vault: Path, monkeypatch: pytest.MonkeyPatch, reading: OcrR
     Image = pytest.importorskip("PIL.Image")
     import io
 
-    from exomem import media_jobs, media_worker, preserve
+    from evermatter import media_jobs, media_worker, preserve
 
     monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True: reading)
-    monkeypatch.setenv("EXOMEM_TESSERACT_CMD", "tesseract")
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_TESSERACT_CMD", "tesseract")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     buffer = io.BytesIO()
     Image.new("RGB", (60, 20), "white").save(buffer, format="PNG")
     stub = preserve.preserve_bytes(vault, scope="Rental", category="image", filename="label.png", data=buffer.getvalue())
@@ -530,8 +530,8 @@ def _process_picture(vault: Path, monkeypatch: pytest.MonkeyPatch, reading: OcrR
 
 
 def test_a_replaced_picture_is_found_by_the_second_readers_words_and_not_by_tesseracts(reader: Harness, vault: Path, monkeypatch) -> None:
-    from exomem import preserve
-    from exomem.find import find
+    from evermatter import preserve
+    from evermatter.find import find
 
     reader.regions(japanese=[(JAPANESE, 0.95)])
 
@@ -547,7 +547,7 @@ def test_a_replaced_picture_is_found_by_the_second_readers_words_and_not_by_tess
 
 
 def test_a_stopped_picture_completes_and_queues_no_new_job(reader: Harness, vault: Path, monkeypatch) -> None:
-    from exomem import preserve
+    from evermatter import preserve
 
     reader.behave("exit")
 
@@ -760,7 +760,7 @@ def test_a_missing_cyrillic_artifact_stops_only_that_recogniser(reader: Harness)
 
 @pytest.fixture
 def doctor_check(reader: Harness, monkeypatch: pytest.MonkeyPatch):
-    from exomem import doctor
+    from evermatter import doctor
 
     monkeypatch.setattr(extract, "resolve_tesseract_cmd", lambda: "tesseract")
     return doctor._check_ocr_second_reader
@@ -812,7 +812,11 @@ def test_the_doctor_warns_about_a_missing_artifact_without_downloading_it(doctor
     assert check.status == "warn" and "artifact" in check.message and "cyrillic" in check.message
 
 
-def test_warm_fetches_a_missing_artifact_so_the_doctor_then_passes(doctor_check, reader: Harness, monkeypatch) -> None:
+def test_warm_fetches_a_missing_artifact_so_the_doctor_then_passes(doctor_check, reader: Harness, monkeypatch, capsys) -> None:
+    from evermatter.__main__ import _warm_main
+
+    # A lexical-only install loads no search models; the second reader still needs its artifact.
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     marker = embedding_backend.artifact_dir(reader.entry["model"], media_models.artifact_spec(reader.entry)) / "artifact.json"
     kept = marker.read_bytes()
     marker.unlink()
@@ -826,7 +830,8 @@ def test_warm_fetches_a_missing_artifact_so_the_doctor_then_passes(doctor_check,
     monkeypatch.setattr(media_models, "ensure_media_model", download)
     assert doctor_check()[0].status == "warn"
 
-    assert ocr_second_reader.fetch_models() == ("japanese", "cyrillic")
+    assert _warm_main([]) == 0
+    assert "second OCR reader models: ready" in capsys.readouterr().out
     assert fetched == [ocr_second_reader.KIND]
     assert [check.status for check in doctor_check()] == ["pass"]
 
@@ -869,7 +874,7 @@ def test_the_doctor_names_the_always_read_setting_when_the_list_does_not_apply(d
 
     [check] = doctor_check()
 
-    assert check.status == "warn" and ocr_models.ALWAYS_LANGS_ENV.removeprefix("EXOMEM_") in check.remediation
+    assert check.status == "warn" and ocr_models.ALWAYS_LANGS_ENV.removeprefix("EVERMATTER_") in check.remediation
 
 
 def test_the_doctor_warns_that_a_cloud_cell_ignores_the_setting(doctor_check, monkeypatch) -> None:

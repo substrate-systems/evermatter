@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import activation_conventions as ac
-from exomem import commands, kbdir, layout, reserved_paths, vault
-from exomem.governance.principal import library_scope
+from evermatter import activation_conventions as ac
+from evermatter import commands, kbdir, layout, reserved_paths, vault
+from evermatter.governance.principal import library_scope
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"

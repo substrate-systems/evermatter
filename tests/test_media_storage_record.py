@@ -21,7 +21,7 @@ import pytest
 from test_media_store import _WINDOW_VOLUME, _stored, _volume, _window_policy, _window_status
 from test_media_store import selected_store as selected_store  # noqa: F401 - the fixture
 
-from exomem import media_storage_record, media_store, state_record_file
+from evermatter import media_storage_record, media_store, state_record_file
 
 BACKUP_SOURCE = Path(__file__).resolve().parents[1] / "infra" / "cellctl" / "src" / "cellctl" / "backup_source.py"
 HOLD_START = "2026-11-01T01:00:00+00:00"
@@ -43,7 +43,7 @@ def _termination_message(vault: Path, tmp_path: Path) -> str:
     termination_log.write_text(f"0123 1 2\n3 4096 {HOLD_START}", encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "exomem").write_text(f'#!/bin/sh\nexec "{sys.executable}" -m exomem "$@"\n', encoding="utf-8")
+    (bin_dir / "exomem").write_text(f'#!/bin/sh\nexec "{sys.executable}" -m evermatter "$@"\n', encoding="utf-8")
     (bin_dir / "exomem").chmod(0o755)
     script = _backup_source().media_storage_command(HOLD_START)
     script = script.replace("/data/vault", str(vault)).replace("/dev/termination-log", str(termination_log))
@@ -111,7 +111,7 @@ class TestBackupJobReport:
     def test_the_storage_command_starts_without_the_server_framework(self, vault: Path) -> None:
         """Catches a command that loads the whole CLI: on the Job's one CPU it outlasts the Job's bound."""
         media_storage_record.write(vault, media_storage_record.StorageRecord(READ_AT, 9_000, 5_000, CENSUS_AT))
-        probe = ("import sys; from exomem.__main__ import main; "
+        probe = ("import sys; from evermatter.__main__ import main; "
                  "print(main(['cell-media-storage', '--vault', sys.argv[1]])); print('fastmcp' in sys.modules)")
 
         run = subprocess.run([sys.executable, "-c", probe, str(vault)], check=True, capture_output=True, text=True)

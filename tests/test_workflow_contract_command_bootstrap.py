@@ -32,7 +32,7 @@ def _proposal(**overrides: object) -> dict[str, object]:
 
 
 def _schema(vault: Path, operation: str, **kwargs: object) -> dict:
-    from exomem import commands
+    from evermatter import commands
 
     return commands.op_schema_memory(
         vault, subject="workflow-contracts", operation=operation, **kwargs
@@ -40,7 +40,7 @@ def _schema(vault: Path, operation: str, **kwargs: object) -> dict:
 
 
 def test_preview_refuses_create_collision_with_the_same_code_as_save(tmp_path: Path) -> None:
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
     init_vault(tmp_path)
     assert _schema(tmp_path, "save", proposal=_proposal(), why="reviewed")["saved"]["key"] == (
@@ -68,7 +68,7 @@ def test_preview_refuses_create_collision_with_the_same_code_as_save(tmp_path: P
 def test_preview_rejects_an_update_that_save_would_refuse(
     tmp_path: Path, proposal: dict[str, object], expected: str
 ) -> None:
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
     init_vault(tmp_path)
     saved = _schema(tmp_path, "save", proposal=_proposal(), why="reviewed")["saved"]
@@ -101,7 +101,7 @@ def test_saved_key_operations_refuse_non_key_names(tmp_path: Path, operation: st
 
 
 def test_schema_memory_help_names_workflow_contracts_as_a_supported_subject() -> None:
-    from exomem import commands
+    from evermatter import commands
 
     assert "workflow-contracts" in (commands.op_schema_memory.__doc__ or "")
 
@@ -111,21 +111,21 @@ def test_schema_memory_entity_type_selector_reaches_the_mcp_leaf(
 ) -> None:
     from conftest import initialize_vault_state_offline
 
-    from exomem import server as server_module
-    from exomem.init import init_vault
+    from evermatter import server as server_module
+    from evermatter.init import init_vault
 
     vault = tmp_path / "vault"
     init_vault(vault)
     initialize_vault_state_offline(vault, source="schema-memory selector dispatch")
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
     mcp = server_module.build_server(require_auth=False)
 
     saved = asyncio.run(
@@ -147,9 +147,9 @@ def test_schema_memory_entity_type_selector_reaches_the_mcp_leaf(
 def test_bootstrap_is_bounded_sorted_and_omits_route_when_schema_is_unavailable(
     tmp_path: Path,
 ) -> None:
-    from exomem import commands, workflow_contracts
-    from exomem.capabilities import ActiveSurfaceDescriptor, active_surface
-    from exomem.init import init_vault
+    from evermatter import commands, workflow_contracts
+    from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
+    from evermatter.init import init_vault
 
     init_vault(tmp_path)
     for number in range(10):
@@ -193,9 +193,9 @@ def test_bootstrap_is_bounded_sorted_and_omits_route_when_schema_is_unavailable(
 
 
 def test_compact_reduced_bootstrap_reports_honest_fallback_or_unavailability(tmp_path: Path) -> None:
-    from exomem import commands, workflow_contracts
-    from exomem.capabilities import ActiveSurfaceDescriptor, active_surface
-    from exomem.governance import egress
+    from evermatter import commands, workflow_contracts
+    from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
+    from evermatter.governance import egress
 
     descriptor = ActiveSurfaceDescriptor(
         surface="test", profile="reduced", tier2_enabled=False, product_commands=("bootstrap",)
@@ -224,7 +224,7 @@ def test_compact_reduced_bootstrap_reports_honest_fallback_or_unavailability(tmp
 def test_bootstrap_never_invents_a_total_after_an_incomplete_contract_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands, workflow_contracts
+    from evermatter import commands, workflow_contracts
 
     workflow_contracts.contract_directory(tmp_path).mkdir(parents=True)
     monkeypatch.setattr(workflow_contracts, "MAX_FILES", 0)
@@ -244,7 +244,7 @@ def test_bootstrap_never_invents_a_total_after_an_incomplete_contract_scan(
 def test_validate_uses_argument_presence_and_returns_repair_findings_for_saved_malformed_file(
     tmp_path: Path,
 ) -> None:
-    from exomem import workflow_contracts
+    from evermatter import workflow_contracts
 
     mixed = _schema(
         tmp_path, "validate", name="scope-00", proposal={}
@@ -271,8 +271,8 @@ def test_context_is_exact_at_runtime_and_in_the_published_schema() -> None:
     }
 
     # The door publishes no per-operation schema; `read_instructions(topic=...)` lists one operation's arguments.
-    from exomem.commands import PRODUCT_COMMANDS
-    from exomem.public_surface import help_for
+    from evermatter.commands import PRODUCT_COMMANDS
+    from evermatter.public_surface import help_for
 
     published = help_for("schema.resolve", PRODUCT_COMMANDS)
     assert "context" in published["required"]
@@ -289,23 +289,23 @@ def test_live_workflow_context_refusals_and_schema_match_across_surfaces(
 ) -> None:
     from conftest import initialize_vault_state_offline
 
-    from exomem import server as server_module
-    from exomem.__main__ import main
-    from exomem.init import init_vault
+    from evermatter import server as server_module
+    from evermatter.__main__ import main
+    from evermatter.init import init_vault
 
     vault = tmp_path / "vault"
     init_vault(vault)
     initialize_vault_state_offline(vault, source="workflow context wire test")
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     mcp = server_module.build_server(require_auth=False)
 
     invalid_request = {
@@ -355,7 +355,7 @@ def test_live_workflow_context_refusals_and_schema_match_across_surfaces(
         "activity": ["known", "implementation"],
     }
 
-    from exomem.operation_entries import spell_call
+    from evermatter.operation_entries import spell_call
 
     public_request = {
         "subject": "workflow-contracts",
@@ -402,7 +402,7 @@ def test_live_workflow_context_refusals_and_schema_match_across_surfaces(
         [
             sys.executable,
             "-m",
-            "exomem",
+            "evermatter",
             "schema_memory",
             "--subject",
             "workflow-contracts",

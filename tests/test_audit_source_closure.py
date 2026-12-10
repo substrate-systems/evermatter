@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import attention as attention_module
-from exomem import audit as audit_module
-from exomem import source_closure
+from evermatter import attention as attention_module
+from evermatter import audit as audit_module
+from evermatter import source_closure
 
 
 def _write(root: Path, rel: str, text: str) -> Path:

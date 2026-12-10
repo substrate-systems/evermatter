@@ -22,8 +22,8 @@ from test_working_set_carry import _seed_carry_pages
 from test_working_set_hot_projection import SLED, _edit, _live, _one_old_tick, _resolved
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import activation_conventions as ac
-from exomem import (
+from evermatter import activation_conventions as ac
+from evermatter import (
     commands,
     lexstore,
     working_set_heat,
@@ -115,7 +115,7 @@ def heat_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     lexstore.ensure_fresh(vault)
     working_set_runtime.reset_caches_for_tests()
     working_set_heat.reset_for_tests()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     return vault
 
 

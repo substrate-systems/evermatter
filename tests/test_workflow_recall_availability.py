@@ -4,14 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, lexstore, readiness, warmup
-from exomem import find as find_module
+from evermatter import epistemic_graph, lexstore, readiness, warmup
+from evermatter import find as find_module
 
 
 @pytest.fixture
 def managed_recall(vault: Path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_EAGER_BOOT", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    monkeypatch.setenv("EVERMATTER_EAGER_BOOT", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
     lexstore.ensure_fresh(vault)
     readiness.manage_runtime()
     readiness.begin_warm()

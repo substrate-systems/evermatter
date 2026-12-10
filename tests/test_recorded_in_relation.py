@@ -18,7 +18,7 @@ from test_generic_relation_barrier import _source as _captured_source
 from test_relation_endpoints import _entity, _page_path
 from test_semantic_connectivity_lane import _OBS, _contracts, _source
 
-from exomem import (
+from evermatter import (
     relation_barrier,
     relation_registry,
     semantic_contract,

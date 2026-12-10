@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import schema
+from evermatter import schema
 
 
 def test_parses_real_schema_docs(source_schema: schema.SourceSchema) -> None:

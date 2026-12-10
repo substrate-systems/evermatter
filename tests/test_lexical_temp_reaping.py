@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, graph_sync, lexstore, vault
+from evermatter import epistemic_graph, graph_sync, lexstore, vault
 
 
 def _lexical_temp(vault_root: Path) -> Path:

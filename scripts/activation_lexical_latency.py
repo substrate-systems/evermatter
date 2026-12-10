@@ -217,7 +217,7 @@ def build_turns(
 
 
 def _time_shape(vault, turns, rows, repeat, checkpoint, *, bounded: bool):
-    from exomem import lexstore, working_set_runtime
+    from evermatter import lexstore, working_set_runtime
 
     original = working_set_runtime.lexical_term_budget
     if not bounded:
@@ -283,11 +283,11 @@ def run(
     common: bool = False,
 ) -> dict:
     with scratch_root.scratch_root("exomem-activation-lexical-") as base:
-        os.environ["EXOMEM_WRITER_LEASE_STATE_DIR"] = str(base / "state" / "writer-lease")
-        os.environ["EXOMEM_DISABLE_EMBEDDINGS"] = "1"
-        from exomem import find as find_module
-        from exomem import freshness, lexstore
-        from exomem.vault import walk_vault_md
+        os.environ["EVERMATTER_WRITER_LEASE_STATE_DIR"] = str(base / "state" / "writer-lease")
+        os.environ["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"
+        from evermatter import find as find_module
+        from evermatter import freshness, lexstore
+        from evermatter.vault import walk_vault_md
 
         vault = base / "vault"
         started = time.perf_counter()

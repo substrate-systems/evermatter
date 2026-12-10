@@ -13,6 +13,7 @@ import contextvars
 import hashlib
 import inspect
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -37,10 +38,10 @@ from record_fixtures import (
 from test_governance_egress import _receipt_records, write_scope
 from test_planning_mutation import _manifest as planning_manifest
 
-from exomem import (
+from evermatter import (
     auth_sessions,
     call_ledger,
-    capabilities,
+    cli_ops,
     client_artifacts,
     cloud_cell,
     cloud_origin,
@@ -51,26 +52,32 @@ from exomem import (
     write_intake_access,
     write_intake_kept,
     write_intake_notice,
+    write_intake_settle,
     writer_lease,
 )
-from exomem import find as find_module
-from exomem import schema as schema_module
-from exomem import server as server_module
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.commands import op_remember
-from exomem.edit_operations import ReplaceStringOperation
-from exomem.governance import egress
-from exomem.governance import principal as principal_module
-from exomem.governance.principal import (
+from evermatter import find as find_module
+from evermatter import schema as schema_module
+from evermatter import server as server_module
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.commands import op_remember
+from evermatter.edit_operations import ReplaceStringOperation
+from evermatter.governance import (
+    authorization_custody,
+    authorization_request,
+    authorization_transport,
+    egress,
+)
+from evermatter.governance import principal as principal_module
+from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     RequestPrincipal,
     local_owner_principal,
     request_scope,
 )
-from exomem.plan_memory import plan_memory
-from exomem.record_memory import value_refusal
+from evermatter.plan_memory import plan_memory
+from evermatter.record_memory import value_refusal
 
 _HOLD_SECONDS = 30.0
 _LAND_SECONDS = 30.0
@@ -78,7 +85,7 @@ _LAND_SECONDS = 30.0
 
 @pytest.fixture(autouse=True)
 def _short_intake_wait(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "0.3")
     yield
     writer_lease.reset_managers_for_tests()
 
@@ -228,7 +235,7 @@ def test_a_stop_during_a_replay_that_waits_out_a_warm_up_ends_promptly_and_loses
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Defect: a replay waited up to 40 s for the warm-up to end, so a stop during start-up overran its allowance."""
-    from exomem import readiness
+    from evermatter import readiness
 
     warming = threading.Event()
     warming.set()
@@ -257,10 +264,10 @@ def test_a_stop_ends_a_store_route_replay_that_waits_for_the_store_thread(
     """Defect: in a store-mode vault a replay waited out a busy store thread, past the stop allowance."""
     from types import SimpleNamespace
 
-    from exomem.collection_store import runtime as store_runtime
+    from evermatter.collection_store import runtime as store_runtime
 
     writer, _holder = managers
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "10")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "10")
     # Its thread does nothing, so it never takes the request: a store thread busy for the whole wait.
     monkeypatch.setattr(store_runtime.StoreServer, "_run", lambda _server: None)
     server = store_runtime.StoreServer(vault, writer)
@@ -336,8 +343,8 @@ def test_disabling_intake_stops_new_acceptance_and_keeps_existing_retries(
     arguments = _remember_kwargs(vault, 2)
     with _Hold(holder, vault):
         original = _send(remember, vault, arguments)["queued_write"]["ref"]
-        monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
-        monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0")
+        monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "0")
+        monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0")
         assert _send(remember, vault, arguments)["queued_write"]["ref"] == original
         with pytest.raises(OpError) as busy:
             _send(remember, vault, _remember_kwargs(vault, 3))
@@ -350,7 +357,7 @@ def test_disabling_intake_stops_new_acceptance_and_keeps_existing_retries(
 def test_a_restart_with_unreadable_intake_cannot_repeat_an_unresolved_effect(
     vault, managers, drainer, monkeypatch, activation,
 ):
-    from exomem.server_runtime import LocalRuntimeActivation
+    from evermatter.server_runtime import LocalRuntimeActivation
 
     _, holder = managers
     remember = _command("remember")
@@ -373,7 +380,7 @@ def test_a_restart_with_unreadable_intake_cannot_repeat_an_unresolved_effect(
     owner = LocalRuntimeActivation(vault, deferred=True)
     owner.enable_http()
     if activation == "failed-load":
-        monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
+        monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "0")
         monkeypatch.setattr(write_intake.Drainer, "_loop", lambda self: self._stop.wait())
         with monkeypatch.context() as outage:
             outage.setattr(write_intake.Drainer, "_load", unreadable)
@@ -442,7 +449,7 @@ def test_a_v1_intake_reopens_uncertain_history_without_rebuilding_its_indexes(
 def test_a_verified_authorization_session_cannot_repeat_or_read_an_existing_claim(
     vault, managers, drainer, settled,
 ):
-    from exomem.governance.authorization_session_lifecycle import AuthorizationSessionContext
+    from evermatter.governance.authorization_session_lifecycle import AuthorizationSessionContext
 
     _, holder = managers
     owner = local_owner_principal(surface="mcp")
@@ -601,7 +608,7 @@ def test_a_cleanup_refusal_keeps_its_original_local_diagnostics(vault, managers,
 def test_activation_bookkeeping_cleanup_does_not_confirm_a_page(
     vault, managers, drainer, monkeypatch, restart_with_legacy_terminal,
 ):
-    from exomem import activation_manifest, relation_review
+    from evermatter import activation_manifest, relation_review
 
     _, holder = managers
     claim_head = write_intake._claim_head
@@ -660,7 +667,7 @@ def test_activation_bookkeeping_cleanup_does_not_confirm_a_page(
 
 
 def test_collection_setup_cleanup_does_not_confirm_an_append(vault, managers, drainer, monkeypatch):
-    from exomem import automatic_collection
+    from evermatter import automatic_collection
 
     _, holder = managers
     claim_head = write_intake._claim_head
@@ -708,8 +715,8 @@ def test_collection_setup_cleanup_does_not_confirm_an_append(vault, managers, dr
 
 @pytest.mark.parametrize("recovery", ["live", "writer-terminal", "signed-receipt"])
 def test_cleanup_failure_preserves_the_confirmed_commit(vault, managers, drainer, monkeypatch, recovery):
-    from exomem import access
-    from exomem import vault as vault_module
+    from evermatter import access
+    from evermatter import vault as vault_module
 
     writer, holder = managers
     sender = replace(
@@ -765,7 +772,7 @@ def test_cleanup_failure_preserves_the_confirmed_commit(vault, managers, drainer
         recovered = claim_head(vault)
         assert recovered.generation == claim.generation and recovered.commit_reached
         if recovery == "signed-receipt":
-            from exomem.epistemic_graph import EpistemicGraphIndex
+            from evermatter.epistemic_graph import EpistemicGraphIndex
 
             def fail_if_rebuilding(_index):
                 pytest.fail("intake settlement waited for a graph rebuild")
@@ -864,7 +871,7 @@ def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
 
 
 def test_a_file_edit_waits_for_the_managed_identity_catalogue(vault, managers, drainer, monkeypatch):
-    from exomem import readiness, reserved_paths
+    from evermatter import readiness, reserved_paths
 
     page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
     old, new = "1%, 5%, 25%, 100%", "1%, 10%, 50%, 100%"
@@ -897,7 +904,7 @@ def test_a_file_edit_waits_for_the_managed_identity_catalogue(vault, managers, d
 def test_a_save_during_the_managed_identity_warm_is_queued_before_it_writes(
     vault, managers, drainer, monkeypatch, promotion,
 ):
-    from exomem import readiness, reserved_paths
+    from evermatter import readiness, reserved_paths
 
     remember = _command("remember")
     arguments = _remember_kwargs(vault, 41)
@@ -927,7 +934,7 @@ def test_a_resent_save_during_the_managed_identity_warm_still_reports_its_commit
 ):
     """Defect: a client that resends a save it already committed, while the private path check
     warms, heard that the save's outcome was unknown, and could save it a second time."""
-    from exomem import readiness, reserved_paths
+    from evermatter import readiness, reserved_paths
 
     remember = _command("remember")
     arguments = _remember_kwargs(vault, 42)
@@ -957,7 +964,7 @@ def test_a_resent_save_that_committed_and_then_failed_is_not_queued_during_the_i
 ):
     """Defect: the resend heard `committed: false`, so intake queued it, and the queue runs a save again under
     its own key, which would save the committed page a second time."""
-    from exomem import readiness, reserved_paths
+    from evermatter import readiness, reserved_paths
 
     writer, _holder = managers
     remember = _command("remember")
@@ -1014,7 +1021,7 @@ def test_a_queued_edit_whose_page_changed_fails_visibly_with_its_arguments(
 
 
 def test_an_incomplete_first_rollback_preserves_the_execution_claim(vault, managers, drainer, monkeypatch):
-    from exomem.vault import BatchTargetSummary, BatchWriteError
+    from evermatter.vault import BatchTargetSummary, BatchWriteError
 
     _, holder = managers
     remember = _command("remember")
@@ -1046,14 +1053,11 @@ def _unsettled_refs(reply: dict) -> list[str]:
     return [save["ref"] for save in reply.get("unsettled_writes", {}).get("saves", [])]
 
 
-def test_an_untitled_unsettled_save_is_named_by_the_tool_the_caller_sees(vault: Path, managers, drainer) -> None:
-    """Defect: the block's summary named an untitled save by its public tool, but `saves[].command` gave the internal
-    command name, which no tool list on that surface shows."""
+def test_an_unsettled_save_that_names_its_note_is_named_by_that_note(vault: Path, managers, drainer) -> None:
+    """Defect: the block named an edit that carried no title only by its tool, so the person could not tell which
+    note it was about."""
     _writer, holder = managers
     page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
-    listed = capabilities.ActiveSurfaceDescriptor(
-        surface="mcp", profile="product", tier2_enabled=True, product_commands=("create_note", "edit_note"),
-        tool_shape="public")
     with _Hold(holder, vault):
         ref = _send(_command("edit_memory"), vault, {
             "path": page, "why": "A source corrected the cohort steps.",
@@ -1061,11 +1065,11 @@ def test_an_untitled_unsettled_save_is_named_by_the_tool_the_caller_sees(vault: 
                           "new_string": "1%, 10%, 50%, 100%"},
         })["queued_write"]["ref"]
         time.sleep(0.4)  # longer than the intake wait
-        with capabilities.active_surface(listed):
-            waiting = _send(_command("remember"), vault, _remember_kwargs(vault, 43), scope="principal:session-c")
+        waiting = _send(_command("remember"), vault, _remember_kwargs(vault, 43), scope="principal:session-c")
     (save,) = [save for save in waiting["unsettled_writes"]["saves"] if save["ref"] == ref]
-    assert save["command"] == "edit_note"
-    assert "untitled (edit_note)" in waiting["user_summary"]
+    name = "percentage-based-feature-flag-rollout.md"
+    assert save["title"] == name and "command" not in save
+    assert name in waiting["user_summary"]
     _wait_for_state(vault, ref, "applied")
     _wait_for_state(vault, waiting["queued_write"]["ref"], "applied")
 
@@ -1104,7 +1108,9 @@ def test_unsettled_saves_stay_on_every_reply_until_they_settle(vault: Path, mana
     assert later["unsettled_writes"]["failed"] == 1
     assert "1 save from earlier is not confirmed" in later["user_summary"]
     assert "before you tell the user it is saved." in later["user_summary"]
-    assert "`evermatter intake dismiss <ref>` on the machine that hosts the vault" in later["user_summary"]
+    assert write_intake_settle.DISMISSAL_OFFER in later["user_summary"]
+    assert "evermatter" not in later["user_summary"].split("before you tell the user it is saved.")[1]
+    assert later["unsettled_writes"]["diagnostics"]["dismiss_command"] == "evermatter intake dismiss <ref>"
     recalled = _send(_command("activate_context"), vault, {"turn": "What changed in the rollout plan?"}, scope=None)
     assert _unsettled_refs(recalled) == [ref]
 
@@ -1139,12 +1145,12 @@ def _remote_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Requ
     from fastmcp.server import dependencies
     from test_session_oauth import _proxy
 
-    from exomem import command_surface, server_auth
+    from evermatter import command_surface, server_auth
 
     issuer = "https://memory.example"
-    monkeypatch.setenv("EXOMEM_BASE_URL", issuer)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "42")
-    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "github:42")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", issuer)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "42")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:42")
     authority = auth_sessions.SessionAuthority.local(
         directory=tmp_path / "receipt-issuer", signing_root="disposable-issuer-key",
         issuer=issuer, audience=f"{issuer}/mcp", allowed_github_user_id=42,
@@ -1259,7 +1265,7 @@ def test_a_source_whose_class_the_vault_declares_later_is_accepted_and_applied(
     vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Defect: acceptance refused a Source whose sensitivity class an earlier queued save was about to declare."""
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     # This proves declaration ordering. The interrupted-receipt case checks the deadline separately.
     monkeypatch.setattr(write_intake, "_ATTACHMENT_RECEIPT_SQL_SECONDS", 1.0)
@@ -1366,7 +1372,7 @@ def test_an_acknowledgement_pending_save_gets_a_receipt_that_settles_through_the
     vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Defect: a covered save that met an identical claim still executing got a refusal with nothing to check."""
-    from exomem import vocabulary_gate
+    from evermatter import vocabulary_gate
 
     writer, holder = managers
     caller, retry = _remote_owner(tmp_path, monkeypatch)
@@ -1445,7 +1451,7 @@ def test_a_save_held_at_the_head_past_the_head_wait_fails_with_its_input_kept_an
 ) -> None:
     """Defect: a dependency that stayed down held the head save, and every save behind it, without end."""
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
     real_invoke = write_intake.invoke_in_background
 
     def collection_store_down_for_observations(principal, descriptor, command, *args, **kwargs):
@@ -1498,7 +1504,7 @@ def test_a_queued_save_whose_prepared_basis_moved_is_retried_and_applies(
 
 def _observation_that_gives_up_at_the_head(vault, holder, monkeypatch, refusal: str, committed: bool | None):
     """Queue an observation whose every attempt meets `refusal` until it gives up; return what the resend needs."""
-    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
     real_invoke = write_intake.invoke_in_background
     available, attempts = threading.Event(), []
 
@@ -1605,7 +1611,7 @@ def test_neither_downtime_nor_a_machine_sleep_counts_toward_the_head_wait(
     """Defect: the head wait read the wall clock, so a save held before a stop, or before the machine slept,
     for longer than the wait failed on its next busy refusal."""
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "60")
+    monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_HEAD_WAIT_SECONDS", "60")
     # A stop or a sleep moves the wall clock past the head wait; the monotonic clock does not move.
     wall, skipped = time.time, [0.0]
     monkeypatch.setattr(time, "time", lambda: wall() + skipped[0])
@@ -1652,7 +1658,7 @@ def test_a_save_behind_queued_saves_is_queued_at_once_without_the_intake_wait(
     monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
     with _Hold(holder, vault):
         first = _send(remember, vault, _remember_kwargs(vault, 6))
-    monkeypatch.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "30")
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "30")
     started = time.monotonic()
     second = _send(remember, vault, _remember_kwargs(vault, 7), scope="principal:session-b")
     assert second["state"] == "queued"
@@ -2011,6 +2017,11 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
      "COMPACT_METADATA_REQUIRES_RICH_KIND"),
     ("observe_memory", {"path": "_Governance/control.md", "operation": "update"}, "RESERVED_PATH"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": "/etc/hosts"}, "INVALID_PATH"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "   "}, "INVALID_OBSERVE_INPUT"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep each step\nsmall"}, "INVALID_COMPACT_CONTENT"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep each step\u2028small"}, "INVALID_SEMANTIC_UNIT"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep\u2028- [note] small"},
+     "AMBIGUOUS_SEMANTIC_UNIT_CONTENT"),
     ("plan_memory", {"action": "add", "collection": "../outside/_collection.md", "item": {"title": "Ship it"},
                      "why": "plan it"}, "INVALID_COLLECTION_PATH"),
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md",
@@ -2023,6 +2034,8 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     "note-with-a-multiline-summary", "note-with-a-reserved-source", "note-of-an-unsupported-type",
     "assess-without-a-target", "observation-without-content",
     "observation-compact-verdict-before-disposition", "reserved-observation-path", "observation-outside-the-kb",
+    "observation-of-blank-text", "observation-across-two-lines", "observation-split-by-a-line-separator",
+    "observation-split-into-a-second-unit",
     "plan-collection-outside-the-vault",
     "record-collection-outside-the-vault", "record-facade-before-collection-path",
     "record-collection-outside-the-vault-with-full-detail",
@@ -2253,7 +2266,7 @@ def test_a_busy_check_reads_an_omitted_argument_from_the_signature_the_replay_ru
 
 
 def test_an_evidence_save_waits_for_a_sensitivity_class_declared_before_replay(vault, managers, drainer, monkeypatch):
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     _writer, holder = managers
     first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
@@ -2279,12 +2292,14 @@ def test_an_evidence_save_waits_for_a_sensitivity_class_declared_before_replay(v
                   "duration": "2 weeks", "sensitivity": ["identity"]}),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "tags": ["rollout"], "context": "from the review"}),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": "Sources/Citation standards"}),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep step #3 small"}),
     ("record_memory", {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": _A_RECORD_UUID,
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}),
     ("preserve_evidence", {"scope": "case-1", "category": "notes", "filename": "n.txt", "content": "text",
                            "sensitivity": ["identity"]}),
 ], ids=["note-with-its-experiment-fields", "observation", "observation-of-a-title-in-a-sources-folder",
-        "record-with-a-uuid-key", "evidence-with-a-known-class"])
+        "observation-with-a-hash-inside-its-text", "record-with-a-uuid-key",
+        "evidence-with-a-known-class"])
 def test_a_valid_save_behind_the_queue_is_still_queued(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict,
 ) -> None:
@@ -2326,13 +2341,13 @@ def test_the_intake_command_without_a_vault_says_what_to_set_and_exits_1(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
 ) -> None:
     """Defect: `evermatter intake list` with no vault configured ended in a traceback."""
-    from exomem.__main__ import _intake_main
+    from evermatter.__main__ import _intake_main
 
-    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
-    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(tmp_path / "absent.json"))
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
+    monkeypatch.setenv("EVERMATTER_MANAGED_INSTALL_MANIFEST", str(tmp_path / "absent.json"))
     assert _intake_main(["list"]) == 1
     assert capsys.readouterr().err.splitlines() == [
-        "evermatter intake: no vault found; pass --vault <vault root> or set EXOMEM_VAULT_PATH to "
+        "evermatter intake: no vault found; pass --vault <vault root> or set EVERMATTER_VAULT_PATH to "
         "the vault the service uses",
     ]
 
@@ -2341,14 +2356,14 @@ def test_the_intake_command_reads_the_vault_the_managed_service_serves(
     vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
-    """Defect: a login shell lacks the service's EXOMEM_VAULT_PATH, so the next step failed."""
-    from exomem.__main__ import _intake_main
+    """Defect: a login shell lacks the service's EVERMATTER_VAULT_PATH, so the next step failed."""
+    from evermatter.__main__ import _intake_main
 
     manifest = tmp_path / "managed-install.json"
     recorded = {"schema_version": 1, "vault_root": str(vault)}
     manifest.write_text(json.dumps(recorded), encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(manifest))
-    monkeypatch.delenv("EXOMEM_VAULT_PATH")
+    monkeypatch.setenv("EVERMATTER_MANAGED_INSTALL_MANIFEST", str(manifest))
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH")
     assert _intake_main(["list"]) == 0
     assert json.loads(capsys.readouterr().out)["counts"] == {
         "queued": 0, "applying": 0, "failed": 0, "applied": 0, "kept": 0,
@@ -2408,6 +2423,57 @@ def test_a_row_update_whose_row_selector_its_command_refuses_behind_the_queue_is
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
+
+
+
+@pytest.mark.parametrize(("command", "row_id"), [
+    ("record_memory", "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"),
+    ("record_memory", "flag-rollout"),
+    ("record_memory", "exomem://memory/11111111-2222-4333-8444-555555555555"),
+    ("record_memory", "exomem://queued-write/3f2a9c1e5b7d4a60"),
+    ("record_memory", '{"name": "flag-rollout"}'),
+    ("plan_memory", "flag-rollout"),
+    ("record_memory", None),
+], ids=["page-path", "plain-word", "memory-reference", "queued-write-reference", "object-of-the-wrong-keys",
+        "plan-item-plain-word", "the-rows-own-id"])
+def test_an_edit_by_an_id_that_no_row_can_carry_is_refused_behind_the_queue_and_never_queued(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, row_id: str | None,
+) -> None:
+    """Defect: an edit that named its row by a page path, a reference or a word came back queued and failed only at
+    its replay with ITEM_NOT_FOUND. The binder finds a row by the head of its id, so such an id names no row whatever
+    the collection holds, and no earlier queued save can add one. A row's own id still queues: only its rows judge it."""
+    _writer, holder = managers
+    record = _command("record_memory")
+    if command == "plan_memory":
+        collection, changes = _planning_collection(vault), {"status": "active"}
+    else:
+        setup_ledger_collection(vault)
+        collection, changes = LEDGER_COLLECTION_PATH, {"word_count": 43}
+    real = row_id is None
+    if real:
+        _send(record, vault, {"action": "append", "collection": collection, "item": ledger_item(),
+                              "why": "record an entry"})
+        row_id = _send(record, vault, {"action": "query", "collection": collection})["rows"][0]["id"]
+    call = {"action": "update", "collection": collection, "item_id": row_id, "changes": changes,
+            "why": "correct the entry"}
+    if not real:
+        with pytest.raises(OpError) as committed:
+            _send(_command(command), vault, call)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        if real:
+            queued = _send(_command(command), vault, call, scope="principal:session-b")
+            assert queued["state"] == "queued"
+        else:
+            with pytest.raises(OpError) as refused:
+                _send(_command(command), vault, call, scope="principal:session-b")
+            assert _code_and_message(refused.value) == _code_and_message(committed.value)
+            assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    if real:
+        _wait_for_state(vault, queued["queued_write"]["ref"], "applied")
 
 
 def test_a_record_call_its_arguments_refuse_is_still_refused_when_the_egress_filter_faults(
@@ -3027,7 +3093,7 @@ def test_a_busy_save_reads_no_more_of_the_queue_behind_a_longer_backlog(
         steps[0] = 0
         # The measured save must count as old in both replies, regardless of runner timing.
         with monkeypatch.context() as measured:
-            measured.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "0")
+            measured.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "0")
             receipt = _send(record, vault, _status_call(collection, "append", "draft", slug=slug), scope="principal:session-b")
         assert receipt["state"] == "queued"
         assert len(_unsettled_refs(receipt)) == limit
@@ -3107,6 +3173,20 @@ def test_the_unsettled_block_reads_no_stored_arguments_and_no_more_behind_a_long
     assert long_steps == short_steps
     assert ("intake", "arguments") not in columns_read
 
+    # A failed save that a later save answered stays listed until the owner dismisses it, so marks pile up too.
+    def mark(count: int) -> None:
+        with write_intake_kept._transaction(vault, time.monotonic() + 5) as conn:
+            conn.execute("UPDATE intake SET later_save_at = 1 WHERE seq IN (SELECT seq FROM intake "
+                         "WHERE state = 'failed' AND later_save_at IS NULL ORDER BY seq LIMIT ?)", (count,))
+
+    # The oldest rows only, so the listed newest saves read the same in both blocks.
+    mark(limit)
+    _, marked_short_steps = block_read()
+    mark(30 - limit)
+    marked_long, marked_long_steps = block_read()
+    assert "30 earlier saves failed, and a later save wrote the same target" in marked_long["summary"]
+    assert marked_long_steps == marked_short_steps
+
 
 def test_unsettled_kept_saves_read_no_more_with_superseded_history(vault: Path, monkeypatch) -> None:
     """A recall scanned old superseded saves even when its visible kept saves stayed the same."""
@@ -3177,8 +3257,8 @@ def test_a_refusal_whose_queue_answers_after_the_budget_queues_the_save(
     slow.clear()
     assert receipt["state"] == "queued"
     if hold_rollback_incomplete:
-        from exomem import records
-        from exomem.vault import BatchTargetSummary, BatchWriteError
+        from evermatter import records
+        from evermatter.vault import BatchTargetSummary, BatchWriteError
 
         def preserve_partial_hold(*_args, **_kwargs):
             writer_lease.validate_active_write_fence()
@@ -3365,9 +3445,9 @@ def test_the_busy_record_check_holds_none_of_the_queued_arguments_in_memory(
 def _mcp_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """The MCP server an agent calls, with no embeddings and the call ledger under `tmp_path`."""
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_MCP_TOOL_SHAPE", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_MCP_TOOL_SHAPE", raising=False)
     call_ledger.reset_chain_cache()
     return server_module.build_server(require_auth=False)
 
@@ -3588,9 +3668,9 @@ def test_a_failed_sources_kept_file_refuses_an_over_cap_save_until_it_is_dismiss
     """A failed save's kept original counts against the byte cap, and its dismissal returns the bytes at once."""
     figures = b"f" * 65536
     caller, retry = _remote_owner(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EVERMATTER_EARLY_WRITE_RECEIPTS", "1")
     # Room for one kept original and its receipt, not for two.
-    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_MAX_BYTES", str(len(figures) + 16384))
+    monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_MAX_BYTES", str(len(figures) + 16384))
 
     def stage(file, _budget, **_kwargs):  # noqa: ANN001, ANN202
         content = file["file_id"].encode() + figures[len(file["file_id"]):]
@@ -3700,7 +3780,7 @@ def _accept_capture(vault: Path, caller: RequestPrincipal, retry: str, capture: 
 
 
 def _kept_original_bytes(vault: Path) -> int:
-    from exomem import write_intake_capacity
+    from evermatter import write_intake_capacity
 
     with write_intake._store(vault, mode="read") as reader:
         return write_intake_capacity.usage(reader).original_bytes
@@ -3714,8 +3794,8 @@ def test_an_accepted_batch_retries_its_busy_files_on_its_receipt_until_every_fil
     outcome, the kept copies stay charged, and the service stores the five once the boundary frees."""
     writer, holder = managers
     caller, retry = _remote_owner(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.5")
+    monkeypatch.setenv("EVERMATTER_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.5")
     monkeypatch.setattr(writer_lease, "_IMPLICIT_RETRY_TTL_SECONDS", 1.0)
     files = _stage_eight_files(monkeypatch, tmp_path)
     hold = _Hold(holder, vault)
@@ -3759,9 +3839,9 @@ def test_a_partly_stored_batch_fails_with_each_files_outcome_after_the_head_wait
     with no receipt to free them; now it fails naming each file, and its dismissal returns the bytes."""
     writer, holder = managers
     caller, retry = _remote_owner(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.5")
-    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "3")
+    monkeypatch.setenv("EVERMATTER_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.5")
+    monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_HEAD_WAIT_SECONDS", "3")
     files = _stage_eight_files(monkeypatch, tmp_path)
     hold = _Hold(holder, vault)
     _hold_from_the_fourth_file(writer, hold, monkeypatch)
@@ -3802,8 +3882,8 @@ def test_a_batch_that_stores_one_file_per_attempt_shares_one_head_wait_across_it
     so a batch that stored one file per attempt held the queue for a full wait per file."""
     writer, _holder = managers
     caller, retry = _remote_owner(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
-    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
     monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0.2)
     files = _stage_eight_files(monkeypatch, tmp_path)
     commits_this_attempt = [0]
@@ -3846,8 +3926,8 @@ def test_a_partly_stored_batch_whose_login_ends_before_its_retry_still_names_the
     files an earlier pass stored behind a failure that says nothing was saved."""
     writer, holder = managers
     caller, retry = _remote_owner(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.5")
+    monkeypatch.setenv("EVERMATTER_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.5")
     files = _stage_eight_files(monkeypatch, tmp_path)
     hold = _Hold(holder, vault)
     _hold_from_the_fourth_file(writer, hold, monkeypatch)
@@ -3891,7 +3971,7 @@ def test_a_partly_stored_batch_whose_retry_crashes_past_its_commit_gate_still_na
     one, whose link failed at acceptance."""
     writer, _holder = managers
     caller, retry = _remote_owner(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EVERMATTER_EARLY_WRITE_RECEIPTS", "1")
     monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0.2)
     files = _stage_eight_files(monkeypatch, tmp_path)
     stage = client_artifacts.stage_artifact
@@ -3968,7 +4048,7 @@ def test_a_partly_stored_batch_whose_retry_fails_before_its_commit_gate_names_th
     receipt called each file it sent unconfirmed and told the owner to check files that were never stored."""
     writer, _holder = managers
     caller, retry = _remote_owner(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EVERMATTER_EARLY_WRITE_RECEIPTS", "1")
     monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0.2)
     files = _stage_eight_files(monkeypatch, tmp_path)
     attempts, commits_this_attempt = [0], [0]
@@ -4023,8 +4103,8 @@ def test_a_resend_of_a_partly_stored_batch_that_gave_up_retries_only_its_failed_
     originals; the same save sent again now retries only those files, under the same receipt."""
     writer, _holder = managers
     caller, retry = _remote_owner(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
-    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
     monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0.2)
     files = _stage_eight_files(monkeypatch, tmp_path)
     busy, commits_this_attempt = [True], [0]
@@ -4109,7 +4189,7 @@ def test_a_file_capture_that_meets_a_busy_vault_goes_back_to_its_caller(
     """A queued replay would fetch the caller's temporary file link again, or find it expired; only
     the caller can send the capture again."""
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "1")
     fetched = _fetch_figures(monkeypatch, tmp_path)
     with _Hold(holder, vault), pytest.raises(OpError) as refused:
         _send(_command("capture_source"), vault, _FIGURES_CAPTURE,
@@ -4126,7 +4206,7 @@ def test_a_file_capture_waits_out_a_short_busy_boundary_as_if_the_intake_were_of
 ) -> None:
     """Never queued, the capture keeps the full capture wait, not the intake's short one."""
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "8")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "8")
     fetched = _fetch_figures(monkeypatch, tmp_path)
     with _Hold(holder, vault) as hold:
         threading.Timer(1.5, hold.release.set).start()
@@ -4159,7 +4239,7 @@ def test_a_write_the_intake_does_not_accept_keeps_the_busy_refusal(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "1")
     not_a_save = replace(_command("remember"), busy_intake=False)
     delegated = replace(local_owner_principal(surface="mcp"), authorization_session_id="delegated-session")
     with _Hold(holder, vault):
@@ -4181,7 +4261,7 @@ def test_a_protocol_step_keeps_the_busy_refusal_while_a_save_of_the_same_command
     # A step whose reply the caller needs for its next step (an episode prepare), or a capture under a
     # short reservation, would run against moved state if it were applied later.
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "1")
     episode = _command("episode_memory")
     schema = (schema_module.load_source_schema(vault),)
     with _Hold(holder, vault):
@@ -4318,6 +4398,8 @@ def test_a_senders_lookup_whose_issuer_check_times_out_retries(vault, monkeypatc
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", login_state)
     monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0)
     monkeypatch.setattr(write_intake_access, "_ISSUER_RELEASE_SECONDS", 0.05)
+    # An exact read has `_ISSUER_ADMISSION_SECONDS` per check; shrink it so 0.3 s is an overrun.
+    monkeypatch.setattr(write_intake_access, "_ISSUER_ADMISSION_SECONDS", 0.05)
     key = "a" * 32
     with write_intake._write(vault, create=True) as database:
         assert write_intake_access.ensure_index(database)
@@ -4340,6 +4422,70 @@ def test_a_senders_lookup_whose_issuer_check_times_out_retries(vault, monkeypatc
     for thread in slow_threads:
         thread.join(2)
         assert not thread.is_alive()
+
+
+def test_a_senders_exact_read_of_its_receipt_survives_a_login_check_slower_than_the_short_read_allowance(
+    vault, monkeypatch,
+):
+    """Defect: on a loaded host a login check over `_ISSUER_RELEASE_SECONDS` refused its sender's exact read of the
+    receipt as unavailable every time. The read gets `_ISSUER_ADMISSION_SECONDS` for each check."""
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    # An unreserved check may also wait for its login's slot, which the short allowance counts in its total.
+    short_total = write_intake_access._ISSUER_SLOT_WAIT_SECONDS + write_intake_access._ISSUER_RELEASE_SECONDS
+    check_seconds = 0.6
+    assert short_total < check_seconds < write_intake_access._ISSUER_ADMISSION_SECONDS
+
+    def slow_login_state(_who, **_kwargs):
+        time.sleep(check_seconds)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", slow_login_state)
+    key = "a" * 32
+    with write_intake._write(vault, create=True) as database:
+        assert write_intake_access.ensure_index(database)
+        database.execute(
+            "INSERT INTO intake (id, command, principal, arguments, state, accepted_at, "
+            "updated_at, next_attempt_at) VALUES (?, 'remember', ?, '{}', 'queued', 1, 1, 1)",
+            (key, json.dumps(write_intake.principal_record(sender))),
+        )
+    ref = write_intake.ref_for(key)
+
+    assert write_intake.read(vault, ref=ref, principal=sender)["queued_write"]["ref"] == ref
+
+
+@pytest.mark.anyio
+async def test_an_exact_lookup_round_holds_every_issuer_check_at_the_save_allowance(monkeypatch):
+    """The round that serves an exact receipt read cuts off at one fixed time, so it must fit each of its issuer
+    checks at the allowance a save's login check gets, or a slow login check fails every round."""
+    import anyio
+
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    check_seconds = 0.4
+    assert write_intake_access._ISSUER_RELEASE_SECONDS < check_seconds < write_intake_access._ISSUER_ADMISSION_SECONDS
+
+    def slow_login_state(_who, **_kwargs):
+        time.sleep(check_seconds)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", slow_login_state)
+    # One round per lookup: the round's own length is under test, not the repeat.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
+
+    def three_checks():
+        # The lookup's issuer checks: before the store read, after it, and the transport's final check.
+        for _ in range(3):
+            if write_intake_access.release_state(sender, exact=True) is not auth_sessions.OriginLogin.VALID:
+                raise write_intake_access.StatusUnavailable
+
+    async def released():
+        await anyio.to_thread.run_sync(three_checks)
+        return "released"
+
+    assert await write_intake_access.bounded_reference_response(sender, released) == "released"
 
 
 @pytest.mark.parametrize("store_exists", [True, False])
@@ -4546,8 +4692,8 @@ def test_a_save_admitted_unverified_is_never_applied_when_its_login_has_ended(va
     # The owner's list and the owner's next reply name the failed save.
     assert [(item["ref"], item["state"]) for item in write_intake.read(vault)["items"]] == [(ref, "failed")]
     owner_reply = _send(remember, vault, _remember_kwargs(vault, 965))
-    assert owner_reply["unsettled_writes"]["other_logins_failed"] == 1
-    assert owner_reply["unsettled_writes"]["next_step"] == "evermatter intake list"
+    assert owner_reply["unsettled_writes"]["diagnostics"]["other_logins_failed"] == 1
+    assert owner_reply["unsettled_writes"]["diagnostics"]["next_step"] == "evermatter intake list"
     # A reply that accepts a save before its login is verified counts none of that login's other saves.
     with _Hold(holder, vault):
         authority = auth_sessions.OriginLogin.UNREADABLE
@@ -4592,7 +4738,7 @@ def test_mcp_reply_carries_the_receipt_of_a_save_whose_login_check_cannot_finish
 ) -> None:
     """Defect: the reply of a save stored without its login check ran the unbounded session-store check, so a slow
     or failing store withheld the receipt, or answered that the login was unavailable, of a save it had stored."""
-    from exomem import derived_drain
+    from evermatter import derived_drain
 
     _writer, holder = managers
     sender = replace(local_owner_principal(surface="mcp"),
@@ -4615,7 +4761,7 @@ def test_mcp_reply_carries_the_receipt_of_a_save_whose_login_check_cannot_finish
     monkeypatch.setattr(write_intake.Admission, "_accept", accept_and_note)
     monkeypatch.setattr(auth_sessions, "origin_session_active", session_store)
     monkeypatch.setattr(principal_module, "resolve_mcp_principal", lambda: sender)
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     monkeypatch.setattr(derived_drain, "start", lambda _root: None)
     server = _mcp_server(monkeypatch, tmp_path)
     edit = {"note": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
@@ -4640,7 +4786,7 @@ def test_mcp_reply_carries_the_receipt_of_a_save_whose_login_check_cannot_finish
 def test_one_login_holds_a_bounded_number_of_unverified_saves(vault, managers, drainer, monkeypatch):
     """A save stored before its login is verified counts against that login alone, and the refusal over the bound
     keeps no copy, which would spend the kept capacity that every login shares."""
-    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_MAX_UNVERIFIED_PER_LOGIN", "2")
+    monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_MAX_UNVERIFIED_PER_LOGIN", "2")
     _, holder = managers
     signed = replace(local_owner_principal(surface="mcp"), client_binding=ClientBinding("https://issuer.invalid", "client-one"))
     unchecked = replace(signed, origin_session=OriginSessionBinding("login-a", "1", "mcp"))
@@ -4860,7 +5006,7 @@ def test_a_busy_hosts_slow_login_check_queues_the_save_instead_of_refusing_it(
 
 
 def test_legacy_alias_backfill_skips_logins_without_rotating_access_ids(vault: Path) -> None:
-    from exomem.governance.principal import LOCAL_INGRESS_ISSUER_FAMILY
+    from evermatter.governance.principal import LOCAL_INGRESS_ISSUER_FAMILY
 
     access = write_intake.write_intake_access
     origin = cloud_origin.Origin("tenant", "cell", "app", "login", "family", "https://cell.invalid")
@@ -4937,13 +5083,13 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
     from fastmcp.server import dependencies
     from test_session_oauth import _proxy
 
-    from exomem import command_surface, server_auth
+    from evermatter import command_surface, server_auth
 
     _, holder = managers
     issuer = "https://memory.example"
-    monkeypatch.setenv("EXOMEM_BASE_URL", issuer)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "42")
-    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "github:42")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", issuer)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "42")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:42")
     authority = auth_sessions.SessionAuthority.local(
         directory=tmp_path / "receipt-issuer", signing_root="disposable-issuer-key",
         issuer=issuer, audience=f"{issuer}/mcp", allowed_github_user_id=42,
@@ -5277,12 +5423,12 @@ def test_another_login_sees_only_a_count_of_failed_saves(
     for marker in range(968, 971):
         result = _send(remember, vault, _remember_kwargs(vault, marker), principal=sender)
         assert _unsettled_refs(result) == [first["queued_write"]["ref"]]
-        assert "other_logins_failed" not in result["unsettled_writes"]
+        assert "other_logins_failed" not in result["unsettled_writes"].get("diagnostics", {})
     other = _send(remember, vault, _remember_kwargs(vault, 971), principal=fresh_login)
-    assert other["unsettled_writes"]["other_logins_failed"] == 1
+    assert other["unsettled_writes"]["diagnostics"] == {
+        "other_logins_failed": 1, "next_step": "evermatter intake list"}
     assert other["unsettled_writes"]["saves"] == []
-    assert other["unsettled_writes"]["next_step"] == "evermatter intake list"
-    assert "1 save from another login failed" in other["user_summary"]
+    assert "another login" not in other["user_summary"] and "summary" not in other["unsettled_writes"]
     assert first["queued_write"]["ref"] not in str(other)
     assert write_intake.read(vault, ref=first["queued_write"]["ref"])["queued_write"]["state"] == "failed"
 
@@ -5400,9 +5546,9 @@ def test_a_refreshed_logins_own_older_failed_save_counts_as_its_own_with_partial
 
     block = _send(remember, vault, _remember_kwargs(vault, 982), principal=refreshed)["unsettled_writes"]
     assert (block["failed"], block["coverage"]) == (1, "partial")
-    assert "other_logins_failed" not in block
+    assert "other_logins_failed" not in block["diagnostics"]
     # The older save is counted but not named, so the block names where the owner can see it.
-    assert block["next_step"] == "evermatter intake list"
+    assert block["diagnostics"]["next_step"] == "evermatter intake list"
     # A loaded host can queue this reply's own save too, so the sentence is checked for what it must not say.
     assert "from another login" not in block["summary"]
 
@@ -5454,15 +5600,15 @@ def _hold_and_queue(holder, vault: Path, *sends, monkeypatch=None, then=None) ->
 def test_a_typed_mcp_edit_during_a_hold_is_queued_and_applied_after_it(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from exomem import derived_drain, pending_recall
+    from evermatter import derived_drain, pending_recall
 
     _writer, holder = managers
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     monkeypatch.setattr(derived_drain, "start", lambda _root: None)
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_MCP_TOOL_SHAPE", raising=False)
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_MCP_TOOL_SHAPE", raising=False)
     call_ledger.reset_chain_cache()
     page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
     edit = {"note": page, "action": "replace_text", "old_text": "1%, 5%, 25%, 100%",
@@ -5529,7 +5675,7 @@ def test_a_typed_mcp_edit_during_a_hold_is_queued_and_applied_after_it(
 
 
 def test_stalled_exact_issuer_checks_do_not_take_other_logins_or_clients_receipt_capacity(monkeypatch):
-    from exomem import write_intake_access
+    from evermatter import write_intake_access
 
     caller = replace(local_owner_principal(surface="mcp"),
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
@@ -5554,6 +5700,8 @@ def test_stalled_exact_issuer_checks_do_not_take_other_logins_or_clients_receipt
 
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", check)
     monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0.02)
+    # A stalled check must end inside the test's wait: give it the short allowance.
+    monkeypatch.setattr(write_intake_access, "_ISSUER_ADMISSION_SECONDS", write_intake_access._ISSUER_RELEASE_SECONDS)
 
     def exact_check(principal):
         return write_intake_access.can_release(principal, exact=True)
@@ -5577,7 +5725,7 @@ def test_stalled_exact_issuer_checks_do_not_take_other_logins_or_clients_receipt
 
 
 def test_a_stalled_retry_cannot_take_its_logins_exact_receipt_slot(monkeypatch, caplog):
-    from exomem.command_surface import mcp_request_correlation
+    from evermatter.command_surface import mcp_request_correlation
 
     first = replace(local_owner_principal(surface="mcp"),
                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
@@ -5625,6 +5773,8 @@ async def test_a_timed_out_receipt_reader_keeps_its_slot_until_its_worker_exits(
     other = replace(caller, client_binding=ClientBinding("https://issuer.invalid", "client-two"))
     entered, release, finished = (threading.Event() for _ in range(3))
     monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.08)
+    # One round per lookup: the held slot is under test, not the repeat.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
 
     def wait_in_worker():
         entered.set()
@@ -5657,50 +5807,128 @@ async def test_a_timed_out_receipt_reader_keeps_its_slot_until_its_worker_exits(
 
 
 @pytest.mark.anyio
-async def test_a_receipt_ready_after_the_cutoff_still_reaches_its_sender(monkeypatch):
-    """Defect: a loaded host finished the sender's lookup after the cutoff; it read as missing."""
+async def test_a_lookup_that_never_verifies_ends_before_the_request_budget_leaves_its_delivery_reserve(monkeypatch):
+    """Defect: a lookup that could not verify answered missing; it now retries, but only inside the request budget."""
     caller = replace(local_owner_principal(surface="mcp"),
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                      origin_session=OriginSessionBinding("first", "2", "mcp"))
     monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.1)
+    monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, str(request_budget.DELIVERY_RESERVE_SECONDS + 0.4))
+    rounds = []
 
-    async def slow_after_reading_its_row():
-        write_intake_access.note_rows_read()
-        await asyncio.sleep(0.3)
+    async def never_verifies():
+        rounds.append(time.monotonic())
+        await asyncio.sleep(5)
+
+    began = time.monotonic()
+    try:
+        with pytest.raises(write_intake_access.StatusUnavailable):
+            await write_intake_access.bounded_reference_response(caller, never_verifies, entered=began)
+    finally:
+        await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
+    # The default total is 20 s, so only the budget can end the rounds here: 0.4 s holds four rounds of 0.1 s.
+    assert 2 <= len(rounds) <= 4 and time.monotonic() - began < 1.5
+
+
+@pytest.mark.anyio
+async def test_a_lookup_that_could_not_verify_in_its_first_round_returns_the_receipt_in_the_same_call(monkeypatch):
+    """Defect: a lookup whose first round ran out of time answered retry, though the next round verified."""
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("first", "2", "mcp"))
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.1)
+    rounds = []
+
+    async def stalls_in_its_first_round():
+        rounds.append(time.monotonic())
+        if len(rounds) == 1:
+            await asyncio.sleep(5)
         return "current payload"
 
     try:
         assert await write_intake_access.bounded_reference_response(
-            caller, slow_after_reading_its_row,
+            caller, stalls_in_its_first_round,
         ) == "current payload"
     finally:
         await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
+    # Every round is as long as the cutoff, so the second starts when the first ends. Each stamp is taken when
+    # the round's task first runs, which a loaded loop delays by a few milliseconds, so the gap allows that.
+    assert len(rounds) == 2 and rounds[1] - rounds[0] >= 0.08
 
 
 @pytest.mark.anyio
-async def test_a_receipt_still_unready_at_the_late_deadline_answers_retry_not_missing(monkeypatch):
-    """Defect: a lookup that outlived the late allowance after its row read answered missing."""
+async def test_an_unexpected_lookup_error_answers_retryable_not_missing_and_names_its_class(monkeypatch, caplog):
+    """Defect: any error other than a typed refusal ended the lookup as a missing reference, unlogged."""
     caller = replace(local_owner_principal(surface="mcp"),
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                      origin_session=OriginSessionBinding("first", "2", "mcp"))
-    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.1)
-    monkeypatch.setattr(write_intake_access, "_REFERENCE_LATE_SECONDS", 0.1)
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.05)
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0.2)
 
-    async def stalled_after_reading_its_row():
-        write_intake_access.note_rows_read()
-        await asyncio.sleep(0.5)
-        return "current payload"
+    class StoreReadBroke(Exception):
+        pass
 
-    try:
+    async def broken():
+        raise StoreReadBroke("detail that stays out of the log")
+
+    async def missing():
+        return None
+
+    with caplog.at_level(logging.WARNING, logger=write_intake_access.__name__):
         with pytest.raises(write_intake_access.StatusUnavailable):
-            await write_intake_access.bounded_reference_response(caller, stalled_after_reading_its_row)
-    finally:
-        await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
+            await write_intake_access.bounded_reference_response(caller, broken)
+        # A reference that verifiably does not exist still ends as missing, after one round.
+        assert await write_intake_access.bounded_reference_response(caller, missing) is None
+    warned = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warned) == 1 and "StoreReadBroke" in warned[0] and "detail that stays" not in warned[0]
+
+
+@pytest.mark.anyio
+async def test_a_login_store_that_cannot_be_read_answers_retryable_while_a_refused_login_stays_missing(
+    tmp_path, monkeypatch,
+):
+    """Defect: a session store or custody that could not be read ended a signed lookup as a missing receipt."""
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("first", "2", "mcp"))
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.05)
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0.2)
+    reads = {"broken": 0}
+
+    def unreadable_custody(*_args, **_kwargs):
+        reads["broken"] += 1
+        raise OSError("custody file is on a disk that failed")
+
+    def prepare_with(credential):
+        async def verify():
+            admission = authorization_request.verify_authorization_context(
+                tmp_path, principal=caller, credential=credential, now=int(time.time()),
+            )
+            return admission.principal, {}
+
+        async def boundary_view(*_args):
+            raise AssertionError("an unverified login reaches no host view")
+
+        async def lookup(*_args):
+            raise AssertionError("an unverified login reaches no lookup")
+
+        return lambda: authorization_transport.prepare_exact_receipt(
+            "review_memory", verify, boundary_view, lookup, started=time.monotonic(),
+        )
+
+    monkeypatch.setattr(authorization_custody, "load_authorization_custody", unreadable_custody)
+    with pytest.raises(write_intake_access.StatusUnavailable):
+        await write_intake_access.bounded_reference_response(caller, prepare_with("bearer-the-store-cannot-check"))
+    assert reads["broken"] > 1, "the lookup repeats while the store cannot be read"
+    # A login that the session check refused is not a read failure: it stays a missing receipt, after one round.
+    assert await write_intake_access.bounded_reference_response(
+        caller, prepare_with(authorization_request.INVALID_CREDENTIAL),
+    ) is None
 
 
 @pytest.mark.anyio
 async def test_a_refused_receipt_uses_the_same_capacity_until_its_response_deadline(monkeypatch):
-    from exomem.governance import projection_timing
+    from evermatter.governance import projection_timing
 
     caller = replace(local_owner_principal(surface="mcp"),
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
@@ -5742,6 +5970,67 @@ async def test_a_refused_receipt_uses_the_same_capacity_until_its_response_deadl
         await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
 
 
+def test_a_login_check_that_ends_an_accepted_save_names_the_receipt_the_save_wrote(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect: the check at release answered `QUEUED_WRITE_STATUS_UNAVAILABLE` for a save that was already accepted,
+    with no reference, so its sender could neither read the receipt nor tell which save the refusal was about."""
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    issuer = {"login": auth_sessions.OriginLogin.VALID}
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: issuer["login"])
+    with _Hold(holder, vault), write_intake.receipt_delivery() as delivery:
+        receipt = _send(_command("remember"), vault, _remember_kwargs(vault, 92), principal=sender)
+        ref = receipt["queued_write"]["ref"]
+        issuer["login"] = auth_sessions.OriginLogin.UNREADABLE
+        with pytest.raises(write_intake._StatusUnavailable) as unchecked:
+            delivery.check_release(sender, has_unsettled=False)
+
+    refusal = cli_ops.error_dict(unchecked.value)
+    assert refusal["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+    assert refusal["kept"] == {"ref": ref}
+    # A save that only queued has not run: the reply says it is queued, not that its outcome is unknown.
+    assert refusal["kept_lead"] == "Not confirmed:" and ref in refusal["fate"]
+    assert refusal["kept_diagnostics"]["kept_state"] == "queued"
+    # The reference is the receipt's own: it reads and settles once the issuer answers.
+    issuer["login"] = auth_sessions.OriginLogin.VALID
+    assert _wait_for_state(vault, ref, "applied")["state"] == "applied"
+    assert len(_pages_titled(vault, "Queued save 92")) == 1
+
+
+def test_a_queued_edit_whose_login_check_fails_is_told_queued_and_names_no_path_to_check(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect: the refusal that named an accepted edit's receipt said "Check whether <the note's path> is there" and
+    marked the save outcome unknown, though a save that only queued behind a busy boundary has not run."""
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    issuer = {"login": auth_sessions.OriginLogin.VALID}
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: issuer["login"])
+    page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
+    with _Hold(holder, vault), write_intake.receipt_delivery() as delivery:
+        ref = _send(_command("edit_memory"), vault, {
+            "path": page, "why": "A source corrected the cohort steps.",
+            "operation": {"kind": "replace_string", "old_string": "1%, 5%, 25%, 100%",
+                          "new_string": "1%, 10%, 50%, 100%"},
+        }, principal=sender)["queued_write"]["ref"]
+        issuer["login"] = auth_sessions.OriginLogin.UNREADABLE
+        with pytest.raises(write_intake._StatusUnavailable) as unchecked:
+            delivery.check_release(sender, has_unsettled=False)
+
+    refusal = cli_ops.error_dict(unchecked.value)
+    assert refusal["kept"] == {"ref": ref}
+    assert refusal["kept_lead"] == "Not confirmed:" and refusal["kept_diagnostics"]["kept_state"] == "queued"
+    assert ref in refusal["fate"] and "will apply" in refusal["fate"]
+    assert "Check whether" not in refusal["fate"] and page not in refusal["fate"]
+    issuer["login"] = auth_sessions.OriginLogin.VALID
+    assert _wait_for_state(vault, ref, "applied")["state"] == "applied"
+
+
 def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_failure(
     vault, managers, drainer, monkeypatch, tmp_path,
 ):
@@ -5750,9 +6039,9 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     from fastmcp.server.middleware.middleware import Middleware
     from test_session_oauth import _proxy
 
-    from exomem import server_auth
-    from exomem.governance import connector_boundary
-    from exomem.session_validation_cache import SessionValidationCache
+    from evermatter import server_auth
+    from evermatter.governance import connector_boundary
+    from evermatter.session_validation_cache import SessionValidationCache
 
     _, holder = managers
     issuer = "https://memory.example"
@@ -5762,11 +6051,11 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     )
     cache = SessionValidationCache(tmp_path / "stale-validations.sqlite", encryption_key=Fernet.generate_key())
     monkeypatch.setattr(authority, "_validation_cache", cache)
-    monkeypatch.setenv("EXOMEM_BASE_URL", issuer)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "42")
-    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "github:42")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EVERMATTER_BASE_URL", issuer)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "42")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:42")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
     monkeypatch.setattr(server_module, "load_dotenv", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(server_module, "build_oauth", lambda **_kwargs: _proxy(authority=authority))
     monkeypatch.setattr(server_auth, "build_session_authority", lambda **_kwargs: authority)
@@ -5806,6 +6095,11 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
 
     monkeypatch.setattr(authority, "revalidate_login", check_login)
     monkeypatch.setattr(connector_boundary, "release_view", host_identity)
+    # One round per lookup: the answers for an unverifiable login are under test. One block below repeats.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
+    # Every refusal below waits its whole round, and these checks answer at once: a short round keeps the test inside
+    # its time limit. The round tests pin the real length.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.95)
     lookup_sequence = write_intake._exact_reference_sequence
     render_receipt = write_intake._view
 
@@ -5898,12 +6192,13 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 refusal = withheld["structuredContent"]
                 assert refusal["error"]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
                 assert refusal["error"]["retry"] == {"tool": "edit_note"}
-                assert "Whether it was saved is not known." in refusal["error"]["message"]
-                assert write_intake.REF_PREFIX not in str(withheld)
+                assert refusal["error"]["message"].startswith("Not confirmed: The service could not verify this login yet.")
                 unreadable = False
                 retry = await call(writes[0])
                 assert not retry["isError"], retry.get("structuredContent")
                 ref = retry["structuredContent"]["queued_write"]["ref"]
+                # The save's own refusal names its receipt, and the resend finds the same one.
+                assert refusal["error"]["kept"] == {"ref": ref}
                 assert [item["ref"] for item in write_intake.read(vault)["items"]] == [ref]
             entered_cache, release_cache = threading.Event(), threading.Event()
             await auth_sessions._validation_cache_io(cache.get, bearer)
@@ -5925,6 +6220,7 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 finally:
                     release_cache.set()
                     await auth_sessions._validation_cache_io(cache.get, bearer)
+
             healthy_status = await call({}, tool="coordination_status")
             assert healthy_status["structuredContent"]["write_intake"]["state"] == "ready"
             withhold_next = True
@@ -5985,6 +6281,26 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 slow_store.setattr(write_intake, "_RECEIPT_SNAPSHOT_SECONDS", 0)
                 slow = await call({"mode": "queued-write", "ref": ref}, tool="review_memory")
             assert slow["structuredContent"]["error"] == unconfirmed[0]
+
+            def recover_issuer():
+                nonlocal unreadable
+                unreadable = False
+
+            with monkeypatch.context() as repeating:
+                # The issuer cannot read the login in the first round and can in the second, in one call.
+                repeating.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 20)
+                unreadable = True
+                recovery = threading.Timer(0.3, recover_issuer)
+                recovery.start()
+                try:
+                    repeated = await asyncio.wait_for(
+                        call({"mode": "queued-write", "ref": ref}, tool="review_memory"), 5,
+                    )
+                finally:
+                    recovery.cancel()
+                    unreadable = False
+                assert repeated["structuredContent"]["queued_write"]["ref"] == ref
+
             claim = claim_head(vault)
             write_intake._finish_failed(vault, claim, "MUTATION_OUTCOME_UNKNOWN",
                                        {"code": "MUTATION_OUTCOME_UNKNOWN", "committed": None})
@@ -6693,7 +7009,7 @@ def test_a_save_without_an_idempotency_identity_keeps_the_busy_refusal(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # An unkeyed resend cannot be told from a new save, so queueing it would land it once per send.
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "1")
     _writer, holder = managers
     with _Hold(holder, vault), pytest.raises(OpError) as refused:
         _send(_command("remember"), vault, _remember_kwargs(vault, 26), scope=None)
@@ -6707,7 +7023,7 @@ def test_a_resend_sent_while_the_original_waits_for_the_boundary_lands_once(
     # The resend arrives while the original still waits for the boundary; the boundary frees
     # just after the original is queued. Run beside it, the resend would commit the save itself
     # and the queued copy would land it again.
-    monkeypatch.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "2")
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "2")
     _writer, holder = managers
     remember = _command("remember")
     kwargs = _remember_kwargs(vault, 28)
@@ -6774,7 +7090,7 @@ def test_an_acceptance_that_meets_a_busy_store_is_retried_and_queues_the_save(
 
 def test_a_resend_waits_for_its_original_only_within_its_own_request_budget(drainer) -> None:
     # A resend whose client has stopped waiting must not hold a request thread for the full wait.
-    from exomem import request_budget
+    from evermatter import request_budget
 
     assert drainer.enter("origin-2") is None  # the original is in flight
     token = request_budget.set_current(request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 0.5))
@@ -6942,7 +7258,7 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
             leaf_running.set()
             assert release.wait(_LAND_SECONDS)
             if partial_effect:
-                from exomem.vault import BatchTargetSummary, BatchWriteError
+                from evermatter.vault import BatchTargetSummary, BatchWriteError
 
                 writer_lease.validate_active_write_fence()
                 (vault / partial_path).write_text("part of the batch remained", encoding="utf-8")

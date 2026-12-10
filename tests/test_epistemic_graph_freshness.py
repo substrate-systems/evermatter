@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from test_graph_replay_currency import _assert_matches_a_fresh_rebuild
 
-from exomem import (
+from evermatter import (
     audit,
     deferred_index,
     epistemic_graph,
@@ -21,10 +21,10 @@ from exomem import (
     reconcile,
     semantic_index,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.mutation_lock import VaultMutationCoordinator
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.mutation_lock import VaultMutationCoordinator
 
 A = "Knowledge Base/Notes/Insights/a.md"
 B = "Knowledge Base/Notes/Insights/b.md"
@@ -115,7 +115,7 @@ def _spawn_graph_mutation(
     attempting,
     completed,
 ) -> None:
-    os.environ["EXOMEM_DISABLE_EMBEDDINGS"] = "1"
+    os.environ["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"
     attempting.set()
     index = epistemic_graph.EpistemicGraphIndex(Path(vault_root))
     if operation == "refresh":
@@ -128,7 +128,7 @@ def _spawn_graph_mutation(
 def test_graph_mutation_lock_is_shared_and_rooted_inside_vault_kb(
     tmp_path: Path,
 ) -> None:
-    from exomem.writer_lease import active_manager
+    from evermatter.writer_lease import active_manager
 
     vault = tmp_path / "vault"
     _seed(vault)
@@ -1580,7 +1580,7 @@ def test_reconcile_rebuilds_a_deleted_graph_sidecar(tmp_path: Path) -> None:
 def test_disabled_graph_indexing_makes_drift_check_noop(tmp_path: Path, monkeypatch) -> None:
     vault = tmp_path / "vault"
     _seed(vault)
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
 
     report = audit.audit(vault, categories=["graph_drift"])
 
@@ -1609,18 +1609,18 @@ def test_disabled_canonical_upsert_bars_an_existing_sidecar(
         "stat_signature",
         lambda path: old_signature if Path(path) == source else real_stat_signature(path),
     )
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
 
     index_sync.upsert_after_write(vault, [source])
 
     assert index.reads_suspended() is True
-    monkeypatch.delenv("EXOMEM_DISABLE_GRAPH_INDEX")
+    monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_INDEX")
     assert index.available() is False
     index.rebuild_all()
     assert not any(
         edge["relation_type"] == "links_to" for edge in index.edges(source_path=A)
     )
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     epistemic_graph.delete_after_remove(vault, [A])
     assert index.reads_suspended() is True
 
@@ -1646,7 +1646,7 @@ def test_failed_disabled_canonical_barrier_marks_recovery_pending(
         "stat_signature",
         lambda path: old_signature if Path(path) == source else real_stat_signature(path),
     )
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     monkeypatch.setattr(
         epistemic_graph.EpistemicGraphIndex,
         "suspend_reads",
@@ -1663,7 +1663,7 @@ def test_failed_disabled_canonical_barrier_marks_recovery_pending(
     # pending epoch nor a watcher startup rebuild to protect it.  Even when a
     # coarse filesystem signature collides, that cold reader must reject the
     # stale source bytes preserved in the sidecar.
-    monkeypatch.delenv("EXOMEM_DISABLE_GRAPH_INDEX")
+    monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_INDEX")
     freshness.clear()
     find_module.unload_ram_caches()
 

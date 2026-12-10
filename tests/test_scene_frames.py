@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import memory_refs, move_file, scene_frames
-from exomem import vault as vault_module
-from exomem.embeddings import Scene
-from exomem.governance import catalog_publication, companions, projected_retrieval
+from evermatter import memory_refs, move_file, scene_frames
+from evermatter import vault as vault_module
+from evermatter.embeddings import Scene
+from evermatter.governance import catalog_publication, companions, projected_retrieval
 
 
 class _FakeImg:

@@ -12,7 +12,7 @@ should route through that registry instead of wrapping separate business logic.
 
 ## Composition root
 
-`src/exomem/server.py` is the FastMCP composition root. It wires runtime startup,
+`src/evermatter/server.py` is the FastMCP composition root. It wires runtime startup,
 auth, public assets, transfer routes, the REST facade, and MCP tool registration.
 It should not own operation behavior.
 
@@ -28,7 +28,7 @@ Server support modules:
 
 ## Command boundary
 
-`src/exomem/commands.py` is the source of truth for operation metadata:
+`src/evermatter/commands.py` is the source of truth for operation metadata:
 
 - command name
 - parameters and coercion metadata

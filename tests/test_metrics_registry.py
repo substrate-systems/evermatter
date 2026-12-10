@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import metrics
+from evermatter import metrics
 
 
 @pytest.fixture(autouse=True)
@@ -150,21 +150,21 @@ def test_snapshotter_disabled_when_interval_is_zero(tmp_path: Path) -> None:
 
 
 def test_snapshot_interval_seconds_from_env_defaults_to_60(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_METRICS_SNAPSHOT_SECONDS", raising=False)
+    monkeypatch.delenv("EVERMATTER_METRICS_SNAPSHOT_SECONDS", raising=False)
     assert metrics.snapshot_interval_seconds_from_env() == 60.0
 
 
 def test_snapshot_interval_seconds_from_env_honors_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_METRICS_SNAPSHOT_SECONDS", "5")
+    monkeypatch.setenv("EVERMATTER_METRICS_SNAPSHOT_SECONDS", "5")
     assert metrics.snapshot_interval_seconds_from_env() == 5.0
 
 
 def test_snapshot_interval_seconds_from_env_zero_disables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_METRICS_SNAPSHOT_SECONDS", "0")
+    monkeypatch.setenv("EVERMATTER_METRICS_SNAPSHOT_SECONDS", "0")
     assert metrics.snapshot_interval_seconds_from_env() == 0.0
 
 def test_load_snapshot_once_consumes_the_restore_for_the_whole_process(

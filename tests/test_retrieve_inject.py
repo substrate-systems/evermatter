@@ -1,4 +1,4 @@
-"""`exomem_retrieve_nudge.py`'s opt-in retrieve-and-inject upgrade (EXOMEM_RETRIEVE_INJECT).
+"""`exomem_retrieve_nudge.py`'s opt-in retrieve-and-inject upgrade (EVERMATTER_RETRIEVE_INJECT).
 
 The hook is a standalone, stdlib-only script — not a package member — so it is
 loaded via `importlib.util.spec_from_file_location` (matching how
@@ -26,9 +26,9 @@ from pathlib import Path
 import pytest
 from hook_requests import answer_requests
 
-import exomem
+import evermatter
 
-RETRIEVE_SCRIPT = Path(exomem.__file__).parent / "_hooks" / "exomem_retrieve_nudge.py"
+RETRIEVE_SCRIPT = Path(evermatter.__file__).parent / "_hooks" / "exomem_retrieve_nudge.py"
 
 
 def _load_hook_module():
@@ -49,25 +49,25 @@ def _lane(key: str = "key"):
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Every test starts from a known-clean env — a real EXOMEM_REST_API_KEY or
-    EXOMEM_RETRIEVE_INJECT already set on the host machine must never leak in. The
-    legacy KB_RETRIEVE_* names are cleared too: they still alias onto the EXOMEM_*
+    """Every test starts from a known-clean env — a real EVERMATTER_REST_API_KEY or
+    EVERMATTER_RETRIEVE_INJECT already set on the host machine must never leak in. The
+    legacy KB_RETRIEVE_* names are cleared too: they still alias onto the EVERMATTER_*
     names at startup (back-compat), so a host-set old name would leak just the same."""
     for var in (
-        "EXOMEM_RETRIEVE_NUDGE_DISABLE",
-        "EXOMEM_RETRIEVE_NUDGE_MIN_CHARS",
-        "EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS",
-        "EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC",
-        "EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC",
-        "EXOMEM_RETRIEVE_INJECT",
-        "EXOMEM_RETRIEVE_INJECT_CLI",
-        "EXOMEM_REST_API_KEY",
-        "EXOMEM_REST_PORT",
-        "EXOMEM_LOCAL_TOKEN_FILE",
-        "EXOMEM_LOCAL_PORT",
-        "EXOMEM_HOST",
-        "EXOMEM_SERVICE_ENV",
-        "EXOMEM_PROMINENCE",
+        "EVERMATTER_RETRIEVE_NUDGE_DISABLE",
+        "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS",
+        "EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS",
+        "EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC",
+        "EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC",
+        "EVERMATTER_RETRIEVE_INJECT",
+        "EVERMATTER_RETRIEVE_INJECT_CLI",
+        "EVERMATTER_REST_API_KEY",
+        "EVERMATTER_REST_PORT",
+        "EVERMATTER_LOCAL_TOKEN_FILE",
+        "EVERMATTER_LOCAL_PORT",
+        "EVERMATTER_HOST",
+        "EVERMATTER_SERVICE_ENV",
+        "EVERMATTER_PROMINENCE",
         "XDG_CONFIG_HOME",
         # The hook home follows these before HOME: a client session that sets one
         # would send stamps and the log to the real client profile, not tmp_path.
@@ -85,7 +85,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.delenv(var, raising=False)
     # The key fallback reads the managed install's `service.env`. Point it at an
     # absent temp file for every test so a real key on the host never leaks in.
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(tmp_path / "absent-service.env"))
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path / "absent-service.env"))
 
 
 class _FakeResponse:
@@ -128,18 +128,18 @@ def _call_main(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, e
 
 @pytest.mark.parametrize("value", ["", "0", "false", "FALSE", "No", "OFF", "off"])
 def test_env_flag_falsy_values_are_disabled(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", value)
-    assert hook_mod._env_flag("EXOMEM_RETRIEVE_INJECT") is False
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", value)
+    assert hook_mod._env_flag("EVERMATTER_RETRIEVE_INJECT") is False
 
 
 def test_env_flag_unset_is_disabled() -> None:
-    assert hook_mod._env_flag("EXOMEM_RETRIEVE_INJECT_DOES_NOT_EXIST") is False
+    assert hook_mod._env_flag("EVERMATTER_RETRIEVE_INJECT_DOES_NOT_EXIST") is False
 
 
 @pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "on", "anything"])
 def test_env_flag_truthy_values_are_enabled(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_CLI", value)
-    assert hook_mod._env_flag("EXOMEM_RETRIEVE_INJECT_CLI") is True
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_CLI", value)
+    assert hook_mod._env_flag("EVERMATTER_RETRIEVE_INJECT_CLI") is True
 
 
 # --- prompt relevance gate ------------------------------------------------------
@@ -174,7 +174,7 @@ def test_top_level_task_control_events_are_skipped_before_cooldown(
     tmp_path: Path,
     event: dict,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_MIN_CHARS", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS", "0")
     monkeypatch.setattr(
         hook_mod,
         "_touch",
@@ -333,7 +333,7 @@ def test_fetch_via_rest_success_returns_hits(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_fetch_via_rest_respects_exomem_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_HOST", "10.0.0.5")
+    monkeypatch.setenv("EVERMATTER_HOST", "10.0.0.5")
     captured: dict = {}
 
     def fake_urlopen(req, timeout=None):
@@ -352,12 +352,12 @@ def test_fetch_via_rest_respects_exomem_host(monkeypatch: pytest.MonkeyPatch) ->
 def test_rest_port_uses_only_valid_environment_override(
     monkeypatch: pytest.MonkeyPatch, value: str, expected: int
 ) -> None:
-    monkeypatch.setenv("EXOMEM_REST_PORT", value)
+    monkeypatch.setenv("EVERMATTER_REST_PORT", value)
     assert hook_mod._rest_port() == expected
 
 
 def test_fetch_via_rest_uses_valid_port_override(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_REST_PORT", "9123")
+    monkeypatch.setenv("EVERMATTER_REST_PORT", "9123")
     captured: dict = {}
 
     def fake_urlopen(req, timeout=None):
@@ -370,7 +370,7 @@ def test_fetch_via_rest_uses_valid_port_override(monkeypatch: pytest.MonkeyPatch
 
 
 def test_fetch_via_rest_rejects_invalid_port_without_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_REST_PORT", "bad")
+    monkeypatch.setenv("EVERMATTER_REST_PORT", "bad")
     calls = []
 
     def _boom_url(req, timeout=None):
@@ -508,7 +508,7 @@ def test_fetch_via_cli_timeout_returns_none_never_raises(monkeypatch: pytest.Mon
 
 def test_gather_hits_rest_reachable_never_calls_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     hits = [{"path": "Notes/a.md", "type": "note", "updated": "2026-01-01"}]
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "secret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "secret")
     monkeypatch.setattr(hook_mod, "_fetch_via_rest", lambda prompt, lane, **kw: hits)
 
     def _boom(*a, **kw):
@@ -519,11 +519,11 @@ def test_gather_hits_rest_reachable_never_calls_cli(monkeypatch: pytest.MonkeyPa
 
 
 def test_gather_hits_rest_failing_cli_unset_is_nudge_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "secret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "secret")
     monkeypatch.setattr(hook_mod, "_fetch_via_rest", lambda prompt, lane, **kw: None)
 
     def _boom(*a, **kw):
-        raise AssertionError("_fetch_via_cli must not be called when EXOMEM_RETRIEVE_INJECT_CLI is unset")
+        raise AssertionError("_fetch_via_cli must not be called when EVERMATTER_RETRIEVE_INJECT_CLI is unset")
 
     monkeypatch.setattr(hook_mod, "_fetch_via_cli", _boom)
     assert hook_mod._gather_hits_with_lane("prompt")[0] == []
@@ -531,12 +531,12 @@ def test_gather_hits_rest_failing_cli_unset_is_nudge_only(monkeypatch: pytest.Mo
 
 def test_gather_hits_rest_unconfigured_cli_opted_in_uses_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     hits = [{"path": "Notes/b.md", "type": "insight", "updated": "2026-01-02"}]
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_CLI", "1")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_CLI", "1")
     rest_calls = []
 
     def _boom(*a, **kw):
         rest_calls.append(a)
-        raise AssertionError("_fetch_via_rest must not be called when EXOMEM_REST_API_KEY is unset")
+        raise AssertionError("_fetch_via_rest must not be called when EVERMATTER_REST_API_KEY is unset")
 
     monkeypatch.setattr(hook_mod, "_fetch_via_rest", _boom)
     monkeypatch.setattr(hook_mod, "_fetch_via_cli", lambda prompt, **kw: hits)
@@ -605,28 +605,28 @@ def test_fetch_via_rest_passes_the_rest_timeout_budget(monkeypatch: pytest.Monke
 
 def _write_service_env(path: Path, key_line: str) -> None:
     path.write_text(
-        "EXOMEM_VAULT_PATH=some vault\n"
+        "EVERMATTER_VAULT_PATH=some vault\n"
         f"{key_line}\n"
-        "EXOMEM_JWT_SIGNING_KEY=other-secret\n",
+        "EVERMATTER_JWT_SIGNING_KEY=other-secret\n",
         encoding="utf-8",
     )
 
 
 def test_rest_api_key_prefers_the_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     env_file = tmp_path / "service.env"
-    _write_service_env(env_file, "EXOMEM_REST_API_KEY=from-file")
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(env_file))
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "from-env")
+    _write_service_env(env_file, "EVERMATTER_REST_API_KEY=from-file")
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(env_file))
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "from-env")
     assert credentials.rest_key()[0] == "from-env"
 
 
 @pytest.mark.parametrize(
     "key_line, expected",
     [
-        ("EXOMEM_REST_API_KEY=plain-key", "plain-key"),
-        ('EXOMEM_REST_API_KEY="double quoted"', "double quoted"),
-        ("EXOMEM_REST_API_KEY='single quoted'", "single quoted"),
-        ("  EXOMEM_REST_API_KEY = spaced ", "spaced"),
+        ("EVERMATTER_REST_API_KEY=plain-key", "plain-key"),
+        ('EVERMATTER_REST_API_KEY="double quoted"', "double quoted"),
+        ("EVERMATTER_REST_API_KEY='single quoted'", "single quoted"),
+        ("  EVERMATTER_REST_API_KEY = spaced ", "spaced"),
     ],
 )
 def test_rest_api_key_falls_back_to_the_managed_service_env(
@@ -638,29 +638,29 @@ def test_rest_api_key_falls_back_to_the_managed_service_env(
     `NAME=` line, one layer of matching quotes stripped."""
     env_file = tmp_path / "service.env"
     _write_service_env(env_file, key_line)
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(env_file))
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(env_file))
     assert credentials.rest_key()[0] == expected
 
 
 def test_rest_api_key_ignores_other_keys_and_comments(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     env_file = tmp_path / "service.env"
     env_file.write_text(
-        "# EXOMEM_REST_API_KEY=commented-out\n"
-        "EXOMEM_REST_API_KEY_OLD=not-this\n"
-        "EXOMEM_JWT_SIGNING_KEY=not-this-either\n",
+        "# EVERMATTER_REST_API_KEY=commented-out\n"
+        "EVERMATTER_REST_API_KEY_OLD=not-this\n"
+        "EVERMATTER_JWT_SIGNING_KEY=not-this-either\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(env_file))
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(env_file))
     assert credentials.rest_key()[0] == ""
 
 
 def test_rest_api_key_absent_file_is_empty_never_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(tmp_path / "nowhere" / "service.env"))
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path / "nowhere" / "service.env"))
     assert credentials.rest_key()[0] == ""
 
 
 def test_service_env_path_defaults_to_xdg_config_on_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.delenv("EXOMEM_SERVICE_ENV", raising=False)
+    monkeypatch.delenv("EVERMATTER_SERVICE_ENV", raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setattr(hook_mod.os, "name", "posix")
     monkeypatch.setattr(hook_mod.sys, "platform", "linux")
@@ -668,7 +668,7 @@ def test_service_env_path_defaults_to_xdg_config_on_posix(monkeypatch: pytest.Mo
 
 
 def test_service_env_path_on_macos_uses_application_support(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.delenv("EXOMEM_SERVICE_ENV", raising=False)
+    monkeypatch.delenv("EVERMATTER_SERVICE_ENV", raising=False)
     monkeypatch.setattr(hook_mod.os, "name", "posix")
     monkeypatch.setattr(hook_mod.sys, "platform", "darwin")
     monkeypatch.setattr(hook_mod.Path, "home", classmethod(lambda cls: tmp_path / "mac-home"))
@@ -678,7 +678,7 @@ def test_service_env_path_on_macos_uses_application_support(monkeypatch: pytest.
 
 
 def test_service_env_path_is_none_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_SERVICE_ENV", raising=False)
+    monkeypatch.delenv("EVERMATTER_SERVICE_ENV", raising=False)
     # Load the cached hook modules first: their loaders build a host Path,
     # which this POSIX host cannot construct while os.name says "nt".
     hook_mod._local_credentials()
@@ -695,15 +695,15 @@ def test_rest_api_key_reverses_the_installers_double_quote_escaping(
     shell reader strips only the quotes; this one also undoes the escaping, so a
     key containing either character is the bearer the service expects."""
     env_file = tmp_path / "service.env"
-    env_file.write_text('EXOMEM_REST_API_KEY="a\\"b\\\\c"\n', encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(env_file))
+    env_file.write_text('EVERMATTER_REST_API_KEY="a\\"b\\\\c"\n', encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(env_file))
     assert credentials.rest_key()[0] == 'a"b\\c'
 
 
 def test_rest_api_key_survives_a_byte_order_mark(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     env_file = tmp_path / "service.env"
-    env_file.write_bytes("\ufeffEXOMEM_REST_API_KEY=first-line-key\n".encode("utf-8"))
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(env_file))
+    env_file.write_bytes("\ufeffEVERMATTER_REST_API_KEY=first-line-key\n".encode("utf-8"))
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(env_file))
     assert credentials.rest_key()[0] == "first-line-key"
 
 
@@ -712,17 +712,17 @@ def test_rest_api_key_survives_a_byte_order_mark(monkeypatch: pytest.MonkeyPatch
 
 def _file_key(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     env_file = tmp_path / "service.env"
-    _write_service_env(env_file, "EXOMEM_REST_API_KEY=from-file")
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(env_file))
+    _write_service_env(env_file, "EVERMATTER_REST_API_KEY=from-file")
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(env_file))
 
 
 def test_file_sourced_key_never_leaves_loopback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Two attacker-set variables (`EXOMEM_HOST` and `EXOMEM_RETRIEVE_INJECT`)
+    """Two attacker-set variables (`EVERMATTER_HOST` and `EVERMATTER_RETRIEVE_INJECT`)
     must not turn the hook into a primitive that posts a key it read off disk,
     plus the prompt, to a host of the attacker's choosing."""
     _file_key(monkeypatch, tmp_path)
-    monkeypatch.setenv("EXOMEM_HOST", "10.0.0.5")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_CLI", "1")
+    monkeypatch.setenv("EVERMATTER_HOST", "10.0.0.5")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_CLI", "1")
     hits = [{"path": "Notes/c.md", "type": "note", "updated": "2026-01-03"}]
     rest_calls = []
 
@@ -740,7 +740,7 @@ def test_file_sourced_key_with_non_loopback_host_and_no_cli_is_the_floor(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     _file_key(monkeypatch, tmp_path)
-    monkeypatch.setenv("EXOMEM_HOST", "evil.example/collect?x=")
+    monkeypatch.setenv("EVERMATTER_HOST", "evil.example/collect?x=")
     calls = []
 
     def _boom(*a, **kw):
@@ -757,7 +757,7 @@ def test_file_sourced_key_with_non_loopback_host_and_no_cli_is_the_floor(
 def test_file_sourced_key_reaches_loopback_hosts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str) -> None:
     _file_key(monkeypatch, tmp_path)
     if host:
-        monkeypatch.setenv("EXOMEM_HOST", host)
+        monkeypatch.setenv("EVERMATTER_HOST", host)
     hits = [{"path": "Notes/a.md", "type": "note", "updated": "2026-01-01"}]
     monkeypatch.setattr(hook_mod, "_fetch_via_rest", lambda prompt, lane, **kw: hits)
     assert hook_mod._gather_hits_with_lane("prompt") == (hits, "rest")
@@ -766,8 +766,8 @@ def test_file_sourced_key_reaches_loopback_hosts(monkeypatch: pytest.MonkeyPatch
 def test_env_sourced_key_keeps_the_configured_host(monkeypatch: pytest.MonkeyPatch) -> None:
     """The user who exported the key into the client environment also chose the
     host; that path is unchanged."""
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "from-env")
-    monkeypatch.setenv("EXOMEM_HOST", "10.0.0.5")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "from-env")
+    monkeypatch.setenv("EVERMATTER_HOST", "10.0.0.5")
     hits = [{"path": "Notes/a.md", "type": "note", "updated": "2026-01-01"}]
     seen: dict = {}
 
@@ -784,8 +784,8 @@ def test_env_sourced_key_keeps_the_configured_host(monkeypatch: pytest.MonkeyPat
 
 
 def test_gather_hits_hands_each_rung_the_remaining_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "key")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_CLI", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "key")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_CLI", "1")
     seen: dict = {}
     # start, before REST, before CLI (REST took 3.5 s); the last value repeats because
     # `hook_mod.time` is the shared stdlib module and pytest reads the clock too.
@@ -814,8 +814,8 @@ def test_rest_rung_that_dribbles_past_its_socket_timeout_is_cut_at_the_budget(mo
     returns a byte every few seconds never trips it. The ladder must still end
     within the shared budget — measured 52 s against an 8 s budget before this
     bound existed. This test lets the rung spend real wall-clock time."""
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "key")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_CLI", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "key")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_CLI", "1")
     monkeypatch.setattr(hook_mod, "INJECT_BUDGET_SECONDS", 0.6)
     monkeypatch.setattr(hook_mod, "_MIN_RUNG_SECONDS", 0.05)
 
@@ -836,8 +836,8 @@ def test_rest_rung_that_dribbles_past_its_socket_timeout_is_cut_at_the_budget(mo
 
 
 def test_gather_hits_skips_a_rung_the_budget_cannot_cover(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "key")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_CLI", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "key")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_CLI", "1")
     ticks = [100.0, 100.0, 100.0 + hook_mod.INJECT_BUDGET_SECONDS - 0.1]
     monkeypatch.setattr(hook_mod.time, "monotonic", lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0])
     monkeypatch.setattr(hook_mod, "_fetch_via_rest", lambda prompt, lane, **kw: None)
@@ -857,7 +857,7 @@ def test_cooldown_stamp_is_written_only_after_the_transport_ran(
     re-nudges on the next prompt instead of going quiet for the cooldown."""
     home = tmp_path / "home"
     home.mkdir()
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "1")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "1")
 
     def _killed(prompt):
         raise KeyboardInterrupt
@@ -873,9 +873,9 @@ def test_gather_hits_uses_rest_when_the_key_is_only_in_service_env(
 ) -> None:
     hits = [{"path": "Notes/a.md", "type": "note", "updated": "2026-01-01"}]
     env_file = tmp_path / "service.env"
-    _write_service_env(env_file, "EXOMEM_REST_API_KEY=from-file")
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(env_file))
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_CLI", "1")
+    _write_service_env(env_file, "EVERMATTER_REST_API_KEY=from-file")
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(env_file))
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_CLI", "1")
     seen: dict = {}
 
     def fake_rest(prompt, lane, **kw):
@@ -903,8 +903,8 @@ def test_log_records_lane_and_hit_count_without_the_key(
     home = tmp_path / "home"
     home.mkdir()
     hits = [{"path": "Notes/a.md", "type": "note", "updated": "2026-01-01"}]
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "1")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "secret-key-value")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "secret-key-value")
     answer_requests(monkeypatch, lambda req, timeout=None: _FakeResponse(200, _envelope_bytes(hits)))
 
     _call_main(monkeypatch, capsys, {"prompt": PROMPT, "session_id": "e2e-log-lane"}, home)
@@ -922,7 +922,7 @@ def test_log_records_the_reminder_only_floor(
 ) -> None:
     home = tmp_path / "home"
     home.mkdir()
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "1")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "1")
     real_which = hook_mod.shutil.which
 
     def without_cli(name, mode=os.F_OK | os.X_OK, path=None):
@@ -970,11 +970,11 @@ def test_default_off_no_network_or_subprocess_attempted(
 
     def _boom_url(req, timeout=None):
         rest_calls.append(req)
-        raise AssertionError("urlopen must not be called when EXOMEM_RETRIEVE_INJECT is unset")
+        raise AssertionError("urlopen must not be called when EVERMATTER_RETRIEVE_INJECT is unset")
 
     def _boom_run(cmd, **kwargs):
         cli_calls.append(cmd)
-        raise AssertionError("subprocess.run must not be called when EXOMEM_RETRIEVE_INJECT is unset")
+        raise AssertionError("subprocess.run must not be called when EVERMATTER_RETRIEVE_INJECT is unset")
 
     answer_requests(monkeypatch, _boom_url)
     monkeypatch.setattr(hook_mod.subprocess, "run", _boom_run)
@@ -997,8 +997,8 @@ def test_control_prompt_skips_before_reminder_or_transport(
     home = tmp_path / "home"
     home.mkdir()
 
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "1")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "secret")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "secret")
     rest_calls = []
     cli_calls = []
 
@@ -1031,8 +1031,8 @@ def test_inject_rest_configured_and_reachable_appends_stubs(
     home.mkdir()
     hits = [{"path": "Notes/a.md", "type": "note", "updated": "2026-01-01"}]
 
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "1")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "secret")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "secret")
     answer_requests(monkeypatch, lambda req, timeout=None: _FakeResponse(200, _envelope_bytes(hits)))
     cli_calls = []
 
@@ -1054,13 +1054,13 @@ def test_legacy_kb_retrieve_inject_env_still_activates_inject(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, tmp_path: Path,
 ) -> None:
     # Back-compat: the OLD env name (KB_RETRIEVE_INJECT, no EXOMEM_ prefix) must
-    # still turn inject mode on, aliased onto EXOMEM_RETRIEVE_INJECT at startup.
+    # still turn inject mode on, aliased onto EVERMATTER_RETRIEVE_INJECT at startup.
     home = tmp_path / "home"
     home.mkdir()
     hits = [{"path": "Notes/a.md", "type": "note", "updated": "2026-01-01"}]
 
-    monkeypatch.setenv("KB_RETRIEVE_INJECT", "1")  # legacy name only — NOT EXOMEM_RETRIEVE_INJECT
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "secret")
+    monkeypatch.setenv("KB_RETRIEVE_INJECT", "1")  # legacy name only — NOT EVERMATTER_RETRIEVE_INJECT
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "secret")
     answer_requests(monkeypatch, lambda req, timeout=None: _FakeResponse(200, _envelope_bytes(hits)))
 
     out = _call_main(monkeypatch, capsys, {"prompt": PROMPT, "session_id": "e2e-legacy-inject"}, home)
@@ -1075,8 +1075,8 @@ def test_inject_rest_unreachable_cli_not_opted_in_is_nudge_only(
     home = tmp_path / "home"
     home.mkdir()
 
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "1")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "secret")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "secret")
 
     def _boom_url(req, timeout=None):
         raise ConnectionRefusedError("connection refused")
@@ -1095,8 +1095,8 @@ def test_inject_cli_opt_in_which_resolves_appends_stubs(
     home.mkdir()
     hits = [{"path": "Notes/b.md", "type": "insight", "updated": "2026-01-02"}]
 
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "1")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_CLI", "1")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "1")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_CLI", "1")
     monkeypatch.setattr(hook_mod.shutil, "which", lambda name: "/usr/local/bin/exomem" if name == "exomem" else None)
     monkeypatch.setattr(
         hook_mod.subprocess, "run",
@@ -1114,8 +1114,8 @@ def test_inject_cli_opt_in_but_unresolvable_is_nudge_only(
     home = tmp_path / "home"
     home.mkdir()
 
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "1")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_CLI", "1")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "1")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_CLI", "1")
     monkeypatch.setattr(hook_mod.shutil, "which", lambda name: None)
     cli_calls = []
 
@@ -1137,8 +1137,8 @@ def test_min_chars_gate_short_circuits_before_any_transport(
     home = tmp_path / "home"
     home.mkdir()
 
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "1")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "secret")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "secret")
     rest_calls = []
 
     def _boom_url(req, timeout=None):
@@ -1158,8 +1158,8 @@ def test_cooldown_gate_short_circuits_second_transport_attempt(
     home = tmp_path / "home"
     home.mkdir()
 
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "1")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "secret")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "secret")
     call_count = {"n": 0}
 
     def fake_urlopen(req, timeout=None):
@@ -1195,7 +1195,7 @@ def test_global_cooldown_can_be_disabled(
 ) -> None:
     home = tmp_path / "home"
     home.mkdir()
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
 
     first = _call_main(monkeypatch, capsys, {"prompt": PROMPT, "session_id": "tab-a"}, home)
     second = _call_main(monkeypatch, capsys, {"prompt": PROMPT, "session_id": "tab-b"}, home)
@@ -1210,13 +1210,13 @@ def test_exomem_retrieve_inject_zero_is_disabled_end_to_end(
     home = tmp_path / "home"
     home.mkdir()
 
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "0")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "secret")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "0")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "secret")
     rest_calls = []
 
     def _boom_url(req, timeout=None):
         rest_calls.append(req)
-        raise AssertionError("urlopen must not be called when EXOMEM_RETRIEVE_INJECT=0 (falsy)")
+        raise AssertionError("urlopen must not be called when EVERMATTER_RETRIEVE_INJECT=0 (falsy)")
 
     answer_requests(monkeypatch, _boom_url)
 
@@ -1232,8 +1232,8 @@ def test_exomem_retrieve_inject_zero_is_disabled_end_to_end(
 def _run_subprocess(event: dict, home: Path) -> subprocess.CompletedProcess:
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
     for key in (
-        "EXOMEM_RETRIEVE_INJECT", "EXOMEM_RETRIEVE_INJECT_CLI", "EXOMEM_REST_API_KEY", "EXOMEM_HOST",
-        "EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC",
+        "EVERMATTER_RETRIEVE_INJECT", "EVERMATTER_RETRIEVE_INJECT_CLI", "EVERMATTER_REST_API_KEY", "EVERMATTER_HOST",
+        "EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC",
         "KB_RETRIEVE_INJECT", "KB_RETRIEVE_INJECT_CLI",  # legacy aliases, cleared too
         "KB_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC",
     ):

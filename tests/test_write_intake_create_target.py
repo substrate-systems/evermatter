@@ -4,8 +4,8 @@ from test_collection_store_writer import manifest_text
 from test_governance_egress import _external
 from test_write_intake import _command, _remember_kwargs, _send
 
-from exomem import commands, write_intake_target
-from exomem.governance.principal import local_owner_principal, request_scope
+from evermatter import commands, write_intake_target
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 
 def test_create_absence_uses_the_note_draft_destination(vault):

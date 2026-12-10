@@ -57,14 +57,23 @@ on Evermatter Cloud.
 3. Call `upload_files` with `expected_sha256`, `size_bytes`, `filename`, and the lane from step 1.
    For proof, include `scope` and `category` to save on arrival and skip step 6.
    If the service refuses the file name, retry without `size_bytes` or `filename`.
+   For several files, call once with `uploads`: up to eight items, each with `filename`, `size_bytes` and
+   `expected_sha256`. Give no top-level `filename` or `size_bytes` with it. Lane, `scope` and `category`
+   apply to all. The reply lists one ticket per file in `tickets`, in the order given, or issues none
+   and says why, such as too little room for the files together.
 4. Save the reply as JSON, for example `handoff.json`. Its token is a secret: never print it or put it
-   in a message. Send within fifteen minutes; the token works once.
+   in a message. Send within fifteen minutes; each token works once.
 5. Send the bytes. With the CLI, run `evermatter attach <file> --handoff-file handoff.json --root <dir>`
-   (CLI only). A sandbox can install it with `pip install evermatter==0.228.0`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
+   (CLI only); for a batch, list the files in the order of `tickets`. A sandbox can install it with
+   `pip install evermatter==0.231.0`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
    from the file into a shell variable, such as
    `TOKEN=$(python3 -c 'import json; print(json.load(open("handoff.json"))["token"])')`.
-   Add no other field: the service refuses it, and a refused send uses up the token.
-6. Check that the send reply says `held`, with the digest and size of the file. Then pass its `file`
+   For a batch, that line sends every file: read `<token N>` from `tickets[N-1]` and put each file's path
+   at `<file N>`. Add no other field: the service refuses it. A refusal that says the upload still works
+   means nothing was kept and the ticket came back: fix the cause and send again, up to five sends. A
+   refusal that says the upload is used, or any send after the file arrived, needs a new `upload_files`
+   call.
+6. Check that each send reply says `held`, with the digest and size of the file. Then pass its `file`
    object unchanged, in the same session and within the hour:
    `save_source(title="<title>", source_kind="<kind>", files=[file], options={"expected_sha256": "<digest>"})`,
    or `save_evidence(scope="<scope>", category="<category>", files=[file])`, where `file` is that object.
@@ -92,7 +101,7 @@ and never by you. A link that no provider row covers saves the link and the pers
 1. Ask the person to run `evermatter save <link> --browser <browser>` where they are signed in to the
    site. Add `--note "<text>"` for their note. This is CLI only on a personal server.
 2. If the command says the link extra is missing, the person runs the install line it prints, which is
-   `pip install 'evermatter[link]==0.228.0'`.
+   `pip install 'evermatter[link]==0.231.0'`.
 3. The first run opens a browser to sign in to the service, and later runs reuse that sign-in.
    `evermatter auth sign-out` ends it.
 4. Repeat the command's first line to the person as is. "Already saved" means a Source already holds
@@ -105,9 +114,11 @@ and never by you. A link that no provider row covers saves the link and the pers
 ## Recover a stored original
 
 1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
-2. Give the person the reply's HTTPS link. It opens in any browser.
-3. On Evermatter Cloud the reply has no link. Run its `next_step` command (CLI only), which keeps the
-   file only when its size and SHA-256 match.
+2. Give the person the reply's link. A personal server's link opens in any browser. On Evermatter
+   Cloud the link opens while the person is signed in: if it asks for sign-in, they sign in and
+   open it again.
+3. When the reply carries no link, run its `next_step` command (CLI only), which keeps the file
+   only when its size and SHA-256 match.
 4. Before you say the file is back, compare its size and SHA-256 with the reply.
 
 To look at an image, use `media.image` instead; it needs no download.

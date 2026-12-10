@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import managed_runtime
+from evermatter import managed_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "scripts" / "service-transition-receipt.py"

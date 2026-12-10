@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     accel,
     embedding_backend,
     embeddings,
@@ -37,16 +37,16 @@ from exomem import (
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Neutral policy: no inherited mode, preload, release, or HF offline setting."""
     for var in (
-        "EXOMEM_MODE",
-        "EXOMEM_QUIET_MODE",
-        "EXOMEM_PRELOAD_MODELS",
-        "EXOMEM_RELEASE_GPU_WHEN_IDLE",
-        "EXOMEM_MODEL_OFFLINE",
+        "EVERMATTER_MODE",
+        "EVERMATTER_QUIET_MODE",
+        "EVERMATTER_PRELOAD_MODELS",
+        "EVERMATTER_RELEASE_GPU_WHEN_IDLE",
+        "EVERMATTER_MODEL_OFFLINE",
         "HF_HUB_OFFLINE",
-        "EXOMEM_RERANKER_BACKEND",
+        "EVERMATTER_RERANKER_BACKEND",
     ):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(Path(__file__).parent / "_no_such_config.json"))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(Path(__file__).parent / "_no_such_config.json"))
 
 
 @pytest.fixture(autouse=True)
@@ -164,7 +164,7 @@ def test_a_broken_snapshot_falls_back_to_the_network(hub: Path) -> None:
 
 def test_offline_load_can_be_switched_off(hub: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _cache(hub, "BAAI/bge-base-en-v1.5")
-    monkeypatch.setenv("EXOMEM_MODEL_OFFLINE", "0")
+    monkeypatch.setenv("EVERMATTER_MODEL_OFFLINE", "0")
     spy = _Spy()
 
     model_cache.load_offline_first("BAAI/bge-base-en-v1.5", spy)
@@ -384,7 +384,7 @@ def test_preload_policy_reports_the_env_override(monkeypatch: pytest.MonkeyPatch
     assert mode.preload_models() is False
     assert mode.resolved()["preload_models"] is False
 
-    monkeypatch.setenv("EXOMEM_PRELOAD_MODELS", "1")
+    monkeypatch.setenv("EVERMATTER_PRELOAD_MODELS", "1")
 
     assert mode.preload_models() is True
     assert mode.resolved()["preload_models"] is True
@@ -393,7 +393,7 @@ def test_preload_policy_reports_the_env_override(monkeypatch: pytest.MonkeyPatch
 
 def test_preload_pins_the_models_it_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
     """Reaping a preloaded model hands the reload to the next request — the bug."""
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
 
     assert mode.preload_models() is True
     assert mode.reap_models_when_idle() is False
@@ -401,7 +401,7 @@ def test_preload_pins_the_models_it_loaded(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_lazy_modes_still_reap_idle_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
 
     assert mode.preload_models() is False
     assert mode.reap_models_when_idle() is True
@@ -409,14 +409,14 @@ def test_lazy_modes_still_reap_idle_models(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_explicit_release_opt_in_beats_preload(monkeypatch: pytest.MonkeyPatch) -> None:
     """An operator who asked for the VRAM back gets it, and pays the reload."""
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
-    monkeypatch.setenv("EXOMEM_RELEASE_GPU_WHEN_IDLE", "1")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_RELEASE_GPU_WHEN_IDLE", "1")
 
     assert mode.reap_models_when_idle() is True
 
 
 def test_release_off_disables_model_reaping(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_RELEASE_GPU_WHEN_IDLE", "0")
+    monkeypatch.setenv("EVERMATTER_RELEASE_GPU_WHEN_IDLE", "0")
 
     assert mode.reap_models_when_idle() is False
 
@@ -434,7 +434,7 @@ def _slot(name: str, *, is_model: bool) -> model_reaper.ResourceSlot:
 
 
 def test_reaper_skips_model_slots_under_preload(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     model = _slot("embeddings", is_model=True)
     cache = _slot("bm25-cache", is_model=False)
 
@@ -457,7 +457,7 @@ def test_default_slots_label_the_model_singletons() -> None:
 
 def test_preloaded_model_survives_a_reap_tick(monkeypatch: pytest.MonkeyPatch) -> None:
     """End to end over the real slots: preload on, and bge is still resident."""
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     monkeypatch.setattr(accel, "empty_cache", lambda: None)
     embeddings._MODEL = object()
 
@@ -472,9 +472,9 @@ def test_preloaded_model_survives_a_reap_tick(monkeypatch: pytest.MonkeyPatch) -
 
 def test_status_models_exposes_the_preload_gap(monkeypatch: pytest.MonkeyPatch) -> None:
     """`status` must show the policy next to residency, so the gap needs no log."""
-    from exomem import resource_status
+    from evermatter import resource_status
 
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
 
     models = resource_status.collect()["models"]
 
@@ -483,7 +483,7 @@ def test_status_models_exposes_the_preload_gap(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_doctor_reports_model_residency(monkeypatch: pytest.MonkeyPatch, hub: Path) -> None:
-    from exomem import doctor
+    from evermatter import doctor
 
     _cache(hub, embeddings.MODEL_NAME)
     check = doctor._check_model_residency()
@@ -498,7 +498,7 @@ def test_doctor_reports_model_residency(monkeypatch: pytest.MonkeyPatch, hub: Pa
 
 
 def test_doctor_flags_an_uncached_model_as_an_inline_download(hub: Path) -> None:
-    from exomem import doctor
+    from evermatter import doctor
 
     check = doctor._check_model_residency()
 

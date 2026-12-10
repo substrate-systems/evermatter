@@ -1,6 +1,6 @@
 """The owner binding can only come from the host's own service environment.
 
-`EXOMEM_OWNER_OAUTH_SUBJECT` is read from the process environment, which the
+`EVERMATTER_OWNER_OAUTH_SUBJECT` is read from the process environment, which the
 service fills from its unit's environment file and the working directory's
 `.env` -- never from the vault. So two things must stay true for no remote or
 synced writer to promote itself: no product command, REST route or transfer
@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import server_runtime
+from evermatter import server_runtime
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "exomem"
+SRC = Path(__file__).resolve().parents[1] / "src" / "evermatter"
 _WRITE_CALLS = {"write_text", "write_bytes", "open", "replace", "rename", "write", "touch"}
 _ENV_MARKERS = (".env", "env_path", "service_env", "environment_file", "dotenv")
 _LOADERS = {"load_dotenv", "load_dotenv_func", "dotenv_values", "dotenv_settings"}
@@ -158,11 +158,11 @@ def _start_until_dotenv(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     def stop() -> list[str]:
         raise _Stop
 
-    monkeypatch.delenv("EXOMEM_HOSTED_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
     # Register the planted key with monkeypatch first, so anything a loader sets
     # is undone at teardown instead of leaking into later tests.
-    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "")
-    monkeypatch.delenv("EXOMEM_OWNER_OAUTH_SUBJECT")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "")
+    monkeypatch.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT")
     monkeypatch.setattr(server_runtime.env_compat, "promote_legacy", stop)
     with pytest.raises(_Stop):
         server_runtime.initialize_runtime(load_dotenv_func=recording_loader)
@@ -171,7 +171,7 @@ def _start_until_dotenv(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
 
 def _plant(directory: Path) -> None:
     (directory / ".env").write_text(
-        "EXOMEM_OWNER_OAUTH_SUBJECT=github:4242\n", encoding="utf-8"
+        "EVERMATTER_OWNER_OAUTH_SUBJECT=github:4242\n", encoding="utf-8"
     )
 
 
@@ -186,7 +186,7 @@ def test_startup_loads_the_working_directory_env_file_and_not_the_vault_s(
     monkeypatch.chdir(service_root)
 
     assert _start_until_dotenv(monkeypatch) == [service_root / ".env"]
-    assert "EXOMEM_OWNER_OAUTH_SUBJECT" not in os.environ
+    assert "EVERMATTER_OWNER_OAUTH_SUBJECT" not in os.environ
 
 
 @pytest.mark.parametrize("where", ["vault-root", "vault-subdirectory"])
@@ -205,7 +205,7 @@ def test_startup_refuses_a_working_directory_env_file_inside_the_vault(
     with caplog.at_level("WARNING", logger=server_runtime.log.name):
         assert _start_until_dotenv(monkeypatch) == []
 
-    assert "EXOMEM_OWNER_OAUTH_SUBJECT" not in os.environ
+    assert "EVERMATTER_OWNER_OAUTH_SUBJECT" not in os.environ
     refusals = [r.getMessage() for r in caplog.records if "dotenv_refused" in r.getMessage()]
     assert len(refusals) == 1
     assert str(cwd.resolve() / ".env") in refusals[0]
@@ -217,14 +217,14 @@ def test_startup_refuses_when_the_env_file_itself_names_the_enclosing_vault(
     """With no vault in the process environment, the `.env` that would configure
     it is still refused when it sits inside the vault it names."""
     (vault / ".env").write_text(
-        f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_OWNER_OAUTH_SUBJECT=github:4242\n",
+        f"EVERMATTER_VAULT_PATH={vault}\nEVERMATTER_OWNER_OAUTH_SUBJECT=github:4242\n",
         encoding="utf-8",
     )
-    monkeypatch.delenv("EXOMEM_VAULT_PATH")
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH")
     monkeypatch.chdir(vault)
 
     assert _start_until_dotenv(monkeypatch) == []
-    assert "EXOMEM_OWNER_OAUTH_SUBJECT" not in os.environ
+    assert "EVERMATTER_OWNER_OAUTH_SUBJECT" not in os.environ
 
 
 def test_startup_refuses_a_working_directory_inside_any_vault(
@@ -234,12 +234,12 @@ def test_startup_refuses_a_working_directory_inside_any_vault(
     is still content that remote writers can reach."""
     other = tmp_path / "configured-elsewhere"
     other.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(other))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(other))
     _plant(vault)
     monkeypatch.chdir(vault)
 
     assert _start_until_dotenv(monkeypatch) == []
-    assert "EXOMEM_OWNER_OAUTH_SUBJECT" not in os.environ
+    assert "EVERMATTER_OWNER_OAUTH_SUBJECT" not in os.environ
 
 
 def test_startup_refuses_an_env_file_that_is_a_symlink_into_the_vault(
@@ -252,7 +252,7 @@ def test_startup_refuses_an_env_file_that_is_a_symlink_into_the_vault(
     file a remote writer can plant inside it: the file, not just the directory,
     decides."""
     planted = vault / "Knowledge Base" / ".env"
-    planted.write_text("EXOMEM_OWNER_OAUTH_SUBJECT=github:4242\n", encoding="utf-8")
+    planted.write_text("EVERMATTER_OWNER_OAUTH_SUBJECT=github:4242\n", encoding="utf-8")
     service_root = tmp_path / "service-root"
     service_root.mkdir()
     (service_root / ".env").symlink_to(planted)
@@ -261,7 +261,7 @@ def test_startup_refuses_an_env_file_that_is_a_symlink_into_the_vault(
     with caplog.at_level("WARNING", logger=server_runtime.log.name):
         assert _start_until_dotenv(monkeypatch) == []
 
-    assert "EXOMEM_OWNER_OAUTH_SUBJECT" not in os.environ
+    assert "EVERMATTER_OWNER_OAUTH_SUBJECT" not in os.environ
     refusals = [r.getMessage() for r in caplog.records if "dotenv_refused" in r.getMessage()]
     assert len(refusals) == 1
 

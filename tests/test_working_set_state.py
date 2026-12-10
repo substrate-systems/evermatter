@@ -22,8 +22,8 @@ from pathlib import Path
 import pytest
 from record_fixtures import copy_vehicle_maintenance_fixture
 
-from exomem import context_refs, record_governance, vault, working_set_resolve, working_set_state
-from exomem import structured_collections as collections
+from evermatter import context_refs, record_governance, vault, working_set_resolve, working_set_state
+from evermatter import structured_collections as collections
 
 
 def _anchor(manifest: collections.CollectionManifest) -> working_set_resolve.ResolvedAnchor:
