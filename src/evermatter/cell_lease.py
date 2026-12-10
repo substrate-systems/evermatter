@@ -18,7 +18,7 @@ import logging
 import os
 import secrets
 import time
-from collections.abc import MutableMapping
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 from . import cloud_cell, state_paths, writer_lease
@@ -55,6 +55,18 @@ def embed(role: str, vault_root: Path, *, operator: bool = False,
     _EMBEDDED = coordinator
     wait_for_predecessor(writer_lease.LeaseConfig.from_env(values))
     return coordinator
+
+
+def child_environment(env: Mapping[str, str]) -> dict[str, str]:
+    """A copy of ``env`` for a child process that this process starts, such as the media or video-frames child.
+
+    Only a process that embedded its coordinator here hands its child no lease variable: with the parent's own
+    replica id the child would share the parent's token, so both would hold. Every other process's child inherits
+    the lease settings, so on a coordinated install a child that started before a failover stays fenced.
+    """
+    if _EMBEDDED is None:
+        return dict(env)
+    return writer_lease.without_lease_authority(env)
 
 
 def embed_in_store_mode(role: str, vault_root: Path, *, operator: bool = False) -> EmbeddedCoordinator | None:

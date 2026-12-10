@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -19,8 +20,9 @@ import pytest
 from test_collection_store_s1_gate import ab as ab  # noqa: F401
 from test_collection_store_s1_gate import abc as abc  # noqa: F401
 
-from evermatter import cell_lease, writer_lease
-from evermatter.lease_coordinator import SQLiteLeaseStore
+from evermatter import cell_lease, cuda_containment, media_worker, video_frames_worker, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.lease_coordinator import SQLiteLeaseStore, start_embedded
 
 CELL_ID = "abcdefghijklmnop"
 TTL = 2.0
@@ -167,19 +169,67 @@ def test_a_restored_state_directory_keeps_its_fence_generation(cell, tmp_path, m
     assert SQLiteLeaseStore(database).collection_store_fence(CELL_ID)["generation"] == 3
 
 
-def test_the_media_child_holds_no_lease_credential():
-    """Defect: the media child inherits the parent's replica id and token, and so holds the parent's lease."""
-    parent = {
-        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:1",
-        "EVERMATTER_WRITER_LEASE_REPLICA_ID": "serve-1",
-        "EVERMATTER_WRITER_LEASE_TOKEN": "writer",
-        "EVERMATTER_WRITER_LEASE_STATE_DIR": "/state",
-        "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN": "operator",
-        "EVERMATTER_VAULT_PATH": "/vault",
-    }
-    child = writer_lease.without_lease_authority(parent)
-    assert child == {"EVERMATTER_WRITER_LEASE_STATE_DIR": "/state", "EVERMATTER_VAULT_PATH": "/vault"}
+def media_child_environment(vault: Path, monkeypatch) -> dict[str, str]:
+    """The environment that the media worker hands its disposable child, taken at the process start."""
+    started: list[dict[str, str]] = []
+    monkeypatch.setattr(media_worker.subprocess, "Popen", lambda args, **kw: started.append(kw["env"]))
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+    worker._gpu_preflight = cuda_containment.Preflight(True)  # the host's GPU is not under test
+    worker._launch_child()
+    return started[0]
+
+
+def video_frames_child_environment(vault: Path, monkeypatch) -> dict[str, str]:
+    """The environment that the video-frames step hands its child, taken at the process start."""
+    started: list[dict[str, str]] = []
+    monkeypatch.setattr(video_frames_worker.subprocess, "Popen", lambda args, **kw: started.append(kw["env"]))
+    video_frames_worker._launch_child(vault)
+    return started[0]
+
+
+@pytest.mark.parametrize("child_environment", [media_child_environment, video_frames_child_environment])
+def test_a_cell_processs_child_holds_no_lease_credential(vault, tmp_path, monkeypatch, child_environment):
+    """Defect: a child of a cell process that embedded its coordinator inherits the parent's replica id and
+    token, and so holds the parent's lease."""
+    cell = {"EVERMATTER_CLOUD_CELL": "1", "EVERMATTER_CLOUD_CELL_ID": CELL_ID,
+            "EVERMATTER_STATE_ROOT": str(tmp_path / "cell-state")}
+    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
+    coordinator = cell_lease.embed("serve", vault, env=cell)
+    try:
+        assert coordinator is not None
+        for name, value in cell.items():
+            if name.startswith("EVERMATTER_WRITER_LEASE_"):
+                monkeypatch.setenv(name, value)  # the serving process's own lease identity, as embed sets it
+        child = child_environment(vault, monkeypatch)
+    finally:
+        coordinator.close()
+    assert not any(name.startswith(("EVERMATTER_WRITER_LEASE_", "EVERMATTER_LEASE_COORDINATOR_"))
+                   and name != "EVERMATTER_WRITER_LEASE_STATE_DIR" for name in child)
     assert not writer_lease.LeaseConfig.from_env(child).enabled
+
+
+def test_a_media_child_on_a_coordinated_install_stays_fenced_after_a_failover(vault, tmp_path, monkeypatch):
+    """Defect: the media child of a process that embedded no coordinator lost its lease settings, so a child that
+    started before a failover kept writing sidecars unfenced while another replica held the lease."""
+    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)  # this process embedded no coordinator: a non-cell install
+    coordinator = start_embedded(tmp_path / "leases.sqlite", bearer_token="writer", operator_token=None)
+    try:
+        replica = {"EVERMATTER_WRITER_LEASE_URL": coordinator.url, "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+                   "EVERMATTER_WRITER_LEASE_VAULT_ID": "vault-1", "EVERMATTER_WRITER_LEASE_TOKEN": "writer",
+                   "EVERMATTER_WRITER_LEASE_TTL": "1", "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "leases")}
+        for name, value in {**replica, "EVERMATTER_WRITER_LEASE_REPLICA_ID": "replica-a"}.items():
+            monkeypatch.setenv(name, value)
+        writer_lease.LeaseManager(writer_lease.LeaseConfig.from_env()).ensure_writer()
+        child = media_child_environment(vault, monkeypatch)
+
+        time.sleep(1.5)  # replica a's lease lapses, and replica b takes the writer role
+        writer_lease.LeaseManager(writer_lease.LeaseConfig.from_env(
+            {**replica, "EVERMATTER_WRITER_LEASE_REPLICA_ID": "replica-b"})).ensure_writer()
+        with pytest.raises(OpError) as refused:
+            writer_lease.LeaseManager(writer_lease.LeaseConfig.from_env(child)).ensure_writer()
+    finally:
+        coordinator.close()
+    assert refused.value.code == "WRITER_LEASE_REQUIRED"
 
 
 def test_outside_a_cell_nothing_is_embedded(tmp_path):
