@@ -9,6 +9,10 @@ The served `SKILL.md` SHALL be the page followed by a delimited trailer that ren
 - **WHEN** the vault holds the visible, live skill `plan-a-trip` and a client that declared the extension sends `skills/list`
 - **THEN** the list holds `skill://plan-a-trip/SKILL.md` with the skill's frontmatter and its folder files
 
+#### Scenario: The listed frontmatter is what the client reads in the served page
+- **WHEN** a skill's frontmatter holds an unquoted timestamp such as `updated: 2026-03-14T08:30:00Z`
+- **THEN** the list gives that field as the text `2026-03-14T08:30:00Z`, as a YAML 1.2 reader of the served page does, so the client loads the skill
+
 #### Scenario: A restricted caller keeps the catalogue route
 - **WHEN** a caller whose view egress restricts sends `skills/list`
 - **THEN** the list is empty, and `skills/get` and `resources/read` for any skill fail as not found
@@ -42,7 +46,7 @@ The skills extension SHALL list a skill only when its `SKILL.md` release reaches
 ### Requirement: A skill name outside the Agent Skills format is an owner finding
 
 Inspection SHALL report a visible skill whose `name` is outside the Agent Skills name format as an owner finding that says clients cannot list it.
-It SHALL also report, each as an owner finding, a description past 1,024 characters and a folder past the extension's 512 files and 16 MiB, naming the limit, that recall and `read_page` still offer it, and the fix.
+It SHALL also report, each as an owner finding naming the limit and the fix, a description past 1,024 characters, saying that recall offers only its first 1,024 characters and `read_page` the whole page, and a folder past the extension's 512 files and 16 MiB, saying that recall and `read_page` still offer the skill.
 
 #### Scenario: A badly named skill is reported
 
@@ -51,7 +55,7 @@ It SHALL also report, each as an owner finding, a description past 1,024 charact
 
 ### Requirement: A skill over a Claude client's limits is an owner finding
 
-Inspection SHALL report more live skills than the 100 a Claude client lists per server as an owner warning.
+Inspection SHALL report more live skills than the 100 a Claude client lists per server as an owner warning, leaving out of the count each skill the extension does not list for its name or its folder.
 It SHALL report a skill over a scanned connector's limits — 100 KB a text file, 400 KB a skill, a refused file type — as owner information, naming the limit, that a server added with `claude mcp add` loads the skill, that recall and `read_page` still offer it, and the fix.
 
 #### Scenario: A skill over a scanned connector's limit is reported

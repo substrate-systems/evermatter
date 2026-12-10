@@ -20,7 +20,7 @@ import mimetypes
 import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,7 +58,7 @@ PROTOCOL_VERSION = "2026-07-28"
 SCHEME = "skill://"
 #: A page of the list; an entry is atomic, so the count is of skills and never of their files. A new offer walks and
 #: releases every folder on the page, so the size bounds a cold page's cost; the design's list budget sets it.
-PAGE_SIZE = 50
+PAGE_SIZE = skill_files.SKILLS_PER_PAGE
 
 #: What marks the trailer that a served `SKILL.md` carries beyond its page.
 TRAILER_BEGIN = "<!-- evermatter:skill-notes:begin -->"
@@ -129,8 +129,9 @@ class _Held:
 _HELD: dict[tuple[str, str, str | None, str], _Held] = {}
 #: `(root, audience, purpose) -> offer`: a list, a get and every read after them reuse one offer while its token holds.
 _OFFERS: dict[tuple[str, str, str | None], _Offer] = {}
-#: `(root, ref) -> (size on disk, modified, digest of the served bytes, length of the served bytes)`.
-_DIGESTS: dict[tuple[str, str], tuple[int, float, str, int]] = {}
+#: `(root, ref) -> (size on disk, modified, digest of the served bytes, length of the served bytes)`. The least recently
+#: used entry leaves first, so a list of more files than the cache holds no longer drops every digest at once.
+_DIGESTS: OrderedDict[tuple[str, str], tuple[int, float, str, int]] = OrderedDict()
 
 
 def uri(name: str, path: str = vault_skills.SKILL_FILE) -> str:
@@ -224,6 +225,8 @@ def _file_digest(root: Path, file: skill_files.FolderFile) -> tuple[str, int] | 
     key = (str(root), file.ref)
     with _LOCK:
         known = _DIGESTS.get(key)
+        if known is not None:
+            _DIGESTS.move_to_end(key)
     if known is not None and known[:2] == (file.size, file.modified):
         return known[2], known[3]
     raw = _read(root, file.ref)
@@ -232,9 +235,10 @@ def _file_digest(root: Path, file: skill_files.FolderFile) -> tuple[str, int] | 
     data = _served_bytes(raw)
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
     with _LOCK:
-        if len(_DIGESTS) >= _CACHE_MAX:
-            _DIGESTS.clear()
         _DIGESTS[key] = (file.size, file.modified, digest, len(data))
+        _DIGESTS.move_to_end(key)
+        if len(_DIGESTS) > _CACHE_MAX:
+            _DIGESTS.popitem(last=False)
     return digest, len(data)
 
 
@@ -256,7 +260,7 @@ def _trailer(root: Path, offer: _Offer, skill: _Skill, body: str) -> str:
 
 class _CoreSchemaLoader(yaml.SafeLoader):
     """Reads frontmatter as the client does, by YAML 1.2's core schema: no timestamps, and only `true` and `false` are
-    booleans. PyYAML reads YAML 1.1, so `updated: 2026-12-09T09:48:41Z` would list as a datetime's ISO text with
+    booleans. PyYAML reads YAML 1.1, so `updated: 2026-03-14T08:30:00Z` would list as a datetime's ISO text with
     `+00:00` and `ok: yes` as true, and the client, which reads the served bytes as strings, refuses the skill."""
 
 

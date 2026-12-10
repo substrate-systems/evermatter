@@ -316,14 +316,28 @@ def test_a_skill_within_every_client_limit_is_not_reported(skills_vault):
     assert _of(skills_vault, skill_findings.CLIENT_LIMIT) == []
 
 
-def test_an_unscanned_file_a_scanned_connector_passes_is_not_reported(skills_vault):
+def test_an_unscanned_file_a_scanned_connector_passes_is_not_reported(skills_vault, monkeypatch):
     """The types `claude_skill_limits.json` lists as unscanned are not scanned or counted, nor are dependency lock
-    files."""
+    files, even past the text limit that a scanned file of the same size would break."""
+    _client_limits(monkeypatch, text_file_bytes=16)
     _put_file(skills_vault, f"{KB}/Skills/zeta/assets/map.png", b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4)
-    _put_file(skills_vault, f"{KB}/Skills/zeta/package-lock.json", b'{"lockfileVersion": 3}\n')
+    _put_file(skills_vault, f"{KB}/Skills/zeta/package-lock.json", b'{"lockfileVersion": 3, "packages": {}}\n')
     _refresh(skills_vault)
 
-    assert _of(skills_vault, skill_findings.CLIENT_LIMIT) == []
+    named = [path for finding in _of(skills_vault, skill_findings.CLIENT_LIMIT) for path in finding.paths or ()]
+
+    assert "SKILL.md" in named  # the shrunk limit does bite a scanned file
+    assert "assets/map.png" not in named and "package-lock.json" not in named
+
+
+def test_a_skill_the_extension_never_lists_does_not_count_toward_a_clients_per_server_limit(skills_vault, monkeypatch):
+    """A name outside the format keeps the skill off the client's list, so it takes none of the client's places."""
+    _client_limits(monkeypatch, skills_per_server=3)
+    _write(skills_vault, f"{KB}/Skills/odd/SKILL.md", "---\nname: Odd_Name\ndescription: Use when odd.\n---\n\n# Odd\n")
+    _refresh(skills_vault)
+
+    assert [finding.meta["name"] for finding in _of(skills_vault, skill_findings.INVALID_NAME)] == ["Odd_Name"]
+    assert _client(skills_vault, "skills_per_server") == []
 
 
 def test_more_live_skills_than_a_client_lists_is_one_finding(skills_vault, monkeypatch):

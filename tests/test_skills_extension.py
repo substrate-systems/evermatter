@@ -88,7 +88,7 @@ def test_the_listed_frontmatter_is_the_served_pages_frontmatter_as_a_yaml_1_2_cl
     # A client reads the served bytes by YAML 1.2, where an unquoted timestamp and `yes` stay strings; a YAML 1.1 reading
     # listed them as a datetime and a boolean, and the client refused the skill.
     _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\nlicense: MIT\n"
-           "updated: 2026-12-09T09:48:41Z\nshared: yes\n---\n\n# Plan a trip\n\n1. Pack.\n")
+           "updated: 2026-03-14T08:30:00Z\nshared: yes\n---\n\n# Plan a trip\n\n1. Pack.\n")
     _refresh(trip_vault)
 
     entry = _entry(trip_vault, "plan-a-trip")
@@ -96,7 +96,7 @@ def test_the_listed_frontmatter_is_the_served_pages_frontmatter_as_a_yaml_1_2_cl
     page = _bytes(trip_vault, "skill://plan-a-trip/SKILL.md").decode()
     assert page.startswith("---\nname: plan-a-trip\n")
     assert entry["frontmatter"] == {
-        "name": "plan-a-trip", "description": DESCRIPTION, "license": "MIT", "updated": "2026-12-09T09:48:41Z", "shared": "yes",
+        "name": "plan-a-trip", "description": DESCRIPTION, "license": "MIT", "updated": "2026-03-14T08:30:00Z", "shared": "yes",
     }
 
 

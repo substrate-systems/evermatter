@@ -13,6 +13,7 @@ blocks a write, a turn or the catalogue, and the audit that carries them is serv
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -34,10 +35,6 @@ CATEGORY = "skill_findings"
 
 #: How many findings of one kind an audit lists; the rest are counted in a closing finding of that kind.
 PER_KIND = 50
-
-#: How many skills' folders one walk-and-release batch holds; the extension's page size bounds one cold page,
-#: so it bounds one budgeted batch the same way (`skills_extension.PAGE_SIZE`).
-_WALK_CHUNK = 50
 
 #: The kinds, as `meta.class` names them.
 BROKEN_LINK = "broken_link"
@@ -191,8 +188,9 @@ def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[Au
     """The folder findings of the live skills: one per skill the skills extension's limits keep unlisted, one per
     Claude client limit a served skill breaks, and one when more skills are live than a client lists per server.
 
-    The per-server count compares live skills, not the skills the extension lists: the listed set needs each skill's
-    egress verdict and built manifest, which the audit does not compute, and it is never larger than the live set.
+    The per-server count leaves out the live skills the extension never lists for a name outside the format, a name
+    two skills share or a folder past its limits. It still counts a skill that egress would withhold: that needs each
+    skill's egress verdict and built manifest, which the audit does not compute, so the count may run high.
 
     What they prevent: an owner who sees a skill in recall and never in the client's skill list. They only report.
     The folders are walked and released in chunks of the extension's page size, with the budget checked between
@@ -200,26 +198,21 @@ def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[Au
     """
     limits = claude_skill_limits.load()
     found = {LARGE_FOLDER: [], CLIENT_LIMIT: []}
-    if len(live) > limits.skills_per_server:
-        found[CLIENT_LIMIT].append(AuditFinding(
-            category=CATEGORY, severity="warn", path=live[limits.skills_per_server][0],
-            detail=(
-                f"{len(live)} live skills are more than the {limits.skills_per_server} skills a Claude client lists "
-                "per server, so it may show only part of them. Recall and read_page still offer them."
-            ),
-            proposed_fix="Switch skills off by their status, or serve some of them from another server.",
-            meta={"class": CLIENT_LIMIT, "limit": "skills_per_server"},
-        ))
+    shared = {name for name, count in Counter(name for _path, name in live).items() if count > 1}
+    unlisted = {path for path, name in live if name in shared or not vault_skills.name_fits_format(name)}
     downloadable = egress.release_download_filter(root)
-    for start in range(0, len(live), _WALK_CHUNK):
+    for start in range(0, len(live), skill_files.SKILLS_PER_PAGE):
         request_budget.checkpoint()
-        chunk = live[start:start + _WALK_CHUNK]
+        chunk = live[start:start + skill_files.SKILLS_PER_PAGE]
         released = skill_files.release_folders(
             root, skill_files.walk_folders(root, [path for path, _name in chunk]), downloadable=downloadable,
         )
         for path, _name in chunk:
+            # A chunk of large skills sniffs many files, so the deadline is checked per skill as well.
+            request_budget.checkpoint()
             listed = released[path]
             if listed is None:
+                unlisted.add(path)
                 # A skill the extension's own limits already keep unlisted has no client limits to break.
                 found[LARGE_FOLDER].append(AuditFinding(
                     category=CATEGORY, severity="warn", path=path,
@@ -233,6 +226,18 @@ def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[Au
                 ))
                 continue
             _client_findings(root, path, listed.files, limits, found[CLIENT_LIMIT])
+    listable = [path for path, _name in live if path not in unlisted]
+    if len(listable) > limits.skills_per_server:
+        # First of its kind, so the cap on findings per kind never drops the one warning among the information.
+        found[CLIENT_LIMIT].insert(0, AuditFinding(
+            category=CATEGORY, severity="warn", path=listable[limits.skills_per_server],
+            detail=(
+                f"{len(listable)} live skills are more than the {limits.skills_per_server} skills a Claude client "
+                "lists per server, so it may show only part of them. Recall and read_page still offer them."
+            ),
+            proposed_fix="Switch skills off by their status, or serve some of them from another server.",
+            meta={"class": CLIENT_LIMIT, "limit": "skills_per_server"},
+        ))
     return found
 
 
