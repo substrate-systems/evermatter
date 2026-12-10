@@ -192,6 +192,16 @@ def _too_large(path: str) -> PackError:
     return PackError("PACK_TOO_LARGE", f"{path} is larger than 256 KiB.", "Split the file or shorten it.", member=path)
 
 
+def check_identity(pack_id: str, version: str) -> None:
+    # Invalid request text can look like a vault path to terminal redaction.
+    if not symbols.SLUG.match(pack_id):
+        raise PackError("PACK_MANIFEST_INVALID", "The pack id must be a lowercase slug.",
+                        "Use lowercase words joined by hyphens, such as reading-list.", key="id")
+    if not SEMVER.match(version):
+        raise PackError("PACK_MANIFEST_INVALID", "The pack version must be a semantic version.",
+                        "Use three numbers joined by dots, such as 1.0.0.", key="version")
+
+
 # --- parsing ---------------------------------------------------------------------------------------------------------
 
 
@@ -211,14 +221,8 @@ def parse(files: Mapping[str, bytes]) -> Pack:
     if root["pack_format"] != FORMAT_VERSION or isinstance(root["pack_format"], bool):
         raise PackError("PACK_FORMAT_UNSUPPORTED", f"pack_format {root['pack_format']!r} is not readable by this release.",
                         f"Set pack_format: {FORMAT_VERSION}.", received=str(root["pack_format"]))
-    pack_id = _text(root, "id")
-    if not symbols.SLUG.match(pack_id):
-        raise PackError("PACK_MANIFEST_INVALID", f"the pack id {pack_id!r} is not a lowercase slug.",
-                        "Use lowercase words joined by hyphens, such as reading-list.", key="id")
-    version = _text(root, "version")
-    if not SEMVER.match(version):
-        raise PackError("PACK_MANIFEST_INVALID", f"the version {version!r} is not a semantic version.",
-                        "Use three numbers joined by dots, such as 1.0.0.", key="version")
+    pack_id, version = _text(root, "id"), _text(root, "version")
+    check_identity(pack_id, version)
     title, description = _text(root, "title"), _text(root, "description")
     raw_parts = root["parts"]
     if not isinstance(raw_parts, list) or not raw_parts:
@@ -236,7 +240,8 @@ def parse(files: Mapping[str, bytes]) -> Pack:
                                 "Declare each registry key in one part.", part=part.id, key=key)
             entries[target] = part.id
     parts = _check_symbols(parts)
-    capabilities = _capabilities(root.get("capabilities", []), parts)
+    capabilities = parse_capabilities(root.get("capabilities", []))
+    check_capability_skills(capabilities, {part.id for part in parts if part.kind == KIND_SKILL})
     digest = hashlib.sha256(b"".join(
         f"{name}\0{hashlib.sha256(content).hexdigest()}\n".encode() for name, content in sorted(files.items())
     )).hexdigest()
@@ -482,33 +487,36 @@ def _prose_symbols(part: Part, by_id: Mapping[str, Part], paths: Mapping[str, Pa
     return tuple(dict.fromkeys(named))
 
 
-def _capabilities(raw: object, parts: tuple[Part, ...]) -> tuple[Capability, ...]:
+def parse_capabilities(raw: object) -> tuple[Capability, ...]:
+    """Validate the capability fields before the caller resolves their skill ids."""
     if not isinstance(raw, list):
         raise PackError("PACK_CAPABILITY_INVALID", "capabilities must be a list.", "Write each capability as a mapping.", key="capabilities")
-    skills = {part.id for part in parts if part.kind == KIND_SKILL}
     found: list[Capability] = []
-    for item in raw:
-        if not isinstance(item, dict):
-            raise PackError("PACK_CAPABILITY_INVALID", "each capability must be a mapping.", "Give it id, description, optional, used_by and without_it.")
-        cap_id = _text(item, "id", where="a capability")
-        unknown = sorted(str(key) for key in item if key not in _CAPABILITY_KEYS)
-        if unknown:
-            raise PackError("PACK_CAPABILITY_INVALID", f"capability {cap_id!r} has the key {unknown[0]!r}, which pack format 1 does not define.",
-                            f"Remove {unknown[0]!r}.", capability=cap_id, key=unknown[0])
-        missing = [key for key in _CAPABILITY_KEYS if key not in item]
+    for position, item in enumerate(raw, start=1):
+        label = f"Capability {position}"
+        if not isinstance(item, Mapping):
+            raise PackError("PACK_CAPABILITY_INVALID", f"{label} must be a mapping.",
+                            "Give it id, description, optional, used_by and without_it.")
+        if item.keys() - _CAPABILITY_KEYS:
+            raise PackError("PACK_CAPABILITY_INVALID", f"{label} contains an unrecognised field.",
+                            f"Use only {', '.join(sorted(_CAPABILITY_KEYS))}.")
+        missing = sorted(_CAPABILITY_KEYS - item.keys())
         if missing:
-            raise PackError("PACK_CAPABILITY_INVALID", f"capability {cap_id!r} lacks {sorted(missing)[0]!r}.",
-                            f"Declare all of {', '.join(sorted(_CAPABILITY_KEYS))}.", capability=cap_id)
+            raise PackError("PACK_CAPABILITY_INVALID", f"{label} lacks {', '.join(missing)}.",
+                            f"Declare all of {', '.join(sorted(_CAPABILITY_KEYS))}.")
         used_by = item["used_by"]
         if not isinstance(item["optional"], bool) or not isinstance(used_by, list) or not all(isinstance(entry, str) for entry in used_by):
-            raise PackError("PACK_CAPABILITY_INVALID", f"capability {cap_id!r} needs optional as true or false and used_by as a list of part ids.",
-                            "Fix the two fields.", capability=cap_id)
-        for target in used_by:
-            if target not in skills:
-                raise PackError("PACK_CAPABILITY_INVALID", f"capability {cap_id!r} is used by {target!r}, which is not a skill part of the pack.",
-                                "Name only skill parts in used_by.", capability=cap_id, part=target)
-        found.append(Capability(cap_id, _text(item, "description", where=f"capability {cap_id!r}"), item["optional"],
-                                tuple(used_by), _text(item, "without_it", where=f"capability {cap_id!r}")))
+            raise PackError("PACK_CAPABILITY_INVALID", f"{label} needs optional as true or false and used_by as a list of part ids.",
+                            "Fix the two fields.")
+        found.append(Capability(_text(item, "id", where=label), _text(item, "description", where=label), item["optional"],
+                                tuple(used_by), _text(item, "without_it", where=label)))
     if len({cap.id for cap in found}) != len(found):
         raise PackError("PACK_CAPABILITY_INVALID", "two capabilities share an id.", "Give each capability its own id.")
     return tuple(found)
+
+
+def check_capability_skills(capabilities: tuple[Capability, ...], skills: set[str]) -> None:
+    for position, capability in enumerate(capabilities, start=1):
+        if any(target not in skills for target in capability.used_by):
+            raise PackError("PACK_CAPABILITY_INVALID", f"Capability {position} names a skill outside the pack.",
+                            "Name only skill parts in used_by.")

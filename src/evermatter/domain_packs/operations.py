@@ -102,16 +102,17 @@ def _export(root: Path, surface: str, pack: str | None, selection: Mapping[str, 
     if not isinstance(pack, str) or not pack.strip() or not isinstance(selection, Mapping):
         raise PackError("PACK_EXPORT_SELECTION_INVALID", "pack.export needs pack, the id of the new pack, and selection, what to export.",
                         "Pass pack as text and selection as {version, title, description, collections, skills, vocabulary}; the last three may be left out.")
-    unknown = sorted(set(selection) - set(_SELECTION_KEYS))
+    unknown = set(selection) - set(_SELECTION_KEYS)
     missing = [key for key in _REQUIRED_SELECTION if not isinstance(selection.get(key), str) or not selection[key].strip()]
     if unknown or missing:
-        problem = f"selection has no {', '.join(missing)}" if missing else f"selection names {', '.join(unknown)}, which pack.export does not read"
+        # An arbitrary field name can look like a vault path to terminal redaction.
+        problem = f"selection has no {', '.join(missing)}" if missing else "selection contains an unrecognised field"
         raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{problem}, so nothing was exported.",
                         f"Pass selection with version, title and description, and any of {', '.join(_SELECTION_KEYS[3:])}.")
     result = export_mod.export(
         root, pack_id=pack, version=selection["version"], title=selection["title"], description=selection["description"],
-        collections=selection.get("collections") or (), skills=selection.get("skills") or (), vocabulary=selection.get("vocabulary"),
-        capabilities=selection.get("capabilities") or (), accept=accept or (), to=to, surface=surface,
+        collections=selection.get("collections", ()), skills=selection.get("skills", ()), vocabulary=selection.get("vocabulary"),
+        capabilities=selection.get("capabilities", ()), accept=accept or (), to=to, surface=surface,
     )
     if result.get("written") and surface != LOCAL:
         result["outcome"] += f" On a self-hosted vault, fetch it with GET /download?path={result['path']} using the vault's own credential."

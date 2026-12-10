@@ -137,12 +137,15 @@ def test_an_installed_pack_exports_as_the_pack_it_came_from_without_identity_sto
     collection = next(part["target"] for part in installed["parts"] if part["part"] == "notes")
     commands.op_record_memory(vault, action="append", collection=collection, item={"note_key": "first", "mood": "row-only-mood"}, why="test")
     fold_catalogue(vault)
+    capability = {"id": "deliver-notes", "description": "Deliver a note.", "optional": True,
+                  "used_by": ["keeper"], "without_it": "Save the note for later."}
 
-    result = export(vault)
+    result = export(vault, capabilities=[capability])
 
     assert result["written"], result
     assert result["path"] == EXPORT_ZIP and not result["refused"]
     pack = exported_pack(vault)
+    assert [item.as_dict() for item in pack.capabilities] == [capability]
     original = pack_format.parse({name: content for name, content in NOTE_PACK.items()})
     for part_id in ("notes", "keeper"):
         # The pack file declared the skill's status; the exported skill leaves it to the importing vault.
@@ -596,12 +599,28 @@ def test_export_command_keeps_an_unreadable_manifest_bounded_and_its_refusal_uni
     assert not (vault / EXPORT_ZIP).exists()
 
 
-@pytest.mark.parametrize("vocabulary", [{SKILL_PAGE: []}, {"relations": [SKILL_PAGE]}], ids=["registry", "key"])
-def test_invalid_vocabulary_selection_never_reads_the_file_it_spells(vault, monkeypatch, vocabulary):
+@pytest.mark.parametrize(("pack", "invalid_selection", "code"), [
+    pytest.param("note-pack", {"vocabulary": {SKILL_PAGE: []}}, "PACK_EXPORT_SELECTION_INVALID", id="registry"),
+    pytest.param("note-pack", {"vocabulary": {"relations": [SKILL_PAGE]}}, "PACK_EXPORT_SELECTION_INVALID", id="key"),
+    pytest.param("note-pack", {"vocabulary": {"relations": [{"ref": SKILL_PAGE}]}},
+                 "PACK_EXPORT_SELECTION_INVALID", id="malformed-key"),
+    pytest.param("note-pack", {SKILL_PAGE: []}, "PACK_EXPORT_SELECTION_INVALID", id="field"),
+    pytest.param("note-pack", {"collections": [SKILL_PAGE, {}]}, "PACK_EXPORT_SELECTION_INVALID", id="malformed-part"),
+    pytest.param("SKILL.md", {"skills": [SKILL_PAGE]}, "PACK_MANIFEST_INVALID", id="pack-id"),
+    pytest.param("note-pack", {"skills": [SKILL_PAGE], "version": "SKILL.md"}, "PACK_MANIFEST_INVALID", id="version"),
+    pytest.param("note-pack", {"skills": [{"ref": SKILL_PAGE, "id": "SKILL.md"}]}, "PACK_PART_INVALID", id="part-id"),
+    pytest.param("note-pack", {"skills": [SKILL_PAGE], "capabilities": [{"id": "SKILL.md"}]},
+                 "PACK_CAPABILITY_INVALID", id="incomplete-capability"),
+    pytest.param("note-pack", {"skills": [SKILL_PAGE], "capabilities": [{
+        "id": "deliver-notes", "description": "Deliver a note.", "optional": True,
+        "used_by": ["SKILL.md"], "without_it": "Save the note for later.",
+    }]}, "PACK_CAPABILITY_INVALID", id="invalid-skill-reference"),
+])
+def test_invalid_export_metadata_returns_a_structured_refusal_without_reopening_a_file(vault, monkeypatch, pack, invalid_selection, code):
     write_skill(vault, "note-keeper", "Keep a small note.", "A private instruction.")
     set_owner_export_ceiling(vault, "Records/Private/**")
     command = next(item for item in commands.product_commands_for("mcp") if item.name == "manage_packs")
-    selection = {"version": "1.0.0", "title": "Note pack", "description": "Keep small notes.", "vocabulary": vocabulary}
+    selection = {"version": "1.0.0", "title": "Note pack", "description": "Keep small notes.", **invalid_selection}
     read_bytes = Path.read_bytes
     full_reads = []
 
@@ -612,9 +631,9 @@ def test_invalid_vocabulary_selection_never_reads_the_file_it_spells(vault, monk
 
     monkeypatch.setattr(Path, "read_bytes", observe_read)
     with request_scope(owner_principal(surface="mcp")), pytest.raises(OpError) as error:
-        writer_lease.invoke_command(command, vault, action="export", pack="note-pack", selection=selection)
+        writer_lease.invoke_command(command, vault, action="export", pack=pack, selection=selection)
 
-    assert error.value.code == "PACK_EXPORT_SELECTION_INVALID"
+    assert error.value.code == code
     assert not full_reads
 
 

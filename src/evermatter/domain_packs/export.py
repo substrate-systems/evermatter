@@ -6,7 +6,6 @@ else: no row, no other page. It writes only when no finding is refused and the c
 
 from __future__ import annotations
 
-import copy
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -82,16 +81,29 @@ def export(
     if to is not None and surface != source.LOCAL:
         raise PackError("PACK_SOURCE_NOT_ALLOWED", "a remote call cannot write to a path on the host.",
                         "Leave out the path and take the zip from the vault with the existing file download.")
-    selected_vocabulary = vocabulary or {}
-    count = len(collections) + len(skills) + len(selected_vocabulary)
+    pack_format.check_identity(pack_id, version)
+    collection_items = _selection_list(collections, "collections")
+    skill_items = _selection_list(skills, "skills")
+    selected_vocabulary = {} if vocabulary is None else vocabulary
+    if not isinstance(selected_vocabulary, Mapping):
+        raise PackError("PACK_EXPORT_SELECTION_INVALID", "Vocabulary must be a mapping.",
+                        "Give each registry name a list of key strings.")
+    count = len(collection_items) + len(skill_items) + len(selected_vocabulary)
     if not count:
         raise PackError("PACK_EXPORT_EMPTY", "nothing is selected.", "Select at least one collection, skill or vocabulary key to export.")
     pack_format.check_part_limit(count)
-    parts = [*_collections(root, collections), *_skills(root, skills), *_vocabulary(root, selected_vocabulary)]
+    collection_parts = _selections(collection_items, "collections")
+    skill_parts = _selections(skill_items, "skills")
+    _check_vocabulary_selection(selected_vocabulary)
+    raw_capabilities = capabilities
+    if capabilities is None or isinstance(capabilities, tuple):
+        raw_capabilities = list(capabilities or ())
+    declared_capabilities = pack_format.parse_capabilities(raw_capabilities)
+    parts = [*_collections(root, collection_parts), *_skills(root, skill_parts), *_vocabulary(root, selected_vocabulary)]
     _name_parts(parts)
-    _check_capabilities(capabilities, parts)
+    pack_format.check_capability_skills(declared_capabilities, {part.id for part in parts if part.kind == pack_format.KIND_SKILL})
     refused = _symbolise(root, parts)
-    manifest = _manifest(pack_id, version, title, description, parts, capabilities)
+    manifest = _manifest(pack_id, version, title, description, parts, declared_capabilities)
     findings = [*refused, *_vocabulary_findings(root, parts), *_checks(root, parts, manifest)]
     refusals = [item for item in findings if item.effect == REFUSED]
     if refusals:
@@ -123,18 +135,40 @@ def export(
 # --- reading the selection -------------------------------------------------------------------------------------------
 
 
-def _selection(item: str | Mapping[str, str]) -> tuple[str, str]:
-    """A selected collection or skill as ``(reference, part id)``: the part id is empty when the export derives it."""
-    if isinstance(item, Mapping):
-        return str(item.get("ref", "")), str(item.get("id", ""))
-    return item, ""
+def _selection_list(value: object, field: str) -> Sequence[object]:
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise PackError("PACK_EXPORT_SELECTION_INVALID", f"The {field} selection must be a list.",
+                        "List references as text or as mappings with ref and optional id.")
+    return value
 
 
-def _collections(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Part]:
+def _selections(items: Sequence[object], field: str) -> list[tuple[str, str]]:
+    selections = []
+    for position, item in enumerate(items, start=1):
+        reference, part_id = (item.get("ref"), item.get("id", "")) if isinstance(item, Mapping) else (item, "")
+        if not isinstance(reference, str) or not reference.strip() or not isinstance(part_id, str):
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Entry {position} in {field} needs a reference and optional id as text.",
+                            "Pass a reference or a mapping with ref and optional id.")
+        if part_id and not symbols.SLUG.match(part_id):
+            raise PackError("PACK_PART_INVALID", f"Entry {position} in {field} has an invalid part id.",
+                            "Use lowercase words joined by hyphens.")
+        selections.append((reference, part_id))
+    return selections
+
+
+def _check_vocabulary_selection(selected: Mapping[str, Sequence[str]]) -> None:
+    for position, (name, keys) in enumerate(selected.items(), start=1):
+        if not isinstance(name, str) or not isinstance(keys, (list, tuple)) or not all(isinstance(key, str) for key in keys):
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Vocabulary selection {position} is malformed.",
+                            "Give the registry name as text and its keys as a list of strings.")
+
+
+def _collections(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]:
     found = []
     inventory = collisions.Inventory(root)
-    for position, item in enumerate(selected, start=1):
-        reference, part_id = _selection(item)
+    for position, (reference, part_id) in enumerate(selected, start=1):
         try:
             manifest, text = inventory.resolve(reference, export_limit=pack_format.MAX_PART_BYTES)
         except (structured_collections.CollectionError, OpError) as error:
@@ -151,10 +185,9 @@ def _collections(root: Path, selected: Sequence[str | Mapping[str, str]]) -> lis
     return found
 
 
-def _skills(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Part]:
+def _skills(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]:
     found = []
-    for item in selected:
-        reference, part_id = _selection(item)
+    for position, (reference, part_id) in enumerate(selected, start=1):
         page = _exact_page(root, reference)
         if page is None or not vault_skills.is_skill_file(page):
             raise _unavailable_part()
@@ -166,14 +199,14 @@ def _skills(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Pa
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as error:
-            raise PackError("PACK_EXPORT_SELECTION_INVALID", "a selected skill is not UTF-8 text.",
-                            "Save the selected SKILL.md as UTF-8, then export again.", selected=reference) from error
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Skill selection {position} needs UTF-8 text.",
+                            "Save the selected skill as UTF-8, then export again.") from error
         front, body, _block = vault.parse_frontmatter(text, strict=False)
         identity = next((memory_refs.normalize_id(front[key]) for key in memory_refs.IDENTITY_KEYS if key in front), None)
         ref_identity = memory_refs.parse_memory_ref(vault.split_wikilink_target(reference)[0])
         if ref_identity is not None and ref_identity != identity:
-            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{reference} no longer identifies that skill.",
-                            "Select the skill by the exact vault path of its SKILL.md page.", selected=reference)
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Skill selection {position} no longer matches its reference.",
+                            "Select the skill by the exact vault path of its skill page.")
         found.append(_Part(part_id, pack_format.KIND_SKILL, str(front.get("name") or ""), dict(front), body, page, identity))
     return found
 
@@ -235,16 +268,6 @@ def _name_parts(parts: list[_Part]) -> None:
             pack_format.KIND_SKILL: f"skills/{part.id}/{pack_format.SKILL_FILE_NAME}",
             pack_format.KIND_VOCABULARY: f"vocabulary/{part.id}.yaml",
         }[part.kind]
-
-
-def _check_capabilities(capabilities: Sequence[Mapping[str, Any]], parts: list[_Part]) -> None:
-    """A capability names the skills that use it by part id, and the ids come from the selection, so say which they are."""
-    skills = [part.id for part in parts if part.kind == pack_format.KIND_SKILL]
-    for capability in capabilities:
-        for name in capability.get("used_by") or ():
-            if name not in skills:
-                raise PackError("PACK_CAPABILITY_INVALID", f"capability {capability.get('id')!r} is used by {name!r}, which is no skill in the export.",
-                                f"Name one of the exported skills: {', '.join(skills) or 'none is selected'}.", capability=capability.get("id"))
 
 
 # --- symbols and text ------------------------------------------------------------------------------------------------
@@ -338,7 +361,7 @@ def _outside_link(part: _Part, line: int, page: str) -> Finding:
                    "Use an exact vault path to a selected part, include that part in the export, or remove the link.")
 
 
-def _manifest(pack_id: str, version: str, title: str, description: str, parts: list[_Part], capabilities: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def _manifest(pack_id: str, version: str, title: str, description: str, parts: list[_Part], capabilities: tuple[pack_format.Capability, ...]) -> dict[str, Any]:
     entries = []
     for part in parts:
         entry: dict[str, Any] = {"id": part.id, "kind": part.kind, "file": part.file}
@@ -350,7 +373,7 @@ def _manifest(pack_id: str, version: str, title: str, description: str, parts: l
     manifest: dict[str, Any] = {"pack_format": pack_format.FORMAT_VERSION, "id": pack_id, "version": version,
                                 "title": title, "description": description, "parts": entries}
     if capabilities:
-        manifest["capabilities"] = copy.deepcopy([dict(item) for item in capabilities])
+        manifest["capabilities"] = [item.as_dict() for item in capabilities]
     return manifest
 
 
