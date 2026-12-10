@@ -39,9 +39,9 @@
 
 ## 5. Upgrade (deferrable: may ship in a later batch of this change when no second version of a real pack exists once groups 1 to 4 ship)
 
-- [ ] 5.1 Implement the three-way comparison, with the base read from the record and the kept source. Unit tests cover each row of the design's table.
-- [ ] 5.2 Implement `pack.upgrade`. It refuses a pack not held or a version that is not higher, records the target version and `plan_id`, and keeps the new source first. It edits an untouched skill in place, keeping its identity, created time and status. It applies a collection change only when `records.validate` accepts it, and holds the rest.
-- [ ] 5.3 Keep a disabled pack disabled through upgrade: new skill parts arrive off, and the closing step returns to `disabled` and applies the switch rule. Resolve held parts through a confirmed upgrade. Prove that upgrade resumes after a stop.
+- [x] 5.1 Implement the three-way comparison, with the base read from the record and the kept source. Unit tests cover each row of the design's table.
+- [x] 5.2 Implement `pack.upgrade`. It refuses a pack not held or a version that is not higher, records the target version and `plan_id`, and keeps the new source first. It edits an untouched skill in place, keeping its identity, created time and status. It applies a collection change only when `records.validate` accepts it, and holds the rest.
+- [x] 5.3 Keep a disabled pack disabled through upgrade: new skill parts arrive off, and the closing step returns to `disabled` and applies the switch rule. Resolve held parts through a confirmed upgrade. Prove that upgrade resumes after a stop.
 
 ## 6. Surface, setup and docs
 

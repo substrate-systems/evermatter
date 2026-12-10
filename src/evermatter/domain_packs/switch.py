@@ -39,7 +39,7 @@ def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[
     """Run the blocking check on every mapped collection part against its collection now; return the ids it holds."""
     held: list[str] = []
     for part_record in entry.parts.values():
-        if part_record.kind != KIND_COLLECTION or part_record.disposition != record_mod.MAPPED or part_record.target is None:
+        if part_record.kind != KIND_COLLECTION or part_record.disposition != record_mod.MAPPED or part_record.target is None or not part_record.in_pack:
             continue
         part = pack.part(part_record.id)
         try:
@@ -70,7 +70,11 @@ def apply(root: Path, entry: record_mod.PackRecord, pack: Pack, *, why: str) -> 
     written: list[dict[str, Any]] = []
     left_alone: list[dict[str, Any]] = []
     for part_record in entry.parts.values():
-        if part_record.kind != KIND_SKILL or part_record.disposition != record_mod.CREATED or part_record.target is None:
+        # A skill that a later version dropped is the user's own now, so no pack operation writes its status.
+        if part_record.kind != KIND_SKILL or part_record.disposition != record_mod.CREATED or part_record.target is None or not part_record.in_pack:
+            continue
+        if not (root / part_record.target).is_file():
+            left_alone.append({"part": part_record.id, "path": part_record.target, "status": None, "note": "the page no longer exists"})
             continue
         wanted = part_record.declared_status if on else placeholder
         current = page_status(root, part_record.target)

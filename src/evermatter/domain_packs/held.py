@@ -1,7 +1,7 @@
-"""Resolving a held part (design D6, D8; task 2.10): a confirmed install at the installed version applies the resolution.
+"""Resolving a held part (design D6, D8, D9; tasks 2.10, 5.3): a confirmed install at the installed version, or an upgrade, applies it.
 
-A held part exists in this release only for a mapped collection with a blocking difference, because upgrade, which
-holds parts the user changed, is a later batch. Every resolution ends by applying the switch rule.
+A part is held when a mapped collection has a blocking difference, or when an upgrade found a part that it must not
+change on its own. Every resolution ends by applying the switch rule.
 """
 
 from __future__ import annotations
@@ -16,10 +16,10 @@ from .. import record_memory, vault
 from ..audit import AuditFinding
 from ..cli_ops import OpError
 from ..structured_collections import CollectionError
-from . import build, canonical, mapped, switch, symbols
+from . import apply, build, canonical, compare, mapped, switch, symbols
 from . import record as record_mod
 from .errors import PackError
-from .format import KIND_COLLECTION, Pack, read_zip
+from .format import KIND_SKILL, Pack, read_zip
 from .plan import ACCEPT, RESOLVE, TAKE_PACK, Plan
 
 #: The review family that lists held parts, as the audit and the review queue name it.
@@ -36,26 +36,62 @@ def resolve(root: Path, plan: Plan, record: record_mod.Record, entry: record_mod
     for item in plan.parts:
         if item.action != RESOLVE:
             continue
-        landed = entry.parts[item.id]
-        verb = item.detail["resolution"]
-        if landed.kind != KIND_COLLECTION or landed.disposition != record_mod.MAPPED:
-            raise PackError("PACK_RESOLUTION_INVALID", f"{item.id!r} is not a mapped collection, and only those are held in this release.",
-                            "Remove it from the resolutions.", part=item.id)
-        part = pack.part(item.id)
-        if verb == ACCEPT:
-            landed.accepted_differences = sorted({*landed.accepted_differences, *item.detail["accepted"]})
-            said.append(f"Accepted {len(item.detail['accepted'])} difference(s) for {item.id}: the pack's skill may fail to write rows "
-                        "until you adapt the skill or the collection.")
-        elif verb == TAKE_PACK:
-            said.append(_take_pack(root, pack, entry, landed, part))
-        else:
-            said.append(f"Kept your {item.id} collection as it is.")
-        _rebase(root, pack, entry, landed)
+        said.append(resolve_part(root, pack, entry, entry.parts[item.id], item.detail["resolution"], item.detail.get("accepted"),
+                                 why=f"pack {pack.id} {pack.version}"))
     summary = switch.apply(root, entry, pack, why=f"pack {pack.id} {pack.version}: resolve held parts")
     record_mod.write(root, record)
     held = summary["held"]
-    outcome = " ".join(said) + (f" Skills stay off until {', '.join(held)} is resolved." if held else " The pack's skills are on.")
+    outcome = " ".join(said) + (f" Skills stay off until {', '.join(held)} is resolved." if held else " The pack's skills are on." if summary["on"] else "")
     return {"outcome": outcome, "held": held, "diagnostics": {"plan_id": plan.plan_id, "switch": summary}}
+
+
+def resolve_part(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord, verb: str,
+                 accepted: list[str] | None, *, why: str) -> str:
+    """Apply one resolution to a held part and say what it did. A change that the part's own rules refuse leaves the part held."""
+    part = pack.part(landed.id)
+    mapped_part = landed.disposition == record_mod.MAPPED
+    if verb == ACCEPT:
+        landed.accepted_differences = sorted({*landed.accepted_differences, *(accepted or [])})
+        said = (f"Accepted {len(accepted or [])} difference(s) for {landed.id}: the pack's skill may fail to write rows "
+                "until you adapt the skill or the collection.")
+    elif verb == TAKE_PACK and mapped_part:
+        said = _take_pack(root, pack, entry, landed, part)
+    elif verb == TAKE_PACK:
+        refused = _apply_created(root, pack, entry, landed, part, why)
+        if refused is not None:
+            landed.held = {**(landed.held or {}), "reason": compare.NEEDS_NEW_COLLECTION if refused.needs_new_collection else compare.REVISE_REFUSED,
+                           "note": refused_note(landed.id, refused)}
+            return f"Your {landed.id} part stays as it is and stays held: {refused_note(landed.id, refused)}"
+        said = f"Replaced your {landed.id} part with the pack's version."
+    else:
+        said = f"Kept your {landed.id} part as it is."
+    if not (verb == TAKE_PACK and not mapped_part):
+        _rebase(root, pack, entry, landed)
+    # The switch rule re-derives a hold for blocking differences; an upgrade's own hold clears here, because it was decided against a version this call replaces.
+    if landed.held is not None and landed.held.get("reason") != switch.BLOCKING:
+        landed.held = None
+    return said
+
+
+def refused_note(part_id: str, refused: apply.Refused) -> str:
+    if refused.needs_new_collection:
+        return f"the new version of {part_id} changes its natural key or storage, so this version of the pack needs a new collection ({refused.reason})"
+    return f"the collection refuses the new version of {part_id}: {refused.reason}"
+
+
+def _apply_created(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Any, why: str) -> apply.Refused | None:
+    """Give a part that the pack created its new version and record the part as the vault now stores it."""
+    bindings = apply.bindings_from_record(root, pack, entry)
+    if landed.kind == KIND_SKILL:
+        landed.base_hash = apply.edit_skill(root, str(landed.target), part, bindings, why=f"{why}: take the pack's version of {landed.id}")
+    else:
+        refused = apply.revise_collection(root, str(landed.target), part, bindings, step=f"pack:{pack.id}:{landed.id}",
+                                          why=f"{why}: take the pack's version of {landed.id}")
+        if refused is not None:
+            return refused
+        landed.base_hash = apply.stored_collection_hash(root, str(landed.target))
+    landed.base_version = pack.version
+    return None
 
 
 def _take_pack(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Any) -> str:
@@ -79,7 +115,10 @@ def _rebase(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record
     """Record the pack's version of the part as its base, as every resolution does."""
     identities, methods, links = build.symbols_from_record(root, pack, entry)
     part = pack.part(landed.id)
-    landed.base_hash = canonical.collection(build.resolved_front(part, identities, methods), symbols.resolve_prose(part.body, links))
+    if landed.kind == KIND_SKILL:
+        landed.base_hash = build.skill_hash(part, links)
+    else:
+        landed.base_hash = canonical.collection(build.resolved_front(part, identities, methods), symbols.resolve_prose(part.body, links))
     landed.base_version = pack.version
 
 
@@ -105,21 +144,37 @@ def _finding(root: Path, entry: record_mod.PackRecord, part_record: record_mod.P
     held = part_record.held or {}
     page = _page_of(entry, part_record)
     user = _user_lines(root, page)
-    base = pack = _pack_lines(root, entry, part_record)
-    blocking = ", ".join(held.get("blocking", [])) or "the differences"
-    resolve = (f'Call pack.preview with the pack source and the resolution {{"{part_record.id}": {{"take_pack": true}}}}, then pack.install with its plan_id. '
-               f'Use "take_pack" to add the pack\'s optional fields to your collection, "keep_mine" to keep it as it is, '
-               f'or "accept_differences" to accept {blocking}.')
+    pack = _pack_lines(root, entry.source, entry, part_record)
+    # The base is the pack's text at the version the record's base names, which an upgrade holds back from the current one.
+    base = _pack_lines(root, record_mod.source_rel(entry.id, part_record.base_version), entry, part_record) if part_record.base_version else None
+    reason = held.get("reason")
+    skills_off = reason == switch.BLOCKING
     return AuditFinding(
         category=CATEGORY, severity="warn", path=page,
-        detail=(f"Pack {entry.id} {entry.version} holds part {part_record.id}: {held.get('reason', 'it differs from the pack')}, "
-                f"so the pack's skills stay off."),
-        proposed_fix=resolve,
+        detail=(f"Pack {entry.id} {entry.version} holds part {part_record.id}: {held.get('note') or reason or 'it differs from the pack'}"
+                + (", so the pack's skills stay off." if skills_off else ".")),
+        proposed_fix=_how_to_resolve(part_record, held),
         meta={"pack": entry.id, "part": part_record.id, "pack_version": entry.version, "base_version": part_record.base_version,
-              "reason": held.get("reason"), "blocking": held.get("blocking", []), "proposed": held.get("proposed", {}),
-              # Both versions are read from pages and the kept source, never from the store, so the review runs on any thread.
+              "reason": reason, "blocking": held.get("blocking", []), "proposed": held.get("proposed", {}),
+              # Every version is read from a page or a kept source, never from the store, so the review runs on any thread.
               "diff": {"base_to_yours": _diff(base, user, "the page of your part"), "base_to_pack": _diff(base, pack, "the kept source")}},
     )
+
+
+def _how_to_resolve(part_record: record_mod.PartRecord, held: Mapping[str, Any]) -> str:
+    """The exact calls that resolve a held part, with only the resolutions that apply to it."""
+    first = (f'Call pack.preview with the pack source and the resolution {{"{part_record.id}": {{"take_pack": true}}}}, then pack.install with its '
+             "plan_id; with a source of a higher version, call pack.upgrade instead. ")
+    if held.get("reason") == switch.BLOCKING:
+        blocking = ", ".join(held.get("blocking", [])) or "the differences"
+        return (f'{first}Use "take_pack" to add the pack\'s optional fields to your collection, "keep_mine" to keep it as it is, '
+                f'or "accept_differences" to accept {blocking}.')
+    if part_record.disposition == record_mod.MAPPED and part_record.kind == KIND_SKILL:
+        return f'{first.replace("take_pack", "keep_mine")}Use "keep_mine" to record the pack\'s new text as the base and keep your skill.'
+    if held.get("reason") == compare.DELETED:
+        return f'{first.replace("take_pack", "keep_mine")}Use "keep_mine" to leave it deleted, or restore it first and then use "take_pack".'
+    return (f'{first}Use "take_pack" to replace your part with the pack\'s version, or "keep_mine" to keep yours and record the '
+            "pack's version as the base.")
 
 
 def _page_of(entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -> str:
@@ -142,10 +197,10 @@ def _lines(front: Mapping[str, Any], body: str) -> list[str]:
     return json.dumps(visible, indent=1, sort_keys=True, ensure_ascii=False, default=str).splitlines() + ["---", *body.strip().splitlines()]
 
 
-def _pack_lines(root: Path, entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -> list[str] | None:
-    """The pack's text of the part as the kept source holds it, with symbols resolved as the record's targets resolve them."""
+def _pack_lines(root: Path, source: str, entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -> list[str] | None:
+    """The pack's text of the part as the kept source at ``source`` holds it, with symbols resolved as the record's targets resolve them."""
     try:
-        data, _guard = vault.read_guarded_bytes(root, root / entry.source)
+        data, _guard = vault.read_guarded_bytes(root, root / source)
         pack = read_zip(data)
         part = pack.part(part_record.id)
         identities, methods, links = build.symbols_from_record(root, pack, entry)

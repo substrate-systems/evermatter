@@ -59,6 +59,17 @@ _CAPABILITY_KEYS = frozenset({"id", "description", "optional", "used_by", "witho
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 
 
+def is_higher(version: str, than: str) -> bool:
+    """Whether ``version`` has higher precedence than ``than`` under semver.org section 11; build metadata never counts."""
+    def key(text: str) -> tuple[tuple[int, ...], bool, tuple[tuple[int, int | str], ...]]:
+        core, _, rest = text.partition("+")[0].partition("-")
+        # A release outranks a prerelease of the same core; prerelease identifiers compare number-wise, then by text, and a number is lower than text.
+        identifiers = tuple((0, int(item)) if item.isdigit() else (1, item) for item in rest.split(".")) if rest else ()
+        return tuple(int(item) for item in core.split(".")), not rest, identifiers
+
+    return key(version) > key(than)
+
+
 @dataclass(frozen=True, slots=True)
 class Capability:
     id: str
@@ -109,6 +120,10 @@ class Pack:
 
     def part(self, part_id: str) -> Part:
         return next(part for part in self.parts if part.id == part_id)
+
+    def find(self, part_id: str) -> Part | None:
+        """The part, or None when this version of the pack no longer carries it."""
+        return next((part for part in self.parts if part.id == part_id), None)
 
 
 # --- gathering files -------------------------------------------------------------------------------------------------

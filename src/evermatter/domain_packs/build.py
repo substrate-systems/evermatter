@@ -162,9 +162,13 @@ def skill_hashes(root: Path, part: Part, links: Mapping[str, str]) -> set[str]:
 
     The writer rewrites a link to a page that exists when it writes, so one install can store two spellings of the same step.
     """
-    body = symbols.resolve_prose(part.body, links)
+    return {canonical.skill(part.frontmatter, text) for text in body_spellings(root, symbols.resolve_prose(part.body, links))}
+
+
+def body_spellings(root: Path, body: str) -> set[str]:
+    """The body as the pack wrote it and as the page writer stores it, which rewrites a link to a page that exists."""
     stored, _warnings = vault.normalize_body_wikilinks(body, root, resolver=find.writer_resolver_snapshot(root))
-    return {canonical.skill(part.frontmatter, text) for text in (body, stored)}
+    return {body, stored}
 
 
 def declared_status(part: Part) -> str | None:
@@ -188,13 +192,15 @@ def symbols_from_record(root: Path, pack: Pack, entry: record_mod.PackRecord) ->
     for part_record in entry.parts.values():
         if part_record.target is None or part_record.disposition == record_mod.SKIPPED:
             continue
-        part = pack.part(part_record.id)
+        # A part that this version of the pack no longer carries names no symbol that its parts can use.
+        part = pack.find(part_record.id)
+        if part is None:
+            continue
         if part.kind == KIND_COLLECTION:
             identities[part.id] = part_record.target
-            if part_record.disposition == record_mod.CREATED:
-                page = manifest_page(part)
-            else:
-                page = pages.get(part.id) or record_memory.collection_manifest(root, part_record.target)[0].path
+            # The recorded plan names the page the collection landed on, which a later version of the pack may spell differently.
+            page = pages.get(part.id) or (manifest_page(part) if part_record.disposition == record_mod.CREATED
+                                          else record_memory.collection_manifest(root, part_record.target)[0].path)
             links[part.id] = link_target(page)
         elif part.kind == KIND_SKILL:
             methods[part.id] = f"[[{link_target(part_record.target)}]]"

@@ -18,7 +18,7 @@ from .. import automatic_collection, record_memory, records, vault, vault_skills
 from ..cli_ops import OpError
 from ..collection_store import admission, reference_declarations
 from ..structured_collections import CollectionError, parse_manifest_bytes
-from . import build, collisions, mapped, symbols, vocab
+from . import apply, build, collisions, mapped, symbols, vocab
 from . import record as record_mod
 from .errors import PackError
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack, Part
@@ -34,6 +34,8 @@ HOLD_VERBS = (TAKE_PACK, KEEP_MINE, ACCEPT)  # nosemgrep: ep-word-set -- the ver
 CREATE, MAP_ACTION, SKIP_ACTION, PRESENT, COLLISION, RESOLVE = "create", "map", "skip", "present", "collision", "resolve"
 
 PREVIEW_CALL = "pack.preview"
+#: A plan's mode when the vault holds the pack at a lower version: install writes a fresh pack, upgrade moves one on.
+UPGRADE_MODE = "upgrade"
 
 
 @dataclass(slots=True)
@@ -69,6 +71,8 @@ class Plan:
     observed: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     plan_id: str | None = None
+    #: What an operation adds to the recorded plan beyond the shared form, such as upgrade's starting version and state.
+    record_extra: dict[str, Any] = field(default_factory=dict)
 
     def part(self, part_id: str) -> PartPlan:
         return next(item for item in self.parts if item.id == part_id)
@@ -87,6 +91,7 @@ class Plan:
                        **({"adds": item.detail["adds"]} if "adds" in item.detail else {}),
                        **({"accepted": item.detail["accepted"]} if "accepted" in item.detail else {})}
                       for item in self.parts],
+            **self.record_extra,
         }
 
 
@@ -129,10 +134,10 @@ def build_plan(root: Path, opened: OpenedSource, resolutions: object) -> Plan:
     resolved = normalise(pack, resolutions)
     record = record_mod.read(root)
     held = record.pack(pack.id)
-    if held is not None and held.version != pack.version:
-        raise PackError("PACK_VERSION_DIFFERS", f"the vault holds {pack.id} {held.version}, and this source is {pack.version}.",
-                        f"Use the source of version {held.version} to resolve its held parts. Moving to another version is the upgrade operation, which this release does not provide.",
-                        installed=held.version, source=pack.version)
+    if held is not None and (held.version != pack.version or held.state == record_mod.UPGRADING):
+        from . import upgrade
+
+        return upgrade.build_plan(root, opened, resolved, held)
     resuming = held is not None and held.state == record_mod.INSTALLING
     plan = Plan(pack, "resolve" if held is not None and not resuming else ("resume" if resuming else "fresh"), resolved)
     plan.strategy = automatic_collection.create_storage(root)
@@ -140,7 +145,7 @@ def build_plan(root: Path, opened: OpenedSource, resolutions: object) -> Plan:
         _plan_held(root, plan, held, resolved)
     else:
         _plan_parts(root, plan, held, resolved)
-    _digest(root, plan)
+    digest(root, plan)
     return plan
 
 
@@ -157,16 +162,22 @@ def _plan_parts(root: Path, plan: Plan, held: record_mod.PackRecord | None, reso
     for part in pack.parts:
         if part.id in landed and landed[part.id].target is not None and landed[part.id].disposition == record_mod.CREATED:
             plan.parts.append(_present(root, plan, part, landed[part.id]))
-        elif part.kind == KIND_VOCABULARY:
-            plan.parts.append(_plan_vocabulary(root, plan, part, resolved.get(part.id)))
-        elif part.kind == KIND_SKILL:
-            plan.parts.append(_plan_skill(root, plan, part, resolved.get(part.id), skills))
         else:
-            plan.parts.append(_plan_collection(root, plan, part, resolved.get(part.id), inventory))
+            plan.parts.append(plan_new_part(root, plan, part, resolved.get(part.id), inventory, skills))
     assign_symbols(plan)
-    _check_needs(plan)
-    _validate_collections(root, plan)
+    check_needs(plan)
+    validate_collections(root, plan)
     plan.notes.append("The skills of this pack stay switched off until install finishes and no mapped collection is held.")
+
+
+def plan_new_part(root: Path, plan: Plan, part: Part, resolution: tuple[str, Any] | None, inventory: collisions.Inventory,
+                  skills: collisions.SkillNames) -> PartPlan:
+    """What installing a part that the vault holds no record of does, by its kind, with the collision rules of D7."""
+    if part.kind == KIND_VOCABULARY:
+        return _plan_vocabulary(root, plan, part, resolution)
+    if part.kind == KIND_SKILL:
+        return _plan_skill(root, plan, part, resolution, skills)
+    return _plan_collection(root, plan, part, resolution, inventory)
 
 
 def _present(root: Path, plan: Plan, part: Part, landed: record_mod.PartRecord) -> PartPlan:
@@ -198,18 +209,18 @@ def _collision(plan: Plan, part: Part, page: str, why: str, existing: Mapping[st
                     {**(extra or {}), "collision": {"why": why, "existing": dict(existing), "resolutions": list(verbs)}})
 
 
-def _skill_name(part: Part) -> str:
+def skill_name(part: Part) -> str:
     return " ".join(str(part.frontmatter.get("name", "")).split())
 
 
 def _plan_skill(root: Path, plan: Plan, part: Part, resolution: tuple[str, Any] | None, skills: collisions.SkillNames) -> PartPlan:
     page = build.skill_page(part)
-    detail = {"name": _skill_name(part), "text": part.text}
+    detail = {"name": skill_name(part), "text": part.text}
     if resolution is not None and resolution[0] == SKIP:
         return PartPlan(part.id, part.kind, SKIP_ACTION, None, page, detail)
     if resolution is not None and resolution[0] == MAP:
         target = build.managed_page(resolution[1])
-        text = _page_text(root, target)
+        text = page_text(root, target)
         front = vault.parse_frontmatter(text, strict=False)[0] if text is not None else {}
         if text is None or vault_skills.recognise(target, front) is None:
             raise PackError("PACK_MAP_TARGET_INVALID", f"{resolution[1]} is no skill page in the vault, so {part.id!r} cannot map onto it.",
@@ -218,19 +229,19 @@ def _plan_skill(root: Path, plan: Plan, part: Part, resolution: tuple[str, Any] 
         return PartPlan(part.id, part.kind, MAP_ACTION, target, page, detail)
     if resolution is not None:
         raise _verb_refused(part, resolution[0], COLLISION_VERBS)
-    existing = _page_text(root, page)
+    existing = page_text(root, page)
     if existing is not None:
         plan.observed[part.id] = {"page": page, "sha256": hashlib.sha256(existing.encode()).hexdigest()}
         return _collision(plan, part, page, f"a page already exists at {page}", {"path": page}, COLLISION_VERBS)
-    clash = skills.names.get(_skill_name(part))
+    clash = skills.names.get(skill_name(part))
     if clash:
         plan.observed[part.id] = {"page": page, "clash": sorted(clash)}
-        return _collision(plan, part, page, f"a live skill named {_skill_name(part)!r} exists at {clash[0]}", {"path": clash[0]}, COLLISION_VERBS)
+        return _collision(plan, part, page, f"a live skill named {skill_name(part)!r} exists at {clash[0]}", {"path": clash[0]}, COLLISION_VERBS)
     plan.observed[part.id] = {"page": page, "absent": True}
     return PartPlan(part.id, part.kind, CREATE, page, page, {**detail, **({} if skills.checked else {"name_check": "not checked: the catalogue is not built"})})
 
 
-def _page_text(root: Path, page: str) -> str | None:
+def page_text(root: Path, page: str) -> str | None:
     path = root / page
     if not path.is_file():
         return None
@@ -316,7 +327,7 @@ def assign_symbols(plan: Plan) -> None:
             plan.links[item.id] = build.link_target(str(page))
 
 
-def _check_needs(plan: Plan) -> None:
+def check_needs(plan: Plan) -> None:
     """A skipped or open part that another part's symbol needs leaves the plan incomplete, naming the dependent part."""
     by_id = {item.id: item for item in plan.parts}
     for part in plan.pack.parts:
@@ -336,7 +347,7 @@ def _parsed(root: Path, plan: Plan, part: Part, *, strategy: str, relations: Any
     return parse_manifest_bytes(root, build.manifest_page(part), text.encode("utf-8"))
 
 
-def _validate_collections(root: Path, plan: Plan) -> None:
+def validate_collections(root: Path, plan: Plan) -> None:
     relations = _relations_view(plan)
     parsed: dict[str, Any] = {}
     # A part that needs a skipped or colliding part has no identity to resolve yet; the plan already says what completes it.
@@ -427,10 +438,11 @@ def _plan_held(root: Path, plan: Plan, held: record_mod.PackRecord, resolved: di
             if landed.held is None:
                 raise PackError("PACK_RESOLUTION_INVALID", f"{item.id!r} is not held, so {verb[0]} has nothing to resolve.",
                                 f"Remove {item.id!r} from the resolutions.", part=item.id)
+            apply.require_resolvable(root, landed, verb[0], TAKE_PACK)
             action = RESOLVE
             detail = {"resolution": verb[0], "held": landed.held}
             if verb[0] == ACCEPT:
-                accepted = _blocking_keys(root, item, landed)
+                accepted = blocking_keys(root, item, landed)
                 if landed.disposition != record_mod.MAPPED or not accepted:
                     raise PackError("PACK_RESOLUTION_INVALID", f"accept_differences applies only to a mapped collection held for blocking differences, which {item.id!r} is not.",
                                     "Use take_pack or keep_mine for it.", part=item.id)
@@ -451,7 +463,7 @@ def _manifest_sha(root: Path, landed: record_mod.PartRecord) -> str | None:
         return None
 
 
-def _blocking_keys(root: Path, part: Part, landed: record_mod.PartRecord) -> list[str]:
+def blocking_keys(root: Path, part: Part, landed: record_mod.PartRecord) -> list[str]:
     """The blocking differences the pack's manifest has with the mapped collection now, each keyed by field and kind."""
     if landed.kind != KIND_COLLECTION or landed.target is None:
         return []
@@ -465,7 +477,7 @@ def _blocking_keys(root: Path, part: Part, landed: record_mod.PartRecord) -> lis
 # --- the plan id and the preview -------------------------------------------------------------------------------------
 
 
-def _digest(root: Path, plan: Plan) -> None:
+def digest(root: Path, plan: Plan) -> None:
     if not plan.complete:
         plan.plan_id = None
         return
@@ -492,7 +504,12 @@ def describe(plan: Plan, source: object = None) -> dict[str, Any]:
     pack = plan.pack
     creates = [item for item in plan.parts if item.action == CREATE]
     counts = {kind: sum(1 for item in creates if item.kind == kind) for kind in (KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY)}
-    if plan.mode == "resolve":
+    call = "pack.upgrade" if plan.mode == UPGRADE_MODE else "pack.install"
+    if plan.mode == UPGRADE_MODE:
+        from . import upgrade
+
+        outcome = upgrade.preview_outcome(plan)
+    elif plan.mode == "resolve":
         outcome = (f"{pack.title} {pack.version} is installed; this call would resolve "
                    f"{sum(1 for item in plan.parts if item.action == RESOLVE)} held part(s).")
     else:
@@ -505,7 +522,7 @@ def describe(plan: Plan, source: object = None) -> dict[str, Any]:
     elif plan.needs:
         outcome += f" It needs {len(plan.needs)} resolution(s) before it can be confirmed: " + "; ".join(item["fix"] for item in plan.needs[:3])
     else:
-        outcome += f" Show the skill text to the user, then call pack.install with plan_id {plan.plan_id}."
+        outcome += f" Show the skill text to the user, then call {call} with plan_id {plan.plan_id}."
     return {
         "outcome": outcome,
         "pack": {"id": pack.id, "version": pack.version, "title": pack.title, "description": pack.description},

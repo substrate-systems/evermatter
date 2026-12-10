@@ -32,33 +32,42 @@ def install(root: Path, source: object, resolutions: object = None, plan_id: str
     if entry is not None and entry.state == record_mod.INSTALLING and entry.version == pack.version and plan_id == entry.plan_id:
         return _resume(root, opened, record, entry, resolutions)
     plan = plan_mod.build_plan(root, opened, resolutions)
+    if plan.mode == plan_mod.UPGRADE_MODE:
+        if entry.version == pack.version:
+            raise PackError("PACK_UPGRADE_UNFINISHED", f"an upgrade of {pack.id} to {pack.version} is unfinished.",
+                            "Call pack.upgrade with this source and the plan_id of its preview to finish it.", target=pack.version)
+        raise PackError("PACK_VERSION_DIFFERS", f"the vault holds {pack.id} {entry.version}, and this source is {pack.version}, a higher version.",
+                        f"Call {plan_mod.PREVIEW_CALL} with this source, then pack.upgrade with its plan_id. pack.install writes the installed version only.",
+                        installed=entry.version, source=pack.version)
     if plan.mode == "resolve" and not any(item.action == RESOLVE for item in plan.parts):
         return {"outcome": f"{pack.title} {pack.version} is already installed; nothing changed.",
                 "diagnostics": {"pack": pack.id, "version": pack.version, "state": entry.state if entry else None}}
-    _require_confirmed(plan, plan_id)
+    require_confirmed(plan, plan_id)
     if plan.mode == "resolve":
         return _resolve(root, plan, record, entry)
     return _run(root, opened, plan, record)
 
 
-def _require_confirmed(plan: Plan, plan_id: str | None) -> None:
+def require_confirmed(plan: Plan, plan_id: str | None) -> None:
+    """Refuse a plan that is open, or that the caller did not confirm with the ``plan_id`` of its preview. The refusal names the operation's own call."""
+    call = "pack.upgrade" if plan.mode == plan_mod.UPGRADE_MODE else "pack.install"
     if plan.preconditions:
         first = plan.preconditions[0]
         raise PackError(first["code"], f"this pack cannot be installed yet: {first['reason']}",
-                        "Meet the precondition, then call pack.preview and pass its plan_id to pack.install.",
+                        f"Meet the precondition, then call pack.preview and pass its plan_id to {call}.",
                         part=first["part"])
     if plan.needs:
         raise PackError("PACK_PLAN_INCOMPLETE", f"the plan is not complete: {plan.needs[0]['problem']}",
-                        f"{plan.needs[0]['fix']} Then call pack.preview and pass its plan_id to pack.install.", needs=plan.needs)
+                        f"{plan.needs[0]['fix']} Then call pack.preview and pass its plan_id to {call}.", needs=plan.needs)
     if not plan_id:
-        raise PackError("PACK_PLAN_NOT_CONFIRMED", "pack.install needs the plan_id that pack.preview returned, and none was given.",
+        raise PackError("PACK_PLAN_NOT_CONFIRMED", f"{call} needs the plan_id that pack.preview returned, and none was given.",
                         f"Call {plan_mod.PREVIEW_CALL} with the same source and resolutions, show its skill text to the user, then pass its plan_id.")
     if plan_id != plan.plan_id:
         raise PackError("PACK_PLAN_CHANGED", "the pack, the resolutions or the vault changed since the plan was previewed, so nothing was written.",
                         f"Call {plan_mod.PREVIEW_CALL} again and pass the new plan_id.")
 
 
-def _why(plan: Plan, action: str) -> str:
+def why_of(plan: Plan, action: str) -> str:
     return f"pack {plan.pack.id} {plan.pack.version}: {action}"
 
 
@@ -75,12 +84,13 @@ def _resume(root: Path, opened: OpenedSource, record: record_mod.Record, entry: 
     if resolutions and plan_mod.normalise(pack, resolutions) != recorded:
         raise PackError("PACK_PLAN_CHANGED", "these resolutions differ from the recorded plan of the unfinished install.",
                         "Leave the resolutions out to resume the recorded plan.")
-    return _execute(root, opened, _plan_from_record(pack, entry), record)
+    return execute(root, opened, plan_from_record(pack, entry), record)
 
 
-def _plan_from_record(pack: Pack, entry: record_mod.PackRecord) -> Plan:
+def plan_from_record(pack: Pack, entry: record_mod.PackRecord, mode: str = "resume") -> Plan:
+    """The plan that an operation recorded before it wrote anything, so a rerun resumes it without a new preview."""
     recorded = entry.plan
-    plan = Plan(pack, "resume", {key: next(iter(value.items())) for key, value in recorded.get("resolutions", {}).items()},
+    plan = Plan(pack, mode, {key: next(iter(value.items())) for key, value in recorded.get("resolutions", {}).items()},
                 strategy=recorded["strategy"], plan_id=entry.plan_id)
     for raw in recorded["parts"]:
         detail: dict[str, Any] = {key: raw[key] for key in ("adds", "accepted") if key in raw}
@@ -90,11 +100,11 @@ def _plan_from_record(pack: Pack, entry: record_mod.PackRecord) -> Plan:
 
 
 def _run(root: Path, opened: OpenedSource, plan: Plan, record: record_mod.Record) -> dict[str, Any]:
-    return _execute(root, opened, plan, record)
+    return execute(root, opened, plan, record)
 
 
-def _execute(root: Path, opened: OpenedSource, plan: Plan, record: record_mod.Record) -> dict[str, Any]:
-    run = _Run(root, plan, opened)
+def execute(root: Path, opened: OpenedSource, plan: Plan, record: record_mod.Record, run_class: type[_Run] | None = None) -> dict[str, Any]:
+    run = (run_class or _Run)(root, plan, opened)
     run.begin(record)
     try:
         run.vocabulary()
@@ -123,6 +133,11 @@ class _Run:
 
     # -- the record --
 
+    #: The state that the record holds while this run lasts, and the words and call that a pause names.
+    STATE, NOUN, CALL = record_mod.INSTALLING, "Install", "pack.install"
+    #: An upgrade holds a record for each part already, with the base that its comparison reads, so a plan item never resets one.
+    KEEPS_RECORDED_PARTS = False
+
     def begin(self, record: record_mod.Record) -> None:
         """Step 1 and 2: the confirmed plan and the kept source, written together before any part lands."""
         pack, plan = self.pack, self.plan
@@ -130,20 +145,27 @@ class _Run:
         existing = record.pack(pack.id)
         parts = dict(existing.parts) if existing is not None else {}
         for item in plan.parts:
+            if self.KEEPS_RECORDED_PARTS and item.id in parts:
+                continue
             if item.action == MAP_ACTION:
                 parts[item.id] = record_mod.PartRecord(item.id, item.kind, record_mod.MAPPED, item.target, base_version=pack.version)
             elif item.action == SKIP_ACTION:
                 parts[item.id] = record_mod.PartRecord(item.id, item.kind, record_mod.SKIPPED)
         record.packs[pack.id] = record_mod.PackRecord(
-            pack.id, pack.version, record_mod.INSTALLING, plan.plan_id or "", plan.record_form(),
+            pack.id, pack.version, self.STATE, plan.plan_id or "", plan.record_form(),
             [capability.as_dict() for capability in pack.capabilities], record_mod.source_rel(pack.id, pack.version), parts)
         kept = [] if (self.root / entry_source).exists() else [record_mod.source_write(self.root, pack.id, pack.version, self.opened.zip_bytes)]
         self.record = record_mod.write(self.root, record, *kept)
         self._reload()
-        self.identities = {item.id: item.target for item in plan.parts
-                           if item.kind == KIND_COLLECTION and item.action in (MAP_ACTION, PRESENT) and item.target}
-        self.identities.update({key: value.target for key, value in self.entry.parts.items()
-                                if value.kind == KIND_COLLECTION and value.target and value.disposition == record_mod.CREATED})
+        self.identities = self._starting_identities()
+
+    def _starting_identities(self) -> dict[str, str]:
+        """The identity of each collection that exists before this run creates any: a mapped or landed one."""
+        identities = {item.id: item.target for item in self.plan.parts
+                      if item.kind == KIND_COLLECTION and item.action in (MAP_ACTION, PRESENT) and item.target}
+        identities.update({key: value.target for key, value in self.entry.parts.items()
+                           if value.kind == KIND_COLLECTION and value.target and value.disposition == record_mod.CREATED})
+        return identities
 
     def _reload(self) -> None:
         self.entry = self.record.packs[self.pack.id]
@@ -165,7 +187,7 @@ class _Run:
             held_differently = [key for key in planned if key in state.collides]
             if held_differently:
                 raise _unexpected(part.id, f"the vault now holds a different entry for {', '.join(held_differently)}")
-            vocab.apply(self.root, part, state, why=_why(self.plan, "install"))
+            vocab.apply(self.root, part, state, why=why_of(self.plan, "install"))
             keys = vocab.entry_hashes(self.root, part, planned)
             self.land(record_mod.PartRecord(part.id, part.kind, record_mod.CREATED, state.registry, base_hash=canonical.vocabulary(keys),
                                             base_version=self.pack.version, keys=keys))
@@ -221,7 +243,7 @@ class _Run:
         # Each create is one step of the install's mutation, so the lease sees them as separate writes.
         with writer_lease.mutation_step(f"pack:{self.pack.id}:{part.id}"):
             result = record_memory.record_memory(self.root, action="create", manifest_path=page, manifest_text=self._text(part, None, leave_out),
-                                                 why=_why(self.plan, f"install {part.id}"), scaffold=True)
+                                                 why=why_of(self.plan, f"install {part.id}"), scaffold=True)
         self.identities[part.id] = result["collection_id"]
 
     def _adopt(self, part: Any, collection_id: str, leave_out: frozenset[str]) -> None:
@@ -247,7 +269,7 @@ class _Run:
         guards = record_memory.record_memory(self.root, action="inspect", collection=collection_id)["lifecycle_guards"]
         with writer_lease.mutation_step(f"pack:{self.pack.id}:{part.id}:close"):
             record_memory.record_memory(self.root, action="revise", collection=collection_id, manifest_text=revised,
-                                        why=_why(self.plan, f"install {part.id}: add the references that close a cycle"), **guards)
+                                        why=why_of(self.plan, f"install {part.id}: add the references that close a cycle"), **guards)
 
     def _full_hash(self, part: Any) -> str:
         return canonical.collection(build.resolved_front(part, self.identities, self.plan.methods), symbols.resolve_prose(part.body, self.plan.links))
@@ -255,8 +277,13 @@ class _Run:
     # -- the last step (7) --
 
     def finish(self) -> None:
+        self.settle_bases(self.plan.parts)
+        self.close(record_mod.INSTALLED, "install")
+
+    def settle_bases(self, items: list[plan_mod.PartPlan]) -> None:
+        """Record, for each part this run landed or mapped, the hash that a later comparison starts from."""
         pack = self.pack
-        for item in self.plan.parts:
+        for item in items:
             landed = self.entry.parts.get(item.id)
             if landed is None or landed.kind == KIND_VOCABULARY or landed.disposition == record_mod.SKIPPED:
                 continue
@@ -269,15 +296,18 @@ class _Run:
             elif landed.disposition == record_mod.MAPPED:
                 landed.base_hash = build.skill_hash(part, self.plan.links)
             landed.base_version = pack.version
-        self.entry.state = record_mod.INSTALLED
-        self.summary = switch.apply(self.root, self.entry, pack, why=_why(self.plan, "install: apply the skill switch rule"))
+
+    def close(self, state: str, what: str) -> None:
+        """The last step: the pack's settled state, then the one switch rule, then one record write."""
+        self.entry.state = state
+        self.summary = switch.apply(self.root, self.entry, self.pack, why=why_of(self.plan, f"{what}: apply the skill switch rule"))
         self.record = record_mod.write(self.root, self.record)
         self._reload()
 
     def paused(self) -> dict[str, Any]:
         landed = [part.id for part in self.entry.parts.values() if part.disposition == record_mod.CREATED]
-        outcome = (f"Install of {self.pack.title} {self.pack.version} paused: the collection store is still finishing its last write. "
-                   f"Run pack.install again with the same source in a few seconds; it resumes after {len(landed)} landed part(s).")
+        outcome = (f"{self.NOUN} of {self.pack.title} {self.pack.version} paused: the collection store is still finishing its last write. "
+                   f"Run {self.CALL} again with the same source in a few seconds; it resumes after {len(landed)} landed part(s).")
         return {"outcome": outcome, "paused": True, "held": [],
                 "parts": [{"part": part.id, "kind": part.kind, "disposition": part.disposition, "target": part.target}
                           for part in self.entry.parts.values()],
