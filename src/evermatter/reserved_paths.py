@@ -1759,8 +1759,7 @@ def _source_leaf_spelling(value: object, *, physical: bool) -> tuple[str, str]:
     """Parse observed source names; their caller must witness literal colon entries."""
     if not physical:
         return _leaf_spelling(value)
-    parts = _normalized_parts(value, allow_colon=True)
-    classified = parts if isinstance(parts, PathClassification) else _classify_parts(parts)
+    classified = _classify_logical(value, allow_colon=True)
     if classified.disposition is PathDisposition.RESERVED:
         raise ReservedPathLeafError("RESERVED_PATH")
     if classified.disposition is PathDisposition.INVALID:
@@ -1959,13 +1958,15 @@ def resolve_physical_relative(
     itself.
     """
 
-    stored = _stored_key(vault_root, value)
+    # Only the leaf participates in this lookup. Normalising a parent could select another folder.
+    parent_path, exact_leaf = _leaf_spelling(value, physical=True)
+    leaf = unicodedata.normalize("NFKC", exact_leaf)
+    stored = _stored_key(vault_root, parent_path, leaf)
     if stored is not None:
         return stored
     with _generic_identity_catalogue_scope(
         vault_root, value, identities=identities
     ) as current:
-        parent_path, leaf = _leaf_spelling(value)
         acquired = held_fs.acquire(Path(vault_root))
         if not acquired.ok:
             raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE")
@@ -1994,18 +1995,17 @@ def resolve_physical_relative(
                 )
 
 
-def _stored_key(vault_root: Path, value: object) -> str | None:
-    """The store key of the page that ``value`` names when the store serves it, else None: look on
+def _stored_key(vault_root: Path, parent: str, leaf: str) -> str | None:
+    """The store key of the page that the path names when the store serves it, else None: look on
     the disk.
 
     The store holds one spelling of each page, so no physical alias can collide. A page that the
-    store serves but lacks is MISSING, as a file that is gone is. The folders of ``value`` do not
-    resolve, unlike ``read.served_key``: a write door acts on the page it was given, and a held
+    store serves but lacks is MISSING, as a file that is gone is. The parent stays as given,
+    unlike ``read.served_key``: a write door acts on the page it was given, and a held
     parent that is a link is refused in file mode, so a folder link here names no page.
     """
     from .vault_store import read
 
-    parent, leaf = _leaf_spelling(value)
     rel = leaf if parent == "." else f"{parent}/{leaf}"
     try:
         return rel if read.owned_meta(Path(vault_root), rel) is not None else None
@@ -3780,17 +3780,14 @@ def changes_path_boundaries(raw: str, normalized: str) -> bool:
     return any(raw.count(separator) != normalized.count(separator) for separator in "/\\")
 
 
-def _normalized_parts(
-    value: object, *, allow_colon: bool = False
-) -> tuple[str, ...] | PathClassification:
+def _classify_logical(value: object, *, allow_colon: bool = False) -> PathClassification:
     if not isinstance(value, (str, os.PathLike)):
         return _invalid("path is not textual")
     raw = os.fspath(value)
     if not isinstance(raw, str) or not raw or "\x00" in raw:
         return _invalid("path spelling is invalid")
-    text = unicodedata.normalize("NFKC", raw)
-    if changes_path_boundaries(raw, text):
-        return _invalid("Unicode normalisation introduces a path separator")
+    normal = unicodedata.normalize("NFKC", raw)
+    text = normal
     if text != text.strip():
         return _invalid("path spelling is non-canonical")
     if text.startswith(("/", "\\")) or _DRIVE_RE.match(text):
@@ -3806,7 +3803,11 @@ def _normalized_parts(
     if any(part.endswith((".", " ")) for part in parts):
         return _invalid("platform-aliased components are forbidden")
     below = managed_split_parts(parts, key=_fold)
-    return tuple(_fold(part) for part in (parts if below is None else below))
+    classified = _classify_parts(tuple(_fold(part) for part in (parts if below is None else below)))
+    # Compatibility aliases of protected paths stay reserved. An ordinary name cannot gain a folder boundary.
+    if classified.disposition is PathDisposition.ORDINARY and raw != normal and changes_path_boundaries(raw, normal):
+        return _invalid("Unicode normalisation introduces a path separator")
+    return classified
 
 
 def classify_logical(value: object) -> PathClassification:
@@ -3824,13 +3825,6 @@ def _classify_logical_text(
     value: str, _managed: tuple[str, tuple[str, ...]], _registry_id: int
 ) -> PathClassification:
     return _classify_logical(value)
-
-
-def _classify_logical(value: object) -> PathClassification:
-    parts = _normalized_parts(value)
-    if isinstance(parts, PathClassification):
-        return parts
-    return _classify_parts(parts)
 
 
 @dataclass(frozen=True, slots=True)

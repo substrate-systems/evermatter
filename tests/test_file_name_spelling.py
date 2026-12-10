@@ -185,6 +185,24 @@ def test_a_move_cannot_replace_the_requested_folder_with_its_compatibility_spell
     assert not list((vault / requested).iterdir()) and not list((vault / other).iterdir())
 
 
+def test_a_note_open_uses_the_requested_folder_spelling(vault: Path) -> None:
+    requested = f"{INSIGHTS}/Planning（draft）"
+    other = unicodedata.normalize("NFKC", requested)
+    (vault / requested).mkdir()
+    (vault / other).mkdir()
+    rel = _copy_page_as(vault, requested, "summary.md")
+    other_rel = _copy_page_as(vault, other, "summary.md")
+    body = (vault / other_rel).read_text(encoding="utf-8") + "\nOther folder's draft.\n"
+    (vault / other_rel).write_text(body, encoding="utf-8")
+
+    read = commands.op_read_memory(vault, path=rel)
+    assert "Other folder's draft." not in read["body"]
+    commands.op_observe_memory(vault, path=rel, category="finding", content="Checked the requested draft.")
+
+    assert "Checked the requested draft." in (vault / rel).read_text(encoding="utf-8")
+    assert (vault / other_rel).read_text(encoding="utf-8") == body
+
+
 @pytest.mark.parametrize("nested_file_exists", [False, True])
 def test_a_name_that_nfkc_turns_into_a_folder_path_is_not_addressable(vault: Path, nested_file_exists: bool) -> None:
     """A separator introduced by normalisation must never read or write another page."""
