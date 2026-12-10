@@ -1020,7 +1020,9 @@ def stored_paths(vault_root: Path, paths: set[str]) -> frozenset[str]:
         return view.held_pages(paths).union(view.binary_records(paths))
 
 
-def direct_paths(vault_root: Path, candidates: tuple[str, ...], census: CensusView) -> DiskMatches | None:
+def direct_paths(
+    vault_root: Path, candidates: tuple[str, ...], indexed_paths: Callable[[str], Iterable[str]],
+) -> DiskMatches | None:
     """Check the exact vault-relative names chosen by the resolver.
 
     A candidate that cannot be ruled out leaves the result unknown. The overlay and
@@ -1036,7 +1038,7 @@ def direct_paths(vault_root: Path, candidates: tuple[str, ...], census: CensusVi
         if not isinstance(outcome, _OpenedFile):
             return None
         key = held_fs.vault_name_key(relative)
-        indexed = tuple(path for path in census.paths(key) if held_fs.vault_name_key(path) == key)
+        indexed = tuple(path for path in indexed_paths(key) if held_fs.vault_name_key(path) == key)
         if outcome.spelling not in indexed:
             created.append(outcome.spelling)
         for old in indexed:

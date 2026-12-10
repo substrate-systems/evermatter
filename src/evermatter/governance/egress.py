@@ -8970,7 +8970,7 @@ class _ArtifactReferenceGate:
         self.tombstone_paths: Mapping[str, tuple[str, ...]] = {}
         self.tombstone_literals = artifact_census.LiteralAliases()
         # Cache each group of exact filesystem candidates for this response.
-        self._directly: dict[tuple[str, ...], artifact_census.DiskMatches | None] = {}
+        self._directly: dict[tuple[str, bool], artifact_census.DiskMatches | None] = {}
         self._stored: bool | None = None
         self._confirmed_retired: frozenset[str] = frozenset()
         self._wikilinks: dict[tuple[str, str | None], tuple[str, ...] | None] = {}
@@ -9041,14 +9041,21 @@ class _ArtifactReferenceGate:
         found = (*self.census.paths(key), *self.tombstone_paths.get(key, ()))
         return self._with_filings(found, self.filings.paths(key))
 
-    def _directly_named(self, candidates: tuple[str, ...]) -> artifact_census.DiskMatches | None:
-        if candidates not in self._directly:
-            self._directly[candidates] = artifact_census.direct_paths(self.vault_root, candidates, self.census)
-        return self._directly[candidates]
+    def _editor_spellings(self, key: str) -> Iterable[str]:
+        return (path for path in self.census.paths(key) if self._editor_path(path) is not None)
 
-    def _exact_location(self, canonical: str) -> tuple[str]:
-        # The resolver has already placed this name in the editor's namespace.
-        return (self.link_disk_root + canonical.removeprefix(self.link_root),)
+    def _directly_named(self, token: str, *, editor: bool = False) -> artifact_census.DiskMatches | None:
+        key = token, editor
+        if key not in self._directly:
+            if editor:
+                # Probe only the physical editor path and census spellings in that same namespace.
+                candidates = (self.link_disk_root + token.removeprefix(self.link_root),)
+                indexed = self._editor_spellings
+            else:
+                candidates = tuple(dict.fromkeys((token, managed_join(token))))
+                indexed = self.census.paths
+            self._directly[key] = artifact_census.direct_paths(self.vault_root, candidates, indexed)
+        return self._directly[key]
 
     def _store_mode(self) -> bool:
         from ..vault_store import mode
@@ -9086,7 +9093,7 @@ class _ArtifactReferenceGate:
                     names = (_markdown_path(path), path) if obsidian_links.names_attachment(token) else (_markdown_path(path),)
                     for name in names:
                         if self._exact_paths(self.census.paths(held_fs.vault_name_key(name)), name):
-                            self._directly_named(self._exact_location(name))
+                            self._directly_named(name, editor=True)
         retired = {path for disk in self._directly.values() if disk is not None for path in disk.retired}
         if retired:
             canonical = {path: self._editor_path(path) or path for path in retired}
@@ -9148,7 +9155,7 @@ class _ArtifactReferenceGate:
         found = self._exact_paths(indexed, token)
         # A published census can predate the literal spelling even when it knows a normalised equivalent.
         if self.census.published:
-            directly_named = self._directly_named(self._exact_location(token))
+            directly_named = self._directly_named(token, editor=True)
             if directly_named is None:
                 return None
             if retired := self._retired(directly_named):
@@ -9194,7 +9201,7 @@ class _ArtifactReferenceGate:
         exact = self._exact_link_path(extra)
         if exact is None:
             return None
-        disk = self._directly.get(self._exact_location(extra))
+        disk = self._directly.get((extra, True))
         if disk is not None:
             retired = self._retired(disk)
             if retired:
@@ -9346,7 +9353,7 @@ class _ArtifactReferenceGate:
             # names its file exactly, so one check on disk settles it.
             for shaped in (token, sibling):
                 if shaped is not None and "/" in shaped:
-                    named = self._directly_named(tuple(dict.fromkeys((shaped, managed_join(shaped)))))
+                    named = self._directly_named(shaped)
                     if named is None:
                         return None
                     if named.paths:

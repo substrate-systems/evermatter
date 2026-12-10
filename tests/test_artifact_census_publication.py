@@ -256,7 +256,7 @@ def test_a_wrapped_editor_wikilink_uses_paths_relative_to_the_editor(vault: Path
         assert gate.resolve(f"[[{managed}]]") == (archived,)
 
 
-def test_an_exact_wikilink_uses_only_the_directory_the_editor_opens(vault: Path) -> None:
+def test_an_exact_wikilink_uses_only_the_directory_the_editor_opens(vault: Path, monkeypatch) -> None:
     sibling = KB.swapcase()
     if (vault / sibling).exists():
         pytest.skip("This filesystem treats the two directory spellings as the same name.")
@@ -266,10 +266,19 @@ def test_an_exact_wikilink_uses_only_the_directory_the_editor_opens(vault: Path)
     _write(vault, f"{sibling}/{tail}")
     _withhold_from_external(vault, "Notes/Patterns/**")
     _publish(vault)
+    probe = artifact_census._probe
+    opened = []
+
+    def record_probe(root, relative):
+        opened.append(relative)
+        return probe(root, relative)
+
+    monkeypatch.setattr(artifact_census, "_probe", record_probe)
 
     with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
         gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
         assert gate.resolve(f"[[{tail}]]") == (f"{KB}/{tail}",)
+    assert opened == [f"{KB}/{tail}"]
 
 
 @pytest.mark.parametrize("opens_wrapper", [False, True], ids=["vault-editor", "managed-editor"])
