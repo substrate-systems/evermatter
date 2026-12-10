@@ -58,25 +58,23 @@ NEXT_STEP = (
     ("If it does not, send the same call again, unchanged.", False),
 )
 #: Read-first replies require a new message after the person hears what the target holds.
+READ_FIRST_PAUSE = "If the change is absent, end your reply after telling the person what you found. Wait for their next message."
 READ_FIRST_CONFIRMATION = (
-    ("If the change is absent, end your reply after telling the person what you found. Wait for their next message.", False),
+    (READ_FIRST_PAUSE, False),
     ("If that new message asks for the change again or says to drop it, first settle the earlier save as superseded "
      "with {call}.", True),
     ("Send the change once only if that new message asks for it again.", False),
 )
 #: The line of a read-first save, whose target may have changed after it (decision 3): the person decides.
+READ_FIRST_READ = "Read {title} and tell the person what it holds now."
 READ_FIRST_STEP = (
     ("{title} may have changed after this save.", False),
-    ("Read {title} and tell the person what it holds now.", False),
+    (READ_FIRST_READ, False),
     ("If it holds this save, settle it as landed with {call}.", True),
     *READ_FIRST_CONFIRMATION,
 )
 #: The answer to an identical call that a read-first save holds within its window (decision 3). It runs nothing.
-HELD_READ_FIRST = (
-    "Not sent again: {title} may have changed after an identical save that was never confirmed.",
-    "Read {title} and tell the person what it holds now.",
-    *(text for text, _ in READ_FIRST_CONFIRMATION),
-)
+HELD_READ_FIRST = "Not sent again: {title} may have changed after an identical save that was never confirmed."
 #: The agent's sentence when a call that ran may have added content a second time (decision 6).
 SECOND_COPY = (
     "An identical save sent earlier may have landed already.",
@@ -104,8 +102,11 @@ def unknown_step(title: Any, *, read_first: bool, kept: bool = True) -> str:
     return _worded((text for text, settles in steps if kept or not settles), title)
 
 
-def held_read_first(title: Any) -> str:
-    return _worded(HELD_READ_FIRST, title)
+def held_read_first(title: Any, *, owned: bool) -> str:
+    if not owned:
+        return _worded((HELD_READ_FIRST, READ_FIRST_READ, READ_FIRST_PAUSE), title)
+    return _worded((HELD_READ_FIRST, "The earlier save's reference is in diagnostics.",
+                    *(text for text, _ in READ_FIRST_STEP[1:])), title)
 
 
 def second_copy(title: Any) -> str:

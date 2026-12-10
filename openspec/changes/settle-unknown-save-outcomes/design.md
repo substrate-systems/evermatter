@@ -30,7 +30,7 @@ A resend whose newest retained row belongs to another sign-in raises `SAVE_ALREA
 
 ## Goals / Non-Goals
 
-**Goals:** the agent can always finish an unknown save without the person. It reads the target, then settles the save as landed, sends the same call again, or, for a read-first save, settles it as superseded after it tells the person. No step asks for a resend where the target may have changed after the save. Another sign-in hears the earlier save's state. More unknown saves settle by evidence, including those that an earlier release left.
+**Goals.** The agent checks the target before it settles or resends an unknown save. If a read-first change is absent, it tells the person and waits for a new instruction. Another sign-in hears the earlier save's state. The service settles more unknown saves by evidence, including rows that an earlier release left.
 
 **Non-Goals:** a change to the projection triggers. A run of an unknown save by the drainer or the sweep. A change to how a definite outcome is recorded. The unknown claim of a call that the intake cannot keep, which stays fail-closed.
 
@@ -122,7 +122,7 @@ A read-first row counts once, in the not-confirmed group.
 
 - The agent reads the target and tells the person what it holds. It settles the earlier save as `landed` if the change is present.
 - If the change is absent, the agent ends the reply and waits for the person's next message. If they ask again or say to drop it, the agent settles the earlier save as `superseded`. The agent sends the change once only when that new message asks for it.
-- For the call's retry window from `read_first_at`, an identical call runs nothing. The window is 600 s for an implicit key and 24 h for an explicit one. Its reply starts with "Not sent again" and gives the same read-first instructions.
+- For the call's retry window from `read_first_at`, an identical call runs nothing. The window is 600 s for an implicit key and 24 h for an explicit one. The owning login gets the receipt reference in diagnostics and the read-first instructions. Other logins see the state and a read step.
 - A `superseded` settlement ends the window, so the change that the person asked for again runs instead of looping. That route works for every effect. A call that states the current version would also run, as a different call, but `replace_memory` and a create have no version to state.
 - After the window, the identical call runs as a new save, as an identical call to an applied save does after its own window.
 
@@ -192,7 +192,7 @@ The sweep's existing steps do not change, and the sweep never runs a save.
   - When the closed save's `Custody.effect`, a closed registry value, is `append` or `create`, the reply adds one sentence for the agent: "An identical save sent earlier may have landed already. If <title> now holds this twice, tell the person." An edit sets state, so a second run leaves no second copy.
 - **Evidence.** A target check match or a definite claim ends the row applied (decision 5).
 - **The agent finds it.** `decide_review_item` with `settle` and `landed` on an unresolved row completes in the same call. It writes the state that a target check match writes: applied, marked inferred, with the arguments kept, and the agent's reason. Its `finished_at` is the settlement time, so the applied answer lasts one retry window. `landed` takes every unresolved row, so it needs no classification.
-- **The person no longer wants it.** `decide_review_item` with `settle` and the new outcome `superseded` completes in the same call on a read-first row. The agent sends it after it tells the person what the target holds.
+- **The person decides after hearing what the target holds.** `decide_review_item` with `settle` and `superseded` completes in the same call on a read-first row. The agent waits for the person to ask again or say to drop it.
   - A row whose `read_first` is null is classified first, as an identical call classifies it. That is one parse of its stored arguments, on this path only, and the result is stored.
   - A read-first row takes the state that a later save gives a queued failure today: `KEPT` with `superseded_at` set. It keeps its arguments, its pinned files, its unknown error code and the agent's reason. It leaves the notice and `unsettled_writes` and stays readable in owner review by its reference.
   - Redeem today refuses an unknown row only while it is `failed` (`write_intake_redeem.py:451-462`). It now refuses a row that carries the unknown error code in any state, so no redeem runs a superseded row. The settlement ends the read-first window (decision 3).
@@ -200,7 +200,7 @@ The sweep's existing steps do not change, and the sweep never runs a save.
 
 Decision 12 gives two reasons to keep the agent away from an unknown row: a wrong call duplicates a write, and a dismissal deletes content. Neither settlement runs anything or makes the row redeemable, so neither can duplicate a write. Neither deletes anything, so no content is lost. A `superseded` row is what decision 15 already leaves of a kept row that a later save supersedes, without the person. Both settlements reach the rows that a dismissal reaches (`write_intake_redeem.reaches`), a failed queued row included. Both need no person, so they run on a Cloud cell while its switch is off. A `not_landed` settlement and a dismissal still go to the person: the first makes a save redeemable, and the second deletes content.
 
-The service cannot see whether the agent told the person before it settled. It keeps the agent's reason on the row. The real-model proof (task 5.4) checks that the agent reads and tells before it settles.
+The service records the agent's reason. The real-model proof (task 5.4) checks that the agent reads and tells first, then waits for the person's next instruction before it supersedes the earlier save.
 
 ### 7. One next step, and no retry in a reply that runs nothing
 
@@ -241,7 +241,7 @@ A Cloud cell gets the same next step, the same resend, the same read-first line 
 - An unknown terminal of a call that the intake can keep adds at most three indexed reads of the intake, on that path only. Two seek by the claim's key, and one reads the call over the claim's client registration. It writes nothing beyond the new attempt.
 - A reply reads `read_first` and `read_first_at` with each row that it names: at most five in `unsettled_writes` and five in the notice. It parses no stored arguments, so read-first adds two integer columns to the 100 ms read.
 - The classification at write time works on arguments that are already in memory.
-- The later-save mark widens the predicates of seeks that the settlement of every committed covered save runs today. It adds no seek.
+- The later-save mark checks up to two target indexes for an unresolved save. A match updates the unresolved rows on that target across scopes.
 - Another sign-in's identical call of a queued save adds one session-store read. A give-up queued again adds one point read of the idempotency store.
 - The sweep adds two bounded steps while such rows exist. The claim step reads at most 64 claims a pass, and reads each claim until it is final. The earlier-release step takes at most 64 rows and 16 MiB of stored arguments a pass, and visits each row once.
 - A `landed` or `superseded` settlement is one conditional write.

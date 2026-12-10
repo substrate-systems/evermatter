@@ -392,6 +392,7 @@ def test_the_change_asked_for_again_runs_once_its_read_first_save_is_superseded(
     with pytest.raises(OpError) as held:
         _send(_command("edit_memory"), vault, _EDIT, principal=sender)
     assert held.value.code == "SAVE_HELD_READ_FIRST"
+    assert held.value.as_public_dict()["kept_diagnostics"]["ref"] == ref
     assert "lose index-scan performance" in (vault / _PAGE).read_text(encoding="utf-8")
 
     with request_scope(sender):

@@ -418,9 +418,9 @@ def reply(
         message = f"{refusal.get('kept_lead') or _NOT_SAVED_LEAD} {message}"
     sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
-    diagnostics = {}
+    diagnostics = dict(kept_diagnostics)
     if code in _COMPOSED_REFUSALS:
-        diagnostics = _busy_diagnostics(refusal)
+        diagnostics.update(_busy_diagnostics(refusal))
         if producer_message:
             diagnostics["producer_message"] = producer_message
         if producer_remediation:
@@ -429,7 +429,6 @@ def reply(
         if isinstance(kept, Mapping) or kept == "unavailable":
             # A busy answer's reply is the same envelope with no new field: what was kept rides in the diagnostics.
             (diagnostics if busy_answer else body)["kept"] = kept
-        diagnostics.update(kept_diagnostics)
     if diagnostics:
         body["diagnostics"] = diagnostics
     if retry is not None:

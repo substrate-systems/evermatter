@@ -466,10 +466,13 @@ def test_a_classification_pass_stops_at_its_argument_bound_and_takes_at_least_on
     from evermatter import write_intake_unknown
 
     assert write_intake_unknown.STEP_ARGUMENT_BYTES == 16 * 1024 * 1024
-    refs = [_keep_as(vault, _login("login-a"), f"Field notes {n}", unknown=True) for n in range(3)]
+    refs = [_keep_as(vault, _login("login-a"), f"{'🧭' * 48} {n}", unknown=True) for n in range(3)]
     _as_an_earlier_release_left_them(vault)
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
-        size = conn.execute("SELECT MAX(LENGTH(arguments)) FROM intake").fetchone()[0]
+        size, characters = conn.execute(
+            "SELECT MAX(LENGTH(CAST(arguments AS BLOB))), MAX(LENGTH(arguments)) FROM intake"
+        ).fetchone()
+    assert size > 2 * characters
     monkeypatch.setattr(write_intake_unknown, "STEP_ARGUMENT_BYTES", size)
 
     write_intake_unknown.sweep_unclassified(vault)

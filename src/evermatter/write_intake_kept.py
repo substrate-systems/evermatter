@@ -1640,13 +1640,19 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
                 "ORDER BY seq DESC LIMIT ?",
                 (low, high, captured.command, call_digest, _SUPERSEDE_LIMIT),
             ).fetchall()
+            rows = {row["id"]: row for row in [*named, *kept]}
+            scopes = write_intake_access.scopes(captured.principal)
+            owned_refs = {
+                row["id"] for row in rows.values()
+                if row["unresolved"] and (row["read_first"] or row["read_first_mark"] is None)
+                and write_intake_access.exact_lookup_matches(conn, row, captured.principal, scopes)
+            }
     except FileNotFoundError:
-        named, kept = [], []
+        rows, owned_refs = {}, set()
     except (OSError, sqlite3.Error, TimeoutError, RuntimeError) as error:
         raise _hold_unreadable() from error
-    rows = {row["id"]: row for row in [*named, *kept]}.values()
     title = captured.title or ""
-    for row in rows:
+    for row in rows.values():
         if row["state"] == write_intake.APPLIED and (row["finished_at"] or 0.0) + window > now:
             return Hold(_landed_answer())
         if not row["unresolved"] or row["superseded_at"] is not None:
@@ -1656,7 +1662,13 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
             # An earlier release left the row unmarked: classify it once, from now.
             read_first, marked_at = write_intake_unknown._classify_met(root, row["id"], now)  # noqa: SLF001
         if read_first and marked_at is not None and marked_at + window > now:
-            raise held_read_first_refusal(title)
+            ref = None
+            if row["id"] in owned_refs:
+                from .governance.principal import effective_principal
+
+                write_intake._check_login(effective_principal(), write=True, exact=True, record_delivery=True)
+                ref = write_intake.ref_for(row["id"])
+            raise held_read_first_refusal(title, ref=ref)
         if not row["kept_custody"]:
             keys = tuple(key for key in write_intake_unknown.claims_of(root, row) if key != claim_key)
             if keys and write_intake_unknown.stands(root, keys)[0] == "open":
@@ -1664,7 +1676,7 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
     known = bool(rows) and all(
         row["state"] == write_intake.APPLIED
         or (not row["unresolved"] and row["superseded_at"] is None and row["error_code"] != OUTCOME_UNKNOWN)
-        for row in rows
+        for row in rows.values()
     )
     return Hold(None, title if _adds(command, captured) and not known else None)
 
@@ -1694,13 +1706,16 @@ def not_confirmed_yet(title: str) -> dict[str, Any]:
                              "the outcome on your next call.")}
 
 
-def held_read_first_refusal(title: str) -> Exception:
+def held_read_first_refusal(title: str, *, ref: str | None = None) -> Exception:
     """The answer to an identical call of a read-first save within its window: it runs nothing (decision 3)."""
     from .cli_ops import OpError
     from .write_intake_settle import held_read_first
 
-    first, _, rest = held_read_first(title).partition(". ")
-    error = OpError("SAVE_HELD_READ_FIRST", first, rest, details={"committed": False})
+    first, _, rest = held_read_first(title, owned=ref is not None).partition(". ")
+    details: dict[str, Any] = {"committed": False}
+    if ref is not None:
+        details["kept_diagnostics"] = {"ref": ref}
+    error = OpError("SAVE_HELD_READ_FIRST", first, rest, details=details)
     # It ran nothing, and the earlier save keeps its own row: this answer keeps no input.
     error.nothing_to_keep = True  # type: ignore[attr-defined]
     return error

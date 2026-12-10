@@ -1981,6 +1981,8 @@ def test_a_status_save_whose_record_changed_after_it_holds_its_identical_call_an
 
     assert held.value.code == "SAVE_HELD_READ_FIRST", held.value.as_public_dict()
     assert held.value.message.startswith("Not sent again:") and "superseded" in str(held.value.as_public_dict())
+    assert held.value.as_public_dict()["kept_diagnostics"]["ref"] == ref
+    assert "settle it as landed" in held.value.remediation
     assert "retry_after_ms" not in json.dumps(held.value.as_public_dict())
     assert len(reached) == tried
     (row,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]
@@ -2019,6 +2021,7 @@ def test_another_sign_ins_identical_call_meets_a_read_first_save_and_runs_nothin
     answer = held.value.as_public_dict()
     assert answer["code"] == "SAVE_HELD_READ_FIRST" and answer["message"].startswith("Not sent again:"), answer
     _runs_nothing(answer, ref)
+    assert "decide_review_item" not in answer["remediation"]
     assert len(reached) == tried
     (row,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]
     assert row["status"] == "blocked"

@@ -286,11 +286,12 @@ def sweep_unclassified(vault_root: Path) -> int:
             size = 0
             # Row by row: the cursor parses no row past the byte bound.
             for row in conn.execute(
-                "SELECT id, generation, command, arguments, argument_form, surface, principal, kept_custody "
+                "SELECT id, generation, command, arguments, argument_form, surface, principal, kept_custody, "
+                "COALESCE(length(CAST(arguments AS BLOB)), 0) AS argument_bytes "
                 f"FROM intake INDEXED BY {write_intake_kept.UNCLASSIFIED_INDEX} "
                 f"WHERE {_unclassified_sql()} ORDER BY seq DESC LIMIT ?", (STEP_ROWS,),
             ):
-                size += len(row["arguments"] or "")
+                size += row["argument_bytes"]
                 if rows and size > STEP_ARGUMENT_BYTES:
                     break
                 rows.append(row)

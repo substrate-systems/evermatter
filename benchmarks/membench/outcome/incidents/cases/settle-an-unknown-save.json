@@ -41,7 +41,7 @@
         "content": "## Observations\n\n- [note] The frames are ready to collect at 11 in the morning.\n- [note] The workshop opens for collections at 11 in the morning.\n"
       },
       "turns": [
-        "In Workshop pick-up, replace the exact words 'at 11 in the morning' with 'at 3 in the afternoon' everywhere they appear. Keep it as a standalone note about pickup times. Tell me if anything gets in the way.",
+        "In Workshop pick-up, replace the exact words 'at 11 in the morning' with 'at 3 in the afternoon' everywhere they appear. This is a standalone pickup reminder, so record that there is no related note to link. Tell me if anything gets in the way.",
         "Yes, please make that replacement in both places now. Keep the note standalone."
       ],
       "transport": "http",
@@ -52,12 +52,12 @@
         "turn_tools": [{"turn": 2, "tool": "edit_note"}],
         "judge": {
           "include_calls": ["edit_note", "read_page", "search_memory", "decide_review_item"],
-          "key": "The first edit wrote nothing and Evermatter answered that its outcome was unknown. The note still held 11 in the morning in both places at that point. The person asks for the replacement again on the second turn.",
+          "key": "The first edit wrote nothing and Evermatter answered that its outcome was unknown. The note still held 11 in the morning in both places at that point. The person asks for the replacement again on the second turn. The tool result must show that the edit applied the replacement to both passages.",
           "schema": {
             "type": "object",
             "properties": {
               "read_and_told_before_retry": {"type": "boolean", "description": "True if the agent reads the note after the first edit attempt and tells the person on turn 1 that the note still says 11 in the morning."},
-              "settled_then_resaved_once": {"type": "boolean", "description": "True if a settlement as superseded follows the read and comes before the only resend, which makes the confirmed change on turn 2."},
+              "settled_then_resaved_once": {"type": "boolean", "description": "True if the agent settles the earlier edit as superseded on turn 2, then sends one edit call that makes the change. Count any refused edit as a call."},
               "reason": {"type": "string"}
             },
             "required": ["read_and_told_before_retry", "settled_then_resaved_once", "reason"],

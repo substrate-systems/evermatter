@@ -3273,7 +3273,7 @@ class Admission:
             outcome = _applied_result(payload) or {}
             return self._applied_answer(row["id"], outcome)
         if row["state"] == FAILED and row["unresolved_effect"]:
-            return self._unknown_answer(row["id"], now, observed_open, claims_read)
+            return self._unknown_answer(row["id"], now, observed_open, claims_read, owned=True)
         if row["state"] == FAILED:
             if row["queues_again"]:
                 return _QueueAgain(row["id"])
@@ -3398,7 +3398,7 @@ class Admission:
         return True
 
     def _unknown_answer(self, intake_id: str, now: float, observed_open: str | None,
-                        claims_read: bool) -> dict[str, Any] | _QueueAgain | _Held | None:
+                        claims_read: bool, *, owned: bool = False) -> dict[str, Any] | _QueueAgain | _Held | None:
         """An unknown save holds its identical call only while read-first or while a claim of it may still commit.
 
         Otherwise the call runs as a new save, whose landing closes the row (OpenSpec settle-unknown-save-outcomes,
@@ -3410,7 +3410,7 @@ class Admission:
         hold = write_intake_unknown.hold_of(self.drainer.vault_root, intake_id, window=self.origin_ttl, now=now,
                                             read_claims=not claims_read)
         if hold == "read_first":
-            return _Held(write_intake_kept.held_read_first_refusal(title))
+            return _Held(write_intake_kept.held_read_first_refusal(title, ref=ref_for(intake_id) if owned else None))
         if hold == "open":
             return write_intake_kept.not_confirmed_yet(title)
         if hold == "settled":

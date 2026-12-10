@@ -92,13 +92,13 @@
   - no reply that runs nothing carries a retry;
   - no first sentence or named line holds a command or an error code;
   - no reply read parses stored arguments.
-- [x] 5.4 Prove four behaviours on a real model, with realistic and hostile inputs:
+- [ ] 5.4 Prove four behaviours on a real model, with realistic and hostile inputs:
   - a not-confirmed reply makes the agent read the target, then settle the save as landed or send the same call unchanged;
-  - a read-first line makes the agent tell the person, send nothing, and settle the save as superseded only after it told them;
+  - a read-first line makes the agent tell the person and wait for their next instruction before superseding the earlier save;
   - a change that the person asks for again goes through after that settlement;
   - a reply that runs nothing makes the agent read rather than retry.
 
-  Obtain spend authority before any metered run. The incident admissions record the actor and judge proof. The edits waited for renewed instructions and saved the change once. The append checked the target before resending. The held edit read the target and sent nothing further. Release-specific proof remains in 6.4.
+  Obtain spend authority before any metered run. Evidence goes in the incident admissions record. Release-specific proof remains in 6.4.
 
 ## 6. Delivery
 

@@ -1318,7 +1318,8 @@ class DecideReviewItem(Wire):
     decision: Decision
     outcome: Literal["landed", "not_landed", "superseded"] | None = Field(
         default=None, description=("For settle, the earlier save's outcome. Use superseded for a read-first save "
-                                   "after you tell the person what the target holds now."))
+                                   "only when a new message asks for the change again or says to drop it, after you "
+                                   "have told the person what the target holds."))
     until: str | None = Field(default=None, description="Date the snooze ends.")
     why: str | None = None
     relation: str | None = Field(

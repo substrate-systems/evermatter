@@ -160,12 +160,14 @@ A save whose effect is unknown SHALL be read-first when a later save of any scop
 
 ### Requirement: An agent closes a read-first save as superseded
 
-After it reads the target and tells the person what it holds, an agent SHALL be able to settle a read-first save as `superseded` through `decide_review_item`, with a reason. It SHALL complete at once, on a personal install and on a Cloud cell, and SHALL write nothing to the vault and delete nothing. The save SHALL keep its arguments, stay in owner review, leave the notice and `unsettled_writes`, and never be redeemed. A save that is not read-first SHALL get the plain next step instead.
+After a read and a new user instruction, `decide_review_item` SHALL settle a read-first save as `superseded` with a reason. Settlement SHALL run immediately on personal and Cloud installs. It SHALL preserve the vault and keep the save and its arguments in owner review. The save SHALL leave the notice and `unsettled_writes` and SHALL never be redeemed. Other saves SHALL receive the next step for their state.
 
 #### Scenario: A save that the person no longer wants leaves the notice
 
 - **WHEN** a read-first save's target holds a later value
-- **AND** the agent tells the person and settles the save as `superseded` with a reason
+- **AND** the agent tells the person what the target holds
+- **AND** the person says in a new message to drop the change
+- **AND** the agent settles the save as `superseded` with a reason
 - **THEN** the save leaves the notice and `unsettled_writes`
 - **AND** it keeps its arguments and stays readable by its reference
 - **AND** no write runs and no confirmation link is issued
@@ -173,13 +175,15 @@ After it reads the target and tells the person what it holds, an agent SHALL be 
 
 #### Scenario: A change that the person asks for again runs
 
-- **WHEN** the agent settled a read-first save as `superseded`
-- **AND** the person asks for the same change again, and the agent sends the identical call within the retry window
+- **WHEN** the agent reads the target of an absent read-first save and tells the person what it holds
+- **AND** the person asks for the change again in their next message
+- **AND** the agent settles the earlier save as `superseded` and sends the identical call within the retry window
 - **THEN** the call runs as a new save
 
 #### Scenario: A Cloud agent closes a read-first save
 
-- **WHEN** the Cloud switch is off and the agent settles a Cloud read-first save as `superseded` with a reason
+- **WHEN** the Cloud switch is off and the person's new message asks again or says to drop a read-first change
+- **AND** the agent settles the earlier save as `superseded` with a reason
 - **THEN** the save leaves `unsettled_writes`
 
 #### Scenario: An earlier release's edit is classified before it is superseded
