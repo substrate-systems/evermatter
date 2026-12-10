@@ -41,6 +41,20 @@ diag() { printf 'diagnostics: %s\n' "$(head -c 4000 "$1" 2>/dev/null)"; }
 # from. As in `outcome`, no JSON parser is sure to exist here, so sed reads the one object whose flat shape the server
 # fixes (`_saved_answer`); a parts read nests it beside the session's size, which the line leaves out. Else: the whole.
 saved() { d=$(sed -n 's/.*"diagnostics":\({[^{}]*}\).*/\1/p' "$1" 2>/dev/null | head -n 1); [ -n "$d" ] && say "diagnostics: $d" || diag "$1"; }
+finish_saved() {
+  rc=0
+  if [ -n "$2" ]; then
+    say "$2"
+    saved "$1"
+  else
+    say "$SENT_UNKNOWN"
+    say "$READ_STATUS"
+    diag "$1"
+    rc=1
+  fi
+  rm -rf "$D"
+  exit "$rc"
+}
 # The last value of one response header in a `curl -D` dump, without its line ending.
 header() {
   awk -v k="$1" 'BEGIN { k = tolower(k) ":" } tolower($1) == k { sub(/[[:space:]]+$/, "", $2); v = $2 } END { print v }' "$2" 2>/dev/null
@@ -105,8 +119,7 @@ if [ "$s" -le "$ONE" ]; then
   m=$(outcome "$D/r")
   # The status is the exit signal: 201 is a committed save; 202 holds or keeps the file without one.
   case ${c%% *} in
-    201) if [ -n "$m" ]; then say "$m"; saved "$D/r"; rm -rf "$D"; exit 0; fi
-         say "$SENT_UNKNOWN"; say "$READ_STATUS" ;;
+    201) finish_saved "$D/r" "$m" ;;
     401) say "${m:-$SENT_SPENT}"; say "$READ_STATUS" ;;
     2*) say "${m:-$SENT_UNKNOWN}"; say "$READ_STATUS" ;;
     *) if [ -n "$m" ]; then say "$m"; elif [ "${c##* }" = 0 ]; then say "$SENT_REFUSED"; else
@@ -197,7 +210,7 @@ while :; do
 done
 m=$(outcome "$D/g")
 case $st in
-  "$SAVED") say "$m"; saved "$D/g"; rm -rf "$D"; exit 0 ;;
+  "$SAVED") finish_saved "$D/g" "$m" ;;
   "$RETRYABLE") unknown "$D/g" ;;
 esac
 # A failed session kept nothing. A held, kept or unknown save may still be kept, which the status read settles.

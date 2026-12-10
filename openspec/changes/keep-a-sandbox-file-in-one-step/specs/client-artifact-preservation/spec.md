@@ -138,7 +138,7 @@ The sender SHALL take a lock folder in its resume folder that records its proces
 
 ### Requirement: The session's state rides in a response header
 
-A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-State` header. A bound session's committed read SHALL answer the arrival save's verdict in that header as the upload's status names it: `saved`, `held`, `kept` or `unknown`. A held, kept or uncertain save SHALL never read `failed`. The sender SHALL read the state from the header, never by matching the body, and SHALL print the `status` read for every verdict but `saved`.
+A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-State` header. A bound session's committed read SHALL answer the arrival save's verdict in that header as the upload's status names it: `saved`, `held`, `kept` or `unknown`. A held, kept or uncertain save SHALL never read `failed`. The sender SHALL read the state from the header and SHALL print the `status` read unless the state is `saved` and the outcome is readable.
 
 #### Scenario: A bound session's committed read answers the save's verdict
 
@@ -149,6 +149,11 @@ A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-Sta
 
 - **WHEN** a parts send's arrival save is refused or its outcome is uncertain
 - **THEN** the header reads `held` or `unknown`, never `failed`, and the sender prints the save's sentence and then the `status` read
+
+#### Scenario: A saved parts read has no readable outcome
+
+- **WHEN** a session read carries `saved` and its outcome is unreadable
+- **THEN** the sender prints that the outcome is unknown, names the status read, and exits non-zero
 
 ### Requirement: The send's HTTP status is its exit signal
 

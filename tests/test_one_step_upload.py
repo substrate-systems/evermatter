@@ -380,6 +380,45 @@ def test_the_served_line_sends_a_file_over_the_one_request_cap_in_parts(upload_e
     assert not list(tmp_path.glob("evermatter-upload-*")), output
 
 
+@needs_shell
+def test_missing_parts_receipt_directs_the_agent_to_the_saved_status(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    """The last part can save the bytes even when an intermediary strips the terminal receipt body."""
+    _lower_caps(monkeypatch, one=16 * 1024, part=16 * 1024)
+    payload = _payload(40 * 1024)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+    state_header = upload_sessions.STATE_HEADER.lower().encode()
+
+    async def drop_receipt(scope, receive, send):
+        lost = False
+
+        async def change(message):
+            nonlocal lost
+            if message["type"] == "http.response.start":
+                headers = dict(message["headers"])
+                lost = scope.get("method") == "GET" and headers.get(state_header) == upload_sessions.STATE_SAVED.encode()
+                if lost:
+                    headers[b"content-length"] = b"0"
+                    message = {**message, "headers": list(headers.items())}
+            elif message["type"] == "http.response.body" and lost:
+                message = {**message, "body": b""}
+            await send(message)
+
+        await upload_env[-1](scope, receive, change)
+
+    with _listening(drop_receipt) as listener:
+        _serve_at(monkeypatch, "http://{}:{}".format(*listener))
+        reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
+            "title": "Large recording", "source_kind": "session", "upload": {"path": str(file)}})
+        rc, output = _run_line(reply["send"]["shell"], tmp_path)
+
+    assert rc != 0, output
+    assert output.splitlines()[:2] == [NOT_KNOWN, upload_handoff._READ_STATUS], output
+    assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "saved"
+    assert len(_stored(upload_env[0], payload)) == 1
+    assert not list(tmp_path.glob("evermatter-upload-*"))
+
+
 def _curl_wrapper(tools: Path, script: str) -> None:
     """A `curl` on PATH that runs `script` (with "$@" as curl's arguments) before it hands over to the real one."""
     tools.mkdir(exist_ok=True)
@@ -647,6 +686,19 @@ def test_a_saved_upload_is_readable_when_arrival_cannot_publish_its_reply(
     status = _status(upload_env, reply["diagnostics"]["status"])
     assert status["state"] == "saved", status
     assert status["receipt"]["hash"] == hashlib.sha256(payload).hexdigest(), status
+
+
+def test_an_uncertain_upload_with_no_published_reply_reads_unknown(upload_env, source_schema, monkeypatch):  # noqa: F811
+    """The replay identity shows the send arrived, even when the save leaves no definite result."""
+    monkeypatch.setattr(server_transfer, "_record_send_outcome", lambda *_args, **_kwargs: None)
+    _replace_leaf(monkeypatch, "capture_source", _unsettled)
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
+    sent = _send(upload_env, _ticket(reply), b"the held bytes")
+
+    assert sent.status_code == 202 and sent.json()["outcome"] == NOT_KNOWN, sent.text
+    status = _status(upload_env, reply["diagnostics"]["status"])
+    assert status["state"] == "unknown", status
+    assert "file" not in status and "read this status again" in status["next"], status
 
 
 def test_a_refusal_that_reports_its_save_committed_answers_saved(upload_env, source_schema, monkeypatch):  # noqa: F811

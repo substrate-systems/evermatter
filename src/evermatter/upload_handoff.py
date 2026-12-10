@@ -500,7 +500,9 @@ def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
     if committed or pending:
         return {"state": "saved", "receipt": "pending"}
     if in_flight:
-        return {}
+        # A recorded wait still has its retry step. For an arrival save, the bytes already reached the save,
+        # and a missing terminal record cannot show whether it is running or its reply was lost.
+        return {} if state == "waiting" else {"state": "unknown", "next": _READ_AGAIN}
     if state == "held" and hold_ended:
         return {"state": "failed", "code": "HELD_UPLOAD_EXPIRED",
                 "reason": "the held file expired before a save kept it; send it again"}
