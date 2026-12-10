@@ -1732,9 +1732,6 @@ def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_releas
     from evermatter.governance import egress
 
     worker_writes(monkeypatch)
-    if failure == "not_released_in_budget":
-        # The answer budget (always on in Cloud) rebuilds the busy refusal as its own answer.
-        monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
     evidence = {"scope": "northwind-hp7", "category": "notes", "filename": "visit.txt",
                 "content": "The technician replaced the fan on the second visit.\n"}
     postfilter = egress.postfilter
@@ -1751,6 +1748,9 @@ def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_releas
         kept = call(stored, "preserve_evidence", **evidence)
         server = runtime._SERVERS[stored.resolve()]
         with monkeypatch.context() as cut, pytest.raises(OpError) as refused:
+            if failure == "not_released_in_budget":
+                # The seed save can return busy under the answer budget, before the test reaches its refusal.
+                cut.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
             if failure != "filter_fault":
                 cut.setattr(server, "read_write_terminal", no_turn_left)
             else:
