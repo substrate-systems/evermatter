@@ -830,7 +830,7 @@ def test_a_destination_tickets_bound_digest_refuses_other_bytes_with_their_sha25
 
 
 def _post_chunked(env, descriptor, data=b"exact original\n"):
-    """POST the send as a stream: no Content-Length, as the Cloud gateway relays it."""
+    """POST the send as a stream: no Content-Length, as a Cloud gateway or a streaming proxy relays it."""
     boundary = "CHUNKEDBOUNDARY"
     head = (
         f'--{boundary}\r\nContent-Disposition: form-data; name="lane"\r\n\r\nsource\r\n'
@@ -856,27 +856,14 @@ def _post_chunked(env, descriptor, data=b"exact original\n"):
     return asyncio.run(send())
 
 
-def test_a_personal_send_with_no_content_length_is_refused_before_a_byte(upload_env):
-    descriptor = _prepare(upload_env)
-    response = _post_chunked(upload_env, descriptor)
-    assert response.status_code == 400
-    assert response.json()["code"] == "INVALID_UPLOAD"
-    # The refusal kept nothing and counted no send, so the ticket still works.
-    assert _post(upload_env, descriptor).status_code == 201
-
-
-def test_a_cloud_stream_with_no_content_length_is_admitted_and_capped(upload_env, monkeypatch):
-    from exomem import cloud_cell
-
-    monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda env=None: True)
-    descriptor = _prepare(upload_env)
-    response = _post_chunked(upload_env, descriptor)
-    assert response.status_code == 201, response.text
-
-    # The cap is still enforced while the body streams: an over-cap stream is refused.
-    descriptor = _prepare(upload_env, max_bytes=4)
+def test_a_stream_with_no_content_length_is_admitted_and_capped(upload_env):
+    # The cap is enforced while the body streams: an over-cap stream is refused, keeps nothing, and the same
+    # ticket still sends a file within its cap.
+    descriptor = _prepare(upload_env, b"ok", max_bytes=4)
     response = _post_chunked(upload_env, descriptor, b"more than the cap allows")
     assert response.status_code == 413
+    again = _post_chunked(upload_env, descriptor, b"ok")
+    assert again.status_code == 201, again.text
 
 
 def test_a_value_error_after_the_file_was_held_is_never_a_size_refusal(upload_env, monkeypatch):

@@ -25,7 +25,6 @@ from pathlib import Path
 import httpx
 import pytest
 from starlette.applications import Starlette
-from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from test_agent_upload_handoff import (  # noqa: F401 - `upload_env` is the fixture
@@ -285,15 +284,6 @@ def test_an_upload_call_keeps_no_ticket_in_the_idempotency_store(upload_env, sou
 def test_every_outcome_sentence_is_one_quote_free_line():
     """The sender reads `outcome` with a sed cut, so the helper keeps `"` and `\\` out of it."""
     assert upload_handoff.outcome_sentence('a "quoted" \\ path\nwith\twhitespace') == "a 'quoted' / path with whitespace"
-
-
-def test_a_personal_send_without_content_length_is_refused_and_keeps_its_ticket(upload_env):  # noqa: F811
-    ticket = {"lane": "evidence", "max_bytes": 64, "principal": {}}
-    scope = {"type": "http", "method": "POST", "headers": []}
-    with pytest.raises(server_transfer._AllowanceStop) as stopped:
-        asyncio.run(server_transfer._ticket_admission(upload_env[0], Request(scope), ticket))
-    assert stopped.value.answer.status == 400
-    assert "Content-Length" in stopped.value.answer.body["reason"]
 
 
 # The workflow: the served line under each shell.

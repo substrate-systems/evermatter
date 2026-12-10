@@ -83,14 +83,10 @@ class _AllowanceAnswer:
     status: int
     body: dict
     headers: dict[str, str]
-    #: True when the reason already tells the person the upload still works, so no remedy is appended.
-    reason_says_usable: bool = False
 
     def response(self) -> JSONResponse:
         # Raised through `claim_upload` before the ticket is spent, so the ticket is always usable.
-        reason = str(self.body.get("reason") or "")
-        outcome = (f"Not sent: {reason.rstrip('.')}." if self.reason_says_usable
-                   else upload_handoff.say_ticket(f"Not sent: {reason}", usable=True))
+        outcome = upload_handoff.say_ticket(f"Not sent: {self.body.get('reason') or ''}", usable=True)
         return JSONResponse({"outcome": upload_handoff.outcome_sentence(outcome), **self.body},
                             status_code=self.status, headers=self.headers)
 
@@ -116,11 +112,9 @@ async def _ticket_admission(vault_root: Path, request: Request, ticket: Mapping[
     A send that this refuses keeps its ticket. It checks the ticket's size limit against Content-Length,
     the media allowance, the disk floor and the hold quota. A ticket that declares its file's size and name
     is checked on that declaration. Otherwise Content-Length less the framing allowance is the least the file
-    can hold. A personal server needs that length before the body; a Cloud cell's gateway streams without one,
-    so there the cap is enforced while the body streams.
+    can hold. A send with no Content-Length, as a Cloud gateway or a streaming proxy relays it, is admitted:
+    `bounded_receive` cuts it at the cap while it streams, and that refusal puts the ticket back.
     """
-    from . import cloud_cell
-
     lane, declared_file = ticket["lane"], ticket.get("declared_file")
     declared = _header_count(request.headers.get("content-length", ""))
     if declared is not None and declared > ticket["max_bytes"] + _FORM_OVERHEAD_BYTES:
@@ -133,18 +127,9 @@ async def _ticket_admission(vault_root: Path, request: Request, ticket: Mapping[
         answer = await _allowance_refused(
             vault_root, file_bytes, declared_file["filename"], lane, before_body=True)
     else:
-        if declared is None:
-            if not cloud_cell.cloud_mode_enabled():
-                raise _AllowanceStop(_AllowanceAnswer(400, {
-                    "code": "INVALID_UPLOAD",
-                    "reason": ("the send gave no Content-Length, so the file's size cannot be checked against this "
-                               "upload's cap. Send it with a Content-Length; nothing was kept and this upload still "
-                               "works"),
-                }, {}, reason_says_usable=True))
-            file_bytes = None
-        else:
-            # The least the file can hold; None when the body is smaller than the framing allowance.
-            file_bytes = declared - _FORM_OVERHEAD_BYTES if declared > _FORM_OVERHEAD_BYTES else None
+        # The least the file can hold; None with no length, or a body smaller than the framing allowance.
+        file_bytes = (declared - _FORM_OVERHEAD_BYTES
+                      if declared is not None and declared > _FORM_OVERHEAD_BYTES else None)
         answer = None if file_bytes is None else await _allowance_refused(
             vault_root, file_bytes, None, lane, most_bytes=declared, before_body=True)
     if answer is None:
@@ -1370,7 +1355,7 @@ async def _hold_ticket_upload(
         if message["type"] == "http.request":
             received += len(message.get("body", b""))
             if received > maximum + _FORM_OVERHEAD_BYTES:
-                # A gateway streams with no Content-Length, so the cap is met here; the refusal names it.
+                # A gateway or a proxy streams with no Content-Length, so the cap is met here; the refusal names it.
                 cut = True
                 # MultiPartException makes Starlette close any partial spool files.
                 raise MultiPartException("upload body exceeds the handoff limit")

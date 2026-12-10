@@ -28,19 +28,14 @@ A save-bound ticket's send SHALL accept a `sha256` form field beside `file`, `la
 - **WHEN** a send arrives with no `sha256` field
 - **THEN** the server keeps its own hash of the received bytes
 
-### Requirement: A no-length send on a sizeless ticket is refused before the ticket is spent
+### Requirement: A no-length send on a sizeless ticket is admitted and capped while it streams
 
-On a personal server, a send with no `Content-Length` on a ticket that declares no size SHALL be refused before the ticket is spent, and it SHALL count toward none of the ticket's sends. A Cloud cell's gateway relays the body as a stream with no `Content-Length`, so such a send SHALL be admitted and the cap SHALL be enforced while the body streams.
+A send with no `Content-Length` on a ticket that declares no size SHALL be admitted on a personal server and a Cloud cell alike, because a Cloud gateway or a streaming proxy relays the body without one. The ticket's cap SHALL be enforced while the body streams.
 
 #### Scenario: A send without Content-Length on a sizeless ticket
 
-- **WHEN** a send arrives with no `Content-Length` on a personal server's ticket that declares no size
-- **THEN** it is refused before the ticket is spent and the ticket loses no send
-
-#### Scenario: A Cloud send without Content-Length
-
-- **WHEN** a send arrives with no `Content-Length` on a Cloud ticket
-- **THEN** it is admitted, and a body over the ticket's cap is cut while it streams
+- **WHEN** a send arrives with no `Content-Length` on a ticket that declares no size
+- **THEN** it is admitted, and a body over the ticket's cap is cut while it streams and the ticket takes another send
 
 ### Requirement: Evermatter serves the sender the line runs
 
