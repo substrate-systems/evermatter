@@ -240,7 +240,7 @@ def build_gateway_image(run_id: str, workdir: Path, substrate_source: Path, *, m
         "COPY --chown=1000:1000 node_modules ./node_modules\n"
         "COPY --chown=1000:1000 gateway/index.cjs ./gateway/index.cjs\n"
         "EXPOSE 8080\n"
-        "ENV EXOMEM_GATEWAY_PORT=8080\n"
+        "ENV EVERMATTER_GATEWAY_PORT=8080\n"  # mirrors Dockerfile.exomem-gateway (substrate #444)
         "USER 1000:1000\n"
         'CMD ["node", "gateway/index.cjs"]\n',
         encoding="utf-8",
