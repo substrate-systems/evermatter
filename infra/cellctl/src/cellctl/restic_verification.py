@@ -248,6 +248,7 @@ async def sync_verifications(
     records = {}
     pending = []
     due = []
+    # Both prefixes: this reads which of the configured cells are in the census, and a cell lives under either name.
     selected = {name for cell_id in config.cell_ids for name in namespace_names(cell_id)}
     for namespace, target in targets.items():
         record = VerificationReceipt.parse(target.annotation)

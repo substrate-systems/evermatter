@@ -209,6 +209,10 @@ cellctl:
   storeMigrationFleetDefault: false
   # Cells to roll back to file mode in their next upgrade hold. A listed cell never migrates while listed.
   storeMigrationRollbackCellIds: []
+  # true gives a new cell's namespace the evm-cell- prefix instead of exo-cell-. A cell keeps the name stored for it
+  # whatever this says. Keep false until every namespace reader, the Substrate gateway included, addresses cells by
+  # their stored name (rename-stored-identifiers-to-evermatter D7, task 6.3.4).
+  newCellNamespaces: false
   # Qualified values are operator supplied only after shared-worker acceptance.
   sharedWorker:
     mode: "off"

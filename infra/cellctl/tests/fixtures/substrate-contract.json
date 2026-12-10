@@ -1,6 +1,6 @@
 {
   "repository": "substrate-systems/substrate",
-  "ref": "65c1f75fc44fcd15715259bf022f63e3cdd1a056",
+  "ref": "0374b9e9067e523a01d798c4315b9f2f60ad633f",
   "migration": "migrations/0071_exomem_cloud_paid_storage.sql",
   "grants": "scripts/exomem-cloud-grants.sql",
   "exports_migration": "migrations/0066_exomem_cloud_home_and_exports.sql",
@@ -13,12 +13,12 @@
   "deletion_grants_migration": "migrations/0084_exomem_cloud_deletion_grants.sql",
   "media_usage_migration": "migrations/0096_exomem_cloud_media_usage.sql",
   "key_expiry_migration": "migrations/0100_exomem_cloud_key_expiry_evidence.sql",
+  "cell_namespace_migration": "migrations/0123_exomem_cloud_cell_namespace.sql",
   "artifact_refs": {
     "access_migration": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
     "access_grants": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
     "key_expiry_migration": "325c7a687565ae574377cf0c7822c8dd9ee7dbc5",
-    "executor_migrations": "8ae6ec3e187b996cd4757a7c3de7a993177b42ed",
-    "executor_grants": "8ae6ec3e187b996cd4757a7c3de7a993177b42ed"
+    "executor_migrations": "8ae6ec3e187b996cd4757a7c3de7a993177b42ed"
   },
   "executor_migrations": [
     "migrations/0102_exomem_cloud_encrypted_export_requests.sql",

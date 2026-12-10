@@ -446,6 +446,8 @@ def build_cluster_config() -> ClusterConfig:
         key_retention_sources=_retention_sources(),
         key_retention_max_age=_retention_max_age(),
         access_record_enabled=os.environ.get("CELLCTL_ACCESS_RECORD_ENABLED") == "true",
+        # Off until every namespace reader, the Substrate gateway included, is live (rename-stored-identifiers-to-evermatter D7).
+        new_cell_namespaces=setting("EVERMATTER_CELLCTL_NEW_CELL_NAMESPACES") == "true",
         resources=resources,
         model_env=model_env,
         dedicated_cell_ids=tuple(dedicated_cell_ids),

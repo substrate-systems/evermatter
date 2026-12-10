@@ -92,6 +92,15 @@ def key_expiry_test_sql(fixtures: Path) -> str:
             + (fixtures / "exomem_cloud_key_expiry_grants.sql").read_text(encoding="utf-8"))
 
 
+def cell_namespace_test_sql(fixtures: Path) -> str:
+    """Canonical migration 0123's stored cell namespace column, its CHECK and its write-once trigger.
+
+    Like the key-expiry columns, the first grants application runs before this column exists, so its guarded
+    stanza skips it and the final grants application, after this migration, grants it to cellctl and the gateway.
+    """
+    return _committed_sql(fixtures, "cell_namespace_migration")
+
+
 def access_record_test_sql(fixtures: Path) -> str:
     """The canonical access migration and additive grants, after the existing grant fixtures."""
     return _committed_sql(fixtures, "access_migration") + "\n" + _committed_sql(fixtures, "access_grants")
@@ -124,5 +133,6 @@ def control_database_sql(fixtures: Path) -> list[str]:
         deletion_grant_test_sql(fixtures),
         media_usage_test_sql(fixtures),
         key_expiry_test_sql(fixtures),
+        cell_namespace_test_sql(fixtures),
         executor_test_sql(fixtures),
     ]

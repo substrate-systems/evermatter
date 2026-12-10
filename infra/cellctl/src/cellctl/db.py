@@ -71,6 +71,10 @@ OBSERVED_COLUMNS = (
     "filesystem_bytes",
     "usage_observed_at",
     "import_limits",
+    # Substrate migration 0123: the namespace cellctl chose, written once before the cell's first apply. A column
+    # of OBSERVED_COLUMNS, so schema_check refuses a server without it: a cellctl that cannot record the name
+    # must not apply a cell whose gateway reads it.
+    "namespace",
 )
 
 # add-cloud-media-store D5, Substrate migration 0081: the media key bundle, wrapped under

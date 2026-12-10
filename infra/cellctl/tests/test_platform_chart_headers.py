@@ -2319,6 +2319,27 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_new_cell_namespace_setting_ships_off_and_reaches_cellctl(monkeypatch) -> None:
+    """Catches a chart value that never reaches cellctl, and a default that names new cells evm-cell- before the
+    gateway reads stored names."""
+    from cellctl import main
+
+    for name, value in {"CELLCTL_B2_BUCKET_NAME": "bucket", "CELLCTL_B2_ENDPOINT": "https://s3.example",
+                        "CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME": "backup-bucket",
+                        "CELLCTL_CELL_DATA_STAGING_BUCKET_NAME": "staging-bucket",
+                        "CELLCTL_CELL_DATA_ENDPOINT": "https://s3.cell-data.example"}.items():
+        monkeypatch.setenv(name, value)
+    for settings, expected in (((), False), (("--set", "cellctl.newCellNamespaces=true"), True)):
+        deployment = _find(_helm_template(*settings), "Deployment", "cellctl")
+        env = {entry["name"]: entry.get("value")
+               for entry in deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
+        monkeypatch.setenv("EVERMATTER_CELLCTL_NEW_CELL_NAMESPACES", env["EVERMATTER_CELLCTL_NEW_CELL_NAMESPACES"])
+        assert main.build_cluster_config().new_cell_namespaces is expected
+    result = _helm_render("--set-json", 'cellctl.newCellNamespaces="yes"')
+    assert result.returncode != 0 and "newCellNamespaces" in result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_a_misspelt_engine_name_is_refused_in_the_per_cell_selection() -> None:
     selection = {"documnets": ["aaaaaaaaaaaaaaaa"]}
     result = _helm_render("--set-json", "cellctl.mediaEngineCellIds=" + json.dumps(selection))

@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 import asyncpg
 import pytest
 import urllib3.exceptions
+from keycustodian.cells import namespace_names
 
 from cellctl import alerts, db, reconcile
 from cellctl import decide as decide_module
@@ -145,7 +146,7 @@ class FakeClusterGateway:
 
     def delete_secret(self, namespace: str, name: str, *, cell_id: str) -> bool:
         observation = self.observations.get(cell_id, ClusterObservation())
-        if namespace != namespace_name(cell_id) or (observation.namespace_exists
+        if namespace not in namespace_names(cell_id) or (observation.namespace_exists
                 and observation.namespace_cell_label != cell_id):
             return False
         self.applied.pop((namespace, "Secret", name), None)
