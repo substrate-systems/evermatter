@@ -31,7 +31,9 @@ from .vault import (
     escape_wikilinks_for_log,
     is_scan_skipped_runtime_name,
     kb_root,
+    obsidian_uses_kb_root,
     read_guarded_text,
+    render_wikilink_target,
     render_wikilinks_for_vault,
 )
 
@@ -1812,7 +1814,7 @@ def released_listing(
 
     frame = _scaffold_listing(kind, vault_root)
     rebuild = _released_item(
-        withholds=withholds, released_path=released_path, folders=shown_folders | hidden_folders,
+        vault_root, withholds=withholds, released_path=released_path, folders=shown_folders | hidden_folders,
         hidden_folders=hidden_folders,
     )
 
@@ -1982,6 +1984,7 @@ def _folders_holding_pages(vault_root: Path, folders: Mapping[Path, Mapping[str,
 
 
 def _released_item(
+    vault_root: Path,
     *,
     withholds: Callable[[str], bool],
     released_path: Callable[[tuple[str, ...]], str | None],
@@ -1995,6 +1998,28 @@ def _released_item(
     path in backticks), and every name must be a page that the reader may read. An item that names a counted folder
     (``folders``) is refused: its text carries the owner's count of the folder's pages, withheld ones included, as
     `adopt` writes it (`copied 2 selected file(s)`)."""
+    from .vault import find_body_wikilinks, split_wikilink_target
+
+    kb_relative = kbdir.bound().layout is kbdir.Layout.NESTED and obsidian_uses_kb_root(vault_root)
+
+    def label(path: str) -> str | None:
+        target = obsidian_links.page_text(path)
+        if obsidian_links.names_attachment(target):
+            # A Markdown companion and its original can both exist. Keep the extension even if the original is absent.
+            target = path
+        displayed = render_wikilink_target(target, vault_root, shorten=False)
+        link = f"[[{displayed}]]"
+        matches = find_body_wikilinks(link)
+        canonical = managed_join(displayed) if kb_relative else displayed
+        if (
+            canonical == target and matches and matches[0].span() == (0, len(link))
+            and split_wikilink_target(link)[0] == displayed
+            and released_path((f"[[{canonical}]]",)) == path
+        ):
+            return f"[[{target}]]"  # The final rendering pass produces the spelling checked above.
+        # A legal filename can contain a wikilink delimiter. Show the admitted path as text in that case.
+        literal = f"`{path}`"
+        return literal if _code_spans(literal) == [path] else None
 
     def _folder(target: str) -> str:
         target = target.strip().rstrip("/")
@@ -2026,9 +2051,10 @@ def _released_item(
             if path is None:
                 return None
             shown = _listing_name(path)
-            # A wikilink names the vault-relative path, as the writers do, so that the listing's renderer writes the
-            # vault's own link form; inline code keeps the managed-relative name that `add` and `note` write.
-            names.setdefault(shown, f"[[{obsidian_links.page_text(path)}]]" if link else f"`{shown}`")
+            rendered = label(path) if link else f"`{shown}`"
+            if rendered is None:
+                return None
+            names.setdefault(shown, rendered)
         date = _ITEM_DATE.match(line.strip())
         listed = " ".join(names.values())
         return f"- {date.group(1)} — {listed}" if date else f"- {listed}"

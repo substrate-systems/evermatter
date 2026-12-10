@@ -951,6 +951,8 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
         "- 2026-01-04 — [[Sources/Papers/Guide.md]]\n"
         "- 2026-01-05 — [[Brief]]\n"
         "- 2026-01-06 — [[Sources/Papers/Brief]]\n"
+        "- [[Papers/Brief.pdf.md]]\n"
+        "- [[Papers/Summary]]\n"
         "- [[Papers/Shared notes]]\n"
         "- [[Shared 1.2]]\n"
         "- 2026-01-02 — `Sources/Papers/Guide.md`\n"
@@ -970,6 +972,8 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
             write.PagePut("Sources/Papers/Guide.md", b"# Guide original\n"),
             write.PagePut("Sources/Papers/Guide.md.md", b"# Guide companion\n"),
             write.PagePut("Sources/Papers/Brief.md", b"# Brief\n"),
+            write.PagePut("Sources/Papers/Brief.pdf.md", b"# Brief attachment notes\n"),
+            write.PagePut("Sources/Archive#2026/Papers/Summary.md", b"# Summary\n"),
             write.PagePut("Sources/First/Papers/Shared notes.md", b"# Shared notes\n"),
             write.PagePut("Sources/Second/Papers/Shared notes.md", b"# Shared notes\n"),
             write.PagePut("Sources/First/Shared 1.2.md", b"# Shared 1.2\n"),
@@ -985,7 +989,7 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
         external = invoke_command(read_memory, stored_root, path="index.md")["body"]
 
     assert "- 2026-01-01 — [[Sources/Papers/Open study]]\n" in external
-    assert "- [[Sources/Papers/Release 1.2]]\n" in external
+    assert "- [[Sources/Papers/Release 1.2.md]]\n" in external
     assert "[[Sources/Archive/Release 1]]" not in external
     assert "- [[Sources/Papers/Stop!]]\n" in external
     assert "[[Sources/Papers/Stop]]" not in external
@@ -996,6 +1000,10 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
     assert "- 2026-01-04 — [[Sources/Papers/Guide]]\n" in external
     assert "- 2026-01-05 — [[Sources/Papers/Brief]]\n" in external
     assert "- 2026-01-06 — [[Sources/Papers/Brief]]\n" in external
+    assert "- [[Sources/Papers/Brief.pdf.md]]\n" in external
+    assert "[[Sources/Papers/Brief.pdf]]" not in external
+    assert "- `Sources/Archive#2026/Papers/Summary.md`\n" in external
+    assert "[[Sources/Archive#2026/Papers/Summary]]" not in external
     assert "Shared notes" not in external
     assert "Shared 1.2" not in external
     assert "- 2026-01-02 — `Sources/Papers/Guide`\n" in external
@@ -1007,9 +1015,11 @@ def test_a_restricted_listing_names_the_page_a_managed_relative_item_names_exact
     page has the path in full."""
     kb = "Knowledge Base"
     restrict_external(stored, 'tags: ["secret"]')
+    (stored / kb / ".obsidian").mkdir(exist_ok=True)
     index = (
         "# Index\n\n## Recent activity\n\n"
         '- 2026-01-01 — `Sources/Papers/Open study` (source, papers) — "Open study"\n'
+        f"- 2026-01-02 — [[{kb}/Sources/Papers/Open study]]\n"
     )
     log = "# Log\n\n---\n\n## [2026-01-01] add | Sources/Papers/Open study\n\n> Captured a study.\n"
     write.commit(writer, write.StoreChange(
@@ -1028,5 +1038,6 @@ def test_a_restricted_listing_names_the_page_a_managed_relative_item_names_exact
         external_log = invoke_command(read_memory, stored, path=f"{kb}/log.md")["body"]
 
     assert "- 2026-01-01 — `Sources/Papers/Open study`\n" in external
+    assert "- 2026-01-02 — [[Sources/Papers/Open study]]\n" in external
     assert "## [2026-01-01] Sources/Papers/Open study\n" in external_log
     assert "Imported" not in external + external_log
