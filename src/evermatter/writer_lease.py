@@ -3352,15 +3352,23 @@ def _mutation_outcome_unknown_error() -> OpError:
 
 
 def _lost_terminal_error(proven: bool) -> OpError:
-    """The answer when a returned leaf's terminal could not be recorded: committed only on a proven commit."""
-    return _PostCommitOutcomeUncertain() if proven else _unobserved_commit_error()
+    """The answer when the completed terminal of a result that the canonical row keeps could not be recorded.
+
+    Committed only on a proven commit.
+    """
+    return _PostCommitOutcomeUncertain() if proven else _unobserved_commit_error(resumable=True)
 
 
-def _unobserved_commit_error() -> OpError:
-    """A live call whose outcome could not be recorded and whose commit was not observed: unsure stays unsure."""
+def _unobserved_commit_error(*, resumable: bool = False) -> OpError:
+    """A live call whose outcome could not be recorded and whose commit was not observed: unsure stays unsure.
+
+    `resumable`: the canonical row keeps the result, so a retry with the same identity returns it.
+    """
     return OpError(
         "MUTATION_OUTCOME_UNKNOWN",
         "this mutation's outcome could not be recorded, and no commit of it was observed",
+        "Send it again with the same identity: that retry returns its recorded result. Do not use a new identity."
+        if resumable else None,
         details={"status": "uncertain", "committed": None},
     )
 

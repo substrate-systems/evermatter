@@ -3608,7 +3608,11 @@ def test_a_no_write_result_whose_completed_terminal_is_lost_never_reads_as_saved
     for _ in range(2):  # the call itself, then a retry that resumes the stored result
         with pytest.raises(OpError) as unsure:
             send()
-        answers.append((unsure.value.code, error_dict(unsure.value)["committed"]))
+        public = error_dict(unsure.value)
+        answers.append((unsure.value.code, public["committed"]))
+        # The stored result answers a retry with this identity, so a new identity would only run the leaf again.
+        assert "new idempotency key" not in public["remediation"]
+        assert "same identity" in public["remediation"]
 
     assert answers == [("MUTATION_OUTCOME_UNKNOWN", None), ("MUTATION_OUTCOME_UNKNOWN", None)]
     assert send()["mutated"] is False
