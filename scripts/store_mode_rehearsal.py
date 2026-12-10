@@ -971,7 +971,6 @@ print(json.dumps({
 }))
 """
 
-#: Every stored page and the hash of its stored bytes, to compare with the files after rollback.
 #: Merges each folder spelled two ways that differ only by case into its canonical spelling, with
 #: the product's own merge; prints the counts.
 _PATH_VARIANTS_CHILD = """
@@ -990,6 +989,7 @@ print(json.dumps({key: merged.get(key) for key in ("outcome", "moved_count", "sk
 """
 
 
+#: Every stored page and the hash of its stored bytes, to compare with the files after rollback.
 _PAGES_CHILD = """
 import json, sqlite3, sys
 from pathlib import Path
@@ -1831,9 +1831,10 @@ class Rehearsal:
                     rig.child, _PATH_VARIANTS_CHILD, None, args.long_step_seconds
                 )
                 entry["detail"] = merged
-                # An emptied spelling the merge could not remove is no split; a split left is.
+                # An emptied spelling the merge could not remove is no split; a split left (a folder
+                # pair, file-name twins or a pair the merge refuses) still fails the migration.
                 if merged["splits_left"]:
-                    raise RuntimeError(f"the merge left folders spelled two ways: {merged}")
+                    raise RuntimeError(f"the merge left case splits it could not merge: {merged}")
         with self.step("build the sidecars: exomem maintain --reconcile", fatal=True):
             rig.cli_json(
                 "maintain --reconcile",
