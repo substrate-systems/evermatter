@@ -247,3 +247,43 @@ def test_a_stderr_line_ahead_of_a_refusal_does_not_hide_its_code(layout, setting
 
     assert answer["code"] == "VAULT_STORE_RELEASE_NOTHING_HELD"
     assert answer["_exit"] == 1
+
+
+# --- Comparing answers ------------------------------------------------------------------------
+
+
+def test_a_canary_difference_counts_every_field_and_leads_with_the_notice():
+    """Defect: one inserted hit shifted every later hit, and the six-field cap hid the notice that said why."""
+    hit = {"id": "a", "path": "a.md", "ref": "r", "title": "A", "type": "note", "updated": "1"}
+    other = {"id": None, "path": "b.json", "ref": None, "title": "B", "type": "dataset", "updated": "2"}
+    first = {"hits": [hit, hit, hit], "notice": "results may be incomplete"}
+    second = {"hits": [hit, other, hit]}
+    row = {"case": "c", "outcome": "ok", "ms": 1}
+    [found] = rehearsal.compare_canary([{**row, "answer": first}], [{**row, "answer": second}])
+    assert found["differing_fields"] == len(found["fields"]) == 7
+    assert found["fields"][0]["field"] == "notice"
+
+
+def test_a_phase_whose_search_lane_stays_warming_is_reported_as_still_warming(vault, monkeypatch):
+    """Defect: the warm-up sent a flag the served search refuses, so every phase read as warm at once."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastmcp import Client
+
+    from evermatter import commands, server
+
+    def warming(*args, **kwargs):
+        return {"hits": [], "warming": {"components": ["dataset_values"]}}
+
+    monkeypatch.setattr(commands, "op_find", warming)
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: False)  # a checkout's .env must not reroute the vault
+    case = SimpleNamespace(id="c", tool="search_memory",
+                           arguments={"query": "anything", "options": {"mode": "keyword"}})
+
+    async def warm_up():
+        async with Client(server.build_server(require_auth=False)) as client:
+            return await rehearsal.await_lanes_warm(client, [case], bound=0.0)
+
+    found = asyncio.run(warm_up())
+    assert found["still_warming"] == [{"case": "c", "lanes": ["dataset_values"]}]
