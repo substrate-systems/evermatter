@@ -222,7 +222,7 @@ def _plan_existing(root: Path, plan: Plan, entry: record_mod.PackRecord, landed:
         return _plan_resolution(root, plan, landed, part, resolution, page, inventory)
     found = assess(root, entry, landed, part, bindings, kept, inventory, page, skill_hashes=skill_hashes)
     if found.current == UNREADABLE:
-        fix = f"Check {page}. If the part moved, let the serving vault index its new path, then preview again."
+        fix = f"Check {page}. If the {landed.kind} moved, let the serving vault index its new path, then preview again."
         plan.needs.append({
             "part": part.id,
             "problem": f"the current contents of {part.id!r} could not be verified",
