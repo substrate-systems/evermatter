@@ -50,7 +50,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "key-custodian" / "
 
 from keycustodian.cells import CELL_ID_RE  # noqa: E402
 
-# The same v4 as the key watcher: the v3 b2_list_keys hides most keys of a live account.
+# The same v4 as the key watcher: the v3 b2_list_keys can leave out keys that the v4 listing returns.
 API_VERSION = "v4"
 AUTHORIZE_URL = f"https://api.backblazeb2.com/b2api/{API_VERSION}/b2_authorize_account"
 TIMEOUT_SECONDS = 20

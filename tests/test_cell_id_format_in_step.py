@@ -26,7 +26,7 @@ pytestmark = pytest.mark.reads_repository_docs
 
 # A copy is the base32 character class with a length. The page id format shares the class with other
 # lengths, so the search covers only the trees that hold cell ids, not src/ or tests/.
-_COPY = re.compile(rb"\[a-z2-7\]\{\d+\}")
+_COPY = re.compile(rb"\[a-z2-7\]\{[\d,]+\}")
 _CELL_ID_TREES = ("infra", "docs/runbooks", "docs/contracts", "scripts")
 
 

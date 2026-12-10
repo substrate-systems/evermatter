@@ -477,7 +477,7 @@ def test_a_verified_authorization_session_cannot_repeat_or_read_an_existing_clai
     def resend():
         with pytest.raises(OpError) as withheld:
             _send(remember, vault, arguments, principal=delegated)
-        assert withheld.value.code == "QUEUED_WRITE_NOT_FOUND"
+        assert withheld.value.code == "SAVE_ALREADY_SENT"
         assert withheld.value.details["committed"] is None
         assert original not in json.dumps(withheld.value.as_public_dict())
 
@@ -1592,6 +1592,55 @@ def test_a_resend_of_a_save_that_gave_up_with_an_unknown_commit_returns_its_fail
     assert len(attempts) == tried
 
 
+def test_an_identical_save_from_a_new_sign_in_after_an_unknown_outcome_is_told_it_was_already_sent(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a new sign-in that sent the same save again got `QUEUED_WRITE_NOT_FOUND`, as if it had
+    named a missing reference, so its agent could not tell that the save had been sent before."""
+    _writer, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    new_sign_in = replace(sender, origin_session=OriginSessionBinding("login-c", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
+    real_invoke = write_intake.invoke_in_background
+    attempts = []
+
+    def unacknowledged(principal, descriptor, command, *args, **kwargs):
+        if command.name == "observe_memory":
+            attempts.append(kwargs["idempotency_key"])
+            raise OpError("MUTATION_ACKNOWLEDGEMENT_PENDING", "the store did not confirm the save", "Retry shortly.",
+                          details={"committed": None, "status": "retryable"})
+        return real_invoke(principal, descriptor, command, *args, **kwargs)
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", unacknowledged)
+    observation = {
+        "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+        "operation": "add", "category": "operating_constraint", "content": "A save sent twice lands once",
+    }
+    with _Hold(holder, vault):
+        ref = _send(_command("observe_memory"), vault, observation, principal=sender)["queued_write"]["ref"]
+    assert _wait_for_state(vault, ref, "failed")["error"]["committed"] is None
+    tried = len(attempts)
+
+    with pytest.raises(OpError) as again:
+        _send(_command("observe_memory"), vault, observation, principal=new_sign_in)
+
+    answer = again.value.as_public_dict()
+    assert answer["code"] == "SAVE_ALREADY_SENT" and answer["committed"] is None, answer
+    assert answer["remediation"] and ref not in json.dumps(answer)
+    assert len(attempts) == tried
+    page = vault / observation["path"]
+    assert observation["content"] not in page.read_text(encoding="utf-8")
+
+    # The page shows the save did not land; the dismissal that the remediation names lets it run again.
+    write_intake.dismiss(vault, ref, effect_checked=True)
+    _send(_command("observe_memory"), vault, observation, principal=new_sign_in)
+    assert observation["content"] in page.read_text(encoding="utf-8")
+
+
 def test_a_resent_give_up_queues_behind_a_save_accepted_after_it(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2600,6 +2649,35 @@ def test_an_undeclared_record_append_is_refused_behind_an_ordinary_save(
     _wait_for_state(vault, first, "applied")
 
 
+def test_an_undeclared_record_value_is_refused_while_an_edit_of_an_ordinary_note_is_queued(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: any queued note edit hid the declared-value check, so a record that its collection refuses was
+    accepted as queued and refused only at its replay, after the agent had told the person it was saved."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    with _Hold(holder, vault):
+        edit = _send(_command("edit_memory"), vault, {
+            "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md", "why": "tighten wording",
+            "operation": {"kind": "replace_string", "old_string": "The flag is the throttle",
+                          "new_string": "The flag is the only throttle"},
+        })
+    try:
+        assert edit["state"] == "queued", edit
+        with pytest.raises(OpError) as refused:
+            _send(_command("record_memory"), vault, _status_call(collection, "append", "resolved"),
+                  scope="principal:session-b")
+        assert refused.value.code == "SCHEMA_ENUM"
+        assert refused.value.details["field"] == "status"
+        assert [row["ref"] for row in _queue_listing(vault)] == [edit["queued_write"]["ref"]]
+    finally:
+        paused.set()
+    _wait_for_state(vault, edit["queued_write"]["ref"], "applied")
+
+
 def test_a_refusal_that_kept_its_input_does_not_make_the_next_one_queue(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2651,6 +2729,32 @@ def test_a_queued_batch_that_skips_a_refused_row_fails_naming_it_and_keeps_every
     assert failed["error"]["rows"][1]["outcome"] == "rejected"
     assert failed["arguments"]["rows"] == rows
     assert write_intake.read(vault, ref=ref)["user_summary"].startswith("Partly saved: 1 of 2 rows was not saved.")
+
+
+def test_a_queued_batch_whose_result_was_lost_keeps_every_row_when_its_retry_resumes_from_the_receipt(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the batch skipped a row and then lost its result before the claim kept it. The drainer's retry resumed
+    from the commit receipt, which omits the skipped rows, so the batch settled as applied with its rows dropped."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    rows = [{"item": ledger_item(slug="kept-note", status="draft")},
+            {"item": ledger_item(slug="refused-note", status="resolved")}]
+    persist = writer_lease.IdempotencyStore._persist_canonically_committed  # noqa: SLF001
+    lost = []
+
+    def lose_the_replay_result(self, *args, **kwargs):
+        if not lost and write_intake._REPLAY.get() is not None:  # noqa: SLF001 - only the drainer's replay
+            lost.append(True)
+            raise sqlite3.OperationalError("disk I/O error")
+        return persist(self, *args, **kwargs)
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, "_persist_canonically_committed", lose_the_replay_result)
+
+    failed = _wait_for_state(vault, _queue_a_batch(vault, holder, collection, rows), "failed")
+
+    assert lost == [True]
+    assert failed["arguments"]["rows"] == rows
 
 
 def test_a_queued_batch_whose_reply_outgrows_the_receipt_still_names_its_refused_rows(
@@ -4952,7 +5056,7 @@ def test_personal_receipt_release_uses_the_original_verified_login(
             with pytest.raises(OpError) as same_key:
                 _send(remember, vault, arguments, principal=fresh_login)
         assert payload_reads == []
-        assert same_key.value.code in ("QUEUED_WRITE_NOT_FOUND", "QUEUED_WRITE_STATUS_UNAVAILABLE")
+        assert same_key.value.code in ("SAVE_ALREADY_SENT", "QUEUED_WRITE_STATUS_UNAVAILABLE")
         assert same_key.value.details["committed"] is None
         assert ref not in str(same_key.value.as_public_dict())
         # An issuer that cannot answer leaves the sender's own save unconfirmed, never missing.

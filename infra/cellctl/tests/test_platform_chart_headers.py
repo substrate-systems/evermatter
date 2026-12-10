@@ -1314,16 +1314,23 @@ def test_connect_subresources_in_cell_namespaces_are_admitted_only_for_break_gla
     # namespaces (exo-scratch-<cell id>-<8 hex>), which hold a restored
     # plaintext vault.
     scope = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
-    assert "matches('^(exo-cell-|evm-cell-)[a-z2-7]{16}$')" in " ".join(v["expression"] for v in scope["spec"]["validations"])
+    cells = "^(exo-cell-|evm-cell-)[a-z2-7]{16}$"
+    assert f"matches('{cells}')" in " ".join(v["expression"] for v in scope["spec"]["validations"])
     guarded = "^((exo|evm)-cell-[a-z2-7]{16}|exo-scratch-[a-z2-7]{16}-[0-9a-f]{8})$"
     assert f"request.namespace.matches('{guarded}')" in expression
-    import re
-
     pattern = re.compile(guarded)
     for name in ("exo-cell-" + "a" * 16, "evm-cell-" + "a" * 16, "exo-scratch-" + "a" * 16 + "-0123abcd"):
         assert pattern.fullmatch(name), name
     for name in ("exo-cell-" + "a" * 15, "exo-scratch-" + "a" * 16, "exo-scratch-" + "a" * 8, "exomem-cloud", "exo-cell-" + "A" * 16, "evm-scratch-" + "a" * 16 + "-0123abcd"):
         assert not pattern.fullmatch(name), name
+    # The runbook's canary scan defines these two patterns once and selects every namespace it reads with
+    # them (the listing, the kubelet files and the audit log), so a guarded namespace kind that the scan
+    # misses fails here, not on the node.
+    runbook = (REPO_ROOT / "docs" / "runbooks" / "cloud-operator-access.md").read_text()
+    scan = re.search(r"<!-- rehearsed: canary-scan -->\n```bash\n(.*?)\n```", runbook, flags=re.DOTALL)
+    assert scan, "no rehearsed canary-scan block in the operator access runbook"
+    assert f"\nGUARDED_NAMESPACES='{guarded}'\n" in scan.group(1)
+    assert f"\nCELL_NAMESPACES='{cells}'\n" in scan.group(1)
     binding = _find(documents, "ValidatingAdmissionPolicyBinding", "exomem-cell-connect-guard")["spec"]
     assert binding == {"policyName": "exomem-cell-connect-guard", "validationActions": ["Deny"]}
 
@@ -1446,13 +1453,15 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
         assert _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa"})
         assert not _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa", "exomem.io/cell-job": "backup"})
     # The saturation alert (acquire-sources-from-links D11): cellctl reads the broker's /metrics and nothing else does.
+    # The metrics port is not the cells' port, so no cell policy rule opens it.
     metrics_peer, = policies["ingress"][1]["from"]
     assert len(policies["ingress"]) == 2 and metrics_peer == {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "cellctl"}}}
-    assert policies["ingress"][1]["ports"] == [{"protocol": "TCP", "port": 8767}]
+    assert policies["ingress"][1]["ports"] == [{"protocol": "TCP", "port": 8771}]
+    assert {port["containerPort"] for port in container["ports"]} == {8767, 8771}
     assert env["CELLCTL_ARTIFACT_BROKER_METRICS_NAMESPACE"] == "exomem-cloud"
     cellctl_to_broker = [rule for rule in _find(documents, "NetworkPolicy", "cellctl")["spec"]["egress"]
                          if rule.get("to", [{}])[0].get("podSelector", {}).get("matchLabels") == {"app.kubernetes.io/name": "exomem-artifact-broker"}]
-    assert [rule["ports"] for rule in cellctl_to_broker] == [[{"port": 8767, "protocol": "TCP"}]]
+    assert [rule["ports"] for rule in cellctl_to_broker] == [[{"port": 8771, "protocol": "TCP"}]]
     https, dns = policies["egress"]
     assert https["ports"] == [{"protocol": "TCP", "port": 443}]
     values = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text())
@@ -1903,7 +1912,7 @@ def test_the_admission_floor_vectors_equal_the_chart_literals() -> None:
     assert [vector for vector in floor_vectors if vector not in chart_vectors] == [offer_command]
     # The chart adds the slice and deadline checks, which the credential holder's vector does not need.
     assert set().union(*(_cel_patterns(rule) for rule in chart_rules)) <= _cel_patterns(floor_rule)
-    assert "['hourly', 'none']" in floor_rule and "daily" not in floor_rule
+    assert "['hourly', 'none', 'restore-point']" in floor_rule and "daily" not in floor_rule
 
 
 def test_the_settings_release_floor_equals_cellctls() -> None:
@@ -2187,6 +2196,48 @@ def test_the_face_search_cell_list_is_validated_and_delivered_to_cellctl() -> No
     for bad in (["not-a-cell"], {"records": ["aaaaaaaaaaaaaaaa"]}):
         result = _helm_render("--set-json", "cellctl.facesHostedCellIds=" + json.dumps(bad))
         assert result.returncode != 0 and "facesHostedCellIds" in result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(monkeypatch) -> None:
+    """Catches a value that never reaches cellctl, so a listed canary never migrates or a listed rollback cell
+    keeps migrating, and a default that admits a cell before the operator names one or before cellctl stops
+    re-admitting a failed cell."""
+    from cellctl import main
+
+    def cellctl_env(*settings: str) -> dict[str, str]:
+        deployment = _find(_helm_template(*settings), "Deployment", "cellctl")
+        return {entry["name"]: entry.get("value")
+                for entry in deployment["spec"]["template"]["spec"]["containers"][0]["env"]
+                if entry["name"].startswith("CELLCTL_STORE_MIGRATION_")}
+
+    for name, value in {"CELLCTL_B2_BUCKET_NAME": "bucket", "CELLCTL_B2_ENDPOINT": "https://s3.example",
+                        "CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME": "backup-bucket",
+                        "CELLCTL_CELL_DATA_STAGING_BUCKET_NAME": "staging-bucket",
+                        "CELLCTL_CELL_DATA_ENDPOINT": "https://s3.cell-data.example"}.items():
+        monkeypatch.setenv(name, value)
+    for name, value in cellctl_env().items():
+        monkeypatch.setenv(name, value)
+    dark = main.build_cluster_config()
+    assert (dark.store_migration_cell_ids, dark.store_migration_fleet_default,
+            dark.store_migration_rollback_cell_ids) == ((), False, ())
+
+    canary, rollback = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    for name, value in cellctl_env("--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}",
+                                   "--set-json", f"cellctl.storeMigrationRollbackCellIds={json.dumps([rollback])}",
+                                   ).items():
+        monkeypatch.setenv(name, value)
+    listed = main.build_cluster_config()
+    assert (listed.store_migration_cell_ids, listed.store_migration_fleet_default,
+            listed.store_migration_rollback_cell_ids) == ((canary,), False, (rollback,))
+    for name, value in cellctl_env("--set", "cellctl.storeMigrationFleetDefault=true").items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match="fleet default"):
+        main.build_cluster_config()
+    for value, bad in (("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
+                       ("storeMigrationRollbackCellIds", [canary, canary])):
+        result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(bad)}")
+        assert result.returncode != 0 and value in result.stderr, (value, result.stderr)
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")

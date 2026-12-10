@@ -112,6 +112,14 @@ def test_an_unset_setting_selects_the_personal_column(monkeypatch: pytest.Monkey
     assert policy.load_setting({}).column == "personal"
 
 
+def test_a_cloud_cell_refuses_a_column_that_records_a_reservation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a personal install may keep a reserved page; a hand-set Cloud environment cannot select that column."""
+    monkeypatch.setattr("evermatter.cloud_cell.cloud_mode_enabled", lambda: True)
+
+    with pytest.raises(policy.SettingError, match=policy.SETTING_ENV):
+        policy.load_setting({policy.SETTING_ENV: '{"column": "personal"}'})
+
+
 # --- robots.txt and TDMRep ----------------------------------------------------------------------------------
 
 
@@ -189,6 +197,8 @@ def test_the_markup_parse_covers_the_whole_page() -> None:
 
     assert policy.marked_paid(policy.read_markup(json_ld)) is True
     assert policy.read_markup(meta).tdm is not None
+    plain = policy.read_markup(padding + b"<article>plain reporting</article>")
+    assert plain.tdm is None and policy.marked_paid(plain) is False
 
 
 def test_an_atom_feed_lists_its_episodes_from_enclosure_links() -> None:

@@ -288,24 +288,10 @@ def _disk_sha256(vault_root: Path, rel: str) -> str | None:
 
 
 def _drain(root: Path, writer, destination: Path, *, activation_id: str) -> dict[str, str]:
-    """Project every queued intent as the service's projector does, under this step's lease.
-
-    It first removes the temporaries that a killed publication left, a killed rollback's
-    included, so a second run continues where a kill stopped the first; a sweep that fails stops
-    no pass, as at a service's start. It ends when a pass settles nothing, and returns each intent
-    left unsettled with the projector's reason.
-    """
-    loop = projector.Projector(
-        root, run=lambda work: work(writer),
-        relation_files=_RollbackRelationProjection(destination, activation_id),
+    """Project every queued intent under this step's lease, recording relation sidecars in the export's custody."""
+    return projector.drain(
+        root, writer, relation_files=_RollbackRelationProjection(destination, activation_id),
     )
-    loop.sweep_at_start()
-    try:
-        while (report := loop.run_pass()).settled:
-            pass
-    except projector.Deferred as refusal:
-        return {"*": str(refusal)}
-    return report.deferred
 
 
 def dry_run(vault_root: Path) -> dict:
@@ -354,8 +340,13 @@ def _named(paths: list[str]) -> dict:
 
 def apply_route(
     vault_root: Path, *, export_to: Path, why: str, export_held: bool = False, export_aliased: bool = False,
+    rebuild: bool = True,
 ) -> dict:
-    """Return the vault to file mode as the offline owner, exporting the audit trail and any held edits first."""
+    """Return the vault to file mode as the offline owner, exporting the audit trail and any held edits first.
+
+    ``rebuild=False`` leaves the lexical, graph and reference sidecars to the service's first start, which
+    rebuilds them while readiness shows its catalogue progress: a Cloud cell's init container must stay short.
+    """
     if not isinstance(why, str) or not why.strip():
         raise ValueError("a store-mode rollback needs a reason")
     root = Path(vault_root).resolve()
@@ -373,7 +364,7 @@ def apply_route(
         "store-mode rollback",
         lambda session, token, writer: _rollback(
             root, session, token, writer, destination=destination, why=why,
-            export_held=export_held, export_aliased=export_aliased,
+            export_held=export_held, export_aliased=export_aliased, rebuild=rebuild,
         ),
     )
     migrate.refresh_review_advice(root, result)
@@ -383,13 +374,14 @@ def apply_route(
 
 def _rollback(
     root: Path, session, token, writer, *, destination: Path, why: str, export_held: bool, export_aliased: bool = False,
+    rebuild: bool = True,
 ) -> dict:
     conn = writer.connection
     authority_check = lambda: session.require(token)  # noqa: E731 - the one closure both id calls share
     migrate.remove_stale_staging(root)
     row = conn.execute("SELECT mode, revision, changed_at FROM store_mode WHERE id = 1").fetchone()
     if row is None or row[0] != mode.STORE_MODE:
-        return _rerun(root, writer, authority_check, committed=row is not None)
+        return _rerun(root, writer, authority_check, committed=row is not None, rebuild=rebuild)
     if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
         raise OpError("VAULT_STORE_EXPORT_DESTINATION", "the export directory must be new or empty")
     timings: dict[str, float] = {}
@@ -404,16 +396,7 @@ def _rollback(
     started = time.perf_counter()
     found = inspect(root, conn)
     timings["inspect_s"] = time.perf_counter() - started
-    if found.queued:
-        named = [f"{path}: {unsettled.get(path, unsettled.get('*', 'not projected'))}"
-                 for path in found.queued_first]
-        raise OpError(
-            "VAULT_STORE_PROJECTION_PENDING",
-            f"{found.queued} queued file(s) could not be projected, so their files lack the "
-            f"store's bytes: {'; '.join(named)}",
-            "Make each named file or folder writable by Evermatter, or move away what stands in its "
-            "place, then run this command again. Nothing was rolled back.",
-        )
+    require_projected(found, unsettled, "Nothing was rolled back.")
     if found.unexported and not export_held:
         paths = sorted(
             {*found.edited, *found.deleted, *found.vacated, *found.edited_relations,
@@ -436,10 +419,43 @@ def _rollback(
     with writer.handle.transaction() as tx:
         _drop_store_mode(tx, root, revision=revision + 1, why=why)
     timings["drop_s"] = time.perf_counter() - started
-    result = _finish(root, conn, authority_check, timings)
+    result = _finish(root, conn, authority_check, timings, rebuild=rebuild)
     return {"status": "rolled-back", "revision": revision + 1, "export": exported,
             "aliased_pages_rewritten": rewritten,
             "migration_loss": vault_portability.MARKDOWN_EXPORT_MIGRATION_LOSS, **result}
+
+
+def require_projected(found: Findings, unsettled: dict[str, str], nothing_done: str) -> None:
+    """Refuse while a drain left queued intents, naming each with the projector's reason."""
+    if not found.queued:
+        return
+    named = [f"{path}: {unsettled.get(path, unsettled.get('*', 'not projected'))}"
+             for path in found.queued_first]
+    raise OpError(
+        "VAULT_STORE_PROJECTION_PENDING",
+        f"{found.queued} queued file(s) could not be projected, so their files lack the "
+        f"store's bytes: {'; '.join(named)}",
+        "Make each named file or folder writable by Evermatter, or move away what stands in its "
+        f"place, then run this command again. {nothing_done}",
+    )
+
+
+def held_versions(root: Path, found: Findings) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """The person's bytes that the store's version replaces, by path: each held body or edited file, and
+    a file on disk that differs from its held body as well. A rollback and an export keep both."""
+    kept: dict[str, bytes] = {path: body for path, _, body in found.held if body is not None}
+    beside: dict[str, bytes] = {}
+    for rel in (*found.edited, *found.vacated, *found.edited_relations):
+        receipt = found.portable_relations.get(rel) or found.vacated_relations.get(rel)
+        on_disk = (
+            _read_portable_edit(root, rel, receipt) if receipt is not None
+            else vault.read_disk_bytes_without_pinning(root / rel)
+        )
+        if rel not in kept:
+            kept[rel] = on_disk
+        elif kept[rel] != on_disk:
+            beside[rel] = on_disk
+    return kept, beside
 
 
 def _activation_id(conn: sqlite3.Connection, fallback: str) -> str:
@@ -447,7 +463,7 @@ def _activation_id(conn: sqlite3.Connection, fallback: str) -> str:
     return decision.id if decision else fallback
 
 
-def _rerun(root: Path, writer, authority_check, *, committed: bool) -> dict:
+def _rerun(root: Path, writer, authority_check, *, committed: bool, rebuild: bool = True) -> dict:
     """Finish what an earlier run left: the id alone, or a committed rollback that stopped before its last steps.
 
     ``committed`` says the store's mode row exists, so a rollback committed and only the id, the vacuum or the
@@ -463,7 +479,7 @@ def _rerun(root: Path, writer, authority_check, *, committed: bool) -> dict:
     with writer.handle.transaction() as tx:
         marker.clear(tx, root)
     if committed:
-        return {"status": "rolled-back", **_finish(root, conn, authority_check, {})}
+        return {"status": "rolled-back", **_finish(root, conn, authority_check, {}, rebuild=rebuild)}
     _drop_id(root, authority_check)
     return {"status": "interrupted-activation-cleared"}
 
@@ -538,18 +554,7 @@ def _export(
         "".join(json.dumps(entry, sort_keys=True) + "\n" for entry in canonicity_rows).encode(),
         durable=True,
     )
-    kept: dict[str, bytes] = {path: body for path, _, body in found.held if body is not None}
-    beside: dict[str, bytes] = {}
-    for rel in (*found.edited, *found.vacated, *found.edited_relations):
-        receipt = found.portable_relations.get(rel) or found.vacated_relations.get(rel)
-        on_disk = (
-            _read_portable_edit(root, rel, receipt) if receipt is not None
-            else vault.read_disk_bytes_without_pinning(root / rel)
-        )
-        if rel not in kept:
-            kept[rel] = on_disk
-        elif kept[rel] != on_disk:
-            beside[rel] = on_disk
+    kept, beside = held_versions(root, found)
     for rel, body in kept.items():
         projection.write_file(destination / "held", rel, body, durable=True)
     for rel, body in beside.items():
@@ -938,7 +943,7 @@ def _drop_store_mode(tx: sqlite3.Connection, root: Path, *, revision: int, why: 
 
 
 def _finish(
-    root: Path, conn: sqlite3.Connection, authority_check, timings: dict[str, float]
+    root: Path, conn: sqlite3.Connection, authority_check, timings: dict[str, float], *, rebuild: bool = True,
 ) -> dict:
     """After the commit: drop the id, return the freed pages to the disk, and bring the sidecars current with their owners.
 
@@ -958,6 +963,10 @@ def _finish(
         report["vacuum"] = f"failed: {type(error).__name__}"
     timings["vacuum_s"] = time.perf_counter() - started
     started = time.perf_counter()
+    if not rebuild:
+        left = "pending: the service rebuilds it at its first start"
+        report["sidecars"] = {"lexical": left, "graph": left, "references": left}
+        return {**report, "timings": {name: round(seconds, 2) for name, seconds in timings.items()}}
     report["sidecars"] = {
         "lexical": _rebuild_lexical(root),
         "graph": _rebuild_graph(root),

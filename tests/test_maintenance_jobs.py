@@ -325,7 +325,7 @@ def test_a_source_preview_that_refuses_after_its_stop_ends_interrupted(server, v
     }
 
 
-def test_a_source_preview_claim_does_not_wait_for_a_busy_job_store(server, vault):
+def test_a_source_preview_claim_on_a_held_job_store_answers_busy_within_its_budget(server, vault):
     def unexpected_build(_stop):
         pytest.fail("the busy store must leave the worker unstarted")
 
@@ -1801,6 +1801,48 @@ def test_a_reconcile_encode_that_loses_to_a_save_keeps_the_save_rows_and_refresh
     assert summary["plan_id"] == preview["plan_id"]
     assert summary["embeddings_status"] == "refreshed"
     assert summary["embeddings_refreshed"] == len(others)
+
+
+def test_a_reconcile_job_reads_an_unavailable_reference_sidecar_outside_the_vault_boundary(
+    server, vault, monkeypatch
+) -> None:
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    writer_lease.reset_managers_for_tests()
+    rels = _seed_drifted_unit_parents(vault, 3)
+    memory_refs.sidecar_path(vault).unlink(missing_ok=True)
+
+    def zeros(chunks):
+        return np.zeros((len(chunks), embedding_index.VECTOR_DIM), dtype=np.float32)
+
+    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
+    monkeypatch.setattr(embeddings, "_load_model", lambda: None)
+    monkeypatch.setattr(readiness, "should_defer", lambda *_args: False)
+    monkeypatch.setattr(embeddings, "_embed_live_chunks", zeros)
+    held_during_scan = []
+    real_scan_rows = memory_refs._scan_rows
+
+    def observing_scan_rows(*args, **kwargs):
+        held_during_scan.append(mutation_lock.current_thread_holds_boundary())
+        return real_scan_rows(*args, **kwargs)
+
+    monkeypatch.setattr(memory_refs, "_scan_rows", observing_scan_rows)
+
+    async def scenario(client):
+        preview = await _reconcile_preview(client)
+        handle = await _reconcile_start(client, preview["plan_id"])
+        final = await _until_terminal(client, handle["run_id"])
+        return preview, final
+
+    preview, final = _session(server, scenario)
+
+    assert (final["state"], final["error_code"]) == ("completed", None)
+    summary = final["receipt"]["notes"]["summary"]
+    assert summary["plan_id"] == preview["plan_id"]
+    assert summary["semantic_unit_parents_refreshed"] == len(rels)
+    assert held_during_scan and not any(held_during_scan)
+    assert memory_refs.ReferenceIndex(vault).available()
+    # The rebuild before the units is the run's reference repair, as the drift check would report it.
+    assert summary["references_refreshed"] == 1
 
 
 def test_the_wide_boundary_switch_makes_a_reconcile_job_hold_the_boundary_for_its_run(

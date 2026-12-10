@@ -159,8 +159,8 @@ and never by you. A link that no provider row covers saves the link and the pers
 
 1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
 2. Give the person the reply's link. A personal server's link opens in any browser. On Evermatter
-   Cloud the link opens while the person is signed in: if it asks for sign-in, they sign in and
-   open it again.
+   Cloud the link opens while the person is signed in: if it asks for sign-in, they sign in, and
+   only if the download does not start do they open the link again.
 3. When the reply carries no link, run its `next_step` command (CLI only), which keeps the file
    only when its size and SHA-256 match.
 4. Before you say the file is back, compare its size and SHA-256 with the reply.
