@@ -1762,6 +1762,8 @@ def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_releas
         assert refused.value.details["committed"] is False
         assert refused.value.details["status"] == "retryable"
         assert refused.value.details["withheld"] == {"state": "unavailable", "reason": "terminal_read_not_taken"}
+        # Nothing is left to save, so the answer keeps no input that a resend could never settle.
+        assert "kept" not in error_dict(refused.value)
     else:
         assert refused.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
         assert refused.value.details["withheld"] == {"state": "unavailable", "reason": "terminal_filter_failed"}

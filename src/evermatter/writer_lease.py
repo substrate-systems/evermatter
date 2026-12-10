@@ -10860,7 +10860,7 @@ def _worker_write_reply(
     def unavailable_reason(failure):
         return failure.reason if isinstance(failure, TerminalReadUnavailable) else None
 
-    def withheld(failure, *, committed, advisory_ref=None, canonical_request_id=request_id):
+    def withheld(failure, *, committed, advisory_ref=None, canonical_request_id=request_id, keeps_input=True):
         reason = (
             failure.reason
             if isinstance(failure, TerminalReadUnavailable)
@@ -10899,6 +10899,10 @@ def _worker_write_reply(
             # The store could not release the refusal and nothing committed: a retry is safe.
             refusal = store_connection.busy("the store could not release this write's reply; nothing was saved")
             refusal.details.update(details)
+            if not keeps_input:
+                # A leaf that wrote nothing leaves no input to save, and a resend of it writes nothing, so a kept
+                # row would never settle (`write_intake_kept._keep_exit`). Off the details, like `store_admission`.
+                refusal.keeps_input = False
             raise refusal from None
         raise OpError(
             "MUTATION_ACKNOWLEDGEMENT_PENDING", "the store could not release this write's outcome",
@@ -10977,7 +10981,7 @@ def _worker_write_reply(
             # budget cut keeps the content-free pending answer: a raised fault may carry page text.
             committed = None
         return withheld(failure, committed=committed, advisory_ref=terminal.advisory_ref,
-                        canonical_request_id=terminal.canonical_request_id)
+                        canonical_request_id=terminal.canonical_request_id, keeps_input=committed is not False)
     finally:
         if deferred is not None and deferred.key is not None and advised is not None:
             # The outcome lives in the state directory, not in the store, so the attach needs no

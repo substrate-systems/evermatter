@@ -356,15 +356,8 @@ def request_rebuild(vault_root: Path) -> bool:
         _REBUILDS_IN_FLIGHT.add(key)
 
     def _run() -> None:
-        from . import foreground_priority
-
         try:
-            index = ReferenceIndex(Path(vault_root))
-            # A reader's thread holds no writer lease, so it takes no vault boundary: the publish
-            # instead skips when a writer rebuilt the sidecar during the scan.
-            rows = index.scan_if_unavailable(between=foreground_priority.yield_to_foreground)
-            if rows is not None:
-                index.publish_if_unavailable(rows)
+            ReferenceIndex(Path(vault_root)).rebuild_all()
         except Exception:  # noqa: BLE001 - best effort; the next reader retries
             log.warning("background reference sidecar rebuild failed", exc_info=True)
         finally:

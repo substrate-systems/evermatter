@@ -237,6 +237,7 @@ When the terminal filter of a committed store-mode save cannot run, the reply SH
 
 - **WHEN** a save's outcome states that it committed nothing and the store cannot release its reply
 - **THEN** the save answers the retryable `COLLECTION_STORE_BUSY` with `committed: false`, the request id and the withheld mark
+- **AND** a save whose leaf wrote nothing keeps no input, because a resend of it writes nothing
 
 ### Requirement: Advice That Cannot Run Is Marked, Never Dropped
 
