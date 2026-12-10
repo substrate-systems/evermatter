@@ -1100,6 +1100,9 @@ def recover_full_receipt_graph_epoch(vault_root: Path, *, build: bool = True) ->
                 continue
             break
         return graph_sync.status(root)["state"] == "current"
+    except graph_sync.GraphRowsInStore:
+        # Not a failure, so no traceback on each drain: the receipts and the epoch stay for a rollback.
+        return False
     except Exception:  # noqa: BLE001 - durable receipt remains the retry authority
         log.warning("deferred full-index graph recovery failed", exc_info=True)
         return False
