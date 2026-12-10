@@ -1488,8 +1488,10 @@ def unsettled(conn: sqlite3.Connection, digest: str | None) -> str | None:
 # ---------------------------------------------------------------------------------------------- the owner's view
 
 #: A claim that names nothing: no key of its authored target answers to a stored item or a retired name.
+#: Binaries' companion candidates are structural, so a missing optional companion gives the owner no repair.
 _NAMES_NOTHING = (
-    "SELECT c.stater, c.target FROM sensitivity_claims c GROUP BY c.stater, c.reverse, c.target "
+    "SELECT c.stater, c.target FROM sensitivity_claims c JOIN sensitivity_items i ON i.item_id = c.stater "
+    f"WHERE i.key < '{BINARY_KEY}' OR i.key >= '{BINARY_KEY[:-1]}0' GROUP BY c.stater, c.reverse, c.target "
     "HAVING NOT MAX(EXISTS(SELECT 1 FROM sensitivity_names n WHERE n.lookup_key = c.lookup_key) "
     f"OR EXISTS(SELECT 1 FROM {RETIRED} r WHERE r.lookup_key = c.lookup_key))"
 )
