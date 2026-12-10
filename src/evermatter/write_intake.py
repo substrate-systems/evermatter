@@ -6,9 +6,12 @@ serving HTTP process an eligible save is accepted instead: its arguments go to
 ``.write-intake.sqlite`` in the vault's state directory and the caller gets a
 ``queued`` receipt. One drainer thread applies the queued saves, through
 ``writer_lease.invoke_command``, as the principal that sent each one, so every
-ordinary check still runs. Logins take turns: each login's saves apply in
-acceptance order, and one login's backlog delays another login's save by at
-most one save (`_claim_head`).
+ordinary check still runs. A login's saves apply in acceptance order. With the
+receipt-scope index ready, a login's oldest open save waits for at most one
+claim per other login once it is due and unheld. An append or create can pass
+earlier saves of other logins only while all those saves are appends. Until the
+index is ready, the drainer uses acceptance order across all logins
+(`_claim_head`, `_held_by_order`).
 
 Exactly once: the drainer replays a save under its own explicit identity,
 ``intake:<id>``, which the idempotency store keeps for 24 hours. Before the
@@ -3813,7 +3816,10 @@ def _journal_queued(admission: Admission, intake_id: str, reason: str, started: 
 
 
 def _position(conn: sqlite3.Connection, seq: int, scopes: write_intake_access.Scopes) -> int | None:
-    """The open saves the reader can see that arrived up to `seq`. Logins take turns, so it bounds the wait."""
+    """Count visible open saves in arrival order up to and including this save.
+
+    Later saves from other logins can run first.
+    """
     if scopes is None:
         return conn.execute(
             "SELECT COUNT(*) FROM intake WHERE state IN (?, ?) AND seq <= ?", (*_OPEN_STATES, seq)
