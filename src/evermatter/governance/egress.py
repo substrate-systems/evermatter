@@ -1239,7 +1239,7 @@ def direct_text_references_verdict(
         if not content_permits(root, target, who):
             return TEXT_REFUSED
         targets.append(target)
-    if _file_policy_empty(root, policy):
+    if _file_policy_empty(root, policy, principal=who):
         return TEXT_RELEASED
     if policy.blocked or not who.resolved:
         _record_blocked_outcome(who.audience_id)
@@ -2454,12 +2454,26 @@ def name_lookup_required(vault_root: Path) -> bool:
     return not _file_policy_empty(root, policy_module.load(root))
 
 
-def _file_policy_empty(vault_root: Path, policy: Policy, *, rel_path: str | None = None) -> bool:
+def _file_policy_empty(
+    vault_root: Path,
+    policy: Policy,
+    *,
+    rel_path: str | None = None,
+    principal: RequestPrincipal | None = None,
+) -> bool:
     from ..collection_store import ownership
 
     if rel_path is not None:
         return policy.empty and ownership.owned(vault_root, rel_path) is None
-    return policy_empty_without_writer(vault_root, policy) and ownership.routes_no_path(vault_root)
+    if not policy.empty:
+        return False
+    # The AND of the per-path answers above, which a bound writer does not change: a store that routes no path
+    # leaves each one the empty-policy answer. Under a bound writer a caller that RAW or a connector ceiling
+    # restricts keeps the gate, as it always has, so only an unrestricted caller's answers change. `principal` is
+    # the caller being decided, which can differ from the request's own, as for a context provider.
+    if bound_writer(vault_root) is not None and caller_restricted(vault_root, principal=principal):
+        return False
+    return ownership.routes_no_path(vault_root)
 
 
 #: How a command's store-owned pages share one store request (`collection_store.preview.Batch`). A call that
@@ -3026,7 +3040,7 @@ def _visible_candidates(
     )
     policy = policy_module.load(vault_root)
     who = principal if principal is not None else effective_principal()
-    if _file_policy_empty(vault_root, policy):
+    if _file_policy_empty(vault_root, policy, principal=who):
         return tuple(path for path in candidates if content_permits(vault_root, path, who))
     if policy.blocked or not who.resolved:
         return ()
@@ -3677,7 +3691,7 @@ def pool_limit(limit: int) -> int:
     return limit + min(max(limit, 1), _OVERFETCH_CAP)
 
 
-def gate_state(vault_root: Path) -> tuple[Policy, bool]:
+def gate_state(vault_root: Path, *, principal: RequestPrincipal | None = None) -> tuple[Policy, bool]:
     """`(policy, needs_overfetch)` — the cheap pre-`find()` probe.
 
     On an ungoverned vault this performs only a bounded set of policy-marker,
@@ -3685,7 +3699,7 @@ def gate_state(vault_root: Path) -> tuple[Policy, bool]:
     empty-policy fast path genuinely fast.
     """
     policy = policy_module.load(Path(vault_root))
-    return policy, (not _file_policy_empty(vault_root, policy)
+    return policy, (not _file_policy_empty(vault_root, policy, principal=principal)
                     or bool(lifecycle.tombstoned_paths(vault_root)))
 
 
@@ -3755,7 +3769,7 @@ def pointer_release(
     def floored(path: str) -> bool:
         return lifecycle.is_tombstoned_in(tombstones, path) or not content_permits(vault_root, path, who)
 
-    if _file_policy_empty(vault_root, policy):
+    if _file_policy_empty(vault_root, policy, principal=who):
         return lambda path, _pin: not floored(path)
     if policy.blocked or not who.resolved:
         return lambda _path, _pin: False
@@ -3817,7 +3831,7 @@ def annotate_hits(
 
     # (1) Open fast path — no governance configured. The pool can still hold
     #     more than `limit` (a restricted caller, a tombstone): cut it here.
-    if _file_policy_empty(vault_root, policy):
+    if _file_policy_empty(vault_root, policy, principal=who):
         released = hits[:effective_limit]
         # No rule withholds a page here, so only a floor or a tombstone can refuse one.
         lost = _withhold_borrowed(released, lambda path, _pin: not floored(path))
@@ -4088,7 +4102,7 @@ def guard_graph_context(
     )
     if tombstoned:
         payload = guard_seed(payload, tombstoned)
-    if _file_policy_empty(vault_root, policy):
+    if _file_policy_empty(vault_root, policy, principal=who):
         return payload
     if policy.blocked or not who.resolved:
         _record_blocked_outcome(who.audience_id)
@@ -4185,8 +4199,8 @@ def guard_referents(
         return None
     vault_root = Path(vault_root)
     guarded = copy.deepcopy(payload)
-    policy, release_gate_active = gate_state(vault_root)
     who = principal if principal is not None else effective_principal()
+    policy, release_gate_active = gate_state(vault_root, principal=who)
     if policy.blocked or (not policy.empty and not who.resolved):
         _record_blocked_outcome(who.audience_id)
         return None
@@ -4217,7 +4231,7 @@ def guard_referents(
 
     withheld = set(release.withheld_paths) | tombstoned
     decisions: dict[str, Decision | None] = {}
-    if not _file_policy_empty(vault_root, policy):
+    if not _file_policy_empty(vault_root, policy, principal=who):
         grants_hash = _grants_hash(policy)
         declared_purpose = _declared_purpose(vault_root, who, purpose)
         candidate_paths = {
@@ -4334,8 +4348,8 @@ def quick_page_visible(
     who = principal if principal is not None else effective_principal()
     if not content_permits(vault_root, rel_path, who):
         return False
-    policy, _release_gate_active = gate_state(vault_root)
-    if _file_policy_empty(vault_root, policy):
+    policy, _release_gate_active = gate_state(vault_root, principal=who)
+    if _file_policy_empty(vault_root, policy, principal=who):
         return True
     if policy.blocked:
         return False
@@ -4442,10 +4456,10 @@ def page_release_filter(
     `quick_page_visible` answers per page, so the per-page policy reload that
     re-signs the governance tree on every call is paid once, not per page."""
     root = Path(vault_root)
-    policy, _release_gate_active = gate_state(root)
     who = principal if principal is not None else effective_principal()
+    policy, _release_gate_active = gate_state(root, principal=who)
     memo: dict[tuple, Decision | None] = {}
-    if _file_policy_empty(root, policy):
+    if _file_policy_empty(root, policy, principal=who):
         tombstones = lifecycle.tombstoned_paths(root)
         if (not tombstones and pages is not None and not any(map(raw_protection.marked, pages))
                 and connector_boundary.unrestricted(root, who)):
@@ -4646,7 +4660,7 @@ def _packet_release(
         policy=policy,
         who=who,
         record=record,
-        policy_decides=not _file_policy_empty(vault_root, policy),
+        policy_decides=not _file_policy_empty(vault_root, policy, principal=who),
         tombstoned=tombstoned,
         withheld=withheld,
         prose_resolved=prose_resolved,
@@ -4772,8 +4786,8 @@ def classify_units(
     is receipted only if the served packet names it.
     """
     root = Path(vault_root)
-    policy, release_gate_active = gate_state(root)
     who = principal if principal is not None else effective_principal()
+    policy, release_gate_active = gate_state(root, principal=who)
     if policy.blocked or (not policy.empty and not who.resolved):
         return [UNIT_WITHHELD_SILENTLY] * len(units)
     ctx = _packet_release(
@@ -4804,12 +4818,12 @@ def page_text_bounds(
     receipted: a page is released only when the served packet names it.
     """
     root = Path(vault_root)
-    policy, _release_gate_active = gate_state(root)
     who = principal if principal is not None else effective_principal()
+    policy, _release_gate_active = gate_state(root, principal=who)
     wanted = sorted(set(paths))
     if policy.blocked or (not policy.empty and not who.resolved):
         return dict.fromkeys(wanted, page_text_bound(LEVEL_NONE))
-    if _file_policy_empty(root, policy):
+    if _file_policy_empty(root, policy, principal=who):
         return dict.fromkeys(wanted, page_text_bound(LEVEL_FULL))
     ctx = _PacketRelease(
         vault_root=root, policy=policy, who=who, record="withheld", policy_decides=True,
@@ -4860,8 +4874,8 @@ def guard_working_set(
         return None
     vault_root = Path(vault_root)
     guarded = copy.deepcopy(packet)
-    policy, release_gate_active = gate_state(vault_root)
     who = principal if principal is not None else effective_principal()
+    policy, release_gate_active = gate_state(vault_root, principal=who)
     if policy.blocked or (not policy.empty and not who.resolved):
         _record_blocked_outcome(who.audience_id)
         return None
@@ -5912,8 +5926,8 @@ def guard_view_response(
     from .. import context_views
 
     vault_root = Path(vault_root)
-    policy, release_gate_active = gate_state(vault_root)
     who = principal if principal is not None else effective_principal()
+    policy, release_gate_active = gate_state(vault_root, principal=who)
     target = context_views.parse_view_ref(str(response.get("ref") or ""))
     brief = target is not None and target.kind == context_views.VIEW_BRIEF
     if policy.blocked or (not policy.empty and not who.resolved):
@@ -6251,7 +6265,7 @@ def projects_origin(vault_root: Path, policy: Policy, principal: RequestPrincipa
     With no configured audience nothing is projected, and nothing is ever
     withheld from the owner, so the owner reads every page as written.
     """
-    return not _file_policy_empty(vault_root, policy) and not (
+    return not _file_policy_empty(vault_root, policy, principal=principal) and not (
         principal.resolved and principal.audience_id == OWNER_AUDIENCE
     )
 
@@ -8356,7 +8370,7 @@ def annotate_dataset(
     if not content_permits(vault_root, rel_path, who):
         return None
     policy = policy_module.load(vault_root)
-    if _file_policy_empty(vault_root, policy):
+    if _file_policy_empty(vault_root, policy, principal=who):
         return dict(payload)
     who = principal if principal is not None else effective_principal()
     rel_path = str(payload.get("path") or "")
@@ -8540,7 +8554,7 @@ def release_strip_resolver(
     policy = policy_module.load(vault_root)
     who = principal if principal is not None else effective_principal()
     # An open vault has no release plane to strip under, and a pack asks this for every page it holds.
-    if policy.blocked or not who.resolved or _file_policy_empty(vault_root, policy):
+    if policy.blocked or not who.resolved or _file_policy_empty(vault_root, policy, principal=who):
         return lambda _rel_path: ()
     declared_purpose = _declared_purpose(vault_root, who, purpose)
     grants_hash = _grants_hash(policy)
@@ -8937,7 +8951,7 @@ class _ArtifactReferenceGate:
     def _policy_empty(self) -> bool:
         # One request decides under one policy and one bound writer.
         if self._ungoverned is None:
-            self._ungoverned = _file_policy_empty(self.vault_root, self.policy)
+            self._ungoverned = _file_policy_empty(self.vault_root, self.policy, principal=self.who)
         return self._ungoverned
 
     def _ensure_index(self) -> None:
@@ -9331,7 +9345,7 @@ def release_walk_filter(
     whole_release = read_page is None and tombstones is None
     if tombstones is None:
         tombstones = lifecycle.tombstoned_paths(vault_root)
-    if _file_policy_empty(vault_root, policy) and not tombstones:
+    if _file_policy_empty(vault_root, policy, principal=principal) and not tombstones:
         who = principal if principal is not None else effective_principal()
         if unrestricted_content_access(vault_root, who):
             return None
@@ -9948,7 +9962,7 @@ def owner_only_aggregate(
     if raw_protection.is_owner(who) and unrestricted_content_access(vault_root, who):
         return None
     if connector_boundary.unrestricted(vault_root, who) and raw_admitted and _file_policy_empty(
-        vault_root, policy_module.load(Path(vault_root))
+        vault_root, policy_module.load(Path(vault_root)), principal=who
     ):
         return None
     return {"available": False, "reason": AUDIENCE_RESTRICTED}

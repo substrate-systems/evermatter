@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -2745,6 +2746,37 @@ def test_a_guests_referents_count_as_if_the_marked_entity_were_absent(tmp_path: 
     assert local["referents"]["reasons"]["type_mismatch"] == 2, local
     guest = [_call(vaults[variant], _principal("external"), "ask_memory", **query) for variant in vaults]
     assert guest[0]["referents"] == guest[1]["referents"]
+
+
+
+def test_the_owner_keeps_referent_counts_while_the_service_binds_its_store_writer(
+    tmp_path: Path, vault_backend: str
+) -> None:
+    """A store-mode service binds its store writer for every read. On a vault with no policy that kept the release
+    gate active, so the owner's referents lost the counts that explain an answer."""
+
+    def entity(entity_type: str, title: str) -> str:
+        return (
+            f"---\ntype: entity\nentity_type: {entity_type}\ntitle: {title}\nstatus: active\n"
+            f"---\n# {title}\n\n{title} entity page.\n"
+        )
+
+    vault = _materialize(tmp_path / "vault", {
+        **_filler(),
+        f"{KB}/Entities/People/jane-zephyr.md": entity("person", "Jane Zephyr"),
+        f"{KB}/Entities/Organizations/acme.md": entity("organization", "Acme Corp"),
+        f"{KB}/Entities/Organizations/zephyr-holdings.md": entity("organization", "Zephyr Holdings"),
+    }, "external")
+    shutil.rmtree(vault / KB / "_Governance")
+    _reset()
+    with backend_writer(vault):
+        owner = _call_bound(vault, None, "ask_memory", query="which person is Jane Zephyr", detail="full")
+        # A guest decided inside the owner's request, as a context provider is, keeps the gate it always had.
+        with library_scope():
+            guest_gate = egress.gate_state(vault, principal=_principal("external"))[1]
+
+    assert owner["referents"]["reasons"]["type_mismatch"] == 2, owner
+    assert guest_gate is (vault_backend == "store")
 
 
 def test_a_guest_deletes_a_page_a_marked_page_links_as_if_the_linker_were_absent(
