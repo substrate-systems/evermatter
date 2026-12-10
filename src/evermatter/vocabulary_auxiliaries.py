@@ -422,8 +422,14 @@ def primary_admission(
         compiled = policy.load(root)
         boundary = connector_boundary.snapshot(root, compiled)
         denied = boundary.denied_scopes(who) if boundary is not None else frozenset()
-        if any(denied.intersection(membership.evaluate_metadata(subject, compiled)) for subject in subjects):
-            raise ValueError("WRITE_REFUSED: target is unavailable")
+        # With no denied scope, unproven classes cannot affect the primary's admission.
+        if denied:
+            try:
+                blocked = any(denied.intersection(membership.evaluate_metadata(subject, compiled)) for subject in subjects)
+            except membership.ClassesUnproven:
+                blocked = True
+            if blocked:
+                raise ValueError("WRITE_REFUSED: target is unavailable")
         current, _ = vault.read_guarded_text(root, root / primary_path)
         current_hash = _hash(current)
         if current_hash == primary_guard.expected_content_hash:
