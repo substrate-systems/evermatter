@@ -464,6 +464,7 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
     sizes: list[tuple[int, str]] = []
     mtimes: list[tuple[float, str]] = []
     total_bytes = 0
+    unreadable_files = 0
     max_depth_seen = 0
 
     skipped = None if restricted_store_read else skipped_dirs
@@ -499,9 +500,11 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
                     if meta is not None:
                         raw = source.body(entry, max_files=CONTENT_BATCH_FILES, max_bytes=CONTENT_BATCH_BYTES)
                     else:
-                        snapshot = reserved_paths.read_generic_bytes(root, child_rel)
+                        # The walk already found this entry's physical name.
+                        snapshot = reserved_paths.read_generic_bytes(root, child_rel, physical=True)
                         raw, fst_mtime = snapshot.data, snapshot.mtime
                 except reserved_paths.ReservedPathLeafError:
+                    unreadable_files += 1
                     continue
                 fst_size = len(raw)
                 if fst_size <= CONTENT_READ_CAP:
@@ -687,5 +690,5 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
             "dirs": sorted(skipped_dirs),
             "oversized_files": oversized,
         },
-        "warnings": [],
+        "warnings": ["Some files could not be read. The overview is partial."] if unreadable_files else [],
     }

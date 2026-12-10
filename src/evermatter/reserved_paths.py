@@ -1899,8 +1899,8 @@ def _physical_leaf_candidates(
     filesystem: held_fs.HeldFilesystem,
     parent: held_fs.HeldDirectory,
     leaf: str,
-) -> tuple[str, ...]:
-    """Every physical file name under `parent` whose NFKC form is `leaf`.
+) -> tuple[held_fs.SagaRecord, ...]:
+    """Every stable child under `parent` whose NFKC form is `leaf`.
 
     A byte-exact filesystem (Linux ext4) stores a macOS-origin NFD name and its
     NFKC form as different names, so the exact logical spelling and the actual
@@ -1926,11 +1926,7 @@ def _physical_leaf_candidates(
     if not children.ok:
         code = children.error.code if children.error is not None else "IO_REFUSED"
         raise ReservedPathLeafError(code)
-    return tuple(
-        record.relative_path
-        for record in children.require()
-        if record.identity.kind == "file"
-    )
+    return children.require()
 
 
 def resolve_physical_relative(
@@ -1987,7 +1983,10 @@ def resolve_physical_relative(
                     raise ReservedPathLeafError("MISSING")
                 if len(matches) > 1:
                     raise ReservedPathLeafError("AMBIGUOUS_PATH")
-                physical_leaf = matches[0]
+                # A directory occupies its spelling too. Never redirect a request for it to an equivalent file.
+                if matches[0].identity.kind != "file":
+                    raise ReservedPathLeafError("MISSING")
+                physical_leaf = matches[0].relative_path
                 return (
                     physical_leaf
                     if parent_path in ("", ".")
@@ -3115,6 +3114,7 @@ def _list_candidate_records(
     checkpoint: request_budget.ReadCheckpoint | None = None,
     leave_out: Callable[[str], bool] | None = None,
     entry_changed: Callable[[str, str], None] | None = None,
+    entry_failed: Callable[[str, str, str], None] | None = None,
 ) -> tuple[held_fs.SagaRecord, ...]:
     """Walk safe ordinary children without following or exposing aliases.
 
@@ -3222,6 +3222,10 @@ def _list_candidate_records(
                 code = retained.error.code if retained.error is not None else "IO_REFUSED"
                 if tolerate_change and code == "MISSING":
                     entry_changed(relative, "directory")  # the folder left since the listing, perhaps under another name
+                    continue
+                if entry_failed is not None and not require_complete and code in {"IO_REFUSED", "MISSING"}:
+                    records.pop()
+                    entry_failed(relative, "directory", code)
                     continue
                 raise ReservedPathLeafError(code)
             with retained.require() as child_directory:
@@ -3545,7 +3549,7 @@ def _iter_generic_tree_held(
                     identities=identities,
                     require_complete=require_complete,
                     recursive=recursive, descend=descend, checkpoint=checkpoint, leave_out=leave_out,
-                    entry_changed=entry_changed,
+                    entry_changed=entry_changed, entry_failed=entry_failed,
                 )
             else:
                 enumerated = filesystem.children(

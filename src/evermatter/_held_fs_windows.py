@@ -1179,7 +1179,7 @@ class WindowsHeldFilesystem(HeldFilesystem):
                     handle = _open_relative(
                         _native(checked.descriptor),
                         name,
-                        FILE_LIST_DIRECTORY | FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                        FILE_READ_ATTRIBUTES,
                         FILE_SYNCHRONOUS_IO_NONALERT,
                         FILE_OPEN,
                     )

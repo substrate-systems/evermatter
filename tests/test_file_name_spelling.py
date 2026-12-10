@@ -90,6 +90,33 @@ def test_a_folder_lists_a_note_named_with_fullwidth_brackets(vault: Path) -> Non
     assert SEED_PAGE in names
 
 
+def test_an_edit_refuses_a_directory_path_beside_an_equivalent_page_name(vault: Path) -> None:
+    rel = _copy_page_as(vault, INSIGHTS, FULLWIDTH_BRACKETS)
+    folder = f"{INSIGHTS}/{unicodedata.normalize('NFKC', FULLWIDTH_BRACKETS)}"
+    (vault / folder).mkdir()
+    before = (vault / rel).read_bytes()
+
+    with pytest.raises(ValueError, match="NOT_FOUND"):
+        commands.op_edit_memory(vault, path=folder, why="add a follow-up", operation={
+            "kind": "edit_section", "heading": "Follow-up", "new_string": "Another finding.", "create_missing": True,
+        })
+
+    assert (vault / rel).read_bytes() == before
+
+
+def test_browse_overview_measures_each_page_using_its_listed_name(vault: Path) -> None:
+    folder = f"{INSIGHTS}/Archive"
+    (vault / folder).mkdir()
+    spellings = (FULLWIDTH_BRACKETS, unicodedata.normalize("NFKC", FULLWIDTH_BRACKETS))
+    for name, size in zip(spellings, (24, 72), strict=True):
+        (vault / folder / name).write_bytes(b"Content " * (size // 8))
+
+    reply = commands.op_browse_memory(vault, path=folder)
+
+    assert reply["totals"]["markdown"] == 2
+    assert {row["path"]: row["bytes"] for row in reply["largest"]} == dict(zip(spellings, (24, 72), strict=True))
+
+
 def test_a_decomposed_name_takes_a_write_at_the_path_that_read_returned(vault: Path) -> None:
     rel = _decomposed_page(vault)
     composed_rel = unicodedata.normalize("NFC", rel)

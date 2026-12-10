@@ -133,6 +133,28 @@ def test_a_cursor_from_another_listing_is_refused(vault: Path) -> None:
         commands.op_browse_memory(vault, path="Knowledge Base/Notes", mode="list", cursor=cursor)
 
 
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="requires POSIX read permissions")
+@pytest.mark.parametrize("recursive", [False, True])
+def test_an_unreadable_directory_does_not_hide_its_readable_siblings(vault: Path, recursive: bool) -> None:
+    from evermatter.governance.principal import library_scope
+
+    _write_notes(vault, ["open"])
+    locked = vault / _BULK / "locked"
+    locked.mkdir()
+    # Establish the identity catalogue before changing the child's read permissions.
+    with library_scope():
+        commands.op_browse_memory(vault, path=_BULK, mode="list")
+    locked.chmod(0)
+    try:
+        with library_scope():
+            result = commands.op_browse_memory(vault, path=_BULK, mode="list", recursive=recursive)
+    finally:
+        locked.chmod(0o700)
+
+    assert _paths(result) == [f"{_BULK}/open.md"]
+    assert [entry["name"] for entry in result["diagnostics"]["skipped_entries"]] == [locked.name]
+
+
 def test_withheld_entries_neither_shorten_a_page_nor_appear_in_a_cursor(vault: Path) -> None:
     _write_notes(vault, ["a-open", "b-secret", "c-open", "d-secret", "e-open", "f-open", "g-secret", "h-open"])
     governance = vault / "Knowledge Base" / "_Governance"
