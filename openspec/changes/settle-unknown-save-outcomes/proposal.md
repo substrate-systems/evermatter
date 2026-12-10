@@ -1,50 +1,51 @@
 ## Why
 
-A save should land, or the person should hear in the same reply that it did not and why. Recent fixes made most outcomes definite. A retained refusal now ends a queued save failed, and a commit whose reply was lost now ends applied. Three gaps stay where the same call is sent again.
+A save should land, or the person should hear in the same reply that it did not and why. Recent fixes made most outcomes definite. A retained refusal now ends a queued save failed, and a commit whose reply was lost now ends applied. A save whose effect is unknown still has no way out that the agent can take.
 
-- A later sign-in of the same client that sends an identical call is told only that an identical save was already sent. This happens whether the earlier save is queued, applied, refused or unknown. The next step names local commands that a person in a chat cannot run.
-- A save that gave up with no effect holds the identical call of every other sign-in until the owner dismisses it.
-- A save whose effect is unknown holds the identical call for good. Its intake row keeps an unbounded retry deadline. For an interactive save or an open receipt, the idempotency claim of the call's own identity also answers "outcome unknown" to every later call. The notice tells the agent to send the save again if it did not land, but that call cannot run.
-
-A later sign-in already hears of an earlier sign-in's failed saves through the save notice. This change covers the reply to the identical call itself, and the saves that are open, applied or unknown.
+- The identical call of a save with an unknown effect never runs again. Its intake row keeps an unbounded retry deadline. For an interactive save or an open receipt, the idempotency claim also answers "outcome unknown" to every later call. The notice tells the agent to send the save again if it did not land, but that call cannot run.
+- A save that did land closes only through the person. The agent prepares a dismissal or a settlement, and the person confirms it. Until then, every reply names the save as not confirmed. A Cloud cell cannot close it at all while its person parts are off.
+- The notice tells the agent to send an unknown save again when its target lacks it. When a later save changed that target, the resend can overwrite the newer value.
+- A later sign-in of the same client that sends an identical call hears only that an identical save was already sent. This happens whether the earlier save is queued, applied, refused or unknown. The next step names local commands that a person in a chat cannot run.
 
 ## What Changes
 
-- Hold an identical call of a save with an unknown effect for a bounded time: the save's own retry window or a configured hold, whichever is longer. After the hold, the identical call runs as a new save. The same bound ends the idempotency claim of a save that the intake or the kept-save seam records.
-- Answer an identical call from another sign-in by the earlier save's state. An open save runs nothing, and the reply says that it is on its way. An applied save runs nothing, and the reply says that it is saved. A refused save, a save that gave up with no effect and an unknown save after its hold let the call run as a new save. The reply never carries the earlier sign-in's reference or arguments.
-- Settle more unknown saves by evidence. A queued save that ends unknown takes the target check, as a kept save already does. A save that settles through an earlier claim is settled when that claim records a definite outcome, by a resend or by the sweep.
-- Close an unknown save when its own call runs again and applies. When the save adds content, that reply tells the agent once to check for a second copy.
-- Give the agent one plain next step for an unknown save: read its target once, and send the same save again if it is missing. No reply asks the person to settle it by default. No first sentence names a command or an error code.
+- An unknown outcome holds no identical call once an intake row records it. The call runs as a new save and closes the unknown save when it applies. The idempotency claim of the call's own identity ends only where an intake row records the outcome.
+- A later save of the same scope to an unknown save's target stops its resend. The identical call runs nothing, and the line tells the agent to read the target and tell the person what it holds.
+- The agent closes a save that it found by reading the target. Its `landed` settlement completes at once, writes nothing and needs no person, on a personal install and on a Cloud cell. A `not_landed` settlement and a dismissal still need the person.
+- Evidence settles more unknown saves: the target check when a queued replay ends unknown, and the earlier claim of an open receipt. Queued unknown saves that an earlier release left get the same check and a record of their call.
+- Another sign-in's identical call is answered by the earlier save's state, without its reference or arguments. A queued save whose login has ended ends refused, and the call runs.
+- An unknown save gets one next step: read the target once, settle it as landed if it is there, or send the same call again. A reply that runs nothing puts the read first and carries no wait and no retry of the same call. No first sentence names a command or an error code.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `busy-write-intake`: an unknown save holds its identical call for a bounded time, another sign-in of the same client hears the earlier save's state, more unknown saves settle by evidence, and an unknown save closes when its own call lands.
+- `busy-write-intake`: an unknown save no longer holds its identical call, a later save to its target stops its resend, the agent settles a save that it found, more unknown saves settle by evidence, and another sign-in hears the earlier save's state.
 
 ## Reversal
 
-This change replaces these earlier rules within the bounds above.
+This change replaces these earlier rules.
 
-- `scope-queued-write-receipts`: an unknown effect keeps its execution claim until the outcome is proved, and a newly signed-in client learns nothing of the earlier save's outcome.
-- `unify-durable-write-receipts`, "A resend of a save that gave up with its effect proved queues it again": a resend of any other failed save returns its failed receipt and runs no write. This stays true for the login that sent it, within its retry window or its hold.
-- `keep-every-write-attempt`, decision 12: no agent sends an unknown save again, and the person settles it. The person can still settle or dismiss it, but that is no longer the default next step.
-- `name-every-failed-save`: a not-confirmed save never clears when its own call lands, and a not-confirmed kept save tells the agent to have the person settle it.
+- `scope-queued-write-receipts`: an unknown effect keeps its execution claim until the outcome is proved, and a newly signed-in client learns nothing of the earlier save's state.
+- `unify-durable-write-receipts`, "A resend of a save that gave up with its effect proved queues it again": a resend of any other failed save returns its failed receipt and runs no write. This stays true for a definite refusal within its retry window.
+- `keep-every-write-attempt`, decisions 12 and 19: only the person settles an unknown save, and a Cloud row with an unknown outcome stays listed until the person acts.
+- `name-every-failed-save`: a not-confirmed save never clears when its own call lands, a failed queued save takes a dismissal only, and a queued save that landed waits for the person's dismissal.
 
-The reason is the applied case. An identical call to a save that is proven applied already runs again once its retry window ends. An unbounded hold on an unknown save prevents no duplicate that the applied case prevents. It only blocks the resend that the agent is told to send.
+Decision 12 refused the agent any action that could duplicate a write. A `landed` settlement runs nothing, so it cannot. The resend that this change lets run is the one that the notice already asks for. It now follows a read, it stops where a later save wrote the target, and a version guard refuses an edit whose target changed since the call was made.
 
-A save that is proven applied still never runs again within its retry window. A save with an unknown effect never runs again within its hold.
+The applied case shows what a hold costs. An identical call to a save that is proven applied runs again once its retry window ends. An unknown save has no result to replay, so a hold only blocks the resend that the agent sends after it reads the target.
 
 ## Disclosure
 
-An identical call from another sign-in now learns the earlier save's state. It learns the stored outcome of an applied save only under the basis that already lets the notice name an earlier sign-in's failures: the same client registration and `write_intake._stored_details_admitted`. The reply never carries the earlier reference or the stored arguments. The caller sent the same arguments, so it learns nothing new about them. A held reply says when the hold ends, which tells the caller roughly when the earlier outcome was recorded.
+An identical call from another sign-in now learns the earlier save's state. It learns the stored outcome of an applied save only on the basis that already lets the notice name an earlier sign-in's failures: the same client registration and `write_intake._stored_details_admitted`. The reply never carries the earlier reference or the stored arguments. The caller sent the same arguments, so it learns nothing new about them. A `landed` settlement reaches only a save that the caller can already prepare to dismiss.
 
 ## Impact
 
-- `write_intake.py`: the hold, the answer by state, the target check when a replay ends unknown, the claim read on a resend, a check before a give-up queues again, and the reply text.
-- `writer_lease.py`: the same identity's next call ends the unknown claim of a save that the intake or the kept-save seam records, once its hold ends. Within the hold, the refusal says when. Every other mutation keeps a fail-closed unknown claim.
-- `write_intake_sweep.py`: one bounded step reads the claims of unknown saves that settle through an earlier claim.
-- `write_intake_kept.py`, `write_intake_notice.py` and `write_intake_settle.py`: an unknown queued save records its call digest and closes when that call lands, and the not-confirmed line names one next step.
-- The intake keeps its tables and its projection triggers. One partial index is created with the first unknown save that settles through an earlier claim.
-- The setting `EVERMATTER_UNCONFIRMED_SAVE_HOLD_SECONDS` sets the configured hold. The default is 600 seconds.
-- This change archives after `scope-queued-write-receipts`, `unify-durable-write-receipts` and `name-every-failed-save`, because it modifies requirements that those changes add or modify.
+- `write_intake.py`: an unknown row is no claim unless a later save marked it; the answer by state, with a login check for a queued save; a check before a give-up queues again; the target check when a replay ends unknown; the claim read on a resend; and the reply text, the `unsettled_writes` entry included.
+- `writer_lease.py`: an unknown claim ends on the next identical call only where an intake row records its outcome, and a dismissal ends the claim that its row names. The fail-closed text leads with the read. Every other mutation keeps a fail-closed unknown claim.
+- `write_intake_kept.py`: the seam records the call's claim key on an unknown row. The later-save mark, the call digest and the close by the same call cover unknown rows.
+- `write_intake_settle.py` and `public_tools.py`: a `landed` settlement of an unknown save completes at once, on Cloud too. The tool surface contract is regenerated.
+- `write_intake_sweep.py`: one bounded step reads the claims of unknown saves that settle through an earlier claim, and one bounded step brings an earlier release's unknown saves up to date.
+- `write_intake_notice.py`, `agent_refusal.py` and `cli_ops.py`: one next step for an unknown save, and no retry in a reply that runs nothing.
+- The intake keeps its tables and its projection triggers. One partial index is created with the first unknown save that settles through an earlier claim. No setting is added.
+- This change archives after `scope-queued-write-receipts`, `unify-durable-write-receipts`, `name-every-failed-save` and `keep-every-write-attempt`, because it modifies requirements that those changes add or modify. Task 6.6 of `keep-every-write-attempt` names the Cloud wording that this change replaces.
