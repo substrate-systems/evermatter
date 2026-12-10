@@ -35,7 +35,7 @@ READ_STATUS=@@READ_STATUS@@
 say() { printf '%s\n' "$1"; }
 # A POSIX shell has no JSON parser, so sed reads one field whose shape the server fixes: its own sentence
 # leads the JSON body, and `outcome_sentence` keeps `"` and `\` out of it.
-outcome() { sed -n 's/^{"outcome":"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -n 1; }
+outcome() { sed -n @@OUTCOME_FIELD@@ "$1" 2>/dev/null | head -n 1; }
 diag() { printf 'diagnostics: %s\n' "$(head -c 4000 "$1" 2>/dev/null)"; }
 # A saved file's diagnostics line holds only its answer's `diagnostics` object: the status and where the file is cited
 # from. As in `outcome`, no JSON parser is sure to exist here, so sed reads the one object whose flat shape the server
@@ -105,7 +105,8 @@ if [ "$s" -le "$ONE" ]; then
   m=$(outcome "$D/r")
   # The status is the exit signal: 201 is a committed save; 202 holds or keeps the file without one.
   case ${c%% *} in
-    201) say "$m"; saved "$D/r"; rm -rf "$D"; exit 0 ;;
+    201) if [ -n "$m" ]; then say "$m"; saved "$D/r"; rm -rf "$D"; exit 0; fi
+         say "$SENT_UNKNOWN"; say "$READ_STATUS" ;;
     401) say "${m:-$SENT_SPENT}"; say "$READ_STATUS" ;;
     2*) say "${m:-$SENT_UNKNOWN}"; say "$READ_STATUS" ;;
     *) if [ -n "$m" ]; then say "$m"; elif [ "${c##* }" = 0 ]; then say "$SENT_REFUSED"; else
@@ -123,8 +124,8 @@ if [ -f "$D/state" ]; then
 else
   # Only parts hash the file. The session names its digest at open and the server checks the joined parts
   # against it, so a file that changed between resumed runs fails instead of saving a spliced copy.
-  h=$(sha256sum "$f" 2>/dev/null | cut -d ' ' -f 1)
-  [ -n "$h" ] || h=$(shasum -a 256 "$f" 2>/dev/null | cut -d ' ' -f 1)
+  h=$(sha256sum <"$f" 2>/dev/null | cut -d ' ' -f 1)
+  [ -n "$h" ] || h=$(shasum -a 256 <"$f" 2>/dev/null | cut -d ' ' -f 1)
   [ -n "$h" ] || { say "$SENT_NO_DIGEST"; rm -rf "$D"; exit 1; }
   c=$(curl -s -m 60 -D "$D/o" -o "$D/c" -w '%{http_code}' -X POST -H @"$D/a" -H "Tus-Resumable: $TUS" \
     -H "Upload-Length: $s" -H "Upload-Metadata: sha256 $(printf %s "$h" | base64 | tr -d '[:space:]')" \

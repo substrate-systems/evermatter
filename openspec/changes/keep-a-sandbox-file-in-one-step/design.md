@@ -39,13 +39,13 @@ The personal line is short: `s=$(curl -fsm60 <base>/upload/sessions/sender 2>/de
 
 The sender measures the file and picks one request or parts. It keeps secrets in header files, never in arguments. Each run keeps a private folder named from a checksum of its ticket, so a rerun of the same line finds it without a digest tool. A parts send keeps its resume state there: the session location, secret, size and digest. The folder goes when the upload ends. Only a parts send hashes the file. Its session names the digest at open and the server checks the joined parts against it, so a file that changed between resumed runs fails instead of saving a spliced copy. After the last part the sender polls the session while the commit runs, for two minutes plus one poll per part, because the commit reads the whole file again; a wait that runs out says the outcome is unknown and names the status read. A one-request send reads the file once and carries no client hash; the server's hash is the receipt. One run at a time holds a lock folder that records its process id. A run that finds the lock and a live process stops with "This upload is already running; wait for it to finish." A run that finds a dead process renames the stale lock to a unique name before it takes a new one, so only one rerun wins.
 
-### A plugin hook approves exactly the lines Evermatter served
+### The client applies its shell permission policy
 
-Claude Code checks a Bash command against prefix rules, and a compound line such as the served one never matches one, so the person meets a prompt on every upload. When the personal server serves a bound line, it records the SHA-256 of the line's exact bytes with the ticket's expiry, one owner-only record per line under its state root, and prunes expired records when it writes. The Claude Code plugin's `PreToolUse` hook for `Bash` answers `permissionDecision: "allow"` only when the digest of the exact command names an unexpired record, and gives no decision for any other command. Only whole-line digests count: a digest match proves that Evermatter wrote the bytes, and a regex or template match would approve a command that no server wrote. The hook runs as a bare file, so it mirrors the state-root resolution and reads both product names; a record in either proves the same thing. The plugin and `install-hook` for Claude Code register the same hook. The Codex install does not carry it: the hook answers in Claude Code's permission-decision shape and is tested only there.
+The client applies its existing shell permission policy to `send.shell`. A local process may write files under the same operating system account as Evermatter. A command digest stored under that account cannot prove which process wrote it. The personal line checks the sender's digest before it runs.
 
 ### The HTTP status is the exit signal
 
-A bound send answers 201 only when its save committed or found the file already saved, 202 when the bytes are held but the save was refused or its outcome is uncertain, and 4xx or 5xx when nothing was kept. Every answer carries one JSON object that leads with `outcome`, which the Cloud gateway requires. The line exits 0 only on 201. `Exomem-Upload-State` stays on a session's `GET` and `HEAD`, where the parts send polls it, and leaves the one-request answer. Once a bound session's bytes are in, the header names the arrival save's verdict as the status record does: `saved`, `held`, `kept` or `unknown`. A held, kept or unknown save never reads `failed`, because the file may still be kept, and the sender prints the status-read line for each of them.
+A bound send answers 201 only when its save committed or found the file already saved, 202 when the bytes are held but the save was refused or its outcome is uncertain, and 4xx or 5xx when nothing was kept. Every answer carries one JSON object that leads with `outcome`, which the Cloud gateway requires. The line exits 0 only when a 201 carries a readable outcome. A 201 without one prints the not-confirmed sentence and the status read. `Exomem-Upload-State` stays on a session's `GET` and `HEAD`, where the parts send polls it, and leaves the one-request answer. Once a bound session's bytes are in, the header names the arrival save's verdict as the status record does: `saved`, `held`, `kept` or `unknown`. A held, kept or unknown save never reads `failed`, because the file may still be kept, and the sender prints the status-read line for each of them.
 
 ### Arrival saves run keyed and never queue
 
@@ -73,13 +73,12 @@ Measured as `len(reply["send"]["shell"])`, rendered with a 64-character base URL
 
 ## Risks
 
-- Claude Code asks before it runs a download-then-run line, because a compound line matches no prefix rule. The `PreToolUse` hook answers that refusal: it approves exactly the lines this machine's Evermatter served. Where the hook is not installed, Claude Code asks once per upload. A model may still decline to run the line; the real-model run measures it.
+- A client may ask before executing the served line. A real Claude Code session proves an approved run with its native prompt. The unattended incident runner proves the denial: the model reports that the shell did not run and the file was not kept.
 - A personal deployment behind Access that does not pass `GET /upload/sessions/*` breaks every upload. `docs/deployment.md` names the dependency.
 - Cloud exit by HTTP status rests on the gateway relaying 201 and 202 unchanged; the Cloud-client proof confirms it on a real cell.
 - A model may miscopy the Cloud line's long route token. The gateway then refuses the ticket with 401, and the line says the upload was refused as used, expired or copied wrong. The real-model run covers only the personal route: the runner has no gateway stand-in or Cloud cell.
 - Cloud ships before a real model has copied its line. Task 7.1 proves the line on a real Cloud client after release. A miscopied line fails closed: it prints a plain sentence and keeps nothing.
 - An agent shell that is neither `sh` nor `bash` is untested. The run text names `sh` or `bash`.
-- Accepted limit: a Cloud line, and a line from a personal server on another machine, have no record on the agent's machine. Claude Code still asks before it runs them. A record also misses when the service and the client resolve different state roots.
 
 ## Release gate
 

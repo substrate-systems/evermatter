@@ -10,17 +10,16 @@ This change builds on two earlier changes. `keep-originals-until-disk-full` runs
 
 ## What Changes
 
-- Keeping a file the client cannot attach is two agent steps. The agent calls `save_source` or `save_evidence` with `upload={path}`, then runs the served line exactly as given. It tells the person the first line the run prints. In Claude Code the two steps run with no prompt only where Evermatter's approval hook is installed. Elsewhere, Claude Code asks once per upload.
+- Keeping a file the client cannot attach is two agent steps. The agent calls `save_source` or `save_evidence` with `upload={path}`, then runs the served line exactly as given. It tells the person the first line the run prints. The client applies its normal shell permission policy.
 - `upload` is an object of an absolute `path` and an optional `filename`. The same field definition serves both tools. The server quotes the path into the line, so the agent fills in nothing. The kept name is the path's last segment unless `filename` names another. A path that is not absolute is refused at issue, naming the field.
 - An `upload` call runs the save's own validation before it issues anything, and the declared file stands in for `files`. A refused save never becomes a spent ticket. One spec list settles the fields `upload` cannot take as sent: the ticket carries some, and each refused field is named at issue.
 - The call issues one single-use ticket bound to the validated save and the issuing session. It counts against the per-login live-ticket limit. The send alone commits the save. The reply leads with "The file is not kept yet." The run instruction and the line sit in their own field; ticket and status details sit in a marked diagnostics part.
 - On a personal server the line fetches a sender script from `GET /upload/sessions/sender` and runs it only when its SHA-256 is the digest the server put into the line. The server fills the script with its caps and outcome sentences when it serves it. The sender measures the file. At or under the one-request cap it sends one request with the ticket. Over it, it opens one resumable session with the same ticket and sends the file in parts that resume after a cut. Only a parts send hashes the file: the server checks the joined parts against that digest, so a file that changed between resumed runs fails instead of saving a spliced copy.
 - `POST /upload/sessions` accepts the save-bound ticket with any length up to the session cap. It checks the owner's authority, the session hold quota, the allowance and disk room before it spends the ticket. Each refusal is typed and leaves the ticket usable.
-- The HTTP status is the send's exit signal: 201 when the save committed, 202 when the bytes are held but the save was refused or its outcome is uncertain, and 4xx or 5xx when nothing was kept. Every answer carries a JSON body that leads with a plain `outcome` sentence. The line exits 0 only on 201.
+- The HTTP status is the send's exit signal: 201 when the save committed, 202 when the bytes are held but the save was refused or its outcome is uncertain, and 4xx or 5xx when nothing was kept. Every answer carries a JSON body that leads with a plain `outcome` sentence. The line exits 0 only when a 201 carries a readable outcome.
 - A Source-bound send saves on arrival through the same command `save_source` runs, as an Evidence destination already saves. Arrival saves run under a key derived from the ticket and never queue. A save that committed answers "Saved <title>." even when its reply was withheld. A failed save keeps the held file redeemable until its hold expires.
 - `uploads.status` settles a withheld arrival save without writing: it reads the save's stored result by that key. A committed save reads `saved` with its receipt, a save proven not committed reads `held` with the redeem call, and anything else reads `unknown`, never `failed`. A redeem of the held file by any path marks the status `saved` once it commits.
 - The sender runs silent and prints one plain sentence for every exit. One run of an upload holds a lock in its resume folder; a second run while the first lives says so and stops, and a rerun after a dead run takes the lock over.
-- A personal server records the SHA-256 of each line it serves, with the ticket's expiry, as one owner-only file under its state root, and prunes expired records when it writes. A `PreToolUse` hook for `Bash` answers `allow` only for a command whose SHA-256 names an unexpired record. It relaxes Claude Code's permission prompt for exactly the lines Evermatter served; every other command gets no decision. The Claude Code plugin and `install-hook` for Claude Code register it. A Cloud line and a remote server's line have no local record and keep the prompt.
 - A Cloud cell keeps one inline one-request line, because its gateway has no route to serve the sender yet. The line checks the measured size against the cell's cap before any byte moves and names the gateway's own answers in plain sentences. A body that still streams past the cap is cut, and the ticket stays usable.
 
 ## Capabilities
@@ -28,7 +27,7 @@ This change builds on two earlier changes. `keep-originals-until-disk-full` runs
 ### Modified Capabilities
 
 - `attachment-source-ingestion`: `save_source` takes `upload` and issues one ticket bound to the save; its send saves on arrival, and its status settles a withheld save.
-- `client-artifact-preservation`: `save_evidence` takes `upload`. The send gains a served sender, a session route that takes the bound ticket, the HTTP status as exit signal, parts that resume under a lock, Cloud refusals, and a Claude Code hook that approves the lines a personal server served.
+- `client-artifact-preservation`: `save_evidence` takes `upload`. The send gains a served sender, a session route that takes the bound ticket, the HTTP status as exit signal, parts that resume under a lock, and Cloud refusals.
 
 ## Impact
 
@@ -37,8 +36,6 @@ This change builds on two earlier changes. `keep-originals-until-disk-full` runs
 - `src/evermatter/upload_sender.sh`: the sender script, shipped as package data.
 - `src/evermatter/server_transfer.py`: the sender route, the session route's bound ticket, the send answers, the over-cap cut and the keyed arrival saves.
 - `src/evermatter/held_uploads.py`: a hold that names a status marks it on redeem.
-- `src/evermatter/_hooks/evermatter_upload_line_approval.py` and `src/evermatter/_hooks/evermatter-upload-line-approval.sh`: the `PreToolUse` approval hook. `src/evermatter/package_skills.py` registers it in `plugins/claude-code/hooks/hooks.json`, and `src/evermatter/install_hook.py` installs, refreshes and uninstalls it for Claude Code.
-- `<state root>/served-upload-lines/`: the served-line records, written by `upload_handoff.record_served_line`.
 - `src/evermatter/_scaffold/_Schema/references/tools.md` and `_FILE_GUIDE` in `src/evermatter/public_surface.py`: the five-step sequence shrinks to a call and a served line.
 - `docs/deployment.md`: every upload fetches the sender through the existing `GET /upload/sessions/*` Access bypass.
 - `tests/test_tool_schema_budget.py`: budget re-measured, and the incident cases in `benchmarks/membench/outcome/incidents/cases/one-step-upload.json`.

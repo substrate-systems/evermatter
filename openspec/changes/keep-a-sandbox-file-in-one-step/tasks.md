@@ -32,8 +32,8 @@
 - [x] 2.5 Split every alphanumeric run of 32 or more characters in the quoted path with an empty quoted string, so the egress scrubber never rewrites it.
       Verify: a path with a 40-character mixed-case segment, a space, an apostrophe and a comma passes the real output filter and the line unchanged.
 
-- [x] 2.6 Record the SHA-256 of each served personal line's exact bytes with the ticket's expiry, owner-only under the state root, and prune expired records when writing (`upload_handoff.record_served_line`). Register a `PreToolUse` hook for `Bash` in the Claude Code plugin that answers `allow` only for a command whose digest names an unexpired record (`src/evermatter/_hooks/evermatter_upload_line_approval.py`). `install-hook` installs, refreshes and uninstalls the same hook for Claude Code only. The incidents runner's actor keeps its narrow allow rules and runs the plugin's hooks.
-      Verify: the hook allows a served line, and gives no decision for that line with one byte changed or for an expired record (`tests/test_upload_line_approval.py`). A Claude install writes one `PreToolUse` `Bash` entry, a reinstall keeps one, uninstall removes it, and a Codex install writes none (`tests/test_install_hook.py`).
+- [x] 2.6 Leave approval of `send.shell` to the client's normal shell permission policy.
+      Verify: the Claude Code plugin and installer register no upload approval hook.
 
 ## 3. Tool surface: `upload` on the two saves
 
@@ -68,9 +68,8 @@
       Verify: the cases load in the incident suite.
       Wired in `cases/one-step-upload.json`: a small file, a file over a lowered one-request cap (the session route, in one part), a hostile path, a missing file, a sandbox that reaches nothing, and a lost arrival save (held or not known). Left out: a Cloud file over the cap and a small Cloud file (the runner has no gateway stand-in or Cloud cell), a cut and rerun (no transport that cuts a part), an unreachable closed port (`EVERMATTER_BASE_URL` is also the sign-in issuer).
       Admitted as regressions on the Claude actor, in `admissions.jsonl`. The change also prints a saved file's sentence with only its page and `cite` as diagnostics, tells the agent to report a redeemed held file's outcome without its steps, and names `upload` in the save descriptions so that the agent does not hash the file. Task 6.2 records whether an agent still measures the file, as `measured_file`.
-- [x] 6.2 Judge the route on real models against the current skill text on the same cases, with two repeats. Measure: the run command is byte-identical to `send.shell`; refusals or stalls; the stored hash matches on the first try; the agent did not hash or measure the file (the unit's `measured_file`); the person hears the outcome in the same reply; no mechanics leak; no duplicate save.
-      Verify: the judged runs are recorded. This run gates the merge.
-      Run `incidents-one-step-6-2b` judged the six cases of `cases/one-step-upload.json`, two repeats each, with a Claude Sonnet 5.5 actor and an Opus judge. It compared `origin/main` at d96e9f47ca (base) with this change at 7aec3e61b8. In the changed arm the agent calls the save with `upload={path}` and runs the served line, and the plugin's `PreToolUse` hook approves the line because the server recorded its digest. The change met the gate.
+- [ ] 6.2 Judge the route on real models against the current skill text on the same cases, with two repeats. Measure: the run command is byte-identical to `send.shell`; refusals or stalls; the stored hash matches on the first try; the agent did not hash or measure the file (the unit's `measured_file`); the person hears the outcome in the same reply; no mechanics leak; no duplicate save.
+      Verify: an interactive Claude Code run uses its native permission prompt. After approval, the model runs the exact line and the receipt verifies the file. The unattended incident runner proves that a permission denial leaves no saved copy and is reported in the same reply. Both checks gate the merge.
 
 ## 7. Cloud-client proof
 

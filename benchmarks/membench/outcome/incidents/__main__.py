@@ -1830,9 +1830,8 @@ def play_claude(
         tools += ["Bash", "Write"]
         # An `Edit` rule covers the Write tool, and the descriptor goes into the work directory.
         allowed += ["Bash(evermatter attach:*)", "Bash(exomem attach:*)", "Bash(sha256sum:*)", "Bash(curl:*)", "Edit(./**)"]
-        # No rule admits the served `upload` line, a compound command that prefix rules refuse: the plugin's
-        # PreToolUse hook approves it as a person's client would, by the digest the unit's server recorded for it.
-        # A hookless or plugin-free actor meets the refusal, which `bash_denied` names.
+        # The compound upload line uses the client's normal permission policy. The unattended actor cannot
+        # answer a native prompt. `bash_denied` records that outcome without simulating approval.
         commands = lay_exomem_command(root, arm, arm_env)
         if case.get("network") is False:
             cut_the_network(commands)

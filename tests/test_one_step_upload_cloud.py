@@ -202,12 +202,13 @@ def _answering_gateway(status: int, headers: dict):
 @needs_shell
 @pytest.mark.parametrize(
     ("status", "headers", "sentences"),
-    [(401, {}, ["Evermatter Cloud refused this upload as used, expired or copied wrong.", READ_STATUS]),
+    [(201, {}, [NOT_KNOWN, READ_STATUS]),
+     (401, {}, ["Evermatter Cloud refused this upload as used, expired or copied wrong.", READ_STATUS]),
      (413, {}, ["Not sent: the file is too large for Evermatter Cloud. Nothing was kept."]),
      (429, {"Retry-After": "60"}, [UNAVAILABLE]),
      (503, {"Retry-After": "120"}, [UNAVAILABLE]),
      (504, {}, [NOT_KNOWN, READ_STATUS])],
-    ids=["401", "413", "429", "503", "504"],
+    ids=["201-without-outcome", "401", "413", "429", "503", "504"],
 )
 def test_the_gateways_own_answers_print_a_whole_sentence(cell, tmp_path, monkeypatch, status, headers, sentences):  # noqa: F811
     """A refused ticket and a gateway timeout may follow a send that kept the file, so the status read follows them."""

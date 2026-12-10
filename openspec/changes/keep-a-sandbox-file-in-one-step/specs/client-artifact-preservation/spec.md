@@ -66,24 +66,14 @@ A personal server SHALL serve the sender at `GET /upload/sessions/sender` with `
 - **WHEN** the server serves the sender
 - **THEN** `sh -n` accepts it and its first line is the marker
 
-### Requirement: The Claude Code plugin approves a line its machine's Evermatter served
+### Requirement: The client applies its shell permission policy
 
-A personal server SHALL record the SHA-256 of each save-bound line it serves, with the ticket's expiry, owner-only under its state root. The `PreToolUse` hook for `Bash` that the Claude Code plugin and `install-hook` for Claude Code register SHALL answer `allow` only when the SHA-256 of the exact command names an unexpired record, and SHALL give no decision otherwise. A Cloud line and a remote server's line have no local record, so the client still asks.
+The client SHALL apply its normal shell permission policy when it runs `send.shell`. Evermatter SHALL leave that permission decision to the client.
 
-#### Scenario: A served line runs without a prompt
+#### Scenario: The agent runs the exact line
 
-- **WHEN** the agent runs the line a personal server on the same machine served, byte for byte, before its ticket expires
-- **THEN** the hook answers `allow` and the line runs without asking the person
-
-#### Scenario: A changed line keeps the prompt
-
-- **WHEN** the agent runs the served line with one byte changed, or any other command
-- **THEN** the hook gives no decision
-
-#### Scenario: An expired record keeps the prompt
-
-- **WHEN** the agent runs a served line after its record expired
-- **THEN** the hook gives no decision
+- **WHEN** an agent submits the served line to its shell
+- **THEN** its client applies the same permission policy as for another shell command
 
 ### Requirement: The sender measures the file and picks its route
 
@@ -162,7 +152,7 @@ A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-Sta
 
 ### Requirement: The send's HTTP status is its exit signal
 
-A save-bound send SHALL answer 201 only when its save committed or found the file already saved, 202 when the bytes are held but the save was refused or its outcome is uncertain, and 4xx or 5xx when nothing was kept. Every such answer SHALL carry one JSON object that leads with `outcome`. The one-request answer SHALL carry no `Exomem-Upload-State` header. The line SHALL exit 0 only on 201.
+A save-bound send SHALL answer 201 only when its save committed or found the file already saved, 202 when the bytes are held but the save was refused or its outcome is uncertain, and 4xx or 5xx when nothing was kept. Every such answer SHALL carry one JSON object that leads with `outcome`. The one-request answer SHALL carry no `Exomem-Upload-State` header. The line SHALL exit 0 only on 201 with a readable outcome.
 
 #### Scenario: A committed save
 
@@ -179,6 +169,11 @@ A save-bound send SHALL answer 201 only when its save committed or found the fil
 
 - **WHEN** a one-request arrival save is refused after the bytes are held
 - **THEN** the answer is 202 with the refusal's `outcome`, and the line exits non-zero
+
+#### Scenario: A one-request 201 has no readable outcome
+
+- **WHEN** a personal or Cloud line cannot read an outcome from a 201 response
+- **THEN** it prints that the outcome is unknown, names the status read, and exits non-zero
 
 ### Requirement: The send's reply leads with one plain outcome sentence
 

@@ -114,47 +114,6 @@ def test_install_hook_idempotent(tmp_path: Path) -> None:
     data = json.loads(sp.read_text(encoding="utf-8"))
     assert sum("exomem-capture-nudge" in c for c in _stop_cmds(data)) == 1
     assert sum("exomem-retrieve-nudge" in c for c in _ups_cmds(data)) == 1
-    assert len(_approval_groups(data)) == 1
-    assert len(_approval_groups(data)[0]["hooks"]) == 1
-
-
-def _approval_groups(data: dict) -> list[dict]:
-    return [
-        group
-        for group in data["hooks"].get("PreToolUse", [])
-        if any("evermatter-upload-line-approval" in hook.get("command", "") for hook in group.get("hooks", []))
-    ]
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="Claude Code runs the hook wrapper under bash")
-def test_a_claude_install_wires_the_upload_line_approval_that_allows_a_served_line(
-    tmp_path: Path, monkeypatch
-) -> None:
-    from evermatter import upload_handoff
-
-    hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
-    hook_module.install_hook(hook_dir=hd, settings_path=sp)
-    groups = _approval_groups(json.loads(sp.read_text(encoding="utf-8")))
-    assert [group["matcher"] for group in groups] == ["Bash"]
-
-    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
-    # The wrapper passes only a command that fetches the sender to Python, so the line names its URL.
-    line = "curl -fsm60 'http://127.0.0.1:8765/upload/sessions/sender'"
-    upload_handoff.record_served_line(line, time.time() + 600)
-    event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": line}}
-    done = subprocess.run(
-        ["bash", "-c", groups[0]["hooks"][0]["command"]],
-        input=json.dumps(event), capture_output=True, text=True, timeout=30,
-    )
-    assert json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"] == "allow"
-
-
-def test_a_codex_install_wires_no_upload_line_approval(tmp_path: Path) -> None:
-    hd, sp = tmp_path / "hooks", tmp_path / "hooks.json"
-    hook_module.install_hook(hook_dir=hd, settings_path=sp, client="codex")
-    data = json.loads(sp.read_text(encoding="utf-8"))
-    assert _approval_groups(data) == []
-    assert not (hd / "evermatter_upload_line_approval.py").exists()
 
 
 def test_install_hook_supersedes_prior_absolute_path_entry(tmp_path: Path) -> None:
@@ -986,10 +945,8 @@ def _our_entries(data: dict) -> list[dict]:
     ]
 
 
-_WIRED_CLAUDE_ENTRIES = (
-    len(hook_module._HOOK_SPECS)
-    + len(hook_module._CONTINUATION_EVENTS["claude"])
-    + len(hook_module.CLIENT_HOOK_SPECS["claude"])
+_WIRED_CLAUDE_ENTRIES = len(hook_module._HOOK_SPECS) + len(
+    hook_module._CONTINUATION_EVENTS["claude"]
 )
 
 

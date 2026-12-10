@@ -850,7 +850,7 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
         raise upload_sessions.CommitFailed(
             str(save_reply["code"]), str(save_reply.get("reason") or "the save could not be preserved yet"),
             retryable=True)
-    _record_send_outcome(vault_root, status, 201, saved, restored=False)
+    _record_send_outcome(vault_root, status, 201, saved)
     return saved
 
 
@@ -1244,9 +1244,10 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     # A send that kept nothing — a refusal, never a failed save of held bytes — puts the ticket back, up to
     # MAX_SENDS; a gone issuing login keeps it spent, because resending cannot outlive the login.
     restored = (kept_nothing and body.get("code") != "UPLOAD_HANDOFF_UNAVAILABLE"
-                and await run_in_threadpool(upload_handoff.restore_ticket, vault_root, ticket))
-    if bound and name is not None:
-        await run_in_threadpool(_record_send_outcome, vault_root, name, status, body, restored=restored)
+                and await run_in_threadpool(upload_handoff.restore_ticket, vault_root, ticket,
+                                            refusal_code=body.get("code")))
+    if bound and name is not None and not restored:
+        await run_in_threadpool(_record_send_outcome, vault_root, name, status, body)
     if status != 201:
         # A save-bound ticket's remedy is the save call again; a `destination` ticket's is upload_files.
         reason = upload_handoff.say_ticket(body["reason"], usable=restored, bound="save" in ticket)
@@ -1299,22 +1300,14 @@ def _bound_verdict(save: object) -> str:
     return upload_sessions.STATE_HELD
 
 
-def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict, *, restored: bool) -> None:
-    """Move a bound ticket's status record `name` to what its send settled.
-
-    A refused send whose ticket was put back leaves the ticket waiting for another send, with the refusal named.
-    A send that could not be put back settles as refused.
-    """
+def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict) -> None:
+    """Move a spent bound ticket's status record `name` to what its send settled."""
     details = body.get("diagnostics") if isinstance(body.get("diagnostics"), dict) else body
     if status == 201 and (details.get("save") or {}).get("state") == "committed":
         upload_handoff.mark_saved_pending(vault_root, name)
     elif status != 201:
-        if restored:
-            # Nothing was kept and the ticket works again: the status says why the last send was refused.
-            upload_handoff.update_status(vault_root, name, state="not_received", last_refusal=body.get("code"))
-        else:
-            upload_handoff.update_status(vault_root, name, state="refused",
-                                         code=body.get("code"), reason=body.get("reason"))
+        upload_handoff.update_status(vault_root, name, state="refused",
+                                     code=body.get("code"), reason=body.get("reason"))
     elif (details.get("save") or {}).get("state") == "kept":
         upload_handoff.update_status(vault_root, name, state="kept", code=details["save"].get("code"),
                                      kept_as=details["save"].get("kept_as"))
@@ -2048,8 +2041,13 @@ def _tus_headers(
     }
     if session is not None:
         headers["Upload-Expires"] = formatdate(session.expires, usegmt=True)
-        # The session's state rides in a header, so a HEAD read answers it without a body.
-        headers[upload_sessions.STATE_HEADER] = state or session.record["state"]
+        state = state or session.record["state"]
+        if state == upload_sessions.COMMITTED and upload_handoff.bound_to_save(session.record["target"]):
+            receipt = session.record.get("receipt")
+            save = (receipt.get("save") or (receipt.get("diagnostics") or {}).get("save")
+                    if isinstance(receipt, Mapping) else None)
+            state = _bound_verdict(save)
+        headers[upload_sessions.STATE_HEADER] = state
     return headers
 
 def _tus_refusal(code: str, reason: str, status: int, *, handoff_spent: bool = False, **extra: str) -> JSONResponse:
@@ -2304,17 +2302,14 @@ async def _serve_session_create(
         No byte was taken, so the ticket comes back whenever it can be restored.
         """
         restored = ticket is not None and await run_in_threadpool(
-            upload_handoff.restore_ticket, vault_root, ticket)
-        if ticket is not None:
+            upload_handoff.restore_ticket, vault_root, ticket, refusal_code=code)
+        if restored:
+            reason = upload_handoff.say_ticket(reason, usable=True)
+        elif ticket is not None:
             handoff = ticket["source_handoff"]
             name = upload_handoff.status_name_of(handoff["ticket_sha256"])
-            if restored:
-                await run_in_threadpool(
-                    upload_handoff.update_status, vault_root, name, state="not_received", last_refusal=code)
-                reason = upload_handoff.say_ticket(reason, usable=True)
-            else:
-                await run_in_threadpool(
-                    upload_handoff.end_arrival, vault_root, name, state="refused", code=code, reason=reason)
+            await run_in_threadpool(
+                upload_handoff.end_arrival, vault_root, name, state="refused", code=code, reason=reason)
         return _tus_refusal(code, reason, status, handoff_spent=ticket is not None and not restored, **headers)
 
     try:
@@ -2443,18 +2438,11 @@ async def _serve_upload_session(
         # The header carries the view's state, so a receipt holdback reads `retryable` like the
         # body. A bound session's committed read names the arrival save's verdict: the served
         # line's exit signal is this header, not a word in the outcome.
-        header_state = str(view.get("state") or state)
-        if header_state == upload_sessions.COMMITTED and upload_handoff.bound_to_save(
-                session.record.get("target") or {}):
-            receipt = session.record.get("receipt")
-            save = (receipt.get("save") or (receipt.get("diagnostics") or {}).get("save")
-                    if isinstance(receipt, Mapping) else None)
-            header_state = _bound_verdict(save)
-            if (header_state == upload_sessions.STATE_SAVED and "save" in session.record["target"]
-                    and isinstance(view.get("receipt"), Mapping)):
-                view = {**view, "receipt": _saved_answer(view["receipt"])}
-        return JSONResponse({"outcome": upload_handoff.outcome_sentence(outcome), **view},
-                            headers=_tus_headers(session, state=header_state))
+        headers = _tus_headers(session, state=str(view.get("state") or state))
+        if (headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_SAVED
+                and "save" in session.record["target"] and isinstance(view.get("receipt"), Mapping)):
+            view = {**view, "receipt": _saved_answer(view["receipt"])}
+        return JSONResponse({"outcome": upload_handoff.outcome_sentence(outcome), **view}, headers=headers)
     if request.method == "HEAD":
         if state == upload_sessions.FAILED:
             return Response(status_code=410, headers=_tus_headers(session))

@@ -292,8 +292,16 @@ def remember_save(vault_root: Path, name: str, *, key: str, digest: str, expires
     withheld or unknown. An Evidence save that retries under a new name adds a second identity.
     """
     identity = {"key": key, "digest": digest, "until": _now() + expires_after}
-    _change_status(vault_root, name, lambda record: {
-        **record, "replay": [*record.get("replay", []), identity]}, terminal=True)
+
+    def remember(record: dict) -> dict:
+        # A parked save can reuse its claim on every retry. Keep each claim once, with its current expiry.
+        previous = [
+            entry for entry in record.get("replay", [])
+            if isinstance(entry, Mapping) and (entry.get("key"), entry.get("digest")) != (key, digest)
+        ]
+        return {**record, "replay": [*previous, identity]}
+
+    _change_status(vault_root, name, remember, terminal=True)
 
 
 def mark_saved(vault_root: Path, name: str, receipt: Mapping[str, Any]) -> None:
@@ -481,7 +489,9 @@ def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
         return ({"state": "unknown", "next": _READ_AGAIN} if hold_ended else
                 {"next": "A save of the held file is running: read this status again shortly."})
     pending = state == "saved" and record.get("receipt") == "pending"
-    if state not in ("held", "unknown") and not pending:
+    # A reply can be lost after the save commits but before the arrival records its outcome.
+    in_flight = state in _UNSETTLED and bool(record.get("replay"))
+    if state not in ("held", "unknown") and not pending and not in_flight:
         return {}
     # A save that found its file already saved spent the hold, so the replay is read before the hold.
     terminal, committed, uncertain = _replayed(record)
@@ -489,6 +499,8 @@ def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
         return {"state": "saved", "receipt": _first_row(terminal) or "pending"}
     if committed or pending:
         return {"state": "saved", "receipt": "pending"}
+    if in_flight:
+        return {}
     if state == "held" and hold_ended:
         return {"state": "failed", "code": "HELD_UPLOAD_EXPIRED",
                 "reason": "the held file expired before a save kept it; send it again"}
@@ -573,6 +585,9 @@ SENDER_PATH = upload_sessions.SESSIONS_PATH + "/sender"
 SENDER_MARKER = "#evermatter"
 _SENDER_FILE = "upload_sender.sh"
 
+# Both POSIX lines read the server's fixed first field, whose value excludes escapes.
+_OUTCOME_FIELD = r's/^{"outcome":"\([^"\\]*\)"[,}].*/\1/p'
+
 
 def outcome_sentence(text: object) -> str:
     """Every outcome a served line may print: one line with no `"` or `\\`, so its sed read is exact."""
@@ -637,6 +652,7 @@ def render_sender(base: str) -> str:
         "SENT_PART": _sh(_SENT_PART), "SENT_UNKNOWN": _sh(SENT_UNKNOWN), "SENT_OPEN": _sh(_SENT_OPEN),
         "SENT_REFUSED": _sh(_SENT_REFUSED), "SENT_NO_DIGEST": _sh(_SENT_NO_DIGEST), "SENT_SPENT": _sh(SENT_SPENT),
         "SENT_RUNNING": _sh(_SENT_RUNNING), "READ_STATUS": _sh(_READ_STATUS),
+        "OUTCOME_FIELD": _sh(_OUTCOME_FIELD),
     }
     script = files(__package__).joinpath(_SENDER_FILE).read_text(encoding="utf-8").rstrip("\n")
     for name, value in fills.items():
@@ -668,39 +684,6 @@ def _personal_line(endpoint: str, path: str, credential: str) -> str:
             f"*)! echo {_sh(_LINE_REFUSED)};esac")
 
 
-#: The folder under the state root that holds one record per personal line served. The Claude Code plugin's
-#: PreToolUse hook (`_hooks/evermatter_upload_line_approval.py`) reads the same name; the hook cannot import it.
-SERVED_LINES_DIRNAME = "served-upload-lines"
-
-
-def record_served_line(line: str, expires: float) -> None:
-    """Record the SHA-256 of a served personal line's exact bytes until its ticket expires, and prune the expired.
-
-    The plugin's hook approves a Bash command only when its digest names an unexpired record, so a person is not
-    asked about a line this server wrote. The digest cannot give back the ticket the line holds. A failed write
-    leaves the client's own prompt, as before this record existed.
-    """
-    from .state_paths import state_store_root
-
-    try:
-        store = state_store_root() / SERVED_LINES_DIRNAME
-        store.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if os.name == "posix":
-            os.chmod(store, 0o700)  # the hook approves only from a folder no one else can write
-        now = _now()
-        for stored in store.glob("*.json"):
-            try:
-                ends = float(json.loads(stored.read_text(encoding="utf-8"))["expires"])
-                if not math.isfinite(ends) or ends <= now:
-                    private_state.remove(stored)
-            except (OSError, ValueError, KeyError, TypeError):
-                private_state.remove(stored)
-        digest = hashlib.sha256(line.encode("utf-8")).hexdigest()
-        private_state.write_record(store, digest, {"expires": expires}, temp_suffix=".part")
-    except OSError:
-        log.warning("a served upload line was not recorded; the client asks before it runs", exc_info=True)
-
-
 def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
     """The Cloud line: one request with the file, its outcome first, the gateway's own answers in sentences.
 
@@ -717,22 +700,21 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
     return (
         f"(T={_sh(credential)};f={_shell_path(path)};"
         # `$s` stays unquoted in the test, so a `wc` that pads its count still compares as a number.
-        f"s=$(wc -c <\"$f\" 2>/dev/null)||{{ echo {_sh(_SENT_FILE)};exit 1;}};"
+        f"s=$(wc -c<\"$f\" 2>/dev/null)||{{ echo {_sh(_SENT_FILE)};exit 1;}};"
         f'[ $s -le {cap} ]||{{ echo "{over}";exit 1;}};{quoted}'
-        r"""r=$(printf 'Authorization: Bearer %s\n' "$T"|curl -s -m600 -H @- """
+        r"""r=$(printf 'Authorization: Bearer %s\n' "$T"|curl -sm600 -H@- """
         # A `-w` value that starts with `@` names a file to read the format from, so the marker leads with `#`.
-        f'-F "file=@\\"${"q" if escape else "f"}\\"" -w \'#%{{http_code}}\' {shlex.quote(endpoint)});'
-        "x=$?;c=${r##*#};b=${r%#*};"
-        # No JSON parser is sure to exist in the agent's shell; sed reads only fields whose shape this server or its gateway fixes.
-        # printf, not echo: dash's echo reads a `\n` in the answer as a line break.
-        r"""m=$(printf %s "$b"|sed -n 's/^{"outcome":"\([^"]*\).*/\1/p');"""
+        f'-F"file=@\\"${"q" if escape else "f"}\\"" -w\'#%{{http_code}}\' {shlex.quote(endpoint)});'
+        "x=$?;b=${r%#*};"
+        # The same field framing as the personal sender. printf avoids dash echo's expansion of backslashes.
+        f'm=$(printf %s "$b"|sed -n {_sh(_OUTCOME_FIELD)});'
         # `k` marks an exit after which the file may be kept, so the status read follows the sentence: a
         # refused ticket, a 2xx other than 201, and any answer with no outcome that is not a sure refusal. A
         # cell's 4xx or 5xx carries its outcome and kept nothing.
-        f"n={_sh(SENT_UNKNOWN)} k=1;case $x/$c in 0/201)n= k=;;[67]/*|35/*)n={_sh(_SENT_NETWORK)} k=;;"
+        f"n={_sh(SENT_UNKNOWN)} k=1;case $x/${{r##*#}} in 0/201)[ \"$m\" ]&&n= k=;;[67]/*|35/*)n={_sh(_SENT_NETWORK)} k=;;"
         f"*/401)n={_sh(_CLOUD_TICKET_REFUSED)};;*/413)n={_sh(_CLOUD_TOO_LARGE)} k=;;"
         f"*/429|*/503)n={_sh(_CLOUD_BUSY)} k=;;0/[45]*)[ \"$m\" ]&&k=;;esac;"
-        # `n` is empty only after a 201, the one exit that succeeds; a saved answer's diagnostics name its page and cite.
+        # A 201 without the outcome can be a gateway reply. Read status before reporting whether it saved.
         f'echo "${{m:-$n}}";[ -z $k ]||echo {_sh(_READ_STATUS)};printf \'diagnostics: %s\\n\' "$b";[ -z "$n" ])'
     )
 
@@ -1297,9 +1279,6 @@ def prepare_upload(
             })
         if bound_save is not None:
             reply = _bound_reply(lane, endpoint, filename, path, name, limit, ttl, credential=token, cloud=cloud)
-            # Only the owner's own line runs without a prompt; a line served to any other audience keeps it.
-            if not cloud and raw_protection.is_owner(who):
-                record_served_line(reply["send"]["shell"], expires)
             if destination_warnings:
                 reply["warnings"] = destination_warnings
             return reply
@@ -1662,7 +1641,7 @@ async def claim_upload(
                                   "status": status_name_of(key)}} if resumable or session else {})}
 
 
-def restore_ticket(vault_root: Path, ticket: dict) -> bool:
+def restore_ticket(vault_root: Path, ticket: dict, *, refusal_code: str | None) -> bool:
     """Put a spent ticket's send back, up to `MAX_SENDS`, when its send kept nothing and the record still holds.
 
     A send that kept nothing leaves the ticket usable, so `issued` (the stored record) goes back with a send
@@ -1685,6 +1664,9 @@ def restore_ticket(vault_root: Path, ticket: dict) -> bool:
                 return False
             private_state.write_record(store, key, {**issued, "sends": sends}, temp_suffix=".part")
             private_state.sync_directory(store)
+            if bound_to_save(ticket):
+                # Record the refusal while the ticket lock still bars the next claim.
+                update_status(vault_root, status_name(key), state="not_received", last_refusal=refusal_code)
             return True
     except (OSError, ValueError, KeyError, TypeError):
         return False

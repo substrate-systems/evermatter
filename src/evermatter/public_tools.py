@@ -865,6 +865,9 @@ class SaveSource(Wire):
     detail: Detail | None = _DETAIL
 
 
+_UPLOAD_EXCLUDED_OPTIONS = ("passages", "adoption", "archive", "transcriptions")  # nosemgrep: ep-word-set -- closed tool option keys.
+
+
 def _asks_for_fetch(wire: Mapping[str, Any]) -> bool:
     """Whether a save_source call is only an address: `url` with no content, files or options to keep.
 
@@ -881,7 +884,7 @@ def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
         for field in ("files", "content"):
             if wire.get(field) is not None:
                 raise Refusal("INVALID_ARGUMENT", f"save_source `upload` takes no `{field}`.")
-        for field in ("passages", "adoption", "archive", "transcriptions"):
+        for field in _UPLOAD_EXCLUDED_OPTIONS:
             if (wire.get("options") or {}).get(field) is not None:
                 raise Refusal("INVALID_ARGUMENT", f"save_source `upload` takes no `{field}` in `options`.")
     leaf = {
@@ -921,7 +924,7 @@ def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
         for field in ("files", "text", "name"):
             if wire.get(field) is not None:
                 raise Refusal("INVALID_ARGUMENT", f"save_evidence `upload` takes no `{field}`.")
-        for field in ("passages", "adoption", "archive", "transcriptions"):
+        for field in _UPLOAD_EXCLUDED_OPTIONS:
             if (wire.get("options") or {}).get(field) is not None:
                 raise Refusal("INVALID_ARGUMENT", f"save_evidence `upload` takes no `{field}` in `options`.")
         leaf = {"scope": wire["scope"], "category": wire["category"], "upload": wire["upload"],

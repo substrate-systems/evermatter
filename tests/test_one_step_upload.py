@@ -119,12 +119,12 @@ def _send(upload_env, ticket: str, payload: bytes, name: str = "recording.bin") 
     return asyncio.run(send())
 
 
-def _open_session(upload_env, ticket: str, length: int) -> httpx.Response:  # noqa: F811
+def _open_session(upload_env, ticket: str, length: int, *, payload: bytes = b"declared") -> httpx.Response:  # noqa: F811
     """Open an upload in parts with the ticket, as the sender does for a file over the one-request cap.
 
     The digest is only checked once every byte arrived, so any well-formed one opens the session.
     """
-    digest = base64.b64encode(hashlib.sha256(b"declared").hexdigest().encode()).decode()
+    digest = base64.b64encode(hashlib.sha256(payload).hexdigest().encode()).decode()
 
     async def open_():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upload_env[-1]),
@@ -359,13 +359,15 @@ def test_a_second_save_of_a_kept_file_answers_already_saved_as_the_kept_page(upl
 def test_the_served_line_sends_a_file_over_the_one_request_cap_in_parts(upload_env, monkeypatch, tmp_path, shell):  # noqa: F811
     _lower_caps(monkeypatch, one=64 * 1024, part=48 * 1024)
     payload = _payload(80 * 1024)
-    file = tmp_path / "large.bin"
+    folder = tmp_path / r"recorder\outbox"
+    folder.mkdir()
+    file = folder / "large.bin"
     file.write_bytes(payload)
 
     with _listening(upload_env[-1]) as listener:
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
-            "title": "Large recording", "source_kind": "session", "upload": {"path": str(file)}})
+            "title": "Large recording", "source_kind": "session", "upload": {"path": str(file), "filename": file.name}})
         rc, output = _run_line(reply["send"]["shell"], tmp_path, shell=shell)
 
     assert rc == 0, output
@@ -448,6 +450,36 @@ def test_a_parts_send_whose_save_did_not_commit_names_the_status_read(
     assert rc != 0, output
     assert output.splitlines()[:2] == [first_line, upload_handoff._READ_STATUS], output
     assert _status(upload_env, reply["diagnostics"]["status"])["state"] == status
+
+
+def test_head_and_get_report_the_same_uncertain_save_after_parts_commit(
+        upload_env, source_schema, monkeypatch):  # noqa: F811
+    _lower_caps(monkeypatch, one=16 * 1024, part=48 * 1024)
+    payload = _payload(40 * 1024)
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
+    _replace_leaf(monkeypatch, "capture_source", _unsettled)
+    opened = _open_session(upload_env, _ticket(reply), len(payload), payload=payload)
+    assert opened.status_code == 201, opened.text
+    url = opened.headers["Location"]
+    headers = {upload_sessions.SECRET_HEADER: opened.headers[upload_sessions.SECRET_HEADER],
+               "Tus-Resumable": upload_sessions.TUS_VERSION}
+
+    async def read_both():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upload_env[-1]),
+                                     base_url="https://capture.example") as client:
+            part = await client.patch(url, headers={**headers, "Upload-Offset": "0",
+                                      "Content-Type": "application/offset+octet-stream"}, content=payload)
+            assert part.status_code == 204, part.text
+            for _ in range(300):
+                get = await client.get(url, headers=headers)
+                if get.json().get("state") == upload_sessions.COMMITTED:
+                    return get, await client.head(url, headers=headers)
+                await asyncio.sleep(0.1)
+            pytest.fail(f"The session did not finish: {get.text}")
+
+    get, head = asyncio.run(read_both())
+    assert get.headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_UNKNOWN
+    assert head.headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_UNKNOWN
 
 
 # The ticket: one spend across both send routes, and every refusal before it keeps the ticket.
@@ -547,6 +579,41 @@ def test_a_ticket_that_was_never_issued_says_so_and_not_that_it_may_have_saved(u
     assert sent.json()["outcome"] == upload_handoff.SENT_NOT_VALID
 
 
+@pytest.mark.parametrize("first", ["upload", "session"])
+def test_a_refused_send_cannot_overwrite_the_status_of_its_successful_retry(
+        upload_env, source_schema, monkeypatch, first):  # noqa: F811
+    payload = b"the kept bytes"
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"},
+                         expected_sha256=hashlib.sha256(payload).hexdigest())
+    token = _ticket(reply)
+    restore = upload_handoff.restore_ticket
+
+    def restore_then_retry(*args, **kwargs):
+        restored = restore(*args, **kwargs)
+        assert restored
+        # A separate request can claim the ticket as soon as the restore releases its lock.
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            retried = pool.submit(_send, upload_env, token, payload).result(timeout=60)
+        assert retried.status_code == 201, retried.text
+        return restored
+
+    monkeypatch.setattr(upload_handoff, "restore_ticket", restore_then_retry)
+    if first == "upload":
+        refused = _send(upload_env, token, b"other bytes")
+    else:
+        def session_refused(*args, **kwargs):
+            raise upload_sessions.SessionError("UPLOAD_SESSION_BUSY", "the session could not open", 503)
+
+        monkeypatch.setattr(upload_sessions, "create", session_refused)
+        refused = _open_session(upload_env, token, len(payload), payload=payload)
+    assert refused.status_code != 201, refused.text
+    status = _status(upload_env, reply["diagnostics"]["status"])
+    assert status["state"] == "saved", status
+    assert status["receipt"]["hash"] == hashlib.sha256(payload).hexdigest(), status
+
+
 # Settling the outcome: the send's answer and the status read.
 
 def test_a_committed_save_whose_reply_was_withheld_answers_saved_and_the_status_reads_its_receipt(
@@ -567,6 +634,19 @@ def test_a_committed_save_whose_reply_was_withheld_answers_saved_and_the_status_
     status = _status(upload_env, reply["diagnostics"]["status"])
     assert status["state"] == "saved", status
     assert status["receipt"]["hash"] == hashlib.sha256(b"the withheld bytes").hexdigest(), status
+
+
+def test_a_saved_upload_is_readable_when_arrival_cannot_publish_its_reply(
+        upload_env, source_schema, monkeypatch):  # noqa: F811
+    # The save's durable terminal survives a lost status publication at the upload boundary.
+    monkeypatch.setattr(server_transfer, "_record_send_outcome", lambda *_args, **_kwargs: None)
+    payload = b"the saved bytes"
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
+    assert _send(upload_env, _ticket(reply), payload).status_code == 201
+
+    status = _status(upload_env, reply["diagnostics"]["status"])
+    assert status["state"] == "saved", status
+    assert status["receipt"]["hash"] == hashlib.sha256(payload).hexdigest(), status
 
 
 def test_a_refusal_that_reports_its_save_committed_answers_saved(upload_env, source_schema, monkeypatch):  # noqa: F811
@@ -829,6 +909,30 @@ def test_a_connection_lost_before_the_answer_says_what_it_proves(upload_env, mon
         rc, output = _run_line(reply["send"]["shell"], tmp_path, tools=tools)
     assert rc != 0
     assert output.splitlines()[0] == first_line, output
+
+
+@needs_shell
+@pytest.mark.parametrize("body", [b"", b'{"outcome":"Saved recording.\\"', b'{"outcome":"Saved recording."'],
+                         ids=["empty", "escaped-quote", "missing-field-delimiter"])
+def test_a_personal_201_without_an_outcome_asks_for_status(upload_env, monkeypatch, tmp_path, body):  # noqa: F811
+    from starlette.responses import Response
+
+    async def transport(scope, receive, send):
+        if scope["type"] == "http" and scope["path"] == "/upload" and scope["method"] == "POST":
+            await Response(body, status_code=201)(scope, receive, send)
+        else:
+            await upload_env[-1](scope, receive, send)
+
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"the attempted upload")
+    with _listening(transport) as listener:
+        _serve_at(monkeypatch, "http://{}:{}".format(*listener))
+        reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
+            "title": "Held recording", "source_kind": "session", "upload": {"path": str(file)}})
+        rc, output = _run_line(reply["send"]["shell"], tmp_path)
+
+    assert rc != 0, output
+    assert output.splitlines()[:2] == [NOT_KNOWN, upload_handoff._READ_STATUS], output
 
 
 @needs_shell

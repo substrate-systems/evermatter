@@ -24,7 +24,7 @@ from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 from . import client_config, install_info, workflow_skills
-from .install_hook import CLAUDE_CONTINUATION_CLIENT_ARG, CLIENT_HOOK_SPECS
+from .install_hook import CLAUDE_CONTINUATION_CLIENT_ARG
 from .kbdir import managed_join, managed_root
 
 _SKILL_SRC = Path(__file__).parent / "_scaffold" / "_Schema"
@@ -284,9 +284,8 @@ PLUGIN_NAME = "evermatter"
 
 # Each hook the plugin registers: its event, the event's matcher (None for every firing) and the
 # wrapper that serves it. Mirrors install_hook._HOOK_SPECS and _CONTINUATION_EVENTS so the plugin
-# and the CLI installer stay behaviourally identical, and reads install_hook.CLIENT_HOOK_SPECS for the
-# Claude-only hooks. The checkpoint serves `compact|resume`; the notice has its own `startup` entry,
-# so it does not widen the checkpoint's. The notice alone is plugin-only.
+# and the CLI installer stay behaviourally identical. The checkpoint serves `compact|resume`; the
+# notice has its own `startup` entry, so it does not widen the checkpoint's.
 _PLUGIN_HOOKS: tuple[tuple[str, str | None, str], ...] = (
     ("Stop", None, "exomem-capture-nudge.sh"),
     ("UserPromptSubmit", None, "exomem-retrieve-nudge.sh"),
@@ -294,10 +293,6 @@ _PLUGIN_HOOKS: tuple[tuple[str, str | None, str], ...] = (
     ("SessionEnd", None, "exomem-continuation-checkpoint.sh"),
     ("SessionStart", "compact|resume", "exomem-continuation-checkpoint.sh"),
     ("SessionStart", "startup", "evermatter-sign-in-notice.sh"),
-    # The installer's Claude-only rows, read from its table so the two lists cannot drift. The upload-line
-    # approval allows a Bash command only when its bytes are a line this machine's Evermatter served
-    # (`upload_handoff.record_served_line`); any other command gets no decision.
-    *((event, matcher, wrapper) for _script, wrapper, event, matcher in CLIENT_HOOK_SPECS["claude"]),
 )
 # The checkpoint core requires --client; the nudge cores infer it, so only this wrapper
 # needs it. The value comes from the installer's own continuation command.
@@ -389,7 +384,7 @@ def _plugin_hooks() -> dict:
         entry["hooks"] = [{"type": "command", "command": command}]
         events.setdefault(event, []).append(entry)
     return {
-        "description": "Evermatter capture, retrieval, continuation and upload-line hooks.",
+        "description": "Evermatter capture, retrieval, and continuation hooks.",
         "hooks": events,
     }
 
