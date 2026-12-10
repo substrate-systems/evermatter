@@ -66,7 +66,7 @@ def test_a_malformed_confirmed_plan_is_rejected_before_publication(vault):
     reread = record.write(vault, current)
     path = vault / record.record_rel()
     before = path.read_bytes()
-    del reread.packs[pack.id].plan["parts"][0]["action"]
+    reread.packs[pack.id].plan["parts"][0]["action"] = "unknown-action"
 
     with pytest.raises(PackError) as error:
         record.write(vault, reread)

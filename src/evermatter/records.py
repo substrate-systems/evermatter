@@ -2711,12 +2711,9 @@ def _validate_collection_create_for_profile(
     }
 
 
-def manifest_text(vault_root: Path, manifest: collections.CollectionManifest, *, max_bytes: int | None = None) -> str:
+def manifest_text(vault_root: Path, manifest: collections.CollectionManifest) -> str:
     """The text of a file collection's manifest as it is stored now."""
-    if max_bytes is None:
-        data, _guard = _read_record_bytes(Path(vault_root), manifest.path)
-    else:
-        data, _guard = _read_record_bytes(Path(vault_root), manifest.path, limit=min(max_bytes, _MAX_AUDIT_SOURCE_BYTES))
+    data, _guard = _read_record_bytes(Path(vault_root), manifest.path)
     return data.decode("utf-8")
 
 
@@ -6462,10 +6459,10 @@ def _write_guard(root: Path, guard: vault.PathGuard, data: bytes) -> vault.PathG
         ) from error
 
 
-def _read_record_bytes(root: Path, relative: str, *, limit: int = _MAX_AUDIT_SOURCE_BYTES) -> tuple[bytes, vault.PathGuard]:
+def _read_record_bytes(root: Path, relative: str) -> tuple[bytes, vault.PathGuard]:
     """Read mutable record state through the bounded descriptor-rooted reader."""
     try:
-        return vault.read_bounded_guarded_bytes(root, relative, limit=limit)
+        return vault.read_bounded_guarded_bytes(root, relative, limit=_MAX_AUDIT_SOURCE_BYTES)
     except vault.PathGuardError as error:
         raise collections.CollectionError(
             "SOURCE_NOT_FOUND", "canonical record source could not be read"

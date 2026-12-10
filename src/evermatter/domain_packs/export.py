@@ -136,8 +136,13 @@ def _collections(root: Path, selected: Sequence[str | Mapping[str, str]]) -> lis
     for item in selected:
         reference, part_id = _selection(item)
         try:
-            manifest, text = inventory.resolve(reference, max_bytes=pack_format.MAX_PART_BYTES, require_unstripped=True)
+            manifest, text = inventory.resolve(reference, export_limit=pack_format.MAX_PART_BYTES)
         except (structured_collections.CollectionError, OpError) as error:
+            if error.code == structured_collections.MANIFEST_READ_REFUSED:
+                raise PackError(
+                    "PACK_EXPORT_SELECTION_INVALID", "a selected collection manifest could not be read within the pack's file limit.",
+                    f"Shorten the manifest to {pack_format.MAX_PART_BYTES} bytes or less, or omit it.", selected=reference,
+                ) from error
             raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{reference} is no collection of this vault.",
                             "Use the exact vault path of the collection manifest.", selected=reference) from error
         front, body, _block = vault.parse_frontmatter(text, strict=False)
@@ -182,6 +187,9 @@ def _require_part_release(root: Path, page: str, data: bytes) -> None:
 
 
 def _vocabulary(root: Path, selected: Mapping[str, Sequence[str]]) -> list[_Part]:
+    def authorize_overlay(path: str, text: str) -> None:
+        _require_part_release(root, path, text.encode("utf-8"))
+
     found = []
     for name, keys in selected.items():
         try:
@@ -189,7 +197,7 @@ def _vocabulary(root: Path, selected: Mapping[str, Sequence[str]]) -> list[_Part
         except registry.RegistryError as error:
             raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{name!r} is no vocabulary registry of this vault.",
                             "Name a registry such as relations.", selected=name) from error
-        entries = registry.load(spec, root).entries
+        entries = registry.load(spec, root, authorize_overlay=authorize_overlay).entries
         upserts = {}
         for key in keys:
             entry = entries.get(key)

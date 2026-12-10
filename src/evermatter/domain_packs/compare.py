@@ -8,8 +8,8 @@ dry run decides that, after this rule has said ``apply``.
 
 from __future__ import annotations
 
-# What upgrade does with a part. A closed contract that the upgrade run implements, not a vault vocabulary.
-KEEP, APPLY, REBASE, HOLD, LEAVE_DELETED = "keep", "apply", "rebase", "hold", "leave_deleted"
+from .record import APPLY, HOLD, KEEP, LEAVE_DELETED, REBASE
+
 # Why a part is held after an upgrade, as a part's record and its review item name it. The switch rule's own reason for
 # a mapped collection with blocking differences is ``switch.BLOCKING``.
 EDITED, DELETED, MAPPED_CHANGED, REVISE_REFUSED, NEEDS_NEW_COLLECTION = (

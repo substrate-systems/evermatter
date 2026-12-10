@@ -30,6 +30,12 @@ DISABLE_ACTION, ENABLE_ACTION = "disable", "enable"
 # How a part reached the vault: created by the pack, mapped onto an existing part, or skipped by the caller.
 CREATED, MAPPED, SKIPPED = "created", "mapped", "skipped"
 
+# The confirmed plan's action vocabulary. A collision remains a preview state and cannot be saved.
+CREATE, MAP_ACTION, SKIP_ACTION, PRESENT, RESOLVE = "create", "map", "skip", "present", "resolve"
+KEEP, APPLY, REBASE, HOLD, LEAVE_DELETED, GONE = "keep", "apply", "rebase", "hold", "leave_deleted", "gone"
+INSTALL_PART_ACTIONS = frozenset({CREATE, MAP_ACTION, SKIP_ACTION, PRESENT})
+UPGRADE_PART_ACTIONS = INSTALL_PART_ACTIONS | {KEEP, APPLY, REBASE, HOLD, LEAVE_DELETED, RESOLVE, GONE}
+
 
 @dataclass(slots=True)
 class PartRecord:
@@ -208,6 +214,7 @@ def _valid_plan_part(part: Any) -> bool:
     return (
         isinstance(part, dict)
         and all(isinstance(part.get(key), str) for key in ("id", "kind", "action"))
+        and part["action"] in UPGRADE_PART_ACTIONS
         and all(key in part and (part[key] is None or isinstance(part[key], str)) for key in ("target", "page"))
         and all(isinstance(part.get(key, []), list) and all(isinstance(item, str) for item in part.get(key, []))
                 for key in ("adds", "accepted"))

@@ -843,7 +843,9 @@ def dispatch(
         return True, _mutate(vault_root, method, collection, **args)
     writer = binding[1]
     prove = _prover(vault_root, writer, binding)
-    args = _dispatch_arguments(vault_root, binding, action, values, prove)
+    # Export already reads and releases the manifest before applying the summary route gate.
+    manifest_export = action == "manifest_text" and values.get("export_limit") is not None
+    args = values if manifest_export else _dispatch_arguments(vault_root, binding, action, values, prove)
     if action == "import" and profile == "records" and args.get("collection") is None:
         from . import importer
 
@@ -889,8 +891,11 @@ def dispatch(
             return False, None
         return True, writer.validate_revision(args["collection"], manifest_text=args["manifest_text"])
     if action == "manifest_text":
-        current, text = writer.manifest_text(args["collection"], max_bytes=args.get("max_bytes"),
-                                             require_unstripped=args.get("require_unstripped", False))
+        if manifest_export:
+            manifest, text = writer.manifest_for_export(args["collection"], limit=args["export_limit"])
+            _dispatch_arguments(vault_root, binding, action, values, prove, released_manifest=manifest)
+            return True, (manifest, text)
+        current, text = writer.manifest_text(args["collection"])
         return True, (current, text, writer.created_automatically(current.collection_id))
     # Records inspection is generic in file mode; only its mutations require
     # the Records profile. Planning inspection retains its profile guard.

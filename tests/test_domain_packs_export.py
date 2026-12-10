@@ -15,6 +15,7 @@ from conftest import _drain_background_threads
 from domain_pack_support import files_of, in_store, settled, write_folder  # noqa: F401
 from starlette.testclient import TestClient
 from test_collection_store_service import service as service  # noqa: F401
+from test_collection_store_writer import CID, KEY, create, manifest_path, store  # noqa: F401
 from test_latency_gate import _seed_freshness_live
 
 from evermatter import (
@@ -35,6 +36,7 @@ from evermatter import (
     vault as vault_module,
 )
 from evermatter.cli_ops import OpError
+from evermatter.collection_store.preview import preview_store
 from evermatter.domain_packs import export as pack_export
 from evermatter.domain_packs import format as pack_format
 from evermatter.domain_packs import install as pack_install
@@ -485,22 +487,50 @@ def test_an_oversized_export_is_refused_before_it_opens_the_selected_pages(vault
 
 def test_export_preserves_a_file_release_ceiling_for_the_owner(vault):
     write_skill(vault, "note-keeper", "Keep a small note.", "A private instruction.")
-    governance = vault / "Knowledge Base/_Governance"
-    (governance / "scopes").mkdir(parents=True, exist_ok=True)
-    (governance / "rules").mkdir(exist_ok=True)
-    (governance / "scopes/skill.yaml").write_text(
-        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\npaths: ["Skills/note-keeper/**"]\n'
-    )
-    (governance / "rules/owner.yaml").write_text(
-        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\n'
-        'audience: owner\nceiling: 2\n'
-    )
+    set_owner_export_ceiling(vault, "Skills/note-keeper/**")
     owner = owner_principal(surface="mcp")
     selection = {"version": "1.0.0", "title": "Note pack", "description": "Keep small notes.", "skills": [SKILL_PAGE]}
 
     with request_scope(owner):
         assert egress.unrestricted_content_access(vault, owner)
         assert egress.release_level_for(vault, SKILL_PAGE, record=False) == 2
+        with pytest.raises(OpError) as error:
+            commands.op_manage_packs(vault, "export", pack="note-pack", selection=selection)
+
+    assert error.value.code == "PACK_EXPORT_SELECTION_UNAVAILABLE"
+    assert not (vault / EXPORT_ZIP).exists()
+
+
+def set_owner_export_ceiling(vault, relative):
+    governance = vault / "Knowledge Base/_Governance"
+    (governance / "scopes").mkdir(parents=True, exist_ok=True)
+    (governance / "rules").mkdir(exist_ok=True)
+    (governance / "scopes/skill.yaml").write_text(
+        f'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\npaths: ["{relative}"]\n'
+    )
+    (governance / "rules/owner.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\n'
+        'audience: owner\nceiling: 2\n'
+    )
+
+
+def test_export_preserves_the_release_ceiling_of_the_selected_vocabulary_overlay(vault, tmp_path):
+    source = write_folder(tmp_path, {
+        "pack.yaml": (b"pack_format: 1\nid: reading-relations\nversion: 1.0.0\ntitle: Reading relations\n"
+                      b"description: Relations for reading.\nparts:\n"
+                      b"  - {id: relations, kind: vocabulary, file: vocabulary/relations.yaml, registry: relations}\n"),
+        "vocabulary/relations.yaml": files_of("v1")["vocabulary/relations.yaml"],
+    })
+    owner = owner_principal(surface="mcp")
+    with request_scope(owner):
+        pack_install.install(vault, source, plan_id=pack_plan.preview(vault, source, None, surface="local")["plan_id"], surface="local")
+    set_owner_export_ceiling(vault, "_Schema/relation-registry.yaml")
+    selection = {"version": "1.0.0", "title": "Note pack", "description": "Keep small notes.",
+                 "vocabulary": {"relations": ["vault.reading_note"]}}
+
+    with request_scope(owner):
+        assert egress.unrestricted_content_access(vault, owner)
+        assert egress.release_level_for_path_only(vault, "Knowledge Base/_Schema/relation-registry.yaml") == 2
         with pytest.raises(OpError) as error:
             commands.op_manage_packs(vault, "export", pack="note-pack", selection=selection)
 
@@ -515,6 +545,59 @@ def test_export_refuses_an_oversized_skill_before_parsing_its_text(vault):
         export(vault, collections=[], skills=[SKILL_PAGE])
 
     assert not (vault / EXPORT_ZIP).exists()
+
+
+def test_export_names_the_limit_for_an_oversized_collection_manifest(vault, tmp_path):
+    installed_notes(vault, tmp_path)
+    page = vault / NOTES_PAGE
+    page.write_text(page.read_text() + "Note.\n" * (pack_format.MAX_PART_BYTES // 6))
+
+    with pytest.raises(PackError, match="within the pack's file limit") as refusal:
+        export(vault, skills=[])
+
+    assert "Shorten the manifest" in refusal.value.fix
+    assert not (vault / EXPORT_ZIP).exists()
+
+
+def test_export_reads_a_collection_manifest_from_one_bounded_snapshot(vault, tmp_path, monkeypatch):
+    installed_notes(vault, tmp_path)
+    identify_owner(vault)
+    bounded_read = vault_module.read_bounded_guarded_bytes
+    reads = []
+
+    def replace_after_read(root, target, *, limit, **options):
+        raw, guard = bounded_read(root, target, limit=limit, **options)
+        if target == NOTES_PAGE:
+            reads.append(limit)
+            (root / target).write_bytes(raw.replace(b"Small notes, kept by", b"Replacement text made by"))
+        return raw, guard
+
+    monkeypatch.setattr(vault_module, "read_bounded_guarded_bytes", replace_after_read)
+    result = export(vault)
+
+    assert result["written"], result
+    assert reads == [pack_format.MAX_PART_BYTES]
+    body = exported_pack(vault).part("notes").body
+    assert "Small notes, kept by [[@keeper]]" in body and "Replacement text" not in body
+
+
+def test_export_releases_a_store_manifest_without_releasing_its_rows(store):  # noqa: F811
+    create(store)
+    store.append_record(CID, item={"title": "Unselected row"}, item_key=KEY, why="capture")
+    set_owner_export_ceiling(store.root, f"Records/**/{KEY}.md")
+    owner = owner_principal(surface="mcp")
+    selection = {"version": "1.0.0", "title": "Note pack", "description": "Keep small notes.",
+                 "collections": [manifest_path()]}
+
+    with request_scope(owner), preview_store(store.root, store.handle):
+        candidate = commands.op_manage_packs(store.root, "export", pack="note-pack", selection=selection)
+        assert not candidate["refused"], candidate
+        if not candidate["written"]:
+            candidate = commands.op_manage_packs(store.root, "export", pack="note-pack", selection=selection,
+                                                  accept=[item["id"] for item in candidate["listed"]])
+
+    assert candidate["written"], candidate
+    assert b"Unselected row" not in b"".join(exported_pack(store.root).files.values())
 
 
 def test_the_existing_file_download_serves_the_export_zip(vault, monkeypatch):

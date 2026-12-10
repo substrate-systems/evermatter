@@ -2471,7 +2471,7 @@ class OperationAuthorization:
         try:
             found = self.conn.execute("SELECT manifest_path FROM collections WHERE collection_id=?", (cid,)).fetchone()
             subject = None if found is None else next(
-                iter(subjects(self.conn, cid, self.logical_vault_id, identity=found[0])))
+                iter_subjects(self.conn, cid, self.logical_vault_id, identity=found[0]))
             self._load_grants()
         except (ValueError, TypeError, StopIteration, sqlite3.Error,
                 authorization_session_lifecycle.AuthorizationSessionUnavailable):

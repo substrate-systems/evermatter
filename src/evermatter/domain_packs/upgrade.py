@@ -19,11 +19,9 @@ from . import plan as plan_mod
 from . import record as record_mod
 from .errors import PackError
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack, Part, is_higher
-from .plan import CREATE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION, PartPlan, Plan
+from .plan import CREATE, GONE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION, PartPlan, Plan
 from .source import REMOTE, OpenedSource, open_source, read_kept_version
 
-#: What the plan says about a part that this version of the pack no longer carries.
-GONE = "gone"
 #: A page that cannot be read as a skill is no spelling of any pack text, so a comparison holds it.
 UNREADABLE = "unreadable"
 

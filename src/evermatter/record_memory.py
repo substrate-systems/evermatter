@@ -23,6 +23,7 @@ from . import (
     records,
     request_budget,
     structured_collections,
+    vault,
     writer_lease,
 )
 from .cli_ops import OpError, action_argument_contract
@@ -673,8 +674,7 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
 
 
 def _current_manifest(
-    vault_root: Path, collection: Any, action: str, *, max_bytes: int | None = None,
-    require_unstripped: bool = False,
+    vault_root: Path, collection: Any, action: str,
 ) -> tuple[structured_collections.CollectionManifest, str, bool | None]:
     """The Records collection `collection` names, with its manifest text, from the store that owns it or from its file.
 
@@ -683,37 +683,55 @@ def _current_manifest(
     """
     from .collection_store import preview
 
-    selected, found = preview.dispatch(vault_root, "records", "manifest_text", {
-        "collection": collection, "max_bytes": max_bytes, "require_unstripped": require_unstripped or None,
-    })
+    selected, found = preview.dispatch(vault_root, "records", "manifest_text", {"collection": collection})
     if selected:
         return found
     manifest = record_governance.require_records_profile(
         record_governance.resolve_collection_for_mutation(vault_root, collection), action
     )
-    text = records.manifest_text(vault_root, manifest, max_bytes=max_bytes)
-    if require_unstripped:
-        from .governance import egress
-
-        # Recheck the retained bytes in case the file changed during manifest resolution.
-        level = egress.release_level_for(vault_root, manifest.path, page_snapshot=text.encode("utf-8"),
-                                         require_unstripped=True, record=False)
-        if level != egress.LEVEL_FULL:
-            raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
-    return manifest, text, None
+    return manifest, records.manifest_text(vault_root, manifest), None
 
 
 def collection_manifest(
-    vault_root: Path, collection: Any, *, max_bytes: int | None = None, require_unstripped: bool = False,
+    vault_root: Path, collection: Any, *, export_limit: int | None = None,
 ) -> tuple[structured_collections.CollectionManifest, str]:
     """The Records collection `collection` names, with its manifest text, from the store that owns it or from its file.
 
     A store collection's file is a projection that can lag its revision, so a reader of the current manifest asks here.
     """
-    manifest, text, _created_automatically = _current_manifest(
-        vault_root, collection, "inspect", max_bytes=max_bytes, require_unstripped=require_unstripped,
-    )
+    if export_limit is not None:
+        return _manifest_for_export(vault_root, collection, export_limit)
+    manifest, text, _created_automatically = _current_manifest(vault_root, collection, "inspect")
     return manifest, text
+
+
+def _manifest_for_export(vault_root: Path, collection: str, limit: int) -> tuple[structured_collections.CollectionManifest, str]:
+    from .collection_store import preview
+    from .governance import egress
+
+    selected, found = preview.dispatch(vault_root, "records", "manifest_text", {
+        "collection": collection, "export_limit": limit,
+    })
+    if selected:
+        manifest, text = found
+        return record_governance.require_records_profile(manifest, "inspect"), text
+    path = structured_collections._reference_key(vault_root, collection)  # noqa: SLF001 - the same exact path spelling as Records
+    if path is None or Path(path).name != structured_collections.MANIFEST_FILENAME:
+        raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+    try:
+        raw, _guard = vault.read_bounded_guarded_bytes(vault_root, path, limit=limit)
+    except vault.PathGuardError as error:
+        raise structured_collections.CollectionError(
+            structured_collections.MANIFEST_READ_REFUSED, "the manifest could not be read within the requested byte limit",
+        ) from error
+    # Release, identity and schema all describe these same retained bytes.
+    level = egress.release_level_for(vault_root, path, page_snapshot=raw, require_unstripped=True, record=False)
+    if level != egress.LEVEL_FULL:
+        raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+    manifest = record_governance.require_records_profile(
+        structured_collections.parse_manifest_bytes(vault_root, path, raw), "inspect",
+    )
+    return manifest, raw.decode("utf-8")
 
 
 def _field_revision(

@@ -354,19 +354,12 @@ class CollectionWriter:
 
     def _collection(
         self, selector: str | Path | collections.CollectionManifest, *, facade_profile: str | None = None,
-        action: str | None = None, max_manifest_bytes: int | None = None,
+        action: str | None = None,
     ):
         """The collection row, manifest and declared type; `action` is the writer action that asked, for a refusal's advice."""
         row = self._collection_row(selector, facade_profile=facade_profile)
         with self._authorization() as operation:
             operation.require_collection(row["collection_id"], complete=operation.mutation)
-        if max_manifest_bytes is not None:
-            (size,) = self.connection.execute(
-                "SELECT length(CAST(manifest_text AS BLOB)) FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
-                (row["collection_id"], row["manifest_version"]),
-            ).fetchone()
-            if size > max_manifest_bytes:
-                raise collections.CollectionError("COLLECTION_MANIFEST_TOO_LARGE", "the manifest exceeds the requested byte limit")
         manifest, declared = self._collection_manifest(row)
         profile = facade_profile or (self._facade_profile if operation.mutation else None)
         if profile is not None and not (profile == "records" and not operation.mutation) and manifest.semantic_profile != profile:
@@ -385,7 +378,7 @@ class CollectionWriter:
         if manifest.derived:
             raise timeline.unavailable() if timeline_given else derived_rows.refused(action)
 
-    def _collection_manifest(self, row):
+    def _collection_manifest(self, row, *, text: str | None = None):
         self._require_operation_context()
         cache = self.handle.release_cache
         cache.check()
@@ -394,10 +387,11 @@ class CollectionWriter:
         if key in cache.contracts:
             manifest, declared = cache.contracts[key]
             return replace(manifest, audit_head=row["audit_head"], item_key_scheme=row["item_key_scheme"]), declared
-        text = self.connection.execute(
-            "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
-            (row["collection_id"], row["manifest_version"]),
-        ).fetchone()[0]
+        if text is None:
+            text = self.connection.execute(
+                "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
+                (row["collection_id"], row["manifest_version"]),
+            ).fetchone()[0]
         # Canonical reconstruction cannot re-enter the release check that needs this manifest.
         manifest = collections.parse_manifest_bytes(
             self.root, row["manifest_path"], text.encode(),
@@ -3785,20 +3779,39 @@ class CollectionWriter:
                         for key, values in plans.items()}
         return proposed, mode_change, plans, metadata, row_metadata
 
-    def manifest_text(self, collection, *, max_bytes: int | None = None, require_unstripped: bool = False):
+    def manifest_text(self, collection):
         """The collection's current manifest and the text the store holds for it: what an additive revision edits."""
         with self.read_snapshot(mutation=True):
-            row, current, _declared = self._collection(collection, max_manifest_bytes=max_bytes)
-            if require_unstripped:
-                # This is the canonical manifest's release, independent of its rendered file view.
-                operation = self._operation
-                if operation.decision(operation.manifest_subject(row["collection_id"])).release_strip:
-                    operation.refuse()
+            row, current, _declared = self._collection(collection)
             (text,) = self.connection.execute(
                 "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
                 (row["collection_id"], row["manifest_version"]),
             ).fetchone()
             return current, text
+
+    def manifest_for_export(self, collection, *, limit: int):
+        """Return the bounded, fully released declaration from one snapshot without inspecting row subjects."""
+        with self.read_snapshot():
+            row = self._collection_row(collection)
+            operation = self._operation
+            manifest_subject = operation.manifest_subject(row["collection_id"])
+            decision = operation.decision(manifest_subject, mutation=False)
+            if decision.level < governance.egress.LEVEL_FULL or decision.release_strip:
+                operation.refuse()
+            result = self.connection.execute(
+                "SELECT CASE WHEN length(CAST(manifest_text AS BLOB)) <= ? THEN manifest_text END "
+                "FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
+                (limit, row["collection_id"], row["manifest_version"]),
+            ).fetchone()
+            if result is None:
+                operation.refuse()
+            (text,) = result
+            if text is None:
+                raise collections.CollectionError(collections.MANIFEST_READ_REFUSED, "the manifest exceeds the requested byte limit")
+            manifest, _declared = self._collection_manifest(row, text=text)
+            if not operation.holds_every_field(manifest):
+                operation.refuse()
+            return manifest, text
 
     def validate_revision(self, collection, *, manifest_text):
         """Return current guards for a valid proposal without writer admission or side effects."""

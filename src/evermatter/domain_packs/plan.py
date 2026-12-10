@@ -22,6 +22,7 @@ from . import apply, build, canonical, collisions, mapped, symbols, vocab
 from . import record as record_mod
 from .errors import PackError
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack, Part
+from .record import CREATE, GONE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION
 from .source import OpenedSource
 
 # The resolution verbs of design D13: the operation's own contract fixes them, and code implements each one.
@@ -30,8 +31,8 @@ VERBS = (MAP, SKIP, TAKE_PACK, KEEP_MINE, ACCEPT)  # nosemgrep: ep-word-set -- t
 COLLISION_VERBS = (MAP, SKIP)  # nosemgrep: ep-word-set -- the two verbs that resolve a collision.
 HOLD_VERBS = (TAKE_PACK, KEEP_MINE, ACCEPT)  # nosemgrep: ep-word-set -- the verbs that resolve a held part.
 
-# What a part's plan says will happen to it.
-CREATE, MAP_ACTION, SKIP_ACTION, PRESENT, COLLISION, RESOLVE = "create", "map", "skip", "present", "collision", "resolve"
+#: A preview-only action. A confirmed plan cannot contain a collision.
+COLLISION = "collision"
 
 PREVIEW_CALL = "pack.preview"
 #: A plan's mode when the vault holds the pack at a lower version: install writes a fresh pack, upgrade moves one on.
@@ -85,14 +86,15 @@ class Plan:
 
     def record_form(self) -> dict[str, Any]:
         """What install records before it writes a part, enough to resume without a new preview."""
+        parts = [{"id": item.id, "kind": item.kind, "action": item.action, "target": item.target, "page": item.page,
+                  **{key: item.detail[key] for key in ("adds", "accepted", "before_hash") if key in item.detail}}
+                 for item in self.parts]
+        _check_recorded_parts(self.pack, parts, self.mode, self.resolutions)
         return {
             "source_digest": self.pack.digest,
             "resolutions": {key: {verb: value} for key, (verb, value) in self.resolutions.items()},
             "strategy": self.strategy,
-            "parts": [{"id": item.id, "kind": item.kind, "action": item.action, "target": item.target, "page": item.page,
-                       **({"adds": item.detail["adds"]} if "adds" in item.detail else {}),
-                       **{key: item.detail[key] for key in ("accepted", "before_hash") if key in item.detail}}
-                      for item in self.parts],
+            "parts": parts,
             **self.record_extra,
         }
 
@@ -169,6 +171,7 @@ def recorded_plan(root: Path, pack: Pack, entry: record_mod.PackRecord, resolved
         recorded = normalise(pack, entry.plan["resolutions"])
     except PackError as error:
         raise record_mod.unreadable() from error
+    _check_recorded_parts(pack, entry.plan["parts"], mode, recorded)
     if resolved and resolved != recorded:
         raise PackError("PACK_PLAN_CHANGED", f"these resolutions differ from the recorded {action} plan.",
                         "Leave the resolutions out to resume the recorded plan.")
@@ -193,6 +196,37 @@ def recorded_plan(root: Path, pack: Pack, entry: record_mod.PackRecord, resolved
         plan.plan_id = None
     plan.notes.append(f"An {action} of {pack.id} {pack.version} is unfinished. The original plan continues after the parts that landed.")
     return plan
+
+
+def _check_recorded_parts(pack: Pack, parts: list[dict[str, Any]], mode: str,
+                          resolutions: Mapping[str, tuple[str, Any]]) -> None:
+    """Require one runnable disposition for every source part before publishing or resuming a plan."""
+    remaining = {part.id: part for part in pack.parts}
+    upgrade = mode == UPGRADE_MODE
+    actions = record_mod.UPGRADE_PART_ACTIONS if upgrade else record_mod.INSTALL_PART_ACTIONS
+    for part in parts:
+        action, expected = part["action"], remaining.pop(part["id"], None)
+        if expected is None and upgrade and action == GONE:
+            continue
+        if expected is None or part["kind"] != expected.kind:
+            raise record_mod.unreadable()
+        if action not in actions or action == GONE or (action == PRESENT and expected.kind != KIND_VOCABULARY):
+            raise record_mod.unreadable()
+        verb, _target = resolutions.get(part["id"], (None, None))
+        if (action == RESOLVE and verb not in HOLD_VERBS) or (action == MAP_ACTION and verb != MAP):
+            raise record_mod.unreadable()
+        if action == CREATE:
+            if expected.kind == KIND_SKILL:
+                page = build.skill_page(expected)
+                destination = (page, page)
+            elif expected.kind == KIND_COLLECTION:
+                destination = (build.manifest_page(expected), None)
+            else:
+                destination = (None, expected.registry)
+            if (part["page"], part["target"]) != destination:
+                raise record_mod.unreadable()
+    if remaining:
+        raise record_mod.unreadable()
 
 
 def _matches_landed(root: Path, landed: record_mod.PartRecord, page: str) -> bool:

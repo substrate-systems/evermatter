@@ -197,6 +197,29 @@ def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates
     with pytest.raises(PackError) as refusal:
         preview(service, source)
     assert refusal.value.code == "PACK_RECORD_UNREADABLE"
+
+    unknown_action = json.loads(original_record)
+    unknown_action["packs"]["reading-list"]["plan"]["parts"][0]["action"] = "unknown-action"
+    record_path.write_text(json.dumps(unknown_action))
+    with pytest.raises(PackError) as refusal:
+        preview(service, source)
+    assert refusal.value.code == "PACK_RECORD_UNREADABLE"
+
+    incomplete = json.loads(original_record)
+    incomplete["packs"]["reading-list"]["plan"]["parts"].pop()
+    record_path.write_text(json.dumps(incomplete))
+    with pytest.raises(PackError) as refusal:
+        preview(service, source)
+    assert refusal.value.code == "PACK_RECORD_UNREADABLE"
+
+    retargeted = json.loads(original_record)
+    changed_part = next(part for part in retargeted["packs"]["reading-list"]["plan"]["parts"]
+                        if part["kind"] == "collection" and part["action"] == "create")
+    changed_part["page"] = "Knowledge Base/Records/Unexpected/_collection.md"
+    record_path.write_text(json.dumps(retargeted))
+    with pytest.raises(PackError) as refusal:
+        preview(service, source)
+    assert refusal.value.code == "PACK_RECORD_UNREADABLE"
     record_path.write_bytes(original_record)
 
     skill = service.root / SKILL_PAGE

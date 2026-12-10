@@ -1493,7 +1493,9 @@ def owners_without_walk(vault_root: Path, value: str) -> tuple[str, ...] | None:
     return owners[memory_id] if owners is not None else None
 
 
-def owners_by_id_without_walk(vault_root: Path, ids: Iterable[str]) -> dict[str, tuple[str, ...]] | None:
+def owners_by_id_without_walk(
+    vault_root: Path, ids: Iterable[str]
+) -> dict[str, tuple[str, ...]] | None:
     """Resolve a batch of memory IDs using published ownership and bounded pending custody."""
     wanted = _normalized_reference_ids(ids)
     if not wanted:
@@ -1523,8 +1525,12 @@ def owners_by_id_without_walk(vault_root: Path, ids: Iterable[str]) -> dict[str,
         return answered
     if projection.blocked_paths:
         return None
-    return {identifier: tuple(_apply_pending_identity(root, identifier, list(rows), projection=projection))
-            for identifier, rows in answered.items()}
+    return {
+        identifier: tuple(
+            _apply_pending_identity(root, identifier, list(rows), projection=projection)
+        )
+        for identifier, rows in answered.items()
+    }
 
 
 def _reference_owner_view_read_only(
