@@ -700,7 +700,7 @@ def add(
     episode_lines = prepared.episode_lines
     filename_slug, slug_warnings = prepared.filename_slug, prepared.slug_warnings
     # Decided before anything is written or matched: an unknown class refuses the whole capture.
-    classification = _capture_classification(vault_root, sensitivity, kind, correction_plan)
+    classification = capture_classification(vault_root, sensitivity, kind, correction_plan)
 
     # Corpus-aware near-duplicate check (best-effort; warns, never blocks — the
     # 57% unprocessed-source backlog implies real dupes). Skipped when embeddings
@@ -1351,7 +1351,7 @@ def stored_why(page_text: str) -> str | None:
     return "\n".join(quoted) or None
 
 
-def _capture_classification(
+def capture_classification(
     vault_root: Path,
     declared: Sequence[str] | None,
     kind: source_taxonomy.Resolution,

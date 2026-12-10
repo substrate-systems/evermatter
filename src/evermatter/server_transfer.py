@@ -1225,6 +1225,8 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     bound = upload_handoff.bound_to_save(ticket)
     name = upload_handoff.status_name_of(key)
     try:
+        if bound and name is not None:
+            await run_in_threadpool(upload_handoff.update_status, vault_root, name, state="arriving")
         status, body, kept_nothing, headers = await _hold_ticket_upload(vault_root, request, ticket)
     except BaseException:
         # The claim spent the ticket, and the break may come after the save committed: the state is unknown.

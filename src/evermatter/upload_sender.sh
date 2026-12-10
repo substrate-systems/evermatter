@@ -125,6 +125,7 @@ if [ -f "$D/state" ]; then
 elif [ "$s" -gt "$ONE" ] && [ "$s" -gt "$MAX" ]; then
   # shellcheck disable=SC2059 # the server's sentence is this printf's format, with one %s for the size.
   printf "$SENT_TOO_LARGE\n" "$s"
+  say "$READ_STATUS"
   clean_upload
   exit 1
 fi
@@ -143,7 +144,7 @@ if [ "$s" -le "$ONE" ] && [ -z "$resume" ]; then
     201) finish_saved "$D/r" "$m" "$D/v" ;;
     401) say "${m:-$SENT_SPENT}"; say "$READ_STATUS" ;;
     2*) say "${m:-$SENT_UNKNOWN}"; say "$READ_STATUS" ;;
-    *) if [ -n "$m" ]; then say "$m"; elif [ "${c##* }" = 0 ]; then say "$SENT_REFUSED"; else
+    *) if [ -n "$m" ]; then say "$m"; elif [ "${c##* }" = 0 ]; then say "$SENT_REFUSED"; say "$READ_STATUS"; else
          say "$SENT_UNKNOWN"; say "$READ_STATUS"; fi ;;
   esac
   diag "$D/r"

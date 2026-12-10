@@ -2218,9 +2218,9 @@ A deployment behind Cloudflare Access must let `HEAD`, `PATCH`, `GET` and
 `DELETE` requests to `/upload/sessions/*` through without an Access login.
 These requests carry only the session secret. The requests that carry their own
 upload credential — `POST /upload` and `POST /upload/sessions` — also pass
-without an Access login. Every upload that `save_source` or `save_evidence`
-starts with `upload` depends on this rule: its served line first fetches the
-sender script from `GET /upload/sessions/sender`, which carries no secret.
+without an Access login. On a personal server, `save_source` and `save_evidence`
+also need `GET /upload/sessions/sender` to pass without an Access login. Their
+upload command fetches the sender script from this route, which carries no secret.
 
 Evermatter Cloud uses an inline sender. Curl 7.84.0 or later can read the
 gateway's upload verdict. If the verdict is unreadable, use the status lookup

@@ -19,6 +19,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -205,6 +206,43 @@ def test_an_open_parts_session_keeps_its_status_before_the_first_part(upload_env
     assert _status(upload_env, name)["state"] == "arriving"
 
 
+def test_a_busy_upload_status_does_not_block_another_http_request(upload_env, source_schema, monkeypatch):  # noqa: F811
+    from starlette.concurrency import run_in_threadpool
+
+    queued, sender_served = threading.Event(), threading.Event()
+    update = upload_handoff.update_status
+
+    def wait_for_sender(*args, **fields):
+        if fields.get("state") == "arriving":
+            queued.set()
+            # The request loop must be able to serve the sender while this status write waits.
+            assert sender_served.wait(timeout=5), "a pending status write blocked another request"
+        update(*args, **fields)
+
+    _serve_at(monkeypatch, "https://capture.example")
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/original.bin"})
+    # This fixture usually runs transfer workers inline. Exercise the real executor for this check.
+    monkeypatch.setattr(server_transfer, "run_in_threadpool", run_in_threadpool)
+    monkeypatch.setattr(upload_handoff, "update_status", wait_for_sender)
+
+    async def send_and_read():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upload_env[-1]),
+                                     base_url="https://capture.example") as client:
+            send = asyncio.create_task(client.post(
+                "/upload", headers={"Authorization": "Bearer " + _ticket(reply)},
+                files={"file": ("original.bin", b"waited bytes", "application/octet-stream")},
+            ))
+            try:
+                assert await asyncio.to_thread(queued.wait, 10)
+                assert (await client.get(upload_handoff.SENDER_PATH)).status_code == 200
+            finally:
+                sender_served.set()
+                sent = await send
+            assert sent.status_code == 201, sent.text
+
+    asyncio.run(send_and_read())
+
+
 def test_the_reply_leads_with_the_outcome_and_carries_the_ticket_only_in_the_line(upload_env):  # noqa: F811
     reply = _save_evidence(upload_env, upload={"path": "/data/photo.jpg"})
 
@@ -264,6 +302,34 @@ def test_source_upload_checks_its_metadata_before_issuing_a_ticket(upload_env, s
     with principal.request_scope(who), pytest.raises(ValueError, match=f"INVALID_SOURCE: {reason}"):
         commands.op_capture_source(vault, source_schema=source_schema, title=title, source_kind=kind,
                                    upload={"path": "/data/original.pdf"})
+
+    assert not list(tickets.glob("*.json"))
+
+
+def test_source_upload_checks_its_filename_before_issuing_a_ticket(upload_env, source_schema):  # noqa: F811
+    from evermatter import private_state
+
+    tickets = private_state.store(upload_env[0], upload_handoff.STORE_DIRNAME)
+    with pytest.raises(ValueError, match="INVALID_SOURCE: artifact filename"):
+        _save_source(upload_env, source_schema, upload={"path": "/data/original.pdf", "filename": "???"})
+
+    assert not list(tickets.glob("*.json"))
+
+
+def test_source_upload_rejects_a_correction_that_changes_sensitivity_before_a_ticket(upload_env, source_schema):  # noqa: F811
+    from evermatter import private_state, vault
+
+    original = _save_source(upload_env, source_schema, content="A signed permission form.", sensitivity=["identity"])
+    path = original["source"]["path"]
+    original_hash = vault.content_hash((upload_env[0] / path).read_text())
+    tickets = private_state.store(upload_env[0], upload_handoff.STORE_DIRNAME)
+
+    with pytest.raises(ValueError, match="APPEND_ONLY: a correction keeps the sensitivity"):
+        _save_source(
+            upload_env, source_schema, upload={"path": "/data/original.pdf"}, sensitivity=[],
+            correction={"supersedes": original["source"]["ref"], "expected_hash": original_hash,
+                        "reason": "Replace the scan with a legible copy."},
+        )
 
     assert not list(tickets.glob("*.json"))
 
@@ -1110,6 +1176,33 @@ def test_a_missing_local_file_does_not_contradict_its_earlier_save(upload_env, m
     assert second != 0
     assert output.splitlines() == [upload_handoff._SENT_FILE, upload_handoff._READ_STATUS]
     assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "saved"
+
+
+@needs_shell
+def test_an_over_cap_rerun_does_not_contradict_its_earlier_save(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    _lower_caps(monkeypatch, one=64, part=64)
+    monkeypatch.setattr(upload_sessions, "max_bytes_from_env", lambda: 64)
+    file = tmp_path / "earlier.bin"
+    original = b"first send\x00\xff"
+    file.write_bytes(original)
+
+    with _listening(upload_env[-1]) as listener:
+        _serve_at(monkeypatch, "http://{}:{}".format(*listener))
+        reply = _save_evidence(upload_env, upload={"path": str(file)})
+        line = reply["send"]["shell"]
+        first, output = _run_line(line, tmp_path)
+        assert first == 0, output
+        file.write_bytes(_payload(65))
+        second, output = _run_line(line, tmp_path)
+
+    assert second != 0
+    assert output.splitlines() == [
+        "Not sent: the file is 65 bytes and Evermatter keeps one file of at most 64 bytes.",
+        upload_handoff._READ_STATUS,
+    ]
+    status = _status(upload_env, reply["diagnostics"]["status"])
+    assert status["state"] == "saved", status
+    assert (upload_env[0] / status["receipt"]["path"]).read_bytes() == original
 
 
 def _closed_port() -> int:

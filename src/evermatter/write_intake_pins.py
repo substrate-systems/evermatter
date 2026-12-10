@@ -379,6 +379,8 @@ def place(vault_root: Path, intake_id: str, scope: str, pinning: Pinning, *, dea
                 "row": intake_id, "scope": scope, "size": file.size, "sha256": file.sha256,
                 "content_type": file.content_type, "filename": file.filename,
             }
+            if file.status is not None:
+                record["status"] = file.status
             with private_state.stage_record(pending, intake_id, record, temp_suffix=".part", durable=True) as metadata:
                 os.replace(metadata, store / f"{kept.id}.json")
         private_state.sync_directory(store)
@@ -501,6 +503,7 @@ class Resolved:
     sha256: str
     content_type: str | None
     filename: str
+    status: str | None = None
 
 
 _REDEEMING: ContextVar[tuple[str, frozenset[str]] | None] = ContextVar(
@@ -540,8 +543,9 @@ def resolve(vault_root: Path, reference: str) -> Resolved:
         raise Unavailable from None
     if size != record.get("size") or digest.hexdigest() != record.get("sha256"):
         raise Unavailable
+    status = record.get("status")
     return Resolved(pin_id, payload, size, digest.hexdigest(), record.get("content_type") or None,
-                    str(record.get("filename") or ""))
+                    str(record.get("filename") or ""), status if isinstance(status, str) else None)
 
 
 def held_by(conn: sqlite3.Connection, intake_id: str) -> tuple[str, ...]:

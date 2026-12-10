@@ -285,10 +285,17 @@ def _merged(record: dict, fields: Mapping[str, object]) -> dict | None:
 
 
 def extend_status(vault_root: Path, name: str, until: float) -> None:
-    """Keep a ticket's status record to at least `until`: an upload in parts can outlast the ticket's window."""
-    _change_status(vault_root, name,
-                   lambda record: {**record, "expires": until} if record.get("state") in _UNSETTLED
-                   and float(record.get("expires", 0)) < until else None)
+    """Mark the opened parts session as arriving and keep its status through `until`."""
+    def extend(record: dict) -> dict | None:
+        state = record.get("state")
+        expires = float(record.get("expires", 0))
+        if state == "not_received":
+            return {**record, "state": "arriving", "expires": max(expires, until)}
+        if state in _UNSETTLED and expires < until:
+            return {**record, "expires": until}
+        return None
+
+    _change_status(vault_root, name, extend)
 
 
 def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: str) -> None:
@@ -297,7 +304,7 @@ def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: s
     A status that already names an outcome keeps it, so a late cancellation never hides a saved file.
     """
     def settled(record: dict) -> dict | None:
-        if record.get("state") not in _UNSETTLED:
+        if record.get("state") not in (*_UNSETTLED, "not_received"):
             return None
         kept = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
         return {**kept, "state": state, "code": code, "reason": reason}
@@ -597,7 +604,7 @@ _SENT_PART = ("Not sent: a part of the file could not be sent. The file is not k
 SENT_UNKNOWN = "Whether it was saved is not known yet."
 _SENT_OPEN = "The upload opening was not confirmed."
 _RETRY_OPEN = "diagnostics: run the same line again to open or resume the upload"
-_SENT_REFUSED = "Not sent: Evermatter refused the file. Nothing was kept."
+_SENT_REFUSED = "Not sent: Evermatter refused this send."
 #: The personal line checks the sender's digest before it runs it, so every personal send needs one of the two.
 _SENT_NO_DIGEST = "Not sent: this sandbox has no sha256sum or shasum."
 _SENT_RUNNING = "This upload is already running; wait for it to finish."
@@ -692,7 +699,7 @@ def render_sender(base: str) -> str:
         "SENT_FOLDER": _sh(_SENT_FOLDER), "SENT_NETWORK": _sh(_SENT_NETWORK),
         # The sender's printf fills the measured size into the one %s.
         "SENT_TOO_LARGE": _sh(f"Not sent: the file is %s bytes and Evermatter keeps one file of at most "
-                              f"{max(one, most):,} bytes. Nothing was kept."),
+                              f"{max(one, most):,} bytes."),
         "SENT_PART": _sh(_SENT_PART), "SENT_UNKNOWN": _sh(SENT_UNKNOWN), "SENT_OPEN": _sh(_SENT_OPEN),
         "SENT_REFUSED": _sh(_SENT_REFUSED), "SENT_NO_DIGEST": _sh(_SENT_NO_DIGEST), "SENT_SPENT": _sh(SENT_SPENT),
         "SENT_RUNNING": _sh(_SENT_RUNNING), "READ_STATUS": _sh(_READ_STATUS),
@@ -764,8 +771,10 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
 
 #: What the agent does with a bound upload's line. Only the personal sender resumes a cut send; the Cloud line
 #: sends the whole file again, and a ticket that a save already spent is refused, so it never saves twice.
-_RUN = ("Run `shell` exactly as given in sh or bash, allowing it a long timeout. Use its first line or your shell's "
-        "refusal to decide what to do next. If the result is unknown or a previous "
+_RUN = ("Run `shell` exactly as given in sh or bash, allowing it a long timeout. If your client blocks the shell "
+        "command before it runs on a first send, answer only: 'I couldn't save the file because this client blocked "
+        "the upload.' "
+        "Otherwise use the shell's result to decide what to do next. If the result is unknown or a previous "
         'attempt may have saved the file, read inspect_memory operation="uploads.status" with diagnostics.status '
         "before you answer. "
         "When the file is still available, save it with the step that diagnostics `next` names. Tell the person "
@@ -1679,8 +1688,6 @@ async def claim_upload(
             if resumable:
                 raise SourceTicketSpent(TICKET_UNUSABLE_REASON) from None
             raise _unavailable() from None
-    # The ticket is spent; its bound status record, when one exists, moves to arriving.
-    update_status(vault_root, status_name_of(key), state="arriving")
     return {**record, "principal": who, "nonce": secret, "issued": record, "ticket_store": store_name,
             **({"source_handoff": {"principal": record["principal"], "binding": record["binding"],
                                   "deployment": record["deployment"], "ticket_sha256": key,

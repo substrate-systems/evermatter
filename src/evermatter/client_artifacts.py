@@ -263,6 +263,8 @@ class StagedArtifact:
     reference: str = ""
     #: The pinned file of a kept save that a redeem staged: its row owns the bytes.
     pinned: str | None = None
+    #: The ticket status follows the upload from its hold through pinned custody.
+    upload_status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -534,7 +536,7 @@ def _redeem_held(
         or fallback_filename(held.sha256, content_type)
     )
     return StagedArtifact(
-        file_id, held.path, held.size, held.sha256, content_type, filename, held=held
+        file_id, held.path, held.size, held.sha256, content_type, filename, held=held, upload_status=status,
     )
 
 
@@ -548,14 +550,16 @@ def _release_staged(
     An unstored file of a covered save waits for the save's exit instead, whose
     kept row takes it as a pinned file (`write_intake_pins`).
     """
-    from . import write_intake_pins
+    from . import upload_handoff, write_intake_pins
 
     for index, artifact in staged.items():
-        if artifact.pinned is not None:
-            continue  # its kept row owns the bytes: its redeem, landing or dismissal releases them
         outcome = outcomes[index] if index < len(outcomes) else None
         stored = outcome is not None and outcome.get("outcome") in {"stored", "replayed"}
         receipt = _stored_receipt(artifact, outcome) if stored else None
+        if artifact.pinned is not None:
+            if receipt is not None and artifact.upload_status is not None:
+                upload_handoff.mark_saved(vault_root, artifact.upload_status, receipt)
+            continue  # the kept row releases the pinned bytes
         release = partial(_release_one, vault_root, artifact, receipt)
         if receipt is not None and artifact.reference:
             write_intake_pins.note_stored(write_intake_pins.Stored(
@@ -563,7 +567,7 @@ def _release_staged(
             ))
         waiting = write_intake_pins.Waiting(
             artifact.reference, artifact.path, artifact.size, artifact.sha256,
-            artifact.content_type, artifact.filename, release, _held_status(artifact),
+            artifact.content_type, artifact.filename, release, artifact.upload_status,
         )
         if not stored and artifact.reference and write_intake_pins.defer(waiting):
             continue
@@ -574,7 +578,7 @@ def _release_one(vault_root: Path, artifact: StagedArtifact, receipt: dict[str, 
     """Remove a stored file's staged bytes, or put an unstored hold back; its upload status says which."""
     from . import held_uploads, upload_handoff
 
-    status = _held_status(artifact)
+    status = artifact.upload_status
     try:
         if artifact.held is not None and receipt is None:
             if held_uploads.restore(vault_root, artifact.held) and status is not None:
@@ -600,11 +604,6 @@ def _stored_receipt(
         )
         if value
     }
-
-
-def _held_status(artifact: StagedArtifact) -> str | None:
-    """The upload status record of the ticket a held file came from, which says where it went."""
-    return _status_of(artifact.held)
 
 
 def _status_of(held: object) -> str | None:
@@ -635,7 +634,7 @@ def _stage_pinned(
     )
     return StagedArtifact(
         _file_id(file), pinned.path, pinned.size, pinned.sha256, content_type, filename,
-        pinned=pinned.id,
+        pinned=pinned.id, upload_status=pinned.status,
     )
 
 

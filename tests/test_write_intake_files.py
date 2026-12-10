@@ -173,6 +173,15 @@ def test_a_kept_file_from_an_upload_ticket_says_so_on_its_status(
     assert (record["state"], record["kept_as"]) == ("kept", ref)
     assert "hold_expires" not in record
 
+    with _local_session("session-a"):
+        saved = _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"}, principal=_OWNER)
+
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    status = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+    assert status["state"] == "saved", status
+    assert (vault / status["receipt"]["path"]).read_bytes() == _PHOTO
+    assert "kept_as" not in status and "next" not in status
+
 
 def test_a_failed_pin_reports_a_retention_miss_and_the_same_hold_can_still_send(
     vault: Path, managers, monkeypatch
