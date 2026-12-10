@@ -2192,7 +2192,8 @@ def test_the_face_search_cell_list_is_validated_and_delivered_to_cellctl() -> No
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(monkeypatch) -> None:
     """Catches a value that never reaches cellctl, so a listed canary never migrates or a listed rollback cell
-    keeps migrating, and a default that admits a cell before the operator names one."""
+    keeps migrating, and a default that admits a cell before the operator names one or before cellctl stops
+    re-admitting a failed cell."""
     from cellctl import main
 
     def cellctl_env(*settings: str) -> dict[str, str]:
@@ -2214,13 +2215,16 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
 
     canary, rollback = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
     for name, value in cellctl_env("--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}",
-                                   "--set", "cellctl.storeMigrationFleetDefault=true",
                                    "--set-json", f"cellctl.storeMigrationRollbackCellIds={json.dumps([rollback])}",
                                    ).items():
         monkeypatch.setenv(name, value)
     listed = main.build_cluster_config()
     assert (listed.store_migration_cell_ids, listed.store_migration_fleet_default,
-            listed.store_migration_rollback_cell_ids) == ((canary,), True, (rollback,))
+            listed.store_migration_rollback_cell_ids) == ((canary,), False, (rollback,))
+    for name, value in cellctl_env("--set", "cellctl.storeMigrationFleetDefault=true").items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match="fleet default"):
+        main.build_cluster_config()
     for value, bad in (("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
                        ("storeMigrationRollbackCellIds", [canary, canary])):
         result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(bad)}")

@@ -104,15 +104,17 @@ async def test_only_listed_cells_pin_migrate() -> None:
     assert await pins(config, {CELL: readiness("file"), OTHER: readiness("file")}) == {CELL: "migrate"}
 
 
-async def test_the_fleet_default_admits_every_cell_in_file_mode_only() -> None:
-    config = dataclasses.replace(_cluster_config(), store_migration_fleet_default=True)
-    answers = {CELL: readiness("file"), OTHER: readiness("store")}
-    assert await pins(config, answers) == {CELL: "migrate"}
+def test_the_fleet_default_is_refused_until_a_failed_cell_stops_being_readmitted() -> None:
+    """Defect: the fleet default admits every file-mode cell at each hold, so each failed cell retries across the
+    fleet with a new restore point every time."""
+    with pytest.raises(ValueError) as refused:
+        dataclasses.replace(_cluster_config(), store_migration_fleet_default=True)
+    assert "make-vault-store-canonical task 7.5" in str(refused.value)
 
 
 async def test_a_listed_rollback_cell_pins_rollback_and_never_migrate() -> None:
-    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL, OTHER), store_migration_fleet_default=True,
-                                     store_migration_rollback_cell_ids=(CELL, OTHER))
+    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL, OTHER),
+                                 store_migration_rollback_cell_ids=(CELL, OTHER))
     assert await pins(config, {CELL: readiness("store"), OTHER: readiness("file")}) == {CELL: "rollback"}
 
 

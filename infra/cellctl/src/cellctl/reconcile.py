@@ -828,6 +828,11 @@ class ClusterConfig:
                 raise ValueError("a store migration selection is a list of unique base32 cell IDs")
         if not isinstance(self.store_migration_fleet_default, bool):
             raise ValueError("the store migration fleet default is true or false")
+        if self.store_migration_fleet_default:
+            # Every upgrade hold admits each file-mode cell again, so a fleet default would retry every failed
+            # cell across the fleet, each retry a new 14-day restore point. Lift this when 7.5 stops that.
+            raise ValueError("the store migration fleet default stays false until make-vault-store-canonical "
+                             "task 7.5 stops re-admitting a cell whose last attempt failed; list the cells instead")
 
     @property
     def reads_media_keys(self) -> bool:
