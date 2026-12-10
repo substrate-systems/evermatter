@@ -10861,8 +10861,18 @@ def _worker_write_reply(
             if isinstance(failure, TerminalReadUnavailable)
             else "terminal_filter_failed"
         )
-        mark = {"state": "unavailable", "reason": reason}
-        details = {"request_id": request_id, "withheld": mark}
+        fallback = getattr(failure, "fallback", None) if isinstance(failure, TerminalReadUnavailable) else None
+        # The type name and error code only: an exception's message may carry page content. The code tells
+        # apart the causes that `terminal_filter_failed` gathers (a filter fault, a rollback after the open,
+        # an admission error).
+        logger.warning(
+            "write reply withheld: reason=%s fallback=%s error=%s code=%s",
+            reason, fallback or "none", type(failure).__name__, getattr(failure, "code", None) or "none",
+        )
+        details = {"request_id": request_id, "withheld": {"state": "unavailable", "reason": reason}}
+        if fallback:
+            # A diagnostic for the live reply only; the mark, the stored outcome and a replay keep the reason alone.
+            details["diagnostics"] = {"terminal_fallback": fallback}
         if committed is True:
             reply = {**details, "committed": True}
             try:
@@ -10871,7 +10881,7 @@ def _worker_write_reply(
                 logger.warning(
                     "committed terminal withheld record unavailable (%s)", type(error).__name__
                 )
-                reply["diagnostics"] = {"withheld_record": "unavailable"}
+                reply["diagnostics"] = {**reply.get("diagnostics", {}), "withheld_record": "unavailable"}
             if (
                 isinstance(advisory_ref, str)
                 and len(advisory_ref) <= 256

@@ -320,9 +320,9 @@ def test_batch_resolver_scans_the_corpus_once_for_the_whole_batch(
     scans: list[int] = []
     real = memory_refs._scan_pages
 
-    def counted(vault_root: Path) -> Any:
+    def counted(vault_root: Path, **kwargs: Any) -> Any:
         scans.append(1)
-        return real(vault_root)
+        return real(vault_root, **kwargs)
 
     monkeypatch.setattr(memory_refs, "_scan_pages", counted)
     resolved = memory_refs.paths_for_ids_read_only(
