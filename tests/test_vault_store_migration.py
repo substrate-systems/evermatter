@@ -1977,45 +1977,6 @@ def test_a_page_that_a_tool_wrote_in_file_mode_migrates_without_a_rebuild(vault,
 
 
 
-
-def test_the_managed_repair_reparses_a_reused_row_that_an_earlier_release_wrote_without_its_body_offset(
-    vault, monkeypatch
-):
-    """The service's repair starts from a copy of the live search index and re-parses only the rows that moved. A
-    row with no body offset looked current to it, so the repair kept the gap that the store migration refuses."""
-    from dataclasses import replace
-
-    from evermatter import commands, semantic_index
-
-    reused = semantic_index.from_semantic_page_state
-    with monkeypatch.context() as earlier_release:
-        earlier_release.setattr(
-            semantic_index, "from_semantic_page_state",
-            lambda *a, **kw: replace(reused(*a, **kw), source_body_start=None),
-        )
-        created = commands.op_remember(
-            vault, title="Quokka census", status="draft",
-            content="## Observations\n\n- [finding] The quokka population grew near [[Alpha]].\n",
-            summary="A census finding for the test rig.",
-        )["path"]
-        stop_writer()
-    assert lexical_structure(vault, created)["source_body_start"] is None
-    store = lexstore.get_store(vault)
-    copy_of_live = type(store)._reuse_live_catalog
-    reuses: list[str] = []
-
-    def recording_reuse(self, *args, **kwargs):
-        counts, basis = copy_of_live(self, *args, **kwargs)
-        reuses.append(basis)
-        return counts, basis
-
-    monkeypatch.setattr(type(store), "_reuse_live_catalog", recording_reuse)
-
-    assert store.rebuild_atomic()
-
-    assert reuses == ["current"], "the repair must start from the live search index"
-    assert type(lexical_structure(vault, created)["source_body_start"]) is int
-
 def test_the_lexical_repair_reparses_a_row_that_an_earlier_release_wrote_without_its_body_offset(
     vault, capsys, monkeypatch
 ):
@@ -2043,6 +2004,17 @@ def test_the_lexical_repair_reparses_a_row_that_an_earlier_release_wrote_without
     assert migrate_apply(vault) == 1
     assert "VAULT_STORE_VERIFICATION_FAILED" in capsys.readouterr().err
 
-    assert lexstore.get_store(vault).rebuild_atomic()
+    store = lexstore.get_store(vault)
+    copy_of_live = type(store)._reuse_live_catalog
+    reuses: list[str] = []
+
+    def recording_reuse(self, *args, **kwargs):
+        counts, basis = copy_of_live(self, *args, **kwargs)
+        reuses.append(basis)
+        return counts, basis
+
+    monkeypatch.setattr(type(store), "_reuse_live_catalog", recording_reuse)
+    assert store.rebuild_atomic()
+    assert reuses == ["current"], "the repair must start from a copy of the live search index"
     assert type(lexical_structure(vault, created)["source_body_start"]) is int
     assert migrate_apply(vault) == 0, capsys.readouterr().err
