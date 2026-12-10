@@ -29,8 +29,10 @@ matters, shared material, and restricted content.
 
 The Evermatter account service is the single authority for account
 membership and workspace routing. Tenant administrators add and remove
-members through that service. Vaults verify current membership at request
-admission and before effects. Vault administrators use the existing
+members through that service. The workspace's canonical vault owns the
+effective membership revision. The account service submits changes to
+that vault. Vaults accept binding revisions from the account service and
+have no second authoring path. Vault administrators use the existing
 governance operations to manage content scopes and rules within the
 workspace. These rules can restrict a member's access and cannot admit a
 non-member. Reuse authenticated principal and originating client
@@ -43,7 +45,9 @@ conversations on the same connection can use different workspaces. An
 embedded integration supplies its verified context automatically. A direct
 connector can reuse a selection in the same authenticated context. Ask
 for a selection when a client cannot establish that context or the
-selection is ambiguous.
+selection is ambiguous. Return a bounded page of authorised choices
+with continuation. Revalidate each page and selection against current
+membership. A stale continuation restarts the selection.
 
 Entering another tenant, or crossing an isolation wall in a workspace,
 starts a new context. A wall is a configured rule that requires a
@@ -55,10 +59,33 @@ client must establish a trusted clean-context binding to switch at a hard
 boundary. A client with no such capability receives access confined to
 its configured work context. Existing connector authority and audience
 checks still apply. The selected vault validates a workspace-bound
-authority from the account service for the actor, client, and operation.
+authority from the account service for the actor, client, protected work
+context, and operation. Admission in a protected context can use material
+in that context and any explicitly shared material it can access. The
+actor's separate memberships and matter rights never add contributors
+or targets to the current context.
 
 Keep one policy path behind MCP and REST. A direct administrative ingress
 has only its separately authorised maintenance scope.
+
+### Order effects and membership changes in the serving vault
+
+The account service records a removal as pending until the vault commits
+the new membership revision. It stops issuing new bindings for that
+member while the removal is pending. The vault applies the revision
+through its existing writer. Reads use current admission. The final egress check is the read's
+authorisation point and rejects a response bound to a retired revision.
+A response authorised before removal can already be in transit. Writes,
+queued effects, and release sealing validate membership and the bound
+context in the transaction that commits the effect. A removal and a
+mutation in the same workspace therefore have a single order. After the
+removal commits, an effect bound to the old revision cannot commit.
+
+The service acknowledges effective removal once every serving route
+honours the canonical revision. A route without current authority
+reports unavailable. Persist pending work and reconcile the same removal
+identity after a lost receipt. The account service remains the sole
+membership author, and each vault keeps one effective revision.
 
 ### Reuse one policy kernel and share eligible content once
 

@@ -2,8 +2,9 @@
 
 ### Requirement: Protected work contexts isolate previously delivered material
 
-An integration SHALL isolate retained messages, tool results and loaded
-methods by protected work context. Crossing a tenant boundary or a
+A verified protected work context SHALL bound accessible inputs,
+targets, cached data and queued effects. An integration SHALL isolate
+retained messages, tool results and loaded methods by that context. Crossing a tenant boundary or a
 configured isolation wall within a workspace SHALL start a clean context. If a client cannot supply a trusted context
 binding, Evermatter SHALL confine the client to its configured work context
 or refuse the cross-boundary switch.
@@ -13,6 +14,12 @@ or refuse the cross-boundary switch.
 - **WHEN** an agent that read private material enters a different tenant
 - **THEN** the new context cannot read or reuse prior messages, outputs, or skills
 - **AND** the same connection can select the new workspace from a clean authorised context
+
+#### Scenario: A member can separately access both matters
+
+- **WHEN** a member searches from the verified context of the first matter
+- **THEN** the request can use that matter's content and authorised shared knowledge
+- **AND** the member's access to the second matter cannot contribute to this result
 
 #### Scenario: An agent works on two isolated matters in one workspace
 
@@ -25,8 +32,9 @@ Evermatter SHALL identify the actor, client, and active workspace through
 verified authority. A connection MAY serve multiple authorised workspaces.
 A request SHALL bind to one workspace or to an explicitly authorised
 transfer. If selection is ambiguous, Evermatter SHALL ask the caller to
-select from authorised workspaces before accessing their content. An invalid
-binding SHALL fail without routing to another vault.
+select from authorised workspaces before accessing their content. The
+choices SHALL be bounded and paged. An invalid binding SHALL fail without
+routing to another vault.
 
 #### Scenario: An account belongs to two workspaces
 
@@ -34,6 +42,12 @@ binding SHALL fail without routing to another vault.
 - **THEN** the next request uses the selected workspace's authority, policy, and data
 - **AND** a cached result from the prior workspace cannot answer it
 - **AND** other conversations on the connection retain their own authorised selections
+
+#### Scenario: An account can select from many workspaces
+
+- **WHEN** an account with many eligible memberships needs to choose a workspace
+- **THEN** the first page contains a bounded number of authorised choices
+- **AND** subsequent pages and the final selection check current membership
 
 #### Scenario: A client supplies the wrong workspace
 
@@ -66,6 +80,19 @@ capture. Protected scopes SHALL constrain ordinary owner requests.
 - **WHEN** a vault owner enables a restriction on one area and uses a connection excluded from it
 - **THEN** eligible knowledge elsewhere in the vault remains available
 - **AND** the protected area and its derived observations remain unavailable to that connection
+
+### Requirement: Effective membership changes order with workspace effects
+
+Evermatter SHALL order effective membership changes with each affected
+workspace's committed effects. An effect under a superseded membership
+SHALL be refused when removal committed first. Membership removal SHALL
+remain pending until the serving vault confirms enforcement.
+
+#### Scenario: A membership removal races a queued write
+
+- **WHEN** the workspace commits a membership removal after the write was admitted and before the write commits
+- **THEN** the pending write cannot commit under the superseded membership
+- **AND** the same order applies to sealing a release
 
 ### Requirement: Private memory shares only permitted workspace context
 

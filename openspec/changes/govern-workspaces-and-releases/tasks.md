@@ -1,10 +1,10 @@
 ## 1. Workspace authority
 
-- [ ] 1.1 Resolve workspaces through the existing authenticated principal and a single membership authority. Prove concurrent work contexts can use one connection without changing each other and an unverified claim cannot route.
+- [ ] 1.1 Resolve workspaces through the existing authenticated principal and a single membership authority. Prove concurrent work contexts can use one connection without changing each other and an unverified claim cannot route. Verify bounded selection for an account with many eligible memberships.
 - [ ] 1.2 Enforce member and scope rules through the shared admission path. Prove personal defaults, scoped governance, and rejection of owner shortcuts on protected content.
-- [ ] 1.3 Bind caches, queues, and resumption to workspace authority. Prove revocation and workspace switching cannot reuse an earlier view or apply an earlier effect.
+- [ ] 1.3 Bind caches, queues, and resumption to workspace authority. Prove removal and effect ordering with an admitted write and a sealed-export attempt. Check stale results and queued effects after revocation.
 
-- [ ] 1.4 Prove a hard-boundary switch between tenants and between two isolated matters after loading context. Check embedded and direct clients.
+- [ ] 1.4 Prove a hard-boundary switch between tenants and between two isolated matters after loading context. Prove a search in either context excludes the other matter despite dual eligibility. Check embedded and direct clients.
 
 ## 2. Shared material and private memory
 
