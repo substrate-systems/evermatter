@@ -328,7 +328,7 @@ def validate_argon2_parameters(parameters: dict[str, object]) -> None:
     # a refusal like an out-of-bound one, never a KeyError or a silent float comparison.
     for name in ARGON2_ROW_FIELDS:
         value = parameters.get(name)
-        # JSON does not tell 65536.0 from 65536, so an integral float is a whole number here too.
+        # A JavaScript parser reads 65536.0 as 65536, so an integral float is a whole number here too.
         is_whole = isinstance(value, int) or (isinstance(value, float) and value.is_integer())
         if isinstance(value, bool) or not is_whole:
             raise ValueError(f"{name} must be present as a whole number")
@@ -869,10 +869,12 @@ def render_vectors() -> dict[str, object]:
         ),
         ("salt_length_missing", {"salt_length": ABSENT_FIELD}, "salt length must be 16 bytes"),
         ("obsolete_version", {"version": 0x10}, "version must be 0x13"),
+        ("version_null", {"version": None}, "version must be 0x13"),
         ("salt_length_15", {"salt_length": 15}, "salt length must be 16 bytes"),
         ("salt_length_17", {"salt_length": 17}, "salt length must be 16 bytes"),
         ("output_length_31", {"output_length": 31}, "output length must be 32 bytes"),
         ("output_length_33", {"output_length": 33}, "output length must be 32 bytes"),
+        ("output_length_null", {"output_length": None}, "output length must be 32 bytes"),
     ]
 
     def argon2_row(overrides: dict[str, object]) -> dict[str, object]:
@@ -920,7 +922,12 @@ def render_vectors() -> dict[str, object]:
                 "name": name,
                 "parameters": {
                     **parameters,
-                    "version_hex": f"{parameters['version']:02x}",
+                    # A version that is not an integer, such as null, has no hex form, so that case carries no convenience copy.
+                    **(
+                        {"version_hex": f"{parameters['version']:02x}"}
+                        if isinstance(parameters["version"], int)
+                        else {}
+                    ),
                 },
                 "refuse_before_deriving": True,
                 "reason": reason,

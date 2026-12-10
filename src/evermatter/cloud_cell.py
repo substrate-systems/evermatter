@@ -68,6 +68,13 @@ _SERVICE_NOTICE_RELAYED = ("kind", "state", "starts_at", "ends_at", "say")  # no
 _BASE64URL = re.compile(r"[A-Za-z0-9_-]+={0,2}")
 
 _TRUE = frozenset({"1", "true", "yes", "on"})
+
+
+def flag_on(raw: str) -> bool:
+    """Whether an environment flag's raw value switches it on, by the cell's one truthy set."""
+    return raw.strip().lower() in _TRUE
+
+
 ISSUER_FAMILY_PREFIX = "cloud-cell:"
 
 

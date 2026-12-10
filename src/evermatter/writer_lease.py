@@ -2440,6 +2440,22 @@ class LeaseConfig:
         return config
 
 
+#: The variables that make a process a lease holder or an operator. A child process that must not hold the
+#: lease starts without them: with its parent's replica id it would share the parent's token (equal holders
+#: share one grant), so both would hold. The state directory is a placement, not authority, so it stays.
+_LEASE_AUTHORITY_PREFIXES = ("EVERMATTER_WRITER_LEASE_", "EVERMATTER_LEASE_COORDINATOR_")
+_LEASE_PLACEMENT = "EVERMATTER_WRITER_LEASE_STATE_DIR"
+
+
+def without_lease_authority(env: Mapping[str, str]) -> dict[str, str]:
+    """A copy of ``env`` that holds no writer-lease or coordinator credential, for a child process."""
+    return {
+        name: value
+        for name, value in env.items()
+        if name == _LEASE_PLACEMENT or not name.startswith(_LEASE_AUTHORITY_PREFIXES)
+    }
+
+
 def _positive_float(values: Mapping[str, str], name: str, default: float) -> float:
     raw = values.get(name, "").strip()
     try:
@@ -8754,7 +8770,11 @@ class LeaseManager:
             redeeming.effect = effect
         if not worker_terminal:
             return present(result)
-        committed = effect in (WriteEffect.COMPLETE, WriteEffect.PARTIAL)
+        committed = (
+            True if effect in (WriteEffect.COMPLETE, WriteEffect.PARTIAL)
+            else False if effect is WriteEffect.NO_WRITE
+            else None
+        )
         canonical_request = result.get("request_id") if committed else None
         advice = write_advice.current(injected[0])
         deferred = None
@@ -10699,7 +10719,8 @@ class _DeferredAdvice:
 @dataclass(frozen=True)
 class _WorkerTerminal:
     present: Callable[[], Any]
-    committed: bool
+    #: True once a commit landed, False when the leaf wrote nothing, None when its result cannot tell.
+    committed: bool | None
     advisory_ref: str | None
     canonical_request_id: str
     advice: _DeferredAdvice | None = None
@@ -11027,7 +11048,7 @@ def _worker_write_reply(
     def unavailable_reason(failure):
         return failure.reason if isinstance(failure, TerminalReadUnavailable) else None
 
-    def withheld(failure, *, committed, advisory_ref=None, canonical_request_id=request_id):
+    def withheld(failure, *, committed, advisory_ref=None, canonical_request_id=request_id, nothing_to_keep=False):
         reason = (
             failure.reason
             if isinstance(failure, TerminalReadUnavailable)
@@ -11064,8 +11085,12 @@ def _worker_write_reply(
             return reply
         if committed is False:
             # The store could not release the refusal and nothing committed: a retry is safe.
-            refusal = store_connection.busy("the store could not release this write's refusal")
+            refusal = store_connection.busy("the store could not release this write's reply; nothing was saved")
             refusal.details.update(details)
+            if nothing_to_keep:
+                # A leaf that wrote nothing leaves no input to save, and a resend of it writes nothing, so a kept
+                # row would never settle (`write_intake_kept._keep_exit`). Off the details, like `store_admission`.
+                refusal.nothing_to_keep = True
             raise refusal from None
         raise OpError(
             "MUTATION_ACKNOWLEDGEMENT_PENDING", "the store could not release this write's outcome",
@@ -11136,10 +11161,15 @@ def _worker_write_reply(
             advised = advice.merged(
                 with_due=False, mark=unavailable_reason(failure) or "terminal_filter_failed"
             )
-        if isinstance(terminal, _WorkerTerminal) and terminal.committed:
-            return withheld(failure, committed=True, advisory_ref=terminal.advisory_ref,
-                            canonical_request_id=terminal.canonical_request_id)
-        return withheld(failure, committed=None)
+        if not isinstance(terminal, _WorkerTerminal):
+            return withheld(failure, committed=None)
+        committed = terminal.committed
+        if committed is False and not isinstance(failure, TerminalReadUnavailable):
+            # Only a reply the store would not release says retry. A filter fault, a rollback after the open or a
+            # budget cut keeps the content-free pending answer: a raised fault may carry page text.
+            committed = None
+        return withheld(failure, committed=committed, advisory_ref=terminal.advisory_ref,
+                        canonical_request_id=terminal.canonical_request_id, nothing_to_keep=committed is False)
     finally:
         if deferred is not None and deferred.key is not None and advised is not None:
             # The outcome lives in the state directory, not in the store, so the attach needs no

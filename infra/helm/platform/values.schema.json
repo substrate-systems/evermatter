@@ -298,6 +298,15 @@
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
         },
+        "storeMigrationCellIds": {
+          "type": "array", "maxItems": 1024, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
+        },
+        "storeMigrationFleetDefault": {"type": "boolean"},
+        "storeMigrationRollbackCellIds": {
+          "type": "array", "maxItems": 1024, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
+        },
         "sourceErasureCellIds": {
           "type": "object",
           "propertyNames": {"minLength": 1},
@@ -691,6 +700,16 @@
           "properties": {"enabled": {"type": "boolean"}}
         },
         "uploadCellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},
+        "uploadSessions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cellIds", "maxGiB"],
+          "description": "add-cloud-upload-sessions: resumable upload sessions on the listed upload cells behind the gateway.",
+          "properties": {
+            "cellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}, "description": "The upload cells that also serve sessions; each must be in uploadCellIds. Empty serves none."},
+            "maxGiB": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "The largest file one session commits, rendered as EVERMATTER_UPLOAD_SESSION_MAX_BYTES."}
+          }
+        },
         "artifactSigningKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "artifactSigningKeySecretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
         "image": {"type": "string"},

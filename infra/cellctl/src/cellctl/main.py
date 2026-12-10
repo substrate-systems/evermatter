@@ -373,6 +373,15 @@ def build_cluster_config() -> ClusterConfig:
     upload_cell_ids = json.loads(os.environ.get("CELLCTL_UPLOAD_CELL_IDS", "[]"))
     if not isinstance(upload_cell_ids, list):
         raise ValueError("upload cell IDs must be a JSON array")
+    upload_session_cell_ids = json.loads(os.environ.get("CELLCTL_UPLOAD_SESSION_CELL_IDS", "[]"))
+    if not isinstance(upload_session_cell_ids, list):
+        raise ValueError("upload session cell IDs must be a JSON array")
+    session_bytes_raw = os.environ.get("CELLCTL_UPLOAD_SESSION_MAX_BYTES", "").strip()
+    upload_session_max_bytes = 0
+    if session_bytes_raw:
+        if not session_bytes_raw.isdigit() or not int(session_bytes_raw) > 0:
+            raise ValueError("upload session max bytes must be a positive integer")
+        upload_session_max_bytes = int(session_bytes_raw)
     dedicated_cell_ids = json.loads(os.environ.get("CELLCTL_DEDICATED_CELL_IDS", "[]"))
     if not isinstance(dedicated_cell_ids, list):
         raise ValueError("dedicated cell IDs must be a JSON array")
@@ -393,6 +402,11 @@ def build_cluster_config() -> ClusterConfig:
     faces_raw = json.loads(os.environ.get("CELLCTL_FACES_HOSTED_CELL_IDS", "[]"))
     if not isinstance(faces_raw, list):
         raise ValueError("face search cell IDs must be a JSON array of cell IDs")
+    store_migration_raw = json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_CELL_IDS", "[]"))
+    store_rollback_raw = json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_ROLLBACK_CELL_IDS", "[]"))
+    if not isinstance(store_migration_raw, list) or not isinstance(store_rollback_raw, list):
+        raise ValueError("store migration cell IDs must be a JSON array of cell IDs")
+    store_migration_default = json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_FLEET_DEFAULT", "false"))
     resources = ResourceSettings(
         cpu_request=os.environ.get("CELLCTL_CELL_CPU_REQUEST", DEFAULT_RESOURCES.cpu_request),
         cpu_limit=os.environ.get("CELLCTL_CELL_CPU_LIMIT", DEFAULT_RESOURCES.cpu_limit),
@@ -444,6 +458,8 @@ def build_cluster_config() -> ClusterConfig:
         media_slot_cell_ids=tuple(media_slot_cell_ids),
         media_slot_all_cells=media_slot_all_cells,
         upload_cell_ids=tuple(upload_cell_ids),
+        upload_session_cell_ids=tuple(upload_session_cell_ids),
+        upload_session_max_bytes=upload_session_max_bytes,
         upload_public_key=os.environ.get("CELLCTL_UPLOAD_PUBLIC_KEY", ""),
         proof_next_public_key=os.environ.get("CELLCTL_PROOF_NEXT_PUBLIC_KEY", ""),
         grant_public_key=os.environ.get("CELLCTL_GRANT_PUBLIC_KEY", ""),
@@ -460,6 +476,9 @@ def build_cluster_config() -> ClusterConfig:
         link_acquisition_cell_settings=link_cells,
         source_erasure_cell_ids={system: tuple(ids) for system, ids in erasure_raw.items()},
         faces_hosted_cell_ids=tuple(faces_raw),
+        store_migration_cell_ids=tuple(store_migration_raw),
+        store_migration_fleet_default=store_migration_default,
+        store_migration_rollback_cell_ids=tuple(store_rollback_raw),
         job_egress_except=tuple(job_egress_except_raw.split(",")) if job_egress_except_raw else (),
         storage=build_storage_config(),
         alert_delivery_secret=build_alert_delivery_secret(),

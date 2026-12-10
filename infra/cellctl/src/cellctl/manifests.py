@@ -66,7 +66,7 @@ logger = logging.getLogger("cellctl")
 # D4: part of every cell's render digest. Bump it whenever the manifests this
 # module renders change, so a new cellctl release reaches cells that have
 # already converged.
-RENDER_VERSION = 4
+RENDER_VERSION = 5
 
 GATEWAY_NAMESPACE = "exomem-cloud"
 # The protected executor serves the import registration from its own namespace, which the chart passes in
@@ -94,6 +94,8 @@ CELL_PORT = 8765
 # cellctl runs in GATEWAY_NAMESPACE; the chart schema pins that namespace.
 CELLCTL_POD_LABEL_VALUE = "cellctl"
 ARTIFACT_BROKER_PORT = 8767
+# The broker's /metrics port, apart from the cells' port: the chart opens it to cellctl alone.
+ARTIFACT_BROKER_METRICS_PORT = 8771
 ARTIFACT_BROKER_POD_LABEL_VALUE = "exomem-artifact-broker"
 MEDIA_EDGE_PORT = 8769
 MEDIA_EDGE_POD_LABEL_VALUE = "exomem-media-edge"
@@ -193,6 +195,17 @@ POD_SECURITY_VERSION = "v1.35"
 
 # D5: the Secret key that tells cell-init the cell has a recorded backup.
 BACKED_UP_KEY = "backed-up"
+# hosted-tenant-cell: the Secret key and cell-init variable that carry "<action>:<restic id>" to cell-init alone.
+# The variable renders under the cell image's prefix (CellManifestSpec.env_name). src/evermatter/cell_store.py
+# reads it, and tests/test_cell_store.py parses this render with it so the two copies cannot drift.
+STORE_MIGRATION_KEY = "store-migration"
+STORE_MIGRATION_ENV = "EXOMEM_CLOUD_STORE_MIGRATION"
+# The store migration actions a hold can pin: the closed set that cell-init's key protocol fixes.
+STORE_MIGRATE = "migrate"
+STORE_ROLLBACK = "rollback"
+# The restic tag of a store migration's restore point. src/evermatter/cell_backup.py owns it, and
+# tests/test_cell_backup.py keeps this copy equal.
+RESTORE_POINT_TAG = "store-migration-restore-point"
 
 HOLD_ANNOTATION = "exomem.io/hold"
 HOLD_STARTED_ANNOTATION = "exomem.io/hold-started-at"
@@ -231,6 +244,10 @@ ROW_GENERATION_ANNOTATION = "exomem.io/row-generation"
 # upgrade hold.
 UPGRADE_TARGET_ANNOTATION = "exomem.io/upgrade-target"
 UPGRADE_PHASE_ANNOTATION = "exomem.io/upgrade-phase"
+# hosted-tenant-cell: the store migration action an upgrade hold pinned at its start, and the restic id of the
+# restore point that its restore-point backup recorded. cell-init's key renders only while both are set.
+STORE_MIGRATION_ANNOTATION = "exomem.io/store-migration"
+STORE_RESTORE_POINT_ANNOTATION = "exomem.io/store-restore-point"
 # D4: the cell's upgrade window ("<hour> history" or "<hour> default"), its UTC
 # day, and when the cell first fell behind its target. They sit on the
 # StatefulSet's metadata, never its pod template, so writing them restarts no
@@ -241,17 +258,22 @@ CANDIDATE_SINCE_ANNOTATION = "exomem.io/candidate-since"
 ROLLOUT_ANNOTATIONS = (UPGRADE_WINDOW_ANNOTATION, UPGRADE_WINDOW_AT_ANNOTATION, CANDIDATE_SINCE_ANNOTATION)
 
 
-def upgrade_start_annotations(started_at: str, previous_image: str, target: str) -> dict[str, str]:
+def upgrade_start_annotations(
+    started_at: str, previous_image: str, target: str, store_migration: str | None = None,
+) -> dict[str, str]:
     """warm-cell-catalogue: the hold that an upgrade start writes by patch, not by
     server-side apply, in the pass that cancels the cell's catalogue builds."""
 
-    return {HOLD_ANNOTATION: "upgrade", HOLD_STARTED_ANNOTATION: started_at,
-            PREVIOUS_IMAGE_ANNOTATION: previous_image, UPGRADE_TARGET_ANNOTATION: target}
+    annotations = {HOLD_ANNOTATION: "upgrade", HOLD_STARTED_ANNOTATION: started_at,
+                   PREVIOUS_IMAGE_ANNOTATION: previous_image, UPGRADE_TARGET_ANNOTATION: target}
+    if store_migration is not None:
+        annotations[STORE_MIGRATION_ANNOTATION] = store_migration
+    return annotations
 
 
 # The keys that patch writes, read from the function itself so the ownership
 # check in ClusterClient.observe_cells cannot drift from what the patch writes.
-UPGRADE_START_ANNOTATION_KEYS = frozenset(upgrade_start_annotations("", "", ""))
+UPGRADE_START_ANNOTATION_KEYS = frozenset(upgrade_start_annotations("", "", "", store_migration=""))
 
 
 def _check_literal_service_url(endpoint: str, port: int, name: str) -> None:
@@ -437,6 +459,8 @@ class CellManifestSpec:
     backup_family_size_bytes: int | None = None
     upgrade_target: str | None = None
     upgrade_phase: str | None = None
+    store_migration: str | None = None
+    store_restore_point: str | None = None
     # D4: the window and candidate-since annotations, copied from the live
     # object (or this pass's new values) into every render, because server-side
     # apply drops an annotation its manager stops sending.
@@ -463,6 +487,9 @@ class CellManifestSpec:
     # The PEM public half of the gateway's artifact signing pair, or "" for a cell
     # that does not serve the upload handoff. Public material, so it renders as a value.
     upload_public_key: str = ""
+    # add-cloud-upload-sessions D4: the session cap in bytes, or 0 for a cell that serves no
+    # session routes. Renders as the switch and UPLOAD_SESSION_MAX_BYTES together, under spec.env_name().
+    upload_session_max_bytes: int = 0
     # contain-cloud-controller-compromise D1: the same public key, for the proof the gateway signs for every
     # cell. It selects no feature, so every cell receives it and the upload key still marks the upload cells.
     proof_public_key: str = ""
@@ -911,6 +938,9 @@ def render_secret(spec: CellManifestSpec) -> dict:
         data["cell-token-previous"] = _b64(spec.bearer_previous)
     if spec.local_volume and spec.backed_up:
         data[BACKED_UP_KEY] = _b64("true")
+    if spec.store_migration and spec.store_restore_point:
+        # Only a hold that pinned an action and recorded its tagged restore point hands cell-init the key.
+        data[STORE_MIGRATION_KEY] = _b64(f"{spec.store_migration}:{spec.store_restore_point}")
     if spec.media_edge_url:
         data.update({
             MEDIA_CREDENTIAL_KEY: _b64(spec.media_edge_credential),
@@ -1120,6 +1150,12 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
         env.append({"name": spec.env_name("EXOMEM_CLOUD_MEDIA_SLOT_URL"), "value": spec.media_slot_url})
     if spec.upload_public_key:
         env.append({"name": spec.env_name("EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY"), "value": spec.upload_public_key})
+    if spec.upload_session_max_bytes:
+        # The two settings render together: a cap without the switch serves nothing.
+        env.append({"name": spec.env_name("EXOMEM_CLOUD_UPLOAD_SESSIONS"), "value": "1"})
+        env.append(
+            {"name": spec.env_name("EXOMEM_UPLOAD_SESSION_MAX_BYTES"), "value": str(spec.upload_session_max_bytes)}
+        )
     if spec.proof_public_key:
         env.append({"name": spec.env_name("EXOMEM_CLOUD_PROOF_PUBLIC_KEY"), "value": spec.proof_public_key})
     if spec.proof_next_public_key:
@@ -1288,6 +1324,10 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
             annotations[UPGRADE_TARGET_ANNOTATION] = spec.upgrade_target
         if spec.upgrade_phase:
             annotations[UPGRADE_PHASE_ANNOTATION] = spec.upgrade_phase
+        if spec.store_migration:
+            annotations[STORE_MIGRATION_ANNOTATION] = spec.store_migration
+        if spec.store_restore_point:
+            annotations[STORE_RESTORE_POINT_ANNOTATION] = spec.store_restore_point
     annotations.update(spec.rollout_annotations)
 
     # D6/D8: the backup-retry-after backoff must survive a hold ending, so
@@ -1344,10 +1384,18 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                             "imagePullPolicy": "IfNotPresent",
                             "command": _cell_command(["exomem", "cell-init"]),
                             "args": ["--vault", "/data/vault", "--json"],
-                            "env": _init_env(spec),
+                            # Not in _init_env: the import, export and pause Jobs reuse it, and only
+                            # cell-init may read the store migration key.
+                            "env": [*_init_env(spec), {
+                                "name": spec.env_name(STORE_MIGRATION_ENV),
+                                "valueFrom": {"secretKeyRef": {
+                                    "name": spec.secret_name, "key": STORE_MIGRATION_KEY, "optional": True}},
+                            }],
+                            # A store migration or rollback runs here at serving size. Init and serving
+                            # containers run one after the other, so the pod's request does not grow.
                             "resources": {
-                                "requests": {"cpu": "100m", "memory": "256Mi"},
-                                "limits": {"cpu": "1", "memory": "1Gi"},
+                                "requests": {"cpu": r.cpu_request, "memory": r.memory_request},
+                                "limits": {"cpu": r.cpu_limit, "memory": r.memory_limit},
                             },
                             "securityContext": {
                                 "runAsNonRoot": True,
@@ -1484,7 +1532,9 @@ SNAPSHOT_NAME = "cell-snapshot"
 CLONE_CLAIM_NAME = "cell-clone"
 # Task 4.2 removes these copies once the old-image fallback and the restore tools no longer read them.
 RETENTION_ARGS = ["--keep-daily", "7", "--keep-weekly", "4"]
-BackupRetention = Literal["daily", "hourly", "none"]
+# "restore-point" tags its snapshot for a store migration and does not prune (src/evermatter/cell_backup.py).
+BackupRetention = Literal["daily", "hourly", "none", "restore-point"]
+RESTORE_POINT_RETENTION: BackupRetention = "restore-point"
 # D3: cells backed up hourly also keep the last day's hourly snapshots.
 HOURLY_RETENTION_ARGS = ["--keep-hourly", "24", *RETENTION_ARGS]
 # D8: what a backup covers and a restore rewrites. The volume root, including
@@ -1969,7 +2019,9 @@ def render_backup_job(
     A collecting cell's backup also stores the media manifest of its source in
     the snapshot, and its pruning backup then collects (collect-released-media D5)."""
 
-    legacy_retention = {"daily": RETENTION_ARGS, "hourly": HOURLY_RETENTION_ARGS, "none": None}[retention]
+    legacy_retention = {"daily": RETENTION_ARGS, "hourly": HOURLY_RETENTION_ARGS, "none": None,
+                        RESTORE_POINT_RETENTION: None}[retention]
+    restore_point_tag = f" --tag {RESTORE_POINT_TAG}" if retention == RESTORE_POINT_RETENTION else ""
     # D8 amendment: the Job has no ServiceAccount token and cannot call back
     # to the API to report the snapshot id it produced, so it writes the id
     # restic's own `--json` summary line reports to its termination message
@@ -1999,7 +2051,7 @@ def render_backup_job(
         *([media_manifest_command()] if collects else []),
         "restic snapshots || restic init",
         # Without --host restic records the Job pod's random hostname.
-        f"restic backup --json --host {shlex.quote(spec.cell_id)}"
+        f"restic backup --json --host {shlex.quote(spec.cell_id)}{restore_point_tag}"
         f"{''.join(' --exclude ' + shlex.quote(pattern) for pattern in STATE_BACKUP_EXCLUDES)} {' '.join(backed_up)} "
         "> /tmp/backup.json || exit 1",
         (
@@ -2011,7 +2063,8 @@ def render_backup_job(
         # snapshots. restic's default grouping (host, paths) put each earlier
         # snapshot, taken under a random pod hostname, in a group of its own,
         # and the policy then never forgot any of them.
-        *([f"restic forget --group-by '' {' '.join(legacy_retention)} --prune"] if legacy_retention is not None else []),
+        *([f"restic forget --group-by '' {' '.join(legacy_retention)} --keep-tag {RESTORE_POINT_TAG} --prune"]
+          if legacy_retention is not None else []),
         "printf '%s' \"$SNAPSHOT_ID\" > /dev/termination-log",
         # D10: "<id> <used bytes> <total bytes>". A failed measurement leaves
         # the id alone and the Job successful: the backup itself succeeded.
