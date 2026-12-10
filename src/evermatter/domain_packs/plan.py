@@ -8,7 +8,6 @@ state of every target, and exists only for a plan with no open collision and no 
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -74,6 +73,7 @@ class Plan:
     observed: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     plan_id: str | None = None
+    observed_digest: str = ""
     #: What an operation adds to the recorded plan beyond the shared form, such as upgrade's starting version and state.
     record_extra: dict[str, Any] = field(default_factory=dict)
 
@@ -89,9 +89,12 @@ class Plan:
         parts = [{"id": item.id, "kind": item.kind, "action": item.action, "target": item.target, "page": item.page,
                   **{key: item.detail[key] for key in ("adds", "accepted", "before_hash") if key in item.detail}}
                  for item in self.parts]
-        _check_recorded_parts(self.pack, parts, self.mode, self.resolutions)
+        if self.mode != "resolve":
+            _check_recorded_parts(self.pack, parts, self.mode, self.resolutions)
         return {
             "source_digest": self.pack.digest,
+            "mode": self.mode,
+            "observed_digest": self.observed_digest,
             "resolutions": {key: {verb: value} for key, (verb, value) in self.resolutions.items()},
             "strategy": self.strategy,
             "parts": parts,
@@ -212,9 +215,14 @@ def _check_recorded_parts(pack: Pack, parts: list[dict[str, Any]], mode: str,
             raise record_mod.unreadable()
         if action not in actions or action == GONE or (action == PRESENT and expected.kind != KIND_VOCABULARY):
             raise record_mod.unreadable()
-        verb, _target = resolutions.get(part["id"], (None, None))
+        verb, target = resolutions.get(part["id"], (None, None))
         if (action == RESOLVE and verb not in HOLD_VERBS) or (action == MAP_ACTION and verb != MAP):
             raise record_mod.unreadable()
+        if action == SKIP_ACTION and not upgrade and verb != SKIP:
+            raise record_mod.unreadable()
+        if action == MAP_ACTION and expected.kind == KIND_SKILL:
+            if (part["page"], part["target"]) != (build.skill_page(expected), build.managed_page(target)):
+                raise record_mod.unreadable()
         if action == CREATE:
             if expected.kind == KIND_SKILL:
                 page = build.skill_page(expected)
@@ -577,14 +585,11 @@ def digest(root: Path, plan: Plan) -> None:
     if not plan.complete:
         plan.plan_id = None
         return
-    document = {
-        "source": plan.pack.digest,
-        "mode": plan.mode,
-        "resolutions": {key: [verb, value] for key, (verb, value) in sorted(plan.resolutions.items())},
-        "strategy": plan.strategy,
-        "state": {key: plan.observed[key] for key in sorted(plan.observed) if isinstance(plan.observed[key], dict)},
-    }
-    plan.plan_id = hashlib.sha256(json.dumps(document, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+    plan.observed_digest = record_mod.plan_fingerprint({
+        key: value for key, value in plan.observed.items() if isinstance(value, dict)
+    })
+    # Bind the persisted decisions as well as the observations, which can legitimately change during a partial write.
+    plan.plan_id = record_mod.plan_fingerprint(plan.record_form())
 
 
 def preview(root: Path, source: object, resolutions: object = None, *, surface: str = "remote") -> dict[str, Any]:

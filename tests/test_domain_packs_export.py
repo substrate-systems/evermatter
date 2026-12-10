@@ -541,21 +541,37 @@ def test_export_preserves_the_release_ceiling_of_the_selected_vocabulary_overlay
 def test_export_refuses_an_oversized_skill_before_parsing_its_text(vault):
     write_skill(vault, "note-keeper", "Keep a note.", "*" * pack_format.MAX_PART_BYTES)
 
-    with pytest.raises(PackError, match="within the pack's file limit"):
+    with pytest.raises(PackError, match="exceeds the pack's file limit"):
         export(vault, collections=[], skills=[SKILL_PAGE])
 
     assert not (vault / EXPORT_ZIP).exists()
 
 
-def test_export_names_the_limit_for_an_oversized_collection_manifest(vault, tmp_path):
+def test_export_distinguishes_an_oversized_collection_manifest_from_a_missing_path(vault, tmp_path):
     installed_notes(vault, tmp_path)
     page = vault / NOTES_PAGE
-    page.write_text(page.read_text() + "Note.\n" * (pack_format.MAX_PART_BYTES // 6))
+    oversized = page.read_text() + "Note.\n" * (pack_format.MAX_PART_BYTES // 6)
+    page.write_text(oversized)
 
-    with pytest.raises(PackError, match="within the pack's file limit") as refusal:
+    with pytest.raises(PackError, match="exceeds the pack's file limit") as refusal:
         export(vault, skills=[])
 
     assert "Shorten the manifest" in refusal.value.fix
+    assert not (vault / EXPORT_ZIP).exists()
+
+    page.unlink()
+    with pytest.raises(PackError) as missing:
+        export(vault, skills=[])
+
+    assert "exact vault path" in missing.value.fix
+    assert not (vault / EXPORT_ZIP).exists()
+
+    page.write_text(oversized)
+    set_owner_export_ceiling(vault, "Records/Notes/**")
+    with request_scope(owner_principal(surface="mcp")), pytest.raises(PackError) as withheld:
+        export(vault, skills=[])
+
+    assert str(withheld.value) == str(missing.value)
     assert not (vault / EXPORT_ZIP).exists()
 
 

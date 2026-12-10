@@ -189,6 +189,11 @@ def part_documents(pack: Any) -> dict[str, Any]:
     return parts
 
 
+def plan_fingerprint(document: dict[str, Any]) -> str:
+    """The canonical digest shared by preview, publication and resume."""
+    return hashlib.sha256(json.dumps(document, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
 def pack_document(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict) or not all(isinstance(raw.get(key), str) for key in ("id", "version", "state", "plan_id", "source")):
         raise ValueError("a pack record must name its identity, state, plan and source")
@@ -204,9 +209,11 @@ def pack_document(raw: Any) -> dict[str, Any]:
     if raw["state"] in (INSTALLING, UPGRADING) or pending in ("install", "upgrade"):
         resolutions = plan.get("resolutions")
         if not (parts and isinstance(plan.get("strategy"), str) and isinstance(plan.get("source_digest"), str)
-                and isinstance(resolutions, dict)
+                and isinstance(plan.get("observed_digest"), str) and isinstance(resolutions, dict)
                 and all(isinstance(value, dict) and len(value) == 1 for value in resolutions.values())):
             raise ValueError("an unfinished pack must hold a confirmed plan that can resume")
+    if "observed_digest" in plan and plan_fingerprint(plan) != raw["plan_id"]:
+        raise ValueError("the saved plan differs from the plan the owner confirmed")
     return raw
 
 

@@ -1716,6 +1716,7 @@ PATH_GUARD_UNSAFE = "PATH_GUARD_UNSAFE"
 class PathGuardError(ValueError):
     code: str
     reason: str
+    exceeds_size_limit: bool = False
 
     def __post_init__(self) -> None:
         ValueError.__init__(self, f"{self.code}: {self.reason}")
@@ -5169,22 +5170,30 @@ class DirectoryCensusGuard:
             raise PathGuardError("PATH_GUARD_CHANGED", "guarded directory census changed")
 
 
-def _unbounded_leaf_reason(info: os.stat_result, limit: int) -> str | None:
-    """Which bounded-regular-file condition a guarded leaf fails, or None."""
+def _require_bounded_leaf(target: str, info: os.stat_result, limit: int, *, link: bool = False) -> None:
+    """Require a regular file that the descriptor can read within its byte budget."""
+    if link:
+        raise _refuse_unbounded_leaf(target, "is a link, not a regular file")
     if not stat.S_ISREG(info.st_mode):
-        return "is not a regular file"
+        raise _refuse_unbounded_leaf(target, "is not a regular file")
     if info.st_nlink != 1:
-        return f"has {info.st_nlink} hard links; only a file with one link is read"
+        raise _refuse_unbounded_leaf(
+            target, f"has {info.st_nlink} hard links; only a file with one link is read", moved=info.st_nlink == 0,
+        )
     if info.st_size > limit:
-        return _over_limit_reason(info.st_size, limit)
-    return None
+        # A caller that measured the file before opening it can retry a replacement that grew.
+        raise _refuse_unbounded_leaf(
+            target, _over_limit_reason(info.st_size, limit), moved=True, exceeds_size_limit=True,
+        )
 
 
 def _over_limit_reason(size: int, limit: int) -> str:
     return f"is {size} bytes, over the {limit}-byte read limit"
 
 
-def _refuse_unbounded_leaf(target: str, reason: str, *, moved: bool = False) -> PathGuardError:
+def _refuse_unbounded_leaf(
+    target: str, reason: str, *, moved: bool = False, exceeds_size_limit: bool = False
+) -> PathGuardError:
     """The refusal for a guarded leaf that is not a bounded regular file.
 
     The error text names the failed condition and not the path: this read also covers pages
@@ -5193,20 +5202,9 @@ def _refuse_unbounded_leaf(target: str, reason: str, *, moved: bool = False) -> 
     """
     if moved:
         log.debug("guarded read saw a replaced file: %s %s", target, reason)
-        return GuardedLeafMoved("PATH_GUARD_UNSAFE", f"guarded content {reason}")
+        return GuardedLeafMoved("PATH_GUARD_UNSAFE", f"guarded content {reason}", exceeds_size_limit=exceeds_size_limit)
     log.warning("guarded read refused: %s %s", target, reason)
-    return PathGuardError("PATH_GUARD_UNSAFE", f"guarded content {reason}")
-
-
-def _replaced_during_read(info: os.stat_result, limit: int) -> bool:
-    """Whether a leaf fails the bounded-regular-file conditions only as a replaced file does.
-
-    A replace either unlinks the file the read opened (no link left) or puts a larger file in
-    its place; a larger file must pass every other condition at its own size.
-    """
-    if stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
-        return True
-    return info.st_size > limit and _unbounded_leaf_reason(info, info.st_size) is None
+    return PathGuardError("PATH_GUARD_UNSAFE", f"guarded content {reason}", exceeds_size_limit=exceeds_size_limit)
 
 
 def _read_bounded_guarded_snapshot(
@@ -5248,9 +5246,7 @@ def _read_bounded_guarded_snapshot(
         leaf = os.open(parts[-1], flags | getattr(os, "O_NONBLOCK", 0), dir_fd=descriptor)
         descriptors.append(leaf)
         before = os.fstat(leaf)
-        unbounded = _unbounded_leaf_reason(before, limit)
-        if unbounded is not None:
-            raise _refuse_unbounded_leaf(target, unbounded, moved=_replaced_during_read(before, limit))
+        _require_bounded_leaf(target, before, limit)
         chunks: list[bytes] = []
         remaining = limit + 1
         while remaining:
@@ -5360,16 +5356,7 @@ def _read_bounded_windows_snapshot(
             ancestors.append(_identity("/".join(parts[: index + 1]), opened))
         leaf_path = root.joinpath(*parts)
         before = leaf_path.lstat()
-        unbounded = (
-            "is a link, not a regular file"
-            if stat.S_ISLNK(before.st_mode) or _is_reparse(before)
-            else _unbounded_leaf_reason(before, limit)
-        )
-        if unbounded is not None:
-            raise _refuse_unbounded_leaf(
-                target, unbounded,
-                moved=not _is_reparse(before) and _replaced_during_read(before, limit),
-            )
+        _require_bounded_leaf(target, before, limit, link=stat.S_ISLNK(before.st_mode) or _is_reparse(before))
         leaf = _open_windows_path_descriptor(
             leaf_path,
             desired_access=0x80000000,

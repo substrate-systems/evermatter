@@ -220,6 +220,15 @@ def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates
     with pytest.raises(PackError) as refusal:
         preview(service, source)
     assert refusal.value.code == "PACK_RECORD_UNREADABLE"
+
+    unconfirmed_skip = json.loads(original_record)
+    changed_part = next(part for part in unconfirmed_skip["packs"]["reading-list"]["plan"]["parts"]
+                        if part["kind"] == "collection" and part["action"] == "create")
+    changed_part["action"] = "skip"
+    record_path.write_text(json.dumps(unconfirmed_skip))
+    with pytest.raises(PackError) as refusal:
+        install(service, source, None, plan_id)
+    assert refusal.value.code == "PACK_RECORD_UNREADABLE"
     record_path.write_bytes(original_record)
 
     skill = service.root / SKILL_PAGE

@@ -140,7 +140,7 @@ def _collections(root: Path, selected: Sequence[str | Mapping[str, str]]) -> lis
         except (structured_collections.CollectionError, OpError) as error:
             if error.code == structured_collections.MANIFEST_READ_REFUSED:
                 raise PackError(
-                    "PACK_EXPORT_SELECTION_INVALID", "a selected collection manifest could not be read within the pack's file limit.",
+                    "PACK_EXPORT_SELECTION_INVALID", "a selected collection manifest exceeds the pack's file limit.",
                     f"Shorten the manifest to {pack_format.MAX_PART_BYTES} bytes or less, or omit it.", selected=reference,
                 ) from error
             raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{reference} is no collection of this vault.",
@@ -161,8 +161,11 @@ def _skills(root: Path, selected: Sequence[str | Mapping[str, str]]) -> list[_Pa
         try:
             data, _guard = vault.read_bounded_guarded_bytes(root, page, limit=pack_format.MAX_PART_BYTES)
         except vault.PathGuardError as error:
-            raise PackError("PACK_EXPORT_SELECTION_INVALID", "a selected skill could not be read within the pack's file limit.",
-                            f"Select a readable SKILL.md of at most {pack_format.MAX_PART_BYTES} bytes.", selected=reference) from error
+            if error.exceeds_size_limit:
+                raise PackError("PACK_EXPORT_SELECTION_INVALID", "a selected skill exceeds the pack's file limit.",
+                                f"Select a readable SKILL.md of at most {pack_format.MAX_PART_BYTES} bytes.", selected=reference) from error
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", "a selected skill could not be read.",
+                            "Check the path of a readable SKILL.md page and export again.", selected=reference) from error
         _require_part_release(root, page, data)
         try:
             text = data.decode("utf-8")

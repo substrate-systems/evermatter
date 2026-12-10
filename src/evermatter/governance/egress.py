@@ -2881,7 +2881,8 @@ def _decide_path(
                 return None
     if live_content_hash is None and authorization_context is not None:
         try:
-            live_content_hash = hashlib.sha256(_page_bytes(vault_root, rel_path)).hexdigest()
+            grant_bytes = page_snapshot if page_snapshot is not None else _page_bytes(vault_root, rel_path)
+            live_content_hash = hashlib.sha256(grant_bytes).hexdigest()
         except OSError:
             return None
 

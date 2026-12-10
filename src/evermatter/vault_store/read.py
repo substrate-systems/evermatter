@@ -1668,7 +1668,9 @@ def owned_page(vault_root: Path, rel: str, *, max_bytes: int | None = None) -> S
         if max_bytes is not None:
             meta = view.page_meta(rel)
             if meta is not None and meta.size > max_bytes:
-                raise vault._refuse_unbounded_leaf(rel, vault._over_limit_reason(meta.size, max_bytes))
+                raise vault._refuse_unbounded_leaf(
+                    rel, vault._over_limit_reason(meta.size, max_bytes), exceeds_size_limit=True,
+                )
         page = view.page(rel)
     if page is None:
         raise FileNotFoundError(rel)
