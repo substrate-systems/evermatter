@@ -712,9 +712,8 @@ def _path_check(corpus: Any, visible: Callable[[str], bool] | None) -> Callable[
     """One write's folder check for slashed links, over the pages the writer may see.
 
     A folder that holds only pages `visible` withholds reads as absent (`vault.slashed_path_check`);
-    `None` for a corpus without a vault root or resolver maps, which reads a slashed link as a path.
-    Inside `one_registry_index` the first advisory's check, and so its folder index, serves the
-    others, as the registry index does: they ask with the same writer's view.
+    `None` for a corpus without a vault root or path-sorted entries. The first advisory's
+    check serves the others in the same write, which shares one writer's view.
     """
     built = _WRITE_PATH_CHECKS.get()
     known = None if built is None else built.get(id(corpus))
@@ -723,13 +722,9 @@ def _path_check(corpus: Any, visible: Callable[[str], bool] | None) -> Callable[
     from . import vault
 
     root = getattr(corpus, "vault_root", None)
-    resolver = getattr(corpus, "link_resolver", None)
+    entries = getattr(corpus, "resolver_entries", None)
     check = (
-        None
-        if root is None or resolver is None
-        else vault.slashed_path_check(
-            Path(root), lambda: vault.resolver_folder_pages(resolver()), visible
-        )
+        None if root is None or entries is None else vault.indexed_slashed_path_check(Path(root), entries, visible)
     )
     if built is not None:
         built[id(corpus)] = (corpus, visible is not None, check)

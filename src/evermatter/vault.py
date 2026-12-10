@@ -8753,14 +8753,49 @@ def slashed_path_check(
     segment is decided once: build one check per sweep or request, and a folder created later is
     seen by the next one.
     """
-    held: dict[str, bool] = {}
     pages: Mapping[str, Iterable[str]] | None = None
+
+    def in_folder(head: str) -> Iterable[str]:
+        nonlocal pages
+        if pages is None:
+            pages = folders()
+        return pages.get(head, ())
+
+    return _slashed_path_check(vault_root, in_folder, visible)
+
+
+def indexed_slashed_path_check(
+    vault_root: Path,
+    entries: tuple[tuple[str, str], ...],
+    visible: Callable[[str], bool] | None,
+) -> Callable[[str], bool]:
+    """Use the corpus's path order to consider only pages under the requested folder."""
+    def in_folder(head: str) -> Iterator[str]:
+        prefix = managed_join(head + "/")
+        # A root-layout vault can have unmanaged trees even when their paths are in the resolver.
+        if managed_split(prefix) is None:
+            return
+        start = bisect.bisect_left(entries, prefix, key=operator.itemgetter(0))
+        for index in range(start, len(entries)):
+            path = entries[index][0]
+            if not path.startswith(prefix):
+                break
+            yield path
+
+    return _slashed_path_check(vault_root, in_folder, visible)
+
+
+def _slashed_path_check(
+    vault_root: Path,
+    in_folder: Callable[[str], Iterable[str]],
+    visible: Callable[[str], bool] | None,
+) -> Callable[[str], bool]:
+    held: dict[str, bool] = {}
     # Only a prefixed managed root marks a path by its spelling: in `root` every path splits under it,
     # so there the first folder decides, as it does for a link written without the prefix.
     prefixed = bool(managed_join(""))
 
     def is_path(cleaned: str) -> bool:
-        nonlocal pages
         if prefixed and managed_split(cleaned) is not None:
             return True
         head = cleaned.split("/", 1)[0]
@@ -8770,22 +8805,10 @@ def slashed_path_check(
             elif _is_curated_top_level(vault_root, head):
                 held[head] = True
             else:
-                if pages is None:
-                    pages = folders()
-                held[head] = any(visible is None or visible(rel) for rel in pages.get(head, ()))
+                held[head] = any(visible is None or visible(rel) for rel in in_folder(head))
         return held[head]
 
     return is_path
-
-
-def resolver_folder_pages(resolver: Any) -> Mapping[str, Iterable[str]]:
-    """The folders of these resolver maps, shared without any caller visibility decisions."""
-    memo = getattr(resolver, "folder_index", getattr(resolver, "folder_memo", None))
-    if memo is None:
-        return candidate_folder_pages(resolver.candidates_by_key)
-    if "folders" not in memo:
-        memo["folders"] = candidate_folder_pages(resolver.candidates_by_key)
-    return memo["folders"]
 
 
 def resolver_path_check(
@@ -8805,7 +8828,12 @@ def resolver_path_check(
     if held is not None and held[0] == visible:
         return held[1]
 
-    check = slashed_path_check(vault_root, lambda: resolver_folder_pages(resolver), visible)
+    def folders() -> Mapping[str, Iterable[str]]:
+        if "folders" not in memo:
+            memo["folders"] = candidate_folder_pages(resolver.candidates_by_key)
+        return memo["folders"]
+
+    check = slashed_path_check(vault_root, folders, visible)
     memo["check"] = (visible, check)
     return check
 

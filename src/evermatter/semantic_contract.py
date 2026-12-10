@@ -1303,6 +1303,7 @@ class SemanticCorpusContext:
 
     vault_root: Path
     pages: Mapping[str, SemanticPageState]
+    #: Entries are ordered by vault-relative path, including after a page delta.
     resolver_entries: tuple[tuple[str, str], ...]
     resolver_full_paths: frozenset[str]
     resolver_kb_stripped: frozenset[str]
@@ -1326,8 +1327,6 @@ class SemanticCorpusContext:
     resolver_link_index: Mapping[str, tuple[str, ...]] | None = field(default=None, repr=False, compare=False)
     #: Obsidian's rule over this snapshot's pages, made on the first link that no earlier step resolves.
     obsidian_rule: list = field(default_factory=list, init=False, repr=False, compare=False)
-    #: Folder membership belongs to these resolver maps. Each writer still decides visibility.
-    resolver_folder_memo: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     #: The prior-path claims its links resolved against when those are not the index's current
     #: ones: a move's after corpus binds the claims its commit leaves (`PriorClaims.with_pages`).
     prior_claims: Any = field(default=None, repr=False, compare=False)
@@ -1424,7 +1423,6 @@ class SemanticCorpusContext:
             link_index=self.resolver_link_index,
             rule_cache=self.obsidian_rule,
             bound_claims=self.prior_claims,
-            folder_index=self.resolver_folder_memo,
         )
 
     def with_candidate(self, state: SemanticPageState) -> SemanticCorpusContext:
@@ -7416,8 +7414,6 @@ class _WikilinkResolverView:
     bound_claims: Any = None
     #: The folder check kept for these maps (`vault.resolver_path_check`); they never change.
     folder_memo: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
-    #: Share the structural index across views without retaining a caller's visibility check.
-    folder_index: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     def obsidian_match(
         self, page: str, *, visible: Callable[[str], bool] | None = None
