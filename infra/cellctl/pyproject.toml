@@ -43,6 +43,10 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/cellctl"]
 
+# The wheel carries the runtime pack beside cellctl (its one source stays in the repository), as the image does.
+[tool.hatch.build.targets.wheel.force-include]
+"../../src/evermatter/vocabulary/packs/core/link-providers.yaml" = "cellctl/link-providers.yaml"
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 
