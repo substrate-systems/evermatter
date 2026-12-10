@@ -1172,6 +1172,9 @@ _STORE_COMMANDS = frozenset({"record_memory", "plan_memory"})
 #: marker routes to the store (``route``).
 # nosemgrep: ep-word-set -- the two command names the command registry fixes for curation steps.
 _CURATION_COMMANDS = frozenset({"maintain_memory", "episode_memory"})
+#: The domain pack command. One request creates and revises collections and writes skill pages.
+# nosemgrep: ep-word-set -- the one command name the command registry fixes for pack operations.
+_PACK_COMMANDS = frozenset({"manage_packs"})
 #: How long the idle store thread waits for a request before it looks for import jobs again.
 IMPORT_IDLE_SECONDS = 1.0
 #: How long it leaves running jobs that advanced nothing (blocked or refused) alone.
@@ -1289,6 +1292,8 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
 
         if store_mode.store_mode_active(root):
             return Routed(_store_mode_server(root), store_mode_write=True)
+    if command in _PACK_COMMANDS:
+        return _pack_route(root)
     if command in _CURATION_COMMANDS:
         return Routed(_curation_route(command, root, arguments))
     # This closed review mode can read store Records through file Planning or discover both profiles.
@@ -1561,6 +1566,22 @@ def _curation_route(command, root, arguments):
         return None
     connection.load_store_libraries()
     return _server(root)
+
+
+def _pack_route(root):
+    """A pack request on the store thread when the vault has a store, because its collection creates and revises commit there.
+
+    Every action routes the same way, a read included: the preview reads the collection inventory, which the store
+    answers. A vault with no store keeps file collections, and the request runs in process.
+    """
+    from . import ownership
+
+    proof = ownership.current(root)
+    if proof.marker is None:
+        return Routed(None)
+    connection.load_store_libraries()
+    server = _server(root)
+    return Routed(server, proof) if server is not None and server.runtime is not None else Routed(None)
 
 
 def projection_route(vault_root, path):

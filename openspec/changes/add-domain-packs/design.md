@@ -326,3 +326,7 @@ The change is additive. `_Packs/installed-packs.json` and `_Packs/sources/` are 
 - Kept sources add one zip per installed version, bounded at 4 MiB each.
 - A pack's install paths are the author's choice. A vault that keeps collections elsewhere moves them after install, or maps.
 - A pack that declares references installs only where a collection store is enrolled, which excludes Cloud cells for now.
+
+## Open questions
+
+- A Cloud cell does not serve the export zip: its download and `transfer_artifact` serve only recorded originals, so `pack.export` refuses there and names a self-hosted vault. Serving the zip from a Cloud cell is a later change.

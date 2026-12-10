@@ -8,12 +8,12 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 
 ## Summary
 
-- Product commands: 46
-- Tier 1 commands: 41
+- Product commands: 47
+- Tier 1 commands: 42
 - Tier 2 commands: 5
-- Public MCP tools: 37
-- REST commands: 42
-- CLI commands: 42
+- Public MCP tools: 38
+- REST commands: 43
+- CLI commands: 43
 - Hand-registered MCP tools: none
 
 ## Hosted Cell Capability Boundary
@@ -57,6 +57,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | maintain_memory | Direct inputs | maintain_memory |
 | manage_faces | Direct inputs | manage_faces |
 | manage_memory_file | Direct inputs | manage_memory_file |
+| manage_packs | Direct inputs | manage_packs |
 | memory_settings | Direct inputs | memory_settings |
 | observe_memory | Direct inputs | observe_memory |
 | plan_memory | Direct inputs | plan_memory |
@@ -121,6 +122,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | govern_memory | 2 | MCP, REST, CLI | write | yes | operation | - | operation*, session_action, documents, selector_paths, intent, ttl_seconds, target_ceiling, duration, proposal_id, scope, grant_id, scope_ids, audience, ceiling, token, authorization_session, purpose, duration_seconds, rule_ids, path, paths, backfill_action, companion_input, vocabulary_request_id, raw_release, response_detail | Manage opt-in confidential access policy. |
 | approve_procedure | 1 | MCP, REST, CLI | write | no | - | - | action*, ref, expected_version, response_detail | Approve, revoke or quarantine the owner's approval of a procedure page. |
 | manage_faces | 1 | MCP, REST, CLI | write | no | - | - | action*, state, thresholds, page, limit, cursor, group, person, face, name, clear, response_detail | Read or change the owner's face search: status, on or off, thresholds, names, delete. |
+| manage_packs | 1 | MCP, REST, CLI | write | no | - | - | action*, source, resolutions, plan_id, pack, selection, accept, to, response_detail | Preview, install, upgrade, disable, enable or export a domain pack: collections, skills and vocabulary that the vault then owns. |
 | manage_memory_file | 2 | MCP, REST, CLI | write | yes | - | create_file, list_directory, move_file, delete, append_to_file, list_trash, recover_from_trash | operation, path, content, frontmatter, overwrite, allow_curated, kind, parents, recursive, include_hidden, old_path, new_path, source_kind, domain, artifact_path, reason, update_wikilinks, confirm, force_orphan, force_superseded, expected_dead_inbound, trash_path, restore_path, date, validate_only, draft_id, draft_hash, draft_token, semantic_transition_token, relation_disposition, relation_review_hash, relation_review_reason, promotion_reason, preview_digest, preview_run_id, cursor, sensitivity, revert_record, expected_hash, fields, response_detail | Manage files when typed tools do not fit. |
 | record_memory | 1 | MCP, REST, CLI | write | yes | - | record_memory | action*, collection, title, manifest_path, manifest_text, why, scaffold, view, filters, columns, sort_by, descending, limit, aggregate, date_from, date_to, date_column, expand_children, expand_child, continuation, include_agent_history, output_format, detail, item, item_key, expected_container_hash, expected_manifest_hash, acknowledged_gap_codes, body, delivery, changes, expected_item_version, refresh_presentation, held, hold, rows, source, on_reject, import_request, query, item_id, automatic, new_collection, new_fields, natural_key, effective_at, corrects, timeline, response_detail | Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence. |
 | plan_memory | 1 | MCP, REST, CLI | write | yes | - | plan_memory | action*, collection, manifest_path, manifest_text, why, scaffold, view, filters, columns, sort_by, descending, limit, aggregate, date_from, date_to, date_column, lifecycle, hierarchy_mode, hierarchy_depth, hierarchy_limit, continuation, include_agent_history, output_format, item, plan_id, expected_manifest_hash, expected_container_hash, acknowledged_gap_codes, body, changes, transition, expected_item_version, item_id, response_detail | Manage intent; record_memory holds outcomes. |

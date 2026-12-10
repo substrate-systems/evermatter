@@ -139,6 +139,8 @@ ACCESS: dict[str, Declaration] = {
     # Writes the face store in the state directory and reads pictures through the media store, never a page. The
     # media store confines each picture to the managed root, so it reads through the vault's layout.
     "faces": _NONE_READS_PAGES,
+    # An alias over the registry command `manage_packs`, which binds the layout and checks store admission on the registry path.
+    "pack": _NONE,
     "list-speakers": _NONE,
     "remove-speaker": _NONE,
     "trace": _NONE,

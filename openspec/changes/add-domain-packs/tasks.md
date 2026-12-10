@@ -45,7 +45,7 @@
 
 ## 6. Surface, setup and docs
 
-- [ ] 6.1 Add the pack grouped command: `pack.preview` on `inspect_memory`; `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` on `manage_memory`; the `evermatter pack` CLI; and REST. Make them owner-only, outcome first, with a diagnostics part. Regenerate the MCP schema baseline and the tool-surface fingerprint.
+- [x] 6.1 Add the pack grouped command: `pack.preview` on `inspect_memory`; `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` on `manage_memory`; the `evermatter pack` CLI; and REST. Make them owner-only, outcome first, with a diagnostics part. Regenerate the MCP schema baseline and the tool-surface fingerprint.
 - [ ] 6.2 Show guidance packs and installed domain packs in one list in setup, the TUI and bootstrap's pack section, read from the selection file and the record.
 - [ ] 6.3 Make `docs/knowledge-packs.md` the one pack document: the format, the operations, the store precondition and guidance packs. Remove its deferral sentence.
 - [ ] 6.4 Document the pack operations generically in the skill scaffold's tool reference and regenerate its derived copies. The scaffold leak test passes.
