@@ -5,7 +5,7 @@
   1. Read the newest row that names the claim, by `claim_key` or `replay_key`.
   2. Read the kept rows of the same call through `intake_kept_attempt`, over the claim's client registration.
   3. Hold the call for a read-first row within its window, an applied row within the call's window from its settlement, or a claim that may still commit.
-  4. Otherwise delete the terminal and run the call. Give an append or a create the second-copy sentence once, unless the hold read found a row whose outcome is known: applied, or failed with `committed: false`.
+  4. Otherwise delete the terminal and run the call. Give an append or a create the second-copy sentence once, unless every row that the hold read found has a known outcome: applied, or failed with `committed: false`.
 
   Keep the fail-closed claim for a call that the intake cannot keep. Make `_keep` return the row that a claim key names only when that row records the same `write_attempt`. Proof: in `tests/test_writer_lease.py` and `tests/test_save_answer_receipt.py`:
   - an interactive covered save that ended unknown commits once on the same call;

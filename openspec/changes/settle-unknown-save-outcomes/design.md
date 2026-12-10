@@ -73,7 +73,7 @@ The idempotency claim of a call that the intake can keep no longer stays fail-cl
 | With a claim that may still commit | Decision 5's answer. |
 | Any other row, or none | The terminal is deleted and a new attempt is taken in one `BEGIN IMMEDIATE` transaction, as for an expired row (`writer_lease.py:4548-4561`). The call runs. |
 
-The reads take state columns only. A caller that may not read stored details gets the state alone, as in decision 4. A read that cannot finish answers with the retryable busy refusal and runs nothing. When the call that runs is an append or a create, its reply carries decision 6's sentence about a second copy once. It leaves the sentence out when the hold read found a row whose outcome is known: applied, or failed with `committed: false`. An unresolved row, a superseded row and no row at all keep it, because the earlier attempt may have landed.
+The reads take state columns only. A caller that may not read stored details gets the state alone, as in decision 4. A read that cannot finish answers with the retryable busy refusal and runs nothing. When the call that runs is an append or a create, its reply carries decision 6's sentence about a second copy once. It leaves the sentence out when every row that the hold read found has a known outcome: applied, or failed with `committed: false`. Any unresolved or superseded row, or no row at all, keeps it, because the earlier attempt may have landed.
 
 A call that the intake cannot keep keeps today's fail-closed claim, because no row can record or hold it. That answer leads with the read (decision 7). The background prune keeps every unknown terminal (`writer_lease.py:4969-4970`).
 
