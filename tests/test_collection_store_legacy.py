@@ -436,19 +436,24 @@ def test_unsafe_manifest_capture_invalidates_the_scan_even_if_name_is_repaired(t
 
 
 @pytest.mark.parametrize(
-    "count,segments,historical_status",
+    "count,segments,history_bound,historical_status",
     [
-        (2_100, 16, "gap"),
-        (10_010, 130, "history_incomplete"),
+        (2_100, 16, None, "gap"),
+        # This history passes the reader's byte bound, so the reader calls it incomplete.
+        (10_010, 130, 8_000_000, "history_incomplete"),
     ],
 )
 def test_migration_history_has_no_legacy_size_count_or_depth_ceiling(
     tmp_path,
+    monkeypatch,
     count,
     segments,
+    history_bound,
     historical_status,
 ):
     # The old depth gap and bounded history refusal remain historical facts.
+    if history_bound is not None:
+        monkeypatch.setattr(records, "_MAX_AUDIT_HISTORY_BYTES", history_bound)
     root = tmp_path / "vault"
     manifest = _manifest(root, f"{count:024x}")
     (root / "Knowledge Base/log.md").write_text("# Activity\n")
@@ -528,9 +533,10 @@ def test_a_complete_history_past_the_old_total_and_event_caps_reads_complete_in_
             manifest=manifest, current_container_hash=_hash(3), markers=iter(())) == historical
 
 
-# The total-bytes and event-count limits are gone: the read streams, so a long history reads complete
-# (test_a_complete_history_past_the_old_total_and_event_caps_reads_complete_in_bounded_memory).
-@pytest.mark.parametrize("bound", ["entries", "segment", "markers", "manifest"])
+# The 8 MB total and the event-count limits are gone: the read streams, so a long history reads complete
+# (test_a_complete_history_past_the_old_total_and_event_caps_reads_complete_in_bounded_memory). The history
+# byte bound that remains is the old 128-file bound, counted in bytes.
+@pytest.mark.parametrize("bound", ["entries", "segment", "history", "markers", "manifest"])
 def test_captured_legacy_limits_do_not_bless_exhaustive_history(tmp_path, monkeypatch, bound):
     # Each legacy refusal remains historical even when finite import proof passes.
     root = tmp_path / "vault"
@@ -542,6 +548,7 @@ def test_captured_legacy_limits_do_not_bless_exhaustive_history(tmp_path, monkey
     limit = {
         "entries": "_MAX_AUDIT_ARCHIVE_ENTRIES",
         "segment": "_MAX_AUDIT_SEGMENT_BYTES",
+        "history": "_MAX_AUDIT_HISTORY_BYTES",
         "markers": "_MAX_AUDIT_MARKERS",
         "manifest": "_MAX_AUDIT_SOURCE_BYTES",
     }[bound]
