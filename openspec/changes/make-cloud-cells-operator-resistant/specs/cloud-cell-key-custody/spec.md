@@ -462,7 +462,7 @@ An account recovery SHALL revoke every sign-in passkey, remove any enrolled TOTP
 
 ### Requirement: Authenticator apps are optional and hold no key
 
-The sign-in capability SHALL let the owner enrol an authenticator app (TOTP) as a second sign-in factor. TOTP SHALL be optional: Home SHALL recommend it at sign-up and when the lock turns on, naming the emailed-code takeover path, and SHALL let the owner skip it. With TOTP enrolled, a current TOTP check SHALL gate every unlock and unwrap ceremony. Account recovery SHALL remove an enrolled TOTP. No derivation SHALL take a TOTP seed or a TOTP code as input.
+The sign-in capability SHALL let the owner enrol an authenticator app (TOTP) as a second sign-in factor. TOTP SHALL be optional: Home SHALL recommend it at sign-up and when the lock turns on, naming the emailed-code takeover path, and SHALL let the owner skip it. With TOTP enrolled, a current TOTP check SHALL gate every unlock and unwrap ceremony except the cancel of a live wait. Account recovery SHALL remove an enrolled TOTP. No derivation SHALL take a TOTP seed or a TOTP code as input.
 
 #### Scenario: Owner without TOTP
 
@@ -473,6 +473,11 @@ The sign-in capability SHALL let the owner enrol an authenticator app (TOTP) as 
 
 - **WHEN** an owner with TOTP enrolled starts an unlock ceremony without a current TOTP check
 - **THEN** the unlock is refused before any wrap is served, and the reply asks for the authenticator code
+
+#### Scenario: Cancelling a wait with TOTP enrolled
+
+- **WHEN** an owner with TOTP enrolled cancels a live wait with an unwrap ceremony and no TOTP code
+- **THEN** the platform cancels the wait, as the requirement "An owner with no secret left waits for notice" states
 
 #### Scenario: Derivation inputs
 
@@ -596,7 +601,7 @@ A re-key SHALL wrap the new root only with the passkey or method that performed 
 - **WHEN** a re-key without a secret completes after the wait
 - **THEN** every earlier passkey is revoked at sign-in, and only the unlock method that the owner enrolled for the new cell unlocks it
 
-### Requirement: Enabling the lock on a standard cell proves the mailbox
+### Requirement: Turning the lock on proves the mailbox
 
 Turning the lock on for any cell SHALL need, in the request for the first tenant-locked statement, an emailed code that the owner passed in that owner session within 10 minutes and has not used before, and a current authenticator-app code when the account has a confirmed app. The emailed code that signed the session in SHALL NOT count. The lock SHALL NOT need a passkey check. The platform SHALL notify the owner by email and in Home when the lock turns on.
 
@@ -628,12 +633,25 @@ Turning the lock on for any cell SHALL need, in the request for the first tenant
 
 #### Scenario: Notice of a new lock
 
-- **WHEN** the lock turns on for an existing standard cell
+- **WHEN** the lock turns on for a cell
 - **THEN** the owner receives a notice by email and in Home
+
+#### Scenario: The lock-enable flow warns about a single sign-in factor
+
+- **WHEN** an owner turns the lock on
+- **THEN** the flow warns that an owner whose only sign-in factor is a lost passkey, with no secret left, cannot start the wait and loses the vault
+- **AND** it recommends a second sign-in factor on another device, because a phone that held both the passkey and the app is lost with both
 
 ### Requirement: An owner with no secret left waits for notice
 
 A re-key, owner export or deletion of a locked cell without any secret SHALL run only after a wait: 7 days by default, never under 3 days. Starting the wait and using it SHALL each need a fresh emailed code, and a passkey or authenticator-app check when the account holds either. A matured wait SHALL lapse once matured as long as it was waiting. Any unwrap ceremony SHALL cancel a live wait. The platform SHALL notify the owner by email, in Home and in the cell's replies.
+
+#### Scenario: The states of a wait
+
+- **WHEN** a wait starts
+- **THEN** it is waiting until its due time, and matured from its due time until it is used, cancelled or lapses
+- **AND** it is live while it is waiting or matured
+- **AND** it is matured by the clock alone, whether or not the platform's sweep has marked it
 
 #### Scenario: Re-key without a secret after the wait
 
@@ -643,7 +661,7 @@ A re-key, owner export or deletion of a locked cell without any secret SHALL run
 #### Scenario: Notice of a live wait
 
 - **WHEN** a request without a secret starts the wait
-- **THEN** the owner receives an email and a notice in Home when the wait starts and again when it matures
+- **THEN** the owner receives an email and a notice in Home when the wait starts, and again when the platform's sweep marks it after its due time
 - **AND** the cell's replies to assistants carry the notice on every request while the wait is live
 
 #### Scenario: The notices name the operation
@@ -668,8 +686,8 @@ A re-key, owner export or deletion of a locked cell without any secret SHALL run
 
 #### Scenario: A use before the sweep
 
-- **WHEN** an owner uses a wait after its due time, before the platform's sweep has marked it matured
-- **THEN** the owner receives the use notice only, not a separate matured notice
+- **WHEN** an owner uses a matured wait before the platform's sweep has marked it
+- **THEN** the owner receives the use notice only, not the notice that the sweep sends
 
 #### Scenario: A session cookie cannot use a matured wait
 
@@ -713,6 +731,7 @@ A re-key, owner export or deletion of a locked cell without any secret SHALL run
 - **WHEN** an owner with no secret left also lost the passkey that was the account's only sign-in factor
 - **THEN** that owner cannot start the wait, because starting it needs a session and a passkey or app check
 - **AND** that owner cannot recover sign-in first, because account recovery needs a code and the sign-in reset cannot start while the lock is on, so the vault is lost
+- **AND** Home's page for a lost secret states this dead end plainly
 
 ### Requirement: A locked cell refuses saves and tells the owner
 
