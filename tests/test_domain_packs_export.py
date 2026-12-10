@@ -20,6 +20,7 @@ from evermatter import (
     commands,
     context_catalogue,
     epistemic_graph,
+    find,
     freshness,
     semantic_contract,
     server,
@@ -28,10 +29,14 @@ from evermatter import (
     working_set_index,
     working_set_runtime,
 )
+from evermatter import (
+    vault as vault_module,
+)
 from evermatter.domain_packs import export as pack_export
 from evermatter.domain_packs import format as pack_format
 from evermatter.domain_packs import install as pack_install
 from evermatter.domain_packs import plan as pack_plan
+from evermatter.domain_packs import upgrade as pack_upgrade
 from evermatter.domain_packs.errors import PackError
 from evermatter.vault import content_hash
 
@@ -174,6 +179,29 @@ def test_upgrade_preview_leaves_a_moved_collection_unconfirmed_while_the_index_i
 
     assert shown["plan_id"] is None
     assert any(part["part"] == "notes" and "collection moved" in part["fix"] for part in shown["needs"])
+
+
+def test_upgrade_confirmation_survives_the_resolver_warming(vault, tmp_path, monkeypatch):
+    installed_notes(vault, tmp_path)
+    topic = vault / "Knowledge Base/Notes/Topic.md"
+    topic.parent.mkdir(parents=True, exist_ok=True)
+    topic.write_text("# Topic\n")
+    skill = "skills/keeper/SKILL.md"
+    upgraded = {
+        **NOTE_PACK,
+        "pack.yaml": NOTE_PACK["pack.yaml"].replace(b"1.0.0", b"2.0.0"),
+        skill: NOTE_PACK[skill] + b"\nRead [[Notes/Topic.md]] before the next note.\n",
+    }
+    source = write_folder(tmp_path, upgraded, "v2")
+    resolver = vault_module.WikilinkResolver(vault)
+    monkeypatch.setattr(find, "borrow_preview_resolver", lambda *_args, **_kwargs: None)
+    shown = pack_plan.preview(vault, source, None, surface="local")
+    assert shown["plan_id"]
+
+    monkeypatch.setattr(find, "borrow_preview_resolver", lambda *_args, **_kwargs: resolver)
+    upgraded = pack_upgrade.upgrade(vault, source, None, shown["plan_id"], surface="local")
+
+    assert not upgraded["held"] and "before the next note" in (vault / SKILL_PAGE).read_text()
 
 
 def plain_collection(vault_root: Path, *, method: str = "", body: str = "A few notes.") -> str:

@@ -61,12 +61,12 @@ def require_upgradable(entry: record_mod.PackRecord | None, pack: Pack) -> None:
 
 
 class Assessment:
-    """B, C and N of one part as canonical hashes, and the row of the design's table that they give."""
+    """The current hash and the resulting three-way decision for one part."""
 
-    __slots__ = ("current", "decision", "new")
+    __slots__ = ("current", "decision")
 
-    def __init__(self, decision: str, current: str | None, new: frozenset[str]) -> None:
-        self.decision, self.current, self.new = decision, current, new
+    def __init__(self, decision: str, current: str | None) -> None:
+        self.decision, self.current = decision, current
 
 
 def assess(root: Path, pack: Pack, landed: record_mod.PartRecord, part: Part, bindings: apply.Bindings,
@@ -75,7 +75,7 @@ def assess(root: Path, pack: Pack, landed: record_mod.PartRecord, part: Part, bi
     new = _hashes(root, part, bindings)
     mapped_part = landed.disposition == record_mod.MAPPED
     current = None if mapped_part else _current(root, landed, inventory, page)
-    return Assessment(compare.decide(_bases(root, pack, landed, bindings, kept), current, new, mapped=mapped_part), current, new)
+    return Assessment(compare.decide(_bases(root, pack, landed, bindings, kept), current, new, mapped=mapped_part), current)
 
 
 def _hashes(root: Path, part: Part, bindings: apply.Bindings) -> frozenset[str]:
@@ -190,7 +190,9 @@ def _plan_existing(root: Path, plan: Plan, landed: record_mod.PartRecord, part: 
             "problem": f"the current contents of {part.id!r} could not be verified",
             "fix": fix,
         })
-    plan.observed[part.id] = {"decision": found.decision, "current": found.current, "new": sorted(found.new)}
+    # The source digest binds proposed bytes. Warming the resolver can add an equivalent spelling
+    # without changing the displayed action, so only the action and current target belong here.
+    plan.observed[part.id] = {"decision": found.decision, "current": found.current, "target": landed.target, "page": page}
     return PartPlan(part.id, part.kind, found.decision, landed.target, page, _decision_detail(landed, part, found))
 
 

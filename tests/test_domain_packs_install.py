@@ -49,8 +49,9 @@ def install(service, source, resolutions=None, plan_id=None):  # noqa: F811
     return in_store(service, lambda: pack_install.install(service.root, source, resolutions, plan_id, surface="local"))
 
 
-def confirmed_install(service, source, resolutions=None):  # noqa: F811
-    plan_id = preview(service, source, resolutions)["plan_id"]
+def confirmed_install(service, source, resolutions=None, *, plan_id=None):  # noqa: F811
+    if plan_id is None:
+        plan_id = preview(service, source, resolutions)["plan_id"]
     for _ in range(5):
         result = install(service, source, resolutions, plan_id)
         if not result.get("paused"):
@@ -218,7 +219,7 @@ def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates
     assert pack_record.read(service.root).pack("reading-list").parts[first.id].base_hash == first.base_hash
     in_store(service, lambda: revise_body(before))
 
-    result = install(service, source, None, plan_id)
+    result = confirmed_install(service, source, plan_id=plan_id)
 
     assert result["outcome"].startswith("Installed Reading list 1.0.0")
     assert titles(service) == sorted(THE_TITLES)
