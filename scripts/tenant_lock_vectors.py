@@ -336,7 +336,7 @@ def validate_argon2_parameters(parameters: dict[str, int]) -> None:
     iterations = parameters["iterations"]
     lanes = parameters["lanes"]
     version = parameters.get("version", 0x13)
-    salt_length = parameters["salt_length"]
+    salt_length = parameters.get("salt_length")
     output_length = parameters.get("output_length", 32)
     if not ARGON2_BOUNDS["memory_cost_kib"][0] <= memory <= ARGON2_BOUNDS["memory_cost_kib"][1]:
         raise ValueError(ARGON2_MEMORY_REASON)
