@@ -23,7 +23,14 @@ from types import SimpleNamespace
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_vault_store_graph_readers import CLAIM, LAMP, SECRET, TIDE, write_pages
+from test_vault_store_graph_readers import (
+    CLAIM,
+    LAMP,
+    SECRET,
+    TIDE,
+    record_store_reads,
+    write_pages,
+)
 from test_vault_store_migration import (  # noqa: F401
     ALPHA,
     BETA,
@@ -39,6 +46,7 @@ from test_vault_store_read_surface import (
     clear_reader_caches,
     comparable,
     prepare_sample,
+    store_read_violations,
     validation_clock,  # noqa: F401
 )
 from test_vault_store_readers import EXTERNAL
@@ -53,7 +61,7 @@ from evermatter.governance import (
     raw_protection,
 )
 from evermatter.governance.principal import request_scope
-from evermatter.vault_store import derivation, read, rederive, sensitivity_lineage, write
+from evermatter.vault_store import derivation, ownership, read, rederive, sensitivity_lineage, write
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -493,7 +501,15 @@ def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault
     assert (len(content) > len(eligible) / 2) is (layout == "most-withheld")
     names = canaries(withheld, {titles[path] for path in named if titles[path]})
 
-    full = external_answer(command, vault, arguments, source_schema)
+    if layout == "lineage":
+        # Use the same read-surface instrument on the lineage answer and the equality run.
+        clear_reader_caches(vault)
+        page_paths = {path for path in titles if ownership.classify(path) is ownership.Ownership.PAGE}
+        with request_scope(EXTERNAL), record_store_reads(vault, monkeypatch, page_paths=page_paths) as events:
+            full = comparable(answer(command, vault, arguments, source_schema, store=True))
+        assert not store_read_violations(events), events
+    else:
+        full = external_answer(command, vault, arguments, source_schema)
     assert not isinstance(full, dict) or "exception" not in full, full
     text = json.dumps(full, sort_keys=True)
     assert not sorted(name for name in names if name in text), f"the answer names a withheld page: {text}"

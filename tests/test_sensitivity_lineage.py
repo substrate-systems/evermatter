@@ -224,6 +224,36 @@ def test_a_removed_label_releases_its_citers_at_the_next_recheck(stored, writer)
     reads_as_fresh(stored)
 
 
+def test_a_cycle_with_no_label_left_releases_while_other_pages_keep_changing(stored, writer, monkeypatch):  # noqa: F811
+    """The recheck must finish across saves and discard the cycle's former class after both labels go."""
+    restrict_external(stored, HEALTH)
+    duplicate = "## Relations\n\n- duplicates [[Clinic Visit]]\n"
+    twin = "title: Visit Twin\ntype: note\n"
+    citers = {
+        f"Knowledge Base/Notes/Follow-up {index}.md": note(
+            f'title: Follow-up {index}\ntype: note\nsources: ["[[Visit Twin]]"]\n',
+        )
+        for index in range(6)
+    }
+    commit(writer, {CLINIC: LABELLED, TWIN: note(twin + "sensitivity: [health]\n", duplicate), **citers})
+    reads_as_fresh(stored)
+    assert withheld_from_external(stored, [CLINIC, TWIN, *citers]) == {CLINIC, TWIN, *citers}
+
+    monkeypatch.setattr(sensitivity_lineage, "TICK_ITEMS", 2)
+    commit(writer, {CLINIC: UNLABELLED, TWIN: note(twin, duplicate)})
+    assert withheld_from_external(stored, citers) == set(citers)
+
+    for edit in range(len(citers) + 4):
+        commit(writer, {OPEN: note("title: Harbour Walk\ntype: note\n", f"Tide reading {edit}.\n")})
+        if sensitivity_lineage.settle(stored, writer) != rederive.ADVANCED:
+            break
+    else:
+        pytest.fail("recheck did not settle while ordinary saves continued")
+
+    assert withheld_from_external(stored, [CLINIC, TWIN, *citers, OPEN]) == set()
+    reads_as_fresh(stored)
+
+
 def test_removing_an_own_label_keeps_the_class_while_a_cited_source_still_holds_it(stored, writer):  # noqa: F811
     """Removing the citer's own label can expose it if the stored proof conflates own and cited support."""
     restrict_external(stored, HEALTH)
