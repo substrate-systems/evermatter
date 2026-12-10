@@ -1549,3 +1549,41 @@ def test_a_reconcile_that_the_service_cannot_let_rebuild_the_search_index_says_i
     assert (compact["lexical_status"], compact["lexical_next_step"]) == (
         "deferred", payload["lexical_next_step"],
     )
+
+
+def test_a_reconcile_that_cannot_read_the_vault_mode_says_the_search_index_state_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the service cannot rebuild now and the vault's mode cannot be read, the search index may be behind or
+    may not apply. The reconcile once reported that as not applicable, which hid the unknown state."""
+    from evermatter import find_corpus, lexstore, managed_stop
+
+    page = tmp_path / "Knowledge Base/Notes/Insights/unknown-index.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("# Unknown index\n\nThe tide table.\n", encoding="utf-8", newline="\n")
+    queued: list[Path] = []
+    in_lexical_step: list[bool] = []
+    real_refresh, real_store_serves = lexstore.refresh, find_corpus.store_serves
+
+    def lexical_step(root: Path) -> str:
+        in_lexical_step.append(True)
+        try:
+            return real_refresh(root)
+        finally:
+            in_lexical_step.clear()
+
+    def unreadable_mode_in_the_lexical_step(root: Path) -> bool:
+        if in_lexical_step:
+            raise OSError("the mode file could not be read")
+        return real_store_serves(root)
+
+    monkeypatch.setattr(managed_stop, "claim_work", lambda: None)
+    monkeypatch.setattr(lexstore, "_schedule_repair", lambda root, *a, **kw: queued.append(root))
+    monkeypatch.setattr(lexstore, "refresh", lexical_step)
+    monkeypatch.setattr(find_corpus, "store_serves", unreadable_mode_in_the_lexical_step)
+
+    payload = reconcile_module.reconcile(tmp_path).as_dict()
+
+    assert payload["lexical_status"] == "unknown"
+    assert "evermatter maintain --reconcile" in payload["lexical_next_step"]
+    assert not queued, "no repair is scheduled on a guess"

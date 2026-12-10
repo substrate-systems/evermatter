@@ -3134,18 +3134,23 @@ def _mark_runtime_retrieval_unavailable_if_current(vault_root: Path) -> None:
     readiness.mark_unready("retrieval_catalog")
 
 
+def _store_serves(vault_root: Path) -> bool | None:
+    """Whether the store serves this vault's pages, or `None` when its mode cannot be read."""
+    from . import find_corpus
+
+    try:
+        return find_corpus.store_serves(vault_root)
+    except (RuntimeError, OSError, sqlite3.Error):
+        return None
+
+
 def _file_repair_is_moot(vault_root: Path) -> bool:
     """Whether a repair of the lexical catalogue cannot help this vault.
 
     The repair rebuilds from files, so it never converges in a store-mode vault, whose pages are in
     the store. A mode that cannot be read counts as moot: no repair is scheduled on a guess.
     """
-    from . import find_corpus
-
-    try:
-        return find_corpus.store_serves(vault_root)
-    except (RuntimeError, OSError, sqlite3.Error):
-        return True
+    return _store_serves(vault_root) is not False
 
 
 def _schedule_runtime_catalog_repair(
@@ -6453,6 +6458,8 @@ REFRESH_DEFERRED = "deferred"
 REFRESH_FAILED = "failed"
 #: The lexical catalogue is switched off, or this vault's pages are in the store, so there is nothing to refresh.
 REFRESH_NOT_APPLICABLE = "not_applicable"
+#: This process may not rebuild now and could not read whether the store serves the vault, so it did nothing.
+REFRESH_UNKNOWN = "unknown"
 
 
 def refresh(vault_root: Path) -> str:
@@ -10904,7 +10911,11 @@ class LexicalStore:
 
         permit = managed_stop.claim_work()
         if permit is None:
-            if _file_repair_is_moot(self.vault_root):
+            serves = _store_serves(self.vault_root)
+            if serves is None:
+                # As `_file_repair_is_moot`: no repair on a guess, and the state stays visible as unknown.
+                return REFRESH_UNKNOWN
+            if serves:
                 return REFRESH_NOT_APPLICABLE
             # The dispatcher records the fallback before dispatch. A withdrawn
             # stop leaves this claim for the serving worker's recovery loop.

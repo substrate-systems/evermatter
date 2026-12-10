@@ -70,8 +70,9 @@ class ReconcileReport:
     embeddings_status: str = "current"  # "current" | "refreshed" | "disabled"
     graph_refreshed: int = 0
     graph_status: str = "current"  # "current" | "refreshed" | "disabled"
-    #: "current" | "deferred" | "failed" | "not_applicable" | "not_run"; only "current" says the search index
-    #: matches the files, and every other state after a write names what to do in `lexical_next_step`.
+    #: "current" | "deferred" | "failed" | "unknown" | "not_applicable" | "not_run"; only "current" says the
+    #: search index matches the files, and "deferred", "failed" and "unknown" name what to do in
+    #: `lexical_next_step`.
     lexical_status: str = "not_run"
     lexical_next_step: str | None = None
     references_refreshed: int = 0
@@ -766,6 +767,12 @@ def _lexical_state(outcome: str) -> tuple[str, str | None]:
         ),
         lexstore.REFRESH_DEFERRED: ("deferred", "Another writer held the search index. " + again),
         lexstore.REFRESH_NOT_APPLICABLE: ("not_applicable", None),
+        lexstore.REFRESH_UNKNOWN: (
+            "unknown",
+            "The service could not rebuild the search index now and could not read whether this vault's pages "
+            "are in the store, so it left the search index as it was. " + again
+            + " If it stays unknown, run `evermatter doctor`.",
+        ),
     }.get(outcome, (
         "failed",
         "The search index could not be updated, so search reads the files instead. " + again
