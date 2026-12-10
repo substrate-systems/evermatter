@@ -10,6 +10,7 @@ one that does not parse.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import shutil
@@ -108,7 +109,64 @@ def _ledger(path: Path) -> tuple[frozenset[str], frozenset[str]]:
 
 
 def _references(vault: Path) -> frozenset[tuple[str, str]]:
-    """Every stored reference that a companion under the managed root holds, Trash included.
+    """Every stored reference that a companion under the managed root holds, Trash included."""
+    from .vault_store import mode
+
+    # A store-mode vault's companions are pages of its store; its files are a projection that can lag.
+    return _stored_references(vault) if mode.store_mode_active(vault) else _file_references(vault)
+
+
+def _stored_references(vault: Path) -> frozenset[tuple[str, str]]:
+    """The references of the companions that the store holds, read through the read-only opener.
+
+    The clone is read-only, so a store whose commits sit in a WAL without its ``-shm`` cannot be read: the
+    opener refuses it as unknown, and the manifest is unknown, which releases nothing.
+    """
+    from .collection_store import connection
+    from .governance import trusted_views
+    from .vault_store import readonly
+
+    root = managed_root(vault).relative_to(vault).as_posix()
+    prefix = "" if root == "." else f"{root}/"
+    limit = runtime_resources.SEMANTIC_SOURCE_MAX_BYTES
+    references: set[tuple[str, str]] = set()
+    failed = 0
+    try:
+        reader, _ = readonly.open_reader(connection.store_path(vault))
+        with closing(reader):
+            pages = trusted_views.source(reader, "store_pages")
+            for path, head in reader.execute(f"SELECT path, substr(body, 1, ?) FROM {pages} ORDER BY path", (limit,)):
+                # Markdown is the companion's fixed vault format.
+                if not path.startswith(prefix) or not path.casefold().endswith(".md"):
+                    continue
+                raw = head.encode() if isinstance(head, str) else bytes(head)
+                try:
+                    header = read_frontmatter_header(io.BytesIO(raw), limit)
+                    fields = parse_frontmatter(header.decode("utf-8"), custody=True)[0]
+                except ValueError:
+                    failed += 1
+                    continue
+                failed += _add_reference(fields, references)
+    except (connection.CollectionStoreError, sqlite3.Error) as error:
+        raise ManifestUnknown(f"the vault store cannot be read: {getattr(error, 'code', type(error).__name__)}") from error
+    if failed:  # A count only: the Job's log is no place for the owner's paths.
+        raise ManifestUnknown(f"{failed} companions could not be read")
+    return frozenset(references)
+
+
+def _add_reference(fields: dict, references: set[tuple[str, str]]) -> int:
+    """Add the companion's stored reference, if it holds one; 1 when it holds one that does not parse."""
+    if "stored_object" not in fields:
+        return 0
+    reference = originals.stored_reference(fields["stored_object"])
+    if reference is None:
+        return 1
+    references.add((reference.object, reference.version))
+    return 0
+
+
+def _file_references(vault: Path) -> frozenset[tuple[str, str]]:
+    """Every stored reference that a companion file under the managed root holds, Trash included.
 
     The live census walks the held tree, which takes the writer lease and probes its root by writing to it. The
     Job's clone is read-only and no other process writes it, so this walk reads the tree directly and follows no
@@ -138,12 +196,7 @@ def _references(vault: Path) -> frozenset[tuple[str, str]]:
             except (OSError, ValueError):
                 failed += 1
                 continue
-            if "stored_object" in fields:
-                reference = originals.stored_reference(fields["stored_object"])
-                if reference is None:
-                    failed += 1
-                else:
-                    references.add((reference.object, reference.version))
+            failed += _add_reference(fields, references)
     if failed:  # A count only: the Job's log is no place for the owner's paths.
         raise ManifestUnknown(f"{failed} companions could not be read")
     return frozenset(references)
@@ -162,9 +215,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--vault", type=Path, default=Path("/data/vault"))
     args = parser.parse_args(argv)
     status = 0
+    from .vault_store import readonly
+
     try:
-        cli_fence.require("cell-media-manifest", args.vault)
-        manifest: Manifest | None = build(args.vault)
+        # The Job's clone is read-only and nothing writes it, so every store read takes the read-only opener.
+        with readonly.clone_reads():
+            cli_fence.require("cell-media-manifest", args.vault)
+            manifest: Manifest | None = build(args.vault)
     except ManifestUnknown as unknown:
         print(f"the media manifest is unknown: {unknown}", file=sys.stderr)
         manifest = None

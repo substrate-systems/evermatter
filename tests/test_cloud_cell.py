@@ -734,6 +734,24 @@ def test_cloud_surface_exclusions_keep_live_transfer_and_video_sampling_unavaila
     assert not commands_module.CLOUD_SURFACE_EXCLUSIONS["read_media"].lifted_by_upload_bridge
 
 
+@pytest.mark.parametrize(("asked", "command", "named"), [
+    ("Trips/beach.jpg", "`evermatter cloud download -- Trips/beach.jpg`", False),
+    ("Trip photos/it's here.jpg", "`evermatter cloud download -- <path>`", True),
+])
+def test_the_image_refusal_gives_the_download_command_only_for_a_shell_safe_path(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, asked: str, command: str, named: bool
+) -> None:
+    """Failure caught: a quoted path that a POSIX shell parses and PowerShell does not, in a command run as written."""
+    monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    monkeypatch.delenv("EVERMATTER_MEDIA_ENGINES", raising=False)
+
+    with pytest.raises(ValueError, match="IMAGE_VIEW_UNAVAILABLE") as refused:
+        commands_module.op_read_media(vault, media="image", path=asked)
+
+    assert command in str(refused.value)
+    assert (f"`{asked}`" in str(refused.value)) is named
+
+
 def test_cloud_tool_list_allows_staged_adoption(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

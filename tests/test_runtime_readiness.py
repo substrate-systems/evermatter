@@ -958,3 +958,54 @@ def test_cellctl_reads_a_rebuilding_target_from_its_not_ready_answer() -> None:
     assert cell_readiness.rebuild_evidence(answer("idle", "published", state="ready")) is None
     assert cell_readiness.rebuild_evidence(answer("idle", "transient_failure")) is None
     assert cell_readiness.rebuild_evidence(answer("idle", state="warming")) is None
+
+
+def test_cellctl_reads_the_vault_store_block_a_cell_answers() -> None:
+    """Defect: the cell names its store outcome under a key cellctl does not read, so every migrated cell reads
+    "unknown" and the upgrade hold cannot tell a migration from a cell that never started one."""
+    from evermatter import cell_store
+
+    def answer(block: dict) -> bytes:
+        return json.dumps(build_runtime_readiness(
+            coordination={"enabled": False, "role": "standalone", "replica_id": None, "coordinator_healthy": True},
+            release="1.2.3",
+            mcp_tool_surface_sha256="d" * 64,
+            vault_store=block,
+        )).encode()
+
+    migrated = {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
+    assert cell_readiness.vault_store_state(answer(migrated)) == (cell_readiness.VAULT_MODE_STORE, cell_store.MIGRATED)
+    before_any = {"mode": mode.FILE_MODE, "last_outcome": None}
+    assert cell_readiness.vault_store_state(answer(before_any)) == (
+        cell_readiness.VAULT_MODE_FILE, cell_readiness.VAULT_NO_OUTCOME)
+    unreadable = {"mode": cell_store.UNKNOWN, "last_outcome": cell_store.UNKNOWN}
+    assert cell_readiness.vault_store_state(answer(unreadable)) == (
+        cell_readiness.VAULT_UNKNOWN, cell_readiness.VAULT_UNKNOWN)
+
+
+def test_a_vault_store_block_unread_at_start_stays_unknown_and_no_probe_reads_the_store(monkeypatch, tmp_path) -> None:
+    """Defect: each kubelet probe of a store-mode cell opens the store, so the health check depends on the store
+    for an answer that only cell-init changes."""
+    from evermatter import cell_store, cloud_cell, readiness, runtime_readiness
+
+    reads = []
+
+    def readiness_block(vault):
+        reads.append(vault)
+        if len(reads) == 1:
+            raise OSError("the store cannot be read at start")
+        return {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
+
+    monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda: True)
+    monkeypatch.setattr(cell_store, "readiness_block", readiness_block)
+    monkeypatch.setattr(runtime_readiness, "_vault_store_at_start", None)
+    readiness.reset()
+    try:
+        runtime_readiness.measure_vault_store_at_start(tmp_path)
+        answers = [runtime_readiness.runtime_readiness(mcp_tool_surface_sha256="a" * 64) for _ in range(2)]
+    finally:
+        readiness.reset()
+
+    unknown = {"mode": cell_store.UNKNOWN, "last_outcome": cell_store.UNKNOWN}
+    assert [answer["vault_store"] for answer in answers] == [unknown, unknown]
+    assert reads == [tmp_path]

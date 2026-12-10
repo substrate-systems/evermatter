@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ from . import client_artifacts as artifacts
 from .acquisition_broker import DEFAULT_BACKLOG, AcquisitionBroker
 from .cloud_artifact_transport import (
     ACQUIRE_PATH,
+    BROKER_METRICS_PORT,
     BROKER_PORT,
     FETCH_PATH,
     GRANT_AUDIENCE,
@@ -329,20 +331,34 @@ class ArtifactBroker:
             await self._fetch(scope, receive, send)
         elif scope["path"] == ACQUIRE_PATH and scope["method"] == "POST":
             await self.acquisition.serve(scope, receive, send)
-        elif scope["path"] == "/metrics" and scope["method"] == "GET":
-            payload = self.acquisition.metrics()
-            await send({"type": "http.response.start", "status": 200, "headers": [
-                (b"content-type", b"text/plain; version=0.0.4"), (b"content-length", str(len(payload)).encode())]})
-            await send({"type": "http.response.body", "body": payload})
         else:
             await self._error(send, status=404)
+
+
+class MetricsApp:
+    """ASGI app for `/metrics` on `BROKER_METRICS_PORT` only, never on the port the cells reach."""
+
+    def __init__(self, broker: ArtifactBroker) -> None:
+        self.broker = broker
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            return
+        if scope["path"] == "/metrics" and scope["method"] == "GET":
+            payload = self.broker.acquisition.metrics()
+            status, body = 200, payload
+            headers = [(b"content-type", b"text/plain; version=0.0.4"), (b"content-length", str(len(payload)).encode())]
+        else:
+            status, body, headers = 404, b"", [(b"content-length", b"0")]
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
 
 
 def main() -> None:
     import uvicorn
 
     app = ArtifactBroker(os.environ.get(PUBLIC_KEY_ENV, ""), os.environ.get(NEXT_PUBLIC_KEY_ENV, ""))
-    uvicorn.run(
+    config = uvicorn.Config(
         app,
         host="0.0.0.0",
         port=BROKER_PORT,
@@ -352,6 +368,27 @@ def main() -> None:
         timeout_keep_alive=5,
         access_log=False,
     )
+    metrics_config = uvicorn.Config(
+        MetricsApp(app), host="0.0.0.0", port=BROKER_METRICS_PORT, lifespan="off", limit_concurrency=4,
+        timeout_keep_alive=5, access_log=False,
+    )
+
+    class MetricsServer(uvicorn.Server):
+        # Only the main server owns the process's signals; this one stops when the main server does.
+        @contextlib.contextmanager
+        def capture_signals(self):
+            yield
+
+    async def serve() -> None:
+        metrics = MetricsServer(metrics_config)
+        metrics_task = asyncio.create_task(metrics.serve())
+        try:
+            await uvicorn.Server(config).serve()
+        finally:
+            metrics.should_exit = True
+            await metrics_task
+
+    asyncio.run(serve(), loop_factory=config.get_loop_factory())
 
 
 if __name__ == "__main__":

@@ -1108,11 +1108,13 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any],
                error: BaseException) -> Exception | None:
     """Keep one exit's input. A refusal that is no certain, uncommitted one of the owner's own keeps nothing:
     a fault without a code, a committed or unknown outcome, a login the service could not verify
-    (an authority refusal), a refusal that wrote a held candidate. Returns the refusal to answer
+    (an authority refusal), a refusal that wrote a held candidate, a busy answer whose leaf wrote nothing. Returns the refusal to answer
     with in place of `error`, if any."""
     from . import cli_ops, write_intake
 
     if getattr(error, "kept", None) is not None or not isinstance(error, Exception):
+        return None
+    if getattr(error, "nothing_to_keep", False) is True:
         return None
     refusal = cli_ops.public_refusal(error)
     if refusal is not None and refusal.get("code") == OUTCOME_UNKNOWN:
