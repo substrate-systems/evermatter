@@ -209,6 +209,7 @@ from .command_surface import (
 from .command_surface import (
     type_tag as _type_tag,  # noqa: F401 - re-exported for server.py
 )
+from .domain_packs import pack_list as pack_list_module
 from .entity_types import EntityTypeId
 from .governance import companions, connector_boundary
 from .governance import egress as egress_module
@@ -1043,6 +1044,7 @@ def op_bootstrap(
     )
     requested_workflow = workflow.strip() if workflow and workflow.strip() else "general"
     selected_packs = knowledge_packs_module.selected_pack_state(vault_root)
+    pack_listing = pack_list_module.one_list(vault_root, selection=selected_packs, selected_only=profile != "full")
     workflow_inventory = workflow_contracts_module.inventory_contracts(vault_root)
     workflow_summaries = workflow_inventory.get("summaries", [])
     workflow_defaults = [item for item in workflow_summaries if not any(item["scope"].values())]
@@ -1834,9 +1836,12 @@ def op_bootstrap(
                 else _pack_index(knowledge_packs_module.list_builtin_packs())
             ),
             "selected": selected_packs,
+            # Every pack with its kind and state, read from the selection file and the record of installed packs.
+            "list": pack_listing,
             "selection_rule": (
-                "Packs are product guidance only. They help route simple user intent "
-                "into typed tools; they do not create folders, migrate files, or bypass governance."
+                "Guidance packs are product guidance only. They help route simple user intent "
+                "into typed tools; they do not create folders, migrate files, or bypass governance. "
+                "Reading this list never installs, enables or changes a domain pack."
             ),
         },
         "source_taxonomy": source_taxonomy_projection,
@@ -2674,7 +2679,7 @@ def _session_bootstrap_projection(compact: dict) -> dict:
     }
     session["profile"] = "session"
     session["knowledge_packs"] = {
-        key: compact["knowledge_packs"][key] for key in ("selected", "selection_rule")
+        key: compact["knowledge_packs"][key] for key in ("selected", "list", "selection_rule")
     }
     session["workflow"] = {
         "requested": compact["workflow"]["requested"],

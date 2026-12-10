@@ -1,0 +1,70 @@
+"""The one pack list that bootstrap and the TUI backend show: guidance packs and installed domain packs, read-only."""
+
+from __future__ import annotations
+
+from evermatter import commands
+from evermatter.domain_packs import record
+from evermatter.tui.backend import ExomemBackend
+
+CAPABILITY = {
+    "id": "reading-history", "description": "An e-reader that reports what you read.", "optional": True,
+    "used_by": ["reading"], "without_it": "Reading sessions come only from what you tell the assistant.",
+}
+
+
+def install_record(vault, state=record.DISABLED):
+    """A record that holds one installed pack, as an install leaves it."""
+    current = record.read(vault)
+    current.packs["reading-list"] = record.PackRecord(
+        id="reading-list", version="1.0.0", state=state, plan_id="p" * 64, plan={"parts": {}},
+        capabilities=[CAPABILITY], source=record.source_rel("reading-list", "1.0.0"),
+    )
+    record.write(vault, current)
+    return (vault / record.record_rel()).read_bytes()
+
+
+def test_bootstrap_lists_the_selected_guidance_pack_and_a_disabled_domain_pack_and_changes_neither(vault):
+    before = install_record(vault)
+
+    listing = commands.op_bootstrap(vault, section="all")["knowledge_packs"]["list"]
+
+    assert listing["packs"] == [
+        {"kind": "guidance", "id": "personal-records", "name": "Personal records", "state": "selected"},
+        {
+            "kind": "domain", "id": "reading-list", "version": "1.0.0", "state": "disabled", "held_parts": 0,
+            "capabilities": [{key: CAPABILITY[key] for key in ("id", "optional", "without_it")}],
+        },
+    ]
+    assert (vault / record.record_rel()).read_bytes() == before
+
+
+def test_the_full_profile_lists_every_guidance_pack_with_whether_it_is_selected(vault):
+    install_record(vault)
+
+    packs = commands.op_bootstrap(vault, profile="full")["knowledge_packs"]["list"]["packs"]
+
+    guidance = {entry["id"]: entry["state"] for entry in packs if entry["kind"] == "guidance"}
+    assert len(guidance) > 1
+    assert [name for name, state in guidance.items() if state == "selected"] == ["personal-records"]
+
+
+def test_a_record_that_does_not_read_is_a_warning_not_an_empty_list_of_installed_packs(vault):
+    path = vault / record.record_rel()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+
+    listing = commands.op_bootstrap(vault, section="all")["knowledge_packs"]["list"]
+
+    assert [entry["kind"] for entry in listing["packs"]] == ["guidance"]
+    assert record.record_rel() in " ".join(listing["warnings"])
+
+
+def test_the_tui_backend_returns_the_installed_domain_pack_beside_the_catalogue(vault):
+    install_record(vault, record.INSTALLED)
+
+    backend = ExomemBackend(str(vault))
+    backend.resolve_vault()
+    state = backend.packs_state()
+
+    assert [(pack["id"], pack["version"], pack["state"]) for pack in state["domain_packs"]] == [("reading-list", "1.0.0", "installed")]
+    assert state["selected"] == ["personal-records"] and state["catalog"]

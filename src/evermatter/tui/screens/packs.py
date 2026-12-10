@@ -80,6 +80,12 @@ class PacksScreen(ExomemScreen):
             if description:
                 prompt.append(f" — {description}", style=skin.dim)
             selection_list.add_option(Selection(prompt, pack_id, pack_id in self._persisted))
+        for domain in state.get("domain_packs") or []:
+            # A disabled option shows in the same list but never joins the selection that apply writes.
+            prompt = Text(no_wrap=True)
+            prompt.append(f"{domain['id']} {domain['version']}", style=skin.text)
+            prompt.append(f" — domain pack, {domain['state']}", style=skin.dim)
+            selection_list.add_option(Selection(prompt, f"domain:{domain['id']}", False, disabled=True))
         selection_list.focus()
         self._update_status()
 

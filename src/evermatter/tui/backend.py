@@ -573,18 +573,22 @@ class ExomemBackend:
 
     def packs_state(self) -> dict:
         from .. import knowledge_packs
+        from ..domain_packs import pack_list
 
         catalog = knowledge_packs.list_builtin_packs()
         root = self._vault
         if root is None:
-            return {"catalog": catalog, "selected": [], "manifest_present": False}
+            return {"catalog": catalog, "selected": [], "manifest_present": False, "domain_packs": []}
         state = knowledge_packs.selected_pack_state(root)
+        domain, domain_warnings = pack_list.domain_packs(root)
         return {
             "catalog": catalog,
             "selected": list(state.get("selected_pack_ids") or []),
             "manifest_present": bool(state.get("manifest_present")),
             "source": state.get("source"),
-            "warnings": list(state.get("warnings") or []),
+            "warnings": [*(state.get("warnings") or []), *domain_warnings],
+            # Shown beside the catalogue and never selectable: the owner changes a domain pack through a pack operation.
+            "domain_packs": domain,
         }
 
     def apply_packs(self, pack_ids: list[str]) -> dict:

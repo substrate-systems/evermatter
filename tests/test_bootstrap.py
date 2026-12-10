@@ -589,6 +589,7 @@ def test_session_bootstrap_projects_filtered_compact_live_state(vault: Path) -> 
     assert set(session["sections"]) >= {"authoring", "vocabulary", "envelope"}
     assert session["knowledge_packs"] == {
         "selected": compact["knowledge_packs"]["selected"],
+        "list": compact["knowledge_packs"]["list"],
         "selection_rule": compact["knowledge_packs"]["selection_rule"],
     }
     assert session["workflow"] == {"requested": compact["workflow"]["requested"]}

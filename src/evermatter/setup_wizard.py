@@ -38,6 +38,7 @@ from . import knowledge_packs as knowledge_packs_module
 from . import overview as overview_module
 from . import personalize as personalize_module
 from .cli_ops import OpError
+from .domain_packs import pack_list as pack_list_module
 from .env_compat import (
     canonical_settings,
     emitted_name,
@@ -77,7 +78,9 @@ def _format_selected_pack_names(selection: dict) -> str:
     return ", ".join(str(name) for name in names if name) or knowledge_packs_module.DEFAULT_PACK_ID
 
 
-def _choose_pack_ids(input_fn, print_fn, *, available: list[dict], suggested: list[dict], yes: bool) -> list[str]:
+def _choose_pack_ids(
+    input_fn, print_fn, *, available: list[dict], suggested: list[dict], yes: bool, installed: list[dict] | None = None
+) -> list[str]:
     default_ids = _default_pack_ids(suggested)
     if yes:
         return default_ids
@@ -88,6 +91,9 @@ def _choose_pack_ids(input_fn, print_fn, *, available: list[dict], suggested: li
         marker = "*" if pack.get("id") in suggested_set else " "
         desc = pack.get("beginner_description") or pack.get("description") or ""
         print_lines.append(f"    {index}. [{marker}] {pack.get('name')} - {desc}")
+    # Listed with the guidance packs, and not numbered: setup never changes an installed domain pack.
+    for pack in installed or []:
+        print_lines.append(f"    -  {pack['id']} {pack['version']} - domain pack, {pack['state']}")
     print_lines.append("  Press Enter to accept the marked packs, or enter numbers/IDs separated by commas.")
     for line in print_lines:
         print_fn(line)
@@ -826,6 +832,7 @@ def run_setup(
             available=adoption.get("available_packs") or knowledge_packs_module.list_builtin_packs(),
             suggested=packs,
             yes=yes,
+            installed=pack_list_module.domain_packs(vault_path)[0],
         )
         selection = knowledge_packs_module.write_selected_packs(
             vault_path,
