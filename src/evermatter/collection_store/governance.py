@@ -21,7 +21,16 @@ from itertools import chain, islice, zip_longest
 from pathlib import Path
 from typing import Any
 
-from .. import access, call_spans, capabilities, context_refs, find_corpus, sensitivity_classes, state_paths, vault
+from .. import (
+    access,
+    call_spans,
+    capabilities,
+    context_refs,
+    find_corpus,
+    sensitivity_classes,
+    state_paths,
+    vault,
+)
 from .. import structured_collections as collections
 from ..find_types import ParsedPage
 from ..governance import authorization_session_authority as authority
@@ -2660,6 +2669,8 @@ class OperationAuthorization:
             self.refuse()
 
     def require_collection(self, cid: str, *, complete: bool = True, refresh=False) -> tuple[CanonicalSubject, ...]:
+        if refresh:
+            self._lineage = None  # The publication may have derived rows since the operation's first proof.
         if complete and self.mutation:
             self.require_complete_fields(cid)
         try:

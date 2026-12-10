@@ -497,8 +497,10 @@ def test_a_fenced_records_writer_writes_a_row_that_holds_no_class(served, writer
 
     secret = "01ARZ3NDEKTSV4RRFFQ69G5FAV"  # the scope that `restrict_external` writes
     restrict_external(served, HEALTH)
+    # Capture requires path-only membership. The existing Records projections carry row membership.
     recorder = grant_writer(served, tmp_path, monkeypatch, writable_paths=["Records/**"],
-                            capture_paths=["Knowledge Base/Records"], protected=[secret])(OWNER_AUDIENCE)
+                            capture_paths=["Knowledge Base/Records/Inbox"], protected=[secret],
+                            assign_public_vocabulary=True)(OWNER_AUDIENCE)
     settle_lineage(served, writer)  # every stored row is proven, so only the new row can be unproven
     assert connector_boundary.write_ceiling(served, recorder) is not None, "the fence must confine the recorder"
     assert egress.caller_restricted(served, principal=recorder)

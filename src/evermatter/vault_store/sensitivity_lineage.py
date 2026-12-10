@@ -921,6 +921,28 @@ def row_debt(conn: sqlite3.Connection, limit: int) -> list[int]:
     ]
 
 
+def prove_owed_rows(tx: sqlite3.Connection, root: Path, collection_id: str, limit: int) -> None:
+    """Settle a restricted write's row proofs in its transaction before checking the result."""
+    if not owner_tables_present(tx):
+        return
+    owed = row_debt(tx, limit + 1)
+    if not owed or len(owed) > limit:
+        return  # The store thread handles a backlog outside the write's budget.
+    rows = [row[0] for row in tx.execute(
+        "SELECT r.row_id FROM json_each(?) o CROSS JOIN item_rows r ON r.row_id = o.value "
+        "WHERE r.collection_id = ?",
+        (json.dumps(owed), collection_id),
+    )]
+    if not rows:
+        return
+    with _owner_lineage_inputs(root):
+        rules = claim_rules(root)
+        if unsettled(tx, rules.digest()) is not None:
+            return
+        held = frozenset(sensitivity_classes.held_keys(root))
+    derive_rows(tx, root, rows, rules=rules, held=held)
+
+
 _LINKS_STAMP = "sensitivity_links:"
 
 
@@ -1749,6 +1771,17 @@ def _citers(conn: sqlite3.Connection, seeds: set[int], limit: int) -> list[str]:
     )]
 
 
+@contextmanager
+def _owner_lineage_inputs(root: Path):
+    from ..collection_store import preview
+    from ..governance.principal import owner_local_producer
+
+    # Admitting either registry as the caller would ask lineage to prove its own inputs.
+    # Registry storage is outside collection paths and needs no caller-bound collection operation.
+    with preview.unbound(), owner_local_producer(root, "sensitivity_lineage_inputs"):
+        yield
+
+
 def overlay(conn: sqlite3.Connection, root: Path) -> Overlay:
     """What `conn`'s snapshot cannot prove for a filtering read under a class policy (design D5).
 
@@ -1758,13 +1791,14 @@ def overlay(conn: sqlite3.Connection, root: Path) -> Overlay:
     """
     from . import derivation
 
-    rules = claim_rules(root)
-    reason = unsettled(conn, rules.digest())
-    if reason is not None:
-        return Overlay(reason, frozenset())
-    if derivation.over_cap(conn):
-        return Overlay("more saved pages wait for indexing than one read can check", frozenset())
-    held = frozenset(sensitivity_classes.held_keys(root))
+    with _owner_lineage_inputs(root):
+        rules = claim_rules(root)
+        reason = unsettled(conn, rules.digest())
+        if reason is not None:
+            return Overlay(reason, frozenset())
+        if derivation.over_cap(conn):
+            return Overlay("more saved pages wait for indexing than one read can check", frozenset())
+        held = frozenset(sensitivity_classes.held_keys(root))
     seeds: set[int] = set()
     linked: set[str] = set()
     for path, parsed in derivation.underived_parsed(conn, None, _PARSE_KIND, _overlay_parse).items():

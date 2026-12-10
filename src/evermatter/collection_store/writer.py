@@ -189,12 +189,20 @@ class CollectionWriter:
     def _precommit(self, manifest):
         if self._publication is not None:
             self._publication.precommits[manifest.collection_id] = manifest
-        self._operation.require_collection(manifest.collection_id, refresh=True)
+        self._recheck_publication(manifest.collection_id)
+
+    def _recheck_publication(self, cid):
+        from ..governance import egress
+        from ..vault_store import sensitivity_lineage
+
+        if self._operation.policy.class_scope_ids and egress.caller_restricted(self.root, principal=self._operation.who):
+            sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
+        self._operation.require_collection(cid, refresh=True)
 
     def _publication_refused(self, cid):
         """Whether the write authorization refuses this collection: the check ``_precommit`` ends a publication on."""
         try:
-            self._operation.require_collection(cid, refresh=True)
+            self._recheck_publication(cid)
         except collections.CollectionError as error:
             if error.code != "COLLECTION_NOT_FOUND":
                 raise
