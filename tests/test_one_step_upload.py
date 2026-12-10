@@ -393,13 +393,13 @@ def _unsettled(*_args, **_kwargs):
 @needs_shell
 @pytest.mark.parametrize(
     ("leaf", "first_line", "status"),
-    [(_refused, "Not saved: the store refused this file. The file is held for now, so it can still be saved.", "held"),
+    [(_refused, "Not saved: the store refused this file. The file is kept, so it can still be saved.", "kept"),
      (_unsettled, NOT_KNOWN, "held")],
     ids=["refused", "uncertain"],
 )
 def test_a_parts_send_whose_save_did_not_commit_names_the_status_read(
         upload_env, monkeypatch, tmp_path, leaf, first_line, status):  # noqa: F811
-    """The session's state header names a held or unknown save, never a failure, so the sender sends the agent to
+    """The session's state header names a kept or unknown save, never a failure, so the sender sends the agent to
     the status read instead of reporting the file as lost."""
     _lower_caps(monkeypatch, one=16 * 1024, part=16 * 1024)
     payload = _payload(40 * 1024)
@@ -604,8 +604,8 @@ def test_an_uncertain_save_that_committed_reads_saved_with_no_file_left_to_save(
 def test_a_held_status_reads_failed_only_once_its_hold_expired_with_no_save_running(
         upload_env, source_schema, monkeypatch):  # noqa: F811
     def refused(*_args, **_kwargs):
-        # A validation refusal: the save never ran, so write intake keeps no input and the file stays held.
-        raise ValueError("SOURCE_REFUSED: the store refused this file")
+        # A fault with no code: write intake keeps no input row, so the file stays held.
+        raise OSError("the disk is full")
 
     reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
     name = reply["diagnostics"]["status"]
@@ -613,10 +613,9 @@ def test_a_held_status_reads_failed_only_once_its_hold_expired_with_no_save_runn
         _replace_leaf(patched, "capture_source", refused)
         sent = _send(upload_env, _ticket(reply), b"the held bytes")
     assert sent.status_code == 202, sent.text
-    # The person hears the refusal's own sentence; its code stays in the diagnostics with the redeem.
-    assert sent.json()["outcome"] == ("Not saved: the store refused this file. "
+    # The fault's own text stays in the diagnostics; the person hears that the save could not finish.
+    assert sent.json()["outcome"] == ("Not saved: the save could not finish. "
                                       "The file is held for now, so it can still be saved."), sent.text
-    assert sent.json()["diagnostics"]["save"]["code"] == "SOURCE_REFUSED", sent.text
     assert sent.json()["diagnostics"].get("next") == REDEEM_SOURCE, sent.text
     after_hold = upload_handoff._now() + held_uploads.HOLD_TTL_SECONDS + 1
 
