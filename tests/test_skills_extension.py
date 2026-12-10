@@ -94,6 +94,18 @@ def test_the_listed_frontmatter_is_the_served_pages_frontmatter_field_by_field(t
     assert entry["frontmatter"] == served_frontmatter == {"name": "plan-a-trip", "description": DESCRIPTION, "license": "MIT"}
 
 
+def test_an_unquoted_timestamp_is_listed_as_the_text_a_yaml_1_2_client_reads_from_the_served_page(trip_vault):
+    page = f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\nupdated: 2026-11-22T20:23:15Z\ncreated: 2026-11-17\n---\n\n# Plan a trip\n\n1. Go.\n"
+    _write(trip_vault, f"{TRIP}/SKILL.md", page)
+    _refresh(trip_vault)
+
+    entry = _entry(trip_vault, "plan-a-trip")
+
+    # A YAML 1.2 reader, as the client uses, keeps both as written; a datetime's ISO text would read `+00:00`.
+    assert entry["frontmatter"]["updated"] == "2026-11-22T20:23:15Z"
+    assert entry["frontmatter"]["created"] == "2026-11-17"
+
+
 def test_a_served_skill_page_ends_with_the_follow_text_and_names_the_linked_skill_from_this_server(trip_vault):
     page = _bytes(trip_vault, "skill://plan-a-trip/SKILL.md").decode()
 

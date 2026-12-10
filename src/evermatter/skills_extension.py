@@ -27,6 +27,7 @@ from typing import Any, NamedTuple
 from urllib.parse import quote
 
 import anyio
+import yaml
 from fastmcp import FastMCP
 from fastmcp.exceptions import NotFoundError
 from fastmcp.resources import ResourceContent, ResourceResult
@@ -252,9 +253,31 @@ def _trailer(root: Path, offer: _Offer, skill: _Skill, body: str) -> str:
     return "\n\n" + "\n".join(lines) + "\n"
 
 
-def _json_safe(value: Any) -> Any:
-    """A frontmatter value as JSON carries it; a date is its ISO text, as a YAML 1.2 reader reads an unquoted date."""
-    return json.loads(json.dumps(value, default=lambda item: item.isoformat() if hasattr(item, "isoformat") else str(item)))
+class _ServedReader(yaml.SafeLoader):
+    """Reads a served page's frontmatter as the client's YAML 1.2 reader does: an unquoted date or time stays its text.
+
+    The client compares the listed frontmatter with the one it parses from the served bytes, field by field. A YAML 1.1
+    reader turns `2026-11-22T20:23:15Z` into a datetime whose ISO text (`+00:00`) differs from the written text, so a
+    skill with an unquoted timestamp was refused by the client.
+    """
+
+
+# YAML 1.2's core schema has no timestamp type; the tag is the closed one PyYAML's SafeLoader resolves.
+_ServedReader.yaml_implicit_resolvers = {
+    first: [(tag, pattern) for tag, pattern in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
+def _served_frontmatter(text: str | None, parsed: dict[str, Any]) -> dict[str, Any]:
+    """The frontmatter to list for a served page: its text read by `_ServedReader`, as JSON carries it."""
+    try:
+        listed = yaml.load(text, Loader=_ServedReader) if text else parsed  # noqa: S506 - SafeLoader schema minus timestamps
+    except yaml.YAMLError:
+        listed = parsed
+    if not isinstance(listed, dict):
+        listed = parsed
+    return json.loads(json.dumps(listed, default=str))
 
 
 def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderFiles) -> _Served | None:
@@ -263,7 +286,7 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
     if page is None:
         return None
     page = scrubber.scrub_text(page)[0]
-    frontmatter, body, _ = vault.parse_frontmatter(page)
+    frontmatter, body, frontmatter_text = vault.parse_frontmatter(page)
     # The client compares the served frontmatter with the listed one field by field, so the list is read from the served bytes.
     if frontmatter.get("name") != skill.name or not isinstance(frontmatter.get("description"), str):
         return None
@@ -279,7 +302,7 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
     if total > skill_files.SERVED_MAX_BYTES:
         return None
     return _Served(
-        (skill.signature, offer.skillset), data, _json_safe(frontmatter), tuple(resources),
+        (skill.signature, offer.skillset), data, _served_frontmatter(frontmatter_text, frontmatter), tuple(resources),
         {file.path: file for file in listed.files},
     )
 
