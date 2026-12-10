@@ -1,4 +1,5 @@
 """Owner findings about vault skills: a broken link, a shared name, a name or description outside the Agent Skills format,
+a page longer than the format's authoring guidance,
 a folder past the skills extension's or a Claude client's limits and a page that is no skill; and the skills the status
 filter hides.
 
@@ -45,6 +46,7 @@ DUPLICATE_NAME = "duplicate_name"
 MISSING_FIELDS = "missing_fields"
 INVALID_NAME = "invalid_name"
 LONG_DESCRIPTION = "long_description"
+LONG_CORE = "long_core"
 LARGE_FOLDER = "large_folder"
 CLIENT_LIMIT = "client_limit"
 OMITTED = "omitted"
@@ -86,6 +88,7 @@ def check(vault_root: Path) -> tuple[list[AuditFinding], str, dict[str, Any] | N
         DUPLICATE_NAME: _duplicate_names(live),
         INVALID_NAME: _invalid_names(live),
         LONG_DESCRIPTION: _long_descriptions(root, live),
+        LONG_CORE: _long_cores(root, live),
         **_folder_limits(root, live),
         BROKEN_LINK: _broken_links(root, live, {path: lifecycle_class for path, _name, lifecycle_class in skills}),
     }
@@ -183,6 +186,36 @@ def _long_descriptions(root: Path, live: list[tuple[str, str]]) -> list[AuditFin
             ),
             proposed_fix="Shorten the description to what the skill does and when to use it, and move the rest into its steps.",
             meta={"class": LONG_DESCRIPTION, "chars": len(skill.description)},
+        ))
+    return found
+
+
+def _long_cores(root: Path, live: list[tuple[str, str]]) -> list[AuditFinding]:
+    """One finding per live skill whose `SKILL.md` body passes the provider's authoring limit in lines.
+
+    What it prevents: a skill that costs every use its whole length because nothing told the owner to move its sections
+    into files. The audit already opened these pages for `_long_descriptions`, so the check adds no read. It only
+    reports, so a wrong finding costs the owner one look at a skill.
+    """
+    limit = claude_skill_limits.load().core_body_lines
+    found: list[AuditFinding] = []
+    for path, _name in live:
+        request_budget.checkpoint()
+        page = find_corpus.CACHE.get(root / path, root)
+        lines = 0 if page is None else len(page.body.splitlines())
+        if lines <= limit:
+            continue
+        found.append(AuditFinding(
+            category=CATEGORY, severity="warn", path=path,
+            detail=(
+                f"The skill's page has {lines:,} lines, more than the {limit:,} the Agent Skills authoring guidance "
+                "advises, so an agent reads all of them each time it uses the skill."
+            ),
+            proposed_fix=(
+                "Keep the steps every use needs in the page, move each section into its own file in the skill's "
+                "references/ folder, and link each file from the page."
+            ),
+            meta={"class": LONG_CORE, "lines": lines, "limit": limit},
         ))
     return found
 

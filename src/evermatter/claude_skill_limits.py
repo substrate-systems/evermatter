@@ -1,4 +1,5 @@
-"""The skill limits Claude clients set below the skills extension's own, read from one data file.
+"""The skill limits Claude clients set below the skills extension's own, and the provider's authoring limit, read from one
+data file.
 
 They are a provider's limits and move when the provider moves them, so they live in
 `claude_skill_limits.json`, which names the documentation they came from and the day it was read, and
@@ -28,6 +29,8 @@ class ClientLimits:
     unscanned_suffixes: frozenset[str]
     dependency_lock_files: frozenset[str]
     blocked_text_folders: frozenset[str]
+    #: The most lines a `SKILL.md` body should hold, from the provider's authoring guidance (`authoring` in the file).
+    core_body_lines: int
 
 
 @lru_cache(maxsize=1)
@@ -41,4 +44,5 @@ def load() -> ClientLimits:
         unscanned_suffixes=frozenset(data["unscanned_suffixes"]),
         dependency_lock_files=frozenset(data["dependency_lock_files"]),
         blocked_text_folders=frozenset(data["blocked_text_folders"]),
+        core_body_lines=data["authoring"]["core_body_lines"],
     )

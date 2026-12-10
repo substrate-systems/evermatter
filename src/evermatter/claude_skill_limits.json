@@ -25,5 +25,14 @@
     "pipfile.lock", "pnpm-lock.yaml", "podfile.lock", "poetry.lock", "pubspec.lock",
     "requirements.lock", "uv.lock", "yarn.lock"
   ],
-  "blocked_text_folders": ["dist"]
+  "blocked_text_folders": ["dist"],
+  "authoring": {
+    "source": {
+      "url": "https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices",
+      "section": "Token budgets",
+      "read": "2026-12-10"
+    },
+    "note": "The guidance says to keep the SKILL.md body under 500 lines and to split the rest into separate files; it counts the body, not the frontmatter.",
+    "core_body_lines": 500
+  }
 }
