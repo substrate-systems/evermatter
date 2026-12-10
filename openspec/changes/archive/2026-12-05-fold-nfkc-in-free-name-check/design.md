@@ -13,7 +13,7 @@ The check exists to stop that state, so it keys on the form the doors use.
 
 The folder allocator reads the store's child names and applies the same NFKC key to each. For binaries, the allocator includes disk entries that the store may still be importing. A root vault uses its bracketed suffix when a title name collides.
 
-A listing keeps entries that it can read and reports a partial result for visible entries whose reads failed. An unrestricted owner in an empty-policy vault can see these names after a check for tombstones. A governed listing releases the names before it counts the failures.
+A listing keeps entries that it can read and reports a partial result for permitted entries whose reads failed. An unrestricted owner in an empty-policy vault can see these names after a check for tombstones. A governed listing reports an omission without its name when the path policy permits the notice but the read cannot prove disclosure.
 
 A name that gains a path separator under NFKC would point to a different file. Read and edit ask the caller to rename it on disk. A listing reports this spelling among its skipped entries if the caller may see it. Overview warns when it omits such entries from the owner's counts.
 

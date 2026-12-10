@@ -73,7 +73,7 @@ class ListDirectoryResult:
     truncated: bool = False
     #: Entries that the caller may see but that could not be opened. A listing with any is partial.
     skipped: list[SkippedEntry] = field(default_factory=list)
-    #: A selected entry passed release but its name could not be released after the read failed.
+    #: A read failed for an entry the listing can report without giving its name.
     unnamed_failure: bool = False
     #: False when the caller deferred the owner's terminal egress pass (`release_pass=False`) and owes it on `entries`.
     released: bool = True
@@ -87,12 +87,13 @@ class ListDirectoryResult:
         if self.skipped:
             count = len(self.skipped)
             rename = any(entry.code == "UNSAFE_NAME" for entry in self.skipped)
+            outcome = (
+                "This listing is partial. Some entries could not be opened." if self.unnamed_failure else
+                f"This listing is partial: {count} {'entry' if count == 1 else 'entries'} "
+                f"could not be opened, so {'it is' if count == 1 else 'they are'} missing from it."
+            )
             payload = {
-                "outcome": (
-                    f"This listing is partial: {count} {'entry' if count == 1 else 'entries'} "
-                    f"could not be opened, so {'it is' if count == 1 else 'they are'} missing from it."
-                    + (" Rename files with unsafe names on disk before trying to open them." if rename else "")
-                ),
+                "outcome": outcome + (" Rename files with unsafe names on disk before opening them." if rename else ""),
                 **payload,
                 "diagnostics": {"skipped_entries": [entry.as_dict() for entry in self.skipped]},
             }
@@ -223,7 +224,10 @@ def _list_directory(
     if any(ownership.relevant("" if relative == "." else relative, ancestors=True)
            for relative in (rel_path, resolved_path)):
         ownership.current(vault_root)
-    keep = egress.cut_release_filter(vault_root, egress.restricted_release_filter(vault_root))
+    unavailable_before_release: set[str] = set()
+    keep = egress.cut_release_filter(vault_root, egress.restricted_release_filter(
+        vault_root, on_path_unavailable=unavailable_before_release.add,
+    ))
     if rel_path:
         if keep is not None and _withheld_target(vault_root, rel_path, keep, include_hidden, collapsed):
             raise ListDirectoryError(
@@ -237,10 +241,10 @@ def _list_directory(
     def child_path(relative_path: str) -> str:
         return relative_path if not rel_path else f"{rel_path.rstrip('/')}/{relative_path}"
 
-    basis_for_unsafe_names: egress.ReleaseBasis | None = None
+    omission_visibility = egress.browse_omission_visibility(vault_root)
+    first_omission: tuple[int, str, str] | None = None
 
-    def listed(relative_path: str, is_dir: bool) -> bool:
-        nonlocal basis_for_unsafe_names
+    def eligible(relative_path: str) -> bool:
         parts = relative_path.split("/")
         if not recursive and len(parts) != 1:
             return False
@@ -251,18 +255,30 @@ def _list_directory(
             return False
         if exclude is not None and exclude(child_rel):
             return False
+        return True
+
+    def remember_omission(relative: str, kind: str) -> None:
+        nonlocal first_omission
+        path = child_path(relative)
+        key = entry_sort_key(kind, path)
+        if (first_omission is None or key < first_omission) and omission_visibility(path)[0]:
+            first_omission = key
+
+    def listed(relative_path: str, is_dir: bool) -> bool:
+        if not eligible(relative_path):
+            return False
+        child_rel = child_path(relative_path)
         if reserved_paths.classify_logical(child_rel).invalid_code == "UNSAFE_NAME":
-            if keep is not None:
-                return False
-            if basis_for_unsafe_names is None:
-                basis_for_unsafe_names = egress.release_basis(vault_root)
-            basis = basis_for_unsafe_names
-            # A spelling that cannot open has no content from which to prove a governed release.
-            return (not basis.withheld and egress.policy_empty_without_writer(vault_root, basis.policy)
-                    and not lifecycle.is_tombstoned_in(basis.tombstones, child_rel))
-        return keep is None or not _withheld_target(
+            _report, name_allowed = omission_visibility(child_rel)
+            if not name_allowed:
+                remember_omission(relative_path, "directory" if is_dir else "file")
+            return name_allowed
+        allowed = keep is None or not _withheld_target(
             vault_root, child_rel, keep, include_hidden, collapsed, is_dir=is_dir
         )
+        if not allowed and child_rel in unavailable_before_release:
+            remember_omission(relative_path, "directory" if is_dir else "file")
+        return allowed
 
     truncated = False
     selected: list[tuple[str, str]] = []
@@ -274,10 +290,16 @@ def _list_directory(
         # page holds only what that pass releases, decided by the pass itself.
         if keep is not None or not batch or not release_pass:
             return batch
+        unavailable: set[str] = set()
         payload = egress.filter_withheld_entries(
-            vault_root, {"entries": [{"path": child_path(relative)} for relative, _ in batch]}
+            vault_root, {"entries": [{"path": child_path(relative)} for relative, _ in batch]},
+            on_path_unavailable=unavailable.add,
         )
         kept = {entry["path"] for entry in payload.get("entries") or ()}
+        for relative, kind in batch:
+            path = child_path(relative)
+            if path in unavailable and path not in kept:
+                remember_omission(relative, kind)
         return [candidate for candidate in batch if child_path(candidate[0]) in kept]
 
     def page(candidates: list[tuple[str, str]]) -> list[str]:
@@ -312,12 +334,17 @@ def _list_directory(
         return [relative for relative, _ in selected]
 
     skipped: list[SkippedEntry] = []
+    skipped_candidates: dict[str, tuple[str, str]] = {}
 
     def unreadable(relative_path: str, kind: str, code: str) -> None:
         # A withheld or hidden entry is never named: `listed` hides it from `entries` the same way.
         # The name is the entry's own path, not its content, so an unreadable page still shows it.
         if listed(relative_path, kind == "directory"):
-            skipped.append(SkippedEntry(relative_path.rsplit("/", 1)[-1], child_path(relative_path), code))
+            path = child_path(relative_path)
+            skipped.append(SkippedEntry(relative_path.rsplit("/", 1)[-1], path, code))
+            skipped_candidates[path] = (relative_path, kind)
+        elif code != "UNSAFE_NAME" and eligible(relative_path):
+            remember_omission(relative_path, kind)
 
     try:
         held_entries = reserved_paths.list_generic_tree(
@@ -338,7 +365,6 @@ def _list_directory(
     ]
     entries.sort(key=lambda e: entry_sort_key(e.type, e.path))
 
-    unnamed_failure = False
     if keep is None and skipped:
         basis = egress.release_basis(vault_root)
         if basis.withheld:
@@ -350,8 +376,14 @@ def _list_directory(
             # Publish the count only after the terminal check of these paths.
             payload = egress.filter_withheld_entries(vault_root, {"entries": [{"path": entry.path} for entry in skipped]})
             allowed = {entry["path"] for entry in payload["entries"]}
-            unnamed_failure = limit is not None and release_pass and len(allowed) < len(skipped)
+            for entry in skipped:
+                if entry.path not in allowed:
+                    remember_omission(*skipped_candidates[entry.path])
             skipped = [entry for entry in skipped if entry.path in allowed]
+    # A failure discovered in the lookahead belongs to the page whose cursor reaches it.
+    unnamed_failure = first_omission is not None and (
+        not truncated or bool(selected) and first_omission <= entry_sort_key(selected[-1][1], child_path(selected[-1][0]))
+    )
     skipped.sort(key=lambda entry: entry.path)
     resume_after = None
     if truncated:

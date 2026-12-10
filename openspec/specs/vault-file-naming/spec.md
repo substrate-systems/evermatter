@@ -268,7 +268,8 @@ File reads, edits, and deletes SHALL resolve one NFKC filename match within the 
 #### Scenario: A filename gains a path separator when it folds
 
 - **WHEN** a permitted listing encounters a filename whose NFKC form adds a path separator
-- **THEN** the listing gives a partial outcome and reports the skipped name in `diagnostics.skipped_entries`
+- **THEN** the listing gives a partial outcome
+- **AND** it reports the skipped name in `diagnostics.skipped_entries` when it can disclose that name
 - **AND** overview reports that such omissions made its counts partial
 - **AND** attempts to read or edit the name ask the caller to rename it on disk
 

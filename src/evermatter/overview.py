@@ -264,7 +264,7 @@ def _file_kept_by_rules(root: Path, rel: str, include_hidden: bool) -> bool:
     return access.access_tier(root, rel) != access.TIER_EXCLUDED
 
 
-def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs):
+def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, omission_visibility):
     """Prune one directory at a time using the same rules for counts and root presence."""
     for dirpath, dirnames, filenames, stored_entries, source in _walk(root, scan):
         dirnames.sort()
@@ -289,9 +289,10 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs):
             disk = None if d in stored_entries else Path(dirpath) / d
             if _directory_kept(root, child_rel, include_hidden, disk):
                 kept.append(d)
-            elif (release_keep is None and not unsafe_name
+            elif (not unsafe_name
                   and reserved_paths.classify_logical(child_rel).invalid_code == "UNSAFE_NAME"
                   and not access.refuse_if_excluded(root, child_rel)
+                  and omission_visibility(child_rel)[0]
                   and (disk is None or not (disk.is_symlink() or getattr(os.path, "isjunction", lambda _: False)(disk)))):
                 # The owner sees that the overview skipped a folder, without opening it under another path.
                 unsafe_name = True
@@ -302,9 +303,10 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs):
         for fn in filenames:
             child_rel = f"{root_rp}/{fn}" if root_rp else fn
             if not _file_kept_by_rules(root, child_rel, include_hidden):
-                if (release_keep is None and not unsafe_name and (include_hidden or not fn.startswith("."))
+                if (not unsafe_name and (include_hidden or not fn.startswith("."))
                         and reserved_paths.classify_logical(child_rel).invalid_code == "UNSAFE_NAME"
                         and not access.refuse_if_excluded(root, child_rel)
+                        and omission_visibility(child_rel)[0]
                         and _file_measurement(Path(dirpath) / fn, stored_entries.get(fn)) is not None):
                     unsafe_name = True
                 continue
@@ -464,7 +466,15 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
     # and a count is a sharper oracle than the row it replaced.
     from .governance import egress as _egress
 
-    release_keep = _egress.cut_release_filter(root, _egress.release_walk_filter(root))
+    omission_visibility = _egress.browse_omission_visibility(root)
+    unreadable_release = False
+
+    def note_unavailable(path: str) -> None:
+        nonlocal unreadable_release
+        if not unreadable_release and omission_visibility(path)[0]:
+            unreadable_release = True
+
+    release_keep = _egress.cut_release_filter(root, _egress.release_walk_filter(root, on_path_unavailable=note_unavailable))
     restricted_store_read = (
         store_mode.store_mode_for_reads(root) and _egress.caller_restricted(root)
     )
@@ -483,7 +493,7 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
 
     skipped = None if restricted_store_read else skipped_dirs
     for dirpath, rp, root_rp, dirnames, filenames, kept_files, stored_entries, source, pruned, unsafe_name in _overview_walk(
-        root, scan, rel, include_hidden, release_keep, skipped,
+        root, scan, rel, include_hidden, release_keep, skipped, omission_visibility,
     ):
         depth = 0 if not rp else rp.count("/") + 1
         max_depth_seen = max(max_depth_seen, depth)
@@ -705,7 +715,8 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
             "dirs": sorted(skipped_dirs),
             "oversized_files": oversized,
         },
-        "warnings": (["Some files could not be read. The overview is partial."] if unreadable_files else [])
+        "warnings": (["Some files could not be read. The overview is partial."]
+                     if unreadable_files or unreadable_release else [])
         + (["Some names must be renamed before Evermatter can read them. The overview is partial."]
            if skipped_unsafe_names else []),
     }

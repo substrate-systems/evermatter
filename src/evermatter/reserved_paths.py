@@ -3798,7 +3798,10 @@ def changes_path_boundaries(raw: str, normalized: str) -> bool:
     return any(raw.count(separator) != normalized.count(separator) for separator in "/\\")
 
 
-UNSAFE_NAME_REASON = "This name uses a character that becomes a path separator. Rename the file on disk and try again."
+UNSAFE_NAME_REASON = (
+    "This name uses a character that becomes a path separator. "
+    "Rename the file on disk if it has this name, or use the note's vault path."
+)
 
 
 def _classify_logical(value: object, *, allow_colon: bool = False) -> PathClassification:

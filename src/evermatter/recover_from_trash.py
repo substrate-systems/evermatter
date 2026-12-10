@@ -283,7 +283,7 @@ def _recover_from_trash_local(
     else:
         raise _destination_exists(restore_rel)
     if trash_kind == "file" and sibling_name_variants(restore_abs.parent, restore_abs.name):
-        raise _destination_exists(restore_rel)
+        raise RecoverError("DEST_EXISTS", "The destination folder holds an equivalent name. Choose a different restore path.")
     if trash_kind == "file" and trash_rel.lower().endswith(".md"):
         from . import extraction_parts
 
