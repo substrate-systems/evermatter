@@ -32,13 +32,14 @@ from _vault_backend import backend_writer, initialize_backend, page_bytes, prepa
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 
-from evermatter import commands, epistemic_graph, graph_sync, writer_lease
+from evermatter import commands, epistemic_graph, graph_sync, write_intake, writer_lease
 from evermatter import find as find_module
 from evermatter.governance import connector_boundary, egress
 from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     RequestPrincipal,
+    effective_principal,
     library_scope,
     owner_principal,
     request_scope,
@@ -2774,8 +2775,12 @@ def test_the_owner_keeps_referent_counts_while_the_service_binds_its_store_write
         # A guest decided inside the owner's request, as a context provider is, keeps the gate it always had.
         with library_scope():
             guest_gate = egress.gate_state(vault, principal=_principal("external"))[1]
+            owner_details = write_intake.stored_receipt_details_admitted(vault, effective_principal())
+            guest_details = write_intake.stored_receipt_details_admitted(vault, _principal("external"))
 
     assert owner["referents"]["reasons"]["type_mismatch"] == 2, owner
+    assert owner_details is True
+    assert guest_details is False
     assert guest_gate is (vault_backend == "store")
 
 

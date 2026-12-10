@@ -2483,6 +2483,14 @@ def _file_policy_empty(
     return ownership.routes_no_path(vault_root)
 
 
+
+def whole_vault_policy_empty(vault_root: Path, policy: Policy, *, principal: RequestPrincipal | None = None) -> bool:
+    """Whether no rule can withhold any page of the vault from `principal`: the whole-vault release gate is open.
+
+    The same answer the release guards in this module use, for a caller outside it.
+    """
+    return _file_policy_empty(vault_root, policy, principal=principal)
+
 #: How a command's store-owned pages share one store request (`collection_store.preview.Batch`). A call that
 #: leaves `tombstones` out means the set the command read once, not the live set at that call.
 _PINNED_TOMBSTONES = {"tombstones": lambda vault_root: lifecycle.tombstoned_paths(vault_root)}

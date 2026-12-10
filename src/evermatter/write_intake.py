@@ -4363,7 +4363,7 @@ def stored_receipt_details_admitted(root: Path, who: RequestPrincipal) -> bool:
     exclusions = access.publication_policy_exclusions(root)
     return (exclusions is not None and not exclusions[1]
             and lifecycle.receipt_markers_absent(root, request_budget.checkpoint)
-            and egress.policy_empty_without_writer(root, policy.load(root))
+            and egress.whole_vault_policy_empty(root, policy.load(root), principal=who)
             and egress.unrestricted_content_access(root, who))
 
 
