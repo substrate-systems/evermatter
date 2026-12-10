@@ -3114,7 +3114,7 @@ def _list_candidate_records(
     checkpoint: request_budget.ReadCheckpoint | None = None,
     leave_out: Callable[[str], bool] | None = None,
     entry_changed: Callable[[str, str], None] | None = None,
-    entry_failed: Callable[[str, str, str], None] | None = None,
+    unreadable_directories: dict[str, str] | None = None,
 ) -> tuple[held_fs.SagaRecord, ...]:
     """Walk safe ordinary children without following or exposing aliases.
 
@@ -3223,9 +3223,9 @@ def _list_candidate_records(
                 if tolerate_change and code == "MISSING":
                     entry_changed(relative, "directory")  # the folder left since the listing, perhaps under another name
                     continue
-                if entry_failed is not None and not require_complete and code in {"IO_REFUSED", "MISSING"}:
-                    records.pop()
-                    entry_failed(relative, "directory", code)
+                if unreadable_directories is not None and not require_complete and code in {"IO_REFUSED", "MISSING"}:
+                    # Keep its identity in the candidates. Only the page that selects it reports the failure.
+                    unreadable_directories[relative] = code
                     continue
                 raise ReservedPathLeafError(code)
             with retained.require() as child_directory:
@@ -3541,6 +3541,7 @@ def _iter_generic_tree_held(
         with source_result.require() as source_directory:
             _refuse_private_identity(source_directory.identity, identities)
             _require_current_generic_directory(filesystem, source_directory)
+            unreadable_directories: dict[str, str] | None = {} if entry_failed is not None else None
             if recursive or require_complete or checkpoint is not None:
                 records = _list_candidate_records(
                     filesystem,
@@ -3549,7 +3550,7 @@ def _iter_generic_tree_held(
                     identities=identities,
                     require_complete=require_complete,
                     recursive=recursive, descend=descend, checkpoint=checkpoint, leave_out=leave_out,
-                    entry_changed=entry_changed, entry_failed=entry_failed,
+                    entry_changed=entry_changed, unreadable_directories=unreadable_directories,
                 )
             else:
                 enumerated = filesystem.children(
@@ -3601,6 +3602,10 @@ def _iter_generic_tree_held(
                 # The listing found `child` on disk: open that name, as NFKC would name another one.
                 parent_path, leaf = _leaf_spelling(child, physical=True)
                 if record.identity.kind == "directory":
+                    if unreadable_directories is not None and record.relative_path in unreadable_directories:
+                        assert entry_failed is not None
+                        entry_failed(record.relative_path, "directory", unreadable_directories[record.relative_path])
+                        continue
                     directory_result = filesystem.parent(child)
                     if not directory_result.ok:
                         code = (

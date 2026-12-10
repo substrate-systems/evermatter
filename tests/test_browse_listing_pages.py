@@ -155,6 +155,38 @@ def test_an_unreadable_directory_does_not_hide_its_readable_siblings(vault: Path
     assert [entry["name"] for entry in result["diagnostics"]["skipped_entries"]] == [locked.name]
 
 
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="requires POSIX read permissions")
+def test_recursive_browse_only_reports_failed_directories_on_their_own_page(vault: Path) -> None:
+    from evermatter.governance.principal import library_scope
+
+    _write_notes(vault, ["open"])
+    locked = [vault / _BULK / name for name in ("closed-a", "closed-b", "closed-c")]
+    for path in locked:
+        path.mkdir()
+    with library_scope():
+        commands.op_browse_memory(vault, path=_BULK, mode="list")
+        for path in locked:
+            path.chmod(0)
+        try:
+            skipped = []
+            entries = []
+            cursor = None
+            for _ in range(4):
+                reply = commands.op_browse_memory(vault, path=_BULK, mode="list", recursive=True, limit=1, cursor=cursor)
+                failed_here = [entry["name"] for entry in reply.get("diagnostics", {}).get("skipped_entries", [])]
+                assert len(failed_here) + len(reply["entries"]) == 1
+                skipped.extend(failed_here)
+                entries.extend(_paths(reply))
+                cursor = reply["next_cursor"]
+        finally:
+            for path in locked:
+                path.chmod(0o700)
+
+    assert skipped == [path.name for path in locked]
+    assert entries == [f"{_BULK}/open.md"]
+    assert cursor is None
+
+
 def test_withheld_entries_neither_shorten_a_page_nor_appear_in_a_cursor(vault: Path) -> None:
     _write_notes(vault, ["a-open", "b-secret", "c-open", "d-secret", "e-open", "f-open", "g-secret", "h-open"])
     governance = vault / "Knowledge Base" / "_Governance"
