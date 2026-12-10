@@ -1357,7 +1357,7 @@ def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict, *
             fields["diagnostics"] = save["diagnostics"]
     published = upload_handoff.update_status(vault_root, name, **fields)
     if published is not None and published.get("state") == "saved":
-        receipt = published.get("receipt", "pending")
+        receipt = upload_handoff.visible_saved_receipt(vault_root, published.get("receipt", "pending"))
         if isinstance(receipt, Mapping) and receipt.get("state") == upload_sessions.STATE_ALREADY_SAVED:
             return _reused_upload_answer(vault_root, receipt, name, title_requested=title_requested)
         return {"outcome": "Saved the file.", "diagnostics": {"receipt": receipt, "status": name}}

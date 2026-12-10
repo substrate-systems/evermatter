@@ -537,6 +537,22 @@ def test_a_second_save_of_a_kept_file_answers_already_saved_as_the_kept_page(upl
         }, title_requested=True)
     assert recovered["outcome"] == sentence
     assert server_transfer._saved_answer(recovered)["diagnostics"] == named
+    from evermatter.governance import egress
+    from evermatter.governance.policy import DISCLOSURE_MAX, DISCLOSURE_MIN
+
+    monkeypatch.setattr(egress, "release_level_for", lambda _vault, path, **_kwargs: (
+        DISCLOSURE_MIN if path == kept_page else DISCLOSURE_MAX
+    ))
+    with principal.request_scope(upload_env[1]):
+        withheld = server_transfer._record_send_outcome(upload_env[0], status_name, 201, {
+            "diagnostics": {"save": {"state": "kept", "code": "MUTATION_BUSY"}},
+        }, title_requested=True)
+    assert withheld["outcome"] == "Already saved; this save's title and details were not added."
+    assert server_transfer._saved_answer(withheld)["diagnostics"] == {
+        "status": status_name, "state": "already_stored",
+    }
+    status = _status(upload_env, status_name)
+    assert status["state"] == "saved" and status["receipt"] == {"state": "already_stored"}
     assert not [page for page in upload_env[0].rglob("*.md") if "Board pack draft" in page.read_text("utf-8")]
 
 

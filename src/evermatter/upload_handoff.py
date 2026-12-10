@@ -254,6 +254,22 @@ def status_name_of(ticket_key: str | None) -> str | None:
     return status_name(ticket_key) if isinstance(ticket_key, str) else None
 
 
+def visible_saved_receipt(vault_root: Path, receipt: object, *, record: bool = True) -> object:
+    """Keep attribution only when the current recipient can read the saved artifact."""
+    from .governance import egress
+    from .governance.policy import DISCLOSURE_MAX
+
+    if not isinstance(receipt, Mapping):
+        return receipt
+    paths = dict.fromkeys(path for path in (receipt.get("page"), receipt.get("stored_path"), receipt.get("path"))
+                          if isinstance(path, str) and path)
+    if paths and all(egress.release_level_for(vault_root, path, record=record) == DISCLOSURE_MAX for path in paths):
+        return receipt
+    if receipt.get("state") == upload_sessions.STATE_ALREADY_SAVED:
+        return {"state": upload_sessions.STATE_ALREADY_SAVED}
+    return {}
+
+
 def bound_to_save(record: Mapping) -> bool:
     """Whether a ticket carries a save to run on arrival (`destination` or `save`)."""
     return "destination" in record or "save" in record
@@ -452,6 +468,8 @@ def read_status(vault_root: Path, name: object) -> dict:
             if settled.get("state") == "saved":
                 record = {key: value for key, value in record.items() if key not in _UNSAVED_FIELDS}
             record = {**record, **settled}
+            if record.get("state") == "saved" and "receipt" in record:
+                record["receipt"] = visible_saved_receipt(vault_root, record["receipt"], record=False)
             hidden = ("binding", "expires", "ticket_expires", "hold_expires", "replay", "save_bound")
             answer = {"status": name, **{key: value for key, value in record.items() if key not in hidden}}
             if record.get("state") == "held" and "hold_expires" in record:
