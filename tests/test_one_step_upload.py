@@ -518,6 +518,13 @@ def test_the_ticket_spends_once_across_both_send_routes(upload_env, source_schem
     assert again.json()["outcome"] == upload_handoff.SENT_SPENT
 
 
+def test_a_ticket_that_was_never_issued_says_so_and_not_that_it_may_have_saved(upload_env):  # noqa: F811
+    sent = _send(upload_env, upload_handoff.TOKEN_PREFIX + "0" * 64, b"the kept bytes")
+
+    assert sent.status_code == 401, sent.text
+    assert sent.json()["outcome"] == upload_handoff.SENT_NOT_VALID
+
+
 # Settling the outcome: the send's answer and the status read.
 
 def test_a_committed_save_whose_reply_was_withheld_answers_saved_and_the_status_reads_its_receipt(

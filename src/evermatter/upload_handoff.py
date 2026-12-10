@@ -341,6 +341,24 @@ def mark_kept(vault_root: Path, name: str, ref: str) -> None:
     })
 
 
+def refused_ticket_sentence(vault_root: Path, token: str) -> str:
+    """What a refused claim of `token` says: a ticket whose status record lives may have saved its file.
+
+    Only a bound ticket records a status, and the record outlives the ticket by a hold's life. A token with none
+    was never issued here, or was a plain ticket whose own send answered with its file.
+    """
+    secret = parse_ticket(token)
+    if secret is None:
+        return SENT_NOT_VALID
+    name = status_name(hashlib.sha256(secret.encode("ascii")).hexdigest())
+    try:
+        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
+        expires = float(json.loads((store / f"{name}.json").read_text(encoding="utf-8"))["expires"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return SENT_NOT_VALID
+    return SENT_SPENT if math.isfinite(expires) and expires > _now() else SENT_NOT_VALID
+
+
 def read_status(vault_root: Path, name: object) -> dict:
     """The bound session's view of one upload ticket's state, or the one shared not-found answer.
 
@@ -488,6 +506,9 @@ _SENT_RUNNING = "This upload is already running; wait for it to finish."
 #: A rerun whose credential was spent: the line says the upload may have been saved; the status read
 #: that answers it sits on the `diagnostics:` line, where mechanics belong.
 SENT_SPENT = "This upload was already used or has expired; it may have been saved."
+#: A refused send whose ticket left no status here: it was never issued, or it was a plain ticket whose own send
+#: already answered. No save of it can be pending, so the sentence names none.
+SENT_NOT_VALID = "Not sent: this upload was never valid here, or it was already used; ask for a new upload."
 _READ_STATUS = 'diagnostics: read inspect_memory operation="uploads.status" with the status the save named'
 #: The personal line's own sentences, for the fetch it makes before any sender runs. A failed fetch whose
 #: curl got no HTTP answer is the sandbox's network (`_SENT_NETWORK`); an HTTP refusal or a page whose digest

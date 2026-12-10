@@ -1836,14 +1836,16 @@ def _handoff_unavailable() -> JSONResponse:
         "code": "UPLOAD_HANDOFF_UNAVAILABLE", "reason": upload_handoff.TICKET_UNUSABLE_REASON}, status_code=401)
 
 
-def _handoff_spent() -> JSONResponse:
-    """The one answer to every refused `/upload` claim: revoked, expired, spent or unknown read the same.
+async def _handoff_spent(vault_root: Path, token: str) -> JSONResponse:
+    """The answer to a refused ticket claim on either send route: none of them can be sent again.
 
-    One body, so a refusal never tells a token's holder whether the token ever existed; none of them can
-    be sent again, and a spent one may have been saved, which the status read settles.
+    A ticket whose status record lives may have been saved, which the status read settles; any other says it
+    was never valid here or already used. Only the token's holder can name its status, so the sentence tells
+    a guessed token nothing.
     """
+    sentence = await run_in_threadpool(upload_handoff.refused_ticket_sentence, vault_root, token)
     return JSONResponse({
-        "outcome": upload_handoff.outcome_sentence(upload_handoff.SENT_SPENT),
+        "outcome": upload_handoff.outcome_sentence(sentence),
         "code": "UPLOAD_HANDOFF_UNAVAILABLE",
         "reason": upload_handoff.REFUSED_CLAIM_REASON,
         "handoff_spent": True}, status_code=401)
@@ -1881,7 +1883,7 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
             except _AllowanceStop as stop:  # answered before the claim, so the ticket stays usable
                 return stop.answer.response()
             except ValueError:
-                return _handoff_spent()
+                return await _handoff_spent(vault_root, ticket)
             return await _receive_ticket_upload(vault_root, request, claimed)
 
 
@@ -2097,7 +2099,7 @@ def register_transfer_routes(
             except _AllowanceStop as stop:  # answered before the claim, so the ticket stays usable
                 return stop.answer.response()
             except ValueError:
-                return _handoff_spent()
+                return await _handoff_spent(vault_root, presented)
             return await _receive_ticket_upload(vault_root, request, ticket)
         if not config.enabled and local_ingress.current_grant() is None:
             return JSONResponse(
@@ -2633,7 +2635,7 @@ def register_transfer_routes(
                     return _tus_refusal("UPLOAD_HANDOFF_UNAVAILABLE", upload_handoff.TICKET_UNUSABLE_REASON, 503, handoff_spent=True)
                 except ValueError:
                     # The answer `/upload` gives every refused claim, so the sender reads one sentence on both routes.
-                    spent = _handoff_spent()
+                    spent = await _handoff_spent(vault_root, token)
                     spent.headers.update(_tus_headers())
                     return spent
             else:

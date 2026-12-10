@@ -206,12 +206,17 @@ Each exit the sender or the Cloud line takes without a server reply SHALL print 
 
 ### Requirement: A spent ticket's refusal says the file may have been saved
 
-A send refused on a spent or expired save-bound ticket SHALL answer "This upload was already used or has expired; it may have been saved." and mark `handoff_spent`; it SHALL never name `upload_files` as the remedy. The line SHALL print that sentence and name the upload's `status` read in its diagnostics.
+A send refused on a spent or expired save-bound ticket SHALL answer "This upload was already used or has expired; it may have been saved." and mark `handoff_spent`, naming no `upload_files` remedy. The line SHALL print that sentence and name the `status` read in its diagnostics. A refused ticket with no live status record SHALL never say that it may have been saved.
 
 #### Scenario: A rerun after the first send committed
 
 - **WHEN** the line reruns a send whose ticket was already spent
 - **THEN** the refusal says the upload was already used or has expired and may have been saved, names the `status` read, and names no `upload_files` remedy
+
+#### Scenario: A ticket this server never issued
+
+- **WHEN** a send carries a well-formed ticket that this server never issued
+- **THEN** the refusal says "Not sent: this upload was never valid here, or it was already used; ask for a new upload." and never that it may have been saved
 
 ### Requirement: A Cloud cell keeps one inline one-request line
 
