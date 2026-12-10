@@ -595,7 +595,7 @@ Enabling the lock on an existing standard cell SHALL need, in the same flow, a f
 
 ### Requirement: An owner with no secret left waits for notice
 
-A re-key, owner export or deletion requested without any secret SHALL run only after a configured wait: 7 days by default, never under 3 days. The wait SHALL start only with a fresh emailed code, and a TOTP check when TOTP is enrolled. The platform SHALL notify the owner at the start, the end and the use, by email, in Home and in the cell's replies to assistants. An unwrap ceremony SHALL cancel the request until it is used. Using a matured wait SHALL need the start factors again.
+A re-key, owner export or deletion requested without any secret SHALL run only after a configured wait: 7 days by default, never under 3 days. The wait SHALL start only with a fresh emailed code and a passkey or authenticator-app check when the account holds either. The platform SHALL notify the owner at the start, the end and the use, by email, in Home and in the cell's replies. An unwrap ceremony SHALL cancel the request until it is used.
 
 #### Scenario: Re-key without a secret after the wait
 
@@ -605,17 +605,23 @@ A re-key, owner export or deletion requested without any secret SHALL run only a
 #### Scenario: Notice during the wait
 
 - **WHEN** a request without a secret starts the wait
-- **THEN** the owner receives an email, a notice in Home and a notice in the cell's replies to assistants, at the start and again at the end of the wait
+- **THEN** the owner receives an email and a notice in Home at the start and again at the end of the wait
+- **AND** the cell's replies to assistants carry the notice on every request while the wait runs
 
 #### Scenario: The real owner cancels
 
 - **WHEN** a passkey, password or code unwrap ceremony completes during the wait
 - **THEN** the pending request is cancelled, and the cell keeps its root, wraps and data
 
+#### Scenario: The reply notice outlasts the use
+
+- **WHEN** an owner's matured wait is used for an export
+- **THEN** the cell's replies carry the notice on every request for the configured hours after the use, 72 by default
+
 #### Scenario: A session cookie cannot use a matured wait
 
 - **WHEN** a thief who holds only an owner session cookie tries to use a matured wait to export the vault
-- **THEN** the platform refuses, because it asks again for a fresh emailed code and the TOTP check
+- **THEN** the platform refuses, because using a matured wait needs the start checks again
 
 #### Scenario: A matured wait is used once and lapses
 
