@@ -72,9 +72,10 @@ When an identical call of a save that the intake can keep meets the unknown idem
 
 #### Scenario: A save settled as landed runs again after the window
 
-- **WHEN** the agent settled a kept save whose outcome was unknown as `landed`
+- **WHEN** the agent settled a kept append whose outcome was unknown as `landed`
 - **AND** the same call arrives after the call's retry window from that settlement
 - **THEN** the call runs as a new save
+- **AND** the reply does not say that the target may now hold the entry twice
 
 #### Scenario: A landed save runs again after its row is removed
 
@@ -112,7 +113,7 @@ When an identical call of a save that the intake can keep meets the unknown idem
 
 ### Requirement: A save whose target may have changed is not sent again
 
-A save whose effect is unknown SHALL be read-first when a later save of any scope applied to its target, or when it is an update whose call states no exact version or that an earlier release left. Its line SHALL tell the agent to read the target and tell the person, never to resend on its own. For the call's retry window from the mark, 600 s for an implicit key and 24 h for an explicit one, an identical call SHALL run nothing unless the save was settled as superseded.
+A save whose effect is unknown SHALL be read-first when a later save of any scope wrote its target, or when it is an update whose call states no exact version or that an earlier release left. Its line and first reply, kept or not, SHALL tell the agent to read the target and tell the person, never to resend on its own. For the call's retry window from the mark, 600 s for an implicit key and 24 h for an explicit one, an identical call SHALL run nothing unless the save was settled as superseded.
 
 #### Scenario: A later value is not overwritten
 
@@ -148,6 +149,14 @@ A save whose effect is unknown SHALL be read-first when a later save of any scop
 - **WHEN** a save became read-first longer ago than the call's retry window
 - **AND** the same call arrives
 - **THEN** the call runs as a new save
+
+#### Scenario: A read-first save that could not be kept is not sent again
+
+- **WHEN** a `replace_memory` call ends with an unknown effect
+- **AND** the intake could not keep its row
+- **THEN** its first reply tells the agent to read the note and to tell the person what it holds now
+- **AND** it does not say to send the call again on the agent's own
+- **AND** it names no settlement
 
 ### Requirement: An agent closes a read-first save as superseded
 

@@ -5,7 +5,7 @@
   1. Read the newest row that names the claim, by `claim_key` or `replay_key`.
   2. Read the kept rows of the same call through `intake_kept_attempt`, over the claim's client registration.
   3. Hold the call for a read-first row within its window, an applied row within the call's window from its settlement, or a claim that may still commit.
-  4. Otherwise delete the terminal and run the call. Give an append or a create the second-copy sentence once.
+  4. Otherwise delete the terminal and run the call. Give an append or a create the second-copy sentence once, unless the hold read found a row whose outcome is known: applied, or failed with `committed: false`.
 
   Keep the fail-closed claim for a call that the intake cannot keep. Make `_keep` return the row that a claim key names only when that row records the same `write_attempt`. Proof: in `tests/test_writer_lease.py` and `tests/test_save_answer_receipt.py`:
   - an interactive covered save that ended unknown commits once on the same call;
@@ -13,7 +13,7 @@
   - a kept observation seeded as an earlier release leaves it, with no claim key and its claim left `executing` with the owner released, commits once on its sender's call;
   - the same seeded row commits once on that call after an agent's `superseded` settlement, and after the person's dismissal, and no new row names it;
   - a covered append whose row could not be written runs on its identical call, and the reply carries the second-copy sentence;
-  - a save settled as `landed` answers "Saved" within the window, runs after it, and runs after the prune removed its row;
+  - an append settled as `landed` answers "Saved" within the window, runs after it with no second-copy sentence, and runs after the prune removed its row;
   - a call that runs after a `superseded` settlement and ends unknown again is named by a new row in the notice;
   - a mutation that the intake cannot keep stays fail-closed.
 
@@ -37,8 +37,9 @@
   - an observation edit by versioned unit id ends unknown, and its line keeps the resend step.
   - a kept observation edit by unit reference names no row-id slot to fill.
   - each identical call after its window runs.
+  - a `replace_memory` call that ends unknown and could not be kept gets the read-first line without its settlement steps, and its first reply says nothing about sending it again.
 
-  The first, second and third are red on `origin/main`.
+  The first, second, third and last are red on `origin/main`.
 - [ ] 2.2 In `_hold_bound`, let the version comparison skip an `item_ref` guard that the recorded guards lack. Keep the strict comparison on the collection path. Proof: in `tests/test_write_intake_guards.py`, beside `test_a_kept_unit_id_cannot_rebind_the_changed_parent`:
   - a kept observation edit by versioned unit id, seeded with the guards that an earlier release recorded, without `unit`, redeems with a corrected value and commits once;
   - the same seeded row answers `KEPT_SAVE_TARGET_CHANGED` once its note has changed;
@@ -87,7 +88,7 @@
   - a refused kept save is refused for `landed`.
 
   Red on `origin/main`.
-- [ ] 5.3 Keep the next step and the read-first line, which names the person's route, in two constants in `write_intake_settle.py`. Pick between them by the stored `read_first`. Use them in the seam's reply, the notice line for queued and kept saves, the `unsettled_writes` entry (`write_intake.py:4336-4338`), the agent refusal's Cloud branch and the `superseded` reply for a row that is not read-first. Remove `cloud_unknown_help`. Proof: the tests of 1.1, 2.1, 3.1 and 5.2 and `tests/test_caller_visible_refusals.py` check three things:
+- [ ] 5.3 Keep the next step and the read-first line, which names the person's route, in two constants in `write_intake_settle.py`. Pick between them by the stored `read_first`, or, where no row was kept, by classifying the arguments in memory. Use them in the seam's reply, kept or not, without the settlement steps when not kept, the notice line for queued and kept saves, the `unsettled_writes` entry (`write_intake.py:4336-4338`), the agent refusal's Cloud branch and the `superseded` reply for a row that is not read-first. Remove `cloud_unknown_help`. Proof: the tests of 1.1, 2.1, 3.1 and 5.2 and `tests/test_caller_visible_refusals.py` check three things:
   - no reply that runs nothing carries a retry;
   - no first sentence or named line holds a command or an error code;
   - no reply read parses stored arguments.

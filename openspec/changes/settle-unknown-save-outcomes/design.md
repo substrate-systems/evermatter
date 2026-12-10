@@ -73,7 +73,7 @@ The idempotency claim of a call that the intake can keep no longer stays fail-cl
 | With a claim that may still commit | Decision 5's answer. |
 | Any other row, or none | The terminal is deleted and a new attempt is taken in one `BEGIN IMMEDIATE` transaction, as for an expired row (`writer_lease.py:4548-4561`). The call runs. |
 
-The reads take state columns only. A caller that may not read stored details gets the state alone, as in decision 4. A read that cannot finish answers with the retryable busy refusal and runs nothing. When the call that runs is an append or a create, its reply carries decision 6's sentence about a second copy once, whether or not a row closes.
+The reads take state columns only. A caller that may not read stored details gets the state alone, as in decision 4. A read that cannot finish answers with the retryable busy refusal and runs nothing. When the call that runs is an append or a create, its reply carries decision 6's sentence about a second copy once. It leaves the sentence out when the hold read found a row whose outcome is known: applied, or failed with `committed: false`. An unresolved row, a superseded row and no row at all keep it, because the earlier attempt may have landed.
 
 A call that the intake cannot keep keeps today's fail-closed claim, because no row can record or hold it. That answer leads with the read (decision 7). The background prune keeps every unknown terminal (`writer_lease.py:4969-4970`).
 
@@ -187,7 +187,7 @@ The sweep's existing steps do not change, and the sweep never runs a save.
   - The settlement of a committed save closes unresolved rows of the same call. Queued rows close through `_failed_by_call` (`write_intake_kept.py:1313-1340`). Kept rows close through the kept lookup, which today matches `state = KEPT` only and widens to a kept row of the same call that is `failed` with an unknown outcome (`write_intake_kept.py:1358-1373`).
   - The reach is that of a definite failure: the caller's own scope, or its client registration when the caller may read stored details (`write_intake_kept.py:1393-1397`).
   - A closed row leaves the notice and stays in owner review as replaced.
-  - When the closed save's `Custody.effect`, a closed registry value, is `append` or `create`, the reply adds one sentence for the agent: "An identical save sent earlier was never confirmed. If <title> now holds this twice, tell the person." An edit sets state, so a second run leaves no second copy.
+  - When the closed save's `Custody.effect`, a closed registry value, is `append` or `create`, the reply adds one sentence for the agent: "An identical save sent earlier may have landed already. If <title> now holds this twice, tell the person." An edit sets state, so a second run leaves no second copy.
 - **Evidence.** A target check match or a definite claim ends the row applied (decision 5).
 - **The agent finds it.** `decide_review_item` with `settle` and `landed` on an unresolved row completes in the same call. It writes the state that a target check match writes: applied, marked inferred, with the arguments kept, and the agent's reason. Its `finished_at` is the settlement time, so the applied answer lasts one retry window. `landed` takes every unresolved row, so it needs no classification.
 - **The person no longer wants it.** `decide_review_item` with `settle` and the new outcome `superseded` completes in the same call on a read-first row. The agent sends it after it tells the person what the target holds.
@@ -204,7 +204,8 @@ The service cannot see whether the agent told the person before it settled. It k
 
 One constant in `write_intake_settle.py` replaces `UNCONFIRMED_NEXT_STEP` (`write_intake_settle.py:52-54`) and `cloud_unknown_help` (`write_intake_kept.py:878-883`): "Read <title> once. If it holds this save, settle it as landed with <call>. If it does not, send the same call again, unchanged." A second constant holds the read-first line of decision 3. Every place that names an unknown save picks between the two by the stored `read_first`:
 
-- the seam's first reply (`write_intake_kept.py:1552-1571`);
+- the seam's first reply when the save was kept (`write_intake_kept.py:1552-1571`);
+- the seam's first reply when the save was not kept (`write_intake_kept.py:1581-1587`). No `read_first` is stored there, so it classifies the arguments in memory, as decision 3 does at write time. It leaves out the settlement steps, because no row exists to settle. A read-first save is then told to read <title>, to tell the person what it holds now, and to send the change after that if the person still wants it;
 - the notice's line for queued and kept saves (`write_intake_notice.py:134-138`);
 - the `unsettled_writes` entry, on a personal install and on Cloud (`write_intake.py:4336-4338`);
 - the agent refusal's Cloud branch (`agent_refusal.py:366-373`);
