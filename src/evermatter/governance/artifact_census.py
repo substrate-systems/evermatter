@@ -9,8 +9,8 @@ text with set lookups, with the matches of the alternation pattern of every
 alias that it replaces.
 
 A background owner can publish the census as a base. Writers and file
-events then add the aliases of each new file to an overlay, so a request
-reads the base and the overlay and lists no directory. The overlay only
+events then add the aliases of each new file to an overlay. A request reads
+both and checks directory entries only to settle equivalent spellings. The overlay only
 adds names: a removed name stays until a rebuilt base proves the removal,
 because a removed longer alias could expose a shorter withheld name inside
 it. Without a published base a request walks the vault, as it always did.
@@ -981,37 +981,56 @@ def _probe(vault_root: Path, relative: str) -> held_fs.StableIdentity | str:
         return "unknown"
 
 
-def _disk_spelling(vault_root: Path, requested: str, indexed: str) -> str | None:
-    """Verify differing path components when both spellings opened the same file."""
-    parts: list[str] = []
-    try:
-        with held_fs.acquire(vault_root).require() as fs:
-            for name, known in zip(requested.split("/"), indexed.split("/"), strict=True):
-                if name != known:
-                    key = held_fs.vault_name_key(name)
-                    with fs.parent("/".join(parts) or ".").require() as directory:
-                        version = fs.directory_version(directory).require()
-                        matches: set[str] = set()
-                        with closing(fs.iter_names(directory)) as names:
-                            for entry in names:
-                                request_budget.checkpoint()
-                                if entry == name:
-                                    break
-                                if held_fs.vault_name_key(entry) == key:
-                                    matches.add(entry)
-                            else:
-                                if len(matches) != 1:
-                                    return None
-                                (name,) = matches
-                        if fs.directory_version(directory).require() != version:
+class DiskSpellings:
+    """Held directory entries reused during one artifact gate pass."""
+
+    def __init__(self) -> None:
+        self._directories: dict[str, tuple[held_fs.FileVersion, dict[str, list[str]]]] = {}
+
+    def _names(self, fs: held_fs.HeldFilesystem, parent: str, name: str) -> list[str] | None:
+        with fs.parent(parent or ".").require() as directory:
+            version = fs.directory_version(directory).require()
+            saved = self._directories.get(parent)
+            if saved is not None and saved[0] == version:
+                names = saved[1]
+            else:
+                names = {}
+                with closing(fs.iter_names(directory)) as entries:
+                    for entry in entries:
+                        request_budget.checkpoint()
+                        names.setdefault(held_fs.vault_name_key(entry), []).append(entry)
+                if fs.directory_version(directory).require() != version:
+                    return None
+                self._directories[parent] = version, names
+        return names.get(held_fs.vault_name_key(name), [])
+
+    def verify(self, vault_root: Path, requested: str, indexed: str) -> str | None:
+        """Verify differing path components when both spellings opened the same file."""
+        parts: list[str] = []
+        try:
+            with held_fs.acquire(vault_root).require() as fs:
+                for name, known in zip(requested.split("/"), indexed.split("/"), strict=True):
+                    if name != known:
+                        matches = self._names(fs, "/".join(parts), name)
+                        if matches is None:
                             return None
-                parts.append(name)
-    except (OSError, held_fs.HeldFsError):
-        return None
-    return "/".join(parts)
+                        if name not in matches:
+                            if len(matches) != 1:
+                                return None
+                            (name,) = matches
+                    parts.append(name)
+        except (OSError, held_fs.HeldFsError):
+            return None
+        return "/".join(parts)
 
 
-def direct_paths(vault_root: Path, token: str, census: CensusView) -> tuple[str, ...] | None:
+@dataclass(frozen=True, slots=True)
+class DiskMatches:
+    paths: tuple[str, ...]
+    retired: frozenset[str]
+
+
+def direct_paths(vault_root: Path, token: str, census: CensusView, spellings: DiskSpellings) -> DiskMatches | None:
     """The vault paths that a path-shaped token names on disk, by one no-follow check each.
 
     The token is vault-relative, or relative to the knowledge base folder. A
@@ -1019,33 +1038,39 @@ def direct_paths(vault_root: Path, token: str, census: CensusView) -> tuple[str,
     present, because a gate that misses a withheld name leaks it. A file that
     the check finds joins the overlay, so the next request resolves it. An
     alternative spelling that opens an indexed file uses the verified directory
-    entries. Return None if those entries cannot prove a spelling.
+    entries. Return None if those entries cannot prove a spelling. A new exact
+    name can retire a disappeared equivalent from the request's index only.
     """
     candidates = tuple(dict.fromkeys((token, managed_join(token))))
     present, created = [], []
+    retired: set[str] = set()
     for relative in candidates:
         outcome = _probe(vault_root, relative)
         if outcome == "absent":
             continue
         if isinstance(outcome, held_fs.StableIdentity):
             key = held_fs.vault_name_key(relative)
-            indexed = census.paths(key)
+            indexed = tuple(path for path in census.paths(key) if held_fs.vault_name_key(path) == key)
+            observed = {path: _probe(vault_root, path) for path in indexed if path != relative}
+            equivalent = next((path for path in observed if observed[path] == outcome), None)
+            if equivalent is not None:
+                # The same inode can have different directory entries or have been renamed since publication.
+                if (spelling := spellings.verify(vault_root, relative, equivalent)) is None:
+                    return None
+                relative = spelling
             if relative not in indexed:
-                equivalent = next(
-                    (path for path in indexed if held_fs.vault_name_key(path) == key
-                     and _probe(vault_root, path) == outcome),
-                    None,
-                )
-                if equivalent is not None:
-                    # The same inode can have different directory entries or have been renamed since publication.
-                    if (spelling := _disk_spelling(vault_root, relative, equivalent)) is None:
-                        return None
-                    relative = spelling
-                if relative not in indexed:
-                    created.append(relative)
+                created.append(relative)
+            for old, previous in observed.items():
+                # The canonical store can still release a page ahead of its projection.
+                if old == relative or old in census.base.unprojected:
+                    continue
+                if previous == "absent" or (
+                    previous == outcome and spellings.verify(vault_root, old, relative) == relative
+                ):
+                    retired.add(old)
         present.append(relative)
     note_created(vault_root, created)
-    return tuple(dict.fromkeys(present))
+    return DiskMatches(tuple(dict.fromkeys(present)), frozenset(retired))
 
 
 def with_path_spans(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:

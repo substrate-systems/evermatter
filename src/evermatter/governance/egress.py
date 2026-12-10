@@ -8906,12 +8906,10 @@ class _ArtifactReferenceGate:
         purpose: str | None,
         exempt: frozenset[str] = frozenset(),
         release: Callable[[str], bool] | None = None,
-        link_root: str = "",
     ) -> None:
         self.vault_root = Path(vault_root)
         # The caller's release filter, when one decides each path in `_decide_path`'s place (`cut_release_filter`).
         self.release = release
-        self.link_root = link_root
         self.policy = policy_module.load(self.vault_root)
         self.who = principal if principal is not None else effective_principal()
         # Canonical keys the caller themselves supplied. Substituting a marker
@@ -8927,7 +8925,8 @@ class _ArtifactReferenceGate:
         self.tombstone_paths: Mapping[str, tuple[str, ...]] = {}
         self.tombstone_literals = artifact_census.LiteralAliases()
         # Path-shaped tokens that the census lacked, checked on disk once each.
-        self._directly: dict[str, tuple[str, ...] | None] = {}
+        self._directly: dict[str, artifact_census.DiskMatches | None] = {}
+        self._spellings = artifact_census.DiskSpellings()
         # Originals that the census lists no file for, each judged once on what its page binds; see `_filing`.
         self._filed: dict[str, tuple[str, ...] | None] = {}
         # One gate pass shares one lifecycle view, as the release walk does.
@@ -8964,6 +8963,8 @@ class _ArtifactReferenceGate:
         self._index_entered = True
         self.census = artifact_census.request_census(self.vault_root)
         self.filings = self.census.filings
+        self.link_root = managed_join("") if vault.obsidian_uses_kb_root(self.vault_root) else ""
+
         def link_group(paths: tuple[str, ...]) -> tuple[str, ...]:
             return tuple(path for path in paths if path.startswith(self.link_root)) if self.link_root else paths
 
@@ -8979,21 +8980,22 @@ class _ArtifactReferenceGate:
         found = (*self.census.paths(key), *self.tombstone_paths.get(key, ()))
         return self._with_filings(found, self.filings.paths(key))
 
-    def _directly_named(self, token: str) -> tuple[str, ...] | None:
+    def _directly_named(self, token: str) -> artifact_census.DiskMatches | None:
         if token not in self._directly:
-            self._directly[token] = artifact_census.direct_paths(self.vault_root, token, self.census)
+            self._directly[token] = artifact_census.direct_paths(self.vault_root, token, self.census, self._spellings)
         return self._directly[token]
 
     def _exact_link_path(self, token: str) -> tuple[str, ...] | None:
         key = held_fs.vault_name_key(token)
-        indexed = (*self.census.paths(key), *self.tombstone_paths.get(key, ()))
-        found = {path for path in indexed if held_fs.vault_name_key(path) == key}
+        found = {path for path in self.census.paths(key) if held_fs.vault_name_key(path) == key}
         # A published census can predate the literal spelling even when it knows a normalised equivalent.
-        if self.census.published and token not in found:
+        if self.census.published and found != {token}:
             directly_named = self._directly_named(token)
             if directly_named is None:
                 return None
-            found.update(path for path in directly_named if held_fs.vault_name_key(path) == key)
+            found.difference_update(directly_named.retired)
+            found.update(path for path in directly_named.paths if held_fs.vault_name_key(path) == key)
+        found.update(path for path in self.tombstone_paths.get(key, ()) if held_fs.vault_name_key(path) == key)
         if found:
             return tuple(sorted(found))
         filings = tuple(path for path in self.filings.paths(key) if held_fs.vault_name_key(path) == key)
@@ -9135,8 +9137,8 @@ class _ArtifactReferenceGate:
                     named = self._directly_named(shaped)
                     if named is None:
                         return None
-                    if named:
-                        return tuple(sorted(named))
+                    if named.paths:
+                        return tuple(sorted(named.paths))
         if "/" in token and (rooted := managed_form(token)) != token:
             return self._paths_for(rooted)
         return ()
@@ -9325,8 +9327,7 @@ def release_generated_listing(
     if _request_caller_unfiltered(vault_root, keep, purpose):
         return None
     keep = cut_release_filter(vault_root, keep)
-    link_root = managed_join("") if vault.obsidian_uses_kb_root(vault_root) else ""
-    gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, release=keep, link_root=link_root)
+    gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, release=keep)
 
     def released_path(forms: tuple[str, ...]) -> str | None:
         # The page that a listing's name answers to, when the caller may read every page it could mean. A listing keeps

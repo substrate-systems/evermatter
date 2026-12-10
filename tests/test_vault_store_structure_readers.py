@@ -18,9 +18,10 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 
 from evermatter import access, commands, find, overview, semantic_census
 from evermatter.collection_store import preview
-from evermatter.governance import trusted_views
+from evermatter.file_watcher import FileWatcher
+from evermatter.governance import artifact_census, trusted_views
 from evermatter.governance.principal import library_scope, request_scope
-from evermatter.vault_store import derivation, read, write
+from evermatter.vault_store import derivation, projector, read, write
 from evermatter.writer_lease import invoke_command
 
 pytestmark = pytest.mark.timeout(900)
@@ -1059,3 +1060,31 @@ def test_a_restricted_listing_names_the_page_a_managed_relative_item_names_exact
     assert "- 2026-01-03 — [[Sources/Papers/Open study]]\n" in external
     assert "## [2026-01-01] Sources/Papers/Open study\n" in external_log
     assert "Imported" not in external + external_log
+
+
+def test_a_restricted_listing_keeps_a_released_page_after_a_case_only_rename(stored_root):  # noqa: F811
+    restrict_external(stored_root, 'tags: ["secret"]')
+    bound = preview._BOUND.get()[1]
+    new = "Insights/BRIEF.md"
+    old = "Insights/Brief.md"
+    index = "# Index\n\n## Recent activity\n\n- 2026-01-01 — [[Insights/BRIEF]]\n".encode()
+    write.commit(bound, write.StoreChange(
+        write.Origin.GOVERNED, "test", puts=(write.PagePut(new, b"# Brief\n"), write.PagePut("index.md", index)),
+    ))
+    assert not projector.drain(stored_root, bound)
+    settle(stored_root, bound)
+    temporary = stored_root / "Insights/temporary-name.md"
+    (stored_root / new).rename(temporary).rename(stored_root / old)
+    artifact_census.withdraw(stored_root)
+    artifact_census.request_census(stored_root)
+    watcher = FileWatcher(stored_root)
+    watcher.arm_optional_recovery()
+    watcher._publish_census_if_needed()
+    published = artifact_census.published_view(stored_root)
+    assert published is not None and published.paths(new.casefold()) == (old,)
+    (stored_root / old).rename(temporary).rename(stored_root / new)
+
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    with request_scope(EXTERNAL):
+        result = invoke_command(read_memory, stored_root, path="index.md")["body"]
+    assert "- 2026-01-01 — [[Insights/BRIEF]]\n" in result

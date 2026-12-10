@@ -19,6 +19,7 @@ from evermatter import (
     commands,
     create_file,
     file_watcher,
+    held_fs,
     move_file,
     preserve,
     request_budget,
@@ -213,6 +214,17 @@ def test_a_partial_wikilink_cannot_miss_a_withheld_page_with_an_equivalent_unico
     assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
 
 
+def test_a_wikilink_in_released_text_resolves_inside_the_editors_vault(vault: Path) -> None:
+    page = "Notes/Patterns/Brief.md"
+    _withhold_from_external(vault, f"{KB}/{page}")
+    (vault / KB / ".obsidian").mkdir(exist_ok=True)
+    _write(vault, page)
+    _write(vault, f"{KB}/{page}")
+    _publish(vault)
+
+    assert _gate(vault, f"See [[{page}]].") == f"See {egress.WITHHELD_REFERENCE}."
+
+
 def test_a_published_unicode_namesake_cannot_hide_a_new_literal_wikilink_target(vault: Path) -> None:
     _withhold_from_external(vault, "Notes/Patterns/Café.md")
     existing = _write(vault, f"{WITHHELD_DIR}/Cafe\u0301.md")
@@ -259,7 +271,43 @@ def test_a_case_insensitive_open_uses_the_new_spelling_after_a_rename(vault: Pat
 
         monkeypatch.setattr(artifact_census, "_probe", case_insensitive_open)
 
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert gate.resolve(f"[[{requested}]]") == (requested,)
+        # A later gate holds both the old base and the add-only overlay.
+        later = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert later.resolve(f"[[{requested}]]") == (requested,)
     assert _gate(vault, f"[[{requested}]]") == egress.WITHHELD_REFERENCE
+
+
+def test_different_case_aliases_share_one_held_directory_read(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    requested = [f"{RELEASED_DIR}/BRIEF-{i}.md" for i in range(12)]
+    originals = {path: f"{RELEASED_DIR}/Brief-{i}.md" for i, path in enumerate(requested)}
+    for path in originals.values():
+        _write(vault, path)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+    if not (vault / requested[0]).exists():
+        probe = artifact_census._probe
+
+        def case_insensitive_open(root: Path, relative: str):
+            return probe(root, originals.get(relative, relative))
+
+        monkeypatch.setattr(artifact_census, "_probe", case_insensitive_open)
+    with held_fs.acquire(vault).require() as fs:
+        backend = type(fs)
+    iterations = 0
+    original_iter = backend.iter_names
+
+    def count_entries(fs, directory, **kwargs):
+        nonlocal iterations
+        iterations += 1
+        yield from original_iter(fs, directory, **kwargs)
+
+    monkeypatch.setattr(backend, "iter_names", count_entries)
+    text = " ".join(f"[[{path}]]" for path in requested)
+    assert _gate(vault, text) == text
+    assert iterations == 1
 
 
 def test_hard_linked_spellings_keep_separate_release_decisions(vault: Path) -> None:
