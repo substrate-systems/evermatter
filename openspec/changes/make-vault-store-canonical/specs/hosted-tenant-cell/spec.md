@@ -1,29 +1,34 @@
 ## ADDED Requirements
 
-### Requirement: A cell coordinates its writers on its own volume
+### Requirement: A store-mode cell coordinates its writers on its own volume
 
-Every cell process that writes the vault store SHALL run an embedded writer-lease coordinator over a database on the cell's volume. Two processes on one volume SHALL NOT both hold the writer lease: the second SHALL be refused with `WRITER_LEASE_REQUIRED`. A new process SHALL wait for its predecessor's lease to expire and SHALL NOT force a release. Read-only Jobs SHALL start no coordinator, and a child process that does not write the store SHALL NOT inherit the coordinator settings.
+Every cell process that writes the vault store SHALL run an embedded writer-lease coordinator over a database on the cell's volume, including cell-init's migration and an import's claim release. A file-mode cell's serving process SHALL run no coordinator. Two processes on one volume SHALL NOT both hold the writer lease: the second SHALL be refused with `WRITER_LEASE_REQUIRED`.
 
 #### Scenario: A second writer on the same volume is refused
 
-- **WHEN** a cell's serving process holds the writer lease and an import Job on the same volume asks for it
-- **THEN** the Job is refused with `WRITER_LEASE_REQUIRED`
-- **AND** the serving process keeps its lease and its writes
+- **WHEN** a process on a store-mode cell's volume holds the writer lease and a second process on that volume asks for it
+- **THEN** the second process is refused with `WRITER_LEASE_REQUIRED`
+- **AND** the holder keeps its lease and its writes
 
 #### Scenario: A restarted process waits out its predecessor
 
-- **WHEN** a cell's serving process restarts while its predecessor's lease has not yet expired
+- **WHEN** a cell's serving process restarts while its killed predecessor's lease has not yet expired
 - **THEN** the new process waits until the lease expires before it writes
 - **AND** it does not force the predecessor's lease free
+
+#### Scenario: A predecessor that still renews keeps its lease
+
+- **WHEN** a new process waits one lease lifetime and the holder still renews its lease
+- **THEN** the new process is refused with `WRITER_LEASE_REQUIRED`
 
 #### Scenario: A backup Job reads without a coordinator
 
 - **WHEN** the backup Job reads a store-mode cell's volume
-- **THEN** it opens the store read-only and starts no coordinator
+- **THEN** it opens the store read-only and starts no coordinator, and no child process that does not write the store inherits the coordinator settings
 
-### Requirement: A cell changes store mode only inside an admitted upgrade hold
+### Requirement: cell-init changes store mode only on a key rendered inside an admitted upgrade hold
 
-A cell SHALL migrate its vault to store mode, or roll it back to file mode, only in cell-init and only on a key that cellctl renders inside an admitted upgrade hold. cellctl SHALL render the key only after a recorded, tagged, off-node restore point exists for that hold, and SHALL keep that restore point for 14 days. The key SHALL reach cell-init's container alone. Every hold exit SHALL drop the key. A free-space shortfall SHALL keep the cell in file mode with a named outcome code.
+cell-init SHALL migrate a vault to store mode, or roll it back to file mode, only on a key that cellctl renders inside an admitted upgrade hold. cellctl SHALL render the key only after a recorded, tagged, off-node restore point exists for that hold, keep that restore point for 14 days, and render the key to cell-init's container alone. A hold exit SHALL drop the key from the rendered Secret. A restore or a relocation SHALL leave the vault in the mode that the restored data holds.
 
 #### Scenario: A listed cell migrates inside its hold
 
@@ -38,11 +43,17 @@ A cell SHALL migrate its vault to store mode, or roll it back to file mode, only
 #### Scenario: Low space keeps file mode
 
 - **WHEN** the volume cannot hold the migration's staged databases and projection
-- **THEN** the cell keeps file mode and records a space-shortfall outcome code
+- **THEN** the cell keeps file mode and records `CELL_STORE_SPACE_SHORT`
 
-### Requirement: A restore never repeats a store migration
+#### Scenario: A listed cell that stays in file mode is admitted again
 
-cell-init SHALL record each key's restore-point id before it acts, in a record outside the backup roots, and SHALL never act twice on one id. A restore of the vault and host roots SHALL therefore leave every consumed id in place. A start with no key SHALL keep the last outcome. A kill during an action SHALL leave the next start serving in one mode with a named outcome code, without acting again on that id. An unreadable record SHALL read as unknown and SHALL act on no key.
+- **WHEN** a cell listed in `storeMigrationCellIds` is in file mode at its next hold, because its last attempt failed or a restore returned file mode
+- **THEN** cellctl admits it again under a new restore point
+- **AND** the operator stops the retry by removing the cell from the list or listing it for rollback
+
+### Requirement: cell-init acts at most once on each key on one volume
+
+cell-init SHALL record each key's restore-point id before it acts, in a record on the cell's volume outside the backup roots, and SHALL never act twice on one id recorded there. A restore of the vault and host roots SHALL leave the record in place, so an old key that a refused Secret update kept acts on nothing. A relocation onto a new volume SHALL start a new record. A start with no key SHALL keep the last outcome. An unreadable record SHALL read as unknown and SHALL act on no key.
 
 #### Scenario: A restored volume meets the same key
 
@@ -52,25 +63,30 @@ cell-init SHALL record each key's restore-point id before it acts, in a record o
 #### Scenario: A kill during migration
 
 - **WHEN** cell-init is killed during a migration and the cell starts again
-- **THEN** the cell serves in one mode, readiness names the interrupted attempt, and nothing migrates a second time under that id
+- **THEN** the cell serves in one mode, readiness reports `CELL_STORE_INTERRUPTED`, and nothing migrates a second time under that id
 
 ### Requirement: Readiness reports the vault mode and the last store outcome
 
-On a Cloud cell, the readiness answer SHALL carry a `vault_store` block. Its `mode` SHALL be read from the store itself and SHALL be `file`, `store` or `unknown`. Its `last_outcome` SHALL be cell-init's last recorded outcome code, null before any attempt, or `unknown` when the record cannot be read. cellctl SHALL read only these closed protocol values and SHALL treat any other value as unknown.
+On a Cloud cell, the readiness answer SHALL carry a `vault_store` block. Its `mode` SHALL come from the store: `file`, `store` or `unknown`. Its `last_outcome` SHALL be the last outcome in the volume's cell-init record: a `CELL_STORE_*` code, or the code of the refusal that stopped the attempt. It SHALL be null when this volume's record holds no attempt, and `unknown` when the record cannot be read. cellctl SHALL treat any other mode, or an outcome that is not code-shaped, as unknown.
 
 #### Scenario: A migrated cell answers readiness
 
 - **WHEN** cellctl reads the readiness answer of a cell that migrated
-- **THEN** it reads mode `store` and the migration's outcome code
+- **THEN** it reads mode `store` and `CELL_STORE_MIGRATED`
 
-#### Scenario: A cell that never attempted a migration answers readiness
+#### Scenario: A volume with no attempt answers readiness
 
-- **WHEN** cellctl reads the readiness answer of a file-mode cell whose record holds no attempt
-- **THEN** it reads mode `file` and no outcome, not an unknown one
+- **WHEN** cellctl reads the readiness answer of a file-mode cell whose volume's record holds no attempt
+- **THEN** it reads mode `file` and a null outcome, not an unknown one
+
+#### Scenario: A refused attempt keeps its own code
+
+- **WHEN** a migration stops on a store refusal
+- **THEN** readiness reports that refusal's code as the last outcome
 
 ### Requirement: A cell backup carries the store and its coordinator
 
-A cell backup SHALL carry the vault store database and the cell's coordinator database in the same snapshot. A cell's own restore SHALL bring both back, and the cell SHALL only open the restored coordinator database. A generation-2 or later marker on a fresh coordinator SHALL refuse with `COLLECTION_STORE_MARKER_CONFLICT`. No code SHALL rewrite a marker or seed a fence from one.
+A cell backup SHALL carry the vault store database and the cell's coordinator database in the same snapshot. A cell's own restore SHALL bring both back, and the cell SHALL only open the restored coordinator database. A generation-2 or later marker on a fresh coordinator SHALL refuse with `COLLECTION_STORE_MARKER_CONFLICT`, and no code SHALL rewrite such a marker or seed a fence from it.
 
 #### Scenario: A store-mode cell restores from its own backup
 

@@ -117,6 +117,8 @@ A projector thread writes each queued file after commit as a temporary file, mak
 
 In the spike, projection cost 69 ms per file at p50 (1.15 s at p95 on a contended machine), and back-to-back writes outran it. With an fsync per file the projector wrote 7.5 files a second on the real-vault copy (1,421 files in 190 s of busy time), while the production peak is 5 writes a minute, about 30 files. A Cloud cell has no editor reading its Markdown, so it can skip per-write projection and export on demand.
 
+The first store-mode release still projects on Cloud cells. Task 6.2 decides, on the measured projection cost, whether they stop.
+
 ### D5. Outside edits import behind a base-revision check
 
 The watcher stays, but its job shrinks to one question: does a file's hash differ from the manifest? A watcher event hashes the touched file. A periodic sweep hashes every stored file, because an edit can keep a file's size and mtime. On a difference:
@@ -343,12 +345,13 @@ After step 2, a backup restore is the undo for a store-mode vault. "Export to a 
 
 **Outside edits after either step.** D5 stays: a clean edit imports, an edit that races an Exomem change is held, and an outside delete is held. In addition, each outside-edit import runs the vocabulary and folder steps of `one-write-pipeline` as advice. A folder name they would steer, or a term that needs a vocabulary decision, raises a review item that names the registered spelling. Like the collection edit-back, the advice waits for 2 s of stable bytes, and one item is kept per path and suggested spelling, so an autosave adds nothing new. The import keeps the person's bytes. Exomem never holds an edit only for a name, because a hold would hide the owner's own edit for a variant that the audit finds anyway.
 
-**Multi-host setups (owner, 2026-11-27).** Each vault is owned by one machine; other machines reach it through the connector. Multi-host writer-lease support is removed as its own step, which does not wait for step 2 (task 10.10). The change that removes it also removes the `multi-host-writer-lease` requirements.
+**Multi-host setups (owner, 2026-11-27).** Each vault is owned by one machine; other machines reach it through the connector. Multi-host writer-lease support is removed as its own step, which does not wait for step 2 (task 10.10). The change that removes it first moves the requirements that single-host coordination still relies on, on Cloud cells and local store-mode installs, into `writer-lease-fencing` (task 10.10), then removes the rest of `multi-host-writer-lease`.
 
-The in-vault collection replica goes next (task 10.11). It also does two other jobs, and each needs a replacement first:
+The in-vault collection replica goes next (task 10.11). It also does three other jobs, and each needs a replacement first:
 
 - It carries the store-mode decision register that a second root reads (D8, `vault_store/marker.py`, `VAULT_STORE_ELSEWHERE`).
 - It carries the collection flush that Cloud export relies on (`hosted-vault-portability`).
+- The exported copy carries the drained-export proof that lets an import release a store claim (`vault_store/drained_export.py`, `vault_store/import_release.py`).
 
 ### D16. A file collection on a store-mode vault is imported by the service
 
@@ -389,7 +392,7 @@ Between the holds, reads stay admitted. A read of the pending collection by its 
 | 1 | Store availability, replica scope and the contract amendments in other changes | 0.5 |
 | 1 | Acceptance on a real-vault copy: kill trials, recall canary, installed-wheel journey | 1 |
 | 1 | Embeddings keyed by store revision | 0.5 |
-| 1 | Cloud cells (projection off, export on demand) and Windows/NTFS | 1 |
+| 1 | Cloud cells (projection decided by task 6.2) and Windows/NTFS | 1 |
 | 1 | Delete the file-mode sync machinery | 1 |
 | 2 | Unit links, stored relationships, anchored identity, relations projection and claim-level writes (D10) | 2–3 |
 | 2 | Canonicity records and the supersede-original write (D11) | 0.5–1 |
@@ -423,5 +426,5 @@ The design's epistemics check is a separate outcome evaluation, run in its own s
 
 - Whether append-only pages such as `log.md` should become rows that the projection renders, so a write appends one row instead of re-indexing a 1.3 MB page. Measure the transaction with and without that file first.
 - Switch timing: decided on 2026-11-21. The gate lift ships in a normal release, store mode stays opt-in through `exomem store-mode migrate` until D15 step 1, and the owner's vault switches when the switch path in tasks.md holds.
-- Open. Cloud cells project in the first store-mode release; task 6.2 decides on the projection cost measured on the canary and the rehearsal.
+- Whether a Cloud cell keeps projecting Markdown, or exports only on request. Cloud cells project in the first store-mode release; task 6.2 decides on the projection cost measured on the canary and the rehearsal.
 - Whether recall keeps the one-hop graph lane before task 5.4 or the outcome evaluation shows a gain. In the live logs of 2026-09-09 to 2026-11-07, 4.6% of returned hits came from that lane alone, and agents read them within 30 s at about a sixth of the rate of other hits at the same ranks.

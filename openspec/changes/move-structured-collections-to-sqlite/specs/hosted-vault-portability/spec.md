@@ -33,27 +33,20 @@ A completed export SHALL preserve the exact bytes and vault-relative paths of ca
 ## ADDED Requirements
 
 ### Requirement: Cloud restore proves collection data before publication
-Cloud restore SHALL validate the replica's integrity, supported schema, chain, marker bindings and pure adoptability conditions in private staging. It SHALL import and prove file-routed collections through the existing preflight helpers before any destination rename. Validation SHALL leave archived bytes unchanged and SHALL NOT restamp an instance or grant destination writer authority. Generic ZIP restore SHALL retain its existing invalid-file preservation. Cloud restore SHALL recognize the existing single `vault/` wrapper and refuse mixed roots. Its receipt SHALL describe restored bytes; it SHALL NOT claim collection admission without separate proof. Restoration SHALL release a store claim that the incoming vault carries only on a drained-export proof whose page list matches staging; otherwise it SHALL refuse before any destination rename and name the paths that differ. Restoration SHALL change no collection marker. A generation-1 marker on a fresh coordinator MAY take the first fence cut.
+Cloud restore SHALL validate the replica's integrity, supported schema, chain, marker bindings and pure adoptability conditions in private staging. It SHALL import and prove file-routed collections through the existing preflight helpers before any destination rename. Validation SHALL leave archived bytes unchanged and SHALL NOT restamp an instance or grant destination writer authority. Generic ZIP restore SHALL retain its existing invalid-file preservation. Cloud restore SHALL recognize the existing single `vault/` wrapper and refuse mixed roots. Its receipt SHALL describe restored bytes; it SHALL NOT claim collection admission without separate proof.
 
 #### Scenario: Invalid collection proof leaves the destination untouched
 - **WHEN** an incoming Cloud vault has invalid canonical history or fails its file collection proof
 - **THEN** restoration refuses before moving the existing vault or state
-
-#### Scenario: A carried store claim without a matching proof
-- **WHEN** an incoming vault carries a store claim and its drained-export proof is absent or lists a path whose bytes differ from staging
-- **THEN** restoration refuses before any destination rename and names the differing paths
-
-#### Scenario: A carried store claim with a matching proof
-- **WHEN** an incoming vault's drained-export proof matches staging page for page
-- **THEN** restoration releases the claim and changes no collection marker
 
 #### Scenario: A supported older schema remains byte-preserved
 - **WHEN** staging validates a supported earlier store schema
 - **THEN** validation migrates only its private checking copy and leaves the archived replica unchanged
 
 #### Scenario: Restoration does not reset a coordinator fence
-- **WHEN** a generation-2 or later marker meets a fresh coordinator
-- **THEN** the existing fence refusal remains and restoration changes no source marker to manufacture admission
+- **WHEN** an incoming Cloud vault holds a generation-2 or later collection marker
+- **THEN** restoration refuses with `IMPORT_STORE_MARKER_GENERATION` before any destination rename
+- **AND** it changes no source marker to manufacture admission
 
 #### Scenario: An older ancestry witness predates a later collection
 - **GIVEN** an older replica has a valid historical pending-create target and lacks a later acknowledged collection
@@ -64,6 +57,18 @@ Cloud restore SHALL validate the replica's integrity, supported schema, chain, m
 #### Scenario: A canonical replacement carries an obsolete target
 - **WHEN** the replacement snapshot's pending-create target differs from the current authority marker
 - **THEN** preparation refuses before replacing the previous replica
+
+### Requirement: Cloud restore releases a carried store claim only on a matching proof
+Restoration SHALL release an incoming store-mode vault's claim only on a drained-export proof for that claim that matches staging page for page. Otherwise it SHALL refuse with `IMPORT_STORE_CLAIM_UNPROVEN` before any destination rename. The Job's result SHALL carry the code alone; only a local caller receives the differing paths. The release SHALL republish the restored replica with the claim released and SHALL change no collection marker. The receipt SHALL still describe the archive's bytes.
+
+#### Scenario: A carried store claim without a matching proof
+- **WHEN** an incoming vault carries a store claim and its proof is absent, names another claim, or lists a page whose bytes differ from staging
+- **THEN** restoration refuses with `IMPORT_STORE_CLAIM_UNPROVEN` before any destination rename
+- **AND** the Cloud Job's result names no vault path
+
+#### Scenario: A carried store claim with a matching proof
+- **WHEN** an incoming vault's proof matches staging page for page
+- **THEN** restoration releases the claim, republishes the restored replica and changes no collection marker
 
 ### Requirement: Readable collection exports use portable ZIP bundles
 

@@ -586,7 +586,7 @@ def build_runtime_readiness(
     if matrix_warm is not None:
         payload["matrix_warm"] = {"state": matrix_warm}
     if vault_store is not None:
-        # A Cloud cell's mode and cell-init's last outcome code, both closed protocol values (`cell_store`).
+        # A Cloud cell's mode (a closed set) and cell-init's last outcome code (any code-shaped token; `cell_store`).
         payload["vault_store"] = {"mode": vault_store["mode"], "last_outcome": vault_store["last_outcome"]}
     return payload
 

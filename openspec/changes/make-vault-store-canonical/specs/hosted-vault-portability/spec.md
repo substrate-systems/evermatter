@@ -2,12 +2,12 @@
 
 ### Requirement: A store-mode export drains first and carries its proof in the exported copy
 
-Every export of a store-mode vault SHALL drain the store's queued projections into the exported tree before it enumerates. A held item SHALL NOT refuse the export. Only the exported copy's replica SHALL carry a drained-export proof: the claim, the drained store revision, the path and SHA-256 of every page the store owned at that revision, and the held paths. The proof checks integrity only.
+Before it enumerates a store-mode vault, every export SHALL project the store's queued intents onto the vault under the writer lease, and SHALL refuse with `VAULT_STORE_PROJECTION_PENDING` when an intent cannot be projected. A held item SHALL NOT refuse the export. Only the exported copy's replica SHALL carry a drained-export proof: the claim, the drained store revision, the path and SHA-256 of every page the store owned at that revision, and the held paths.
 
 #### Scenario: A drained export has no projection differences
 
 - **WHEN** a store-mode vault with queued projections is exported
-- **THEN** every queued page reaches the exported tree before enumeration
+- **THEN** every queued page is projected onto the vault before enumeration
 - **AND** the exported tree has no projection difference from the store at the proof's revision
 
 #### Scenario: A held item travels beside its page
@@ -30,3 +30,8 @@ Every export of a store-mode vault SHALL drain the store's queued projections in
 
 - **WHEN** an owner edits an exported tree and rewrites its proof to match
 - **THEN** an import adopts that owner's Markdown as canonical and gains no other authority
+
+#### Scenario: An intent that cannot be projected refuses the export
+
+- **WHEN** an export meets a queued intent that the projector cannot settle
+- **THEN** the export refuses with `VAULT_STORE_PROJECTION_PENDING` and exports nothing
