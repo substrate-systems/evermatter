@@ -7963,23 +7963,27 @@ class LexicalStore:
         }
         if not path_keys:
             return
-        claims = prior_claims.claimants_for_keys(self.vault_root, (key for keys in path_keys.values() for key in keys))
-        paths = sorted({path for claimants in claims.values() for path in claimants})
         pages = lexical_source(conn, "pages")
         cut = "" if released is None else f" AND {released.page('p.path')}"
         _, indexable = access.indexable_filter(self.vault_root)
         visible: dict[str, vault.WikilinkCandidate] = {}
-        for start in range(0, len(paths), _OCCURRENCE_TRANSPORT_BATCH):
+        def admitted_paths(paths: set[str]) -> set[str]:
             checkpoint()
             rows = conn.execute(
                 f"SELECT p.path, p.title FROM json_each(?) r CROSS JOIN {pages} p ON p.path = r.value "
                 f"WHERE p.in_vault = 1{cut}",
-                (json.dumps(paths[start:start + _OCCURRENCE_TRANSPORT_BATCH]),),
+                (json.dumps(sorted(paths)),),
             ).fetchall()
             rows = [(path, title) for path, title in rows if indexable is None or indexable(path)]
             admit(path for path, _ in rows)
-            visible.update((path, vault.WikilinkCandidate(path, vault.title_key(title) if title else None, title))
-                           for path, title in rows if allowed(path))
+            found = {path: vault.WikilinkCandidate(path, vault.title_key(title) if title else None, title)
+                     for path, title in rows if allowed(path)}
+            visible.update(found)
+            return set(found)
+
+        claims = prior_claims.claimants_for_keys(
+            self.vault_root, (key for keys in path_keys.values() for key in keys), admitted_paths,
+        )
 
         titled = {}
         for target in path_keys:
@@ -7988,7 +7992,7 @@ class LexicalStore:
             def prior_proof(axis: str, key: str) -> vault.WikilinkMatches:
                 paths = sorted(claims.get(key, ())) if axis == "path" else ()
                 witnesses = tuple(visible[path] for path in paths if path in visible)
-                return vault.WikilinkMatches(witnesses[:2], len(witnesses) < 2)
+                return vault.WikilinkMatches(witnesses, len(witnesses) < 2)
 
             historical = vault.select_wikilink(target, prior_proof)
             if historical.status != "missing":

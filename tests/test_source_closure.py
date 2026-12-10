@@ -81,6 +81,22 @@ def test_current_path_and_stable_reference_close(vault: Path) -> None:
     assert stable.resolved_paths == (rel,)
 
 
+def test_withheld_slashed_title_cannot_make_a_readable_citation_ambiguous(vault: Path) -> None:
+    title = "Ridge / Ledger"
+    readable = "Knowledge Base/Sources/Articles/readable.md"
+    withheld = "Knowledge Base/Sources/Articles/withheld.md"
+    _captured(vault, readable)
+    _captured(vault, withheld)
+    resolver = vault_module.WikilinkResolver.from_entries(vault, ((readable, title), (withheld, title)))
+
+    result = source_closure.inspect_source_closure(
+        vault, _compiled(title), resolver=resolver, authorize_path=lambda path: path == readable,
+    )
+
+    assert result.closed
+    assert result.resolved_paths == (readable,)
+
+
 def test_external_locators_and_ineligible_pages_do_not_close(vault: Path) -> None:
     ineligible = "Knowledge Base/Notes/Insights/not-an-original.md"
     _captured(vault, ineligible, page_type="insight")

@@ -17,12 +17,19 @@ import json
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Mapping
+from itertools import islice
 from pathlib import Path
 from typing import TypeVar
 
+from . import request_budget
 from .governance import trusted_views
 
 _T = TypeVar("_T")
+_CLAIMANT_BATCH = 32
+
+
+class _AdmissionError(Exception):
+    """Keep admission failures outside the prior index's unavailable-index handling."""
 
 
 def _index_files(vault_root: Path) -> tuple[bool, Path]:
@@ -231,28 +238,62 @@ def from_connection(vault_root: Path, conn: sqlite3.Connection) -> PriorClaims:
     return PriorClaims(vault_root, True, [(str(a), str(b), str(c)) for a, b, c in rows], conn)
 
 
-def claimants_for_keys(vault_root: Path, keys: Iterable[str]) -> dict[str, set[str]]:
-    """Fetch only the indexed prior paths a batched link lookup asks for."""
-    keys = set(keys)
-    if not keys:
-        return {}
-    spellings = sorted(keys | {key + ".md" for key in keys})
+def claimants_for_keys(
+    vault_root: Path,
+    keys: Iterable[str],
+    visible: Callable[[set[str]], set[str]],
+) -> dict[str, set[str]]:
+    """Read two live, visible claimants per key at most, in bounded batches."""
+    from .collection_store.connection import CollectionStoreError
 
-    def query(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    spellings = {key + ".md": key for key in keys}
+    # Older lineage entries can omit the Markdown suffix. A key ending in .md names a doubled suffix.
+    spellings.update((key, key) for key in tuple(spellings.values()) if not key.endswith(".md"))
+    if not spellings:
+        return {}
+
+    def query(conn: sqlite3.Connection) -> dict[str, set[str]]:
         paths = trusted_views.source(conn, "prior_paths")
-        return conn.execute(  # noqa: S608 - the table is a trusted schema source, never a link value.
-            f"SELECT prior_path,path FROM {paths} WHERE prior_path IN (SELECT value FROM json_each(?)) "
-            "ORDER BY prior_path,path",
-            (json.dumps(spellings),),
-        ).fetchall()
+        if not conn.in_transaction:
+            conn.execute("BEGIN")
+        witnesses = {key: set() for key in spellings.values()}
+        active = dict.fromkeys(sorted(spellings), "")
+        while active:
+            request_budget.checkpoint()
+            window = dict(islice(active.items(), _CLAIMANT_BATCH))
+            rows = conn.execute(  # noqa: S608 - the table is a trusted schema source.
+                f"SELECT p.prior_path,p.path FROM json_each(?) r CROSS JOIN {paths} p "
+                "WHERE p.prior_path = json_extract(r.value, '$[0]') "
+                f"AND p.path IN (SELECT w.path FROM {paths} w "
+                "WHERE w.prior_path = json_extract(r.value, '$[0]') "
+                "AND w.path > json_extract(r.value, '$[1]') ORDER BY w.path LIMIT ?) "
+                "ORDER BY p.prior_path,p.path",
+                (json.dumps(list(window.items())), _CLAIMANT_BATCH),
+            ).fetchall()
+            try:
+                admitted = visible({path for _prior, path in rows}) if rows else set()
+            except (sqlite3.Error, CollectionStoreError) as error:
+                raise _AdmissionError from error
+            grouped = {prior: [] for prior in window}
+            for prior, path in rows:
+                grouped[prior].append(path)
+                found = witnesses[spellings[prior]]
+                if path in admitted and len(found) < 2:
+                    found.add(path)
+            for prior in window:
+                del active[prior]
+            active.update({
+                prior: max(batch)
+                for prior, batch in grouped.items()
+                if len(batch) == _CLAIMANT_BATCH and len(witnesses[spellings[prior]]) < 2
+            })
+        return witnesses
 
     stored, _ = _index_files(vault_root)
-    by_key: dict[str, set[str]] = {}
-    for prior, path in _read(vault_root, stored, query) or ():
-        key = prior.removesuffix(".md")
-        if key in keys:
-            by_key.setdefault(key, set()).add(path)
-    return by_key
+    try:
+        return _read(vault_root, stored, query) or {}
+    except _AdmissionError as error:
+        raise error.__cause__ or error from None
 
 
 _CACHE: dict[str, tuple[tuple[object, ...], PriorClaims]] = {}

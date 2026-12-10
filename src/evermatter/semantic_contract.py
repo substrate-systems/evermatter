@@ -2545,7 +2545,17 @@ def resolve_corpus_wikilinks(
         claimants = bound_claims.claimants
     else:
         keys = set(slashed.values())
-        claims = prior_claims.claimants_for_keys(context.vault_root, keys | {managed_join(key) for key in keys})
+
+        def admitted_paths(paths: set[str]) -> set[str]:
+            return {
+                path for path in paths
+                if any(c.path == path for c in context.resolver_candidates_by_key.get(vault._wikilink_path_key(path), ()))
+                and (visible is None or visible(path))
+            }
+
+        claims = prior_claims.claimants_for_keys(
+            context.vault_root, keys | {managed_join(key) for key in keys}, admitted_paths,
+        )
 
         def claimants(key: str) -> Iterable[str]:
             return claims.get(key, ())
@@ -2553,7 +2563,7 @@ def resolve_corpus_wikilinks(
     resolver = context.link_resolver() if slashed else None
     for raw in slashed:
         prior = vault.prior_path_pages(
-            context.vault_root, raw, resolver, visible=visible, claimants=claimants,
+            context.vault_root, raw, resolver, visible=visible if bound_claims is not None else None, claimants=claimants,
         )
         if prior:
             resolved[raw] = (ReferenceWikilinkResolution("resolved", prior[0]) if len(prior) == 1

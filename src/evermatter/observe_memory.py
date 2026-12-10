@@ -2613,6 +2613,7 @@ def _liftable_frontmatter_targets(
     from . import epistemic_graph, source_closure
 
     sources_field, _ = epistemic_graph.declared_sources_binding()
+    visible = vault.writer_link_visibility(vault_root)
     lifted: list[tuple[str, str]] = []
     for kind, target in relations:
         definition = rel_registry.resolve(kind).definition
@@ -2625,7 +2626,7 @@ def _liftable_frontmatter_targets(
             return None
         # A target that is no captured material cannot be cited here; the refusal that names the
         # rich form is the honest answer, where the commit's closure refusal would say to drop it.
-        if source_closure.resolve_reference(vault_root, target, resolver=resolver) is None:
+        if source_closure.resolve_reference(vault_root, target, resolver=resolver, visible=visible) is None:
             return None
         lifted.append((sources_field, target))
     return lifted

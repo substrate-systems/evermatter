@@ -11883,6 +11883,13 @@ def _normalize_wikilink(
     def _selected(
         matches: list[WikilinkCandidate], kind: str,
     ) -> tuple[str, str | None, WikilinkCandidate | None]:
+        if strict and "/" in cleaned and kind in ("title", "obsidian rule"):
+            from .collection_store import aliases
+
+            # A row still owns its alias. Check only when a later match could turn it into a file.
+            reserved = retired(cleaned) if retired is not None else aliases.stored_link_targets(vault_root, (cleaned,))
+            if reserved:
+                raise UnresolvedWikilinkError(f"wikilink {target!r} does not resolve to a file in the vault")
         if len(matches) == 1:
             candidate = matches[0]
             return _wikilink_path_key(candidate.path) + anchor, None, candidate

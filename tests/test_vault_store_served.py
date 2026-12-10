@@ -172,6 +172,7 @@ def commit(root, **change):
 def test_recall_does_not_count_a_retired_alias_as_an_ordinary_relation(stored, service):
     from test_collection_store_migration import WORK
 
+    from evermatter import vault as paths
     from evermatter.collection_store import conversion, preview
     from evermatter.governance.principal import library_scope
 
@@ -192,6 +193,9 @@ def test_recall_does_not_count_a_retired_alias_as_an_ordinary_relation(stored, s
             ).encode()),
         ))
         assert preview.bound_writer(stored) is None
+        assert paths.normalize_wikilink(retired, stored)[0] == title
+        with pytest.raises(paths.UnresolvedWikilinkError):
+            paths.normalize_wikilink(retired, stored, strict=True)
         arguments = dict(query="archived signal", mode="keyword", scope="kb-only", result_level="unit", limit=2, graph=False)
         assert origin in {hit["parent_path"] for hit in commands.op_ask_memory(stored, **arguments)["hits"]}
         filtered = commands.op_ask_memory(stored, filters={"unit.dimension": {"$eq": "provenance"}}, **arguments)
