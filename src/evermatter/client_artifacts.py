@@ -558,7 +558,8 @@ def _release_staged(
         receipt = _stored_receipt(artifact, outcome) if stored else None
         if artifact.pinned is not None:
             if receipt is not None and artifact.upload_status is not None:
-                upload_handoff.mark_saved(vault_root, artifact.upload_status, receipt)
+                # The intake row can be redeemed before the original arrival finishes publishing its answer.
+                upload_handoff.update_status(vault_root, artifact.upload_status, state="saved", receipt=receipt)
             continue  # the kept row releases the pinned bytes
         release = partial(_release_one, vault_root, artifact, receipt)
         if receipt is not None and artifact.reference:

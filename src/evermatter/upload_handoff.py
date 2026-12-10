@@ -224,11 +224,12 @@ def sweep_status_entry(path: Path, now: float) -> None:
                 private_state.remove(path)
 
 
-def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | None], *, terminal: bool = False) -> None:
+def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | None], *,
+                   terminal: bool = False) -> dict | None:
     """Rewrite one status record with `change(record)` under the status store's lock; `None` keeps it.
 
     The lock keeps a part's expiry extension from writing back a record that a commit has since
-    settled. A missing record or a store failure skips the write: it never stops an upload.
+    settled. Return the resulting record so the sender can report a save that already finished.
     """
     try:
         store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
@@ -236,10 +237,16 @@ def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | 
         # The lock covers one small read and write, so the wait is short; a stuck holder would pin this thread.
         with FileLock(store / ".lock", timeout=-1 if terminal else _STATUS_LOCK_SECONDS):
             record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
-            if isinstance(record, dict) and (changed := change(record)) is not None:
-                private_state.write_record(store, name, changed, temp_suffix=".part")
+            if not isinstance(record, dict):
+                return None
+            changed = change(record)
+            # A redeem may save while the arrival is still publishing its earlier refusal.
+            if changed is None or (record.get("state") == "saved" and changed.get("state") != "saved"):
+                return record
+            private_state.write_record(store, name, changed, temp_suffix=".part")
+            return changed
     except (OSError, ValueError, TypeError):
-        pass
+        return None
 
 
 def status_name_of(ticket_key: str | None) -> str | None:
@@ -252,7 +259,7 @@ def bound_to_save(record: Mapping) -> bool:
     return "destination" in record or "save" in record
 
 
-def update_status(vault_root: Path, name: str, **fields: object) -> None:
+def update_status(vault_root: Path, name: str, **fields: object) -> dict | None:
     """Merge fields into the status record `name`, when one exists.
 
     Only a bound ticket records a status, so the claim, refusal and receipt writes all no-op
@@ -262,8 +269,8 @@ def update_status(vault_root: Path, name: str, **fields: object) -> None:
         # A held file lasts one hold TTL from its arrival, not from the ticket's issue.
         fields = {**fields, "hold_expires": _now() + held_uploads.HOLD_TTL_SECONDS}
 
-    _change_status(vault_root, name, lambda record: _merged(record, fields),
-                   terminal=fields.get("state") in _FINAL_STATES)
+    return _change_status(vault_root, name, lambda record: _merged(record, fields),
+                          terminal=fields.get("state") in _FINAL_STATES)
 
 
 def _merged(record: dict, fields: Mapping[str, object]) -> dict | None:
@@ -275,7 +282,7 @@ def _merged(record: dict, fields: Mapping[str, object]) -> dict | None:
         # A save that waited and then settled no longer reports why it waited.
         record = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
     if fields.get("state") == "saved":
-        record = {key: value for key, value in record.items() if key not in _UNSAVED_FIELDS}
+        record = {key: value for key, value in record.items() if key not in (*_UNSAVED_FIELDS, *_WAITING_FIELDS)}
     changed = {**record, **fields}
     if fields.get("state") in _FINAL_STATES and record.get("replay"):
         # The settle reads the save's own replay record, so the status never outlives that record.
@@ -774,9 +781,9 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
 _RUN = ("Run `shell` exactly as given in sh or bash, allowing it a long timeout. If your client blocks the shell "
         "command before it runs on a first send, answer only: 'I couldn't save the file because this client blocked "
         "the upload.' "
-        "Otherwise use the shell's result to decide what to do next. If the result is unknown or a previous "
-        'attempt may have saved the file, read inspect_memory operation="uploads.status" with diagnostics.status '
-        "before you answer. "
+        "Otherwise use the shell's result to decide what to do next. If the shell gives a status lookup, the "
+        "result is unknown, or a previous attempt may have saved the file, read inspect_memory "
+        'operation="uploads.status" with diagnostics.status before you answer or follow a recovery step. '
         "When the file is still available, save it with the step that diagnostics `next` names. Tell the person "
         "only the final outcome and any refusal reason. Leave out the steps, the command, its output, and the "
         "file's hash and size.")

@@ -71,6 +71,8 @@ A parts session marks arrival and extends the status in one worker write. A one-
 
 When a refused save pins the uploaded file, the pin retains the status identifier. A redeem that successfully stores those bytes marks the upload saved with the file receipt. The kept row still owns cleanup of the pin.
 
+A late arrival refusal leaves a published save receipt in place. If redemption completed before the send publishes its answer, the send answers saved. If the sender gives a status lookup, the agent reads it before replying or following a recovery step.
+
 ### The served path survives the egress scrubber
 
 The scrubber rewrites any long high-entropy run in reply text. The server splits each alphanumeric run of 32 or more characters in the quoted path with an empty quoted string, which the shell joins back, so the scrubber's pattern never matches and the guard stays unchanged.

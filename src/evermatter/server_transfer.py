@@ -851,11 +851,12 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     # A covered save's kept row is still a retryable save failure: the session parks until its redeem path can finish.
     if (isinstance(save_reply, Mapping) and save_reply.get("state") in ("failed", "kept")
             and upload_sessions.retries_itself(str(save_reply.get("code")))):
+        if save_reply.get("state") == "kept" and (recovered := _record_send_outcome(vault_root, status, 201, saved)):
+            return recovered
         raise upload_sessions.CommitFailed(
             str(save_reply["code"]), str(save_reply.get("reason") or "the save could not be preserved yet"),
             retryable=True)
-    _record_send_outcome(vault_root, status, 201, saved)
-    return saved
+    return _record_send_outcome(vault_root, status, 201, saved) or saved
 
 
 def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager: Any, preserve_module: Any) -> dict:
@@ -1241,7 +1242,8 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
                 and await run_in_threadpool(upload_handoff.restore_ticket, vault_root, ticket,
                                             refusal_code=body.get("code")))
     if bound and name is not None and not restored:
-        await run_in_threadpool(_record_send_outcome, vault_root, name, status, body)
+        if recovered := await run_in_threadpool(_record_send_outcome, vault_root, name, status, body):
+            status, body, headers = 201, recovered, {}
     if status != 201:
         # A save-bound ticket's remedy is the save call again; a `destination` ticket's is upload_files.
         reason = upload_handoff.say_ticket(body["reason"], usable=restored, bound="save" in ticket)
@@ -1323,30 +1325,35 @@ def _bound_verdict(save: object) -> str:
     return upload_sessions.STATE_HELD
 
 
-def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict) -> None:
-    """Move a spent bound ticket's status record `name` to what its send settled."""
+def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict) -> dict | None:
+    """Publish the send outcome and return a saved reply if redemption already kept its file."""
     details = body.get("diagnostics") if isinstance(body.get("diagnostics"), dict) else body
-    if status == 201 and (details.get("save") or {}).get("state") == "committed":
+    save = details.get("save")
+    if status != 201:
+        fields = {"state": "refused", "code": body.get("code"), "reason": body.get("reason")}
+    elif save is None:
+        upload_handoff.update_status(vault_root, name, state="saved", receipt=details.get("receipt", body))
+        return None
+    elif save.get("state") == "committed":
         upload_handoff.mark_saved_pending(vault_root, name)
-    elif status != 201:
-        upload_handoff.update_status(vault_root, name, state="refused",
-                                     code=body.get("code"), reason=body.get("reason"))
-    elif (details.get("save") or {}).get("state") == "kept":
-        upload_handoff.update_status(vault_root, name, state="kept", code=details["save"].get("code"),
-                                     kept_as=details["save"].get("kept_as"))
-    elif details.get("save") is not None:
+        return None
+    elif save.get("state") == "kept":
+        fields = {"state": "kept", "code": save.get("code"), "kept_as": save.get("kept_as")}
+    else:
         # A save whose outcome is unknown may have kept the file, so its status never reads "held".
-        state = "unknown" if details["save"].get("state") == "unknown" else "held"
-        fields: dict[str, Any] = {"state": state, "code": details["save"].get("code")}
+        state = "unknown" if save.get("state") == "unknown" else "held"
+        fields = {"state": state, "code": save.get("code")}
         if details.get("next") is not None:
             fields["next"] = details["next"]
         if details.get("file") is not None:
             fields["file"] = details["file"]
-        if isinstance(details["save"].get("diagnostics"), Mapping):
-            fields["diagnostics"] = details["save"]["diagnostics"]
-        upload_handoff.update_status(vault_root, name, **fields)
-    else:
-        upload_handoff.update_status(vault_root, name, state="saved", receipt=details.get("receipt", body))
+        if isinstance(save.get("diagnostics"), Mapping):
+            fields["diagnostics"] = save["diagnostics"]
+    published = upload_handoff.update_status(vault_root, name, **fields)
+    if published is not None and published.get("state") == "saved":
+        return {"outcome": "Saved the file.",
+                "diagnostics": {"receipt": published.get("receipt", "pending"), "status": name}}
+    return None
 
 
 async def _hold_ticket_upload(

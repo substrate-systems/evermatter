@@ -158,6 +158,8 @@ def test_a_kept_file_from_an_upload_ticket_says_so_on_its_status(
     vault: Path, managers, monkeypatch
 ) -> None:
     """Defect: the upload's status showed a hold that would expire, though the file was kept."""
+    from evermatter import server_transfer
+
     _writer, holder = managers
     name = "upload-" + "a" * 16
     store = private_state.store(vault, upload_handoff.STATUS_STORE_DIRNAME)
@@ -177,10 +179,16 @@ def test_a_kept_file_from_an_upload_ticket_says_so_on_its_status(
         saved = _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"}, principal=_OWNER)
 
     assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    # The redeem can finish before the original send publishes its earlier refusal.
+    answer = server_transfer._record_send_outcome(vault, name, 201, {
+        "diagnostics": {"save": {"state": "kept", "code": "MUTATION_BUSY", "kept_as": ref}},
+    })
     status = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
     assert status["state"] == "saved", status
     assert (vault / status["receipt"]["path"]).read_bytes() == _PHOTO
     assert "kept_as" not in status and "next" not in status
+    assert answer["outcome"] == "Saved the file."
+    assert answer["diagnostics"]["receipt"] == status["receipt"]
 
 
 def test_a_failed_pin_reports_a_retention_miss_and_the_same_hold_can_still_send(
