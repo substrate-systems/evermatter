@@ -632,6 +632,30 @@ def test_describe_keeps_the_ref_and_later_collections_when_a_title_exceeds_a_pag
     assert second["has_more"] is False
 
 
+def test_describe_keeps_the_reason_when_an_unavailable_relations_title_is_too_large(store, monkeypatch):
+    from evermatter.collection_store import capability
+
+    large_id = "00000000-0000-4000-8000-000000000001"
+    short_id = "00000000-0000-4000-8000-000000000002"
+    oversized = "é" * (runtime.MAX_RESULT_BYTES // 2 + 4096)
+    for path, cid, title in (("Large", large_id, oversized), ("Short", short_id, "Short")):
+        store.create_collection(
+            f"Knowledge Base/Records/{path}/_collection.md",
+            manifest(fields={"id": "{type: string, required: true}"}, cid=cid, title=title),
+            why="create", scaffold=False,
+        )
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED - {capability.RECORDS_SUMMARY_V1})
+    with preview_store(store.root, store.handle):
+        page = governed_sql.run(store, {"version": 1, "describe": {}}, production=True)
+
+    assert runtime.wire_bytes(page) <= runtime.MAX_RESULT_BYTES
+    large, short = page["unavailable_relations"]
+    assert large["ref"] == f"ref:{large_id}" and large["title"] is None
+    assert short["ref"] == f"ref:{short_id}" and short["title"] == "Short"
+    assert large["reason"] == short["reason"] and capability.RECORDS_SUMMARY_V1 in short["reason"]
+    assert page["has_more"] is False
+
+
 def describe_refused(store, request):
     command = next(command for command in commands.COMMANDS if command.name == "record_memory")
     with pytest.raises(OpError) as error, preview_store(store.root, store.handle):
