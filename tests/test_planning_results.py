@@ -272,8 +272,8 @@ def test_a_planning_query_looks_up_the_rows_its_results_name_together(world, spe
     missing = [spell(collections.record_ref(LOG, f"00000000-0000-4000-8000-0000000000d{n}"))
                for n in range(3)]
     plan_item(world, results=[row_ref, missing[0]])
-    # Two rows name refs before the first count: inference decides the first row's links alone, then every
-    # later row's together, so a third row that names refs must cost no further lookup.
+    # Two rows name refs before the first count: inference decides the first row's links alone, then later
+    # rows in batches that double, so the third row falls in the second row's batch and must add no lookup.
     world.append_record(PLAN, item={"title": "Ship ot", "kind": "outcome", "results": [row_ref, missing[1]]},
                         item_key=OTHER, why="plan")
     third = world.append_record(PLAN, item={"title": "Ship th", "kind": "outcome"}, item_key=THIRD, why="plan")
