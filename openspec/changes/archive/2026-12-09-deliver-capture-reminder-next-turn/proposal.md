@@ -14,7 +14,7 @@ The decision is the reminder's delivery mode: `stop` (block the stop, today's be
 
 ## What Changes
 
-- **Delivery setting.** `EXOMEM_CAPTURE_NUDGE_DELIVERY`, then the config key `capture_nudge_delivery`, then `stop`. The values are `stop` and `next-turn`; any other value means `stop`.
+- **Delivery setting.** `EVERMATTER_CAPTURE_NUDGE_DELIVERY`, then the config key `capture_nudge_delivery`, then `stop`. The values are `stop` and `next-turn`; any other value means `stop`.
 - **Deferral.** In `next-turn` mode the Stop hook applies every existing gate, then writes a pending marker for the session beside its cooldown stamp and does not block. It records the cooldown and logs `nudge deferred`. If it cannot write the marker, it blocks as in `stop` mode.
 - **Delivery.** The UserPromptSubmit hook adds the same reminder text to the session's next prompt, once, even on a prompt where it otherwise stays silent, and logs `nudge delivered`. A marker older than six hours is dropped. The reminder wording stays in the capture hook.
 - **Unchanged.** The episode ask and the coverage ask block in both modes.
