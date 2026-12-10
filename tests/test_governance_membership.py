@@ -1241,13 +1241,40 @@ def test_metadata_projection_keeps_residual_completion(vault: Path) -> None:
     assert membership.evaluate_metadata_selectors(subject, compiled) == frozenset()
 
 
+def test_unresolved_path_membership_skips_residual_probes(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from evermatter.vocabulary import instances
+
+    compiled = _residual_vault(vault)
+    path = "Knowledge Base/Notes/asset.bin"
+    is_dir = Path.is_dir
+
+    def check_directory(target: Path) -> bool:
+        assert target != vault / path, "an unresolved path check probed the artifact's kind"
+        return is_dir(target)
+
+    monkeypatch.setattr(Path, "is_dir", check_directory)
+    monkeypatch.setattr(
+        instances, "public_storage", lambda *_: pytest.fail("an unresolved path check probed public registry storage"),
+    )
+
+    outcome = membership.evaluate_path_only(vault, path, compiled, resolve_bytes=False)
+    assert outcome.state == "unresolved"
+    assert outcome.reason == "metadata_required"
+    assert outcome.scope_ids == frozenset()
+    assert outcome.possible_scope_ids is None
+
+
 def test_unread_metadata_retains_the_residual_until_membership_is_certain(vault: Path) -> None:
     _residual_vault(vault)
     _write_scope(vault, "path", f'governance_version: 1\nid: {_SECOND_RESIDUAL}\npaths: ["Notes/Placed/**"]\n')
     compiled = policy.load(vault)
 
-    unplaced = membership.evaluate_path_only(vault, "Knowledge Base/Notes/asset.bin", compiled, resolve_bytes=False)
-    placed = membership.evaluate_path_only(vault, "Knowledge Base/Notes/Placed/asset.bin", compiled, resolve_bytes=False)
+    unplaced = membership.evaluate_path_only(
+        vault, "Knowledge Base/Notes/asset.bin", compiled, resolve_bytes=False, include_possible_scopes=True,
+    )
+    placed = membership.evaluate_path_only(
+        vault, "Knowledge Base/Notes/Placed/asset.bin", compiled, resolve_bytes=False, include_possible_scopes=True,
+    )
 
     assert unplaced.scope_ids == frozenset()
     assert unplaced.possible_scope_ids == {_MATTER, _RESIDUAL}

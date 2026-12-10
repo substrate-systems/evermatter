@@ -474,6 +474,7 @@ def evaluate_path_only(
     proposed_companion: companions.BoundCompanion | None = None,
     artifact_copy: reserved_paths.GenericFileCopy | None = None,
     resolve_bytes: bool = True,
+    include_possible_scopes: bool = False,
 ) -> MembershipOutcome:
     """Classify a non-Markdown item's path/ref membership without reading it.
 
@@ -493,16 +494,19 @@ def evaluate_path_only(
 
     `resolve_bytes=False` proves only metadata-free selectors. Unknown identity
     or semantic selectors, including exclusions, retain explicit uncertainty.
+    `include_possible_scopes` also checks whether the residual scope can apply
+    when those selectors cannot be decided.
     """
     if policy.empty or not policy.scopes:
         return MembershipOutcome("classified", frozenset())
 
     dependency = None
     inherited = frozenset()
-    # An unverified parent may supply any scope. The path below still proves its own matches.
-    possible: set[str] = set()
-    if not resolve_bytes and document_containers.in_payload_tree(rel_path):
-        possible.update(policy.scopes)
+    missing_metadata = not resolve_bytes and document_containers.in_payload_tree(rel_path)
+    possible: set[str] | None = None
+    if not resolve_bytes and include_possible_scopes:
+        # An unverified parent may supply any scope. The path below still proves its own matches.
+        possible = set(policy.scopes) if missing_metadata else set()
     if resolve_bytes:
         try:
             dependency = document_containers.parent_for_path(vault_root, rel_path, artifact_copy=artifact_copy)
@@ -548,7 +552,9 @@ def evaluate_path_only(
                 )
             )
             if not positive or semantic_exclusion:
-                possible.add(scope_id)
+                missing_metadata = True
+                if possible is not None:
+                    possible.add(scope_id)
                 continue
             matched.add(scope_id)
             continue
@@ -557,10 +563,11 @@ def evaluate_path_only(
             continue
         if _needs_frontmatter(scope):
             undecided.append((scope_id, scope))
-    if possible:
+    if missing_metadata:
         # If no scope is definite, the residual scope can apply when all remaining selectors miss.
+        possible_ids = classified(matched).scope_ids | possible if possible is not None else None
         return MembershipOutcome(
-            "unresolved", frozenset(matched), "metadata_required", classified(matched).scope_ids | possible,
+            "unresolved", frozenset(matched), "metadata_required", possible_scope_ids=possible_ids,
         )
     if undecided:
         if assigned is not None and proposed_companion is None:

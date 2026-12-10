@@ -9759,7 +9759,7 @@ def browse_omission_visibility(vault_root: Path) -> Callable[[str], tuple[bool, 
             return True, True
         try:
             membership = membership_module.evaluate_path_only(
-                vault_root, path, basis.policy, resolve_bytes=False,
+                vault_root, path, basis.policy, resolve_bytes=False, include_possible_scopes=True,
             )
         except membership_module.MembershipUnresolved:
             return False, False
