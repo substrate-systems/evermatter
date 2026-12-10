@@ -2,7 +2,7 @@
 
 ## Why
 
-The Stop hook sends the per-turn capture reminder by blocking the stop. A block forces one extra model turn right after the turn that landed work. A replay of 14 days of one installation counted 719 forced turns, and 89 of them (12%) led to an Exomem save. Most forced turns cost a full-context model call and save nothing.
+The Stop hook sends the per-turn capture reminder by blocking the stop. A block forces one extra model turn right after the turn that landed work. A forced turn costs a full-context model call whether or not it leads to a save.
 
 The same reminder can reach the agent as context on the session's next prompt. That turn happens anyway, so the reminder costs no extra turn. Whether the agent saves as often when it reads the reminder there is not known. The change makes the delivery mode a setting, so the two modes can be compared.
 

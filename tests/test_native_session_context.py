@@ -15,6 +15,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -292,6 +293,27 @@ def test_two_timeouts_in_a_row_stop_the_fetch_and_the_prompt_gets_the_text_alone
     assert len(bodies) == 2, "the third prompt sent no request"
     assert third == hook._mcp_activation_context()
     assert _log_text(tmp_path).splitlines()[-1].endswith("session=skipped")
+
+
+def test_a_service_that_accepts_and_never_answers_pauses_the_fetch_after_two_prompts(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The request's socket timeout ends with the budget, so the worker can return empty before the join gives up.
+
+    A fake connection that ignores its timeout cannot show that race; a real listener that never answers can.
+    """
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    monkeypatch.setenv("EVERMATTER_REST_PORT", str(listener.getsockname()[1]))
+    try:
+        for turn in ("one", "two", "three"):
+            _prompt(monkeypatch, capsys, f"And what about the {turn} schedule for the depot")
+    finally:
+        listener.close()
+
+    outcomes = [line.rsplit("session=", 1)[-1] for line in _log_text(tmp_path).splitlines() if "session=" in line]
+    assert outcomes == ["timeout", "timeout", "skipped"]
 
 
 def test_one_try_follows_a_minute_of_silence_and_an_answer_ends_the_pause(

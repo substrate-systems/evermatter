@@ -174,9 +174,11 @@ _MCP_MODE = "mcp"
 # (no lane, a transport failure, a non-JSON answer or a service that abstained); `timeout` is no answer at
 # all by the deadline, discovery included. The fetcher does not tell the first three apart. `skipped` is no
 # request at all, because the session's last fetches timed out (`_session_fetch_held_off`).
-_SESSION_READY, _SESSION_UNCHANGED, _SESSION_TIMEOUT, _SESSION_NONE, _SESSION_SKIPPED = (
-    "ready", "unchanged", "timeout", "none", "skipped"
-)
+_SESSION_READY = "ready"
+_SESSION_UNCHANGED = "unchanged"
+_SESSION_TIMEOUT = "timeout"
+_SESSION_NONE = "none"
+_SESSION_SKIPPED = "skipped"
 _MCP_ACTIVATION_HEAD = (
     "[Evermatter activation] Use the Evermatter context you already hold or that was injected; do not recall again for a subject it covers. If you lack Evermatter's current rules, call read_instructions. When this turn raises a subject from the user's life or work that your context does not cover, call recall_context through Evermatter's own tools in this app before answering, with turn set to the user's request on the first call, then use what it returns. Advice on the user's own case needs that recall; a general question does not. If no Evermatter tools are offered, only an authenticate tool is, or a call fails authorization, Evermatter is disconnected: tell the user nothing is saved and to reconnect it in the app's connector settings."
 )
@@ -4750,6 +4752,10 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
             deadline = started + SESSION_CONTEXT_BUDGET_SECONDS
             request = (session_id, str(data.get("cwd") or ""), continuity, max_chars, deadline)
             gathered = _bounded(lambda: _session_context_packet(*request), deadline - time.monotonic())
+            # The request's own socket timeout is the budget that remains, so a silent service can end the worker
+            # at the deadline before the join gives up: no packet at or after the deadline is a timeout too.
+            if gathered is not None and gathered[0] is None and time.monotonic() >= deadline:
+                gathered = None
             # Written here, on the prompt's thread: the worker may still run past the deadline and writes nothing.
             _record_session_fetch(timeouts_path, timeouts, timed_out=gathered is None)
             packet, lane = gathered if gathered is not None else (None, "none")
