@@ -3575,7 +3575,14 @@ class OperationAuthorization:
                 scope_ids = membership.evaluate_metadata(metadata, self.policy)
             else:
                 # A caller's proof must name the bytes classified here, or the caller would use other bytes.
-                scope_ids, placed = egress.file_scopes(self.root, path, self.policy)
+                try:
+                    scope_ids, placed = egress.file_scopes(self.root, path, self.policy)
+                except membership.ClassesUnproven:
+                    if egress.caller_restricted(self.root, principal=self.who):
+                        raise
+                    # As `egress` decides it: classes that the store cannot prove decide nothing for a caller from
+                    # whom nothing is withheld, so the owner binds a Source whose lineage is pending or unknown.
+                    scope_ids, placed = frozenset(), None
                 if placed is not None:
                     proved = content_sha256() if callable(content_sha256) else content_sha256
                     if proved is not None and proved != placed:

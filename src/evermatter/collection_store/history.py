@@ -632,7 +632,8 @@ def page_subject(path):
     """Generated history has this canonical metadata, independent of editable file bytes."""
     from ..governance.membership import MetadataSubject
 
-    return MetadataSubject(path, (path,), (), (), (), ())
+    # The page cites nothing of its own: each event it lists is decided by its row's classes (`PageContext._allows`).
+    return MetadataSubject(path, (path,), (), (), (), (), sensitivity=())
 
 
 @dataclass(frozen=True, slots=True)
@@ -775,7 +776,15 @@ class PageContext:
         if not governance.content_available(metadata.path, subject.basis.identity,
                                             self.access, self.access_blocked, self.tombstones):
             return False
-        scopes = self.membership.evaluate_metadata(metadata, self.policy)
+        try:
+            scopes = self.membership.evaluate_metadata(metadata, self.policy)
+        except self.membership.ClassesUnproven:
+            # The page serves every reader, so a row whose classes a class scope cannot place leaves it. A row the
+            # tick has not derived yet marks the window unresolved, so the next row write decides it again; an
+            # unknown class is proven, and a stamp moves when its source changes.
+            if metadata.sensitivity is None:
+                self.unresolved = True
+            return False
         scopes, effective = governance.subject_policy(subject.basis, scopes, self.policy)
         return all(decide(scopes, audience=audience, purpose=purpose, policy=effective,
                           active_grants=self.policy.grants).level >= 6 for audience, purpose in readers)

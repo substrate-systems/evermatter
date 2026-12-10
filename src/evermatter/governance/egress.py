@@ -2423,9 +2423,10 @@ def content_admission(vault_root: Path, who: RequestPrincipal) -> AdmittedPredic
     """`content_permits` for one caller, offered to the catalogue for publication.
 
     The verdict of a markdown page that is not RAW-marked is a function of the
-    policy, the connector boundary and the page, so `Admission` names exactly
-    those and the catalogue reuses it until the page row, the policy or the
-    boundary changes.
+    policy, the connector boundary, the page and, under a class policy, the
+    classes the page inherits, so `Admission` names exactly those and the
+    catalogue reuses it until the page row, the policy, the boundary or the
+    lineage stamp changes.
     """
     root = Path(vault_root)
     compiled = policy_module.load(root)
@@ -2437,7 +2438,9 @@ def content_admission(vault_root: Path, who: RequestPrincipal) -> AdmittedPredic
             boundary = connector_boundary.admission_identity(root, who)
         except connector_boundary.BoundaryUnavailable:
             return None
-        return ("content-floor", str(root), compiled.fingerprint, boundary)
+        if (lineage := _lineage_identity(root, compiled)) is None:
+            return None
+        return ("content-floor", str(root), compiled.fingerprint, boundary, *lineage)
 
     def decide(rel_path: str, publish: bool) -> tuple[bool, bool]:
         allowed = content_permits(root, rel_path, who)
@@ -4409,16 +4412,24 @@ def _release_admission_identity(
         boundary = connector_boundary.admission_identity(root, who)
     except connector_boundary.BoundaryUnavailable:
         return None
-    lineage = ()
-    if policy.class_scope_ids:
-        from ..vault_store import sensitivity_lineage
-
-        # A verdict under a class policy read inherited classes, which spread without a byte of the page moving.
-        if (stamp := sensitivity_lineage.pages_stamp(root)) is None:
-            return None
-        lineage = (stamp,)
+    if (lineage := _lineage_identity(root, policy)) is None:
+        return None
     return ("release", str(root), policy.fingerprint, grants_hash, who.audience_id,
             purpose, boundary, tombstones, *lineage)
+
+
+def _lineage_identity(root: Path, policy: Policy) -> tuple | None:
+    """What a published page verdict under `policy` read of inherited classes, for its identity.
+
+    A verdict under a class policy read classes that spread without a byte of the page moving, so it names the pages
+    stamp. `()` under no class scope; None when the stamp cannot be read, so the verdict is not kept.
+    """
+    if not policy.class_scope_ids:
+        return ()
+    from ..vault_store import sensitivity_lineage
+
+    stamp = sensitivity_lineage.pages_stamp(root)
+    return None if stamp is None else (stamp,)
 
 
 def _freeze_identity_value(value: Any) -> Any:
