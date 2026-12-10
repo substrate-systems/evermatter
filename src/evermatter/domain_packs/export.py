@@ -17,7 +17,6 @@ import yaml
 
 from .. import (
     capture_method,
-    find,
     memory_refs,
     page_names,
     record_memory,
@@ -218,14 +217,21 @@ def _symbolise(root: Path, parts: list[_Part]) -> list[Finding]:
     """Write each part's text with symbols for the selected parts; the findings are what names a part outside the selection."""
     by_identity = {part.identity: part.id for part in parts if part.identity}
     pages = {part.page: part.id for part in parts if part.page}
-    resolver = find.borrow_query_resolver(root, schedule_rebuild=False)
-
     def part_of(page: str) -> str | None:
-        # A selected part's title does not prove which page the link names in this vault.
+        # A selected name is no proof of a link's owner. Only exact paths and verified full refs can travel.
         try:
-            resolved = page_names.resolve_page(root, page, serve_stale=True, resolver_for=lambda: resolver)
-            target = next((path for path in page_names.path_spellings(resolved) if read.holds_file(root, path)), None)
-        except (OSError, ValueError, OpError):
+            if identity := memory_refs.parse_memory_ref(page):
+                owners = memory_refs.owners_without_walk(root, page)
+                if owners is None or len(owners) != 1:
+                    return None
+                target = owners[0]
+                if target not in pages or memory_refs.read_reference_owner(root, root / target) != identity:
+                    return None
+            else:
+                resolved = memory_refs.resolve_identifier_read_only(root, page)
+                target = next((path for path in page_names.path_spellings(resolved)
+                               if not reserved_paths.classify_logical(path).blocked and read.holds_file(root, path)), None)
+        except (OSError, ValueError, OpError, memory_refs.ReferenceError):
             return None
         return pages.get(target) if target is not None else None
 
@@ -258,14 +264,14 @@ def _symbolise(root: Path, parts: list[_Part]) -> list[Finding]:
 def _outside_manifest(part: _Part, where: str, value: str) -> Finding:
     if where == "capture.method":
         return Finding(REFUSED, "method_outside", part.id, where, value,
-                       "Add the skill this collection names to the export, or remove capture.method from the manifest.")
+                       "Add the skill to the export, use its exact vault path, or remove capture.method from the manifest.")
     return Finding(REFUSED, "reference_outside", part.id, where, value,
                    "Add the referenced collection to the export, or remove the reference from the field.")
 
 
 def _outside_link(part: _Part, line: int, page: str) -> Finding:
     return Finding(REFUSED, "link_outside", part.id, f"body line {line}", page,
-                   "Add the page's collection or skill to the export, or remove the link.")
+                   "Use an exact vault path to a selected part, include that part in the export, or remove the link.")
 
 
 def _manifest(pack_id: str, version: str, title: str, description: str, parts: list[_Part], capabilities: Sequence[Mapping[str, Any]]) -> dict[str, Any]:

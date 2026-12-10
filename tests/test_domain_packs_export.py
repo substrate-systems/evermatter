@@ -441,6 +441,22 @@ def test_a_selected_title_cannot_substitute_for_an_unselected_link_target(vault)
     assert not result["written"] and any(item["kind"] == "link_outside" for item in result["refused"])
 
 
+def test_an_unverified_short_link_never_scans_reference_owners(vault, monkeypatch):
+    from evermatter import memory_refs, page_ids
+
+    short_id = "abcde23.abcd"
+    assert page_ids.is_page_id(short_id)
+    write_skill(vault, "note-keeper", "Keep a note.", f"Read [[{short_id}]].")
+
+    def unexpected_scan(*_args, **_kwargs):
+        pytest.fail("export walked the vault to resolve a short link")
+
+    monkeypatch.setattr(memory_refs, "scan_reference_owners", unexpected_scan)
+    exported = export(vault, collections=[])
+
+    assert not exported["written"] and any(item["kind"] == "link_outside" for item in exported["refused"])
+
+
 def test_the_existing_file_download_serves_the_export_zip(vault, monkeypatch):
     accepted_export(vault)
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)

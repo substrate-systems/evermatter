@@ -476,7 +476,7 @@ Disable and enable SHALL record a pending switch before changing skill statuses,
 
 ### Requirement: Export builds a pack from selected parts
 
-`pack.export` SHALL package selected collections, skills and vocabulary with the pack metadata. It SHALL read no rows and remove system fields, identities, `storage` and skill `status`. It SHALL verify each link before it substitutes a symbol. Ambiguous, unresolved or unselected destinations SHALL refuse the export.
+`pack.export` SHALL package selected collections, skills and vocabulary with the pack metadata. It SHALL read no rows and remove system fields, identities, `storage` and skill `status`. Link substitution SHALL require an exact path or full reference with a uniquely verified destination in the selection.
 
 #### Scenario: Export carries no identities or rows
 - **WHEN** the owner exports the three reading-list collections and the skill

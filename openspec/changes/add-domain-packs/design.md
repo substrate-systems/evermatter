@@ -253,8 +253,10 @@ An agent that tries procedure revocation on a skill page now gets a refusal that
 It builds the pack as follows:
 
 1. It strips system-written keys, identities, `storage` and skill `status`.
-2. Resolve each link in the vault, then substitute its symbol when the resolved page is selected.
+2. Replace verified links to selected parts with their symbols.
 3. It writes `pack.yaml`.
+
+Export checks exact paths or full memory references with a unique, verified owner in the published index. It asks for an exact path when it cannot verify a link without a vault walk.
 
 It then checks every text it would write:
 
