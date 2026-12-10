@@ -13,6 +13,7 @@ import hashlib
 import io
 import logging
 import os
+import posixpath
 import re
 import threading
 import time
@@ -3807,7 +3808,33 @@ def _classify_logical(value: object, *, allow_colon: bool = False) -> PathClassi
     if not isinstance(raw, str) or not raw or "\x00" in raw:
         return _invalid("path spelling is invalid")
     normal = unicodedata.normalize("NFKC", raw)
-    text = normal
+    classified = _classify_spelling(normal, allow_colon=allow_colon)
+    if (classified.disposition is PathDisposition.RESERVED
+            or raw == normal or not changes_path_boundaries(raw, normal)):
+        return classified
+    literal = _classify_spelling(raw, allow_colon=allow_colon)
+    if literal.blocked:
+        return literal
+    if classified.blocked:
+        # Inspect folded aliases only to suppress diagnostics for protected paths. Empty
+        # components and Windows' ignored trailing dots and spaces do not prove a name is safe.
+        parts: list[str] = []
+        for token in normal.replace("\\", "/").split("/"):
+            if token.rstrip(" ") == "..":
+                parts.append("..")
+            elif part := token.rstrip(" ."):
+                parts.append(part)
+        if (not allow_colon and any(":" in part for part in parts)) or _classify_vault_parts(tuple(parts)).blocked:
+            return classified
+        if ".." in parts:
+            # The lexical rewrite is a refusal check and cannot authorize an open.
+            collapsed = posixpath.normpath("/" + "/".join(parts)).lstrip("/")
+            if collapsed and _classify_vault_parts(tuple(collapsed.split("/"))).blocked:
+                return classified
+    return _invalid(UNSAFE_NAME_REASON, code="UNSAFE_NAME")
+
+
+def _classify_spelling(text: str, *, allow_colon: bool) -> PathClassification:
     if text != text.strip():
         return _invalid("path spelling is non-canonical")
     if text.startswith(("/", "\\")) or _DRIVE_RE.match(text):
@@ -3822,12 +3849,12 @@ def _classify_logical(value: object, *, allow_colon: bool = False) -> PathClassi
         return _invalid("alternate stream or URI spelling is forbidden")
     if any(part.endswith((".", " ")) for part in parts):
         return _invalid("platform-aliased components are forbidden")
+    return _classify_vault_parts(parts)
+
+
+def _classify_vault_parts(parts: tuple[str, ...]) -> PathClassification:
     below = managed_split_parts(parts, key=_fold)
-    classified = _classify_parts(tuple(_fold(part) for part in (parts if below is None else below)))
-    # Compatibility aliases of protected paths stay reserved. An ordinary name cannot gain a folder boundary.
-    if classified.disposition is PathDisposition.ORDINARY and raw != normal and changes_path_boundaries(raw, normal):
-        return _invalid(UNSAFE_NAME_REASON, code="UNSAFE_NAME")
-    return classified
+    return _classify_parts(tuple(_fold(part) for part in (parts if below is None else below)))
 
 
 def classify_logical(value: object) -> PathClassification:

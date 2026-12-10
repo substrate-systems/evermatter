@@ -17,8 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import commands
-from evermatter import delete_file
+from evermatter import commands, delete_file
 from evermatter import vault as vault_module
 from evermatter.governance import lifecycle
 from evermatter.governance.principal import library_scope
@@ -349,6 +348,52 @@ def test_a_name_that_nfkc_turns_into_a_folder_path_is_not_addressable(vault: Pat
         assert "Some names must be renamed before Evermatter can read them. The overview is partial." in (
             commands.op_browse_memory(vault, path=INSIGHTS)["warnings"]
         )
+
+
+def test_separator_variants_are_reported_as_unsafe_names(vault: Path) -> None:
+    # Folding the leaves introduces components that the ordinary path parser refuses.
+    names = ("／a.md", "a／／b.md", "a／..／b.md", "label ／ b.md")
+    unsafe = {name: _copy_page_as(vault, INSIGHTS, name) for name in names}
+    (vault / INSIGHTS / "a").mkdir()
+    ordinary = [
+        _copy_page_as(vault, INSIGHTS, "a.md"),
+        _copy_page_as(vault, f"{INSIGHTS}/a", "b.md"),
+        _copy_page_as(vault, INSIGHTS, "b.md"),
+    ]
+
+    with library_scope():
+        for path in unsafe.values():
+            with pytest.raises(ValueError, match="UNSAFE_NAME.*Rename the file on disk"):
+                commands.op_read_memory(vault, path=path)
+        listing = commands.op_list_directory(vault, path=INSIGHTS, recursive=True)
+
+    assert set(ordinary) <= {entry["path"] for entry in listing["entries"]}
+    assert "partial" in listing["outcome"]
+    assert {entry["name"]: (entry["path"], entry["code"])
+            for entry in listing["diagnostics"]["skipped_entries"]} == {
+        name: (path, "UNSAFE_NAME") for name, path in unsafe.items()
+    }
+
+
+def test_separator_variants_of_reserved_paths_are_hidden(vault: Path) -> None:
+    names = (
+        "_Governance／private.md",
+        "／_Governance／private.md",
+        "Notes／..／_Governance／private.md",
+        "_Governance／..／ordinary.md",
+        "_Governance.／private.md",
+    )
+    protected = {_copy_page_as(vault, "Knowledge Base", name) for name in names}
+
+    with library_scope():
+        listing = commands.op_list_directory(vault, path="Knowledge Base")
+        for path in protected:
+            with pytest.raises(ValueError, match="NOT_FOUND"):
+                commands.op_read_memory(vault, path=path)
+
+    assert not protected.intersection(entry["path"] for entry in listing["entries"])
+    assert "diagnostics" not in listing
+    assert "outcome" not in listing
 
 
 def test_a_filename_from_a_title_turns_fullwidth_punctuation_into_its_nfkc_form() -> None:
