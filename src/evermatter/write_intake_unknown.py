@@ -14,7 +14,10 @@ import sqlite3
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from .write_intake import _Claim
 
 log = logging.getLogger(__name__)
 
@@ -37,18 +40,37 @@ def _replay_column(columns: set[str]) -> str:
 
 def claims_of(vault_root: Path, row: Mapping[str, Any]) -> tuple[str, ...]:
     """The claims through which an unknown queued row may still settle: its open receipt's, then its own replay's."""
+    replay_key = row["replay_key"] if "replay_key" in row.keys() else None  # noqa: SIM118 - sqlite3.Row
+    return claim_keys(vault_root, row["id"], row["generation"], json.loads(row["principal"]), replay_key)
+
+
+def claim_keys(vault_root: Path, intake_id: str, generation: int, stored: Mapping[str, Any],
+               replay_key: str | None) -> tuple[str, ...]:
+    """Resolve the same two identities from a retained row or its in-memory replay."""
     from . import write_intake, writer_lease
     from .governance.principal import request_scope
 
-    replay_key = row["replay_key"] if "replay_key" in row.keys() else None  # noqa: SIM118 - sqlite3.Row
-    principal = write_intake.restore_principal(json.loads(row["principal"]))
+    principal = write_intake.restore_principal(stored)
     # The writer namespaces a replay key under the saved login, which may differ from the caller checking it.
     with request_scope(principal):
         own = writer_lease.explicit_claim_key(
-            vault_root, write_intake.replay_identity(row["id"], row["generation"]),
+            vault_root, write_intake.replay_identity(intake_id, generation),
             principal.audience_id, intake_replay=True,
         )
     return tuple(dict.fromkeys(key for key in (replay_key, own) if key))
+
+
+def can_infer_replay_effect(vault_root: Path, claim: _Claim, *, seconds: float) -> bool:
+    """Let target evidence settle the replay after checking both of its claims."""
+    from .cli_ops import OpError
+
+    deadline = time.monotonic() + seconds
+    try:
+        keys = claim_keys(vault_root, claim.id, claim.generation, claim.principal, claim.replay_key)
+        state, _ = stands(vault_root, keys, deadline)
+    except (OSError, sqlite3.Error, OpError, TimeoutError, ValueError):
+        return False
+    return state in ("final", "applied")  # nosemgrep: ep-word-membership -- closed claim proof states
 
 
 def stands(vault_root: Path, keys: tuple[str, ...], deadline: float | None = None) -> tuple[Stands, Any]:

@@ -2636,12 +2636,12 @@ def _finish_failed(
     unknown = code == INCOMPLETE_SAVE and refusal.get("cause") == write_intake_access.UNKNOWN_EFFECT
     from . import write_intake_kept, write_intake_unknown
 
-    # OpenSpec settle-unknown-save-outcomes, decision 5: the target check settles an unresolved effect first.
+    # OpenSpec settle-unknown-save-outcomes, decision 5: a target match cannot settle a claim that still writes.
     unresolved = not confirmed_cleanup and (code == write_intake_access.UNKNOWN_EFFECT or unknown or (
         not (rolled_back or effect_proved) and _commit_marked(vault_root, claim)))
-    if unresolved and progress is None and claim.inputs is None and write_intake_unknown.target_matches(
-        vault_root, claim.command, claim.arguments, claim.principal,
-    ):
+    if (unresolved and progress is None and claim.inputs is None
+            and write_intake_unknown.can_infer_replay_effect(vault_root, claim, seconds=_RECEIPT_SNAPSHOT_SECONDS)
+            and write_intake_unknown.target_matches(vault_root, claim.command, claim.arguments, claim.principal)):
         _finish_applied(vault_root, claim, {"inferred": True, "committed": True})
         return
     # Read before the intake's write lock: the key may read a Records collection. A Source with attached files keeps

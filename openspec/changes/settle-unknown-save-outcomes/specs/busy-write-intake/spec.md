@@ -268,14 +268,22 @@ A refusal with `committed: false`, a save that gave up with its effect proved, a
 
 ### Requirement: Evidence settles an unresolved effect before it is named
 
-A queued save whose replay ends with an unresolved effect SHALL first take the target check of its effect kind, as a kept save does. A match SHALL end it applied and marked inferred. A claim that may still commit, the earlier claim that the save settles through or its own last replay, SHALL settle the save once it records a definite outcome, as the replay would. A matching resend SHALL read it first. The sweep SHALL read such claims, at most 64 in one pass, and SHALL never run a save.
+A queued save whose replay ends with an unresolved effect SHALL check its earlier receipt claim and its last replay claim before it checks the target. An open claim, a partial result or a refusal SHALL take precedence over a target match. Otherwise the replay SHALL use the bounded target check of its effect kind. A match SHALL end the save applied and marked inferred. An open claim SHALL settle the save once it records a definite outcome, as the replay would. A matching resend SHALL read it first. The sweep SHALL check claims on at most 64 rows in one pass and SHALL never run a save.
 
 #### Scenario: A queued update whose fields match ends applied
 
 - **WHEN** a queued Records update's replay ends with an unknown effect
 - **AND** the row holds every value that the update sent
+- **AND** neither claim is open or records a partial result or a refusal
 - **THEN** the save ends applied and marked inferred
 - **AND** no notice names it
+
+#### Scenario: An open claim keeps a matching target from settling a queued save
+
+- **WHEN** a queued replay ends with an unknown effect while an earlier claim may still write
+- **AND** the target already holds the value sent by the queued save
+- **THEN** the save stays unresolved until the claim records a definite outcome
+- **AND** an identical resend runs nothing
 
 #### Scenario: The target check runs out of time
 

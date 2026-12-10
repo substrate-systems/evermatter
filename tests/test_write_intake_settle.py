@@ -303,14 +303,20 @@ def _state(vault: Path, ref: str) -> dict:
     return {**dict(row), "outcome": json.loads(row["outcome"] or "{}")}
 
 
-def _queued_unknown_edit(vault: Path, holder, monkeypatch, who) -> str:
-    """A queued `edit_memory` of `who` whose replay ends outcome unknown and writes nothing."""
+def _queued_unknown_edit(vault: Path, holder, monkeypatch, who, *, target_already_matches=False) -> str:
+    """A queued edit whose replay loses its outcome."""
     from test_write_intake import _Hold, _wait_for_state
 
     real = write_intake.invoke_in_background
 
     def lost(principal, descriptor, command, *args, **kwargs):
         if command.name == "edit_memory":
+            if target_already_matches:
+                # Another edit produces the same value while the earlier claim still runs.
+                page = vault / _PAGE
+                page.write_text(page.read_text(encoding="utf-8").replace(
+                    "lose index-scan performance", "lose index-scan speed",
+                ), encoding="utf-8")
             raise OpError("MUTATION_OUTCOME_UNKNOWN", "the store lost its answer",
                           details={"status": "unknown", "committed": None})
         return real(principal, descriptor, command, *args, **kwargs)
@@ -410,8 +416,9 @@ def test_a_read_first_save_with_an_open_claim_cannot_be_superseded_or_resent(
     sender = _login("login-a")
     _writer, holder = managers
     monkeypatch.setattr(write_intake_unknown, "stands", lambda *_args: ("open", None))
-    ref = _queued_unknown_edit(vault, holder, monkeypatch, sender)
+    ref = _queued_unknown_edit(vault, holder, monkeypatch, sender, target_already_matches=True)
     original = (vault / _PAGE).read_bytes()
+    assert b"lose index-scan speed" in original
 
     with request_scope(sender):
         reply = write_intake_settle.prepare(vault, ref, "settle", "superseded", "the person asked again")

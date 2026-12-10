@@ -162,7 +162,7 @@ The stored outcome of an applied save goes only to a caller whose scope lies in 
 
 ### 5. Evidence settles what it can
 
-- **The target check at the verdict.** A queued save whose replay ends with an unresolved effect (`write_intake.py:2299-2311`, `write_intake.py:2448-2455`) takes the target check of its effect kind. This is the check that a kept save takes at the seam (`write_intake_kept.py:1177-1197`). It reads under the row's principal within a bounded read budget. A match ends the row applied and marked inferred. A timeout leaves the effect unknown and the drainer continues.
+- **The target check at the verdict.** A queued save whose replay ends with an unresolved effect checks its claims before looking at its target. A claim that can still write, a partial result or a refusal leaves the save to claim settlement below. Otherwise the replay can check its target under the row's principal and within a bounded read budget. A match ends the row applied and marked inferred. A timeout leaves the effect unknown and the drainer continues.
 - **A claim that may still commit.** Two claims can record an outcome after the intake recorded an unknown one:
   - the earlier claim that an open receipt settles through, its `replay_key`;
   - the row's own last replay identity, `intake:<id>` or `intake:<id>:<gen>` from the row's id and generation (`write_intake.py:1715`). A replay that gives up on `MUTATION_ACKNOWLEDGEMENT_PENDING` past the head wait ends the row unknown while its request may still commit (`write_intake.py:100-104`, `write_intake.py:2047-2052`, `write_intake.py:2448-2455`).
@@ -243,8 +243,8 @@ A Cloud cell gets the same next step, the same resend, the same read-first line 
 - The classification at write time works on arguments that are already in memory.
 - The later-save mark checks up to two target indexes for an unresolved save. A match updates the unresolved rows on that target across scopes.
 - Another sign-in's identical call of a queued save adds one session-store read. A give-up queued again adds one point read of the idempotency store.
-- The sweep adds two bounded steps while such rows exist. The claim step reads at most 64 claims a pass, and reads each claim until it is final. The earlier-release step takes at most 64 rows and 16 MiB of stored arguments a pass, and visits each row once.
-- A `landed` or `superseded` settlement is one conditional write.
+- The sweep adds two bounded steps while such rows exist. The claim step takes at most 64 rows per pass and checks at most two claim keys per row. It stops reading the row's claims once they are final. The earlier-release step takes at most 64 rows and 16 MiB of stored arguments per pass. It leaves a row with an open claim for a later pass.
+- A `landed` or `superseded` settlement reads a bounded receipt snapshot. An unresolved queued row can need two indexed claim reads and a conditional update to record their outcome. A legacy `superseded` row can also need the bounded classification. The final settlement uses one conditional write.
 
 ## Risks / Trade-offs
 
