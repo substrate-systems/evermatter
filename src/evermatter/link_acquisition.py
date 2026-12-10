@@ -883,7 +883,10 @@ class _Job:
             except _RecordClosed:
                 return None
             except _Stop as stop:
-                result = self._stopped(principal, stop)
+                try:
+                    result = self._stopped(principal, stop)
+                except _RecordClosed:  # the record closed while the link-only filing began: nothing more to file
+                    return None
             except artifacts.SafeFetchError as error:
                 if self.acquirer.stopped:
                     return None
