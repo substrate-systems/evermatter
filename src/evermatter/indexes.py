@@ -1998,28 +1998,28 @@ def _released_item(
     path in backticks), and every name must be a page that the reader may read. An item that names a counted folder
     (``folders``) is refused: its text carries the owner's count of the folder's pages, withheld ones included, as
     `adopt` writes it (`copied 2 selected file(s)`)."""
-    from .vault import find_body_wikilinks, split_wikilink_target
-
     kb_relative = kbdir.bound().layout is kbdir.Layout.NESTED and obsidian_uses_kb_root(vault_root)
 
-    def label(path: str) -> str | None:
+    def literal(name: str) -> str | None:
+        code = f"`{name}`"
+        return code if _code_spans(code) == [name] else None
+
+    def linked_label(path: str) -> str | None:
         target = obsidian_links.page_text(path)
         if obsidian_links.names_attachment(target):
             # A Markdown companion and its original can both exist. Keep the extension even if the original is absent.
             target = path
+        # A delimiter can change this link or join it to a second label in the same item.
+        if not obsidian_links.PAGE_TEXT_DELIMITERS.isdisjoint(target):
+            return literal(path)
         displayed = render_wikilink_target(target, vault_root, shorten=False)
-        link = f"[[{displayed}]]"
-        matches = find_body_wikilinks(link)
         canonical = managed_join(displayed) if kb_relative else displayed
         if (
-            canonical == target and matches and matches[0].span() == (0, len(link))
-            and split_wikilink_target(link)[0] == displayed
+            canonical == target and displayed == displayed.strip()
             and released_path((f"[[{canonical}]]",)) == path
         ):
             return f"[[{target}]]"  # The final rendering pass produces the spelling checked above.
-        # A legal filename can contain a wikilink delimiter. Show the admitted path as text in that case.
-        literal = f"`{path}`"
-        return literal if _code_spans(literal) == [path] else None
+        return literal(path)
 
     def _folder(target: str) -> str:
         target = target.strip().rstrip("/")
@@ -2051,7 +2051,7 @@ def _released_item(
             if path is None:
                 return None
             shown = _listing_name(path)
-            rendered = label(path) if link else f"`{shown}`"
+            rendered = linked_label(path) if link else literal(shown)
             if rendered is None:
                 return None
             names.setdefault(shown, rendered)

@@ -11984,7 +11984,7 @@ def normalize_body_wikilinks(
 #: A title that holds one of these cannot be written as a link: the link grammar reads `/` as a path,
 #: `#` as an anchor, `|` as an alias, the brackets as the link's own edge, and a line break ends it.
 #: A backtick opens a code span, which blanks the link, or the links up to the next backtick, for a writer.
-_LINK_TITLE_REFUSED = frozenset("/#|[]`\r\n")
+_LINK_TITLE_REFUSED = obsidian_links.PAGE_TEXT_DELIMITERS | frozenset("/")
 #: A filename that holds any of these cannot be linked as `[[Name]]`: the title characters above, plus `^`,
 #: which opens a block reference. A single set, derived from the title set, so the parser's grammar is read once.
 LINK_FILENAME_REFUSED = _LINK_TITLE_REFUSED | frozenset("^")

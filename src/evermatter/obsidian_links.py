@@ -38,6 +38,9 @@ from .held_fs import vault_name_key
 # Obsidian's documented behaviour fixes the Markdown extension that a link leaves implicit.
 MARKDOWN_SUFFIX = ".md"
 
+# These characters delimit a wikilink or change its interpretation in Markdown. A path can contain `/` separators.
+PAGE_TEXT_DELIMITERS = frozenset("#|[]`\r\n")
+
 #: The basename index: `basename_key` of a file, mapped to every visible Markdown path with it.
 Index = Mapping[str, Sequence[str]]
 

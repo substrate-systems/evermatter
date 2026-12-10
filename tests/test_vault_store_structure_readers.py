@@ -953,6 +953,8 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
         "- 2026-01-06 — [[Sources/Papers/Brief]]\n"
         "- [[Papers/Brief.pdf.md]]\n"
         "- [[Papers/Summary]]\n"
+        "- [[Papers/Bracketed]]\n"
+        "- 2026-01-07 — [[Papers/Tick one]] [[Briefs/Tick two]]\n"
         "- [[Papers/Shared notes]]\n"
         "- [[Shared 1.2]]\n"
         "- 2026-01-02 — `Sources/Papers/Guide.md`\n"
@@ -974,6 +976,9 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
             write.PagePut("Sources/Papers/Brief.md", b"# Brief\n"),
             write.PagePut("Sources/Papers/Brief.pdf.md", b"# Brief attachment notes\n"),
             write.PagePut("Sources/Archive#2026/Papers/Summary.md", b"# Summary\n"),
+            write.PagePut("Sources/Boxes[[2026/Papers/Bracketed.md", b"# Bracketed\n"),
+            write.PagePut("Sources/Archive`2026/Papers/Tick one.md", b"# Tick one\n"),
+            write.PagePut("Sources/Archive`2026/Briefs/Tick two.md", b"# Tick two\n"),
             write.PagePut("Sources/First/Papers/Shared notes.md", b"# Shared notes\n"),
             write.PagePut("Sources/Second/Papers/Shared notes.md", b"# Shared notes\n"),
             write.PagePut("Sources/First/Shared 1.2.md", b"# Shared 1.2\n"),
@@ -1004,6 +1009,8 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
     assert "[[Sources/Papers/Brief.pdf]]" not in external
     assert "- `Sources/Archive#2026/Papers/Summary.md`\n" in external
     assert "[[Sources/Archive#2026/Papers/Summary]]" not in external
+    assert "- `Sources/Boxes[[2026/Papers/Bracketed.md`\n" in external
+    assert "- 2026-01-07" not in external
     assert "Shared notes" not in external
     assert "Shared 1.2" not in external
     assert "- 2026-01-02 — `Sources/Papers/Guide`\n" in external
