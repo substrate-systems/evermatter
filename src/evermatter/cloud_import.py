@@ -333,7 +333,7 @@ def _unpack_into(
                 key.startswith("GNU.sparse.") for key in member.pax_headers
             ):
                 raise ArchiveRefused(ARCHIVE_MEMBER_REFUSED, "special", members)
-            parts = _relative_parts(member.name, members)
+            parts = member_parts(member.name, members)
 
             if member.type == tarfile.DIRTYPE:
                 if not parts:
@@ -471,8 +471,12 @@ def _filesystem_errors(index: int) -> Iterator[None]:
         raise ArchiveRefused(IMPORT_STAGING_UNAVAILABLE, "write", index) from None
 
 
-def _relative_parts(name: str, index: int) -> tuple[str, ...]:
-    """The member's path as validated components; `()` is the archive root."""
+def member_parts(name: str, index: int) -> tuple[str, ...]:
+    """The archive member rule: the member's path as validated components; `()` is the archive root.
+
+    It refuses an absolute, `..`, control-character or over-long name with ``ArchiveRefused`` for member
+    ``index``. Extraction and the store import's proof paths (``vault_store.import_release``) both apply it.
+    """
 
     try:
         encoded = name.encode("utf-8")
